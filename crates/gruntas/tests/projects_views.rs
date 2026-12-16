@@ -121,10 +121,10 @@ fn pj04_a_project_argument_goes_through_the_d10_resolver_and_an_unknown_one_gets
     let (ok, v) = h.cli(&["project", "grunt"], &here);
     assert!(!ok);
     assert_eq!(v["error"]["error"], "unknown_project");
-    assert_eq!(v["error"]["fix"], "No project \"grunt\". Did you mean: gruntas (github.com/trip1/gruntas)? All: gruntas projects");
+    assert_eq!((v["error"]["message"].as_str(), v["error"]["why"].as_str(), v["error"]["fix_command"].as_str()), (Some("No project called grunt"), Some("Did you mean gruntas (github.com/trip1/gruntas)?"), Some("gruntas projects")));
     let r = h.mcp(json!({"project": "grunt"}), &here);
     assert_eq!(r["isError"], true);
-    assert!(r["content"][0]["text"].as_str().unwrap().contains("No project \"grunt\". Did you mean: gruntas (github.com/trip1/gruntas)?"), "{r}");
+    assert!(r["content"][0]["text"].as_str().unwrap().contains("No project called grunt. Did you mean gruntas (github.com/trip1/gruntas)? See every project: gruntas projects"), "{r}");
 }
 
 #[test]

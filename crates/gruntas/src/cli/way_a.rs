@@ -619,18 +619,14 @@ pub(super) fn add(ctx: &mut Ctx, host: &str) -> Result<(), Error> {
         say(ctx, &format!("  {name}: {line}"));
     }
     let sessions = super::synced::synced_count(ctx);
+    // D18: within 12 lines and 72 columns, so the machines' list is
+    // `gruntas machines`'s, not repeated here.
     if human {
         let _ = writeln!(ctx.io.stdout);
-        let _ = super::synced::machines(ctx);
-        let _ = writeln!(ctx.io.stdout);
         if let Some(n) = sessions {
-            let _ = writeln!(
-                ctx.io.stdout,
-                "  {n} sessions are on their way to {name}.   Remove: gruntas machines remove {name}"
-            );
-        } else {
-            let _ = writeln!(ctx.io.stdout, "  Remove: gruntas machines remove {name}");
+            let _ = writeln!(ctx.io.stdout, "  {n} sessions are on their way to {name}.");
         }
+        let _ = writeln!(ctx.io.stdout, "  Remove: gruntas machines remove {name}");
         return Ok(());
     }
     let summary = format!("'{name}' was added over ssh from {host}");
@@ -754,12 +750,7 @@ fn enrol_over(ctx: &Ctx, ssh: &Ssh, bin: &str, force: bool, origin: Origin) -> E
 /// however deep.
 fn message_in(v: &serde_json::Value) -> Option<String> {
     match v {
-        serde_json::Value::Object(m) => m
-            .get("fix")
-            .or_else(|| m.get("message"))
-            .and_then(|m| m.as_str())
-            .map(String::from)
-            .or_else(|| m.values().find_map(message_in)),
+        serde_json::Value::Object(m) => gruntas_api::error::reason(v).or_else(|| m.values().find_map(message_in)),
         serde_json::Value::Array(a) => a.iter().find_map(message_in),
         _ => None,
     }

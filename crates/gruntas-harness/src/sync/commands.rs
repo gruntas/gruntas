@@ -599,7 +599,7 @@ fn teammate_run(c: &Config, host: &str, admitted: &gruntas_client::teammate::Adm
     let directory = std::path::PathBuf::from(&repository.directory);
     let a = match (o.keys)(false) {
         Ok(a) => a,
-        Err((code, message)) => return tell(HostAnswer::refused(&code, message)),
+        Err(super::announce::Refusal { code, message, .. }) => return tell(HostAnswer::refused(&code, message)),
     };
     // Every write of the teammate's session, the job read included, is the
     // holder's for them: none of it is the owner's.
@@ -1102,7 +1102,7 @@ fn run_task(c: &Config, o: &Options, host: &str, task: RunTask, tell: &dyn Fn(Ho
     let bad = |message: String| tell(RunRefusal::BadJob.answer(message));
     let a = match (o.keys)(false) {
         Ok(a) => a,
-        Err((code, message)) => return tell(HostAnswer::refused(&code, message)),
+        Err(super::announce::Refusal { code, message, .. }) => return tell(HostAnswer::refused(&code, message)),
     };
     let bundle = match read_job(&a.api, &task.job) {
         Ok(b) if b.prompt.trim().is_empty() => return bad("the job carries no prompt".into()),
@@ -1200,7 +1200,7 @@ fn exec_task(c: &Config, o: &Options, host: &str, task: gruntas_client::host_com
     }
     let a = match (o.keys)(false) {
         Ok(a) => a,
-        Err((code, message)) => return tell(HostAnswer::refused(&code, message)),
+        Err(super::announce::Refusal { code, message, .. }) => return tell(HostAnswer::refused(&code, message)),
     };
     let Some(home) = c.gruntas_home.clone() else { return tell(HostAnswer::refused("host_failed", format!("{host} has no gruntas home to keep the command's result under"))) };
     let signing = match gruntas_client::keystore::Keystore::new(&home).signing_key() {
@@ -1778,8 +1778,8 @@ impl Drop for InFlight {
 fn refusal(out: &str) -> Option<(String, String)> {
     let error = out.match_indices('{').map(|(i, _)| i).rfind(|i| *i == 0 || out[..*i].ends_with('\n')).and_then(|i| {
         let v: serde_json::Value = serde_json::from_str(out[i..].trim()).ok()?;
-        let fix = v["error"]["fix"].as_str().or_else(|| v["error"]["message"].as_str())?;
-        Some((v["error"]["error"].as_str().unwrap_or_default().to_string(), fix.to_string()))
+        let fix = gruntas_api::error::reason(&v["error"])?;
+        Some((v["error"]["error"].as_str().unwrap_or_default().to_string(), fix))
     });
     error.or_else(|| out.lines().map(str::trim).rfind(|l| !l.is_empty()).map(|l| (String::new(), l.strip_prefix("gruntas: ").unwrap_or(l).to_string())))
 }

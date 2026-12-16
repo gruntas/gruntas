@@ -85,23 +85,27 @@ exit: 0
 
 $ @tty gruntas sessions
 tty:
-\e[31m✗\e[0m \e[1mNothing was selected and nothing was changed.\e[0m
-\e[2m  Code: selection_cancelled\e[0m
-exit: 1
+\e[2mTitle\e[0m                                                         \e[2mSource\e[0m                               \e[2mTurns\e[0m        \e[2mCost\e[0m  \e[2mUpdated\e[0m
+\e[1mParent session\e[0m                                                \e[2mopencode · gpt-5.5\e[0m                 2 \e[2mturns\e[0m       \e[32m$0.01\e[0m  \e[2m11mo ago\e[0m  \e[2m#019b76db\e[0m
+\e[1mChild session\e[0m                                                 \e[2mopencode · gpt-5.5\e[0m                 1 \e[2mturn\e[0m      \e[32m<$0.01\e[0m  \e[2m11mo ago\e[0m  \e[2m#019b76db\e[0m
+\e[1m<timestamp>Thursday, Sep 10, 2026, 7:41 AM (UTC+3)</times...\e[0m  \e[2mcursor\e[0m                             2 \e[2mturns\e[0m           \e[2m—\e[0m  \e[2m11mo ago\e[0m  \e[2m#019b76db\e[0m
+\e[1m<timestamp>Friday, Sep 11, 2026, 9:00 AM (UTC+3)</timesta...\e[0m  \e[2mcursor\e[0m                             1 \e[2mturn\e[0m           \e[2m—\e[0m  \e[2m11mo ago\e[0m  \e[2m#019b76db\e[0m
+\e[1mredacted prompt outside a checkout\e[0m                            \e[2mclaude · claude-opus-5-20260401\e[0m    1 \e[2mturn\e[0m           \e[2m—\e[0m  \e[2m11mo ago\e[0m  \e[2m#019b76db\e[0m
+\e[1mredacted subagent task\e[0m                                        \e[2mclaude · claude-opus-5-20260401\e[0m    1 \e[2mturn\e[0m           \e[2m—\e[0m  \e[2m11mo ago\e[0m  \e[2m#019b76db\e[0m
+\e[1mRedacted session title\e[0m                                        \e[2mclaude · claude-opus-5-20260401\e[0m    4 \e[2mturns\e[0m           \e[2m—\e[0m  \e[2m11mo ago\e[0m  \e[2m#019b76db\e[0m
+\e[1mRedacted unused session\e[0m                                       \e[2mclaude\e[0m                             0 \e[2mturns\e[0m           \e[2m—\e[0m  \e[2m11mo ago\e[0m  \e[2m#019b76db\e[0m
+\e[2m— has no price for its model\e[0m
+exit: 0
 
 $ @tty gruntas sessions show <uuid_1>
 tty:
-\e[31m✗\e[0m \e[1mStore: "<uuid_1>" is ambiguous (2 sessions):
+\e[31m✗\e[0m Store: "<uuid_1>" is ambiguous (2 sessions):
   <uuid_2>  claude
-  <uuid_3>  cursor.\e[0m
-\e[2m  Code: ambiguous_session\e[0m
+  <uuid_3>  cursor
 exit: 1
 
 $ @tty gruntas sessions rebuild
 tty:
-\e[31m✗\e[0m \e[1mRebuilding deletes <scratch>/home/.gruntas/sessions/gruntas.db and re-imports every transcript.\e[0m
-\e[2m  Try:\e[0m \e[36mgruntas sessions rebuild --yes\e[0m
-\e[2m  Run `gruntas sessions rebuild --yes` to confirm when nobody is at a terminal to ask.\e[0m
-\e[2m  Code: confirmation_required\e[0m
+\e[31m✗\e[0m Rebuilding deletes <scratch>/home/.gruntas/sessions/gruntas.db and re-imports every transcript — run `gruntas sessions rebuild --yes` to confirm when nobody is at a terminal to ask
 exit: 1
 

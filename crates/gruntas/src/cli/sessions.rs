@@ -623,8 +623,7 @@ fn named(arg: &str, projects: &Projects, home: &str, here: impl Fn(&Path) -> Res
         }
     }
     let close: Vec<String> = projects.iter().filter(|(_, (_, alias, _))| { let a = alias.to_lowercase(); !lower.is_empty() && (a.contains(&lower) || lower.contains(&a)) }).map(|(k, _)| line(k)).collect();
-    let mean = if close.is_empty() { String::new() } else { format!(" Did you mean: {}?", close.join(", ")) };
-    Err(fail("unknown_project", format!("No project {arg:?} among this machine's sessions.{mean} All: gruntas projects")))
+    Err(crate::output::errors::no_project(arg, &close))
 }
 
 pub(super) fn emit_data(ctx: &mut Ctx, data: Value, summary: String) -> Result<(), Error> {
@@ -1069,11 +1068,8 @@ pub(super) fn pick_session(rows: &[SessionRow], now: i64, archived: &BTreeSet<St
             label
         })
         .collect();
-    let picked = inquire::Select::new("Pick a session", labels.clone())
-        .raw_prompt()
-        .map_err(|_| fail("selection_cancelled", "nothing was selected and nothing was changed"))?;
-    let _ = labels;
-    Ok(rows[picked.index].id.clone())
+    let picked = super::input::here::select(&crate::output::problem::Question::select("session", "Pick a session", labels))?;
+    Ok(rows[picked].id.clone())
 }
 
 // ---- show -------------------------------------------------------------------
@@ -1088,7 +1084,7 @@ pub(super) fn load_detail(ctx: &Ctx, args: &[String], verb: &str) -> Result<Sess
 pub(super) fn load_by_id(ctx: &Ctx, conn: &Connection, id: &str) -> Result<SessionDetail, Error> {
     match gruntas_store::load_session_detail(conn, id) {
         Ok(d) => Ok(d),
-        Err(StoreError::NotFound(_)) => Err(fail("no_session", format!("no session {id:?}"))),
+        Err(StoreError::NotFound(_)) => Err(crate::output::errors::no_session(id)),
         Err(e) => Err(store_fail(&e, &db_path_string(ctx))),
     }
 }
@@ -1096,7 +1092,7 @@ pub(super) fn load_by_id(ctx: &Ctx, conn: &Connection, id: &str) -> Result<Sessi
 /// The session id `gruntas sessions <verb> <id>` names.
 pub(super) fn resolve_arg(ctx: &Ctx, conn: &Connection, args: &[String], verb: &str) -> Result<String, Error> {
     let Some(reference) = args.first().filter(|a| !a.trim().is_empty()) else {
-        return Err(fail("no_session", format!("pass the session: `gruntas sessions {verb} <id>`")));
+        return Err(crate::output::errors::session_needed(verb));
     };
     if args.len() > 1 {
         return Err(fail("bad_flag", format!("`gruntas sessions {verb}` takes one session id, got extra {}", args[1..].join(" "))));
@@ -1104,10 +1100,7 @@ pub(super) fn resolve_arg(ctx: &Ctx, conn: &Connection, args: &[String], verb: &
     match gruntas_store::resolve_session_id(conn, reference) {
         Ok(id) => Ok(id),
         Err(StoreError::Ambiguous { message, .. }) => Err(fail("ambiguous_session", message)),
-        Err(StoreError::NotFound(_)) => Err(fail(
-            "no_session",
-            format!("{:?} matches no session — pass a full id, an id prefix of at least 8 chars, or a foreign session id", reference.trim()),
-        )),
+        Err(StoreError::NotFound(_)) => Err(crate::output::errors::no_session(reference.trim())),
         Err(e) => Err(store_fail(&e, &db_path_string(ctx))),
     }
 }
@@ -1664,11 +1657,8 @@ pub fn rebuild(ctx: &mut Ctx) -> Result<(), Error> {
         ));
     }
     // Asked before the lock, so a question left on screen holds off no import.
-    if prompt {
-        let ok = inquire::Confirm::new(&format!("Delete {store_path} and re-import every transcript?")).with_default(false).prompt();
-        if !matches!(ok, Ok(true)) {
-            return Err(fail("selection_cancelled", "nothing was deleted"));
-        }
+    if prompt && !super::input::here::yes_no(&format!("Delete {store_path} and re-import every transcript?"), None)? {
+        return Err(crate::output::errors::cancelled());
     }
     let _lock = lock_store(&store_path)?;
     // Exactly the database and its WAL sidecars: import.lock is held right

@@ -598,7 +598,7 @@ pub fn lists(socket: &Path, cwd: &str, version: &str, call: gruntas_client::list
             _ => {}
         }
     }
-    Err(("needs_updating".into(), "this machine's gruntas daemon closed without answering: it is older than lists and decisions: `gruntas server stop` lets the next session start the updated one".into()))
+    Err(("needs_updating".into(), "this machine's gruntas daemon closed without answering: it is older than lists and decisions: restart it on the updated gruntas with `gruntas doctor --fix`".into()))
 }
 
 /// One hook's work, on the worker: what to print on stdout, if anything,
@@ -762,7 +762,7 @@ pub fn worktree(exe: &Path, event: &str, payload: &Value) -> Result<Option<Strin
     if !out.status.success() || answer["ok"] != true {
         // An error's envelope is on stderr: its fix is what a person reads.
         let err: Value = serde_json::from_slice(&out.stderr).unwrap_or_default();
-        let why = [&answer, &err].iter().find_map(|v| v["error"]["fix"].as_str().or(v["error"]["message"].as_str())).map(String::from).unwrap_or_else(|| String::from_utf8_lossy(&out.stderr).trim().to_string());
+        let why = [&answer, &err].iter().find_map(|v| gruntas_api::error::reason(&v["error"])).unwrap_or_else(|| String::from_utf8_lossy(&out.stderr).trim().to_string());
         return Err(format!("{event}: gruntas worktrees did not do it: {why}"));
     }
     Ok(match event {

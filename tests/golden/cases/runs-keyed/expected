@@ -137,7 +137,9 @@ stderr:
   "error": {
     "error": "not_found",
     "fix": "no such artifact or run in this workspace — check the slug, and that the key matches the workspace it was uploaded to",
+    "fix_command": null,
     "message": "No such record.",
+    "question": null,
     "retryable": false,
     "status": 404
   }
@@ -151,7 +153,9 @@ stderr:
   "error": {
     "error": "not_found",
     "fix": "no such artifact or run in this workspace — check the slug, and that the key matches the workspace it was uploaded to",
+    "fix_command": null,
     "message": "No such record.",
+    "question": null,
     "retryable": false,
     "status": 404
   }

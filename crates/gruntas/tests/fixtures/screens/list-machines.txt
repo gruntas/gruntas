@@ -1,0 +1,16 @@
+$ gruntas machines
+3 machines · 3 clients · 2 online
+
+  NAME    SESSIONS  LOAD   FREE  ACCOUNTS
+✓ arch *      0/32  0.12  14 GB  4 ready, 2 not
+! mbp-m3      5/22  0.44    0 B  5 ready
+! studio         -     -      -  -
+
+  * this machine
+
+! mbp-m3 has no free memory
+! mbp-m3 runs gruntas 2026.12.5
+! studio is not running: on it, run gruntas
+
+→ Details for one machine:
+    gruntas machines show mbp-m3

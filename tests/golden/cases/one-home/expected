@@ -119,6 +119,9 @@ stderr:
 {
   "error": "bad_home",
   "fix": "GRUNTAS_HOME is \"relative/home\", which is not an absolute path below the root and apart from your home directory — set it to one, or unset it for ~/.gruntas",
+  "fix_command": null,
+  "message": "GRUNTAS_HOME is \"relative/home\", which is not an absolute path below the root and apart from your home directory — set it to one, or unset it for ~/.gruntas",
+  "question": null,
   "retryable": false
 }
 exit: 1
@@ -130,6 +133,9 @@ stderr:
   "error": {
     "error": "bad_home",
     "fix": "GRUNTAS_HOME is \"relative/home\", which is not an absolute path below the root and apart from your home directory — set it to one, or unset it for ~/.gruntas",
+    "fix_command": null,
+    "message": "GRUNTAS_HOME is \"relative/home\", which is not an absolute path below the root and apart from your home directory — set it to one, or unset it for ~/.gruntas",
+    "question": null,
     "retryable": false
   }
 }

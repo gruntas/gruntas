@@ -920,9 +920,19 @@ struct Sup {
     /// turn of its own will.
     rescanned_at: Instant,
     /// The announcement's publisher: started again by a bridge's checks
-    /// passing, should sync have been set up or turned on since.
+    /// passing, should sync have been set up or turned on since, and by
+    /// the re-arm (`rearm_at`).
     presence: Arc<super::announce::Publisher>,
+    /// When the publisher is next looked at, and started again if it is not
+    /// running and sync is set up now (D3, R-ONB2-3): none when there is no
+    /// publisher, or it never starts again (a removed device).
+    rearm_at: Option<Instant>,
 }
+
+/// How often the supervisor looks whether the announcement's publisher has
+/// ended for want of keys that are there now (D3, R-ONB2-3: within 30 s of
+/// having them): a file read, and no call, while sync is not set up.
+pub const REARM_EVERY: Duration = Duration::from_secs(10);
 
 /// Sessions whose last reason is remembered, past which the oldest are
 /// forgotten (and may be said again).
@@ -1009,7 +1019,6 @@ impl Sup {
     fn new(c: Arc<Config>, presence: Arc<super::announce::Publisher>) -> Sup {
         let (viewers_tx, viewers) = mpsc::unbounded_channel();
         Sup {
-            c,
             has: HashMap::new(),
             checks: JoinSet::new(),
             bridges: JoinSet::new(),
@@ -1036,6 +1045,8 @@ impl Sup {
             serial: 0,
             epoch: Instant::now(),
             rescanned_at: Instant::now(),
+            rearm_at: c.announce.is_some().then(|| Instant::now() + REARM_EVERY),
+            c,
             presence,
         }
     }
@@ -1043,9 +1054,10 @@ impl Sup {
     async fn run(mut self, mut turns: mpsc::UnboundedReceiver<TurnEvent>, mut stop: oneshot::Receiver<Duration>) {
         let mut hooked = true;
         let grace = loop {
-            // One timer, for the first of the backoffs and the idle
-            // deadlines — none at all unless something backs off or is
-            // bridged (R-PERF-2).
+            // One timer, for the first of the backoffs, the idle deadlines
+            // and the publisher's re-arm — none at all unless something
+            // backs off, is bridged, or there is a publisher to re-arm
+            // (R-PERF-2; D3 asks a server to keep trying to be seen).
             let next = self.next_due();
             let due = async move {
                 match next {
@@ -1086,7 +1098,25 @@ impl Sup {
     /// answer lets it go.
     fn next_due(&self) -> Option<Instant> {
         let idle = if self.rescans.is_empty() { self.idle_deadlines().min() } else { None };
-        self.backing.values().map(|w| w.at).chain(idle).chain(self.recheck_at()).min()
+        self.backing.values().map(|w| w.at).chain(idle).chain(self.recheck_at()).chain(self.rearm_at).min()
+    }
+
+    /// The publisher looked at (`rearm_at`): started again when no thread
+    /// runs and sync is set up now; the next look `REARM_EVERY` on, unless
+    /// it never starts again.
+    fn rearm(&mut self, now: Instant) {
+        if self.rearm_at.is_none_or(|at| at > now) {
+            return;
+        }
+        self.rearm_at = match self.presence.idle() {
+            None => None,
+            Some(idle) => {
+                if idle && (self.c.ready)().is_ok() {
+                    super::announce::Publisher::ensure(&self.presence, &self.c);
+                }
+                Some(now + REARM_EVERY)
+            }
+        };
     }
 
     /// When the policy is read again for sessions no turn of their own
@@ -1113,6 +1143,7 @@ impl Sup {
     fn due(&mut self) {
         self.retry();
         let now = Instant::now();
+        self.rearm(now);
         if self.idle_deadlines().any(|at| at <= now) || self.recheck_at().is_some_and(|at| at <= now) {
             self.rescan();
         }

@@ -114,8 +114,8 @@ impl Field {
 /// pairing it starts; `binding.a_device` is the device the reply must come
 /// from, and `me` this device as it introduces itself, its key `device`.
 pub fn join(mailbox: &dyn Mailbox, store: &Keystore, device: &DeviceKey, binding: Binding, code: PairingCode, me: NewDevice, timing: &Timing) -> Result<Joined, JoinFailed> {
-    let seq = match steps(mailbox, store, device, binding, code, &me, timing) {
-        Ok(seq) => seq,
+    let (seq, name) = match steps(mailbox, store, device, binding, code, &me, timing) {
+        Ok(joined) => joined,
         Err(saved) => {
             mailbox.end();
             if saved {
@@ -133,12 +133,14 @@ pub fn join(mailbox: &dyn Mailbox, store: &Keystore, device: &DeviceKey, binding
         }
         mailbox.pause(timing.poll);
     }
-    Ok(Joined { seq, name: me.name })
+    Ok(Joined { seq, name })
 }
 
-/// From the hello to the ack: the chain head on success. Every failure is
+/// From the hello to the ack: the chain head on success, and the name the
+/// list gave this device (its own, or with the suffix the signer added for
+/// a clash). Every failure is
 /// `Err(saved)`, whether this run kept keys the caller must forget.
-fn steps(mailbox: &dyn Mailbox, store: &Keystore, device: &DeviceKey, binding: Binding, code: PairingCode, me: &NewDevice, timing: &Timing) -> Result<u64, bool> {
+fn steps(mailbox: &dyn Mailbox, store: &Keystore, device: &DeviceKey, binding: Binding, code: PairingCode, me: &NewDevice, timing: &Timing) -> Result<(u64, String), bool> {
     let a_device = binding.a_device;
     let (b, hello) = PairB::start(binding, code, me.clone()).map_err(|_| false)?;
     mailbox.step(PairingStep::Join, &hello).map_err(|_| false)?;
@@ -148,6 +150,7 @@ fn steps(mailbox: &dyn Mailbox, store: &Keystore, device: &DeviceKey, binding: B
     let reply = wait_for(mailbox, Field::SealedReply, timing).ok_or(false)?;
     let received = await_reply.receive_reply(&reply).map_err(|_| false)?;
     let checked = pairing_payload::check(received.payload(), a_device, me, device).map_err(|_| false)?;
+    let name = checked.chain.devices().iter().find(|d| d.device == me.device).map_or_else(|| me.name.clone(), |d| d.name.clone());
     // Kept before the ack, so an ack that lands always leaves the keys
     // here; a failure after this forgets them again. A user key an earlier
     // pairing left goes only now, on A's authenticated word that this
@@ -159,8 +162,8 @@ fn steps(mailbox: &dyn Mailbox, store: &Keystore, device: &DeviceKey, binding: B
     match mailbox.step(PairingStep::Acknowledgement, &ack) {
         // Lost on the way back, it may have landed: the claim says which.
         // Nothing is sent again either way.
-        Ok(()) => Ok(checked.chain.head().seq),
-        Err(e) if e.status == 0 => Ok(checked.chain.head().seq),
+        Ok(()) => Ok((checked.chain.head().seq, name)),
+        Err(e) if e.status == 0 => Ok((checked.chain.head().seq, name)),
         Err(_) => Err(true),
     }
 }

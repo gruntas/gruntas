@@ -11,9 +11,10 @@
 //! the SPAKE2 exchange, never B's. A request carries no keys and opens
 //! nothing: its name and OS are self-asserted hints the registry sees. They
 //! are shown beside the code only once they pass the list's rules — the
-//! length and refused-character rules (`pairing_code::fits`) and no
-//! confusion with a listed device's name — and a request that fails them
-//! opens nothing and is shown nowhere. Only a listed device opens one: the
+//! length and refused-character rules (`pairing_code::fits`) — and a
+//! request that fails them opens nothing and is shown nowhere. A name that
+//! reads like a listed device's is no refusal: the new machine is signed on
+//! with a suffix, `-2`, `-3`… (Onboarding A's D4, `enrol::final_name`). Only a listed device opens one: the
 //! host's device list is read again, current and verified, before anything
 //! is opened.
 //!
@@ -52,7 +53,8 @@
 use super::announce::words;
 use gruntas_api::sync::{DeliveredPairingCode, DeliveredPairingRequest, ListPost, PairingStep};
 use gruntas_api::{Client, Error};
-use gruntas_client::device_chain::{confusable_names, refused_in_name, Change, Kind, SignedEntry, Subject};
+use gruntas_client::device_chain::{refused_in_name, Change, Kind, SignedEntry, Subject};
+use gruntas_client::enrol;
 use gruntas_client::e2e::{self, DeviceId, DeviceKey, SigningKey};
 use gruntas_client::pairing_code::{self, Notice};
 use gruntas_client::pairing::{PairA, PeerKind};
@@ -172,12 +174,12 @@ fn hint(s: &str, max: usize) -> Option<String> {
 }
 
 /// The name and OS a request is shown under, beside the code: both pass the
-/// length and refused-character rules, and the name reads like no device
-/// already listed. None: the request is shown nowhere and opens nothing.
-fn shown(chain: &gruntas_client::device_chain::Chain, request: &DeliveredPairingRequest) -> Option<(String, String)> {
+/// length and refused-character rules. None: the request is shown nowhere
+/// and opens nothing.
+fn shown(request: &DeliveredPairingRequest) -> Option<(String, String)> {
     let name = hint(&request.name, gruntas_client::pairing::MAX_NAME)?;
     let os = hint(&request.os, gruntas_client::pairing::MAX_OS)?;
-    (!chain.devices().iter().any(|d| confusable_names(&d.name, &name))).then_some((name, os))
+    Some((name, os))
 }
 
 /// Why a pairing stopped before the reply: `Said` is also notified, since
@@ -392,8 +394,8 @@ impl Introductions {
         };
         // A request whose name or OS cannot be shown safely is never shown,
         // and nothing is opened for it.
-        let Some((name, os)) = shown(&i.chain, request) else {
-            return failed("a new machine asked to join under a name or OS that cannot be shown safely, or that reads like one already on your devices — nothing was opened; rename the new machine, then run gruntas setup on it again".into());
+        let Some((name, os)) = shown(request) else {
+            return failed("a new machine asked to join under a name or OS that cannot be shown safely — nothing was opened".into());
         };
         let a = match PairA::new(PeerKind::SamePersonDevice, user, i.device) {
             Ok(a) => a,
@@ -483,11 +485,12 @@ impl Introductions {
         if new.name.chars().chain(new.os.chars()).any(refused_in_name) {
             return Err(quiet("the new machine's name or OS has characters that cannot be shown safely — nothing was added; rename the new machine, then run `gruntas` on it again".into()));
         }
-        let (name, os) = (printable(&new.name), printable(&new.os));
-        if let Some(d) = i.chain.devices().iter().find(|d| confusable_names(&d.name, &new.name)) {
-            return Err(quiet(format!("the new machine calls itself '{name}', which reads like '{}' already on your devices — nothing was added; rename the new machine, then run `gruntas` on it again", printable(&d.name))));
-        }
-        let subject = Subject { kind: new.kind, name: new.name.clone(), os: new.os.clone(), device: new.device, signing: new.signing };
+        // A name that reads like a listed one's is signed on with a suffix
+        // (D4), which the new machine's own check takes.
+        let listed: Vec<(DeviceId, String)> = i.chain.devices().iter().map(|d| (d.id(), d.name.clone())).collect();
+        let listed_as = enrol::final_name(new.kind, &new.name, new.id(), &listed).ok_or_else(|| quiet("the new machine's name reads like a hundred on your list already — nothing was added".into()))?;
+        let (name, os) = (printable(&listed_as), printable(&new.os));
+        let subject = Subject { kind: new.kind, name: listed_as, os: new.os.clone(), device: new.device, signing: new.signing };
         let (next, batch) = i.chain.batch(i.keys.newest(), vec![Change::Add(subject)], i.device, &i.signing, now()).map_err(|e| quiet(e.0))?;
         let wrapped = batch.wraps.iter().find(|(d, _)| *d == new.id()).map(|(_, w)| w.clone()).ok_or_else(|| quiet("the new machine's entry carried no wrap for it".into()))?;
         // The entries the verified chain was built from, with the new one.

@@ -54,8 +54,16 @@ pub(super) fn run(ctx: &mut Ctx) -> Result<(), Error> {
     enrol::join(&side, &mut stdin.lock(), &mut out, &mut save).map_err(|e| fail("enrol_failed", format!("{} — run `gruntas machines add` again on the other machine to finish", enrol::printable(&e.0))))?;
     // Then this machine's setup, its lines streamed back for A to print
     // under this machine's name (R-ONB-28). It is signed in now, so setup
-    // asks for no sign-in.
-    for text in super::setup::lines(ctx) {
+    // asks for no sign-in; its server is started, unattended (D2), and
+    // said before where it stands.
+    let mut lines = super::setup::lines(ctx);
+    #[cfg(unix)]
+    {
+        let (_, server) = super::server_on::setup_lines(ctx, false);
+        let at = lines.len().saturating_sub(1);
+        lines.splice(at..at, server);
+    }
+    for text in lines {
         let _ = out.write_all(enrol::Message::Event { text }.line().as_bytes());
     }
     let _ = out.flush();

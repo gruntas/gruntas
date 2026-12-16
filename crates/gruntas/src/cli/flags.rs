@@ -38,6 +38,10 @@ pub struct Flags {
     pub jq: String,
     pub help: bool,
     pub version: bool,
+    /// `--agents`: the command's brief, and nothing run (CLI language D6).
+    pub agents: bool,
+    /// `--detail`: every row, every check (CLI language D9, D11).
+    pub detail: bool,
     pub from: String,
     /// `gruntas verify --file`: a saved ledger export to verify offline.
     pub file: String,
@@ -118,6 +122,9 @@ pub struct Flags {
     /// `server stop --if-idle`: only when nothing uses it.
     #[cfg(feature = "harness")]
     pub if_idle: bool,
+    /// `doctor --fix`: repair this machine's server (D6).
+    #[cfg(feature = "harness")]
+    pub fix: bool,
     /// `server logs`: follow the log, and how many lines (`-n`).
     #[cfg(feature = "harness")]
     pub follow: bool,
@@ -499,6 +506,8 @@ impl Flags {
                     "quiet" => &mut self.quiet,
                     "help" => &mut self.help,
                     "version" => &mut self.version,
+                    "agents" => &mut self.agents,
+                    "detail" => &mut self.detail,
                     "dry-run" => &mut self.dry_run,
                     "yes" => &mut self.yes,
                     "no-network" => &mut self.no_network,
@@ -533,6 +542,8 @@ impl Flags {
                     "force" => &mut self.force,
                     #[cfg(feature = "harness")]
                     "if-idle" => &mut self.if_idle,
+                    #[cfg(feature = "harness")]
+                    "fix" => &mut self.fix,
                     #[cfg(feature = "harness")]
                     "follow" => &mut self.follow,
                     #[cfg(feature = "harness")]

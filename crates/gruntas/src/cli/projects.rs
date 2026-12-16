@@ -46,7 +46,7 @@ fn read(ctx: &Ctx) -> Result<Read, Error> {
     let store = match super::synced::keys(ctx) {
         Ok(k) => {
             match super::synced::signed(ctx, &k, "gruntas projects").and_then(|api| super::agents::read_ledger(ctx, &k, api)) {
-                Ok((_, (machines, unopened, notes), ledger)) => {
+                Ok((_, (machines, unopened, notes, _), ledger)) => {
                     for m in &machines {
                         let fresh = m.health == Health::Serving && super::agents::last_known(m, now).is_none();
                         let reported_at = m.live.as_ref().and_then(|l| l.head_received_at).or_else(|| m.board.published_at.parse().ok()).unwrap_or(m.received_at);

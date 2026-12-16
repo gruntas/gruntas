@@ -261,11 +261,11 @@ fn worktrees_default_starts_a_new_session_in_its_own_worktree_without_the_flag()
 #[test]
 fn wt6_help_lists_the_flag_and_sessions_keeps_its_own() {
     let b = Sandbox::new("help");
-    let o = b.gruntas_in(&b.repo(), &["--help"]);
+    let o = b.gruntas_in(&b.repo(), &["help", "flags"]);
     let help = String::from_utf8_lossy(&o.stdout);
     let lines: Vec<&str> = help.lines().filter(|l| l.contains("--worktree")).collect();
     assert_eq!(lines.len(), 1, "{help}");
-    assert!(lines[0].contains("start one in a worktree"), "{}", lines[0]);
+    assert!(help.contains("new git worktree"), "{help}");
     // `gruntas help flags` has it among the agent's flags, whole.
     let o = b.gruntas_in(&b.repo(), &["help", "flags"]);
     let flags = String::from_utf8_lossy(&o.stdout).split_whitespace().collect::<Vec<_>>().join(" ");

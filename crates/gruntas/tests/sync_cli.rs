@@ -764,7 +764,8 @@ fn on_tailscale(m: &mut Machine, status: serde_json::Value) {
 /// lists A — the machine of B's person that hosts a synced session — by
 /// its device list name, hosting, and reachable directly over the node A
 /// kept in the session's sealed index. A peer on the tailnet that is not
-/// on the device list, and B itself, which hosts nothing, are not listed.
+/// on the device list is not listed; B itself, which hosts nothing, is
+/// (Onboarding A's D15: every machine on the list), and never silent.
 /// With Tailscale down on B, A is listed still, not direct.
 #[test]
 fn r_net_4_hosts_lists_your_machines_that_host_with_no_tailscale_tags() {
@@ -789,8 +790,10 @@ fn r_net_4_hosts_lists_your_machines_that_host_with_no_tailscale_tags() {
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     let hosts = v["machines"].as_array().unwrap();
-    assert_eq!(hosts.len(), 1, "A alone: {v}");
+    assert_eq!(hosts.len(), 2, "A, and B itself: {v}");
+    assert!(hosts.iter().any(|h| h["thisMachine"] == true && h["silent"] == false), "{v}");
     let h = &hosts[0];
+    assert_eq!(h["silent"], false, "hosting, and online on the tailnet: {h}");
     assert_eq!((h["name"].as_str(), h["hosting"].as_bool(), h["online"].as_bool(), h["direct"].as_bool(), h["thisMachine"].as_bool(), h["sessions"].as_u64()), (Some("a-box"), Some(true), Some(true), Some(true), Some(false), Some(1)), "{h}");
     assert_eq!(h["dnsName"], "a-box.tail1.ts.net");
     // D7 (machine names, MN03): no chosen name, so it shows its Tailscale
@@ -800,8 +803,9 @@ fn r_net_4_hosts_lists_your_machines_that_host_with_no_tailscale_tags() {
     let human = b.command(&["hosts", "--format", "human"]).output().unwrap();
     let human = String::from_utf8_lossy(&human.stdout);
     // A's daemon may have announced A by now: its lines follow, indented.
-    assert!(human.lines().next().is_some_and(|l| l.starts_with("a-box  online  ")), "{human}");
-    assert!(human.lines().any(|l| l == "  hosting  reachable directly  1 session"), "{human}");
+    assert!(human.lines().any(|l| (l.starts_with("✓ ") || l.starts_with("! ")) && l.contains("a-box")), "{human}");
+    let shown = String::from_utf8_lossy(&b.command(&["machines", "show", "a-box", "--format", "human"]).output().unwrap().stdout).into_owned();
+    assert!(shown.contains("reachable directly") && shown.lines().any(|l| l.trim_start().starts_with("Hosts") && l.contains("1 session")), "{shown}");
 
     b.env = b_plain;
     let out = b.command(&["hosts", "--json"]).output().unwrap();
@@ -1062,7 +1066,7 @@ fn r_sync_1_a_machine_without_sync_makes_no_sync_call() {
     assert_eq!(seen, (0, 0), "no connection to the registry or the relay");
     assert!(log.contains("automatic sync is not set up here"), "the daemon's check ran: {log}");
     let err = String::from_utf8_lossy(&status.stderr);
-    assert!(!status.status.success() && err.contains("not_set_up") && err.contains("automatic sync is off until sync is set up here"), "{err}");
+    assert!(!status.status.success() && err.contains("not_set_up") && err.contains("Not set up on this machine"), "{err}");
 }
 
 /// R-SYNC-3 (ticket 95), failing closed in the daemon itself: on a machine
@@ -1137,13 +1141,11 @@ fn r_host_3_gruntas_hosts_shows_an_announced_host_online_with_no_tailscale() {
 
     let human = b.command(&["hosts", "--format", "human"]).stdin(Stdio::null()).output().unwrap();
     let human = String::from_utf8_lossy(&human.stdout);
-    let mut lines = human.lines().skip_while(|l| !l.starts_with("a  "));
-    assert!(lines.next().is_some_and(|l| l.starts_with("a  online  ")), "{human}");
-    // Hosting or not: its daemon's automatic sync may have taken the turn's session up.
-    assert!(lines.next().is_some_and(|l| l.contains("  Tailscale is not running here  ")), "{human}");
-    assert!(lines.next().is_some_and(|l| l.starts_with("  online · gruntas ")), "{human}");
-    assert!(human.contains("  ready: claude (") && human.contains("  directories: "), "{human}");
-    assert!(human.contains("\n  auto-upgrade: unsupported: "), "{human}");
+    // The table row; the rest of what it announced is `machines show`'s.
+    assert!(human.lines().any(|l| l.starts_with("✓ a ") || l.starts_with("! a ")), "{human}");
+    let shown = String::from_utf8_lossy(&b.command(&["machines", "show", "a", "--format", "human"]).stdin(Stdio::null()).output().unwrap().stdout).into_owned();
+    let has = |key: &str, part: &str| shown.lines().any(|l| l.trim_start().starts_with(key) && l.contains(part));
+    assert!(shown.contains("online") && has("Reach", "Tailscale is not running here") && has("Ready", "claude (") && has("Directories", "") && has("Upgrades", "unsupported: "), "{shown}");
 }
 
 /// A with sync set up, its repository trusted and its host daemon kept up
@@ -1199,7 +1201,7 @@ fn r_host_4_sync_new_starts_a_session_on_a_and_b_follows_it_live() {
     let (a, b, _serve) = serving(&w);
     let repo = a.repo.display().to_string();
     let mut view = Running::spawn(b.command(&["sync", "new", "--host", "A", "--cwd", &repo, "--json", "say hi"]));
-    view.said("the wait", |l| l == "gruntas: asked a to start the session — waiting for it (up to 10 s)…");
+    view.said("the wait", |l| l == "gruntas: asked a to start the session, waiting for it (up to 10 s)…");
     // A's next refresh takes the command up, within 10 s, and its
     // automatic sync the session; a loaded runner is given room for both.
     let started = view.heard_within("the turn", true, Duration::from_secs(45), |v| v["type"] == "turn.started");
@@ -1266,7 +1268,7 @@ fn r_ease_10_the_old_forms_stay_but_are_hidden() {
     let help = |args: &[&str]| String::from_utf8_lossy(&b.command(args).stdin(Stdio::null()).output().unwrap().stdout).into_owned();
     let (sessions, sync, all) = (help(&["help", "sessions"]), help(&["help", "sync"]), help(&["help", "--all"]));
     let has = |text: &str, usage: &str| text.lines().any(|l| l.trim_start().starts_with(usage));
-    assert!(has(&sessions, "attach <id>") && has(&sessions, "take <id>") && has(&sessions, "new --on"), "{sessions}");
+    assert!(has(&sessions, "attach ") && has(&sessions, "take ") && has(&sessions, "new "), "{sessions}");
     assert!(!sessions.contains("gruntas sessions sync") && !has(&sessions, "sync [--no-network]"), "{sessions}");
     assert!(!has(&sync, "sessions") && !has(&sync, "attach") && !has(&sync, "take") && !has(&sync, "new") && has(&sync, "status"), "{sync}");
     for old in ["sync sessions", "sync attach", "sync take", "sync new", "sessions sync"] {
@@ -1276,7 +1278,7 @@ fn r_ease_10_the_old_forms_stay_but_are_hidden() {
     for args in [&["sync", "sessions"][..], &["sync", "attach", "x"], &["sync", "take", "x"], &["sync", "new", "--host", "a", "--cwd", "/x", "hi"], &["sessions", "attach", "x"], &["sessions", "take", "x"], &["sessions", "new", "--on", "a", "--cwd", "/x", "hi"]] {
         let out = b.command(args).stdin(Stdio::null()).output().unwrap();
         let err = String::from_utf8_lossy(&out.stderr);
-        assert!(!err.contains("unknown command") && !err.contains("unknown flag"), "{args:?}: {err}");
+        assert!(!err.contains("No command called") && !err.contains("No flag called"), "{args:?}: {err}");
     }
 }
 
@@ -1326,7 +1328,7 @@ fn r_switch_4_a_model_a_cannot_run_is_refused_with_the_fix() {
     let (a, b, _serve) = serving(&w);
     let repo = a.repo.display().to_string();
     let err = sync_new_refused(&w, &b, &["--host", "a", "--cwd", &repo, "--model", "nope/x", "say hi"]);
-    assert!(err.contains("a can't run nope/x: it has no instance nope — its instances: "), "{err}");
+    assert!(err.contains("a can't run nope/x: it has no instance nope: its instances: "), "{err}");
     let h = a_as_b_sees_it(&b, &a, |h| h["announced"] == true);
     let unready = h["instances"].as_array().unwrap().iter().find(|i| i["ready"] == false && i["fix"].is_string()).cloned().unwrap_or_else(|| panic!("A announces an instance that is not ready: {h}"));
     let (name, fix) = (unready["name"].as_str().unwrap(), unready["fix"].as_str().unwrap());
@@ -1747,7 +1749,7 @@ fn alloc_03_gruntas_machines_lists_each_machine_and_hosts_is_its_alias() {
     };
     assert_eq!(shape(&["hosts", "--json"]), shape(&["machines", "--json"]), "gruntas machines is gruntas machines");
     let human = String::from_utf8_lossy(&b.command(&["machines", "--format", "human"]).stdin(Stdio::null()).output().unwrap().stdout).into_owned();
-    assert!(human.lines().any(|l| l.starts_with("a ") && l.contains("accepting")) && human.contains("ready"), "{human}");
+    assert!(human.lines().any(|l| l.starts_with("✓ a ")) && human.contains("ready"), "{human}");
 }
 
 /// MN04 (the machine names spec, R-NAME-7, D8, D11): B, a person at its
@@ -1829,7 +1831,7 @@ fn r_srv_8_a_machine_on_battery_is_announced_so_and_takes_no_task() {
     let row = machines_row(&b, "a", |m| m["online"] == true && m["notAcceptingReason"] == "on_battery");
     assert_eq!((&row["accepting"], &row["here"]), (&serde_json::json!(false), &serde_json::json!("on battery — it takes work again on mains power")), "{row}");
     let human = String::from_utf8_lossy(&b.command(&["machines", "--format", "human"]).stdin(Stdio::null()).output().unwrap().stdout).into_owned();
-    assert!(human.contains("not accepting: on battery") && human.contains("a  on battery — it takes work again on mains power") && !human.contains("accept on"), "{human}");
+    assert!(human.contains("a takes no work: on battery") && !human.contains("accept on"), "{human}");
     let mut mcp = Mcp::start(&b);
     let (said, err, machines) = mcp.call("gruntas_machines", serde_json::json!({}));
     assert!(!err, "{said}");

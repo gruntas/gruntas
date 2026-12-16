@@ -1,0 +1,5 @@
+$ gruntas device
+✗ No command called device
+
+→ To add a machine:
+    gruntas machines add

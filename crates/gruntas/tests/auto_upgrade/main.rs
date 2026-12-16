@@ -22,6 +22,8 @@
 #![cfg(all(feature = "harness", unix))]
 
 mod check;
+#[path = "../common/device_list.rs"]
+mod device_list;
 mod contract;
 mod daemon;
 mod end_to_end;

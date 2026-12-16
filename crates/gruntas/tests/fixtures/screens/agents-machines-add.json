@@ -1,0 +1,75 @@
+{
+  "command": "machines add",
+  "usage": "gruntas machines add [<host>]",
+  "summary": "Add a machine over ssh, or show a code that adds one",
+  "args": [
+    {
+      "name": "host",
+      "summary": "Add the machine at this ssh host (an alias or user@host), over your ssh, with no code",
+      "required": false
+    }
+  ],
+  "flags": [],
+  "global_flags": [
+    "workspace",
+    "dev",
+    "format",
+    "json",
+    "quiet",
+    "jq",
+    "help",
+    "version",
+    "agents"
+  ],
+  "questions": [
+    {
+      "id": "host",
+      "kind": "text",
+      "message": "Which machine should be added?",
+      "safe_to_default": false,
+      "flag": "<host>",
+      "answered_by": "flag"
+    }
+  ],
+  "notes": [
+    "With a host it installs over ssh, from a person's terminal or an attended agent session.",
+    "With no host, an attended agent is asked for one (needs_answer); at a terminal it shows a code for the new machine.",
+    "Never type a code you were not given by the person."
+  ],
+  "errors": [
+    {
+      "error": "needs_answer",
+      "retryable": false,
+      "exit": 1
+    },
+    {
+      "error": "needs_a_person",
+      "retryable": false,
+      "exit": 1
+    },
+    {
+      "error": "ssh_failed",
+      "retryable": false,
+      "exit": 1
+    },
+    {
+      "error": "ssh_unreachable",
+      "retryable": false,
+      "exit": 1
+    },
+    {
+      "error": "ssh_host_unknown",
+      "retryable": false,
+      "exit": 1
+    },
+    {
+      "error": "confirmation_required",
+      "retryable": false,
+      "exit": 1
+    }
+  ],
+  "exit": {
+    "0": "it worked",
+    "1": "wrong usage, a question with no answer (needs_answer), or a failure of its own"
+  }
+}

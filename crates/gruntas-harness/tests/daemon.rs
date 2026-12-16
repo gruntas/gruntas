@@ -108,7 +108,7 @@ impl Home {
                     session: Default::default(),
                 })
             });
-            server::run_to_end(server::Options { socket, idle, gruntas_version: version, kick, turns: hooks.turns, bridged: hooks.bridged, introductions: hooks.introductions, service_start: hooks.service_start, upgrade: hooks.upgrade, ..Default::default() }, factory)
+            server::run_to_end(server::Options { socket, idle, gruntas_version: version, kick, turns: hooks.turns, bridged: hooks.bridged, introductions: hooks.introductions, service_start: hooks.service_start, upgrade: hooks.upgrade, bound: hooks.bound, ..Default::default() }, factory)
         });
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while std::os::unix::net::UnixStream::connect(self.socket()).is_err() {
@@ -153,6 +153,8 @@ struct Hooks {
     service_start: Option<Vec<String>>,
     /// Auto-upgrade's hook points.
     upgrade: Option<daemon::upgrade::Options>,
+    /// Called once the socket is bound.
+    bound: Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl Drop for Home {
@@ -338,6 +340,33 @@ fn r_srv_7_a_daemon_told_to_stay_reads_started_with_or_without_an_idle_window() 
         });
         daemon.join().unwrap().unwrap();
     }
+}
+
+/// R-ONB2-4: `bound` is called once the socket is the daemon's, and never
+/// by one that finds another already listening — so that one leaves the
+/// serving daemon's `server.json` alone.
+#[test]
+fn r_onb2_4_only_the_daemon_that_binds_says_it_started() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let home = Home::new("bound", None);
+    let (first, second) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+    let said = first.clone();
+    let daemon = home.serve_hooked("test", None, None, Hooks { bound: Some(Box::new(move || said.store(true, Ordering::SeqCst))), ..Default::default() });
+    let rt = rt();
+    let c = rt.block_on(async {
+        let c = home.client().await;
+        c.status().await.unwrap();
+        c
+    });
+    assert!(first.load(Ordering::SeqCst), "the daemon serving said so before it served");
+    let said = second.clone();
+    let factory: server::Factory = Box::new(|_, _| Err(gruntas_harness::engine::EngineError::new("no_sessions", "this test runs none")));
+    let lost = server::run_to_end(server::Options { socket: home.socket(), idle: None, gruntas_version: "test".into(), bound: Some(Box::new(move || said.store(true, Ordering::SeqCst))), ..Default::default() }, factory);
+    assert!(lost.is_err_and(|e| e.contains("already listens")));
+    assert!(!second.load(Ordering::SeqCst), "one that never served says nothing");
+    rt.block_on(async { c.stop(false).await.unwrap() });
+    drop(rt);
+    daemon.join().unwrap().unwrap();
 }
 
 #[test]

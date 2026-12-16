@@ -694,7 +694,7 @@ impl Registry {
             return Ok(api.clone());
         }
         let o = self.c.announce.as_ref().ok_or("sync is not set up on this machine")?;
-        let a = (o.keys)(false).map_err(|(code, _)| code)?;
+        let a = (o.keys)(false).map_err(|r| r.code)?;
         *held = Some((Instant::now(), a.api.clone()));
         Ok(a.api)
     }

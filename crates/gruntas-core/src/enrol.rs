@@ -169,25 +169,38 @@ pub fn open_challenge(sealed: &[u8], device: &DeviceKey, a_device: DeviceId, a_n
     <[u8; CHALLENGE]>::try_from(&plain[..]).ok()
 }
 
-/// The name B is listed under: its own, or, when it reads like a listed
-/// device's other than B's, the first of `name 2`, `name 3`… that does not,
-/// the name cut on a character boundary so the suffix fits. None only when
-/// a hundred are taken.
-pub fn final_name(name: &str, b_device: DeviceId, listed: &[(DeviceId, String)]) -> Option<String> {
+/// The name B is listed under (Onboarding A's D4): its own, or, when it
+/// reads like a name the signer knows for a device other than B (`listed`:
+/// the list's names, and any the person gave their machines), the first of
+/// `name-2`, `name-3`… that does not, or `name (2)`, `name (3)`… for a
+/// browser (D22), the name cut on a character boundary so the suffix fits.
+/// Every join path signs B on under it, in place of refusing the name. None
+/// only when a hundred are taken.
+pub fn final_name(kind: Kind, name: &str, b_device: DeviceId, listed: &[(DeviceId, String)]) -> Option<String> {
     let taken = |n: &str| listed.iter().any(|(id, l)| *id != b_device && confusable_names(l, n));
     if !taken(name) {
         return Some(name.to_owned());
     }
-    (2..100).map(|i| suffixed(name, i)).find(|n| !taken(n))
+    (2..100).map(|i| suffixed(kind, name, i)).find(|n| !taken(n))
 }
 
-fn suffixed(name: &str, i: u32) -> String {
-    let suffix = format!(" {i}");
+/// Whether `listed` is a name `final_name` could give a device of `kind`
+/// that proposed `proposed`: the name itself, or it with its kind's suffix.
+/// What a new device holds its own entry to: the signer picks the suffix,
+/// never another name.
+pub fn final_of(kind: Kind, proposed: &str, listed: &str) -> bool {
+    listed == proposed || (2..100).any(|i| suffixed(kind, proposed, i) == listed)
+}
+
+/// A machine's name is typed, so its suffix is too (`studio-2`); a browser's
+/// is only read (`Chrome on macOS (2)`).
+fn suffixed(kind: Kind, name: &str, i: u32) -> String {
+    let suffix = if kind == Kind::Browser { format!(" ({i})") } else { format!("-{i}") };
     let mut end = name.len().min(MAX_NAME - suffix.len());
     while !name.is_char_boundary(end) {
         end -= 1;
     }
-    format!("{}{suffix}", name[..end].trim_end())
+    format!("{}{suffix}", name[..end].trim_end_matches(|c: char| c.is_whitespace() || c == '-'))
 }
 
 // ------------------------------------------------------------------ A
@@ -219,7 +232,7 @@ pub fn accept(hello: &Message, a_device: DeviceId, user_id: &str, listed: &[(Dev
     if !printable(name, MAX_NAME) || !printable(os, MAX_OS) {
         return Err(failed("the new machine's name or OS has characters gruntas refuses, or is empty or too long"));
     }
-    let name = final_name(name, device.id(), listed).ok_or_else(|| failed("the new machine's name reads like a listed device's, and no suffix fits"))?;
+    let name = final_name(Kind::Device, name, device.id(), listed).ok_or_else(|| failed("the new machine's name reads like a listed device's, and no suffix fits"))?;
     let (a_nonce, challenge) = (e2e::random::<NONCE>(), e2e::random::<CHALLENGE>());
     let sealed = seal_challenge(&challenge, &device, a_device, &a_nonce)?;
     let b = NewDevice { kind: Kind::Device, device, signing, name: name.clone(), os: os.clone() };

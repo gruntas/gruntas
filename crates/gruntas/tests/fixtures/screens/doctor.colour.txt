@@ -1,0 +1,11 @@
+$ gruntas doctor
+primevise-arch [2m·[0m gruntas 2026.12.26
+
+[31m✗[0m ~/code/app is not trusted
+[33m![0m Installed, but not running
+[33m![0m 5 Claude accounts can read ~/.gruntas
+[32m✓[0m 10 other checks passed
+[2m  In full: gruntas doctor --detail[0m
+
+[1m→[0m Fix it:
+    [1mgruntas trust[0m

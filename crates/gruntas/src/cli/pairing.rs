@@ -475,12 +475,14 @@ fn seal_reply(ctx: &mut Ctx, client: &Client, id: &str, a: PairA, (chain, mut al
         fail("pairing_failed", "the new device's confirmation did not check — the code was wrong, or someone else tried it; nothing was added. Run `gruntas machines add` again for a new code")
     })?;
     let new = confirmed.device().clone();
-    let (name, os) = (printable(&new.name), printable(&new.os));
-    // Before the person is asked: a name that reads like a listed device's
-    // is the new machine's to change, and the pairing ends here.
-    if let Some(d) = chain.devices().iter().find(|d| gruntas_client::device_chain::confusable_names(&d.name, &new.name)) {
-        return Err(fail("device_name_taken", format!("the new device calls itself '{name}', which reads like '{}' already on your devices — nothing was added. Rename the new device, then run `gruntas` on it again, and here run `gruntas machines add` again", printable(&d.name))));
-    }
+    // A device whose name reads like a listed one's is signed on with a
+    // suffix: a machine's `-2`, `-3`… (Onboarding A's D4), a browser's
+    // ` (2)`, ` (3)`… (D22), as a browser can't be renamed. The question
+    // below names it as it will be listed.
+    let listed: Vec<(DeviceId, String)> = chain.devices().iter().map(|d| (d.id(), d.name.clone())).collect();
+    let listed_as = gruntas_client::enrol::final_name(new.kind, &new.name, new.id(), &listed)
+        .ok_or_else(|| fail("device_name_taken", format!("a hundred devices on your list are already called '{}' — nothing was added. Remove the ones you no longer use with `gruntas machines remove <name>`, then pair again", printable(&new.name))))?;
+    let (name, os) = (printable(&listed_as), printable(&new.os));
     if tg.is_some() && new.kind != Kind::Browser {
         return Err(fail("pairing_failed", "a machine, not the Mini App, answered the Telegram pairing — nothing was added. Run `gruntas telegram` again for a new code"));
     }
@@ -499,7 +501,7 @@ fn seal_reply(ctx: &mut Ctx, client: &Client, id: &str, a: PairA, (chain, mut al
     if interrupted() {
         return Err(a_failed(None));
     }
-    let subject = Subject { kind: new.kind, name: new.name.clone(), os: new.os.clone(), device: new.device, signing: new.signing };
+    let subject = Subject { kind: new.kind, name: listed_as, os: new.os.clone(), device: new.device, signing: new.signing };
     let (next, batch) = chain.batch(keys.newest(), vec![Change::Add(subject)], device.id(), signing, now()).map_err(|e| fail("device_list_refused", e.0))?;
     let wrapped = batch.wraps.iter().find(|(d, _)| *d == new.id()).map(|(_, w)| w.clone()).ok_or_else(|| fail("device_list_refused", "the new device's entry carried no wrap for it"))?;
     all.extend(batch.entries.iter().cloned());

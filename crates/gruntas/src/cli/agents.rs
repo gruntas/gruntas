@@ -69,8 +69,9 @@ pub(crate) struct Machine {
 pub(crate) type Unopened = (String, String, String);
 
 /// What a read saw: the machines, the devices whose board did not open,
-/// and what was said of the read as a whole.
-pub(crate) type Seen = (Vec<Machine>, Vec<Unopened>, Vec<String>);
+/// what was said of the read as a whole, and a line for each other machine
+/// on the list that isn't seen (Onboarding A's D15, `silent`).
+pub(crate) type Seen = (Vec<Machine>, Vec<Unopened>, Vec<String>, Vec<String>);
 
 /// Every machine's sessions, read from the central store where it
 /// publishes there and through its board where not (`status_store::read`,
@@ -91,9 +92,9 @@ pub(crate) fn read_ledger(ctx: &Ctx, k: &Keys, api: Client) -> Result<(Client, S
     let mut machines = Vec::new();
     let mut unopened = Vec::new();
     let cache = super::chain::home(ctx).ok().map(|h| h.join(status_store::CACHE_FILE));
-    let reading = status_store::read(&status_store::Reader { api: &api, keys: &k.user, chain: &k.chain, cache: cache.as_deref() })?;
+    let mut reading = status_store::read(&status_store::Reader { api: &api, keys: &k.user, chain: &k.chain, cache: cache.as_deref() })?;
     let named = super::synced::named(ctx, k, &api);
-    for r in reading.machines {
+    for r in std::mem::take(&mut reading.machines) {
         let (name, handle) = named.view(&r.device).map_or_else(|| (name_of(k, &r.device), None), |v| (printable(&v.name), v.handle.clone()));
         let health = match &r.live {
             Some(l) => if l.fresh { Health::Serving } else { Health::Unknown },
@@ -108,7 +109,36 @@ pub(crate) fn read_ledger(ctx: &Ctx, k: &Keys, api: Client) -> Result<(Client, S
         }
     }
     machines.sort_by(|a, b| a.name.cmp(&b.name).then(a.device.cmp(&b.device)));
-    Ok((api, (machines, unopened, reading.notes), reading.ledger))
+    let silent = silent(k, &named, &machines, &unopened, &reading);
+    Ok((api, (machines, unopened, reading.notes, silent), reading.ledger))
+}
+
+/// D15's line for each other machine on the list (browsers, phones and the
+/// recovery kit are no machines) that isn't seen: no live board or head of
+/// its in the store, no live presence, and not announced asleep (`gruntas
+/// machines` says that one). None when the read did not speak for every
+/// machine (its notes say why), so an unreachable registry never reads as
+/// every machine stopped.
+fn silent(k: &Keys, named: &gruntas_harness::sync::machine_names::Named, machines: &[Machine], unopened: &[Unopened], reading: &status_store::Reading) -> Vec<String> {
+    use gruntas_client::device_chain::Kind;
+    if !reading.notes.is_empty() {
+        return Vec::new();
+    }
+    let seen = |id: &str| {
+        machines.iter().any(|m| m.device.eq_ignore_ascii_case(id) && m.health == Health::Serving) || unopened.iter().any(|(d, ..)| d.eq_ignore_ascii_case(id)) || reading.present.iter().any(|d| d.eq_ignore_ascii_case(id))
+    };
+    k.chain
+        .devices()
+        .iter()
+        .filter(|d| d.kind == Kind::Device && d.id() != k.device)
+        .map(|d| d.id().to_string())
+        .filter(|id| !seen(id))
+        .map(|id| match named.view(&id) {
+            Some(v) => super::synced::silent_line(&gruntas_harness::sync::machine_names::label(&v), &v.name),
+            None => super::synced::silent_line(&name_of(k, &id), &name_of(k, &id)),
+        })
+        .map(|l| printable(&l))
+        .collect()
 }
 
 impl Machine {
@@ -205,6 +235,9 @@ pub(crate) struct BoardRead {
     /// What to tell the person about the read: this machine's daemon not
     /// running, the store not answering.
     pub(crate) attention: Vec<String>,
+    /// D15: signed in, its daemon answering, and the person's other
+    /// machines don't see this one: why (`health::not_visible`).
+    pub(crate) not_visible: Option<String>,
 }
 
 /// The board as of now (W1 D4): this machine's sessions from its daemon,
@@ -227,8 +260,8 @@ pub(crate) fn read_board(ctx: &Ctx, only: Option<&[String]>, deadline: Option<st
         Err(e) => return Err(e),
     };
     let mut attention = Vec::new();
-    let (machines, unopened, notes) = match &k {
-        None => (Vec::new(), Vec::new(), Vec::new()),
+    let (machines, unopened, notes, silent) = match &k {
+        None => (Vec::new(), Vec::new(), Vec::new(), Vec::new()),
         Some(k) => match signed(ctx, k, "gruntas status").map(|api| match deadline {
             Some(d) => api.deadline(d),
             None => api,
@@ -236,7 +269,7 @@ pub(crate) fn read_board(ctx: &Ctx, only: Option<&[String]>, deadline: Option<st
             Ok((_, seen)) => seen,
             Err(e) => {
                 attention.push(format!("your other machines can't be read now: {}", printable(e.body.get("message").and_then(Value::as_str).unwrap_or(&e.code()))));
-                (Vec::new(), Vec::new(), Vec::new())
+                (Vec::new(), Vec::new(), Vec::new(), Vec::new())
             }
         },
     };
@@ -246,7 +279,13 @@ pub(crate) fn read_board(ctx: &Ctx, only: Option<&[String]>, deadline: Option<st
         Ok(socket) => gruntas_harness::board::DaemonRead { socket, machine_name: this_name.clone() }.read(now),
         Err(e) => gruntas_harness::board::Local { machine_name: this_name.clone(), sessions: Vec::new(), attention: vec![printable(&e)] },
     };
+    // Its daemon answers (`NOT_SERVING` says when not).
+    let answers = !local.attention.iter().any(|a| a == gruntas_harness::board::NOT_SERVING);
     attention.extend(local.attention);
+    // D15: the person's other machines that joined and aren't seen.
+    attention.extend(silent);
+    // D15: signed in, and the person's other machines don't see this one.
+    let not_visible = if k.is_some() && answers { super::health::not_visible(ctx, now.as_millisecond()) } else { None };
     let registered: Vec<String> = local.sessions.iter().map(|s| s.id.clone()).chain(machines.iter().flat_map(|m| m.board.sessions.iter().cloned())).collect();
     let discovered = discovery(ctx, &this_name).discover(&registered, now);
     // A machine whose presence lapsed is "last known", and nothing of it
@@ -269,7 +308,7 @@ pub(crate) fn read_board(ctx: &Ctx, only: Option<&[String]>, deadline: Option<st
         })
         .collect();
     let sessions = merge(local.sessions, discovered, remote, this_device.as_deref(), &this_name);
-    let mut b = BoardRead { view: sort(&[], Scope { project: None, this_machine_only: k.is_none() }, now), sessions, now, this_name, signed_in: k.is_some(), machines, unopened, notes, attention };
+    let mut b = BoardRead { view: sort(&[], Scope { project: None, this_machine_only: k.is_none() }, now), sessions, now, this_name, signed_in: k.is_some(), machines, unopened, notes, attention, not_visible };
     b.only(only);
     Ok(b)
 }
@@ -346,25 +385,11 @@ fn test_processes(ctx: &Ctx) -> Option<Vec<gruntas_harness::board::Process>> {
     )
 }
 
-/// The board's first line (R-BRD-3): this machine alone before sign-in,
-/// every machine and agent after.
-pub(crate) fn board_header(b: &BoardRead) -> String {
-    if b.signed_in {
-        let machines = b.machines.len().max(1);
-        let plural = |n: usize, one: &str| if n == 1 { format!("{n} {one}") } else { format!("{n} {one}s") };
-        format!("gruntas · {} · {}", plural(machines, "machine"), plural(b.view.len(), "agent"))
-    } else {
-        format!("gruntas · {} · this machine only", gruntas_client::board::sanitise(&b.this_name, 64))
-    }
-}
-
-/// `gruntas status --watch` (W1 R-BRD-8): the board, live, at a terminal of
-/// at least `watch::MIN_SIZE`; else one line saying so, before anything is
-/// read. `asked` and `here` name the project as `agents` does; each read
-/// gives the registry 1.5 s, and the first is the first frame.
-fn watch(ctx: &Ctx, asked: Option<&String>, here: Option<&String>) -> Result<(), Error> {
-    let size = ratatui::crossterm::terminal::size().unwrap_or((0, 0));
-    if let Some(why) = super::watch::refusal(ctx.format == Format::Human, ctx.io.tty, ctx.io.stdin_tty, size) {
+/// `gruntas status --watch` (CLI language D9): the same screen, read and
+/// drawn again every two seconds, reading no keys; off a terminal, one line
+/// saying so, before anything is read. Each read gives the registry 1.5 s.
+fn watch(ctx: &mut Ctx, asked: Option<&String>, here: Option<&String>) -> Result<(), Error> {
+    if let Some(why) = super::watch::refusal(ctx.format == Format::Human, ctx.io.tty) {
         return Err(fail("no_terminal", why));
     }
     let deadline = Some(std::time::Duration::from_millis(1500));
@@ -375,36 +400,89 @@ fn watch(ctx: &Ctx, asked: Option<&String>, here: Option<&String>) -> Result<(),
     };
     let only = named.as_ref().map(|k| k.origins.clone());
     let shown = named.as_ref().map(|k| k.shown());
+    let (colour, detail) = (ctx.colour, ctx.f.detail);
+    let frames = ctx.env("GRUNTAS_TEST_WATCH_FRAMES").parse::<usize>().ok().filter(|_| cfg!(debug_assertions));
     let mut first = Some(first);
     let read = || -> super::watch::Read {
         let mut b = match first.take() {
             Some(b) => b,
-            None => read_board(ctx, None, deadline).map_err(|e| format!("the board can't be read now: {}", e.fix()))?,
+            None => read_board(ctx, None, deadline).map_err(|e| format!("The board can't be read now: {}", e.fix()))?,
         };
         b.view.scope.project.clone_from(&shown);
         b.only(only.as_deref());
-        let mut header = vec![board_header(&b)];
-        if let Some(p) = &shown {
-            header[0] += &format!(" · showing {p}");
+        // What plain `status` says under the screen: machines not read.
+        let mut lines = screen(&b, shown.as_deref(), detail, colour);
+        let under: Vec<String> = b.unopened.iter().map(|(_, name, e)| format!("{}'s status board does not open here: {}", printable(name), printable(e))).chain(said(&b.machines, &b.notes)).collect();
+        for u in under {
+            lines.extend(crate::output::ui::wrap(&u, 72, &format!("{} ", crate::output::ui::Glyph::Warn.paint(colour)), "  "));
         }
-        header.extend(b.attention.iter().take(2).cloned());
-        let empty = match (&shown, b.signed_in) {
-            (Some(p), _) => format!("No agents on {p} yet."),
-            (None, false) => super::board::EMPTY_HERE.to_string(),
-            (None, true) => super::board::EMPTY_ANYWHERE.to_string(),
-        };
-        Ok((header, b.view, empty))
+        Ok(lines)
     };
-    super::watch::run(read).map_err(|e| fail("terminal_failed", format!("the live board stopped: {e}")))
+    let mut out = std::io::stdout();
+    let rows = || crossterm::terminal::size().map_or((80, 24), |(c, r)| (usize::from(c), usize::from(r)));
+    super::watch::run(&mut out, read, rows, colour, frames).map_err(|e| fail("terminal_failed", format!("the board stopped: {e}")))
+}
+
+/// `gruntas status`'s screen (CLI language D9): line 1 the count of
+/// sessions and machines, what is not visible and what to know as `!`
+/// lines, the groups, and `→ gruntas status --detail` when rows were left
+/// out.
+pub(crate) fn screen(b: &BoardRead, project: Option<&str>, detail: bool, colour: bool) -> Vec<String> {
+    screen_lines(&b.view, b.machines.len(), b.not_visible.as_deref(), &b.attention, b.signed_in, project, detail, colour)
+}
+
+/// The screen from what was read: pure, so it is a golden.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn screen_lines(view: &gruntas_client::board::View, machines: usize, not_visible: Option<&str>, attention: &[String], signed_in: bool, project: Option<&str>, detail: bool, colour: bool) -> Vec<String> {
+    use crate::output::ui::Glyph;
+    use gruntas_client::board::sanitise;
+    let machines = machines.max(1);
+    let mut head = super::board::status_head(view, machines, colour);
+    if let Some(p) = project {
+        head = crate::output::ui::facts(colour, &[head, format!("showing {}", sanitise(p, 30))]);
+    }
+    // D15 (onboarding): unseen by the person's other machines leads, with
+    // its fix, before anything else.
+    let mut lines: Vec<String> = match not_visible {
+        Some(why) => [super::health::not_visible_lead(&sanitise(why, 200)), vec![String::new()]].concat(),
+        None => Vec::new(),
+    };
+    lines.push(head);
+    if project.is_some() {
+        lines.push(crate::output::paint(colour, crate::output::DIM, "gruntas status --all for every project"));
+    }
+    let warn = |s: &str| crate::output::ui::wrap(&sanitise(s, 400), 72, &format!("{} ", Glyph::Warn.paint(colour)), "  ");
+    lines.extend(attention.iter().flat_map(|a| warn(a)));
+    lines.push(String::new());
+    if view.is_empty() {
+        lines.push(match (project, signed_in) {
+            (Some(p), _) => format!("No sessions on {} yet.", sanitise(p, 40)),
+            (None, false) => "No sessions on this machine yet. Start Claude Code or Codex.".to_string(),
+            (None, true) => "No sessions on your machines yet. Start Claude Code or Codex.".to_string(),
+        });
+    }
+    lines.extend(super::board::status_groups(view, detail, colour));
+    if !signed_in {
+        lines.push(String::new());
+        lines.push(crate::output::paint(colour, crate::output::DIM, "Only this machine. See your others: gruntas login"));
+    }
+    let left_out = view.groups.iter().any(|g| matches!(g.group, gruntas_client::board::Group::NeedsYou | gruntas_client::board::Group::Ready | gruntas_client::board::Group::Failed) && g.count > super::board::STATUS_ROWS)
+        || view.groups.iter().any(|g| matches!(g.group, gruntas_client::board::Group::Running | gruntas_client::board::Group::Quiet) && g.count > 0);
+    // One next action: being unseen says its own fix, above.
+    if not_visible.is_none() && !detail && left_out {
+        lines.push(String::new());
+        lines.extend(crate::output::ui::hint_lines(colour, "Show every row", "gruntas status --detail"));
+    }
+    lines
 }
 
 /// `gruntas status [project]` (W1 R-BRD-1): the board.
 pub(super) fn agents(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let asked = match args {
         [] => None,
-        [_] if ctx.f.all => return Err(fail("bad_args", "`gruntas status` takes a project or --all, not both")),
+        [_] if ctx.f.all => return Err(fail("bad_args", "gruntas status takes a project or --all, not both")),
         [p] => Some(p.clone()),
-        _ => return Err(fail("bad_args", "`gruntas status` takes at most one project, e.g. gruntas status gruntas")),
+        _ => return Err(fail("bad_args", "gruntas status takes at most one project, e.g. gruntas status gruntas")),
     };
     // Inside a repository, its project (D18); --all, every one.
     let here = match &asked {
@@ -446,7 +524,7 @@ pub(super) fn agents(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let assistant = if asked.is_none() { super::assistant::status_line(ctx) } else { None };
     let said = said(&b.machines, &b.notes);
     if ctx.format != Format::Human {
-        let mut data = json!({"projects": tree, "unopened": unopened_json, "said": said, "assistant": assistant.map(|(_, v)| v), "joined": joined, "board": b.view, "attention": b.attention});
+        let mut data = json!({"projects": tree, "unopened": unopened_json, "said": said, "assistant": assistant.map(|(_, v)| v), "joined": joined, "board": b.view, "attention": b.attention, "notVisible": b.not_visible});
         if let Some(k) = defaulted {
             data["defaulted"] = super::default_json(k);
         }
@@ -455,39 +533,20 @@ pub(super) fn agents(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     }
     let colour = ctx.colour;
     let out = &mut *ctx.io.stdout;
-    // Inside a repository the board's first line names its project (D1).
-    if let Some(k) = defaulted {
-        let _ = writeln!(out, "showing {} · gruntas status --all for every project", gruntas_client::board::sanitise(&k.shown(), 80));
-    }
-    let _ = writeln!(out, "{}", board_header(&b));
-    let _ = writeln!(out);
-    if b.view.is_empty() {
-        let empty = match (&named, b.signed_in) {
-            (Some(k), _) => format!("No agents on {} yet.", gruntas_client::board::sanitise(&k.shown(), 80)),
-            (None, false) => super::board::EMPTY_HERE.to_string(),
-            (None, true) => super::board::EMPTY_ANYWHERE.to_string(),
-        };
-        let _ = writeln!(out, "{empty}");
-    }
-    for line in super::board::full(&b.view, colour) {
+    let shown = named.as_ref().map(|k| k.shown());
+    let _ = defaulted;
+    for line in screen(&b, shown.as_deref(), ctx.f.detail, colour) {
         let _ = writeln!(out, "{line}");
     }
     // Sessions whose remote can't be chosen: the fix (projects D4).
     if b.view.groups.iter().flat_map(|g| &g.rows).any(|r| r.project.as_deref() == Some(gruntas_client::project::UNRESOLVED)) {
         let _ = writeln!(out, "{}", project_heading(gruntas_client::project::UNRESOLVED));
     }
-    for line in &b.attention {
-        let _ = writeln!(out, "{}", gruntas_client::board::sanitise(line, 200));
-    }
     for (_, name, e) in &b.unopened {
-        let _ = writeln!(out, "{}'s status board does not open here: {}", printable(name), printable(e));
+        let _ = writeln!(out, "! {}'s status board does not open here: {}", printable(name), printable(e));
     }
     for line in &said {
         let _ = writeln!(out, "{line}");
-    }
-    if !b.signed_in {
-        let _ = writeln!(out);
-        let _ = writeln!(out, "{}", super::board::SIGN_IN_FOOTER);
     }
     if let Some((line, _)) = assistant {
         let _ = writeln!(out, "{line}");
@@ -504,7 +563,7 @@ pub(super) fn agents(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
 /// said under the board when it shows any.
 fn project_heading(project: &str) -> String {
     match project {
-        gruntas_client::project::UNRESOLVED => format!("{} — pick a remote: gruntas project remote <name>", gruntas_client::project::UNRESOLVED),
+        gruntas_client::project::UNRESOLVED => format!("{}, pick a remote: gruntas project remote <name>", gruntas_client::project::UNRESOLVED),
         p => printable(p),
     }
 }
@@ -675,8 +734,8 @@ fn holder<'a>(machines: &'a [Machine], target: &str, none: &str) -> Result<(&'a 
     }
     let (m, s) = match found[..] {
         [one] => one,
-        [] => return Err(fail("no_agent", format!("{none} '{}' — gruntas machines and gruntas status list them", printable(target)))),
-        _ => return Err(fail("ambiguous_session", format!("'{}' names more than one session — give more of its id", printable(target)))),
+        [] => return Err(crate::output::errors::nothing_called(none, &printable(target))),
+        _ => return Err(fail("ambiguous_session", format!("'{}' names more than one session: give more of its id", printable(target)))),
     };
     let d = gruntas_client::e2e::DeviceId::parse(&m.device).ok_or_else(|| fail("bad_board", "a board names no device id"))?;
     Ok((m, s, d))
@@ -690,10 +749,10 @@ pub fn ask_holder(session: &str, command: impl FnOnce(String) -> HostCommand) ->
     use gruntas_harness::sync::god;
     super::host::own_ctx(&super::flags::Flags::default(), |ctx| {
         let k = keys(ctx)?;
-        let (_, (machines, _, _)) = read(ctx, &k, "the god agent")?;
+        let (_, (machines, ..)) = read(ctx, &k, "the god agent")?;
         let (m, s, device) = holder(&machines, session, "no session")?;
         if m.health != Health::Serving {
-            return Err(fail("machine_unknown", format!("{} is UNKNOWN: its presence lapsed, so it was not asked — start the server there: gruntas server install", m.shown())));
+            return Err(crate::output::errors::machine_silent(&m.shown(), "so it was not asked"));
         }
         let a = super::synced::announcer(ctx, false)?;
         let answer = god::ask(&a, &device, &m.shown(), &command(s.clone()), god::ASK_WAIT).map_err(|(code, why)| fail(&code, why))?;
@@ -704,7 +763,7 @@ pub fn ask_holder(session: &str, command: impl FnOnce(String) -> HostCommand) ->
 /// `gruntas ping <machine|session>`.
 pub(super) fn ping(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let [target] = args else {
-        return Err(fail("bad_args", "`gruntas ping` takes one machine or session, e.g. gruntas ping laptop — gruntas machines and gruntas status list them"));
+        return Err(fail("bad_args", "gruntas ping takes one machine or session, e.g. gruntas ping laptop: gruntas machines and gruntas status list them"));
     };
     let k = keys(ctx)?;
     // A machine by what it answers to (D8) or its id, else a session on
@@ -714,7 +773,7 @@ pub(super) fn ping(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let (api, device, session) = match find_device(&k.chain, &named, target) {
         Ok(Some(d)) => (api, d.id(), None),
         Ok(None) => {
-            let (api, (machines, _, _)) = read(ctx, &k, "gruntas ping")?;
+            let (api, (machines, ..)) = read(ctx, &k, "gruntas ping")?;
             // Neither a machine nor a session: D8's refusal, listing what
             // the machines answer to.
             let (_, s, d) = holder(&machines, target, "no machine or session").map_err(|e| match named.resolve(target) {
@@ -735,7 +794,7 @@ pub(super) fn ping(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let presence = presences.iter().find(|p| p.device.eq_ignore_ascii_case(&device.to_string()));
     if !presence.is_some_and(|p| p.online) {
         let seen = presence.map_or_else(|| "not announced now".to_string(), |p| format!("last seen {}", super::synced::ago(&p.updated_at, jiff::Timestamp::now())));
-        let mut e = fail("machine_unknown", format!("{name} is UNKNOWN: its presence lapsed ({seen}), so it was not pinged — start the server there: gruntas server install"));
+        let mut e = crate::output::errors::machine_silent(&name, &seen);
         let mut details = json!({"machine": name, "device": device.to_string(), "health": Health::Unknown});
         if let Some(s) = &session {
             details["session"] = json!(s);
@@ -748,7 +807,7 @@ pub(super) fn ping(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let started = std::time::Instant::now();
     api.send_host_command(&device.to_string(), &id, &sealed)?;
     if ctx.format == Format::Human {
-        let _ = writeln!(ctx.io.stderr, "gruntas: pinged {name} — it answers at its next presence refresh, within about 10 s (waiting up to {} s)…", ANSWER_WAIT.as_secs());
+        let _ = writeln!(ctx.io.stderr, "gruntas: pinged {name}, it answers at its next presence refresh, within about 10 s (waiting up to {} s)…", ANSWER_WAIT.as_secs());
     }
     let deadline = started + ANSWER_WAIT;
     let answer = loop {
@@ -808,11 +867,11 @@ pub(super) fn lists(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         [p] => json!({ "project": given(p) }),
         [p, l] => json!({ "project": given(p), "list": given(l) }),
         [p, l, page] => json!({ "project": given(p), "list": given(l), "page": page }),
-        _ => return Err(fail("bad_args", "`gruntas lists` takes at most a project, a list's key and a page, e.g. gruntas lists gruntas integration/x")),
+        _ => return Err(fail("bad_args", "gruntas lists takes at most a project, a list's key and a page, e.g. gruntas lists gruntas integration/x")),
     };
     if ctx.f.all {
         if !a["project"].is_null() {
-            return Err(fail("bad_args", "`gruntas lists` takes a project or --all, not both: - in its place with --all reads every project's"));
+            return Err(fail("bad_args", "gruntas lists takes a project or --all, not both: - in its place with --all reads every project's"));
         }
         a["all"] = json!(true);
     }
@@ -897,7 +956,7 @@ fn ask_where(want: impl Fn(&str, bool) -> bool, here: impl Fn(&Machine) -> Optio
     use gruntas_harness::sync::god;
     super::host::own_ctx(&super::flags::Flags::default(), |ctx| {
         let k = keys(ctx)?;
-        let (_, (mut machines, mut unopened, _)) = read(ctx, &k, "the god agent")?;
+        let (_, (mut machines, mut unopened, ..)) = read(ctx, &k, "the god agent")?;
         let me = k.device.to_string();
         machines.retain(|m| want(&m.device, m.device.eq_ignore_ascii_case(&me)));
         unopened.retain(|(d, _, _)| want(d, d.eq_ignore_ascii_case(&me)));
@@ -970,7 +1029,7 @@ mod tests {
         let groups: Vec<String> = tasks.iter().map(project_of).collect();
         assert_eq!(groups, ["not a repo", "unresolved", "github.com/acme/app"]);
         let headings: Vec<String> = groups.iter().map(|g| project_heading(g)).collect();
-        assert_eq!(headings, ["not a repo", "unresolved — pick a remote: gruntas project remote <name>", "github.com/acme/app"]);
+        assert_eq!(headings, ["not a repo", "unresolved, pick a remote: gruntas project remote <name>", "github.com/acme/app"]);
         assert!(headings.iter().all(|h| !h.contains("(no project)") && h != "local"));
     }
 

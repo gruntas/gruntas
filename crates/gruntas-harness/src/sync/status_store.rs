@@ -733,6 +733,9 @@ pub struct Reading {
     /// last reported it: one served stale against its pin is refused and
     /// the one this device accepted before kept; one withheld is not here.
     pub ledger: Vec<super::ledger::Reported>,
+    /// The machines, in lowercase hex, whose presence is live or that
+    /// announced they are asleep: seen (D15), board or none.
+    pub present: Vec<String>,
 }
 
 /// Where the feed is read from: the registry, or, in a test, one that
@@ -876,13 +879,17 @@ pub fn read_from(r: &Reader<'_>, source: &dyn Source) -> Result<Reading, gruntas
             Vec::new()
         }
     };
-    let capable: HashSet<String> = presences
-        .iter()
-        .filter_map(|p| {
-            let d = DeviceId::parse(&p.device)?;
-            presence::open(&p.sealed, &d, r.keys, r.chain).ok().filter(|a| a.can(presence::STATE)).map(|_| d.to_string())
-        })
-        .collect();
+    let mut capable = HashSet::new();
+    for p in &presences {
+        let Some(d) = DeviceId::parse(&p.device) else { continue };
+        let a = presence::open(&p.sealed, &d, r.keys, r.chain).ok();
+        if a.as_ref().is_some_and(|a| a.can(presence::STATE)) {
+            capable.insert(d.to_string());
+        }
+        if p.online || a.is_some_and(|a| a.asleep) {
+            reading.present.push(d.to_string());
+        }
+    }
     let now = jiff::Timestamp::now();
     let used = !cache.pins.is_empty();
     let mut caught_up = false;

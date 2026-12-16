@@ -1,55 +1,11 @@
 $ gruntas
 stdout:
-█▀▀▀  Gruntas 0.0.0-golden
-█▄██  Run your coding agents across every machine and account
+gruntas 0.0.0-golden · not set up on this machine
 
-Start
-  gruntas                    Set this machine up, then an overview of it
-  gruntas -p "…"             One prompt, headless
-  gruntas -p --resume        Continue a session
+→ Set it up, about a minute:
+    gruntas setup
 
-Examples
-  gruntas connect anthropic  Connect a model to run the agent on
-  gruntas push shot.png      Upload a screenshot and get a link to paste
-  gruntas sessions --json    Every agent session on this machine, as data
-
-Accounts
-  connect       Connect a Claude Code or Codex account, by login or API key
-  disconnect    Sign a connected model out
-  login         Sign in to your gruntas account
-  whoami        Show the key and its workspace
-  billing       Choose or manage the workspace's plan
-
-Work
-  projects      Every project, all your machines: agents, lists, decisions
-  project       One project whole: its agents, activity, lists and decisions
-  sessions      List and read agent sessions on this machine
-  machines      Your machines, and what each can take
-  server        This machine as a server for your other machines
-  worktrees     The worktrees gruntas made for agents, across repositories
-  mcp           MCP servers gruntas's agent uses (add, remove, list, login)
-  trust         Trust a repository to run its hooks and MCP servers
-
-Publish
-  push          Upload files, get a link for each
-
-Health
-  status        Every agent on your machines, sorted by what needs you
-  doctor        Check this machine's setup
-  upgrade       Upgrade gruntas
-  config        Show or set configuration
-
-Flags
-  --model <instance/model>   With -p: which model (e.g. claude/sonnet)
-  --resume · --worktree      Continue a session, or start one in a worktree
-  --json · --jq <expr>       Output as JSON, or filter it
-  -h, --help · -v, --version
-
-gruntas help <command>
-                      A command's own flags
-gruntas help --all    Every command and subcommand
-gruntas help topics   Flags, exit codes, environment, workspaces, links
-gruntas help agents   For AI agents and scripts: the output contract
+gruntas help · gruntas help --all
 exit: 0
 
 $ gruntas --json
@@ -88,13 +44,13 @@ stdout:
           "name": "note",
           "type": "string",
           "default": "",
-          "usage": "With --revises: one line on what changed in this revision. Always write one — it is what the ledger shows"
+          "usage": "With --revises: one line on what changed in this revision. Always write one: it is what the ledger shows"
         },
         {
           "name": "caption",
           "type": "string",
           "default": "",
-          "usage": "What this file shows, recorded on the artifact as `krowk.caption` and used wherever it is pasted. Repeat to caption several files, in the order they are given",
+          "usage": "What this file shows, recorded on the artifact as krowk.caption and used wherever it is pasted. Repeat to caption several files, in the order they are given",
           "repeatable": true
         },
         {
@@ -107,7 +63,7 @@ stdout:
           "name": "private",
           "type": "bool",
           "default": "false",
-          "usage": "Upload where only this workspace can read it. The image still embeds — the byte URL is the capability — but the card opens only for a signed-in member, reads as not found to everyone else, and unfurls nowhere. Needs an API key"
+          "usage": "Upload where only this workspace can read it. The image still embeds (the byte URL is the capability) but the card opens only for a signed-in member, reads as not found to everyone else, and unfurls nowhere. Needs an API key"
         },
         {
           "name": "pull-request",
@@ -119,7 +75,7 @@ stdout:
           "name": "link",
           "type": "string",
           "default": "",
-          "usage": "Link this work is about — the issue, the spec, the discussion. An absolute http(s) URL, repeatable up to 20, recorded on the run as `krowk.links`; label or classify each with --link-title and --link-rel",
+          "usage": "Link this work is about: the issue, the spec, the discussion. An absolute http(s) URL, repeatable up to 20, recorded on the run as krowk.links; label or classify each with --link-title and --link-rel",
           "repeatable": true
         },
         {
@@ -133,14 +89,14 @@ stdout:
           "name": "link-rel",
           "type": "string",
           "default": "",
-          "usage": "What the --link before it is: tracks, fixes, spec, discussion, source, supersedes — or a word of your own",
+          "usage": "What the --link before it is: tracks, fixes, spec, discussion, source, supersedes, or a word of your own",
           "repeatable": true
         },
         {
           "name": "reference",
           "type": "string",
           "default": "",
-          "usage": "Related identifier that is not a URL, e.g. a ticket key — repeat for more than one. A URL is a --link",
+          "usage": "Related identifier that is not a URL, e.g. a ticket key: repeat for more than one. A URL is a --link",
           "repeatable": true
         },
         {
@@ -177,11 +133,38 @@ stdout:
           "name": "metadata",
           "type": "string",
           "default": "",
-          "usage": "Extra key=value metadata, repeatable: on push it lands on each artifact, on `runs start` on the run. Your value wins over a detected one. Metadata is public",
+          "usage": "Extra key=value metadata, repeatable: on push it lands on each artifact, on runs start on the run. Your value wins over a detected one. Metadata is public",
           "repeatable": true
         }
       ],
-      "hidden": false
+      "hidden": false,
+      "notes": [
+        "Prints a link per file. Paste the link where the person reads, not the file.",
+        "--private needs a key. With none, an upload is anonymous and lasts 24 hours.",
+        "--revises <head> adds a revision to an artifact's chain. gruntas history gives the head."
+      ],
+      "errors": [
+        {
+          "error": "private_needs_key",
+          "retryable": false,
+          "exit": 4
+        },
+        {
+          "error": "network_unreachable",
+          "retryable": false,
+          "exit": 6
+        },
+        {
+          "error": "storage_unreachable",
+          "retryable": true,
+          "exit": 6
+        },
+        {
+          "error": "bad_flag",
+          "retryable": false,
+          "exit": 1
+        }
+      ]
     },
     {
       "name": "artifacts",
@@ -190,7 +173,7 @@ stdout:
         {
           "name": "create",
           "usage": "gruntas artifacts create <file...> [flags]",
-          "summary": "Upload files: the long form of `gruntas push`",
+          "summary": "Upload files: the long form of gruntas push",
           "args": [
             {
               "name": "file",
@@ -216,13 +199,13 @@ stdout:
               "name": "note",
               "type": "string",
               "default": "",
-              "usage": "With --revises: one line on what changed in this revision. Always write one — it is what the ledger shows"
+              "usage": "With --revises: one line on what changed in this revision. Always write one: it is what the ledger shows"
             },
             {
               "name": "caption",
               "type": "string",
               "default": "",
-              "usage": "What this file shows, recorded on the artifact as `krowk.caption` and used wherever it is pasted. Repeat to caption several files, in the order they are given",
+              "usage": "What this file shows, recorded on the artifact as krowk.caption and used wherever it is pasted. Repeat to caption several files, in the order they are given",
               "repeatable": true
             },
             {
@@ -235,7 +218,7 @@ stdout:
               "name": "private",
               "type": "bool",
               "default": "false",
-              "usage": "Upload where only this workspace can read it. The image still embeds — the byte URL is the capability — but the card opens only for a signed-in member, reads as not found to everyone else, and unfurls nowhere. Needs an API key"
+              "usage": "Upload where only this workspace can read it. The image still embeds (the byte URL is the capability) but the card opens only for a signed-in member, reads as not found to everyone else, and unfurls nowhere. Needs an API key"
             },
             {
               "name": "pull-request",
@@ -247,7 +230,7 @@ stdout:
               "name": "link",
               "type": "string",
               "default": "",
-              "usage": "Link this work is about — the issue, the spec, the discussion. An absolute http(s) URL, repeatable up to 20, recorded on the run as `krowk.links`; label or classify each with --link-title and --link-rel",
+              "usage": "Link this work is about: the issue, the spec, the discussion. An absolute http(s) URL, repeatable up to 20, recorded on the run as krowk.links; label or classify each with --link-title and --link-rel",
               "repeatable": true
             },
             {
@@ -261,14 +244,14 @@ stdout:
               "name": "link-rel",
               "type": "string",
               "default": "",
-              "usage": "What the --link before it is: tracks, fixes, spec, discussion, source, supersedes — or a word of your own",
+              "usage": "What the --link before it is: tracks, fixes, spec, discussion, source, supersedes, or a word of your own",
               "repeatable": true
             },
             {
               "name": "reference",
               "type": "string",
               "default": "",
-              "usage": "Related identifier that is not a URL, e.g. a ticket key — repeat for more than one. A URL is a --link",
+              "usage": "Related identifier that is not a URL, e.g. a ticket key: repeat for more than one. A URL is a --link",
               "repeatable": true
             },
             {
@@ -305,7 +288,7 @@ stdout:
               "name": "metadata",
               "type": "string",
               "default": "",
-              "usage": "Extra key=value metadata, repeatable: on push it lands on each artifact, on `runs start` on the run. Your value wins over a detected one. Metadata is public",
+              "usage": "Extra key=value metadata, repeatable: on push it lands on each artifact, on runs start on the run. Your value wins over a detected one. Metadata is public",
               "repeatable": true
             }
           ],
@@ -326,7 +309,7 @@ stdout:
               "name": "before",
               "type": "string",
               "default": "",
-              "usage": "Start after this row — the `next` of the last page"
+              "usage": "Start after this row: the next of the last page"
             },
             {
               "name": "run",
@@ -344,7 +327,7 @@ stdout:
           "args": [
             {
               "name": "artifact",
-              "summary": "The artifact slug, or a link carrying it — the card page or the CDN URL",
+              "summary": "The artifact slug, or a link carrying it: the card page or the CDN URL",
               "required": true
             }
           ],
@@ -357,7 +340,7 @@ stdout:
           "args": [
             {
               "name": "artifact",
-              "summary": "The artifact slug, or a link carrying it — the card page or the CDN URL",
+              "summary": "The artifact slug, or a link carrying it: the card page or the CDN URL",
               "required": true
             }
           ],
@@ -366,7 +349,7 @@ stdout:
               "name": "run",
               "type": "string",
               "default": "",
-              "usage": "The run to put it under — required, and it must be one this workspace holds. Its slug, or a link carrying it"
+              "usage": "The run to put it under: required, and it must be one this workspace holds. Its slug, or a link carrying it"
             }
           ],
           "hidden": false
@@ -374,11 +357,11 @@ stdout:
         {
           "name": "delete",
           "usage": "gruntas artifacts delete <art> [token]",
-          "summary": "Take an artifact down — immediate, cannot be undone",
+          "summary": "Take an artifact down: immediate, cannot be undone",
           "args": [
             {
               "name": "artifact",
-              "summary": "The artifact slug, or a link carrying it — the card page or the CDN URL",
+              "summary": "The artifact slug, or a link carrying it: the card page or the CDN URL",
               "required": true
             },
             {
@@ -392,11 +375,11 @@ stdout:
         {
           "name": "claim",
           "usage": "gruntas artifacts claim <art> <token> [--run]",
-          "summary": "The long form of `gruntas claim`",
+          "summary": "The long form of gruntas claim",
           "args": [
             {
               "name": "artifact",
-              "summary": "The artifact slug, or a link carrying it — the card page or the CDN URL",
+              "summary": "The artifact slug, or a link carrying it: the card page or the CDN URL",
               "required": true
             },
             {
@@ -410,7 +393,7 @@ stdout:
               "name": "run",
               "type": "string",
               "default": "",
-              "usage": "The run to group it under while claiming — a claimed upload has none otherwise. Its slug, or a link carrying it"
+              "usage": "The run to group it under while claiming: a claimed upload has none otherwise. Its slug, or a link carrying it"
             }
           ],
           "hidden": false
@@ -437,7 +420,7 @@ stdout:
               "name": "link",
               "type": "string",
               "default": "",
-              "usage": "Link this work is about — the issue, the spec, the discussion. An absolute http(s) URL, repeatable up to 20, recorded on the run as `krowk.links`; label or classify each with --link-title and --link-rel",
+              "usage": "Link this work is about: the issue, the spec, the discussion. An absolute http(s) URL, repeatable up to 20, recorded on the run as krowk.links; label or classify each with --link-title and --link-rel",
               "repeatable": true
             },
             {
@@ -451,14 +434,14 @@ stdout:
               "name": "link-rel",
               "type": "string",
               "default": "",
-              "usage": "What the --link before it is: tracks, fixes, spec, discussion, source, supersedes — or a word of your own",
+              "usage": "What the --link before it is: tracks, fixes, spec, discussion, source, supersedes, or a word of your own",
               "repeatable": true
             },
             {
               "name": "reference",
               "type": "string",
               "default": "",
-              "usage": "Related identifier that is not a URL, e.g. a ticket key — repeat for more than one. A URL is a --link",
+              "usage": "Related identifier that is not a URL, e.g. a ticket key: repeat for more than one. A URL is a --link",
               "repeatable": true
             },
             {
@@ -495,7 +478,7 @@ stdout:
               "name": "metadata",
               "type": "string",
               "default": "",
-              "usage": "Extra key=value metadata, repeatable: on push it lands on each artifact, on `runs start` on the run. Your value wins over a detected one. Metadata is public",
+              "usage": "Extra key=value metadata, repeatable: on push it lands on each artifact, on runs start on the run. Your value wins over a detected one. Metadata is public",
               "repeatable": true
             }
           ],
@@ -516,7 +499,7 @@ stdout:
               "name": "before",
               "type": "string",
               "default": "",
-              "usage": "Start after this row — the `next` of the last page"
+              "usage": "Start after this row: the next of the last page"
             }
           ],
           "hidden": false
@@ -557,7 +540,7 @@ stdout:
       "args": [
         {
           "name": "artifact",
-          "summary": "The artifact slug, or a link carrying it — the card page or the CDN URL",
+          "summary": "The artifact slug, or a link carrying it: the card page or the CDN URL",
           "required": true
         },
         {
@@ -571,7 +554,7 @@ stdout:
           "name": "run",
           "type": "string",
           "default": "",
-          "usage": "The run to group it under while claiming — a claimed upload has none otherwise. Its slug, or a link carrying it"
+          "usage": "The run to group it under while claiming: a claimed upload has none otherwise. Its slug, or a link carrying it"
         }
       ],
       "hidden": true
@@ -583,7 +566,7 @@ stdout:
       "args": [
         {
           "name": "artifact",
-          "summary": "The artifact slug, or a link carrying it — the card page or the CDN URL",
+          "summary": "The artifact slug, or a link carrying it: the card page or the CDN URL",
           "required": true
         }
       ],
@@ -596,7 +579,7 @@ stdout:
       "args": [
         {
           "name": "artifact",
-          "summary": "The artifact slug, or a link carrying it — the card page or the CDN URL",
+          "summary": "The artifact slug, or a link carrying it: the card page or the CDN URL",
           "required": false
         }
       ],
@@ -605,7 +588,7 @@ stdout:
           "name": "file",
           "type": "string",
           "default": "",
-          "usage": "A ledger export saved by `gruntas history --json` to verify with no network: the signatures, the chain and the heads seen, not the bytes"
+          "usage": "A ledger export saved by gruntas history --json to verify with no network: the signatures, the chain and the heads seen, not the bytes"
         }
       ],
       "hidden": true
@@ -619,16 +602,37 @@ stdout:
           "name": "token",
           "type": "string",
           "default": "",
-          "usage": "Check and store this key instead of asking the browser — how CI logs in, and it opens nothing. E.g. krowk_sk_..."
+          "usage": "Check and store this key instead of asking the browser: how CI logs in, and it opens nothing. E.g. krowk_sk_..."
         },
         {
           "name": "no-browser",
           "type": "bool",
           "default": "false",
-          "usage": "Print the code and the page instead of opening a browser — the default over SSH, or with no display"
+          "usage": "Print the code and the page instead of opening a browser: the default over SSH, or with no display"
         }
       ],
-      "hidden": false
+      "hidden": false,
+      "notes": [
+        "Off a terminal, pass the key with --token. A browser login needs a person.",
+        "An upload works with no login, and lasts 24 hours."
+      ],
+      "errors": [
+        {
+          "error": "authorization_denied",
+          "retryable": false,
+          "exit": 3
+        },
+        {
+          "error": "authorization_expired",
+          "retryable": false,
+          "exit": 8
+        },
+        {
+          "error": "no_one_to_approve",
+          "retryable": false,
+          "exit": 3
+        }
+      ]
     },
     {
       "name": "logout",
@@ -651,7 +655,7 @@ stdout:
           "name": "no-browser",
           "type": "bool",
           "default": "false",
-          "usage": "Print the page instead of opening a browser — the default over SSH, or with no display"
+          "usage": "Print the page instead of opening a browser: the default over SSH, or with no display"
         }
       ],
       "hidden": false
@@ -663,19 +667,19 @@ stdout:
         {
           "name": "login",
           "usage": "gruntas auth login [--token <token>] [--no-browser]",
-          "summary": "The long form of `gruntas login`",
+          "summary": "The long form of gruntas login",
           "flags": [
             {
               "name": "token",
               "type": "string",
               "default": "",
-              "usage": "Check and store this key instead of asking the browser — how CI logs in, and it opens nothing. E.g. krowk_sk_..."
+              "usage": "Check and store this key instead of asking the browser: how CI logs in, and it opens nothing. E.g. krowk_sk_..."
             },
             {
               "name": "no-browser",
               "type": "bool",
               "default": "false",
-              "usage": "Print the code and the page instead of opening a browser — the default over SSH, or with no display"
+              "usage": "Print the code and the page instead of opening a browser: the default over SSH, or with no display"
             }
           ],
           "hidden": false
@@ -683,7 +687,7 @@ stdout:
         {
           "name": "logout",
           "usage": "gruntas auth logout",
-          "summary": "The long form of `gruntas logout`",
+          "summary": "The long form of gruntas logout",
           "hidden": false
         },
         {
@@ -696,7 +700,7 @@ stdout:
         {
           "name": "verify",
           "usage": "gruntas auth verify",
-          "summary": "The long form of `gruntas whoami`",
+          "summary": "The long form of gruntas whoami",
           "hidden": false
         }
       ],
@@ -719,7 +723,7 @@ stdout:
           "args": [
             {
               "name": "workspace",
-              "summary": "A workspace `gruntas workspaces` lists, e.g. <ws_1> — a person at a terminal may omit it and pick from a list instead",
+              "summary": "A workspace gruntas workspaces lists, e.g. <ws_1>: a person at a terminal may omit it and pick from a list instead",
               "required": true
             }
           ],
@@ -758,12 +762,12 @@ stdout:
           "args": [
             {
               "name": "key",
-              "summary": "A configuration key: `workspace`, or `defaultMode`, `rollover`, `steer`, `decide`, `rename`, `assistant`, `remote`, `permissions`, `autoUpgrade` and `autoUpgradeWindow`, which always write the global config",
+              "summary": "A configuration key: workspace, or defaultMode, rollover, steer, decide, rename, assistant, remote, permissions, autoUpgrade and autoUpgradeWindow, which always write the global config",
               "required": true
             },
             {
               "name": "value",
-              "summary": "What to set it to, e.g. <ws_1> — for `workspace`, a person at a terminal may omit it and pick from the stored keys instead",
+              "summary": "What to set it to, e.g. <ws_1>: for workspace, a person at a terminal may omit it and pick from the stored keys instead",
               "required": true
             }
           ],
@@ -784,7 +788,7 @@ stdout:
           "args": [
             {
               "name": "key",
-              "summary": "A configuration key, e.g. `workspace`",
+              "summary": "A configuration key, e.g. workspace",
               "required": true
             }
           ],
@@ -803,9 +807,34 @@ stdout:
     },
     {
       "name": "doctor",
-      "usage": "gruntas doctor",
+      "usage": "gruntas doctor [--fix] [--detail]",
       "summary": "Check this machine's setup",
-      "hidden": false
+      "flags": [
+        {
+          "name": "fix",
+          "type": "bool",
+          "default": "false",
+          "usage": "Repair this machine's server: restart it, register it again, re-arm its announcing"
+        },
+        {
+          "name": "detail",
+          "type": "bool",
+          "default": "false",
+          "usage": "Every check, with its fix"
+        }
+      ],
+      "hidden": false,
+      "notes": [
+        "--fix repairs the server here and says what it could not. It never joins, approves or renames anything.",
+        "Each failed check carries a fix."
+      ],
+      "errors": [
+        {
+          "error": "doctor_failed",
+          "retryable": false,
+          "exit": 1
+        }
+      ]
     },
     {
       "name": "setup",
@@ -814,7 +843,7 @@ stdout:
       "args": [
         {
           "name": "status|remove",
-          "summary": "`status`: each harness's plugin, the server and the account, as current or missing; `remove`: take away what setup installed",
+          "summary": "status: each harness's plugin, the server and the account, as current or missing; remove: take away what setup installed",
           "required": false
         }
       ],
@@ -823,7 +852,7 @@ stdout:
           "name": "code-stdin",
           "type": "bool",
           "default": "false",
-          "usage": "Join your other machines with the code one of them shows, read as one line on stdin — never an argument. An agent asks the person for it"
+          "usage": "Join your other machines with the code one of them shows, read as one line on stdin: never an argument. An agent asks the person for it"
         },
         {
           "name": "no-plugins",
@@ -835,21 +864,51 @@ stdout:
           "name": "dry-run",
           "type": "bool",
           "default": "false",
-          "usage": "Show what setup would change, as `gruntas setup status` does, and change nothing"
+          "usage": "Show what setup would change, as gruntas setup status does, and change nothing"
         }
       ],
-      "hidden": true
+      "hidden": true,
+      "notes": [
+        "Run it once per machine. Off a terminal it prints a link for the person to approve, and waits up to 90 seconds for it, except on an agent's first run, which returns at once.",
+        "gruntas setup status says where setup stands, changing nothing: it exits 0 when the plugins and server are current, else 1."
+      ],
+      "errors": [
+        {
+          "error": "bad_pairing_code",
+          "retryable": false,
+          "exit": 3
+        },
+        {
+          "error": "bad_flag",
+          "retryable": false,
+          "exit": 1
+        }
+      ],
+      "exits": [
+        [
+          0,
+          "ready"
+        ],
+        [
+          3,
+          "waiting on a person"
+        ],
+        [
+          1,
+          "failed"
+        ]
+      ]
     },
     {
       "name": "enrol",
       "usage": "gruntas enrol --stdio",
-      "summary": "The new machine's side of `gruntas machines add <host>`",
+      "summary": "The new machine's side of gruntas machines add <host>",
       "flags": [
         {
           "name": "stdio",
           "type": "bool",
           "default": "false",
-          "usage": "Enrol over stdin and stdout, as `gruntas machines add <host>` runs it"
+          "usage": "Enrol over stdin and stdout, as gruntas machines add <host> runs it"
         },
         {
           "name": "force",
@@ -916,7 +975,22 @@ stdout:
               "usage": "Show full thinking parts instead of one line each"
             }
           ],
-          "hidden": false
+          "hidden": false,
+          "notes": [
+            "Takes a full id, an id prefix of 8 or more, or a foreign session id."
+          ],
+          "errors": [
+            {
+              "error": "no_session",
+              "retryable": false,
+              "exit": 2
+            },
+            {
+              "error": "ambiguous_session",
+              "retryable": false,
+              "exit": 1
+            }
+          ]
         },
         {
           "name": "import",
@@ -953,7 +1027,7 @@ stdout:
               "name": "yes",
               "type": "bool",
               "default": "false",
-              "usage": "Delete without asking — required when nobody is at a terminal to confirm"
+              "usage": "Delete without asking: required when nobody is at a terminal to confirm"
             }
           ],
           "hidden": false
@@ -980,7 +1054,7 @@ stdout:
               "name": "max-tokens",
               "type": "string",
               "default": "",
-              "usage": "Trip when the session's generated tokens (output and reasoning — the session's and its subagents') are over this many"
+              "usage": "Trip when the session's generated tokens (output and reasoning: the session's and its subagents') are over this many"
             }
           ],
           "hidden": false
@@ -1035,7 +1109,7 @@ stdout:
               "name": "from",
               "type": "string",
               "default": "",
-              "usage": "The vintage of its week to restore it from (see `gruntas sessions vintage <id>`)"
+              "usage": "The vintage of its week to restore it from (see gruntas sessions vintage <id>)"
             }
           ],
           "hidden": false
@@ -1086,7 +1160,7 @@ stdout:
           "args": [
             {
               "name": "id",
-              "summary": "The session's id, as `gruntas sessions` lists it",
+              "summary": "The session's id, as gruntas sessions lists it",
               "required": true
             }
           ],
@@ -1099,7 +1173,7 @@ stdout:
           "args": [
             {
               "name": "id",
-              "summary": "The session's id, as `gruntas sessions` lists it",
+              "summary": "The session's id, as gruntas sessions lists it",
               "required": true
             }
           ],
@@ -1129,13 +1203,13 @@ stdout:
               "name": "on",
               "type": "string",
               "default": "",
-              "usage": "The machine to start it on: its name, or 8+ hex characters of its device id (`gruntas machines` lists them); or cluster:<name> (cluster:<workspace>/<name>) for a cluster's machine, run from this working tree"
+              "usage": "The machine to start it on: its name, or 8+ hex characters of its device id (gruntas machines lists them); or cluster:<name> (cluster:<workspace>/<name>) for a cluster's machine, run from this working tree"
             },
             {
               "name": "cwd",
               "type": "string",
               "default": "",
-              "usage": "The directory there to start it in, one that machine offers (`gruntas machines`); none with --on cluster:"
+              "usage": "The directory there to start it in, one that machine offers (gruntas machines); none with --on cluster:"
             },
             {
               "name": "model",
@@ -1147,7 +1221,28 @@ stdout:
           "hidden": false
         }
       ],
-      "hidden": false
+      "hidden": false,
+      "notes": [
+        "Lists this machine's sessions, and once sync is set up, your other machines' synced ones.",
+        "gruntas sessions show <id> reads one session back, turn by turn."
+      ],
+      "errors": [
+        {
+          "error": "bad_flag",
+          "retryable": false,
+          "exit": 1
+        },
+        {
+          "error": "unknown_project",
+          "retryable": false,
+          "exit": 1
+        },
+        {
+          "error": "store_unavailable",
+          "retryable": false,
+          "exit": 6
+        }
+      ]
     },
     {
       "name": "pricing",
@@ -1191,7 +1286,28 @@ stdout:
           "hidden": true
         }
       ],
-      "hidden": false
+      "hidden": false,
+      "notes": [
+        "Replaces this gruntas with the newest release, checked against its signature.",
+        "An install a package manager owns says which command upgrades it."
+      ],
+      "errors": [
+        {
+          "error": "not_upgradable",
+          "retryable": false,
+          "exit": 1
+        },
+        {
+          "error": "unverified_release",
+          "retryable": false,
+          "exit": 4
+        },
+        {
+          "error": "network_unreachable",
+          "retryable": false,
+          "exit": 6
+        }
+      ]
     },
     {
       "name": "help",
@@ -1200,7 +1316,7 @@ stdout:
       "args": [
         {
           "name": "command",
-          "summary": "The command or topic to describe, e.g. `artifacts attach` or `exit-codes`",
+          "summary": "The command or topic to describe, e.g. artifacts attach or exit-codes",
           "required": false
         }
       ],
@@ -1221,7 +1337,7 @@ stdout:
       "args": [
         {
           "name": "vendor",
-          "summary": "anthropic, openai, xai, openrouter or openai-compatible — or an instance to reconnect, e.g. claude:work. A person at a terminal may omit it and pick",
+          "summary": "anthropic, openai, xai, openrouter or openai-compatible: or an instance to reconnect, e.g. claude:work. A person at a terminal may omit it and pick",
           "required": false
         }
       ],
@@ -1230,13 +1346,13 @@ stdout:
           "name": "method",
           "type": "string",
           "default": "",
-          "usage": "subscription (Claude or ChatGPT, signed in by Claude Code's or Codex's own login), device (the same with a code typed into any browser: ChatGPT) or api-key (a Claude Code or Codex account on the key). Required without a terminal when the vendor has more than one"
+          "usage": "How it signs in: subscription, device or api-key. subscription (Claude or ChatGPT, signed in by Claude Code's or Codex's own login), device (the same with a code typed into any browser: ChatGPT) or api-key (a Claude Code or Codex account on the key). Required without a terminal when the vendor has more than one"
         },
         {
           "name": "name",
           "type": "string",
           "default": "",
-          "usage": "Name a second account <provider>:<name> — claude:work, anthropic:work; the default-named one (claude, anthropic) when absent"
+          "usage": "Name a second account <provider>:<name>, claude:work, anthropic:work; the default-named one (claude, anthropic) when absent"
         },
         {
           "name": "default",
@@ -1248,46 +1364,122 @@ stdout:
           "name": "shareable",
           "type": "bool",
           "default": "false",
-          "usage": "Let teammates' tasks on a cluster this machine is in use it — API-key and gateway accounts only; a subscription is never shared"
+          "usage": "Let teammates' tasks on a cluster this machine is in use it: API-key and gateway accounts only; a subscription is never shared"
         },
         {
           "name": "api-key-env",
           "type": "string",
           "default": "",
-          "usage": "The environment variable holding the key — gruntas stores its name, never the key. Default: the conventional one, or <PROVIDER>_<NAME>_API_KEY for a named account"
+          "usage": "The environment variable holding the key: gruntas stores its name, never the key. Default: the conventional one, or <PROVIDER>_<NAME>_API_KEY for a named account"
         },
         {
           "name": "key-stdin",
           "type": "bool",
           "default": "false",
-          "usage": "An API key: store the key piped to stdin in gruntas's provider credentials file (0600). Never a --key argument, which the shell's history would keep"
+          "usage": "Read the API key from stdin. It stores the key piped to stdin in gruntas's provider credentials file (0600). Never a --key argument, which the shell's history would keep"
         },
         {
           "name": "key-ref",
           "type": "string",
           "default": "",
-          "usage": "An API key: store a reference instead — '$VAR' (read from that variable) or '!command' (its output, e.g. '!pass show anthropic', run once per gruntas process). At a terminal, pasting at the prompt does either"
+          "usage": "Store a reference to the API key, not the key. It is '$VAR' (read from that variable) or '!command' (its output, e.g. '!pass show anthropic', run once per gruntas process). At a terminal, pasting at the prompt does either"
         },
         {
           "name": "base-url",
           "type": "string",
           "default": "",
-          "usage": "Where the API is, for a gateway, a router or a local server — asked for openai-compatible"
+          "usage": "Where the API is, for a gateway, a router or a local server: asked for openai-compatible"
         },
         {
           "name": "binary",
           "type": "string",
           "default": "",
-          "usage": "A subscription: the claude or codex binary to run; the one on PATH when absent"
+          "usage": "The claude or codex binary a subscription runs. The one on PATH when absent"
         },
         {
           "name": "config-dir",
           "type": "string",
           "default": "",
-          "usage": "A subscription: the CLAUDE_CONFIG_DIR or CODEX_HOME the account signs in and keeps its sessions in; a new one in ~/.gruntas/accounts/ for a named account"
+          "usage": "Where a subscription signs in: the CLAUDE_CONFIG_DIR or CODEX_HOME the account signs in and keeps its sessions in; a new one in ~/.gruntas/accounts/ for a named account"
         }
       ],
-      "hidden": false
+      "hidden": false,
+      "questions": [
+        {
+          "id": "vendor",
+          "kind": "select",
+          "message": "Which account to connect?",
+          "safe_to_default": false,
+          "choices": [
+            "anthropic",
+            "openai",
+            "xai",
+            "openrouter",
+            "openai-compatible"
+          ],
+          "flag": "<vendor>",
+          "answered_by": "flag"
+        },
+        {
+          "id": "method",
+          "kind": "select",
+          "message": "How do you sign in?",
+          "safe_to_default": false,
+          "choices": [
+            "subscription",
+            "api-key",
+            "device"
+          ],
+          "flag": "--method",
+          "answered_by": "flag"
+        },
+        {
+          "id": "key",
+          "kind": "text",
+          "message": "API key",
+          "safe_to_default": false,
+          "flag": "--key-stdin",
+          "answered_by": "flag",
+          "secret": true
+        }
+      ],
+      "notes": [
+        "Off a terminal nothing is asked: give the vendor and --method, or it fails bad_argument naming the flag.",
+        "A subscription login runs the vendor's own login, which needs a person.",
+        "An API key is piped in with --key-stdin, never given as an argument."
+      ],
+      "errors": [
+        {
+          "error": "bad_argument",
+          "retryable": false,
+          "exit": 1
+        },
+        {
+          "error": "unexpected_argument",
+          "retryable": false,
+          "exit": 1
+        },
+        {
+          "error": "never_shared",
+          "retryable": false,
+          "exit": 1
+        },
+        {
+          "error": "instance_exists",
+          "retryable": false,
+          "exit": 1
+        },
+        {
+          "error": "removed_provider",
+          "retryable": false,
+          "exit": 3
+        },
+        {
+          "error": "bad_flag",
+          "retryable": false,
+          "exit": 1
+        }
+      ]
     },
     {
       "name": "disconnect",
@@ -1296,7 +1488,7 @@ stdout:
       "args": [
         {
           "name": "instance",
-          "summary": "The instance to sign out, e.g. claude:work — a person at a terminal may omit it and pick",
+          "summary": "The instance to sign out, e.g. claude:work, a person at a terminal may omit it and pick",
           "required": false
         }
       ],
@@ -1323,7 +1515,7 @@ stdout:
         {
           "name": "add",
           "usage": "gruntas providers add <provider> [--name N] [--api-key-env VAR] [--base-url URL] [--device] [--binary PATH] [--config-dir DIR]",
-          "summary": "Add an instance, or sign one in",
+          "summary": "Add an account, or sign one in",
           "args": [
             {
               "name": "provider",
@@ -1342,13 +1534,13 @@ stdout:
               "name": "api-key-env",
               "type": "string",
               "default": "",
-              "usage": "The environment variable holding the key — gruntas stores its name, never the key. Default: the conventional one, or <PROVIDER>_<NAME>_API_KEY for a named instance. For claude and codex, only when given: the key a router (with --base-url) or a Console account runs on, handed to the backend"
+              "usage": "The environment variable holding the key: gruntas stores its name, never the key. Default: the conventional one, or <PROVIDER>_<NAME>_API_KEY for a named instance. For claude and codex, only when given: the key a router (with --base-url) or a Console account runs on, handed to the backend"
             },
             {
               "name": "base-url",
               "type": "string",
               "default": "",
-              "usage": "Where the API is, for a gateway, a router or a local server — required for openai-compatible"
+              "usage": "Where the API is, for a gateway, a router or a local server: required for openai-compatible"
             },
             {
               "name": "device",
@@ -1374,7 +1566,7 @@ stdout:
         {
           "name": "list",
           "usage": "gruntas providers list [--check]",
-          "summary": "List every instance, and whether it is ready",
+          "summary": "List every account, and whether it is ready",
           "flags": [
             {
               "name": "check",
@@ -1408,7 +1600,7 @@ stdout:
         {
           "name": "remove",
           "usage": "gruntas providers remove <instance>",
-          "summary": "Remove an instance's definition, and forget its login",
+          "summary": "Remove an account, and forget its login",
           "args": [
             {
               "name": "instance",
@@ -1421,16 +1613,16 @@ stdout:
         {
           "name": "rename",
           "usage": "gruntas providers rename [instance] [new-name]",
-          "summary": "Rename an instance; its login and sessions follow",
+          "summary": "Rename an account, its login and sessions with it",
           "args": [
             {
               "name": "instance",
-              "summary": "The instance to rename, e.g. claude:work — a person at a terminal may omit it and pick",
+              "summary": "The instance to rename, e.g. claude:work, a person at a terminal may omit it and pick",
               "required": false
             },
             {
               "name": "new-name",
-              "summary": "Its whole new name, e.g. claude:personal — the same <provider>: prefix; a server's has none. Asked at a terminal when absent",
+              "summary": "Its whole new name, e.g. claude:personal, the same <provider>: prefix; a server's has none. Asked at a terminal when absent",
               "required": false
             }
           ],
@@ -1455,7 +1647,23 @@ stdout:
               "usage": "Exit 0 when this machine serves, 4 when something is in the way, 6 when it is stopped or off"
             }
           ],
-          "hidden": false
+          "hidden": false,
+          "notes": [
+            "--check exits 0 when this machine serves, 4 when it serves with something in the way, 6 when it does not.",
+            "gruntas doctor --fix repairs a server that stopped or runs an older gruntas."
+          ],
+          "errors": [
+            {
+              "error": "server_limited",
+              "retryable": false,
+              "exit": 4
+            },
+            {
+              "error": "server_down",
+              "retryable": false,
+              "exit": 6
+            }
+          ]
         },
         {
           "name": "install",
@@ -1517,6 +1725,12 @@ stdout:
           "hidden": false
         },
         {
+          "name": "restart",
+          "usage": "gruntas server restart",
+          "summary": "Stop it once no turn runs, and start it again on this gruntas",
+          "hidden": false
+        },
+        {
           "name": "run",
           "usage": "gruntas server run",
           "summary": "Run it in the foreground, for a supervisor of your own",
@@ -1559,7 +1773,23 @@ stdout:
           "hidden": false
         }
       ],
-      "hidden": false
+      "hidden": false,
+      "notes": [
+        "--check exits 0 when this machine serves, 4 when it serves with something in the way, 6 when it does not.",
+        "gruntas doctor --fix repairs a server that stopped or runs an older gruntas."
+      ],
+      "errors": [
+        {
+          "error": "server_limited",
+          "retryable": false,
+          "exit": 4
+        },
+        {
+          "error": "server_down",
+          "retryable": false,
+          "exit": 6
+        }
+      ]
     },
     {
       "name": "host",
@@ -1574,7 +1804,7 @@ stdout:
         {
           "name": "attach",
           "usage": "gruntas host attach <session>",
-          "summary": "Follow a session in the daemon, live, as stream-json",
+          "summary": "Follow a session in this machine's server, live, as stream-json",
           "args": [
             {
               "name": "session",
@@ -1621,7 +1851,7 @@ stdout:
             },
             {
               "name": "start",
-              "summary": "`start`: start the daemon first",
+              "summary": "start: start the daemon first",
               "required": false
             }
           ],
@@ -1702,7 +1932,17 @@ stdout:
           "name": "list",
           "usage": "gruntas machines [list]",
           "summary": "Your machines, and what each can take",
-          "hidden": false
+          "hidden": false,
+          "notes": [
+            "Lists machines, never browsers or phones: those are clients."
+          ],
+          "errors": [
+            {
+              "error": "not_set_up",
+              "retryable": false,
+              "exit": 1
+            }
+          ]
         },
         {
           "name": "accept",
@@ -1718,6 +1958,19 @@ stdout:
           "hidden": true
         },
         {
+          "name": "show",
+          "usage": "gruntas machines show <machine>",
+          "summary": "One machine: its state, capacity, accounts and reach",
+          "args": [
+            {
+              "name": "machine",
+              "summary": "Its name, a handle or an alias, as gruntas machines shows it",
+              "required": true
+            }
+          ],
+          "hidden": false
+        },
+        {
           "name": "add",
           "usage": "gruntas machines add [<host>]",
           "summary": "Add a machine over ssh, or show a code that adds one",
@@ -1728,7 +1981,54 @@ stdout:
               "required": false
             }
           ],
-          "hidden": false
+          "hidden": false,
+          "questions": [
+            {
+              "id": "host",
+              "kind": "text",
+              "message": "Which machine should be added?",
+              "safe_to_default": false,
+              "flag": "<host>",
+              "answered_by": "flag"
+            }
+          ],
+          "notes": [
+            "With a host it installs over ssh, from a person's terminal or an attended agent session.",
+            "With no host, an attended agent is asked for one (needs_answer); at a terminal it shows a code for the new machine.",
+            "Never type a code you were not given by the person."
+          ],
+          "errors": [
+            {
+              "error": "needs_answer",
+              "retryable": false,
+              "exit": 1
+            },
+            {
+              "error": "needs_a_person",
+              "retryable": false,
+              "exit": 1
+            },
+            {
+              "error": "ssh_failed",
+              "retryable": false,
+              "exit": 1
+            },
+            {
+              "error": "ssh_unreachable",
+              "retryable": false,
+              "exit": 1
+            },
+            {
+              "error": "ssh_host_unknown",
+              "retryable": false,
+              "exit": 1
+            },
+            {
+              "error": "confirmation_required",
+              "retryable": false,
+              "exit": 1
+            }
+          ]
         },
         {
           "name": "remove",
@@ -1737,11 +2037,35 @@ stdout:
           "args": [
             {
               "name": "name",
-              "summary": "The machine's name, as `gruntas machines` lists it",
+              "summary": "The machine's name, as gruntas machines lists it",
               "required": true
             }
           ],
-          "hidden": false
+          "hidden": false,
+          "questions": [
+            {
+              "id": "remove",
+              "kind": "boolean",
+              "message": "Remove this machine and rotate your key?",
+              "safe_to_default": false,
+              "answered_by": "person"
+            }
+          ],
+          "notes": [
+            "It needs the person at a terminal: it changes who can read their sessions."
+          ],
+          "errors": [
+            {
+              "error": "confirmation_required",
+              "retryable": false,
+              "exit": 1
+            },
+            {
+              "error": "no_such_device",
+              "retryable": false,
+              "exit": 1
+            }
+          ]
         },
         {
           "name": "rename",
@@ -1750,7 +2074,7 @@ stdout:
           "args": [
             {
               "name": "machine",
-              "summary": "The machine: its handle, an alias, its chain name or its Tailscale name",
+              "summary": "The machine: its handle, an alias, the name it joined with or its Tailscale name",
               "required": true
             },
             {
@@ -1764,7 +2088,7 @@ stdout:
               "name": "clear",
               "type": "bool",
               "default": "false",
-              "usage": "Drop its chosen name: it shows its Tailscale or chain name again"
+              "usage": "Drop its chosen name: it shows its Tailscale name or the name it joined with again"
             },
             {
               "name": "undo",
@@ -1787,7 +2111,7 @@ stdout:
             },
             {
               "name": "machine",
-              "summary": "The machine: its handle, an alias, its chain name or its Tailscale name",
+              "summary": "The machine: its handle, an alias, the name it joined with or its Tailscale name",
               "required": true
             },
             {
@@ -1805,7 +2129,7 @@ stdout:
           "args": [
             {
               "name": "machine",
-              "summary": "The machine: its handle, an alias, its chain name or its Tailscale name",
+              "summary": "The machine: its handle, an alias, the name it joined with or its Tailscale name",
               "required": true
             }
           ],
@@ -1859,7 +2183,17 @@ stdout:
           "hidden": false
         }
       ],
-      "hidden": false
+      "hidden": false,
+      "notes": [
+        "Lists machines, never browsers or phones: those are clients."
+      ],
+      "errors": [
+        {
+          "error": "not_set_up",
+          "retryable": false,
+          "exit": 1
+        }
+      ]
     },
     {
       "name": "workspace",
@@ -1872,7 +2206,7 @@ stdout:
           "args": [
             {
               "name": "email",
-              "summary": "Their email, or a member's name — a new email is invited to the workspace first",
+              "summary": "Their email, or a member's name: a new email is invited to the workspace first",
               "required": true
             }
           ],
@@ -1897,7 +2231,7 @@ stdout:
           "args": [
             {
               "name": "person",
-              "summary": "Their name as `gruntas workspace people` shows it, or their user id",
+              "summary": "Their name as gruntas workspace people shows it, or their user id",
               "required": true
             },
             {
@@ -2336,7 +2670,22 @@ stdout:
       "name": "projects",
       "usage": "gruntas projects",
       "summary": "Every project, all your machines: agents, lists, decisions",
-      "hidden": false
+      "hidden": false,
+      "notes": [
+        "One row per project across your machines. gruntas project <name> opens one."
+      ],
+      "errors": [
+        {
+          "error": "unexpected_argument",
+          "retryable": false,
+          "exit": 1
+        },
+        {
+          "error": "no_daemon_dir",
+          "retryable": false,
+          "exit": 1
+        }
+      ]
     },
     {
       "name": "instance",
@@ -2345,7 +2694,7 @@ stdout:
         {
           "name": "share",
           "usage": "gruntas instance share <instance> on|off",
-          "summary": "Let teammates' tasks use an API-key instance, or not",
+          "summary": "Let teammates' tasks use an API-key account, or not",
           "args": [
             {
               "name": "instance",
@@ -2412,7 +2761,49 @@ stdout:
           "usage": "For an app that drives the harness itself (T3 Code): its arguments, stdin, stdout, stderr and exit code pass through, nothing of gruntas's on stdout, no rollover; an account not signed in fails with one line"
         }
       ],
-      "hidden": true
+      "hidden": true,
+      "notes": [
+        "Runs on the default account unless --account names another. pi runs on the account it used last.",
+        "--unattended TASK starts a background session on the task and returns at once.",
+        "Words after the harness go to it: ask for this brief as gruntas run --agents, before the harness."
+      ],
+      "errors": [
+        {
+          "error": "bad_flag",
+          "retryable": false,
+          "exit": 1
+        },
+        {
+          "error": "no_account",
+          "retryable": false,
+          "exit": 2
+        },
+        {
+          "error": "no_binary",
+          "retryable": false,
+          "exit": 1
+        },
+        {
+          "error": "sandbox_unavailable",
+          "retryable": false,
+          "exit": 1
+        },
+        {
+          "error": "no_sandbox",
+          "retryable": false,
+          "exit": 1
+        },
+        {
+          "error": "launch_failed",
+          "retryable": false,
+          "exit": 1
+        },
+        {
+          "error": "no_daemon",
+          "retryable": false,
+          "exit": 1
+        }
+      ]
     },
     {
       "name": "t3",
@@ -2422,7 +2813,7 @@ stdout:
     },
     {
       "name": "status",
-      "usage": "gruntas status [project] [--all] [--watch]",
+      "usage": "gruntas status [project] [--all] [--detail] [--watch]",
       "summary": "Every agent on your machines, sorted by what needs you",
       "args": [
         {
@@ -2442,10 +2833,38 @@ stdout:
           "name": "watch",
           "type": "bool",
           "default": "false",
-          "usage": "The board, live: ↑↓ move, Enter details, q quit"
+          "usage": "The same screen, drawn again every 2 seconds, until Ctrl-C"
+        },
+        {
+          "name": "detail",
+          "type": "bool",
+          "default": "false",
+          "usage": "Every row, with its machine"
         }
       ],
-      "hidden": false
+      "hidden": false,
+      "notes": [
+        "Off a terminal it answers JSON: every session on every machine, grouped by what needs the person first.",
+        "--watch needs a terminal. Read status again instead of watching.",
+        "A session's detail is gruntas sessions show <id> on its machine."
+      ],
+      "errors": [
+        {
+          "error": "unknown_project",
+          "retryable": false,
+          "exit": 1
+        },
+        {
+          "error": "bad_args",
+          "retryable": false,
+          "exit": 1
+        },
+        {
+          "error": "no_terminal",
+          "retryable": false,
+          "exit": 1
+        }
+      ]
     },
     {
       "name": "ping",
@@ -2463,7 +2882,7 @@ stdout:
     {
       "name": "remote",
       "usage": "gruntas remote [off|answer|steer|full]",
-      "summary": "How much a phone or other browser device may do here",
+      "summary": "How much a phone or a browser may do here",
       "args": [
         {
           "name": "level",
@@ -2580,7 +2999,7 @@ stdout:
               "name": "include",
               "type": "string",
               "default": "",
-              "usage": "A machine the assistant may act on though its steer setting is children, or unknown — repeat for more than one",
+              "usage": "A machine the assistant may act on though its steer setting is children, or unknown: repeat for more than one",
               "repeatable": true
             }
           ],
@@ -2620,7 +3039,7 @@ stdout:
               "name": "include",
               "type": "string",
               "default": "",
-              "usage": "A machine the assistant may act on though its steer setting is children, or unknown — repeat for more than one",
+              "usage": "A machine the assistant may act on though its steer setting is children, or unknown: repeat for more than one",
               "repeatable": true
             }
           ],
@@ -2734,7 +3153,7 @@ stdout:
         {
           "name": "init",
           "usage": "gruntas sync init [--save FILE] [--start-over]",
-          "summary": "Set up sync: this device, your user key and a recovery kit",
+          "summary": "Set up sync: this machine, your user key and a recovery kit",
           "flags": [
             {
               "name": "save",
@@ -2774,7 +3193,7 @@ stdout:
         {
           "name": "status",
           "usage": "gruntas sync status",
-          "summary": "This device's list, recovery kit and auto-sync, checked",
+          "summary": "Your list of machines, recovery kit and auto-sync, checked",
           "hidden": false
         },
         {
@@ -2814,7 +3233,7 @@ stdout:
         {
           "name": "join",
           "usage": "gruntas sync join",
-          "summary": "Add this machine by the code `gruntas machines add` shows",
+          "summary": "Add this machine by the code gruntas machines add shows",
           "flags": [
             {
               "name": "name",
@@ -2873,13 +3292,13 @@ stdout:
               "name": "host",
               "type": "string",
               "default": "",
-              "usage": "The machine to start it on: its name on your device list, or 8+ hex characters of its device id (`gruntas machines` lists them)"
+              "usage": "The machine to start it on: its name on your device list, or 8+ hex characters of its device id (gruntas machines lists them)"
             },
             {
               "name": "cwd",
               "type": "string",
               "default": "",
-              "usage": "The directory there to start it in, one that machine offers (`gruntas machines`)"
+              "usage": "The directory there to start it in, one that machine offers (gruntas machines)"
             },
             {
               "name": "model",
@@ -2900,7 +3319,7 @@ stdout:
         {
           "name": "list",
           "usage": "gruntas devices list",
-          "summary": "The devices on your device list, this one marked",
+          "summary": "The signed list of your machines and clients",
           "hidden": false
         },
         {
@@ -2938,7 +3357,7 @@ stdout:
               "name": "no-browser",
               "type": "bool",
               "default": "false",
-              "usage": "Print the sign-in page and read the address your browser lands on, instead of opening a browser — the default over SSH, or with no display"
+              "usage": "Print the sign-in page and read the address your browser lands on, instead of opening a browser: the default over SSH, or with no display"
             }
           ],
           "hidden": false
@@ -2968,7 +3387,7 @@ stdout:
             },
             {
               "name": "url-or-command",
-              "summary": "An https URL for a remote server; for a local one, put `--` before its command and arguments",
+              "summary": "An https URL for a remote server; for a local one, put -- before its command and arguments",
               "required": true
             }
           ],
@@ -2977,14 +3396,14 @@ stdout:
               "name": "header",
               "type": "string",
               "default": "",
-              "usage": "A header an HTTP server is sent, \"Name: value\" — repeat for more than one; ${VAR} reads a variable when the server starts, keeping a token out of config.json",
+              "usage": "A header an HTTP server is sent, \"Name: value\", repeat for more than one; ${VAR} reads a variable when the server starts, keeping a token out of config.json",
               "repeatable": true
             },
             {
               "name": "env",
               "type": "string",
               "default": "",
-              "usage": "An environment variable a stdio server starts with, K=V — repeat for more than one",
+              "usage": "An environment variable a stdio server starts with, K=V: repeat for more than one",
               "repeatable": true
             },
             {
@@ -3058,7 +3477,7 @@ stdout:
         {
           "name": "add",
           "usage": "gruntas worktrees add [--from REF]",
-          "summary": "Make one for an agent to work in; print its directory",
+          "summary": "Make one for an agent to work in, and print its directory",
           "flags": [
             {
               "name": "from",
@@ -3072,7 +3491,7 @@ stdout:
         {
           "name": "remove",
           "usage": "gruntas worktrees remove <hex|path> [--force]",
-          "summary": "Remove one, branch kept; not while its session runs",
+          "summary": "Remove one, keeping its branch, unless its session runs",
           "args": [
             {
               "name": "worktree",
@@ -3178,7 +3597,7 @@ stdout:
       "name": "workspace",
       "type": "string",
       "default": "",
-      "usage": "Use this workspace's stored key for this one command — outranks GRUNTAS_WORKSPACE and every config file"
+      "usage": "Use this workspace's stored key for this one command: outranks GRUNTAS_WORKSPACE and every config file"
     },
     {
       "name": "dev",
@@ -3208,7 +3627,7 @@ stdout:
       "name": "jq",
       "type": "string",
       "default": "",
-      "usage": "Filter the JSON with a jq expression — built in, no jq binary needed. Implies --format json, and reads the bare record under --quiet"
+      "usage": "Filter the JSON with a jq expression: built in, no jq binary needed. Implies --format json, and reads the bare record under --quiet"
     },
     {
       "name": "help",
@@ -3229,6 +3648,12 @@ stdout:
       "usage": "Print the version"
     },
     {
+      "name": "agents",
+      "type": "bool",
+      "default": "false",
+      "usage": "Print how an agent drives the command, as JSON, and run nothing"
+    },
+    {
       "name": "print",
       "aliases": [
         "p"
@@ -3241,7 +3666,7 @@ stdout:
       "name": "on",
       "type": "string",
       "default": "",
-      "usage": "With -p: where it runs — a machine of yours by name, any, any:<os>, cluster:<name> or cluster:<workspace>/<name> (a teammate's shared machine there too); it takes your uncommitted changes, and its result lands here"
+      "usage": "With -p: where it runs, a machine of yours by name, any, any:<os>, cluster:<name> or cluster:<workspace>/<name> (a teammate's shared machine there too); it takes your uncommitted changes, and its result lands here"
     },
     {
       "name": "strict",
@@ -3274,13 +3699,13 @@ stdout:
       "name": "resume",
       "type": "string",
       "default": "",
-      "usage": "With -p: continue this gruntas session — the sessionId a result names, or its gruntas.db id"
+      "usage": "With -p: continue this gruntas session, the sessionId a result names, or its gruntas.db id"
     },
     {
       "name": "worktree",
       "type": "bool",
       "default": "false",
-      "usage": "With -p: start the session in a new git worktree of this repository, on a branch gruntas/<hex> — removed at the end if nothing changed, kept and named if something did"
+      "usage": "With -p: start the session in a new git worktree of this repository, on a branch gruntas/<hex>, removed at the end if nothing changed, kept and named if something did"
     },
     {
       "name": "permission-mode",
@@ -3298,32 +3723,32 @@ stdout:
       "name": "toolset",
       "type": "string",
       "default": "",
-      "usage": "With -p: the preset the session's context record names — claude, gpt or grok. The model's family picks one when absent"
+      "usage": "With -p: the preset the session's context record names, claude, gpt or grok. The model's family picks one when absent"
     },
     {
       "name": "effort",
       "type": "string",
       "default": "",
-      "usage": "With -p: how hard the model thinks — none, minimal, low, medium, high, xhigh or max, mapped onto the nearest the model takes. The instance's, else the provider's default, when absent"
+      "usage": "With -p: how hard the model thinks, none, minimal, low, medium, high, xhigh or max, mapped onto the nearest the model takes. The instance's, else the provider's default, when absent"
     },
     {
       "name": "rollover",
       "type": "string",
       "default": "",
-      "usage": "With -p: what happens when the session's instance hits its rate or usage limit — auto (continue on the next instance), offer (ask, the default) or off (fail with no offer). Replaces the value the session recorded; the repository's .gruntas/config.json (when trusted) and the global config set the default"
+      "usage": "With -p: what happens when the session's instance hits its rate or usage limit, auto (continue on the next instance), offer (ask, the default) or off (fail with no offer). Replaces the value the session recorded; the repository's .gruntas/config.json (when trusted) and the global config set the default"
     },
     {
       "name": "image",
       "type": "string",
       "default": "",
-      "usage": "With -p: an image file to send with the prompt, which names it as [Image #N] — repeat for more, up to 20. Each is shrunk to fit (2000 px a side, JPEG if still over 2.75 MiB); a missing or non-image file refuses the run before any turn starts",
+      "usage": "With -p: an image file to send with the prompt, which names it as [Image #N], repeat for more, up to 20. Each is shrunk to fit (2000 px a side, JPEG if still over 2.75 MiB); a missing or non-image file refuses the run before any turn starts",
       "repeatable": true
     },
     {
       "name": "max-usd",
       "type": "string",
       "default": "",
-      "usage": "With -p: stop the session once it, with its agents, is past this many dollars — metered, priced from models.dev: a turn at the limit is refused, and one a call takes past it is interrupted. Exits 4, like `gruntas sessions budget`"
+      "usage": "With -p: stop the session once it, with its agents, is past this many dollars, metered, priced from models.dev: a turn at the limit is refused, and one a call takes past it is interrupted. Exits 4, like gruntas sessions budget"
     },
     {
       "name": "max-tokens",
@@ -3335,23 +3760,23 @@ stdout:
       "name": "trust",
       "type": "bool",
       "default": "false",
-      "usage": "With -p: let a backend (Claude Code, Codex) run in a repository not yet trusted — it runs the repository's hooks and MCP servers without asking. Without it, -p refuses unless a person at the terminal says yes"
+      "usage": "With -p: let a backend (Claude Code, Codex) run in a repository not yet trusted, it runs the repository's hooks and MCP servers without asking. Without it, -p refuses unless a person at the terminal says yes"
     },
     {
       "name": "daemon",
       "type": "bool",
       "default": "false",
-      "usage": "With -p: run the turn in the host daemon (started when none runs) instead of this process, so it goes on if this process ends — `gruntas host attach <session>` follows it"
+      "usage": "With -p: run the turn in the host daemon (started when none runs) instead of this process, so it goes on if this process ends, gruntas host attach <session> follows it"
     }
   ],
   "environment": [
     {
       "name": "GRUNTAS_TOKEN",
-      "usage": "API token — wins over the credentials file"
+      "usage": "API token: wins over the credentials file"
     },
     {
       "name": "GRUNTAS_WORKSPACE",
-      "usage": "Workspace whose stored key to use, as if by --workspace — outranks the config files, loses to the flag"
+      "usage": "Workspace whose stored key to use, as if by --workspace: outranks the config files, loses to the flag"
     },
     {
       "name": "GRUNTAS_API_URL",
@@ -3360,7 +3785,7 @@ stdout:
     },
     {
       "name": "GRUNTAS_DEV",
-      "usage": "1/true/yes/on — same as --dev"
+      "usage": "1/true/yes/on: same as --dev"
     },
     {
       "name": "GRUNTAS_AGENT",
@@ -3368,7 +3793,7 @@ stdout:
     },
     {
       "name": "GRUNTAS_NO_UPDATE_CHECK",
-      "usage": "1/true/yes/on — never check for or mention new releases"
+      "usage": "1/true/yes/on: never check for or mention new releases"
     },
     {
       "name": "GRUNTAS_HOME",
@@ -3377,7 +3802,7 @@ stdout:
     },
     {
       "name": "NO_COLOR",
-      "usage": "Set to anything — no colour, even on a terminal (no-color.org); TERM=dumb does the same"
+      "usage": "Set to anything: no colour, even on a terminal (no-color.org); TERM=dumb does the same"
     }
   ]
 }
@@ -3392,117 +3817,29 @@ stdout:
 Gruntas 0.0.0-golden
 Run your coding agents across every machine and account
 
-  gruntas push screenshot.png  Upload a file, get a link — no key, lasts a day
+  gruntas push screenshot.png  Upload a file, get a link: no key, lasts a day
   gruntas login --token …    Add a key: uploads keep, group under runs
   gruntas help               The commands; --all for every one, --json as data
 exit: 0
 
 $ gruntas
 stdout:
-█▀▀▀  Gruntas 0.0.0-golden
-█▄██  Run your coding agents across every machine and account
+gruntas 0.0.0-golden · not set up on this machine
 
-Start
-  gruntas                    Set this machine up, then an overview of it
-  gruntas -p "…"             One prompt, headless
-  gruntas -p --resume        Continue a session
+→ Set it up, about a minute:
+    gruntas setup
 
-Examples
-  gruntas connect anthropic  Connect a model to run the agent on
-  gruntas push shot.png      Upload a screenshot and get a link to paste
-  gruntas sessions --json    Every agent session on this machine, as data
-
-Accounts
-  connect       Connect a Claude Code or Codex account, by login or API key
-  disconnect    Sign a connected model out
-  login         Sign in to your gruntas account
-  whoami        Show the key and its workspace
-  billing       Choose or manage the workspace's plan
-
-Work
-  projects      Every project, all your machines: agents, lists, decisions
-  project       One project whole: its agents, activity, lists and decisions
-  sessions      List and read agent sessions on this machine
-  machines      Your machines, and what each can take
-  server        This machine as a server for your other machines
-  worktrees     The worktrees gruntas made for agents, across repositories
-  mcp           MCP servers gruntas's agent uses (add, remove, list, login)
-  trust         Trust a repository to run its hooks and MCP servers
-
-Publish
-  push          Upload files, get a link for each
-
-Health
-  status        Every agent on your machines, sorted by what needs you
-  doctor        Check this machine's setup
-  upgrade       Upgrade gruntas
-  config        Show or set configuration
-
-Flags
-  --model <instance/model>   With -p: which model (e.g. claude/sonnet)
-  --resume · --worktree      Continue a session, or start one in a worktree
-  --json · --jq <expr>       Output as JSON, or filter it
-  -h, --help · -v, --version
-
-gruntas help <command>
-                      A command's own flags
-gruntas help --all    Every command and subcommand
-gruntas help topics   Flags, exit codes, environment, workspaces, links
-gruntas help agents   For AI agents and scripts: the output contract
+gruntas help · gruntas help --all
 exit: 0
 
 $ @tty gruntas
 tty:
-█▀▀▀  \e[1mGruntas\e[0m 0.0.0-golden
-█▄██  Run your coding agents across every machine and account
+gruntas 0.0.0-golden \e[2m·\e[0m not set up on this machine
 
-\e[1mStart\e[0m
-  gruntas                    Set this machine up, then an overview of it
-  gruntas -p "…"             One prompt, headless
-  gruntas -p --resume        Continue a session
+\e[1m→\e[0m Set it up, about a minute:
+    \e[1mgruntas setup\e[0m
 
-\e[1mExamples\e[0m
-  gruntas connect anthropic  Connect a model to run the agent on
-  gruntas push shot.png      Upload a screenshot and get a link to paste
-  gruntas sessions --json    Every agent session on this machine, as data
-
-\e[1mAccounts\e[0m
-  connect       Connect a Claude Code or Codex account, by login or API key
-  disconnect    Sign a connected model out
-  login         Sign in to your gruntas account
-  whoami        Show the key and its workspace
-  billing       Choose or manage the workspace's plan
-
-\e[1mWork\e[0m
-  projects      Every project, all your machines: agents, lists, decisions
-  project       One project whole: its agents, activity, lists and decisions
-  sessions      List and read agent sessions on this machine
-  machines      Your machines, and what each can take
-  server        This machine as a server for your other machines
-  worktrees     The worktrees gruntas made for agents, across repositories
-  mcp           MCP servers gruntas's agent uses (add, remove, list, login)
-  trust         Trust a repository to run its hooks and MCP servers
-
-\e[1mPublish\e[0m
-  push          Upload files, get a link for each
-
-\e[1mHealth\e[0m
-  status        Every agent on your machines, sorted by what needs you
-  doctor        Check this machine's setup
-  upgrade       Upgrade gruntas
-  config        Show or set configuration
-
-\e[1mFlags\e[0m
-  --model <instance/model>   With -p: which model (e.g. claude/sonnet)
-  --resume · --worktree      Continue a session, or start one in a worktree
-  --json · --jq <expr>       Output as JSON, or filter it
-  -h, --help · -v, --version
-
-gruntas help <command>
-                      A command's own flags
-gruntas help --all    Every command and subcommand
-gruntas help topics   Flags, exit codes, environment, workspaces, links
-gruntas help agents   For AI agents and scripts: the output contract
+\e[2mgruntas help · gruntas help --all\e[0m
 exit: 0
 
 $ @tty gruntas --json
@@ -3541,13 +3878,13 @@ tty:
           "name": "note",
           "type": "string",
           "default": "",
-          "usage": "With --revises: one line on what changed in this revision. Always write one — it is what the ledger shows"
+          "usage": "With --revises: one line on what changed in this revision. Always write one: it is what the ledger shows"
         },
         {
           "name": "caption",
           "type": "string",
           "default": "",
-          "usage": "What this file shows, recorded on the artifact as `krowk.caption` and used wherever it is pasted. Repeat to caption several files, in the order they are given",
+          "usage": "What this file shows, recorded on the artifact as krowk.caption and used wherever it is pasted. Repeat to caption several files, in the order they are given",
           "repeatable": true
         },
         {
@@ -3560,7 +3897,7 @@ tty:
           "name": "private",
           "type": "bool",
           "default": "false",
-          "usage": "Upload where only this workspace can read it. The image still embeds — the byte URL is the capability — but the card opens only for a signed-in member, reads as not found to everyone else, and unfurls nowhere. Needs an API key"
+          "usage": "Upload where only this workspace can read it. The image still embeds (the byte URL is the capability) but the card opens only for a signed-in member, reads as not found to everyone else, and unfurls nowhere. Needs an API key"
         },
         {
           "name": "pull-request",
@@ -3572,7 +3909,7 @@ tty:
           "name": "link",
           "type": "string",
           "default": "",
-          "usage": "Link this work is about — the issue, the spec, the discussion. An absolute http(s) URL, repeatable up to 20, recorded on the run as `krowk.links`; label or classify each with --link-title and --link-rel",
+          "usage": "Link this work is about: the issue, the spec, the discussion. An absolute http(s) URL, repeatable up to 20, recorded on the run as krowk.links; label or classify each with --link-title and --link-rel",
           "repeatable": true
         },
         {
@@ -3586,14 +3923,14 @@ tty:
           "name": "link-rel",
           "type": "string",
           "default": "",
-          "usage": "What the --link before it is: tracks, fixes, spec, discussion, source, supersedes — or a word of your own",
+          "usage": "What the --link before it is: tracks, fixes, spec, discussion, source, supersedes, or a word of your own",
           "repeatable": true
         },
         {
           "name": "reference",
           "type": "string",
           "default": "",
-          "usage": "Related identifier that is not a URL, e.g. a ticket key — repeat for more than one. A URL is a --link",
+          "usage": "Related identifier that is not a URL, e.g. a ticket key: repeat for more than one. A URL is a --link",
           "repeatable": true
         },
         {
@@ -3630,11 +3967,38 @@ tty:
           "name": "metadata",
           "type": "string",
           "default": "",
-          "usage": "Extra key=value metadata, repeatable: on push it lands on each artifact, on `runs start` on the run. Your value wins over a detected one. Metadata is public",
+          "usage": "Extra key=value metadata, repeatable: on push it lands on each artifact, on runs start on the run. Your value wins over a detected one. Metadata is public",
           "repeatable": true
         }
       ],
-      "hidden": false
+      "hidden": false,
+      "notes": [
+        "Prints a link per file. Paste the link where the person reads, not the file.",
+        "--private needs a key. With none, an upload is anonymous and lasts 24 hours.",
+        "--revises <head> adds a revision to an artifact's chain. gruntas history gives the head."
+      ],
+      "errors": [
+        {
+          "error": "private_needs_key",
+          "retryable": false,
+          "exit": 4
+        },
+        {
+          "error": "network_unreachable",
+          "retryable": false,
+          "exit": 6
+        },
+        {
+          "error": "storage_unreachable",
+          "retryable": true,
+          "exit": 6
+        },
+        {
+          "error": "bad_flag",
+          "retryable": false,
+          "exit": 1
+        }
+      ]
     },
     {
       "name": "artifacts",
@@ -3643,7 +4007,7 @@ tty:
         {
           "name": "create",
           "usage": "gruntas artifacts create <file...> [flags]",
-          "summary": "Upload files: the long form of `gruntas push`",
+          "summary": "Upload files: the long form of gruntas push",
           "args": [
             {
               "name": "file",
@@ -3669,13 +4033,13 @@ tty:
               "name": "note",
               "type": "string",
               "default": "",
-              "usage": "With --revises: one line on what changed in this revision. Always write one — it is what the ledger shows"
+              "usage": "With --revises: one line on what changed in this revision. Always write one: it is what the ledger shows"
             },
             {
               "name": "caption",
               "type": "string",
               "default": "",
-              "usage": "What this file shows, recorded on the artifact as `krowk.caption` and used wherever it is pasted. Repeat to caption several files, in the order they are given",
+              "usage": "What this file shows, recorded on the artifact as krowk.caption and used wherever it is pasted. Repeat to caption several files, in the order they are given",
               "repeatable": true
             },
             {
@@ -3688,7 +4052,7 @@ tty:
               "name": "private",
               "type": "bool",
               "default": "false",
-              "usage": "Upload where only this workspace can read it. The image still embeds — the byte URL is the capability — but the card opens only for a signed-in member, reads as not found to everyone else, and unfurls nowhere. Needs an API key"
+              "usage": "Upload where only this workspace can read it. The image still embeds (the byte URL is the capability) but the card opens only for a signed-in member, reads as not found to everyone else, and unfurls nowhere. Needs an API key"
             },
             {
               "name": "pull-request",
@@ -3700,7 +4064,7 @@ tty:
               "name": "link",
               "type": "string",
               "default": "",
-              "usage": "Link this work is about — the issue, the spec, the discussion. An absolute http(s) URL, repeatable up to 20, recorded on the run as `krowk.links`; label or classify each with --link-title and --link-rel",
+              "usage": "Link this work is about: the issue, the spec, the discussion. An absolute http(s) URL, repeatable up to 20, recorded on the run as krowk.links; label or classify each with --link-title and --link-rel",
               "repeatable": true
             },
             {
@@ -3714,14 +4078,14 @@ tty:
               "name": "link-rel",
               "type": "string",
               "default": "",
-              "usage": "What the --link before it is: tracks, fixes, spec, discussion, source, supersedes — or a word of your own",
+              "usage": "What the --link before it is: tracks, fixes, spec, discussion, source, supersedes, or a word of your own",
               "repeatable": true
             },
             {
               "name": "reference",
               "type": "string",
               "default": "",
-              "usage": "Related identifier that is not a URL, e.g. a ticket key — repeat for more than one. A URL is a --link",
+              "usage": "Related identifier that is not a URL, e.g. a ticket key: repeat for more than one. A URL is a --link",
               "repeatable": true
             },
             {
@@ -3758,7 +4122,7 @@ tty:
               "name": "metadata",
               "type": "string",
               "default": "",
-              "usage": "Extra key=value metadata, repeatable: on push it lands on each artifact, on `runs start` on the run. Your value wins over a detected one. Metadata is public",
+              "usage": "Extra key=value metadata, repeatable: on push it lands on each artifact, on runs start on the run. Your value wins over a detected one. Metadata is public",
               "repeatable": true
             }
           ],
@@ -3779,7 +4143,7 @@ tty:
               "name": "before",
               "type": "string",
               "default": "",
-              "usage": "Start after this row — the `next` of the last page"
+              "usage": "Start after this row: the next of the last page"
             },
             {
               "name": "run",
@@ -3797,7 +4161,7 @@ tty:
           "args": [
             {
               "name": "artifact",
-              "summary": "The artifact slug, or a link carrying it — the card page or the CDN URL",
+              "summary": "The artifact slug, or a link carrying it: the card page or the CDN URL",
               "required": true
             }
           ],
@@ -3810,7 +4174,7 @@ tty:
           "args": [
             {
               "name": "artifact",
-              "summary": "The artifact slug, or a link carrying it — the card page or the CDN URL",
+              "summary": "The artifact slug, or a link carrying it: the card page or the CDN URL",
               "required": true
             }
           ],
@@ -3819,7 +4183,7 @@ tty:
               "name": "run",
               "type": "string",
               "default": "",
-              "usage": "The run to put it under — required, and it must be one this workspace holds. Its slug, or a link carrying it"
+              "usage": "The run to put it under: required, and it must be one this workspace holds. Its slug, or a link carrying it"
             }
           ],
           "hidden": false
@@ -3827,11 +4191,11 @@ tty:
         {
           "name": "delete",
           "usage": "gruntas artifacts delete <art> [token]",
-          "summary": "Take an artifact down — immediate, cannot be undone",
+          "summary": "Take an artifact down: immediate, cannot be undone",
           "args": [
             {
               "name": "artifact",
-              "summary": "The artifact slug, or a link carrying it — the card page or the CDN URL",
+              "summary": "The artifact slug, or a link carrying it: the card page or the CDN URL",
               "required": true
             },
             {
@@ -3845,11 +4209,11 @@ tty:
         {
           "name": "claim",
           "usage": "gruntas artifacts claim <art> <token> [--run]",
-          "summary": "The long form of `gruntas claim`",
+          "summary": "The long form of gruntas claim",
           "args": [
             {
               "name": "artifact",
-              "summary": "The artifact slug, or a link carrying it — the card page or the CDN URL",
+              "summary": "The artifact slug, or a link carrying it: the card page or the CDN URL",
               "required": true
             },
             {
@@ -3863,7 +4227,7 @@ tty:
               "name": "run",
               "type": "string",
               "default": "",
-              "usage": "The run to group it under while claiming — a claimed upload has none otherwise. Its slug, or a link carrying it"
+              "usage": "The run to group it under while claiming: a claimed upload has none otherwise. Its slug, or a link carrying it"
             }
           ],
           "hidden": false
@@ -3890,7 +4254,7 @@ tty:
               "name": "link",
               "type": "string",
               "default": "",
-              "usage": "Link this work is about — the issue, the spec, the discussion. An absolute http(s) URL, repeatable up to 20, recorded on the run as `krowk.links`; label or classify each with --link-title and --link-rel",
+              "usage": "Link this work is about: the issue, the spec, the discussion. An absolute http(s) URL, repeatable up to 20, recorded on the run as krowk.links; label or classify each with --link-title and --link-rel",
               "repeatable": true
             },
             {
@@ -3904,14 +4268,14 @@ tty:
               "name": "link-rel",
               "type": "string",
               "default": "",
-              "usage": "What the --link before it is: tracks, fixes, spec, discussion, source, supersedes — or a word of your own",
+              "usage": "What the --link before it is: tracks, fixes, spec, discussion, source, supersedes, or a word of your own",
               "repeatable": true
             },
             {
               "name": "reference",
               "type": "string",
               "default": "",
-              "usage": "Related identifier that is not a URL, e.g. a ticket key — repeat for more than one. A URL is a --link",
+              "usage": "Related identifier that is not a URL, e.g. a ticket key: repeat for more than one. A URL is a --link",
               "repeatable": true
             },
             {
@@ -3948,7 +4312,7 @@ tty:
               "name": "metadata",
               "type": "string",
               "default": "",
-              "usage": "Extra key=value metadata, repeatable: on push it lands on each artifact, on `runs start` on the run. Your value wins over a detected one. Metadata is public",
+              "usage": "Extra key=value metadata, repeatable: on push it lands on each artifact, on runs start on the run. Your value wins over a detected one. Metadata is public",
               "repeatable": true
             }
           ],
@@ -3969,7 +4333,7 @@ tty:
               "name": "before",
               "type": "string",
               "default": "",
-              "usage": "Start after this row — the `next` of the last page"
+              "usage": "Start after this row: the next of the last page"
             }
           ],
           "hidden": false
@@ -4010,7 +4374,7 @@ tty:
       "args": [
         {
           "name": "artifact",
-          "summary": "The artifact slug, or a link carrying it — the card page or the CDN URL",
+          "summary": "The artifact slug, or a link carrying it: the card page or the CDN URL",
           "required": true
         },
         {
@@ -4024,7 +4388,7 @@ tty:
           "name": "run",
           "type": "string",
           "default": "",
-          "usage": "The run to group it under while claiming — a claimed upload has none otherwise. Its slug, or a link carrying it"
+          "usage": "The run to group it under while claiming: a claimed upload has none otherwise. Its slug, or a link carrying it"
         }
       ],
       "hidden": true
@@ -4036,7 +4400,7 @@ tty:
       "args": [
         {
           "name": "artifact",
-          "summary": "The artifact slug, or a link carrying it — the card page or the CDN URL",
+          "summary": "The artifact slug, or a link carrying it: the card page or the CDN URL",
           "required": true
         }
       ],
@@ -4049,7 +4413,7 @@ tty:
       "args": [
         {
           "name": "artifact",
-          "summary": "The artifact slug, or a link carrying it — the card page or the CDN URL",
+          "summary": "The artifact slug, or a link carrying it: the card page or the CDN URL",
           "required": false
         }
       ],
@@ -4058,7 +4422,7 @@ tty:
           "name": "file",
           "type": "string",
           "default": "",
-          "usage": "A ledger export saved by `gruntas history --json` to verify with no network: the signatures, the chain and the heads seen, not the bytes"
+          "usage": "A ledger export saved by gruntas history --json to verify with no network: the signatures, the chain and the heads seen, not the bytes"
         }
       ],
       "hidden": true
@@ -4072,16 +4436,37 @@ tty:
           "name": "token",
           "type": "string",
           "default": "",
-          "usage": "Check and store this key instead of asking the browser — how CI logs in, and it opens nothing. E.g. krowk_sk_..."
+          "usage": "Check and store this key instead of asking the browser: how CI logs in, and it opens nothing. E.g. krowk_sk_..."
         },
         {
           "name": "no-browser",
           "type": "bool",
           "default": "false",
-          "usage": "Print the code and the page instead of opening a browser — the default over SSH, or with no display"
+          "usage": "Print the code and the page instead of opening a browser: the default over SSH, or with no display"
         }
       ],
-      "hidden": false
+      "hidden": false,
+      "notes": [
+        "Off a terminal, pass the key with --token. A browser login needs a person.",
+        "An upload works with no login, and lasts 24 hours."
+      ],
+      "errors": [
+        {
+          "error": "authorization_denied",
+          "retryable": false,
+          "exit": 3
+        },
+        {
+          "error": "authorization_expired",
+          "retryable": false,
+          "exit": 8
+        },
+        {
+          "error": "no_one_to_approve",
+          "retryable": false,
+          "exit": 3
+        }
+      ]
     },
     {
       "name": "logout",
@@ -4104,7 +4489,7 @@ tty:
           "name": "no-browser",
           "type": "bool",
           "default": "false",
-          "usage": "Print the page instead of opening a browser — the default over SSH, or with no display"
+          "usage": "Print the page instead of opening a browser: the default over SSH, or with no display"
         }
       ],
       "hidden": false
@@ -4116,19 +4501,19 @@ tty:
         {
           "name": "login",
           "usage": "gruntas auth login [--token <token>] [--no-browser]",
-          "summary": "The long form of `gruntas login`",
+          "summary": "The long form of gruntas login",
           "flags": [
             {
               "name": "token",
               "type": "string",
               "default": "",
-              "usage": "Check and store this key instead of asking the browser — how CI logs in, and it opens nothing. E.g. krowk_sk_..."
+              "usage": "Check and store this key instead of asking the browser: how CI logs in, and it opens nothing. E.g. krowk_sk_..."
             },
             {
               "name": "no-browser",
               "type": "bool",
               "default": "false",
-              "usage": "Print the code and the page instead of opening a browser — the default over SSH, or with no display"
+              "usage": "Print the code and the page instead of opening a browser: the default over SSH, or with no display"
             }
           ],
           "hidden": false
@@ -4136,7 +4521,7 @@ tty:
         {
           "name": "logout",
           "usage": "gruntas auth logout",
-          "summary": "The long form of `gruntas logout`",
+          "summary": "The long form of gruntas logout",
           "hidden": false
         },
         {
@@ -4149,7 +4534,7 @@ tty:
         {
           "name": "verify",
           "usage": "gruntas auth verify",
-          "summary": "The long form of `gruntas whoami`",
+          "summary": "The long form of gruntas whoami",
           "hidden": false
         }
       ],
@@ -4172,7 +4557,7 @@ tty:
           "args": [
             {
               "name": "workspace",
-              "summary": "A workspace `gruntas workspaces` lists, e.g. <ws_1> — a person at a terminal may omit it and pick from a list instead",
+              "summary": "A workspace gruntas workspaces lists, e.g. <ws_1>: a person at a terminal may omit it and pick from a list instead",
               "required": true
             }
           ],
@@ -4211,12 +4596,12 @@ tty:
           "args": [
             {
               "name": "key",
-              "summary": "A configuration key: `workspace`, or `defaultMode`, `rollover`, `steer`, `decide`, `rename`, `assistant`, `remote`, `permissions`, `autoUpgrade` and `autoUpgradeWindow`, which always write the global config",
+              "summary": "A configuration key: workspace, or defaultMode, rollover, steer, decide, rename, assistant, remote, permissions, autoUpgrade and autoUpgradeWindow, which always write the global config",
               "required": true
             },
             {
               "name": "value",
-              "summary": "What to set it to, e.g. <ws_1> — for `workspace`, a person at a terminal may omit it and pick from the stored keys instead",
+              "summary": "What to set it to, e.g. <ws_1>: for workspace, a person at a terminal may omit it and pick from the stored keys instead",
               "required": true
             }
           ],
@@ -4237,7 +4622,7 @@ tty:
           "args": [
             {
               "name": "key",
-              "summary": "A configuration key, e.g. `workspace`",
+              "summary": "A configuration key, e.g. workspace",
               "required": true
             }
           ],
@@ -4256,9 +4641,34 @@ tty:
     },
     {
       "name": "doctor",
-      "usage": "gruntas doctor",
+      "usage": "gruntas doctor [--fix] [--detail]",
       "summary": "Check this machine's setup",
-      "hidden": false
+      "flags": [
+        {
+          "name": "fix",
+          "type": "bool",
+          "default": "false",
+          "usage": "Repair this machine's server: restart it, register it again, re-arm its announcing"
+        },
+        {
+          "name": "detail",
+          "type": "bool",
+          "default": "false",
+          "usage": "Every check, with its fix"
+        }
+      ],
+      "hidden": false,
+      "notes": [
+        "--fix repairs the server here and says what it could not. It never joins, approves or renames anything.",
+        "Each failed check carries a fix."
+      ],
+      "errors": [
+        {
+          "error": "doctor_failed",
+          "retryable": false,
+          "exit": 1
+        }
+      ]
     },
     {
       "name": "setup",
@@ -4267,7 +4677,7 @@ tty:
       "args": [
         {
           "name": "status|remove",
-          "summary": "`status`: each harness's plugin, the server and the account, as current or missing; `remove`: take away what setup installed",
+          "summary": "status: each harness's plugin, the server and the account, as current or missing; remove: take away what setup installed",
           "required": false
         }
       ],
@@ -4276,7 +4686,7 @@ tty:
           "name": "code-stdin",
           "type": "bool",
           "default": "false",
-          "usage": "Join your other machines with the code one of them shows, read as one line on stdin — never an argument. An agent asks the person for it"
+          "usage": "Join your other machines with the code one of them shows, read as one line on stdin: never an argument. An agent asks the person for it"
         },
         {
           "name": "no-plugins",
@@ -4288,21 +4698,51 @@ tty:
           "name": "dry-run",
           "type": "bool",
           "default": "false",
-          "usage": "Show what setup would change, as `gruntas setup status` does, and change nothing"
+          "usage": "Show what setup would change, as gruntas setup status does, and change nothing"
         }
       ],
-      "hidden": true
+      "hidden": true,
+      "notes": [
+        "Run it once per machine. Off a terminal it prints a link for the person to approve, and waits up to 90 seconds for it, except on an agent's first run, which returns at once.",
+        "gruntas setup status says where setup stands, changing nothing: it exits 0 when the plugins and server are current, else 1."
+      ],
+      "errors": [
+        {
+          "error": "bad_pairing_code",
+          "retryable": false,
+          "exit": 3
+        },
+        {
+          "error": "bad_flag",
+          "retryable": false,
+          "exit": 1
+        }
+      ],
+      "exits": [
+        [
+          0,
+          "ready"
+        ],
+        [
+          3,
+          "waiting on a person"
+        ],
+        [
+          1,
+          "failed"
+        ]
+      ]
     },
     {
       "name": "enrol",
       "usage": "gruntas enrol --stdio",
-      "summary": "The new machine's side of `gruntas machines add <host>`",
+      "summary": "The new machine's side of gruntas machines add <host>",
       "flags": [
         {
           "name": "stdio",
           "type": "bool",
           "default": "false",
-          "usage": "Enrol over stdin and stdout, as `gruntas machines add <host>` runs it"
+          "usage": "Enrol over stdin and stdout, as gruntas machines add <host> runs it"
         },
         {
           "name": "force",
@@ -4369,7 +4809,22 @@ tty:
               "usage": "Show full thinking parts instead of one line each"
             }
           ],
-          "hidden": false
+          "hidden": false,
+          "notes": [
+            "Takes a full id, an id prefix of 8 or more, or a foreign session id."
+          ],
+          "errors": [
+            {
+              "error": "no_session",
+              "retryable": false,
+              "exit": 2
+            },
+            {
+              "error": "ambiguous_session",
+              "retryable": false,
+              "exit": 1
+            }
+          ]
         },
         {
           "name": "import",
@@ -4406,7 +4861,7 @@ tty:
               "name": "yes",
               "type": "bool",
               "default": "false",
-              "usage": "Delete without asking — required when nobody is at a terminal to confirm"
+              "usage": "Delete without asking: required when nobody is at a terminal to confirm"
             }
           ],
           "hidden": false
@@ -4433,7 +4888,7 @@ tty:
               "name": "max-tokens",
               "type": "string",
               "default": "",
-              "usage": "Trip when the session's generated tokens (output and reasoning — the session's and its subagents') are over this many"
+              "usage": "Trip when the session's generated tokens (output and reasoning: the session's and its subagents') are over this many"
             }
           ],
           "hidden": false
@@ -4488,7 +4943,7 @@ tty:
               "name": "from",
               "type": "string",
               "default": "",
-              "usage": "The vintage of its week to restore it from (see `gruntas sessions vintage <id>`)"
+              "usage": "The vintage of its week to restore it from (see gruntas sessions vintage <id>)"
             }
           ],
           "hidden": false
@@ -4539,7 +4994,7 @@ tty:
           "args": [
             {
               "name": "id",
-              "summary": "The session's id, as `gruntas sessions` lists it",
+              "summary": "The session's id, as gruntas sessions lists it",
               "required": true
             }
           ],
@@ -4552,7 +5007,7 @@ tty:
           "args": [
             {
               "name": "id",
-              "summary": "The session's id, as `gruntas sessions` lists it",
+              "summary": "The session's id, as gruntas sessions lists it",
               "required": true
             }
           ],
@@ -4582,13 +5037,13 @@ tty:
               "name": "on",
               "type": "string",
               "default": "",
-              "usage": "The machine to start it on: its name, or 8+ hex characters of its device id (`gruntas machines` lists them); or cluster:<name> (cluster:<workspace>/<name>) for a cluster's machine, run from this working tree"
+              "usage": "The machine to start it on: its name, or 8+ hex characters of its device id (gruntas machines lists them); or cluster:<name> (cluster:<workspace>/<name>) for a cluster's machine, run from this working tree"
             },
             {
               "name": "cwd",
               "type": "string",
               "default": "",
-              "usage": "The directory there to start it in, one that machine offers (`gruntas machines`); none with --on cluster:"
+              "usage": "The directory there to start it in, one that machine offers (gruntas machines); none with --on cluster:"
             },
             {
               "name": "model",
@@ -4600,7 +5055,28 @@ tty:
           "hidden": false
         }
       ],
-      "hidden": false
+      "hidden": false,
+      "notes": [
+        "Lists this machine's sessions, and once sync is set up, your other machines' synced ones.",
+        "gruntas sessions show <id> reads one session back, turn by turn."
+      ],
+      "errors": [
+        {
+          "error": "bad_flag",
+          "retryable": false,
+          "exit": 1
+        },
+        {
+          "error": "unknown_project",
+          "retryable": false,
+          "exit": 1
+        },
+        {
+          "error": "store_unavailable",
+          "retryable": false,
+          "exit": 6
+        }
+      ]
     },
     {
       "name": "pricing",
@@ -4644,7 +5120,28 @@ tty:
           "hidden": true
         }
       ],
-      "hidden": false
+      "hidden": false,
+      "notes": [
+        "Replaces this gruntas with the newest release, checked against its signature.",
+        "An install a package manager owns says which command upgrades it."
+      ],
+      "errors": [
+        {
+          "error": "not_upgradable",
+          "retryable": false,
+          "exit": 1
+        },
+        {
+          "error": "unverified_release",
+          "retryable": false,
+          "exit": 4
+        },
+        {
+          "error": "network_unreachable",
+          "retryable": false,
+          "exit": 6
+        }
+      ]
     },
     {
       "name": "help",
@@ -4653,7 +5150,7 @@ tty:
       "args": [
         {
           "name": "command",
-          "summary": "The command or topic to describe, e.g. `artifacts attach` or `exit-codes`",
+          "summary": "The command or topic to describe, e.g. artifacts attach or exit-codes",
           "required": false
         }
       ],
@@ -4674,7 +5171,7 @@ tty:
       "args": [
         {
           "name": "vendor",
-          "summary": "anthropic, openai, xai, openrouter or openai-compatible — or an instance to reconnect, e.g. claude:work. A person at a terminal may omit it and pick",
+          "summary": "anthropic, openai, xai, openrouter or openai-compatible: or an instance to reconnect, e.g. claude:work. A person at a terminal may omit it and pick",
           "required": false
         }
       ],
@@ -4683,13 +5180,13 @@ tty:
           "name": "method",
           "type": "string",
           "default": "",
-          "usage": "subscription (Claude or ChatGPT, signed in by Claude Code's or Codex's own login), device (the same with a code typed into any browser: ChatGPT) or api-key (a Claude Code or Codex account on the key). Required without a terminal when the vendor has more than one"
+          "usage": "How it signs in: subscription, device or api-key. subscription (Claude or ChatGPT, signed in by Claude Code's or Codex's own login), device (the same with a code typed into any browser: ChatGPT) or api-key (a Claude Code or Codex account on the key). Required without a terminal when the vendor has more than one"
         },
         {
           "name": "name",
           "type": "string",
           "default": "",
-          "usage": "Name a second account <provider>:<name> — claude:work, anthropic:work; the default-named one (claude, anthropic) when absent"
+          "usage": "Name a second account <provider>:<name>, claude:work, anthropic:work; the default-named one (claude, anthropic) when absent"
         },
         {
           "name": "default",
@@ -4701,46 +5198,122 @@ tty:
           "name": "shareable",
           "type": "bool",
           "default": "false",
-          "usage": "Let teammates' tasks on a cluster this machine is in use it — API-key and gateway accounts only; a subscription is never shared"
+          "usage": "Let teammates' tasks on a cluster this machine is in use it: API-key and gateway accounts only; a subscription is never shared"
         },
         {
           "name": "api-key-env",
           "type": "string",
           "default": "",
-          "usage": "The environment variable holding the key — gruntas stores its name, never the key. Default: the conventional one, or <PROVIDER>_<NAME>_API_KEY for a named account"
+          "usage": "The environment variable holding the key: gruntas stores its name, never the key. Default: the conventional one, or <PROVIDER>_<NAME>_API_KEY for a named account"
         },
         {
           "name": "key-stdin",
           "type": "bool",
           "default": "false",
-          "usage": "An API key: store the key piped to stdin in gruntas's provider credentials file (0600). Never a --key argument, which the shell's history would keep"
+          "usage": "Read the API key from stdin. It stores the key piped to stdin in gruntas's provider credentials file (0600). Never a --key argument, which the shell's history would keep"
         },
         {
           "name": "key-ref",
           "type": "string",
           "default": "",
-          "usage": "An API key: store a reference instead — '$VAR' (read from that variable) or '!command' (its output, e.g. '!pass show anthropic', run once per gruntas process). At a terminal, pasting at the prompt does either"
+          "usage": "Store a reference to the API key, not the key. It is '$VAR' (read from that variable) or '!command' (its output, e.g. '!pass show anthropic', run once per gruntas process). At a terminal, pasting at the prompt does either"
         },
         {
           "name": "base-url",
           "type": "string",
           "default": "",
-          "usage": "Where the API is, for a gateway, a router or a local server — asked for openai-compatible"
+          "usage": "Where the API is, for a gateway, a router or a local server: asked for openai-compatible"
         },
         {
           "name": "binary",
           "type": "string",
           "default": "",
-          "usage": "A subscription: the claude or codex binary to run; the one on PATH when absent"
+          "usage": "The claude or codex binary a subscription runs. The one on PATH when absent"
         },
         {
           "name": "config-dir",
           "type": "string",
           "default": "",
-          "usage": "A subscription: the CLAUDE_CONFIG_DIR or CODEX_HOME the account signs in and keeps its sessions in; a new one in ~/.gruntas/accounts/ for a named account"
+          "usage": "Where a subscription signs in: the CLAUDE_CONFIG_DIR or CODEX_HOME the account signs in and keeps its sessions in; a new one in ~/.gruntas/accounts/ for a named account"
         }
       ],
-      "hidden": false
+      "hidden": false,
+      "questions": [
+        {
+          "id": "vendor",
+          "kind": "select",
+          "message": "Which account to connect?",
+          "safe_to_default": false,
+          "choices": [
+            "anthropic",
+            "openai",
+            "xai",
+            "openrouter",
+            "openai-compatible"
+          ],
+          "flag": "<vendor>",
+          "answered_by": "flag"
+        },
+        {
+          "id": "method",
+          "kind": "select",
+          "message": "How do you sign in?",
+          "safe_to_default": false,
+          "choices": [
+            "subscription",
+            "api-key",
+            "device"
+          ],
+          "flag": "--method",
+          "answered_by": "flag"
+        },
+        {
+          "id": "key",
+          "kind": "text",
+          "message": "API key",
+          "safe_to_default": false,
+          "flag": "--key-stdin",
+          "answered_by": "flag",
+          "secret": true
+        }
+      ],
+      "notes": [
+        "Off a terminal nothing is asked: give the vendor and --method, or it fails bad_argument naming the flag.",
+        "A subscription login runs the vendor's own login, which needs a person.",
+        "An API key is piped in with --key-stdin, never given as an argument."
+      ],
+      "errors": [
+        {
+          "error": "bad_argument",
+          "retryable": false,
+          "exit": 1
+        },
+        {
+          "error": "unexpected_argument",
+          "retryable": false,
+          "exit": 1
+        },
+        {
+          "error": "never_shared",
+          "retryable": false,
+          "exit": 1
+        },
+        {
+          "error": "instance_exists",
+          "retryable": false,
+          "exit": 1
+        },
+        {
+          "error": "removed_provider",
+          "retryable": false,
+          "exit": 3
+        },
+        {
+          "error": "bad_flag",
+          "retryable": false,
+          "exit": 1
+        }
+      ]
     },
     {
       "name": "disconnect",
@@ -4749,7 +5322,7 @@ tty:
       "args": [
         {
           "name": "instance",
-          "summary": "The instance to sign out, e.g. claude:work — a person at a terminal may omit it and pick",
+          "summary": "The instance to sign out, e.g. claude:work, a person at a terminal may omit it and pick",
           "required": false
         }
       ],
@@ -4776,7 +5349,7 @@ tty:
         {
           "name": "add",
           "usage": "gruntas providers add <provider> [--name N] [--api-key-env VAR] [--base-url URL] [--device] [--binary PATH] [--config-dir DIR]",
-          "summary": "Add an instance, or sign one in",
+          "summary": "Add an account, or sign one in",
           "args": [
             {
               "name": "provider",
@@ -4795,13 +5368,13 @@ tty:
               "name": "api-key-env",
               "type": "string",
               "default": "",
-              "usage": "The environment variable holding the key — gruntas stores its name, never the key. Default: the conventional one, or <PROVIDER>_<NAME>_API_KEY for a named instance. For claude and codex, only when given: the key a router (with --base-url) or a Console account runs on, handed to the backend"
+              "usage": "The environment variable holding the key: gruntas stores its name, never the key. Default: the conventional one, or <PROVIDER>_<NAME>_API_KEY for a named instance. For claude and codex, only when given: the key a router (with --base-url) or a Console account runs on, handed to the backend"
             },
             {
               "name": "base-url",
               "type": "string",
               "default": "",
-              "usage": "Where the API is, for a gateway, a router or a local server — required for openai-compatible"
+              "usage": "Where the API is, for a gateway, a router or a local server: required for openai-compatible"
             },
             {
               "name": "device",
@@ -4827,7 +5400,7 @@ tty:
         {
           "name": "list",
           "usage": "gruntas providers list [--check]",
-          "summary": "List every instance, and whether it is ready",
+          "summary": "List every account, and whether it is ready",
           "flags": [
             {
               "name": "check",
@@ -4861,7 +5434,7 @@ tty:
         {
           "name": "remove",
           "usage": "gruntas providers remove <instance>",
-          "summary": "Remove an instance's definition, and forget its login",
+          "summary": "Remove an account, and forget its login",
           "args": [
             {
               "name": "instance",
@@ -4874,16 +5447,16 @@ tty:
         {
           "name": "rename",
           "usage": "gruntas providers rename [instance] [new-name]",
-          "summary": "Rename an instance; its login and sessions follow",
+          "summary": "Rename an account, its login and sessions with it",
           "args": [
             {
               "name": "instance",
-              "summary": "The instance to rename, e.g. claude:work — a person at a terminal may omit it and pick",
+              "summary": "The instance to rename, e.g. claude:work, a person at a terminal may omit it and pick",
               "required": false
             },
             {
               "name": "new-name",
-              "summary": "Its whole new name, e.g. claude:personal — the same <provider>: prefix; a server's has none. Asked at a terminal when absent",
+              "summary": "Its whole new name, e.g. claude:personal, the same <provider>: prefix; a server's has none. Asked at a terminal when absent",
               "required": false
             }
           ],
@@ -4908,7 +5481,23 @@ tty:
               "usage": "Exit 0 when this machine serves, 4 when something is in the way, 6 when it is stopped or off"
             }
           ],
-          "hidden": false
+          "hidden": false,
+          "notes": [
+            "--check exits 0 when this machine serves, 4 when it serves with something in the way, 6 when it does not.",
+            "gruntas doctor --fix repairs a server that stopped or runs an older gruntas."
+          ],
+          "errors": [
+            {
+              "error": "server_limited",
+              "retryable": false,
+              "exit": 4
+            },
+            {
+              "error": "server_down",
+              "retryable": false,
+              "exit": 6
+            }
+          ]
         },
         {
           "name": "install",
@@ -4970,6 +5559,12 @@ tty:
           "hidden": false
         },
         {
+          "name": "restart",
+          "usage": "gruntas server restart",
+          "summary": "Stop it once no turn runs, and start it again on this gruntas",
+          "hidden": false
+        },
+        {
           "name": "run",
           "usage": "gruntas server run",
           "summary": "Run it in the foreground, for a supervisor of your own",
@@ -5012,7 +5607,23 @@ tty:
           "hidden": false
         }
       ],
-      "hidden": false
+      "hidden": false,
+      "notes": [
+        "--check exits 0 when this machine serves, 4 when it serves with something in the way, 6 when it does not.",
+        "gruntas doctor --fix repairs a server that stopped or runs an older gruntas."
+      ],
+      "errors": [
+        {
+          "error": "server_limited",
+          "retryable": false,
+          "exit": 4
+        },
+        {
+          "error": "server_down",
+          "retryable": false,
+          "exit": 6
+        }
+      ]
     },
     {
       "name": "host",
@@ -5027,7 +5638,7 @@ tty:
         {
           "name": "attach",
           "usage": "gruntas host attach <session>",
-          "summary": "Follow a session in the daemon, live, as stream-json",
+          "summary": "Follow a session in this machine's server, live, as stream-json",
           "args": [
             {
               "name": "session",
@@ -5074,7 +5685,7 @@ tty:
             },
             {
               "name": "start",
-              "summary": "`start`: start the daemon first",
+              "summary": "start: start the daemon first",
               "required": false
             }
           ],
@@ -5155,7 +5766,17 @@ tty:
           "name": "list",
           "usage": "gruntas machines [list]",
           "summary": "Your machines, and what each can take",
-          "hidden": false
+          "hidden": false,
+          "notes": [
+            "Lists machines, never browsers or phones: those are clients."
+          ],
+          "errors": [
+            {
+              "error": "not_set_up",
+              "retryable": false,
+              "exit": 1
+            }
+          ]
         },
         {
           "name": "accept",
@@ -5171,6 +5792,19 @@ tty:
           "hidden": true
         },
         {
+          "name": "show",
+          "usage": "gruntas machines show <machine>",
+          "summary": "One machine: its state, capacity, accounts and reach",
+          "args": [
+            {
+              "name": "machine",
+              "summary": "Its name, a handle or an alias, as gruntas machines shows it",
+              "required": true
+            }
+          ],
+          "hidden": false
+        },
+        {
           "name": "add",
           "usage": "gruntas machines add [<host>]",
           "summary": "Add a machine over ssh, or show a code that adds one",
@@ -5181,7 +5815,54 @@ tty:
               "required": false
             }
           ],
-          "hidden": false
+          "hidden": false,
+          "questions": [
+            {
+              "id": "host",
+              "kind": "text",
+              "message": "Which machine should be added?",
+              "safe_to_default": false,
+              "flag": "<host>",
+              "answered_by": "flag"
+            }
+          ],
+          "notes": [
+            "With a host it installs over ssh, from a person's terminal or an attended agent session.",
+            "With no host, an attended agent is asked for one (needs_answer); at a terminal it shows a code for the new machine.",
+            "Never type a code you were not given by the person."
+          ],
+          "errors": [
+            {
+              "error": "needs_answer",
+              "retryable": false,
+              "exit": 1
+            },
+            {
+              "error": "needs_a_person",
+              "retryable": false,
+              "exit": 1
+            },
+            {
+              "error": "ssh_failed",
+              "retryable": false,
+              "exit": 1
+            },
+            {
+              "error": "ssh_unreachable",
+              "retryable": false,
+              "exit": 1
+            },
+            {
+              "error": "ssh_host_unknown",
+              "retryable": false,
+              "exit": 1
+            },
+            {
+              "error": "confirmation_required",
+              "retryable": false,
+              "exit": 1
+            }
+          ]
         },
         {
           "name": "remove",
@@ -5190,11 +5871,35 @@ tty:
           "args": [
             {
               "name": "name",
-              "summary": "The machine's name, as `gruntas machines` lists it",
+              "summary": "The machine's name, as gruntas machines lists it",
               "required": true
             }
           ],
-          "hidden": false
+          "hidden": false,
+          "questions": [
+            {
+              "id": "remove",
+              "kind": "boolean",
+              "message": "Remove this machine and rotate your key?",
+              "safe_to_default": false,
+              "answered_by": "person"
+            }
+          ],
+          "notes": [
+            "It needs the person at a terminal: it changes who can read their sessions."
+          ],
+          "errors": [
+            {
+              "error": "confirmation_required",
+              "retryable": false,
+              "exit": 1
+            },
+            {
+              "error": "no_such_device",
+              "retryable": false,
+              "exit": 1
+            }
+          ]
         },
         {
           "name": "rename",
@@ -5203,7 +5908,7 @@ tty:
           "args": [
             {
               "name": "machine",
-              "summary": "The machine: its handle, an alias, its chain name or its Tailscale name",
+              "summary": "The machine: its handle, an alias, the name it joined with or its Tailscale name",
               "required": true
             },
             {
@@ -5217,7 +5922,7 @@ tty:
               "name": "clear",
               "type": "bool",
               "default": "false",
-              "usage": "Drop its chosen name: it shows its Tailscale or chain name again"
+              "usage": "Drop its chosen name: it shows its Tailscale name or the name it joined with again"
             },
             {
               "name": "undo",
@@ -5240,7 +5945,7 @@ tty:
             },
             {
               "name": "machine",
-              "summary": "The machine: its handle, an alias, its chain name or its Tailscale name",
+              "summary": "The machine: its handle, an alias, the name it joined with or its Tailscale name",
               "required": true
             },
             {
@@ -5258,7 +5963,7 @@ tty:
           "args": [
             {
               "name": "machine",
-              "summary": "The machine: its handle, an alias, its chain name or its Tailscale name",
+              "summary": "The machine: its handle, an alias, the name it joined with or its Tailscale name",
               "required": true
             }
           ],
@@ -5312,7 +6017,17 @@ tty:
           "hidden": false
         }
       ],
-      "hidden": false
+      "hidden": false,
+      "notes": [
+        "Lists machines, never browsers or phones: those are clients."
+      ],
+      "errors": [
+        {
+          "error": "not_set_up",
+          "retryable": false,
+          "exit": 1
+        }
+      ]
     },
     {
       "name": "workspace",
@@ -5325,7 +6040,7 @@ tty:
           "args": [
             {
               "name": "email",
-              "summary": "Their email, or a member's name — a new email is invited to the workspace first",
+              "summary": "Their email, or a member's name: a new email is invited to the workspace first",
               "required": true
             }
           ],
@@ -5350,7 +6065,7 @@ tty:
           "args": [
             {
               "name": "person",
-              "summary": "Their name as `gruntas workspace people` shows it, or their user id",
+              "summary": "Their name as gruntas workspace people shows it, or their user id",
               "required": true
             },
             {
@@ -5789,7 +6504,22 @@ tty:
       "name": "projects",
       "usage": "gruntas projects",
       "summary": "Every project, all your machines: agents, lists, decisions",
-      "hidden": false
+      "hidden": false,
+      "notes": [
+        "One row per project across your machines. gruntas project <name> opens one."
+      ],
+      "errors": [
+        {
+          "error": "unexpected_argument",
+          "retryable": false,
+          "exit": 1
+        },
+        {
+          "error": "no_daemon_dir",
+          "retryable": false,
+          "exit": 1
+        }
+      ]
     },
     {
       "name": "instance",
@@ -5798,7 +6528,7 @@ tty:
         {
           "name": "share",
           "usage": "gruntas instance share <instance> on|off",
-          "summary": "Let teammates' tasks use an API-key instance, or not",
+          "summary": "Let teammates' tasks use an API-key account, or not",
           "args": [
             {
               "name": "instance",
@@ -5865,7 +6595,49 @@ tty:
           "usage": "For an app that drives the harness itself (T3 Code): its arguments, stdin, stdout, stderr and exit code pass through, nothing of gruntas's on stdout, no rollover; an account not signed in fails with one line"
         }
       ],
-      "hidden": true
+      "hidden": true,
+      "notes": [
+        "Runs on the default account unless --account names another. pi runs on the account it used last.",
+        "--unattended TASK starts a background session on the task and returns at once.",
+        "Words after the harness go to it: ask for this brief as gruntas run --agents, before the harness."
+      ],
+      "errors": [
+        {
+          "error": "bad_flag",
+          "retryable": false,
+          "exit": 1
+        },
+        {
+          "error": "no_account",
+          "retryable": false,
+          "exit": 2
+        },
+        {
+          "error": "no_binary",
+          "retryable": false,
+          "exit": 1
+        },
+        {
+          "error": "sandbox_unavailable",
+          "retryable": false,
+          "exit": 1
+        },
+        {
+          "error": "no_sandbox",
+          "retryable": false,
+          "exit": 1
+        },
+        {
+          "error": "launch_failed",
+          "retryable": false,
+          "exit": 1
+        },
+        {
+          "error": "no_daemon",
+          "retryable": false,
+          "exit": 1
+        }
+      ]
     },
     {
       "name": "t3",
@@ -5875,7 +6647,7 @@ tty:
     },
     {
       "name": "status",
-      "usage": "gruntas status [project] [--all] [--watch]",
+      "usage": "gruntas status [project] [--all] [--detail] [--watch]",
       "summary": "Every agent on your machines, sorted by what needs you",
       "args": [
         {
@@ -5895,10 +6667,38 @@ tty:
           "name": "watch",
           "type": "bool",
           "default": "false",
-          "usage": "The board, live: ↑↓ move, Enter details, q quit"
+          "usage": "The same screen, drawn again every 2 seconds, until Ctrl-C"
+        },
+        {
+          "name": "detail",
+          "type": "bool",
+          "default": "false",
+          "usage": "Every row, with its machine"
         }
       ],
-      "hidden": false
+      "hidden": false,
+      "notes": [
+        "Off a terminal it answers JSON: every session on every machine, grouped by what needs the person first.",
+        "--watch needs a terminal. Read status again instead of watching.",
+        "A session's detail is gruntas sessions show <id> on its machine."
+      ],
+      "errors": [
+        {
+          "error": "unknown_project",
+          "retryable": false,
+          "exit": 1
+        },
+        {
+          "error": "bad_args",
+          "retryable": false,
+          "exit": 1
+        },
+        {
+          "error": "no_terminal",
+          "retryable": false,
+          "exit": 1
+        }
+      ]
     },
     {
       "name": "ping",
@@ -5916,7 +6716,7 @@ tty:
     {
       "name": "remote",
       "usage": "gruntas remote [off|answer|steer|full]",
-      "summary": "How much a phone or other browser device may do here",
+      "summary": "How much a phone or a browser may do here",
       "args": [
         {
           "name": "level",
@@ -6033,7 +6833,7 @@ tty:
               "name": "include",
               "type": "string",
               "default": "",
-              "usage": "A machine the assistant may act on though its steer setting is children, or unknown — repeat for more than one",
+              "usage": "A machine the assistant may act on though its steer setting is children, or unknown: repeat for more than one",
               "repeatable": true
             }
           ],
@@ -6073,7 +6873,7 @@ tty:
               "name": "include",
               "type": "string",
               "default": "",
-              "usage": "A machine the assistant may act on though its steer setting is children, or unknown — repeat for more than one",
+              "usage": "A machine the assistant may act on though its steer setting is children, or unknown: repeat for more than one",
               "repeatable": true
             }
           ],
@@ -6187,7 +6987,7 @@ tty:
         {
           "name": "init",
           "usage": "gruntas sync init [--save FILE] [--start-over]",
-          "summary": "Set up sync: this device, your user key and a recovery kit",
+          "summary": "Set up sync: this machine, your user key and a recovery kit",
           "flags": [
             {
               "name": "save",
@@ -6227,7 +7027,7 @@ tty:
         {
           "name": "status",
           "usage": "gruntas sync status",
-          "summary": "This device's list, recovery kit and auto-sync, checked",
+          "summary": "Your list of machines, recovery kit and auto-sync, checked",
           "hidden": false
         },
         {
@@ -6267,7 +7067,7 @@ tty:
         {
           "name": "join",
           "usage": "gruntas sync join",
-          "summary": "Add this machine by the code `gruntas machines add` shows",
+          "summary": "Add this machine by the code gruntas machines add shows",
           "flags": [
             {
               "name": "name",
@@ -6326,13 +7126,13 @@ tty:
               "name": "host",
               "type": "string",
               "default": "",
-              "usage": "The machine to start it on: its name on your device list, or 8+ hex characters of its device id (`gruntas machines` lists them)"
+              "usage": "The machine to start it on: its name on your device list, or 8+ hex characters of its device id (gruntas machines lists them)"
             },
             {
               "name": "cwd",
               "type": "string",
               "default": "",
-              "usage": "The directory there to start it in, one that machine offers (`gruntas machines`)"
+              "usage": "The directory there to start it in, one that machine offers (gruntas machines)"
             },
             {
               "name": "model",
@@ -6353,7 +7153,7 @@ tty:
         {
           "name": "list",
           "usage": "gruntas devices list",
-          "summary": "The devices on your device list, this one marked",
+          "summary": "The signed list of your machines and clients",
           "hidden": false
         },
         {
@@ -6391,7 +7191,7 @@ tty:
               "name": "no-browser",
               "type": "bool",
               "default": "false",
-              "usage": "Print the sign-in page and read the address your browser lands on, instead of opening a browser — the default over SSH, or with no display"
+              "usage": "Print the sign-in page and read the address your browser lands on, instead of opening a browser: the default over SSH, or with no display"
             }
           ],
           "hidden": false
@@ -6421,7 +7221,7 @@ tty:
             },
             {
               "name": "url-or-command",
-              "summary": "An https URL for a remote server; for a local one, put `--` before its command and arguments",
+              "summary": "An https URL for a remote server; for a local one, put -- before its command and arguments",
               "required": true
             }
           ],
@@ -6430,14 +7230,14 @@ tty:
               "name": "header",
               "type": "string",
               "default": "",
-              "usage": "A header an HTTP server is sent, \"Name: value\" — repeat for more than one; ${VAR} reads a variable when the server starts, keeping a token out of config.json",
+              "usage": "A header an HTTP server is sent, \"Name: value\", repeat for more than one; ${VAR} reads a variable when the server starts, keeping a token out of config.json",
               "repeatable": true
             },
             {
               "name": "env",
               "type": "string",
               "default": "",
-              "usage": "An environment variable a stdio server starts with, K=V — repeat for more than one",
+              "usage": "An environment variable a stdio server starts with, K=V: repeat for more than one",
               "repeatable": true
             },
             {
@@ -6511,7 +7311,7 @@ tty:
         {
           "name": "add",
           "usage": "gruntas worktrees add [--from REF]",
-          "summary": "Make one for an agent to work in; print its directory",
+          "summary": "Make one for an agent to work in, and print its directory",
           "flags": [
             {
               "name": "from",
@@ -6525,7 +7325,7 @@ tty:
         {
           "name": "remove",
           "usage": "gruntas worktrees remove <hex|path> [--force]",
-          "summary": "Remove one, branch kept; not while its session runs",
+          "summary": "Remove one, keeping its branch, unless its session runs",
           "args": [
             {
               "name": "worktree",
@@ -6631,7 +7431,7 @@ tty:
       "name": "workspace",
       "type": "string",
       "default": "",
-      "usage": "Use this workspace's stored key for this one command — outranks GRUNTAS_WORKSPACE and every config file"
+      "usage": "Use this workspace's stored key for this one command: outranks GRUNTAS_WORKSPACE and every config file"
     },
     {
       "name": "dev",
@@ -6661,7 +7461,7 @@ tty:
       "name": "jq",
       "type": "string",
       "default": "",
-      "usage": "Filter the JSON with a jq expression — built in, no jq binary needed. Implies --format json, and reads the bare record under --quiet"
+      "usage": "Filter the JSON with a jq expression: built in, no jq binary needed. Implies --format json, and reads the bare record under --quiet"
     },
     {
       "name": "help",
@@ -6682,6 +7482,12 @@ tty:
       "usage": "Print the version"
     },
     {
+      "name": "agents",
+      "type": "bool",
+      "default": "false",
+      "usage": "Print how an agent drives the command, as JSON, and run nothing"
+    },
+    {
       "name": "print",
       "aliases": [
         "p"
@@ -6694,7 +7500,7 @@ tty:
       "name": "on",
       "type": "string",
       "default": "",
-      "usage": "With -p: where it runs — a machine of yours by name, any, any:<os>, cluster:<name> or cluster:<workspace>/<name> (a teammate's shared machine there too); it takes your uncommitted changes, and its result lands here"
+      "usage": "With -p: where it runs, a machine of yours by name, any, any:<os>, cluster:<name> or cluster:<workspace>/<name> (a teammate's shared machine there too); it takes your uncommitted changes, and its result lands here"
     },
     {
       "name": "strict",
@@ -6727,13 +7533,13 @@ tty:
       "name": "resume",
       "type": "string",
       "default": "",
-      "usage": "With -p: continue this gruntas session — the sessionId a result names, or its gruntas.db id"
+      "usage": "With -p: continue this gruntas session, the sessionId a result names, or its gruntas.db id"
     },
     {
       "name": "worktree",
       "type": "bool",
       "default": "false",
-      "usage": "With -p: start the session in a new git worktree of this repository, on a branch gruntas/<hex> — removed at the end if nothing changed, kept and named if something did"
+      "usage": "With -p: start the session in a new git worktree of this repository, on a branch gruntas/<hex>, removed at the end if nothing changed, kept and named if something did"
     },
     {
       "name": "permission-mode",
@@ -6751,32 +7557,32 @@ tty:
       "name": "toolset",
       "type": "string",
       "default": "",
-      "usage": "With -p: the preset the session's context record names — claude, gpt or grok. The model's family picks one when absent"
+      "usage": "With -p: the preset the session's context record names, claude, gpt or grok. The model's family picks one when absent"
     },
     {
       "name": "effort",
       "type": "string",
       "default": "",
-      "usage": "With -p: how hard the model thinks — none, minimal, low, medium, high, xhigh or max, mapped onto the nearest the model takes. The instance's, else the provider's default, when absent"
+      "usage": "With -p: how hard the model thinks, none, minimal, low, medium, high, xhigh or max, mapped onto the nearest the model takes. The instance's, else the provider's default, when absent"
     },
     {
       "name": "rollover",
       "type": "string",
       "default": "",
-      "usage": "With -p: what happens when the session's instance hits its rate or usage limit — auto (continue on the next instance), offer (ask, the default) or off (fail with no offer). Replaces the value the session recorded; the repository's .gruntas/config.json (when trusted) and the global config set the default"
+      "usage": "With -p: what happens when the session's instance hits its rate or usage limit, auto (continue on the next instance), offer (ask, the default) or off (fail with no offer). Replaces the value the session recorded; the repository's .gruntas/config.json (when trusted) and the global config set the default"
     },
     {
       "name": "image",
       "type": "string",
       "default": "",
-      "usage": "With -p: an image file to send with the prompt, which names it as [Image #N] — repeat for more, up to 20. Each is shrunk to fit (2000 px a side, JPEG if still over 2.75 MiB); a missing or non-image file refuses the run before any turn starts",
+      "usage": "With -p: an image file to send with the prompt, which names it as [Image #N], repeat for more, up to 20. Each is shrunk to fit (2000 px a side, JPEG if still over 2.75 MiB); a missing or non-image file refuses the run before any turn starts",
       "repeatable": true
     },
     {
       "name": "max-usd",
       "type": "string",
       "default": "",
-      "usage": "With -p: stop the session once it, with its agents, is past this many dollars — metered, priced from models.dev: a turn at the limit is refused, and one a call takes past it is interrupted. Exits 4, like `gruntas sessions budget`"
+      "usage": "With -p: stop the session once it, with its agents, is past this many dollars, metered, priced from models.dev: a turn at the limit is refused, and one a call takes past it is interrupted. Exits 4, like gruntas sessions budget"
     },
     {
       "name": "max-tokens",
@@ -6788,23 +7594,23 @@ tty:
       "name": "trust",
       "type": "bool",
       "default": "false",
-      "usage": "With -p: let a backend (Claude Code, Codex) run in a repository not yet trusted — it runs the repository's hooks and MCP servers without asking. Without it, -p refuses unless a person at the terminal says yes"
+      "usage": "With -p: let a backend (Claude Code, Codex) run in a repository not yet trusted, it runs the repository's hooks and MCP servers without asking. Without it, -p refuses unless a person at the terminal says yes"
     },
     {
       "name": "daemon",
       "type": "bool",
       "default": "false",
-      "usage": "With -p: run the turn in the host daemon (started when none runs) instead of this process, so it goes on if this process ends — `gruntas host attach <session>` follows it"
+      "usage": "With -p: run the turn in the host daemon (started when none runs) instead of this process, so it goes on if this process ends, gruntas host attach <session> follows it"
     }
   ],
   "environment": [
     {
       "name": "GRUNTAS_TOKEN",
-      "usage": "API token — wins over the credentials file"
+      "usage": "API token: wins over the credentials file"
     },
     {
       "name": "GRUNTAS_WORKSPACE",
-      "usage": "Workspace whose stored key to use, as if by --workspace — outranks the config files, loses to the flag"
+      "usage": "Workspace whose stored key to use, as if by --workspace: outranks the config files, loses to the flag"
     },
     {
       "name": "GRUNTAS_API_URL",
@@ -6813,7 +7619,7 @@ tty:
     },
     {
       "name": "GRUNTAS_DEV",
-      "usage": "1/true/yes/on — same as --dev"
+      "usage": "1/true/yes/on: same as --dev"
     },
     {
       "name": "GRUNTAS_AGENT",
@@ -6821,7 +7627,7 @@ tty:
     },
     {
       "name": "GRUNTAS_NO_UPDATE_CHECK",
-      "usage": "1/true/yes/on — never check for or mention new releases"
+      "usage": "1/true/yes/on: never check for or mention new releases"
     },
     {
       "name": "GRUNTAS_HOME",
@@ -6830,7 +7636,7 @@ tty:
     },
     {
       "name": "NO_COLOR",
-      "usage": "Set to anything — no colour, even on a terminal (no-color.org); TERM=dumb does the same"
+      "usage": "Set to anything: no colour, even on a terminal (no-color.org); TERM=dumb does the same"
     }
   ]
 }
@@ -6838,16 +7644,14 @@ exit: 0
 
 $ @tty gruntas --resume
 tty:
-\e[31m✗\e[0m \e[1m--resume needs a value.\e[0m
-\e[2m  Try:\e[0m \e[36mgruntas --help\e[0m
-\e[2m  Code: bad_flag\e[0m
+\e[31m✗\e[0m --resume needs a value
+
+\e[1m→\e[0m See its flags:
+    \e[1mgruntas --help\e[0m
 exit: 1
 
 $ @tty gruntas --model claude-x
 tty:
-\e[31m✗\e[0m \e[1m`--model` has nothing to act on without a command or `-p`.\e[0m
-\e[2m  Gruntas has no interactive screen.\e[0m
-\e[2m  Try:\e[0m \e[36mgruntas -p "<prompt>" --model …\e[0m
-\e[2m  Code: bad_flag\e[0m
+\e[31m✗\e[0m `--model` has nothing to act on without a command or `-p` — gruntas has no interactive screen; run `gruntas -p "<prompt>" --model …`
 exit: 1
 

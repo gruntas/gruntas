@@ -495,3 +495,54 @@ fn r_aup_20_two_homes_on_one_binary_directory_agree_on_the_state() {
     let s = m.until("confirm 2099.1.2", |s| s.trial.is_none());
     assert_eq!(s.confirmed.unwrap().version, "2099.1.2");
 }
+
+/// R-ONB2-8, D16: a trial passes only once the new version has announced
+/// itself (`server.json`, `gruntas_harness::daemon::state`, written by the
+/// new daemon): on a machine that announces, to the stand-in registry
+/// (`gruntas_devregistry`), one that runs and never announces is rolled
+/// back, and the old one runs, and announces, again. The new release is
+/// silent by the debug build's `GRUNTAS_TEST_SILENT_VERSION`, which names
+/// it, so the old one, under the same variables, is not.
+#[test]
+fn r_onb2_8_an_upgrade_whose_new_server_does_not_announce_rolls_back() {
+    use gruntas_harness::daemon::state;
+    const TOKEN: &str = "krowk_sk_au07_silent_0000000000000000000";
+    let registry = gruntas_devregistry::start(std::net::TcpListener::bind("127.0.0.1:0").unwrap(), Default::default()).unwrap();
+    let api = format!("{}/v1", registry.url());
+    let mut m = Machine::new("silent");
+    let ks = gruntas_client::keystore::Keystore::new(&m.home());
+    ks.recover(gruntas_client::e2e::AccountKey::generate()).unwrap();
+    let mut people = super::device_list::People::default();
+    people.enlist(&ks, "silent");
+    people.publish(&api, TOKEN);
+    let (key, relay, tailscale) = (super::device_list::key(TOKEN, "silent"), "ws://127.0.0.1:9".to_string(), m.run.join("no-tailscaled.sock").display().to_string());
+    let vars = [("GRUNTAS_API_URL", api.as_str()), ("GRUNTAS_TOKEN", key.as_str()), ("GRUNTAS_RELAY_URL", relay.as_str()), ("GRUNTAS_TAILSCALE_SOCKET", tailscale.as_str()), (gruntas_harness::sync::announce::SILENT_VERSION, "2099.1.2")];
+    let announced_on = |m: &Machine, version: &str| {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let s = state::read(&m.home());
+            if let Some(s) = s.as_ref().filter(|s| s.version.as_deref() == Some(version) && s.last_announce_ms.zip(s.started_ms).is_some_and(|(at, since)| at >= since)) {
+                return s.clone();
+            }
+            assert!(Instant::now() < deadline, "{version} never announced: {s:?}\n{}", m.logs());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    // The last confirmed version runs, and announces.
+    m.serve(&vars);
+    assert_eq!(m.answers(), OLD);
+    announced_on(&m, OLD);
+    m.stop();
+    // The new one runs, and never announces: by the trial's end it failed.
+    m.put("2099.1.2", true);
+    m.serve(&vars);
+    watched(&m, "2099.1.2");
+    m.at(300);
+    let s = m.until("roll the silent 2099.1.2 back", |s| s.trial.is_none());
+    assert_eq!(s.skipped, vec!["2099.1.2".to_string()]);
+    assert!(s.failure.as_ref().is_some_and(|f| f.reason.contains("announce")), "{:?}", s.failure);
+    assert_eq!(m.live(), stamped(OLD).1);
+    assert_eq!(m.answers(), OLD);
+    let after = announced_on(&m, OLD);
+    assert!(after.announced, "the old one announces again: {after:?}");
+}

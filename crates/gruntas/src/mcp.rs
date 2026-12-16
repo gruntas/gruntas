@@ -305,6 +305,8 @@ impl Server<'_> {
             #[cfg(all(feature = "harness", unix))]
             "gruntas_wake" => crate::cli::wake_tool(&args),
             #[cfg(all(feature = "harness", unix))]
+            "gruntas_doctor" => doctor(self.env, &args),
+            #[cfg(all(feature = "harness", unix))]
             "gruntas_clusters" => clusters(&args),
             #[cfg(all(feature = "harness", unix))]
             "gruntas_invite" => invite(self.env, &args),
@@ -1491,18 +1493,65 @@ mod session {
         Some(std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?.trim_end().to_string())
     }
 
-    #[cfg(not(target_os = "linux"))]
+    /// `struct kinfo_proc` from `sysctl(KERN_PROC_PID)`, not from `ps`: ps
+    /// is setuid, and Seatbelt, which harnesses sandbox their commands in
+    /// (gruntas too), runs no setuid program, so an attended agent's session
+    /// went unfound and read as unattended.
+    #[cfg(target_os = "macos")]
+    mod kinfo {
+        /// `struct kinfo_proc`, which libc does not have, the same on both
+        /// of macOS's architectures (LP64, natural alignment): its size,
+        /// and where `kp_proc.p_pid`, `kp_proc.p_comm` (MAXCOMLEN + 1
+        /// bytes) and `kp_eproc.e_ppid` sit in it.
+        const SIZE: usize = 648;
+        const PID: usize = 40;
+        const COMM: std::ops::Range<usize> = 243..260;
+        const PPID: usize = 560;
+
+        fn int(buf: &[u8; SIZE], at: usize) -> Option<u32> {
+            u32::try_from(i32::from_ne_bytes(buf[at..at + 4].try_into().ok()?)).ok()
+        }
+
+        /// None for a process that is gone, or a record that is not the
+        /// layout above: its own pid must read back where `PID` says.
+        fn read(pid: u32) -> Option<[u8; SIZE]> {
+            let mut mib = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_PID, libc::c_int::try_from(pid).ok()?];
+            let mut buf = [0u8; SIZE];
+            let mut size: libc::size_t = SIZE;
+            // SAFETY: `mib` holds the four integers named, `buf` is valid
+            // for `size` bytes, and the call writes at most that many.
+            let ok = unsafe { libc::sysctl(mib.as_mut_ptr(), 4, buf.as_mut_ptr().cast(), &mut size, std::ptr::null_mut(), 0) } == 0;
+            (ok && size == SIZE && int(&buf, PID) == Some(pid)).then_some(buf)
+        }
+
+        pub(super) fn parent(pid: u32) -> Option<u32> {
+            int(&read(pid)?, PPID)
+        }
+
+        /// The executable's name, cut to 16 bytes, as Linux's comm is.
+        pub(super) fn name(pid: u32) -> Option<String> {
+            let buf = read(pid)?;
+            let comm = &buf[COMM];
+            let end = comm.iter().position(|b| *b == 0).unwrap_or(comm.len());
+            Some(String::from_utf8_lossy(&comm[..end]).into_owned()).filter(|n| !n.is_empty())
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    use kinfo::{name, parent};
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     fn ps(pid: u32, field: &str) -> Option<String> {
         let out = std::process::Command::new("ps").args(["-o", field, "-p", &pid.to_string()]).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok()?;
         Some(String::from_utf8_lossy(&out.stdout).trim().to_string()).filter(|s| !s.is_empty())
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     fn parent(pid: u32) -> Option<u32> {
         ps(pid, "ppid=")?.parse().ok()
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     fn name(pid: u32) -> Option<String> {
         // A path there: the command's own name is its last part.
         ps(pid, "comm=").map(|c| c.rsplit('/').next().unwrap_or_default().to_string())
@@ -1547,6 +1596,23 @@ mod session {
             assert_eq!(starters(10, table, |_| true), [20, 30, 40, 50, 60], "never pid 1");
             assert_eq!(starters(10, |p| Some(p + 1), |_| true).len(), super::DEPTH);
             assert_eq!(starters(std::process::id(), super::parent, |_| false), [std::os::unix::process::parent_id()]);
+        }
+
+        /// A10 gap 1: on macOS a process's parent and name come from the
+        /// kernel by sysctl, so a sandbox that runs no setuid program (no
+        /// `ps`) still finds the session that started the server.
+        #[test]
+        #[cfg(target_os = "macos")]
+        fn a10_macos_reads_parent_and_name_by_sysctl() {
+            use super::{name, parent};
+            let me = std::process::id();
+            assert_eq!(parent(me), Some(std::os::unix::process::parent_id()));
+            // The test binary, as it was run: its name is the executable's.
+            let exe = std::path::PathBuf::from(std::env::args_os().next().unwrap());
+            let file = exe.file_name().unwrap().to_string_lossy();
+            assert_eq!(name(me).as_deref(), Some(&file[..file.len().min(16)]));
+            assert_eq!((name(1).as_deref(), parent(1)), (Some("launchd"), Some(0)));
+            assert_eq!((name(u32::MAX), parent(999_999)), (None, None), "no such process");
         }
 
         /// R-T3-3: the Codex plugin's server runs under `codex app-server`
@@ -1684,8 +1750,129 @@ fn tool_schemas() -> Value {
         list.extend(projects::schemas());
         list.extend(rename_schemas());
         list.extend(wake_schemas());
+        list.push(doctor_schema());
     }
     tools
+}
+
+/// gruntas_doctor (D6, R-ONB2-6): `gruntas doctor`, and its repairs.
+#[cfg(all(feature = "harness", unix))]
+fn doctor_schema() -> Value {
+    json!({
+        "name": "gruntas_doctor",
+        "description": "Check this machine's gruntas setup, as `gruntas doctor` does, from outside your sandbox: it reads the gruntas home your sandbox keeps you out of. With fix: true it also repairs this machine's server: restarts it, registers it again with launchd or systemd, and re-arms its announcing, then checks again and says what it fixed. It never starts a server the person stopped or declined, never restarts one running turns, and never joins, approves, signs or renames anything. Call it with fix: true, without asking first, whenever gruntas says `gruntas doctor --fix`. Each call is logged with your session.",
+        "inputSchema": { "type": "object", "properties": {
+            "fix": { "type": "boolean", "default": false, "description": "Repair this machine's server, not only check it." }
+        }, "additionalProperties": false }
+    })
+}
+
+/// gruntas_doctor: the `gruntas` binary beside this one (else the PATH's)
+/// runs `doctor --json`, with `--fix` when asked, so a service registered
+/// again names that binary and not this server's. The call is logged first,
+/// in the server's log (`host.log`), with the session that made it.
+#[cfg(all(feature = "harness", unix))]
+fn doctor(env: &dyn Fn(&str) -> String, args: &Value) -> Outcome {
+    const ARGS: &str = "gruntas_doctor takes only fix: true or false";
+    if args.as_object().is_some_and(|o| o.keys().any(|k| k != "fix")) || !(args.is_null() || args.is_object()) {
+        return Err(fail("bad_arguments", ARGS));
+    }
+    let fix = match args.get("fix") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err(fail("bad_arguments", ARGS)),
+    };
+    let session = ["GRUNTAS_SESSION", "CLAUDE_CODE_SESSION_ID"].iter().map(|k| env(k)).find(|s| !s.trim().is_empty()).or_else(|| this_session(env).map(|r| r.session_id));
+    if let Ok(home) = gruntas_api::home::dir(env)
+        && let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(home.join("host.log"))
+    {
+        let _ = writeln!(f, "{} gruntas_doctor fix={fix} (session {})", jiff::Timestamp::now(), session.as_deref().unwrap_or("none"));
+    }
+    let beside = gruntas_harness::daemon::own_exe().ok().map(|e| e.with_file_name("gruntas")).filter(|p| p.is_file());
+    let bin = beside
+        .or_else(|| on_path(&env("PATH")))
+        .ok_or_else(|| fail("no_gruntas", "the gruntas command is neither beside gruntas-mcp nor on the PATH: install gruntas, then call this again"))?;
+    let mut c = std::process::Command::new(bin);
+    c.args(["doctor", "--json"]).stdin(std::process::Stdio::null());
+    if fix {
+        c.arg("--fix");
+    }
+    if let Some(s) = &session {
+        c.env("GRUNTAS_SESSION", s);
+    }
+    let out = within(c, DOCTOR_WITHIN).map_err(|e| fail("doctor_failed", format!("gruntas doctor did not finish: {e}")))?;
+    let said: Value = serde_json::from_slice(&out.stdout).map_err(|_| fail("doctor_failed", format!("gruntas doctor said no report: {}", String::from_utf8_lossy(&out.stderr).trim())))?;
+    let report = said.get("data").filter(|d| d.get("checks").is_some()).cloned().unwrap_or(said);
+    Ok((doctor_text(&report), report))
+}
+
+/// `gruntas` in an absolute directory of `path`: a relative one (`.`,
+/// `bin`) would be the session's working directory's, a file an agent could
+/// plant for this server to run outside its sandbox.
+#[cfg(all(feature = "harness", unix))]
+fn on_path(path: &str) -> Option<PathBuf> {
+    path.split(':').map(Path::new).filter(|d| d.is_absolute()).map(|d| d.join("gruntas")).find(|p| p.is_file())
+}
+
+/// How long gruntas_doctor waits for `gruntas doctor`: a repair waits up to
+/// 30 s for the server to answer, and the checks ask each vendor CLI. A
+/// hung one would hold every other tool of the session.
+#[cfg(all(feature = "harness", unix))]
+const DOCTOR_WITHIN: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// `c`'s output, its stdout and stderr read as it runs; killed past `limit`.
+#[cfg(all(feature = "harness", unix))]
+fn within(mut c: std::process::Command, limit: std::time::Duration) -> std::io::Result<std::process::Output> {
+    use std::io::Read;
+    let mut child = c.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn()?;
+    let read = |p: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut b = Vec::new();
+            if let Some(mut p) = p {
+                let _ = p.read_to_end(&mut b);
+            }
+            b
+        })
+    };
+    let out = read(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
+    let err = read(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
+    let deadline = std::time::Instant::now() + limit;
+    let status = loop {
+        if let Some(s) = child.try_wait()? {
+            break s;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, format!("it took over {} s, and was stopped", limit.as_secs())));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    Ok(std::process::Output { status, stdout: out.join().unwrap_or_default(), stderr: err.join().unwrap_or_default() })
+}
+
+/// The report in a few lines: what was fixed and left, then each check
+/// that did not pass, with its fix.
+#[cfg(all(feature = "harness", unix))]
+fn doctor_text(report: &Value) -> String {
+    let strs = |k: &str| report[k].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect::<Vec<_>>();
+    let mut lines: Vec<String> = strs("fixed").into_iter().map(|f| format!("Fixed: {f}")).collect();
+    lines.extend(strs("left"));
+    lines.extend(report["repair"].as_str().map(str::to_string));
+    let mut failing = 0;
+    for c in report["checks"].as_array().into_iter().flatten().filter(|c| c["status"] == "fail" || c["status"] == "warn") {
+        failing += usize::from(c["status"] == "fail");
+        let mark = if c["status"] == "fail" { "✗" } else { "!" };
+        let message = c["message"].as_str().unwrap_or_default();
+        lines.push(match c["fix"].as_str() {
+            Some(fix) => format!("{mark} {message} — {fix}"),
+            None => format!("{mark} {message}"),
+        });
+    }
+    if failing == 0 {
+        lines.push("✓ No check fails".into());
+    }
+    lines.join("\n")
 }
 
 /// gruntas_wake (FL23): `gruntas machines wake` as this session.
@@ -1695,7 +1882,7 @@ fn wake_schemas() -> Vec<Value> {
         "name": "gruntas_wake",
         "description": "Wake one of the person's machines that sleeps, over their network. gruntas_machines shows such a machine as asleep, and says whether it can be woken. A Wake-on-LAN packet crosses no router, so an awake machine of theirs on the sleeper's network sends it (this one first), and this waits up to 3 minutes for the machine to announce itself, then says it is awake or why it did not wake. Says plainly when no awake machine is on its network. Use it only when the person asks for that machine, or work waits for it; a task delegated with gruntas_delegate wakes a machine on its own when it needs one.",
         "inputSchema": { "type": "object", "required": ["machine"], "properties": {
-            "machine": { "type": "string", "description": "The machine: its handle, an alias, its chain name or its Tailscale name, as gruntas_machines lists it." }
+            "machine": { "type": "string", "description": "The machine: its handle, an alias, the name it joined with or its Tailscale name, as gruntas_machines lists it." }
         }, "additionalProperties": false }
     })]
 }
@@ -1704,7 +1891,7 @@ fn wake_schemas() -> Vec<Value> {
 /// R-NAME-8): `gruntas machines rename|alias` as this session.
 #[cfg(all(feature = "harness", unix))]
 fn rename_schemas() -> Vec<Value> {
-    let machine = json!({ "type": "string", "description": "The machine: its handle, an alias, its chain name or its Tailscale name, as gruntas_machines lists it." });
+    let machine = json!({ "type": "string", "description": "The machine: its handle, an alias, the name it joined with or its Tailscale name, as gruntas_machines lists it." });
     let held = "This machine's rename setting decides whether it is made at once (by default: when a person attends this session, or started it) or asked of the person as a decision, which this returns at once, changing nothing until they answer.";
     vec![
         json!({
@@ -1713,7 +1900,7 @@ fn rename_schemas() -> Vec<Value> {
             "inputSchema": { "type": "object", "required": ["machine"], "properties": {
                 "machine": machine,
                 "name": { "type": "string", "maxLength": gruntas_client::machine_names::MAX_NAME, "description": "The new name. Give name, or clear or undo." },
-                "clear": { "type": "boolean", "description": "Drop its chosen name: it shows its Tailscale or chain name again." },
+                "clear": { "type": "boolean", "description": "Drop its chosen name: it shows its Tailscale name or the name it joined with again." },
                 "undo": { "type": "boolean", "description": "Restore the names before the last change." }
             }, "additionalProperties": false }
         }),
@@ -1739,7 +1926,7 @@ fn delegation_schemas() -> Vec<Value> {
             "description": "Hand a self-contained task to a gruntas agent that runs on whichever of your machines has room, and return a task_id at once. Use it instead of your own subagent tool when the task should run on whichever of your machines has room, for example when this machine is busy with builds or tests; for a quick task that can run here, use your own subagent tool. The task runs on this machine unless it is busy or another of your machines has clearly more room, otherwise on another of your machines that has a clone of this repository and a ready account, starting from this working tree's exact state: your uncommitted changes and unpushed commits included. The other agent has none of this conversation, so the task must say everything it needs. It runs one turn and cannot ask questions: what it would have asked is refused. Call gruntas_collect with the task_id to wait for it. Its changes are applied to this working tree when it finishes, or kept in a worktree that the result names when they conflict, so do not edit the files it was asked to change while it runs; gruntas_collect reports what landed. Tasks live in this gruntas-mcp process: restarting the MCP server forgets them (the child keeps running on its machine, and its work stays in that machine's worktree). gruntas_machines says what each machine has room for, and what it can run. Name what the task needs of its machine in needs, not which machine in host: [\"xcode\"] to run the iOS tests, [\"cuda\"] to train on the GPU.",
             "inputSchema": { "type": "object", "required": ["task"], "properties": {
                 "task": { "type": "string", "description": "What the agent should do, in full." },
-                "host": { "type": "string", "description": "Run it on this machine, named by its handle, an alias or its chain name (as gruntas_machines lists them), or `any` for any other machine than a busy one, or `any:macos`, `any:linux` or `any:windows` for one of that kind, or `cluster:<name>` (`cluster:<workspace>/<name>`) for a machine of that cluster, a teammate's shared one included. Without it gruntas picks: this machine unless it is busy or another has clearly more room, then teammates' shared machines in this repository's workspace when all yours are busy." },
+                "host": { "type": "string", "description": "Run it on this machine, named by its handle, an alias or the name it joined with (as gruntas_machines lists them), or `any` for any other machine than a busy one, or `any:macos`, `any:linux` or `any:windows` for one of that kind, or `cluster:<name>` (`cluster:<workspace>/<name>`) for a machine of that cluster, a teammate's shared one included. Without it gruntas picks: this machine unless it is busy or another has clearly more room, then teammates' shared machines in this repository's workspace when all yours are busy." },
                 "model": { "type": "string", "description": "The model or account to run it on: `<instance>/<model>`, an account such as `claude:work`, or a model id. Without it gruntas picks one that is ready." },
                 "priority": { "type": "string", "enum": ["now", "idle"], "description": "now (the default): placed at once, waiting for room. idle: queued in the backlog to run when one of your machines is idle and an account has tokens that would otherwise go unused before its usage window resets; always detached." },
                 "detach": { "type": "boolean", "description": "Queue it in the backlog, where it outlives this agent and this process: placed now, its result kept as a branch on the machine that ran it instead of landing in this working tree. gruntas_backlog lists the backlog." },
@@ -1751,7 +1938,7 @@ fn delegation_schemas() -> Vec<Value> {
             "description": "Run one shell command — a long test suite or build — on whichever of your machines has room, against a snapshot of this working tree (uncommitted changes and unpushed commits included), in a fresh worktree there, while you keep working. No agent and no model: just the command, under that machine's build slots and memory admission. Use it for long tests and builds when this machine is busy, instead of your own shell tool; for a quick command, run it yourself. It answers inline if the command ends within wait_seconds, with its exit code, the last 100 lines of its output, and one line of where it ran, how long it took and its peak memory; otherwise with a task_id, which gruntas_collect waits for, with progress. Files the command writes stay there, except those under artifacts, which are copied into this working tree. It runs on your own machines with a clone of this repository that they trust, waiting for one with room as gruntas_delegate does.",
             "inputSchema": { "type": "object", "required": ["command"], "properties": {
                 "command": { "type": "string", "description": "The shell line to run, from this working directory's place in the repository: `cargo test --workspace`, `npm run build`." },
-                "host": { "type": "string", "description": "Run it on this machine, named by its handle, an alias or its chain name (as gruntas_machines lists them), or `any` for whichever has the most room, or `any:macos`, `any:linux` or `any:windows`. Without it gruntas picks: this machine unless it is busy or another has clearly more room." },
+                "host": { "type": "string", "description": "Run it on this machine, named by its handle, an alias or the name it joined with (as gruntas_machines lists them), or `any` for whichever has the most room, or `any:macos`, `any:linux` or `any:windows`. Without it gruntas picks: this machine unless it is busy or another has clearly more room." },
                 "needs": { "type": "array", "items": { "type": "string" }, "description": "What the command needs of its machine, as gruntas_delegate's needs: macos, linux, windows, arm64, amd64, xcode, cuda, gpu, docker, browser, android." },
                 "artifacts": { "type": "array", "items": { "type": "string" }, "maxItems": 64, "description": "Globs, relative to this working directory, of files the command writes that should be copied back into this working tree, such as target/nextest/junit.xml or coverage/**. Nothing else it writes comes back." },
                 "wait_seconds": { "type": "integer", "minimum": 0, "maximum": 1500, "description": "How long to wait for it to end before answering with its task_id (default 540, the most 1500: under the 1800 s Claude Code gives a tool call). 0 answers at once with the task_id." }
@@ -1789,7 +1976,7 @@ fn delegation_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "gruntas_machines",
-            "description": "List your machines, and teammates' machines shared with you, as `gruntas machines --json` does: each one's name and handle — a machine is named by its handle, an alias or its chain name, which it also lists (aliases, chainName), with its Tailscale default (tailscale) — its owner (you, or the teammate), the clusters it is in, its teammate slots in use and total, whether it is usable for this repository and the reason when not, whether it is online, its capacity (cores, load, free memory, build and agent slots), the repositories it has, whether it accepts work and why not (notAcceptingReason: accept_off, or on_battery until it is on mains power again), whether it is asleep (asleep) and, if so, whether another machine on its network can wake it (canWake; gruntas_wake wakes it), what it can run (features: its OS and processor, and xcode, cuda, gpu, docker, browser or android where it has them), whether it is ready for this repository or what would make it ready, and its auto-upgrade (autoUpgrade: on, asap, off, paused or blocked with the reason, or unsupported with the reason; the release staged and restartDueMs, when the restart onto it is due; null from a machine on a gruntas older than auto-upgrade).",
+            "description": "List your machines, and teammates' machines shared with you, as `gruntas machines --json` does: each one's name and handle — a machine is named by its handle, an alias or the name it joined with, which it also lists (aliases, chainName), with its Tailscale default (tailscale) — its owner (you, or the teammate), the clusters it is in, its teammate slots in use and total, whether it is usable for this repository and the reason when not, whether it is online, whether it is silent (silent: one of your machines whose server isn't seen; running gruntas on it starts it), its capacity (cores, load, free memory, build and agent slots), the repositories it has, whether it accepts work and why not (notAcceptingReason: accept_off, or on_battery until it is on mains power again), whether it is asleep (asleep) and, if so, whether another machine on its network can wake it (canWake; gruntas_wake wakes it), what it can run (features: its OS and processor, and xcode, cuda, gpu, docker, browser or android where it has them), whether it is ready for this repository or what would make it ready, and its auto-upgrade (autoUpgrade: on, asap, off, paused or blocked with the reason, or unsupported with the reason; the release staged and restartDueMs, when the restart onto it is due; null from a machine on a gruntas older than auto-upgrade).",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
         }),
     ]
@@ -1957,9 +2144,75 @@ mod tests {
         let listed: Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
         let mut names: Vec<&str> = listed["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
         names.sort_unstable();
-        let mut want = ["gruntas_push", "gruntas_list_artifacts", "gruntas_get_artifact", "gruntas_history", "gruntas_claim_artifact", "gruntas_get_run", "gruntas_verify_key", "gruntas_session_info", "gruntas_report", "gruntas_delegate", "gruntas_run", "gruntas_collect", "gruntas_backlog", "gruntas_machines", "gruntas_clusters", "gruntas_invite", "gruntas_status", "gruntas_changes", "gruntas_read", "gruntas_ping", "gruntas_message", "gruntas_interrupt", "gruntas_list", "gruntas_list_task", "gruntas_lists", "gruntas_ask", "gruntas_decisions", "gruntas_decide", "gruntas_resolve", "gruntas_projects", "gruntas_rename", "gruntas_alias", "gruntas_wake"];
+        let mut want = ["gruntas_push", "gruntas_list_artifacts", "gruntas_get_artifact", "gruntas_history", "gruntas_claim_artifact", "gruntas_get_run", "gruntas_verify_key", "gruntas_session_info", "gruntas_report", "gruntas_delegate", "gruntas_run", "gruntas_collect", "gruntas_backlog", "gruntas_machines", "gruntas_clusters", "gruntas_invite", "gruntas_status", "gruntas_changes", "gruntas_read", "gruntas_ping", "gruntas_message", "gruntas_interrupt", "gruntas_list", "gruntas_list_task", "gruntas_lists", "gruntas_ask", "gruntas_decisions", "gruntas_decide", "gruntas_resolve", "gruntas_projects", "gruntas_rename", "gruntas_alias", "gruntas_wake", "gruntas_doctor"];
         want.sort_unstable();
         assert_eq!(names, want);
+    }
+
+    /// R-ONB2-6, D6: the MCP tool `gruntas_doctor` takes only `fix`, a
+    /// boolean that is false unless given.
+    #[test]
+    #[cfg(all(feature = "harness", unix))]
+    fn r_onb2_6_gruntas_doctor_takes_only_fix() {
+        let (_, out) = serve(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}\n");
+        let listed: Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
+        let doctor = listed["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "gruntas_doctor").expect("gruntas_doctor is offered").clone();
+        let props: Vec<&String> = doctor["inputSchema"]["properties"].as_object().unwrap().keys().collect();
+        assert_eq!(props, ["fix"]);
+        assert_eq!((doctor["inputSchema"]["properties"]["fix"]["type"].as_str(), doctor["inputSchema"]["properties"]["fix"]["default"].as_bool()), (Some("boolean"), Some(false)));
+        assert!(doctor["inputSchema"].get("required").is_none_or(|r| r == &json!([])));
+        assert_eq!(doctor["inputSchema"]["additionalProperties"], false);
+    }
+
+    /// R-ONB2-6, D6: the repairs never join, approve, sign or rename: doctor's
+    /// `fix`, which the MCP tool runs as `gruntas doctor --fix`.
+    #[test]
+    #[cfg(all(feature = "harness", unix))]
+    fn r_onb2_6_doctor_fix_calls_no_join_approve_sign_or_rename() {
+        let src = include_str!("cli/doctor.rs");
+        let repairs = src.split("fn fix(").nth(1).expect("doctor.rs holds the repairs as `fn fix(`");
+        for call in ["join", "approve", "pairing::", "rename::", "people::", ".sign(", "sign_on", "enrol"] {
+            assert!(!repairs.contains(call), "the repairs call {call}");
+        }
+    }
+
+    /// R-ONB2-6: gruntas_doctor runs a `gruntas` found in an absolute PATH
+    /// directory only, never one a relative entry finds in the working
+    /// directory.
+    #[test]
+    #[cfg(all(feature = "harness", unix))]
+    fn r_onb2_6_gruntas_doctor_takes_gruntas_from_absolute_path_entries_only() {
+        let dir = std::env::temp_dir().join(format!("gruntas-onb2-6-path-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("gruntas"), "").unwrap();
+        // The same directory, named relative to the working directory.
+        let cwd = std::env::current_dir().unwrap();
+        let up = "../".repeat(cwd.components().count() - 1);
+        let relative = format!("{up}{}", dir.strip_prefix("/").unwrap().display());
+        assert!(Path::new(&relative).join("gruntas").is_file(), "{relative}");
+        assert_eq!(on_path(&format!("{relative}:.:bin")), None);
+        assert_eq!(on_path(&format!("{relative}:{}", dir.display())), Some(dir.join("gruntas")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// R-ONB2-6: each `gruntas_doctor` call is logged with its session.
+    #[test]
+    #[cfg(all(feature = "harness", unix))]
+    fn r_onb2_6_gruntas_doctor_calls_are_logged() {
+        let home = std::env::temp_dir().join(format!("gruntas-onb2-6-mcp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let env = |k: &str| match k {
+            "GRUNTAS_HOME" => home.display().to_string(),
+            "GRUNTAS_SESSION" => "s-doctor".into(),
+            _ => String::new(),
+        };
+        let server = Server { client: Client::new("http://127.0.0.1:9", ""), env: &env, version: "t".into(), root: String::new(), workspace_err: None };
+        let mut out = Vec::new();
+        server.serve(&b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"gruntas_doctor\",\"arguments\":{}}}\n"[..], &mut out).unwrap();
+        // The server's log, beside the daemon's lines.
+        let log = std::fs::read_to_string(home.join("host.log")).unwrap_or_default();
+        assert!(log.lines().any(|l| l.contains("gruntas_doctor") && l.contains("s-doctor")), "{log}");
     }
 
     /// CL02 (R-CLU-21): gruntas_invite draws no code outside a session a
@@ -2074,7 +2327,7 @@ mod tests {
         assert!(said.contains("540") && said.contains("1800") && said.contains("progressToken"), "{said}");
         // R-NAME-13: a machine is named by its handle, an alias or its
         // chain name.
-        let naming = "by its handle, an alias or its chain name";
+        let naming = "by its handle, an alias or the name it joined with";
         assert!(delegate["inputSchema"]["properties"]["host"]["description"].as_str().unwrap().contains(naming));
         assert!(tool("gruntas_machines")["description"].as_str().unwrap().contains(naming));
         let (_, out) = serve(b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"gruntas_collect\",\"arguments\":{\"task_id\":\"0190f3c2-0000-7000-8000-000000000009\"}}}\n");

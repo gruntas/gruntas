@@ -16,10 +16,13 @@ export interface Environment {
   platform?: string;
   /** `navigator.userAgentData.platform`, when there is one. */
   uaPlatform?: string;
+  /** Whether `navigator.brave` is there: Brave's user agent is Chrome's, or Safari's on iOS. */
+  brave?: boolean;
 }
 
-/** The browser's family, as a person would say it. */
-export function browserName(userAgent: string): string {
+/** The browser's family, as a person would say it. A Chromium browser that says nowhere what it is (Arc) reads as Chrome. */
+export function browserName({ userAgent, brave }: Pick<Environment, "userAgent" | "brave">): string {
+  if (brave) return "Brave";
   if (/\bEdg(e|A|iOS)?\//.test(userAgent)) return "Edge";
   if (/\bOPR\/|\bOpera\b/.test(userAgent)) return "Opera";
   if (/\b(Firefox|FxiOS)\//.test(userAgent)) return "Firefox";
@@ -43,7 +46,7 @@ export function osName(env: Environment): { label: string; os: string } {
 /** `<browser> on <os>`, the name the device list shows, and the os it keeps. */
 export function deviceName(env: Environment): { name: string; os: string } {
   const { label, os } = osName(env);
-  return { name: `${browserName(env.userAgent)} on ${label}`, os };
+  return { name: `${browserName(env)} on ${label}`, os };
 }
 
 /** Why this browser cannot pair, or null: a SharedWorker holds the keys, and a passkey with PRF seals them (D6). */
@@ -63,4 +66,32 @@ export async function cannotPair(w: {
 /** A code as typed: spaces gone, upper case. The module checks the rest. */
 export function normalizeCode(typed: string): string {
   return typed.replace(/\s+/g, "").toUpperCase();
+}
+
+/** D24: how often the page asks whether a pairing has opened, while no code is waiting. */
+export const CHECK_MS = 3000;
+/** D24: how long it goes on asking: a code lasts 10 minutes. */
+export const WATCH_MS = 10 * 60 * 1000;
+
+/** The clock a watch runs on: the browser's, or a test's. */
+export interface Clock {
+  now(): number;
+  every(f: () => void, ms: number): unknown;
+  stop(timer: unknown): void;
+}
+
+const browserClock: Clock = { now: () => Date.now(), every: (f, ms) => setInterval(f, ms), stop: (t) => clearInterval(t as never) };
+
+/**
+ * D24: `check` every `CHECK_MS` until `WATCH_MS` have passed, then `gaveUp`
+ * once. The answer comes some other way; the returned function stops it.
+ */
+export function watch(check: () => void, gaveUp: () => void, clock: Clock = browserClock): () => void {
+  const until = clock.now() + WATCH_MS;
+  const timer = clock.every(() => {
+    if (clock.now() < until) return check();
+    clock.stop(timer);
+    gaveUp();
+  }, CHECK_MS);
+  return () => clock.stop(timer);
 }

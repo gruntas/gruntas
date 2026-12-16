@@ -105,6 +105,33 @@ pub fn for_login(text: &str) -> bool {
     text.lines().next().is_some_and(|l| l.contains(LOGIN_MARK))
 }
 
+/// The binary a service file runs: systemd's `ExecStart`, its first word
+/// unquoted, or launchd's first `ProgramArguments` string; none when the
+/// file names none.
+pub fn named_exe(text: &str) -> Option<PathBuf> {
+    if let Some(line) = text.lines().find_map(|l| l.strip_prefix("ExecStart=")) {
+        let word = match line.strip_prefix('"') {
+            Some(rest) => {
+                let mut out = String::new();
+                let mut chars = rest.chars();
+                while let Some(c) = chars.next() {
+                    match c {
+                        '\\' => out.extend(chars.next()),
+                        '"' => break,
+                        c => out.push(c),
+                    }
+                }
+                out.replace("%%", "%")
+            }
+            None => line.split_whitespace().next()?.to_string(),
+        };
+        return Some(PathBuf::from(word));
+    }
+    let mut lines = text.lines().skip_while(|l| l.trim() != "<key>ProgramArguments</key>");
+    let first = lines.find_map(|l| l.trim().strip_prefix("<string>")?.strip_suffix("</string>").map(str::to_string))?;
+    Some(PathBuf::from(first.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&amp;", "&")))
+}
+
 /// A systemd word, quoted: `\` and `"` escaped, and `%` doubled, which
 /// systemd would read as a specifier.
 fn quote(s: &str) -> String {
@@ -129,7 +156,7 @@ fn systemd(exe: &Path, log: &Path, env: &dyn Fn(&str) -> String, login: bool) ->
          {vars}\
          StandardOutput=append:{log}\n\
          StandardError=append:{log}\n\
-         Restart=on-failure\n\
+         Restart=always\n\
          RestartSec=2\n\
          \n\
          [Install]\n\
@@ -166,10 +193,7 @@ fn launchd(exe: &Path, log: &Path, env: &dyn Fn(&str) -> String) -> String {
          \t<key>RunAtLoad</key>\n\
          \t<true/>\n\
          \t<key>KeepAlive</key>\n\
-         \t<dict>\n\
-         \t\t<key>SuccessfulExit</key>\n\
-         \t\t<false/>\n\
-         \t</dict>\n\
+         \t<true/>\n\
          \t<key>StandardOutPath</key>\n\
          \t<string>{log}</string>\n\
          \t<key>StandardErrorPath</key>\n\
@@ -181,6 +205,19 @@ fn launchd(exe: &Path, log: &Path, env: &dyn Fn(&str) -> String) -> String {
 
 fn words(v: &[&str]) -> Vec<String> {
     v.iter().map(|x| x.to_string()).collect()
+}
+
+/// The command that stops the running service through its manager, as the
+/// person's `gruntas server stop` does once its daemon has exited (D16):
+/// the service restarts after any exit it was not told of (`Restart=always`,
+/// `KeepAlive`), so the manager is told. launchd's agent is booted out,
+/// since `KeepAlive` brings back a stopped one; `gruntas server start`
+/// bootstraps it again when its `kickstart` finds it not loaded.
+pub fn stop(platform: Platform, uid: u32) -> Vec<String> {
+    match platform {
+        Platform::Systemd => words(&["systemctl", "--user", "stop", UNIT]),
+        Platform::Launchd => words(&["launchctl", "bootout", &format!("gui/{uid}/{LABEL}")]),
+    }
 }
 
 /// The service manager's commands that stop the service and unload it,
@@ -347,6 +384,17 @@ pub fn start(platform: Platform, uid: u32) -> Vec<String> {
     }
 }
 
+/// The commands that register the service with its manager again and start
+/// it (R-ONB2-2): for a service file the manager has not loaded, which
+/// `start` cannot start. systemd reads the unit again and enables it;
+/// launchd bootstraps the agent, which starts it (`RunAtLoad`).
+pub fn register(platform: Platform, file: &Path, uid: u32) -> Vec<Vec<String>> {
+    match platform {
+        Platform::Systemd => vec![words(&["systemctl", "--user", "daemon-reload"]), words(&["systemctl", "--user", "enable", "--now", UNIT])],
+        Platform::Launchd => vec![words(&["launchctl", "bootstrap", &format!("gui/{uid}"), &file.display().to_string()])],
+    }
+}
+
 /// The command that succeeds only once the service is up: `enable` asks
 /// it before saying so, since `systemctl enable --now` succeeds for a unit
 /// that fails a moment later.
@@ -389,12 +437,16 @@ pub fn climb(user: &str, mut holds: impl FnMut(Rung) -> bool) -> Reached {
 }
 
 impl Reached {
-    /// The line setup prints: what is true, and for the short case the
-    /// command that fixes it.
-    pub fn line(&self) -> String {
+    /// The lines setup prints once the server answers (D3: ✓ only once
+    /// true): what is true, and for the short case, with a person at the
+    /// terminal, the command that fixes it, alone on its own line (D18).
+    /// Off a terminal the fix is not printed: it needs sudo, which no
+    /// unattended install runs (D2).
+    pub fn lines(&self, person: bool) -> Vec<String> {
         match self {
-            Reached::Stays(_) => "✓ Server on. It stays on after you log out.".into(),
-            Reached::UntilLogout { fix } => format!("Server on, but it stops when you log out. Keep it on: {fix}"),
+            Reached::Stays(_) => vec!["✓ Running in the background. It stays on after you log out.".into()],
+            Reached::UntilLogout { fix } if person => vec!["✓ Running in the background, until you log out. Keep it on:".into(), format!("  {fix}")],
+            Reached::UntilLogout { .. } => vec!["✓ Running in the background, until you log out".into()],
         }
     }
 }
@@ -482,6 +534,37 @@ pub fn merged_path(login_shell: Option<&str>, current: &str, home: &str) -> Stri
 mod tests {
     use super::*;
 
+    /// R-ONB2-8, D16: the service is restarted after any exit the person
+    /// didn't ask for, exit 0 included: systemd's `Restart=always`, launchd's
+    /// `KeepAlive` true. The person's own stop goes through the service
+    /// manager (`systemctl stop`, `launchctl bootout`), which no restart
+    /// undoes.
+    #[test]
+    fn r_onb2_8_the_service_restarts_after_any_unrequested_exit() {
+        let env = |k: &str| if k == "HOME" { "/home/ada".to_string() } else { String::new() };
+        let (exe, log) = (Path::new("/usr/local/bin/gruntas"), Path::new("/home/ada/.gruntas/host.log"));
+        let unit = render(Platform::Systemd, exe, log, &env, false);
+        assert!(unit.contains("\nRestart=always\n") && !unit.contains("Restart=on-failure"), "{unit}");
+        let plist = render(Platform::Launchd, exe, log, &env, false);
+        assert!(plist.contains("<key>KeepAlive</key>\n\t<true/>") && !plist.contains("SuccessfulExit"), "{plist}");
+        assert_eq!(stop(Platform::Systemd, 501), ["systemctl", "--user", "stop", "gruntas-host.service"]);
+        assert_eq!(stop(Platform::Launchd, 501), ["launchctl", "bootout", "gui/501/com.gruntas.host"]);
+    }
+
+    /// R-ONB2-6: the binary a service file names, as `render` writes it.
+    #[test]
+    fn r_onb2_6_a_service_file_names_its_binary() {
+        let env = |k: &str| if k == "HOME" { "/home/ada".to_string() } else { String::new() };
+        let log = Path::new("/home/ada/.gruntas/host.log");
+        for exe in ["/usr/local/bin/gruntas", "/opt/my \"odd\" 100% & <dir>/gruntas"] {
+            for platform in [Platform::Systemd, Platform::Launchd] {
+                assert_eq!(named_exe(&render(platform, Path::new(exe), log, &env, false)).as_deref(), Some(Path::new(exe)), "{platform:?}");
+            }
+        }
+        assert_eq!(named_exe("[Service]\n"), None);
+        assert_eq!(named_exe("ExecStart=/old/gruntas host serve\n").as_deref(), Some(Path::new("/old/gruntas")));
+    }
+
     fn env(k: &str) -> String {
         match k {
             "HOME" => "/home/ada".into(),
@@ -544,6 +627,10 @@ mod tests {
         assert_eq!(uninstall(Platform::Systemd, &file, 501), [["systemctl", "--user", "disable", "--now", "gruntas-host.service"]]);
         assert_eq!(active(Platform::Launchd, 501), ["launchctl", "print", "gui/501/com.gruntas.host"]);
         assert_eq!(start(Platform::Launchd, 501), ["launchctl", "kickstart", "gui/501/com.gruntas.host"]);
+        // R-ONB2-2: one not loaded is registered again, which `kickstart` cannot do.
+        let plist = Path::new("/Users/ada/Library/LaunchAgents/com.gruntas.host.plist");
+        assert_eq!(register(Platform::Launchd, plist, 501), [words(&["launchctl", "bootstrap", "gui/501", "/Users/ada/Library/LaunchAgents/com.gruntas.host.plist"])]);
+        assert_eq!(register(Platform::Systemd, plist, 501), [words(&["systemctl", "--user", "daemon-reload"]), words(&["systemctl", "--user", "enable", "--now", UNIT])]);
         assert_eq!(active(Platform::Systemd, 501), ["systemctl", "--user", "is-active", "gruntas-host.service"]);
         assert_eq!(enabled(Platform::Systemd, 501), ["systemctl", "--user", "is-enabled", "gruntas-host.service"]);
     }
@@ -671,16 +758,18 @@ mod tests {
             });
             (r, tried.borrow().clone())
         };
-        let on = "✓ Server on. It stays on after you log out.";
+        let on = vec!["✓ Running in the background. It stays on after you log out.".to_string()];
         let (r, t) = run(&[Rung::Linger, Rung::SudoLinger, Rung::Detached]);
-        assert_eq!((r.line().as_str(), t), (on, vec![Rung::Linger]));
+        assert_eq!((r.lines(true), t), (on.clone(), vec![Rung::Linger]));
         let (r, t) = run(&[Rung::SudoLinger, Rung::Detached]);
         assert_eq!((r.clone(), t), (Reached::Stays(Rung::SudoLinger), vec![Rung::Linger, Rung::SudoLinger]));
-        assert_eq!(r.line(), on);
+        assert_eq!(r.lines(false), on);
         let (r, t) = run(&[Rung::Detached]);
-        assert_eq!((r.line().as_str(), t), (on, vec![Rung::Linger, Rung::SudoLinger, Rung::Detached]));
+        assert_eq!((r.lines(true), t), (on, vec![Rung::Linger, Rung::SudoLinger, Rung::Detached]));
         let (r, _) = run(&[]);
-        assert_eq!(r.line(), "Server on, but it stops when you log out. Keep it on: sudo loginctl enable-linger ada");
+        assert_eq!(r.lines(true), ["✓ Running in the background, until you log out. Keep it on:", "  sudo loginctl enable-linger ada"]);
+        // Off a terminal, no sudo is suggested (D2).
+        assert_eq!(r.lines(false), ["✓ Running in the background, until you log out"]);
         // Rung commands: never a password prompt; one crontab line, once.
         assert_eq!(sudo_linger("ada"), ["sudo", "-n", "loginctl", "enable-linger", "ada"]);
         let line = cron_line(Path::new("/home/ada/.local/bin/gruntas"), &env).unwrap();

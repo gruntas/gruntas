@@ -127,17 +127,32 @@ fn enrol_exchange_and_refusals() {
     assert!(await_proof.receive_proof(&Message::Proof { signature: hex(&wrong) }).is_err());
     drop(joiner);
 
-    // A name that reads like a listed device's gets a suffix; one the chain
-    // refuses is refused.
+    // A name that reads like a listed device's gets a suffix (Onboarding
+    // A's D4: `-2`, `-3`…); one the chain refuses is refused.
     let other = DeviceKey::from_secret(&[8; 32]).unwrap().id();
     let (_, accepted, _) = run("Studio", &[(other, "studio".into())]).unwrap();
-    assert_eq!(accepted.me.name, "Studio 2");
+    assert_eq!(accepted.me.name, "Studio-2");
+    let (_, accepted, _) = run("studio", &[(other, "studio".into()), (other, "studio-2".into())]).unwrap();
+    assert_eq!(accepted.me.name, "studio-3");
     assert!(run("stu\u{202e}dio", &[]).is_err());
     assert!(run(&"s".repeat(65), &[]).is_err());
     // A long name that must be suffixed is cut so the suffix fits.
     let long = "s".repeat(64);
     let (_, accepted, _) = run(&long, &[(other, long.clone())]).unwrap();
-    assert_eq!(accepted.me.name, format!("{} 2", "s".repeat(62)));
+    assert_eq!(accepted.me.name, format!("{}-2", "s".repeat(62)));
+
+    // A browser's suffix is ` (2)`, ` (3)`… (D22), and each kind holds its
+    // entry to its own.
+    let me = DeviceKey::from_secret(&[9; 32]).unwrap().id();
+    let name = |listed: &[&str]| enrol::final_name(Kind::Browser, "Chrome on macOS", me, &listed.iter().map(|n| (other, n.to_string())).collect::<Vec<_>>()).unwrap();
+    assert_eq!(name(&["Brave on macOS"]), "Chrome on macOS");
+    assert_eq!(name(&["chrome on macos"]), "Chrome on macOS (2)");
+    assert_eq!(name(&["Chrome on macOS", "Chrome on macOS (2)"]), "Chrome on macOS (3)");
+    assert!(enrol::final_of(Kind::Browser, "Chrome on macOS", "Chrome on macOS (3)"));
+    for another in ["Chrome on macOS-2", "Brave on macOS", "Chrome on macOS (1)"] {
+        assert!(!enrol::final_of(Kind::Browser, "Chrome on macOS", another), "{another}");
+    }
+    assert!(!enrol::final_of(Kind::Device, "studio", "studio (2)"));
 
     // A challenge for another machine does not open here.
     let (_, hello) = enrol::hello(b("studio"), "0.60.0", "new");

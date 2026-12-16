@@ -145,8 +145,11 @@ pub(super) fn show(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
 pub(super) fn cancel(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let id = args.first().ok_or_else(|| fail("missing_argument", "name the task: `gruntas backlog cancel <task-id>`"))?;
     let said = cancel_task(ctx, id)?;
-    let _ = writeln!(ctx.io.stdout, "{said}");
-    Ok(())
+    if ctx.format == super::Format::Human {
+        let _ = writeln!(ctx.io.stdout, "{said}");
+        return Ok(());
+    }
+    emit_data(ctx, json!({ "task": id }), said)
 }
 
 /// Cancels the backlog task `id`: what came of it.

@@ -19,6 +19,230 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+## [2026.12.28] - 2026-12-16
+
+**Every machine you add is visible, and the CLI speaks one language.** The
+server starts on every install and says ✓ only once it answers; a machine
+your others can't see says why and how to fix it, and `gruntas doctor --fix`
+repairs it. Every screen is short and says the one thing to do next: bare
+`gruntas`, `status`, `machines`, `doctor`, `server status` and `help` are
+rebuilt, and every error says what happened, why, and the command that fixes
+it. For agents, a question gruntas would ask comes back as data naming the
+flag that answers it, errors carry `fix_command`, and `<command> --agents`
+says how to drive any command. **Error JSON's `fix` values changed:** read
+`fix_command`.
+
+### Added
+
+- **`gruntas <command> --agents` says how an agent drives a command, and
+  runs nothing.** It prints the command's brief as JSON: usage, arguments,
+  flags, the questions it may ask and the flag that answers each, notes on
+  using it well, its errors and its exit codes. The brief is read from the
+  same catalog as the help, and `gruntas help <command> --json` carries
+  the same fields.
+
+- **`gruntas doctor --fix` repairs this machine's server, and agents can
+  call it.** It restarts a server that stopped, runs an older gruntas or
+  has gone silent to your other machines (which re-arms its announcing),
+  registers the service with launchd or systemd again from the gruntas
+  you ran, and rewrites a service an earlier release installed so it
+  restarts after any exit you didn't ask for. It then checks again and
+  says what it fixed. It never starts a server you stopped or declined,
+  never restarts one running turns, and never joins, approves, signs or
+  renames anything. Agents get the same as the MCP tool `gruntas_doctor`
+  (`fix: true`), which works from inside Claude Code's sandbox; each call
+  is logged in the server's log with its session. A sandboxed `gruntas
+  doctor` that can't repair says "Run in a terminal: gruntas doctor --fix".
+- **The server starts on every install, and says ✓ only once it answers.**
+  An agent's install, `ssh box 'curl … | bash'` and `gruntas machines add
+  <host>` now start the server on the new machine, as a terminal's setup
+  did. "✓ Running in the background" prints only once the server answers;
+  setup tries again for up to 30 seconds if the service manager refuses the
+  first start, and the next `gruntas setup` starts one that is off. Running
+  as root, in a container, or with no service manager, setup asks "Start
+  the gruntas server here? [y/N]" at a terminal, and off one starts nothing
+  and prints how. CI and the GitHub Action start nothing. No unattended
+  install runs `sudo`.
+- **A server that crashed comes back on its own.** Any gruntas command
+  starts it again, at most 3 times in 10 minutes. So does one the service
+  manager stopped (`systemctl --user stop`, `launchctl bootout`). One you
+  stopped with `gruntas server stop`, or declined, stays off until you start
+  it.
+- `gruntas server start` loads a service the service manager had dropped,
+  rather than failing to start it.
+- **`gruntas server status` says when your other machines can't see this
+  one.** A server that runs but hasn't announced itself within 30 seconds of
+  starting, or whose announcement was refused, now shows the
+  `not_announced` blocker: "Not visible to your other machines yet", why
+  (the registry's refusal when there was one, under `lastError` in
+  `--json`), and the fix, `gruntas doctor --fix`. Bare `gruntas` and
+  `gruntas status` say the same line. Before, such a machine read only
+  "limited", with no reason.
+- **`gruntas server status --json` says when the server starts by itself**
+  (`startsAt`: `boot`, `login` or null), whether the service manager has it
+  `loaded`, and whether you turned it `off`. A Mac's launchd agent starts at
+  login, and now says so.
+- The server keeps its own record in `server.json` in gruntas's home: whether
+  it answers, its version, whether it is announced and when it last was, its
+  last refusal, and whether you stopped or declined it.
+- **`gruntas machines` and the board list every machine you've added**, not
+  only the ones that announced themselves or hosted a session. A machine
+  whose server isn't seen reads `not running · on <name>, run: gruntas`,
+  and `--json` marks it `"silent": true`. Browsers and phones are never
+  listed as machines.
+
+### Changed
+
+- **For agents: the terminal decides, and a question is data.** Piped,
+  most commands answer in JSON, and with stdin or stderr not a terminal no
+  prompt shows; an agent changes no format. A question it needs answered
+  fails `needs_answer`, with the question and the flag that answers it:
+  `gruntas machines add` with no address, from an attended agent, now asks
+  for one. Every error carries
+  `message` and `fix_command`. **`fix` values changed**: for a rewritten
+  error `fix` holds its command when there is one, and some other error
+  and doctor texts lost their em dashes and backticks. `gruntas help
+  agents`, the plugin's skill and the README describe the contract.
+
+- **`gruntas machines` is a table.** One row per machine: name, sessions,
+  load, free memory and accounts, a ✓ or ! before each and `*` for this
+  one, with a line under the table for anything to look at (offline,
+  asleep, no free memory, an older gruntas, not running). Browsers and
+  phones are counted as clients, never listed here. `gruntas machines
+  show <name>` (new) has one machine's details.
+- **`gruntas doctor` fits a screen.** This machine and its version, each
+  failure and warning on one line, how many other checks passed, and the
+  one command that fixes the first failure. `--detail` (new) has every
+  check, and `--fix` says what it repaired and what still needs you.
+- **`gruntas server status` says it plainly, and `gruntas server
+  restart` is new.** A headline, then the machine, how long it has been
+  up, its version and when it starts. A server a version behind says so
+  and suggests `gruntas server restart`, which waits for running turns to
+  end (naming them), then stops the server and starts it on this gruntas.
+
+- **`gruntas status` fits a screen, and `--watch` is a plain refresh.**
+  Line 1 counts sessions and machines; Needs you, Ready and Failed show
+  at most three rows each with `+ N more`, then one dim `Running N ·
+  Quiet N` line. `gruntas status --detail` (new) shows every row with its
+  machine. `--watch` is the same screen drawn again every 2 seconds with
+  `Updated Ns ago · Ctrl-C to stop` under it: it reads no keys, so the
+  full-screen view, its row details and its key bindings are gone.
+- **Bare `gruntas` says where things stand, then the commands.** Once set
+  up it shows this machine, what needs you (the top two, and `+ N more:
+  gruntas status`) or "Nothing needs you", then the four command groups
+  and where help is. Before setup it says one thing: `gruntas setup`.
+
+- **`gruntas help` lists twelve commands in four groups.** Work (run,
+  status, sessions, projects), Machines (machines, server, setup),
+  Accounts (login, connect) and Share and fix (push, doctor, upgrade),
+  with no logo. `gruntas help --all` lists every command, and marks the
+  older names that still run ("older name for gruntas machines"). A
+  command's own help fits 24 lines: its usage, commands or flags, up to
+  three examples, and how an agent drives it; the long explanation is in
+  `gruntas help <command> --all`, and Tailscale's in `gruntas help
+  tailscale`.
+- **Every question is asked one of three ways, and none by a single key.**
+  gruntas asks for text, a yes or no, or one pick from a list, and every
+  answer ends with Enter: no more single-key answers such as the recovery
+  kit's `[s] later`, which is now "Saved the 12 words? [y/N]". A yes or no
+  that changes something you can't undo has no default, so Enter alone
+  asks again. Esc or Ctrl-C cancels and changes nothing (exit 1, or 130
+  for Ctrl-C), and keys typed before a yes or no is shown no longer answer
+  it.
+- **With no terminal, a question never waits.** It is answered by its
+  flag, then by that flag's environment variable, then by its default
+  where that is safe; otherwise the command fails with `needs_answer`,
+  naming the flag and carrying the question (its kind, message, default
+  and choices) in the JSON. Questions that change who can read your
+  sessions still need you at a terminal, as before.
+
+- **Errors say what happened, why, and the one command that fixes it.**
+  A common error now reads in four short parts: what happened, why, an
+  arrow, and the command alone on its own line, ready to copy. No error
+  prints `Code:` or an internal id any more. An unknown command answers
+  "No command called pairing" with one suggestion, and older words are
+  understood: `gruntas pairing` and `gruntas device` point to `gruntas
+  machines add`, and `gruntas krowk push` to `gruntas push`. Errors not
+  yet rewritten print their text on one line until the rest are.
+- **Error JSON gains `message`, `fix_command` and `question`.** Beside the
+  keys it already had, every error in the JSON envelope now carries the
+  line a person reads (`message`), a command a script can run as it is,
+  or `null` (`fix_command`), and the question it needs answered, or
+  `null` (`question`). `fix_command` is `null` when no command runs as
+  it is: one with a placeholder, one for another machine, or an error not
+  yet rewritten. `fix` stays, and for a rewritten error now holds its
+  command rather than a sentence.
+
+- **A new machine joins under a clean name.** `.local` and `.localdomain`
+  come off and it is lowercased; a generic host name (`DESKTOP-…`,
+  `MacBook-Pro…`, `iMac…`, `localhost`, `ubuntu` and the like) becomes
+  `<you>-<form>`, such as `ada-mbp`, `ada-mini` or `ada-linux`, with
+  `gruntas` standing in for a generic user such as `root`. `--name` and
+  `GRUNTAS_DEVICE_NAME` still win.
+- **A name another machine of yours already has gets `-2`, `-3`… when a
+  machine joins**, over ssh, with a code, or from the recovery kit, rather
+  than the join being refused. The recovery kit picks the suffix after you
+  review the list, so a machine you remove there gives its name to the new
+  one. A machine still on an older gruntas that joins with a code, or
+  through a server's offer, under a name already taken now fails with
+  "pairing failed" instead of being told to rename. Upgrade it, or give
+  it `--name`.
+- **A second browser of the same kind pairs, with a number.** With "Chrome
+  on macOS" already on your list, the next one is added as "Chrome on macOS
+  (2)", where it was refused and told to rename itself, which a browser
+  can't do. `gruntas devices add` asks about it by that name. Brave is now
+  named "Brave", not "Chrome"; Arc and other Chromium browsers that don't
+  say what they are still read as Chrome. A dashboard tab open since before
+  this release can't take a numbered name: close it before you pair.
+- **A machine you haven't named shows its clean join name** rather than a
+  generic Tailscale name such as `desktop-rc87616`.
+- **A rename can take a name another of your machines used to have**, which
+  that machine then stops answering to, rather than waiting out the 7-day
+  hold. Any other refusal says which machine has the name and as what: its
+  name, an alias, the name it joined with or its Tailscale name.
+- **Bare `gruntas`, `gruntas status` and `gruntas server status` start with
+  "Not visible to your other machines yet"** when your other machines can't
+  see this one, then why, then the one fix, `gruntas doctor --fix`.
+  `gruntas status --json` carries the reason as `notVisible`.
+- **`gruntas doctor` fails when your other machines can't see this
+  machine**, so it exits non-zero instead of passing an installed server
+  that nobody can reach.
+- **An upgrade must reach your other machines to stay.** Auto-upgrade's
+  trial of a new version now also needs the new server to announce itself
+  within its first 5 minutes, on a machine that announced before. One that
+  runs but stays silent is rolled back, and the last version starts again
+  and announces. A silence the new version didn't cause, such as automatic
+  sync turned off or the network down, doesn't fail it.
+- **The server's service restarts it after any exit you didn't ask for**,
+  a clean one included (systemd's `Restart=always`, launchd's `KeepAlive`).
+  `gruntas server stop` now also tells the service manager, so your stop
+  stays stopped. A service installed by an earlier release keeps its old
+  setting until `gruntas server install` or `gruntas doctor --fix` runs.
+- An older server left running after an upgrade is now fixed with a
+  restart, `gruntas doctor --fix`, rather than `gruntas server stop`.
+
+### Fixed
+
+- **On a Mac, an agent in a sandbox can add a machine.** gruntas found the
+  agent's session by running `ps`, which macOS's sandbox refuses to run, so
+  an agent you were working with read as unattended and `gruntas machines
+  add` asked for a person. It now asks the kernel directly.
+- **A machine set up after its server started now announces itself without
+  a restart.** Setup starts the server before you sign in, and until now its
+  announcer gave up for good when it found no keys, so a new machine stayed
+  invisible to your others until the server restarted. The server now looks
+  again every 10 seconds, and announces within 30 seconds of having keys.
+- **A paired browser asks to keep its keys.** The key origin asks the
+  browser to keep its storage when it pairs and at every unlock, so the
+  browser doesn't clear the keys and make you pair again. When the browser
+  refuses, Settings → Devices can say "This browser may clear gruntas's
+  keys. Keep site data for keys.gruntas.com to stay paired."
+- **The pairing page says "No code is waiting" instead of "has ended".**
+  When no pairing is open, or the latest one has ended, the page says "No
+  code is waiting. On one of your machines, run: gruntas devices add". It
+  checks every 3 seconds, for up to 10 minutes, and asks for the new code as
+  soon as a pairing opens, with no reload.
+
 ## [2026.12.27] - 2026-12-15
 
 **Every machine helps with every repository, and sleeping machines count.**

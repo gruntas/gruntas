@@ -84,3 +84,9 @@ file: scripts/name_sweep.*
 # --- Internal identifiers, rename later.
 # The phase-1 spot-check against the pre-home XDG layout.
 file: scripts/phase1_spotcheck.py
+
+# --- CLI language R-CLI-12: an unknown command maps the old name to the new
+# one, so `gruntas krowk push` answers with `gruntas push`.
+in crates/gruntas/src/cli/mod.rs :: krowk to gruntas|or krowk before it|"krowk"
+in crates/gruntas/tests/cli_screens.rs :: error-unknown-krowk|"krowk"
+file: crates/gruntas/tests/fixtures/screens/error-unknown-krowk.txt

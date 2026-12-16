@@ -7,10 +7,12 @@
 //!
 //! **The publisher** runs on a thread of its own, `gruntas-presence`, beside
 //! the supervisor's list reader and never on the supervisor's runtime, which
-//! so gains no timer (R-PERF-2). It is started with the supervisor, and again
-//! by a bridge's checks passing, and ends whenever sync is not set up here,
-//! its announcement taken down: a machine that does not sync has no such
-//! thread, and makes no call (R-SYNC-1). It reads the policy each tick:
+//! so gains no timer (R-PERF-2). It is started with the supervisor, again by
+//! a bridge's checks passing, and by the supervisor's re-arm once sync is
+//! set up (D3: a running server keeps trying until it is seen). It ends
+//! whenever sync is not set up here, its announcement taken down: a machine
+//! that does not sync has no such thread, and makes no call (R-SYNC-1). Only
+//! this device's removal ends it for good. It reads the policy each tick:
 //! automatic sync off, it takes the announcement down and sends nothing
 //! until it is on again. It refreshes every `EVERY` with a TTL of
 //! `TTL`, and takes the announcement down as the supervisor stops. Like a
@@ -89,6 +91,10 @@ impl Responsive {
 /// the instances checked again: a vendor's login is not asked every tick.
 pub const FRESH_EVERY: Duration = super::host::LIST_EVERY;
 
+/// The variable a debug build's test names a version with that announces
+/// nothing, as a release whose server is silent would (D16).
+pub const SILENT_VERSION: &str = "GRUNTAS_TEST_SILENT_VERSION";
+
 /// How soon a tick is tried again when the daemon did not answer: one
 /// starting has not bound its socket yet.
 const DAEMON_WAIT: Duration = Duration::from_secs(1);
@@ -103,7 +109,31 @@ pub struct Announcer {
 }
 
 /// Builds an `Announcer`, the list brought up to date first when asked.
-pub type Keys = Box<dyn Fn(bool) -> Result<Announcer, (String, String)> + Send + Sync>;
+pub type Keys = Box<dyn Fn(bool) -> Result<Announcer, Refusal> + Send + Sync>;
+
+/// Why an announcement, or what it needs, was refused: its code, its words,
+/// and whether the registry was busy or down (`gruntas_api::Error::
+/// retryable`: a 429 or 5xx, whatever code its body gives), which
+/// `server.json` keeps (`LastError::retryable`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    pub code: String,
+    pub message: String,
+    pub retryable: bool,
+}
+
+impl Refusal {
+    /// A refusal of gruntas's own, which no retry mends by itself.
+    pub fn new(code: &str, message: impl Into<String>) -> Refusal {
+        Refusal { code: code.to_string(), message: message.into(), retryable: false }
+    }
+}
+
+impl From<&gruntas_api::Error> for Refusal {
+    fn from(e: &gruntas_api::Error) -> Refusal {
+        Refusal { code: e.code(), message: words(e), retryable: e.retryable() }
+    }
+}
 
 /// What the publisher needs from its owner.
 pub struct Options {
@@ -549,6 +579,9 @@ struct Run {
     revoked: bool,
     /// The supervisor is stopping: nothing starts again.
     closed: bool,
+    /// Its thread panicked: not started again by this daemon, which a
+    /// re-arm every `auto::REARM_EVERY` would make a loop of.
+    panicked: bool,
     /// The commands taken, kept across the publisher's runs.
     commands: Arc<Commands>,
 }
@@ -565,7 +598,7 @@ impl Publisher {
             return;
         }
         let mut run = me.lock();
-        if run.stop.is_some() || run.revoked || run.closed {
+        if run.stop.is_some() || run.revoked || run.closed || run.panicked {
             return;
         }
         let (stop, stop_rx) = std::sync::mpsc::channel();
@@ -576,16 +609,17 @@ impl Publisher {
         let ended = run.stopping.clone();
         let spawned = std::thread::Builder::new().name("gruntas-presence".into()).spawn(move || {
             let _done = done_tx;
-            let revoked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| publish(&c, &stop_rx, stopping, &commands))).unwrap_or_else(|_| {
-                eprintln!("gruntas: this machine stopped announcing itself to your other devices: its publisher panicked");
-                false
-            });
+            let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| publish(&c, &stop_rx, stopping, &commands)));
+            if ran.is_err() {
+                eprintln!("gruntas: this machine stopped announcing itself to your other devices until the server restarts: its publisher panicked");
+            }
             // Ended by itself (revoked, sync off, a panic): what runs beside
             // it ends too.
             ended.store(true, std::sync::atomic::Ordering::SeqCst);
             let mut run = me2.lock();
             run.stop = None;
-            run.revoked |= revoked;
+            run.revoked |= ran.as_ref().is_ok_and(|r| *r);
+            run.panicked |= ran.is_err();
         });
         if spawned.is_ok() {
             run.stop = Some(stop);
@@ -617,6 +651,14 @@ impl Publisher {
         if let Some(tx) = run.stop.take() {
             let _ = tx.send(how);
         }
+    }
+
+    /// Whether it may be started again now: `Some(true)` when no thread
+    /// runs, `Some(false)` while one does, `None` once nothing ever starts
+    /// it again (revoked, or the supervisor stopping).
+    pub(crate) fn idle(&self) -> Option<bool> {
+        let run = self.lock();
+        (!run.revoked && !run.closed && !run.panicked).then_some(run.stop.is_none())
     }
 
     /// Waits up to `most` for its thread to end.
@@ -697,6 +739,12 @@ struct Ticks {
     load: super::load::History,
     /// `Options::announced`.
     announced: Option<Arc<std::sync::atomic::AtomicI64>>,
+    /// Where `server.json` is kept (`daemon::state`), for a publisher that
+    /// keeps `announced`: each put, take-down and refusal recorded there
+    /// (`note_state`).
+    state: Option<std::path::PathBuf>,
+    /// What was last recorded there, and when.
+    recorded: Option<(String, Instant)>,
     /// The announcement is up: the feed's thread polls while it is.
     live: Arc<std::sync::atomic::AtomicBool>,
     /// Since when the machine says it is about to sleep (FL10), by the wall
@@ -731,7 +779,7 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
     super::feed::spawn(c.clone(), stopping.clone(), live.clone(), commands.clone());
     let found = features(&stopping);
     let lan = lan(&stopping, o.wire());
-    let mut t = Ticks { published: false, refreshes: 0, said: HashSet::new(), fresh_at: None, instances: Vec::new(), shareable: Vec::new(), pools: None, spend: Vec::new(), copies: TeamCopies::default(), release: super::release::Releaser::default(), paused: None, daemon: None, stop: stopping, responsive: Responsive::default(), load: super::load::History::open(c.gruntas_home.as_deref(), jiff::Timestamp::now()), announced: o.announced.clone(), live, asleep: None, features: found, lan };
+    let mut t = Ticks { published: false, refreshes: 0, said: HashSet::new(), fresh_at: None, instances: Vec::new(), shareable: Vec::new(), pools: None, spend: Vec::new(), copies: TeamCopies::default(), release: super::release::Releaser::default(), paused: None, daemon: None, stop: stopping, responsive: Responsive::default(), load: super::load::History::open(c.gruntas_home.as_deref(), jiff::Timestamp::now()), announced: o.announced.clone(), state: o.announced.as_ref().and(c.gruntas_home.clone()), recorded: None, live, asleep: None, features: found, lan };
     let mut last: Option<Announcer> = None;
     // The status board (R-STA-5) is checked every `boards::POLL` between
     // refreshes, and owed with each.
@@ -846,28 +894,44 @@ fn lan(stopping: &Arc<std::sync::atomic::AtomicBool>, wire: Arc<dyn crate::wake:
 /// One refresh: the policy and the setup read, the record gathered, sealed
 /// and sent, and the commands its answer carries taken (`commands`).
 fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Ticks, last: &mut Option<Announcer>, commands: &Arc<Commands>) -> Next {
+    // A debug build's stand-in for a release whose server never announces
+    // (D16's trial): silent, with nothing recorded, when it is this version.
+    if cfg!(debug_assertions) && std::env::var(SILENT_VERSION).is_ok_and(|v| v == c.version) {
+        return Next::After(o.every);
+    }
     if t.paused.is_some_and(|until| Instant::now() < until) {
         return Next::After(o.every);
     }
     t.paused = None;
+    // Off by the person's choice (`None`), or a policy that does not read
+    // (`Some`): config.json, a `sync` setting or `GRUNTAS_AUTO` refused.
     let policy = match (c.policy)() {
-        Ok(p) if p.on => (c.ready)().map(|()| p),
-        Ok(_) => Err("automatic sync is off".into()),
-        Err(e) => Err(e),
+        Ok(p) if p.on => (c.ready)().map(|()| p).map_err(|_| None),
+        Ok(_) => Err(None),
+        Err(e) => Err(Some(e)),
     };
     let policy = match policy {
         Ok(p) => p,
-        // Not set up here: taken down, and the thread ends — a machine
-        // that does not sync has none. A bridge's checks passing starts it
-        // again.
+        // Not set up here: taken down, recorded, and the thread ends — a
+        // machine that does not sync has none. The supervisor's re-arm
+        // (`auto::REARM_EVERY`) starts it again once sync is set up, as a
+        // bridge's checks passing does (D3).
         Err(_) if (c.ready)().is_err() => {
             take_down(t, last);
+            note_state(t, crate::daemon::state::NOT_SET_UP, |s| s.refused(crate::daemon::state::NOT_SET_UP, "this machine is not set up to sync yet", jiff::Timestamp::now().as_millisecond()));
             return Next::Over(false);
         }
         // Set up, and off: taken down, and nothing sent until on again.
-        Err(_) => {
+        Err(None) => {
             take_down(t, last);
+            note_state(t, crate::daemon::state::SYNC_OFF, |s| s.refused(crate::daemon::state::SYNC_OFF, "automatic sync is off here", jiff::Timestamp::now().as_millisecond()));
             return Next::After(o.every);
+        }
+        // Set up, and its policy unreadable: taken down as off is, but a
+        // fault, not the person's choice — recorded as why it is unseen.
+        Err(Some(e)) => {
+            take_down(t, last);
+            return refused(c, o, t, &Refusal::new(CONFIG_INVALID, e));
         }
     };
     let fresh = t.fresh_at.is_none_or(|at| at.elapsed() >= FRESH_EVERY);
@@ -878,7 +942,7 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
     }
     let a = match (o.keys)(fresh) {
         Ok(a) => a,
-        Err((code, message)) => return refused(c, o, t, &code, &message),
+        Err(r) => return refused(c, o, t, &r),
     };
     if fresh || t.instances.is_empty() {
         let (registry, reports) = (o.instances)();
@@ -891,7 +955,7 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
         t.spend = c.gruntas_home.as_deref().and_then(|home| crate::spend::read(home).ok()).map(|turns| crate::spend::totals(&turns)).unwrap_or_default();
     }
     let Some(me) = a.chain.devices().iter().find(|d| d.id() == a.device) else {
-        return refused(c, o, t, "device_revoked", "this device is not on your device list");
+        return refused(c, o, t, &Refusal::new("device_revoked", "this machine was removed from your machines"));
     };
     let Some(sessions) = daemon_sessions(c, rt, &mut t.daemon) else {
         // A daemon that has gone is not announced; one starting is soon.
@@ -940,7 +1004,7 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
         *last = Some(a);
         return Next::After(Duration::ZERO);
     }
-    let sent = presence::seal(&record, &a.keys, a.chain.generation(), &a.device).map_err(|e| ("announcement_unsealed".to_string(), e)).and_then(|sealed| a.api.put_presence(&sealed, o.ttl).map_err(|e| (e.code(), words(&e))));
+    let sent = presence::seal(&record, &a.keys, a.chain.generation(), &a.device).map_err(|e| Refusal::new("announcement_unsealed", e)).and_then(|sealed| a.api.put_presence(&sealed, o.ttl).map_err(|e| Refusal::from(&e)));
     if let Ok(put) = &sent
         && !put.commands.is_empty()
     {
@@ -985,13 +1049,14 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
             if let Some(at) = &t.announced {
                 at.store(jiff::Timestamp::now().as_millisecond(), std::sync::atomic::Ordering::Relaxed);
             }
+            note_state(t, "up", |s| s.announced_at(jiff::Timestamp::now().as_millisecond()));
             t.published = true;
             t.live.store(true, std::sync::atomic::Ordering::SeqCst);
             t.refreshes += 1;
             t.said.clear();
             Next::After(t.responsive.every(o.every, Instant::now()))
         }
-        Err((code, message)) => refused(c, o, t, &code, &message),
+        Err(r) => refused(c, o, t, &r),
     }
 }
 
@@ -1325,8 +1390,29 @@ fn take_down(t: &mut Ticks, last: &Option<Announcer>) {
     if let Some(at) = &t.announced {
         at.store(0, std::sync::atomic::Ordering::Relaxed);
     }
+    // Recorded when something was up: a tick that finds sync off records
+    // that, and not this again each time.
+    if t.published {
+        note_state(t, "down", |s| s.taken_down());
+    }
     if let (true, Some(a)) = (std::mem::take(&mut t.published), last) {
         let _ = a.api.delete_presence();
+    }
+}
+
+/// `server.json` changed as `what` says (`up`, `down` or a refusal's code),
+/// written only when that changes, or, while up, once every `EVERY` at most:
+/// its readers count a put fresh for `TTL`, and a quick refresh every 2 s
+/// (`RESPONSIVE_EVERY`) is no reason to write each.
+fn note_state(t: &mut Ticks, what: &str, f: impl FnOnce(&mut crate::daemon::state::ServerState)) {
+    let Some(home) = &t.state else { return };
+    let due = match &t.recorded {
+        Some((said, at)) if said == what => what == "up" && at.elapsed() >= EVERY,
+        _ => true,
+    };
+    if due {
+        crate::daemon::state::note(home, f);
+        t.recorded = Some((what.to_string(), Instant::now()));
     }
 }
 
@@ -1353,8 +1439,13 @@ pub fn words(e: &gruntas_api::Error) -> String {
     }
 }
 
+/// The automatic-sync policy could not be read: config.json, a `sync`
+/// setting, or `GRUNTAS_AUTO`.
+const CONFIG_INVALID: &str = "config_invalid";
+
 /// A refusal: said once per code, and what comes next for it.
-fn refused(c: &Config, o: &Options, t: &mut Ticks, code: &str, message: &str) -> Next {
+fn refused(c: &Config, o: &Options, t: &mut Ticks, r: &Refusal) -> Next {
+    let (code, message) = (r.code.as_str(), r.message.as_str());
     let next = match code {
         "sync_requires_paid_plan" => {
             t.paused = Some(Instant::now() + c.paid_pause);
@@ -1369,6 +1460,12 @@ fn refused(c: &Config, o: &Options, t: &mut Ticks, code: &str, message: &str) ->
         c if REVOKED.contains(&c) => Next::Over(true),
         _ => Next::After(o.every),
     };
+    note_state(t, code, |s| {
+        s.refused(code, message, jiff::Timestamp::now().as_millisecond());
+        if let Some(e) = s.last_error.as_mut() {
+            e.retryable = r.retryable;
+        }
+    });
     if t.said.insert(code.to_string()) {
         let then = match next {
             Next::Over(_) => "it stops announcing until the host daemon starts again".to_string(),
@@ -1384,6 +1481,29 @@ fn refused(c: &Config, o: &Options, t: &mut Ticks, code: &str, message: &str) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// R-ONB2-8, D16: a refusal says the registry was busy or down by its
+    /// HTTP status (or its own `retryable`), whatever code its body names,
+    /// and `server.json` keeps it, so a trial is not failed for it; one of
+    /// gruntas's own, or a 4xx, is not.
+    #[test]
+    fn r_onb2_8_a_refusal_says_whether_the_registry_was_busy_or_down() {
+        let error = |status: u16, code: &str| gruntas_api::Error { status, body: [("error".to_string(), serde_json::json!(code))].into_iter().collect() };
+        for (status, code, retryable) in [(500, "internal_server_error", true), (429, "rate_limited", true), (503, "http_503", true), (400, "invalid_presence", false), (401, "unauthorized", false)] {
+            let r = Refusal::from(&error(status, code));
+            assert_eq!((r.code.as_str(), r.retryable), (code, retryable));
+        }
+        assert!(!Refusal::new(NOT_SET_UP_FOR_TEST, "x").retryable);
+        let mut s = crate::daemon::state::ServerState::default();
+        s.refused("internal_server_error", "the registry failed", 1);
+        s.last_error.as_mut().unwrap().retryable = true;
+        let json = serde_json::to_value(&s).unwrap();
+        assert_eq!(json["lastError"]["retryable"], true);
+        s.refused("invalid_presence", "no", 2);
+        assert!(serde_json::to_value(&s).unwrap()["lastError"].get("retryable").is_none(), "written only when true");
+    }
+
+    const NOT_SET_UP_FOR_TEST: &str = crate::daemon::state::NOT_SET_UP;
 
     #[test]
     fn the_os_names_a_form_or_none() {

@@ -49,7 +49,7 @@ pub(super) fn schemas() -> Vec<Value> {
             "name": "gruntas_ping",
             "description": format!("Check that a machine, or a session on it, answers: how long it took, and for a session its health and how long it has been quiet. Use it when a machine or session looks stuck or gone. {few}"),
             "inputSchema": { "type": "object", "required": ["target"], "properties": {
-                "target": { "type": "string", "description": "A machine, by its handle, an alias or its chain name, as gruntas_status lists it; or a session's id." }
+                "target": { "type": "string", "description": "A machine, by its handle, an alias or the name it joined with, as gruntas_status lists it; or a session's id." }
             }, "additionalProperties": false }
         }),
         json!({

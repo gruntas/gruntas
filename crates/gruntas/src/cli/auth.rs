@@ -323,7 +323,7 @@ pub(crate) fn token(ctx: &mut Ctx) -> Result<(), Error> {
         env_token
     };
     if token.is_empty() {
-        return Err(fail("not_authenticated", "run `gruntas login --token krowk_sk_...`, or upload anonymously"));
+        return Err(crate::output::errors::not_signed_in("An upload with no key is anonymous, and lasts 24 hours"));
     }
     let _ = writeln!(ctx.io.stdout, "{token}");
     Ok(())
@@ -390,7 +390,7 @@ pub(crate) fn logout(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
 pub(crate) fn verify(ctx: &mut Ctx) -> Result<(), Error> {
     let client = new_client(ctx)?;
     if !client.authenticated() {
-        return Err(fail("not_authenticated", "no key to verify — run `gruntas login --token krowk_sk_...`, or upload anonymously"));
+        return Err(crate::output::errors::not_signed_in("There is no key to check"));
     }
     let key = client.verify_key()?;
     if ctx.env("GRUNTAS_TOKEN").is_empty() {

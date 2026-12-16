@@ -6,10 +6,16 @@
 // see another caller's reply; events (a confirmation's outcome, lock,
 // unlock, pairing) are passed on as the worker pushed them.
 //
+// The frame also asks the browser to keep the key origin's storage, where a
+// paired browser's sealed keys live (D23): at every `unlocked` the worker
+// pushes (a pairing ends in one), and it reads the browser's answer when it
+// connects to a paired browser. Either way the dashboard hears a `storage`
+// event, so Settings → Devices can say when the browser may clear the keys.
+//
 // The frame holds no key and signs nothing: the worker does, and a steer or
 // a decision answer only after the confirmation popup (popup/).
 
-import { PROTOCOL_VERSION, type ProtocolError, type Ready, type Reply, type Request } from "../../../../crates/gruntas-wasm/ts/protocol.ts";
+import { PROTOCOL_VERSION, type FrameEvent, type ProtocolError, type Ready, type Reply, type Request } from "../../../../crates/gruntas-wasm/ts/protocol.ts";
 import { admit } from "./allow.ts";
 
 /** A `MessagePort` as the frame uses one, the worker's or the dashboard's. */
@@ -39,6 +45,16 @@ export interface FrameOptions {
    * refusal is the dashboard's reply. By default `unlock` carries nothing.
    */
   unlock?(): Promise<Record<string, unknown>>;
+  /** The browser's storage manager, as far as D23 asks it (`navigator.storage`); none, no `storage` events. */
+  storage?: Storage;
+}
+
+/** `navigator.storage`'s two calls the frame makes. */
+export interface Storage {
+  /** Asks the browser to keep the origin's storage; true once it will. */
+  persist(): Promise<boolean>;
+  /** Whether it keeps it now, asking nothing. */
+  persisted(): Promise<boolean>;
 }
 
 /** A frame's id for a worker request: never the dashboard's, which is only echoed back. */
@@ -68,6 +84,15 @@ function relay(dashboard: Port, options: FrameOptions): void {
   const worker = options.connectWorker();
   const pending = new Map<string, string | null>();
   let next = 0;
+  /** D23: the browser's answer, to the dashboard; a call that throws is a refusal. */
+  const storage = (ask: boolean): void => {
+    const s = options.storage;
+    if (!s) return;
+    (ask ? s.persist() : s.persisted()).then(
+      (persisted) => persisted === true,
+      () => false,
+    ).then((persisted) => dashboard.postMessage({ kind: "event", event: "storage", persisted } satisfies FrameEvent));
+  };
   const send = (request: Request, dashboardId: string | null): void => {
     if (pending.size >= MAX_IN_FLIGHT) {
       dashboard.postMessage({ id: request.id, ok: false, error: { code: "refused", message: "too many requests in flight" } } satisfies Reply);
@@ -95,6 +120,7 @@ function relay(dashboard: Port, options: FrameOptions): void {
     const m = data as { kind?: unknown; id?: unknown };
     if (m.kind === "event") {
       dashboard.postMessage(data);
+      if ((data as FrameEvent).event === "unlocked") storage(true);
       return;
     }
     if (typeof m.id !== "string" || !pending.has(m.id)) return;
@@ -105,6 +131,7 @@ function relay(dashboard: Port, options: FrameOptions): void {
       // The frame's own status, asked before the first request is taken.
       const ready: Ready = { kind: "ready", version: PROTOCOL_VERSION, status: reply.ok && reply.op === "status" ? reply.result : { locked: true, paired: false, unlockedUntil: null, state: null } };
       dashboard.postMessage(ready);
+      if (ready.status.paired) storage(false);
       dashboard.onmessage = ({ data }) => {
         const admitted = admit(data);
         if (admitted.ok) send(admitted.request, admitted.request.id);

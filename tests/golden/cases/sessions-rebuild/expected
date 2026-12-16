@@ -85,6 +85,9 @@ stderr:
   "error": {
     "error": "confirmation_required",
     "fix": "rebuilding deletes <scratch>/home/.gruntas/sessions/gruntas.db and re-imports every transcript — run `gruntas sessions rebuild --yes` to confirm when nobody is at a terminal to ask",
+    "fix_command": null,
+    "message": "Rebuilding deletes <scratch>/home/.gruntas/sessions/gruntas.db and re-imports every transcript — run `gruntas sessions rebuild --yes` to confirm when nobody is at a terminal to ask",
+    "question": null,
     "retryable": false
   }
 }

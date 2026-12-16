@@ -24,11 +24,12 @@
 //!   no kit. A lost kit with working devices is a start-over.
 //!   `recovery check` tests the words against the list.
 
-use super::chain::{self, ask, ask_line, ask_words, describe, is_kit, kit_subject, need_person, now, post_of, say, show_kit, this_subject, Me};
+use super::chain::{self, ask, ask_words, describe, is_kit, kit_subject, need_person, now, post_of, say, show_kit, this_subject, Me};
 use super::reseal::{self, Old};
 use super::Ctx;
 use gruntas_api::{fail, Client, Error, LoginAction};
 use gruntas_client::device_chain::{Batch, Change, Chain, Device, Kind, SignedEntry, Subject};
+use gruntas_client::e2e::DeviceId;
 use gruntas_client::keystore::Slot;
 use gruntas_client::recovery::{RecoveryDevice, RecoveryKit};
 use gruntas_client::user_key::UserKeys;
@@ -111,20 +112,27 @@ fn hand_over_kit(ctx: &mut Ctx, kit: &RecoveryKit, skippable: bool, offered: boo
     show_kit(ctx, &words);
     drop(words);
     if offered {
-        // Only Enter says they are saved: any other answer, Escape included,
-        // puts the kit off rather than putting words nobody wrote down on the list.
-        let later = !chain::ask_key(ctx, "Saved the words?", &[("Enter", "saved"), ("s", "later")]).trim().is_empty();
+        // Only a yes says they are saved: a no, Enter alone, or Esc puts the
+        // kit off rather than putting words nobody wrote down on the list.
+        let saved = match super::input::person_yes(ctx, "saved", "Saved the 12 words?") {
+            Ok(yes) => yes,
+            Err(e) if e.code() == "selection_cancelled" => false,
+            Err(e) => return Err(e),
+        };
+        let later = !saved;
         if later {
             let _ = writeln!(ctx.io.stderr, "Later: `gruntas machines recovery` makes one when you want it.");
         }
         return Ok(!later);
     }
-    let prompt = if skippable { "[Enter] done   [s] skip for now" } else { "[Enter] done" };
-    let answer = ask_line(ctx, prompt)?;
-    if skippable && answer.trim().eq_ignore_ascii_case("s") {
-        let _ = writeln!(ctx.io.stderr, "Skipped: {NO_KIT}.");
-        return Ok(false);
+    if skippable {
+        if !super::input::person_yes(ctx, "saved", "Saved the 12 words?")? {
+            let _ = writeln!(ctx.io.stderr, "Skipped: {NO_KIT}.");
+            return Ok(false);
+        }
+        return Ok(true);
     }
+    super::input::text(ctx, &crate::output::problem::Question::text("done", "Press Enter once they are saved").person_only(), None)?;
     Ok(true)
 }
 
@@ -168,7 +176,7 @@ fn confirm_start_over(ctx: &mut Ctx, carries: bool) -> Result<(), Error> {
     let _ = writeln!(ctx.io.stderr, "Starting over replaces your device list. Every other device on it stops syncing until it is paired again. {sessions}");
     match ask(ctx, "Start over with a new device list?")? {
         true => Ok(()),
-        false => Err(fail("selection_cancelled", "not confirmed, so nothing was changed")),
+        false => Err(crate::output::errors::cancelled()),
     }
 }
 
@@ -328,17 +336,14 @@ pub(super) fn discard_old(ctx: &mut Ctx) -> Result<(), Error> {
     let left = reseal::still_left(ctx, &client, &me, &old, &keys, &v.chain)?;
     let _ = writeln!(ctx.io.stderr, "{left} session(s) in this workspace open only with the old keys, and are lost with them; sessions in your other workspaces are not counted here.");
     if !ask(ctx, "Discard the old keys?")? {
-        return Err(fail("selection_cancelled", "not confirmed, so the old keys are kept"));
+        return Err(crate::output::errors::cancelled());
     }
     std::fs::remove_dir_all(reseal::aside_dir(&home)).map_err(|e| fail("sync_setup_failed", format!("the old keys could not be removed: {e}")))?;
     say(ctx, json!({ "discarded": true, "left": left }), format!("the old keys are gone; {left} session(s) here could only be opened with them"))
 }
 
 pub(super) fn status(ctx: &mut Ctx) -> Result<(), Error> {
-    let kept = super::sync::keystore(ctx)?.device_list().map_err(|e| fail("keys_unreadable", e))?.ok_or_else(|| {
-        let e = chain::not_set_up();
-        fail(&e.code(), format!("{} — automatic sync is off until sync is set up here", e.fix()))
-    })?;
+    let kept = super::sync::keystore(ctx)?.device_list().map_err(|e| fail("keys_unreadable", e))?.ok_or_else(chain::not_set_up)?;
     let me = Me::load(ctx)?;
     let client = super::sync::keyed_client(ctx, "`gruntas machines`")?;
     let v = match chain::verified(ctx, &client, &me) {
@@ -519,17 +524,22 @@ fn read_kit(ctx: &mut Ctx, prompt: &str) -> Result<Option<RecoveryKit>, Error> {
 }
 
 /// This machine as it would join the list: refused before the review when
-/// its key is on the list already, or a device there has its name or one
-/// that reads like it (`confusable_names`).
+/// its key is on the list already.
 fn joining(ctx: &Ctx, chain: &Chain, me: &Me) -> Result<Subject, Error> {
     if chain.devices().iter().any(|d| d.id() == me.device.id()) {
         return Err(fail("already_on_list", "this machine's device key is already on your list — run `gruntas machines` here instead"));
     }
-    let subject = this_subject(ctx, &me.device, &me.signing);
-    if let Some(d) = chain.devices().iter().find(|d| gruntas_client::device_chain::confusable_names(&d.name, &subject.name)) {
-        return Err(fail("device_name_taken", format!("'{}' reads like '{}', already on your list — give this machine another name with --name", subject.name, d.name)));
-    }
-    Ok(subject)
+    Ok(this_subject(ctx, &me.device, &me.signing))
+}
+
+/// The name `subject` joins under once the review's `changes` are made: its
+/// own, or suffixed `-2`, `-3`… when it reads like a device still listed
+/// after them (`confusable_names`; Onboarding A's D4, `enrol::final_name`).
+/// A machine that replaces a lost one it removed takes its name.
+fn final_name(chain: &Chain, changes: &[Change<'_>], subject: &Subject) -> Result<String, Error> {
+    let removed = |id: DeviceId| changes.iter().any(|c| matches!(c, Change::Remove(s) if s.id() == id));
+    let left: Vec<_> = chain.devices().iter().filter(|d| !removed(d.id())).map(|d| (d.id(), d.name.clone())).collect();
+    gruntas_client::enrol::final_name(subject.kind, &subject.name, subject.id(), &left).ok_or_else(|| fail("device_name_taken", format!("'{}' reads like a hundred names on your list already — give this machine another name with --name", subject.name)))
 }
 
 /// Every device by name, kept or removed by the person, with nothing
@@ -565,13 +575,14 @@ pub(super) fn recover(ctx: &mut Ctx) -> Result<(), Error> {
         return Err(fail("kit_not_on_list", "these words are not the recovery kit on your device list — check each word against where you wrote it down. A kit replaced since, or a list started over, no longer takes them. Nothing was changed"));
     }
     let me = Me::load(ctx)?;
-    let subject = joining(ctx, &chain, &me)?;
+    let mut subject = joining(ctx, &chain, &me)?;
     let kit_client = chain::signed_as(&client, &rdev.key, &rdev.signing);
     let kit_wraps = kit_client.user_key()?;
     let held = chain::open_for_kit(&kit_wraps, &chain, &rdev)?;
     let listed = chain::listed_devices(ctx, &client);
     let (mut changes, kept) = review(ctx, &chain, &entries, &chain::revoked_on_dashboard(&chain, &listed))?;
     let removed = changes.len();
+    subject.name = final_name(&chain, &changes, &subject)?;
     changes.push(Change::Add(subject.clone()));
     let (new_chain, batch) = chain.batch(&held, changes, rdev.key.id(), &rdev.signing, now()).map_err(|e| fail("sync_setup_failed", e.0))?;
     kit_client.append_device_list(&post_of(&batch))?;

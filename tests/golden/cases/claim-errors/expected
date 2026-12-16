@@ -5,6 +5,9 @@ stderr:
   "error": {
     "error": "missing_claim",
     "fix": "pass both the artifact and its token: `gruntas claim art_... krowk_claim_...`",
+    "fix_command": null,
+    "message": "Pass both the artifact and its token: `gruntas claim art_... krowk_claim_...`",
+    "question": null,
     "retryable": false
   }
 }
@@ -17,6 +20,9 @@ stderr:
   "error": {
     "error": "missing_claim",
     "fix": "pass both the artifact and its token: `gruntas claim art_... krowk_claim_...`",
+    "fix_command": null,
+    "message": "Pass both the artifact and its token: `gruntas claim art_... krowk_claim_...`",
+    "question": null,
     "retryable": false
   }
 }
@@ -29,7 +35,9 @@ stderr:
   "error": {
     "error": "unauthorized",
     "fix": "this endpoint needs an API key — run `gruntas login --token krowk_sk_...`, or set GRUNTAS_TOKEN",
+    "fix_command": null,
     "message": "Provide a valid API key as `Authorization: Bearer krowk_sk_...`.",
+    "question": null,
     "retryable": false,
     "status": 401
   }

@@ -167,9 +167,10 @@ fn with_progress(mut e: Error, done: &[Artifact], run: &str, own_run: bool) -> E
     }
     if own_run {
         e.body.insert("run".into(), json!(run));
+        e.body.insert("run_open".into(), json!(true));
         let finish = format!("the run is still open — close it with `gruntas runs finish {run}`");
         let fix = match e.fix() {
-            f if f.is_empty() => finish,
+            f if f.is_empty() => e.body.get("message").and_then(Value::as_str).map_or(finish.clone(), |m| format!("{m}; {finish}")),
             f => format!("{f}; {finish}"),
         };
         e.body.insert("fix".into(), json!(fix));
@@ -414,7 +415,7 @@ pub(crate) fn claim(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
                 artifact.slug
             );
             let fix = match e.fix() {
-                f if f.is_empty() => retry,
+                f if f.is_empty() => e.body.get("message").and_then(Value::as_str).map_or(retry.clone(), |m| format!("{m}; {retry}")),
                 f => format!("{f}; {retry}"),
             };
             e.body.insert("fix".into(), Value::String(fix));

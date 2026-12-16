@@ -4,7 +4,11 @@
 pub mod fix;
 pub mod history;
 pub mod jq;
+pub mod problem;
+pub mod screen;
 pub mod spinner;
+pub mod ui;
+pub mod errors;
 pub mod workspace;
 
 use gruntas_api::{fail, Artifact, Error, Key, Page, Run, RunPage};
@@ -916,83 +920,88 @@ fn clip_label(s: &str) -> String {
     s.chars().take(MAX_LABEL_RUNES).collect::<String>() + "…"
 }
 
-/// A failure's headline, the line a person reads first: the fix's first
-/// sentence, or, for a fix that opens on its command, the code said as
-/// words.
+/// A failure's headline, the line a person reads first: a Problem's what
+/// happened; else the fix's first sentence, or, for a fix that opens on its
+/// command, the code said as words.
 pub fn headline(err: &Error) -> String {
+    if let Some(p) = problem::Problem::from_error(err) {
+        return p.what;
+    }
     let code = err.body.get("error").and_then(Value::as_str).unwrap_or_default();
     fix::fix_lines(&err.fix()).first().map(|l| l.say.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| fix::sentence(&code.replace('_', " ")))
 }
 
-/// A failure. JSON hands back the body as it is; a person gets the fix as a
-/// headline, what else it says under it, each command it names on a line of
-/// its own, and the code last, for a search or a bug report.
-pub fn error(err: &Error, f: Format, quiet: bool, colour: bool) -> String {
+/// The error's body as the JSON envelope carries it (D2): its own keys, and
+/// `message`, `fix_command` and `question` on every error. A Problem has
+/// them already; a `fail(code, text)` not yet moved to one says its text as
+/// the message, and the command its text names as the fix command, read by
+/// `fix.rs` until nothing needs it.
+pub fn error_body(err: &Error) -> BTreeMap<String, Value> {
     let mut body = err.body.clone();
     if err.status != 0 {
         body.insert("status".into(), json!(err.status));
     }
+    let fix = err.fix();
+    if !body.contains_key("message") {
+        let said = if fix.is_empty() { fix::sentence(&err.code().replace('_', " ")) } else { fix::capitalised(&fix) };
+        body.insert("message".into(), json!(said));
+    }
+    // Not yet a Problem: no command it names is known to run as it is.
+    body.entry("fix_command".into()).or_insert(Value::Null);
+    body.entry("question".into()).or_insert(Value::Null);
+    body
+}
+
+/// A failure. JSON hands back the body with D2's keys; a person reads a
+/// Problem in four parts (what happened, why, →, one command), never a code
+/// or an id. A registry's error says its own text as the why, with no →;
+/// a `fail(code, text)` not yet a Problem says its text as line 1 alone.
+pub fn error(err: &Error, f: Format, quiet: bool, colour: bool) -> String {
+    let body = error_body(err);
     if f == Format::Json {
         return if quiet { encode(&body) } else { encode(&Envelope { ok: false, error: Some(body), ..Envelope::default() }) };
     }
-    let code = body.get("error").and_then(Value::as_str).unwrap_or_default().to_string();
-    let said = fix::fix_lines(body.get("fix").and_then(Value::as_str).unwrap_or_default());
-    let head = headline(err);
-    let mut lines = vec![format!("{} {}", paint(colour, RED, "✗"), paint(colour, BOLD, &head))];
-    for (k, v) in &body {
-        // `billing_contacts` is for a parser: the fix already names them.
-        if matches!(k.as_str(), "error" | "fix" | "retryable" | "status" | "stalled" | "billing_contacts") {
-            continue;
-        }
-        // A conflict's head and chain are for a parser: the fix names the head.
-        if code == "revision_conflict" && matches!(k.as_str(), "head" | "chain") {
-            continue;
-        }
-        // A fix that is the registry's message whole says it once.
-        if k == "message" && body.get("fix") == Some(v) {
-            continue;
-        }
-        if let (Value::Object(fields), "details") = (v, k.as_str()) {
-            let mut names: Vec<&String> = fields.keys().collect();
-            names.sort();
-            for name in names {
-                lines.push(paint(colour, DIM, &format!("  {}: {}", fix::capitalised(name), join_values(&fields[name]))));
-            }
-            continue;
-        }
-        lines.push(paint(colour, DIM, &format!("  {}: {}", fix::capitalised(k), plain_value(v))));
-    }
-    for (i, line) in said.iter().enumerate() {
-        if i > 0 && !line.say.is_empty() {
-            lines.push(format!("  {}", line.say));
-        }
-        if !line.cmd.is_empty() {
-            lines.push(crumb_line("Try", &line.cmd, colour));
-        }
-        if !line.then.is_empty() {
-            lines.push(paint(colour, DIM, &format!("  {}", line.then)));
-        }
-    }
-    if body.get("retryable") == Some(&Value::Bool(true)) {
-        lines.push(paint(colour, DIM, "  This may pass if retried."));
-    }
-    let status = if err.status != 0 { format!(" · HTTP {}", err.status) } else { String::new() };
-    lines.push(paint(colour, DIM, &format!("  Code: {code}{status}")));
-    lines.join("\n")
+    let mut out = error_lines(err, colour);
+    out += &kept_lines(err, colour);
+    out
 }
 
-fn plain_value(v: &Value) -> String {
-    match v {
-        Value::String(s) => s.clone(),
-        other => serde_json::to_string(other).unwrap_or_default(),
+/// The error itself, for a person.
+fn error_lines(err: &Error, colour: bool) -> String {
+    if let Some(p) = problem::Problem::from_error(err) {
+        return p.human(colour).join("\n");
     }
+    let fail = |s: &str| format!("{} {}", ui::Glyph::Fail.paint(colour), s);
+    let said = |k: &str| err.body.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
+    if err.status != 0 {
+        let what = fix::sentence(&err.code().replace('_', " "));
+        // The client's own remedy, where it wrote one, before the registry's words.
+        let why = said("fix").or_else(|| said("message"));
+        return match why {
+            Some(why) => format!("{}\n{}", fail(&what), paint(colour, DIM, &format!("  {}", fix::sentence(&why)))),
+            None => fail(&what),
+        };
+    }
+    fail(&said("fix").map(|s| fix::capitalised(&s)).unwrap_or_else(|| fix::sentence(&err.code().replace('_', " "))))
 }
 
-fn join_values(v: &Value) -> String {
-    match v {
-        Value::Array(items) => items.iter().map(plain_value).collect::<Vec<_>>().join("; "),
-        other => plain_value(other),
+/// What a failure must not lose for a person, under it: the links that
+/// uploaded before it, and a run it left open.
+fn kept_lines(err: &Error, colour: bool) -> String {
+    let mut out = String::new();
+    if let Some(Value::Array(urls)) = err.body.get("uploaded_before_failure") {
+        out += "\n  Uploaded before it failed:";
+        for url in urls.iter().filter_map(Value::as_str) {
+            out += &format!("\n    {url}");
+        }
     }
+    if err.body.get("run_open") == Some(&Value::Bool(true))
+        && let Some(run) = err.body.get("run").and_then(Value::as_str)
+        && !err.fix().contains("runs finish")
+    {
+        out += &paint(colour, DIM, &format!("\n  Run {run} is still open: gruntas runs finish {run}"));
+    }
+    out
 }
 
 pub(crate) const BOLD: &str = "1";
@@ -1087,19 +1096,45 @@ mod tests {
     }
 
     #[test]
-    fn a_failure_reads_as_its_fix_with_the_command_on_its_own_line() {
+    fn r_cli_2_a_failure_not_yet_a_problem_is_its_text_on_line_1_with_no_code() {
         let e = fail("not_authenticated", "no key to verify — run `gruntas login --token krowk_sk_...`, or upload anonymously");
-        assert_eq!(
-            error(&e, Format::Human, false, false),
-            "✗ No key to verify.\n  Try: gruntas login --token krowk_sk_...\n  Or upload anonymously.\n  Code: not_authenticated"
-        );
+        let human = error(&e, Format::Human, false, false);
+        assert_eq!(human, "✗ No key to verify — run `gruntas login --token krowk_sk_...`, or upload anonymously");
+        assert!(!human.contains("Code:"));
+        // JSON: the existing keys, and message, fix_command and question.
         let json: Value = serde_json::from_str(&error(&e, Format::Json, false, false)).unwrap();
-        // No sentence before the command: the code stands in, and a status
-        // is said even with no fix at all.
-        let lead = fail("not_authenticated", "run `gruntas login`, or upload anonymously");
-        assert!(error(&lead, Format::Human, false, false).starts_with("✗ Not authenticated.\n  Try: gruntas login\n  Or upload anonymously."));
-        let bare = Error { status: 502, ..fail("internal_server_error", "") };
-        assert_eq!(error(&bare, Format::Human, false, false), "✗ Internal server error.\n  Code: internal_server_error · HTTP 502");
         assert_eq!((json["ok"].as_bool(), json["error"]["error"].as_str()), (Some(false), Some("not_authenticated")));
+        assert_eq!(json["error"]["fix"], "no key to verify — run `gruntas login --token krowk_sk_...`, or upload anonymously");
+        assert_eq!(json["error"]["message"], "No key to verify — run `gruntas login --token krowk_sk_...`, or upload anonymously");
+        assert!(json["error"]["fix_command"].is_null(), "not yet a Problem: no command is known to run as it is");
+        assert!(json["error"]["question"].is_null());
+        // No text at all: the code said as words.
+        assert_eq!(error(&fail("selection_cancelled", ""), Format::Human, false, false), "✗ Selection cancelled.");
+    }
+
+    #[test]
+    fn r_cli_2_registry_prose_is_the_why_with_no_arrow() {
+        let bare = Error { status: 502, ..fail("internal_server_error", "") };
+        assert_eq!(error(&bare, Format::Human, false, false), "✗ Internal server error.");
+        let said = Error { status: 409, ..fail("revision_conflict", "the head moved: push again with --revises art_x") };
+        let human = error(&said, Format::Human, false, false);
+        assert_eq!(human, "✗ Revision conflict.\n  The head moved: push again with --revises art_x.");
+        assert!(!human.contains('→') && !human.contains("409"));
+        let json: Value = serde_json::from_str(&error(&said, Format::Json, false, false)).unwrap();
+        assert_eq!(json["error"]["status"], 409);
+    }
+
+    #[test]
+    fn r_cli_2_a_problem_prints_in_four_parts_and_its_json_keeps_fix() {
+        let e: Error = problem::Problem::new("not_set_up", "Not set up on this machine").why("Setup has not run here").fix("Set it up", "gruntas setup").into();
+        assert_eq!(error(&e, Format::Human, false, false), "✗ Not set up on this machine\n  Setup has not run here\n\n→ Set it up:\n    gruntas setup");
+        let json: Value = serde_json::from_str(&error(&e, Format::Json, false, false)).unwrap();
+        for key in ["error", "fix", "retryable", "message", "fix_command", "question"] {
+            assert!(json["error"].get(key).is_some(), "{key}");
+        }
+        assert_eq!(json["error"]["fix"], "gruntas setup");
+        let quiet: Value = serde_json::from_str(&error(&e, Format::Json, true, false)).unwrap();
+        assert_eq!(quiet["fix_command"], "gruntas setup");
+        assert_eq!(headline(&e), "Not set up on this machine");
     }
 }

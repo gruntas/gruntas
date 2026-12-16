@@ -403,7 +403,7 @@ fn kt04_session_info_answers_the_calling_sessions_registration() {
     let answers = mcp(false);
     let mut names: Vec<&str> = answers[1]["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
     names.sort_unstable();
-    assert_eq!(names, ["gruntas_alias", "gruntas_ask", "gruntas_backlog", "gruntas_changes", "gruntas_claim_artifact", "gruntas_clusters", "gruntas_collect", "gruntas_decide", "gruntas_decisions", "gruntas_delegate", "gruntas_get_artifact", "gruntas_get_run", "gruntas_history", "gruntas_interrupt", "gruntas_invite", "gruntas_list", "gruntas_list_artifacts", "gruntas_list_task", "gruntas_lists", "gruntas_machines", "gruntas_message", "gruntas_ping", "gruntas_projects", "gruntas_push", "gruntas_read", "gruntas_rename", "gruntas_report", "gruntas_resolve", "gruntas_run", "gruntas_session_info", "gruntas_status", "gruntas_verify_key", "gruntas_wake"]);
+    assert_eq!(names, ["gruntas_alias", "gruntas_ask", "gruntas_backlog", "gruntas_changes", "gruntas_claim_artifact", "gruntas_clusters", "gruntas_collect", "gruntas_decide", "gruntas_decisions", "gruntas_delegate", "gruntas_doctor", "gruntas_get_artifact", "gruntas_get_run", "gruntas_history", "gruntas_interrupt", "gruntas_invite", "gruntas_list", "gruntas_list_artifacts", "gruntas_list_task", "gruntas_lists", "gruntas_machines", "gruntas_message", "gruntas_ping", "gruntas_projects", "gruntas_push", "gruntas_read", "gruntas_rename", "gruntas_report", "gruntas_resolve", "gruntas_run", "gruntas_session_info", "gruntas_status", "gruntas_verify_key", "gruntas_wake"]);
     let info = &answers[2]["result"];
     assert_eq!(info["isError"], false, "{info}");
     assert_eq!(info["structuredContent"]["registered"], true, "{info}");
@@ -604,8 +604,8 @@ fn kt07_doctor_reports_the_sandbox_block() {
     let gaps = |dir: &Path| settings.iter().find(|s| s["path"] == dir.join("settings.json").display().to_string()).map(|s| s["gaps"].as_array().unwrap().len()).unwrap_or_else(|| panic!("{dir:?} in {check}"));
     assert_eq!((gaps(&home.join(".claude")), gaps(&work)), (5, 0), "{check}");
     assert_eq!(check["block"], block(&gruntas_home), "{check}");
-    let human = String::from_utf8(doctor(&["--format", "human"]).stdout).unwrap();
-    assert!(human.contains("Sandbox") && human.contains("\"failIfUnavailable\": true") && human.contains(&format!("\"Read(/{}/**)\"", gruntas_home.display())), "{human}");
+    let human = String::from_utf8(doctor(&["--detail", "--format", "human"]).stdout).unwrap();
+    assert!(human.contains("sandbox") && human.contains("\"failIfUnavailable\": true") && human.contains(&format!("\"Read(/{}/**)\"", gruntas_home.display())), "{human}");
     // Read, never written, the one without the block included.
     assert_eq!(std::fs::read(home.join(".claude/settings.json")).unwrap(), before);
 

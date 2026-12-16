@@ -8,7 +8,8 @@
 //! B trusts the chain because the pairing authenticated it, not because the
 //! registry served it: a new machine has no pin, so this reply is where its
 //! trust comes from. `check` keeps nothing until the chain verifies from
-//! seq 0 and its last entry adds exactly B's keys, name and OS, signed by A
+//! seq 0 and its last entry adds exactly B's keys and OS, under its name or
+//! that name with the clash suffix A picked (`enrol::final_of`), signed by A
 //! alone, whose signing key the reply names; then the user key opens as the
 //! id the chain names.
 //!
@@ -78,6 +79,16 @@ pub fn check_listed(payload: &[u8], a_device: DeviceId, me: &NewDevice, device: 
     check_as(payload, a_device, me, device, true)
 }
 
+/// `subjects` is this device alone: its keys, kind and OS, under the name
+/// it proposed or that name with the suffix the signer added for a clash
+/// (Onboarding A's D4 and D22, `enrol::final_of`).
+fn adds_me(subjects: &[Subject], mine: &Subject) -> bool {
+    match subjects {
+        [s] => s.kind == mine.kind && s.os == mine.os && s.device == mine.device && s.signing == mine.signing && crate::enrol::final_of(mine.kind, &mine.name, &s.name),
+        _ => false,
+    }
+}
+
 fn check_as(payload: &[u8], a_device: DeviceId, me: &NewDevice, device: &DeviceKey, listed: bool) -> Result<Checked, String> {
     let p: Payload = serde_json::from_slice(payload).map_err(|_| "the reply is not a payload gruntas reads")?;
     if p.v != 1 {
@@ -95,7 +106,7 @@ fn check_as(payload: &[u8], a_device: DeviceId, me: &NewDevice, device: &DeviceK
         if !chain.devices().iter().any(|d| d.kind == me.kind && d.device == me.device && d.signing == me.signing) {
             return Err("the chain does not list this device".into());
         }
-    } else if last.action != Action::Add || last.subjects != [mine] || last.signers != [a_device] || last.seq == 0 {
+    } else if last.action != Action::Add || !adds_me(&last.subjects, &mine) || last.signers != [a_device] || last.seq == 0 {
         return Err("the chain's last entry does not add exactly this device, signed by the device that paired it".into());
     }
     let signing = e2e::unhex(&p.signing_key).and_then(|b| <[u8; 32]>::try_from(b).ok()).map(SigningPublic).ok_or("no signing key")?;
