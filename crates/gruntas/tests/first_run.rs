@@ -83,8 +83,9 @@ impl Sandbox {
         // after any exit until it is booted out (`keepalive`, whose stop
         // stops the server too). One kept alive already is not started
         // twice. Without it the real one would boot out the person's own
-        // server agent.
-        let keepalive = "#!/bin/sh\ntrap 'kill \"$s\" 2>/dev/null; exit 0' TERM INT\nwhile :; do \"$@\" & s=$!; wait \"$s\"; sleep 1; done\n".to_string();
+        // server agent. It keeps on only while the sandbox does (its own
+        // file is in it), so one whose pid a race lost ends with the test.
+        let keepalive = "#!/bin/sh\ntrap 'kill \"$s\" 2>/dev/null; exit 0' TERM INT\nwhile [ -e \"$0\" ]; do \"$@\" & s=$!; wait \"$s\"; sleep 1; done\n".to_string();
         let launchctl = format!(
             "#!/bin/sh\necho \"$@\" >> {0}\nunit=\"$HOME/Library/LaunchAgents/com.gruntas.host.plist\"\n{serve}kept() {{\n  for p in $(cat {2} 2>/dev/null); do kill -0 \"$p\" 2>/dev/null && return 0; done\n  return 1\n}}\ncase \"$1\" in\n  print) grep -q '^bootstrap ' {0} ;;\n  bootstrap|kickstart) [ -f \"$unit\" ] || exit 0\n    kept && exit 0\n    exe=$(awk '/<key>ProgramArguments/{{on=1;next}} on&&/<string>/{{sub(/.*<string>/,\"\");sub(/<\\/string>.*/,\"\");print;exit}}' \"$unit\")\n    ( export GRUNTAS_HOST_IDLE=0 GRUNTAS_HOST_SERVICE=1; detach {3} \"$exe\" server run ) </dev/null >>{1} 2>&1 &\n    echo $! >> {2} ;;\n  bootout) unserve ;;\nesac\n",
             root.join("launchctl.log").display(),
