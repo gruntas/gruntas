@@ -1663,7 +1663,11 @@ fn allocating(w: &World) -> (Machine, Machine, Running) {
     // A has room whatever the runner's load: A and B are one machine, and a
     // full test run on a 3-core runner reads busy by load (R-ALLOC-1), so
     // a task with no host waited placement's ten minutes for room (DC02).
+    // Nobody at its keyboard either, so no person's reserve comes off it
+    // (FL14) on a desktop in use.
     a.env.push((gruntas_harness::sync::announce::IDLE_ROOM.into(), "idle".into()));
+    a.env.retain(|(k, _)| k != "GRUNTAS_TEST_ATTENDED");
+    a.env.push(("GRUNTAS_TEST_ATTENDED".into(), "no".into()));
     std::fs::write(a.home.join(".gruntas/trusted.json"), serde_json::json!({"directories": [a.repo]}).to_string()).unwrap();
     std::fs::write(a.home.join(".gruntas/config.json"), serde_json::json!({"permissions": {"defaultMode": "acceptEdits"}}).to_string()).unwrap();
     let serve = Running::spawn(a.command(&["host", "serve"]));
