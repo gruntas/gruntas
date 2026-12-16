@@ -101,10 +101,10 @@ pub fn run(home: &Path, env: Env) -> Result<(), String> {
     }
     // Read everything first: an old key file krowk cannot read stops the
     // move before anything is written, and keeps the file.
-    let aside = |e: String| format!("{e} — fix it or move it aside, and gruntas moves its config and keys into {}", home.display());
+    let aside = |e: String| format!("{e}. Fix it or move it aside, and gruntas moves its config and keys into {}", home.display());
     let [reg, prov] = &creds_files;
     let mut merged: Map<String, Value> = creds::read(prov).map_err(aside)?;
-    merge(&mut merged, creds::registry_section(reg).map_err(aside)?).map_err(|e| format!("{} and {} {e} — keep the one you want in one file, and gruntas moves its config and keys into {}", prov.display(), reg.display(), home.display()))?;
+    merge(&mut merged, creds::registry_section(reg).map_err(aside)?).map_err(|e| format!("{} and {} {e}. Keep the one you want in one file, and gruntas moves its config and keys into {}", prov.display(), reg.display(), home.display()))?;
     let config = match std::fs::read(&conf) {
         Ok(b) => Some(b),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -150,7 +150,7 @@ pub fn run(home: &Path, env: Env) -> Result<(), String> {
     // A directory linked in from a dotfiles repository: the files were
     // deleted in it, and its history still holds them.
     if let Some(to) = std::fs::symlink_metadata(&cfg).is_ok_and(|m| m.file_type().is_symlink()).then(|| std::fs::read_link(&cfg).ok()).flatten() {
-        eprintln!("gruntas: {} is a link to {}, where the old keys were deleted — if a repository tracks it, its history still holds them", cfg.display(), to.display());
+        eprintln!("gruntas: {} is a link to {}, where the old keys were deleted. If a repository tracks it, its history still holds them", cfg.display(), to.display());
     }
     let _ = std::fs::remove_file(conf);
     leftovers(&cfg, &cache);
@@ -197,7 +197,7 @@ pub fn copy_krowk(home: &Path) -> Result<bool, String> {
     if exists(&staging) {
         std::fs::remove_dir_all(&staging).map_err(|e| io(&staging, e))?;
     }
-    eprintln!("gruntas: copying {} into {}, once — {} is left as it is", from.display(), home.display(), from.display());
+    eprintln!("gruntas: copying {} into {}, once. {} is left as it is", from.display(), home.display(), from.display());
     let built = (|| {
         copy_tree(&from, &staging).map_err(|(p, e)| io(&p, e))?;
         let sessions = staging.join(home::SESSIONS);
@@ -229,7 +229,7 @@ pub fn copy_krowk(home: &Path) -> Result<bool, String> {
     })();
     if let Err(e) = built {
         let _ = std::fs::remove_dir_all(&staging);
-        return Err(format!("{e} — fix it, and gruntas copies {} again on its next run", from.display()));
+        return Err(format!("{e}. Fix it, and gruntas copies {} again on its next run", from.display()));
     }
     Ok(true)
 }
@@ -314,7 +314,7 @@ fn remove_secret(f: &Path) {
     let link = std::fs::symlink_metadata(f).is_ok_and(|m| m.file_type().is_symlink()).then(|| std::fs::read_link(f).ok()).flatten();
     let _ = std::fs::remove_file(f);
     if let Some(to) = link {
-        eprintln!("gruntas: {} was a link to {}, which still holds the old keys — delete it (and its history, if a repository tracks it)", f.display(), to.display());
+        eprintln!("gruntas: {} was a link to {}, which still holds the old keys. Delete it (and its history, if a repository tracks it)", f.display(), to.display());
     }
 }
 
@@ -379,14 +379,14 @@ pub fn note_old(home: &Path, env: Env) {
                 // Not old: where krowk keeps worktrees now
                 // (`home::worktrees_root`), outside its home on purpose.
                 "worktrees" if dir == &data => {}
-                "krowk.db" => lines.push(format!("the session index {} is not used — run `gruntas sessions rebuild`, then delete it", p.display())),
-                "config.json" | "credentials.json" | "providers" => lines.push(format!("{} is not used — gruntas reads {h}; copy what you need across, then delete it", p.display())),
+                "krowk.db" => lines.push(format!("the session index {} is not used. Delete it after you run: gruntas sessions rebuild", p.display())),
+                "config.json" | "credentials.json" | "providers" => lines.push(format!("{} is not used. gruntas reads {h}, so copy what you need across, then delete it", p.display())),
                 "claude" | "codex" => {
                     for a in std::fs::read_dir(&p).into_iter().flatten().flatten() {
                         let dir = a.file_name().to_string_lossy().into_owned();
                         let (key, method, vendor) = if name == "claude" { ("configDir", "anthropic", "claude-") } else { ("codexHome", "openai", "codex-") };
                         lines.push(format!(
-                            "account {}: `mkdir -p {h}/accounts && mv {} {h}/accounts/{dir}` and set its {key} in {h}/config.json to {h}/accounts/{dir} — or sign in again, `gruntas connect {method} --method subscription --name {}`",
+                            "account {}: to keep it, run\n    mkdir -p {h}/accounts && mv {} {h}/accounts/{dir}\n  then set its {key} in {h}/config.json to {h}/accounts/{dir}. Or sign in again:\n    gruntas connect {method} --method subscription --name {}",
                             a.path().display(),
                             a.path().display(),
                             dir.strip_prefix(vendor).unwrap_or(&dir)
@@ -395,13 +395,13 @@ pub fn note_old(home: &Path, env: Env) {
                 }
                 // Into a directory the home already has, its contents, not
                 // the directory inside it.
-                _ if p.is_dir() && home.join(&name).is_dir() => other.push(format!("`mv -n {}/* {h}/{name}/`", p.display())),
-                _ => other.push(format!("`mv -n {} {h}/{name}`", p.display())),
+                _ if p.is_dir() && home.join(&name).is_dir() => other.push(format!("mv -n {}/* {h}/{name}/", p.display())),
+                _ => other.push(format!("mv -n {} {h}/{name}", p.display())),
             }
         }
     }
     if !other.is_empty() {
-        lines.push(format!("to keep the rest, {}", other.join(", ")));
+        lines.push(format!("to keep the rest, run\n    {}", other.join("\n    ")));
     }
     if !lines.is_empty() {
         eprintln!("gruntas: old krowk files gruntas no longer reads:\n  {}", lines.join("\n  "));

@@ -105,8 +105,8 @@ impl Unresolved {
     /// fix (D4, the spec's Screens).
     pub fn line(&self) -> String {
         match self {
-            Unresolved::SeveralRemotes { .. } => "This repo has several remotes and none is origin — pick one: gruntas project remote <name>".into(),
-            Unresolved::OrphanedWorktree { worktree } => format!("{} is a worktree whose main checkout is gone — run git worktree repair", worktree.display()),
+            Unresolved::SeveralRemotes { .. } => "This repo has several remotes and none is origin. Pick one: gruntas project remote <name>".into(),
+            Unresolved::OrphanedWorktree { worktree } => format!("{} is a worktree whose main checkout is gone. Repair it with: git worktree repair", worktree.display()),
         }
     }
 }
@@ -1017,7 +1017,7 @@ mod tests {
         }
         let u = Resolution::Unresolved(Unresolved::SeveralRemotes { remotes: vec!["a".into(), "b".into()] });
         assert_eq!(u.label(), "unresolved");
-        assert_eq!(u.refusal().as_deref(), Some("This repo has several remotes and none is origin — pick one: gruntas project remote <name>"));
+        assert_eq!(u.refusal().as_deref(), Some("This repo has several remotes and none is origin. Pick one: gruntas project remote <name>"));
         assert_eq!(Resolution::NotARepo.label(), "not a repo");
         let _ = std::fs::remove_dir_all(&dir);
     }

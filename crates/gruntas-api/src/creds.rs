@@ -86,7 +86,7 @@ pub fn try_lock(path: &Path) -> Result<Option<Lock>, String> {
 
 /// Why a lock was not had in time.
 pub fn busy(path: &Path) -> String {
-    format!("another gruntas held {} for {} seconds — run the command again", path.display(), LOCK_WAIT.as_secs())
+    format!("another gruntas held {} for {} seconds. Run the command again", path.display(), LOCK_WAIT.as_secs())
 }
 
 /// The lock, waited for from blocking code.
@@ -184,7 +184,7 @@ pub fn credentials_text() -> String {
 }
 
 fn refusing(cause: String) -> Error {
-    fail("cli_error", format!("{cause} — refusing to write, because writing over a file that cannot be read would replace every key and login stored in it"))
+    fail("cli_error", format!("{cause}. Refusing to write, because writing over a file that cannot be read would replace every key and login stored in it"))
 }
 
 fn read_lenient() -> Credentials {
@@ -295,7 +295,7 @@ pub fn resolve_token(env: Env, workspace: &str) -> Result<String, Error> {
             return Err(fail(
                 "no_key_for_workspace",
                 format!(
-                    "no key is stored for workspace {workspace} — stored: {}; run `gruntas login` to add one",
+                    "no key is stored for workspace {workspace}. Stored: {}. To add one, run: gruntas login",
                     names.join(", ")
                 ),
             ));
@@ -303,7 +303,7 @@ pub fn resolve_token(env: Env, workspace: &str) -> Result<String, Error> {
         return Err(fail(
             "no_key_for_workspace",
             format!(
-                "no key is stored for workspace {workspace}, and nothing else is stored either — run `gruntas login` first"
+                "no key is stored for workspace {workspace}, and nothing else is stored either. Run this first: gruntas login"
             ),
         ));
     }
@@ -315,12 +315,12 @@ pub fn resolve_token(env: Env, workspace: &str) -> Result<String, Error> {
     }
     let names = c.names();
     let stored =
-        if names.is_empty() { "nothing is stored under any name".to_string() } else { format!("stored: {}", names.join(", ")) };
+        if names.is_empty() { "Nothing is stored under any name".to_string() } else { format!("Stored: {}", names.join(", ")) };
     Err(fail(
         "dangling_default",
         format!(
-            "the default names {}, and no key is stored under that name — {stored}; run `gruntas workspaces use <name>` \
-             to point the default at a stored key, or `gruntas login`",
+            "the default names {}, and no key is stored under that name. {stored}. \
+             Point the default at a stored key with gruntas workspaces use <name>, or run: gruntas login",
             c.default
         ),
     ))
@@ -438,9 +438,9 @@ pub fn set_default_workspace(name: &str) -> Result<String, String> {
         if !c.workspaces.contains_key(name) {
             let names = c.names();
             if names.is_empty() {
-                return Err(fail("", "no workspace keys are stored — run `gruntas login` first"));
+                return Err(fail("", "no workspace keys are stored. Run this first: gruntas login"));
             }
-            return Err(fail("", format!("no stored key named {name} — stored: {}", names.join(", "))));
+            return Err(fail("", format!("no stored key named {name}. Stored: {}", names.join(", "))));
         }
         c.default = name.to_string();
         Ok(((), true))

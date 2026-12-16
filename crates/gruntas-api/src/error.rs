@@ -104,7 +104,7 @@ pub fn private_needs_key() -> Error {
     fail(
         "private_needs_key",
         "a private upload needs an API key: a keyless upload lands in the shared anonymous \
-         workspace, which nobody is a member of, so there is nothing for it to be private to — \
-         run `gruntas login`, or push it public",
+         workspace, which nobody is a member of, so there is nothing for it to be private to. \
+         Push it public, or sign in with: gruntas login",
     )
 }

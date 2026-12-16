@@ -579,7 +579,7 @@ fn r_off_2_presence_a_close_and_a_refusal_join_again() {
         let e = r.core.join_failed("the relay could not be reached".into(), t);
         assert!(matches!(e.as_slice(), [Effect::Join { at_ms, .. }] if *at_ms == t + 1000));
     }
-    r.core.join_failed("the relay refused: forbidden — no".into(), 3200);
+    r.core.join_failed("the relay refused (forbidden): no".into(), 3200);
     r.at(4200).tick();
     let notes: Vec<String> = r.updates().into_iter().filter_map(|u| if let Update::Note(n) = u { Some(n) } else { None }).collect();
     assert_eq!(notes.len(), 2, "once each error, as it changes: {notes:?}");
