@@ -2889,7 +2889,7 @@ fn budget(log: &Path) -> (usize, usize, usize) {
 fn golden(b: &Sandbox, name: &str, said: &str) {
     let mut text = normalise(said, &["first", "studio", "laptop"]).replace(&b.root.display().to_string(), "<root>").replace('\r', "");
     // The transcripts are the systemd stand-in's, which has no linger:
-    // launchd's agent, which stays on, is read as it.
+    // macOS's line for a loaded launchd agent is read as its line.
     if cfg!(target_os = "macos") {
         text = text.replace("✓ Running in the background. It stays on after you log out.", "✓ Running in the background, until you log out");
     }
