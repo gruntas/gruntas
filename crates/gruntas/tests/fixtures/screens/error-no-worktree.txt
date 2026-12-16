@@ -1,0 +1,5 @@
+$ gruntas worktrees remove feature-x
+✗ No worktree called feature-x
+
+→ See the worktrees:
+    gruntas worktrees

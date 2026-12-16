@@ -318,7 +318,7 @@ fn refused(r: Refusal, now: i64, details: bool) -> Error {
         e
     };
     match r {
-        Refusal::NotFound(key) => fail("no_such_worktree", format!("`{key}` names no gruntas worktree — `gruntas worktrees` lists them")),
+        Refusal::NotFound(key) => crate::output::errors::no_worktree(&key),
         Refusal::Ambiguous(paths) => {
             let paths: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
             fail("ambiguous_worktree", format!("more than one gruntas worktree is called that: {} — name it by its path", paths.join(", ")))

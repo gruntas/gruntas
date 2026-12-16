@@ -5,6 +5,9 @@ stderr:
   "error": {
     "error": "file_unreadable",
     "fix": "cannot read `missing.txt` — paths resolve from the current directory",
+    "fix_command": null,
+    "message": "Cannot read `missing.txt` — paths resolve from the current directory",
+    "question": null,
     "retryable": false
   }
 }
@@ -17,6 +20,9 @@ stderr:
   "error": {
     "error": "empty_file",
     "fix": "`empty.txt` is empty — there is nothing to upload",
+    "fix_command": null,
+    "message": "`empty.txt` is empty — there is nothing to upload",
+    "question": null,
     "retryable": false
   }
 }
@@ -29,6 +35,9 @@ stderr:
   "error": {
     "error": "file_unreadable",
     "fix": "cannot read `dir` — paths resolve from the current directory",
+    "fix_command": null,
+    "message": "Cannot read `dir` — paths resolve from the current directory",
+    "question": null,
     "retryable": false
   }
 }
@@ -41,6 +50,9 @@ stderr:
   "error": {
     "error": "no_file",
     "fix": "pass at least one path: `gruntas push screenshot.png`",
+    "fix_command": null,
+    "message": "Pass at least one path: `gruntas push screenshot.png`",
+    "question": null,
     "retryable": false
   }
 }
@@ -52,7 +64,11 @@ stderr:
   "ok": false,
   "error": {
     "error": "bad_flag",
-    "fix": "--run needs a value; run `gruntas help push`",
+    "fix": "gruntas help push",
+    "fix_command": "gruntas help push",
+    "hint": "See its flags",
+    "message": "--run needs a value",
+    "question": null,
     "retryable": false
   }
 }

@@ -750,12 +750,7 @@ fn enrol_over(ctx: &Ctx, ssh: &Ssh, bin: &str, force: bool, origin: Origin) -> E
 /// however deep.
 fn message_in(v: &serde_json::Value) -> Option<String> {
     match v {
-        serde_json::Value::Object(m) => m
-            .get("fix")
-            .or_else(|| m.get("message"))
-            .and_then(|m| m.as_str())
-            .map(String::from)
-            .or_else(|| m.values().find_map(message_in)),
+        serde_json::Value::Object(m) => gruntas_api::error::reason(v).or_else(|| m.values().find_map(message_in)),
         serde_json::Value::Array(a) => a.iter().find_map(message_in),
         _ => None,
     }

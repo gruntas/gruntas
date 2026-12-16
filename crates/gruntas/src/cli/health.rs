@@ -63,10 +63,10 @@ impl Check {
         v
     }
 
-    /// "message — fix": what the overview and the doctor's lines say.
+    /// "message: fix": what the overview and the doctor's lines say.
     pub(super) fn said(&self) -> String {
         match &self.fix {
-            Some(fix) => format!("{} — {fix}", self.message),
+            Some(fix) => format!("{}: {fix}", self.message),
             None => self.message.clone(),
         }
     }
@@ -159,7 +159,7 @@ pub(super) fn server(machine: &Machine, served: &Served) -> Check {
     const NAME: &str = "always_on";
     match served {
         Served::NoService => return Check::new(NAME, Status::Skip, "There is no service to run the server on this platform", None),
-        Served::Declined => return Check::new(NAME, Status::Skip, "You declined the server: `gruntas server install` sets it up", None),
+        Served::Declined => return Check::new(NAME, Status::Skip, "You declined the server: gruntas server install sets it up", None),
         _ => {}
     }
     if !matches!(machine, Machine::Registered { .. }) {
@@ -197,13 +197,13 @@ pub(super) fn server(machine: &Machine, served: &Served) -> Check {
         // stands in the way is said, and from then on it fails.
         Served::Record { blockers, .. } => match blockers.first() {
             Some((_, message, fix)) => {
-                let then = fix.as_deref().map(|f| format!(" — {f}")).unwrap_or_default();
+                let then = fix.as_deref().map(|f| format!(": {f}")).unwrap_or_default();
                 Check::new(NAME, Status::Pass, format!("The server is installed, but: {message}{then}"), None)
             }
-            None => Check::new(NAME, Status::Pass, "The server is installed, but your other machines do not see it yet — gruntas server status", None),
+            None => Check::new(NAME, Status::Pass, "The server is installed, but your other machines do not see it yet: gruntas server status", None),
         },
         // Installed, a pass until 2026-12-11, as above.
-        Served::Unreadable(why, true) => Check::new(NAME, Status::Pass, format!("The server is installed, but its state could not be read: {why} — gruntas server status"), None),
+        Served::Unreadable(why, true) => Check::new(NAME, Status::Pass, format!("The server is installed, but its state could not be read: {why}, gruntas server status"), None),
         Served::Unreadable(why, false) => Check::new(NAME, Status::Fail, format!("The server's state could not be read: {why}"), Some("gruntas server status")),
         Served::NoService | Served::Declined => unreachable!("answered above"),
     }
@@ -346,11 +346,6 @@ pub(super) fn not_visible(ctx: &Ctx, now_ms: i64) -> Option<String> {
 fn unseen_why(state: Option<&gruntas_harness::daemon::state::ServerState>, now_ms: i64, alive: impl Fn(u32) -> bool) -> Option<String> {
     let s = state.filter(|s| s.pid.is_some_and(&alive))?;
     Some(s.unseen(now_ms)?.words())
-}
-
-/// D15's one line, for a place with room for one: the live board's header.
-pub(super) fn not_visible_line(why: &str) -> String {
-    format!("{NOT_VISIBLE}: {why} — {REPAIR}")
 }
 
 /// D15's lead, as D18 lays a screen out: the line alone, why (wrapped to
@@ -552,7 +547,6 @@ mod tests {
         s.started(9, "2026.12.27", true, 0);
         assert_eq!(unseen_why(Some(&s), GRACE_MS - 1, |_| true), None, "within the grace");
         assert_eq!(unseen_why(Some(&s), GRACE_MS, |_| true).as_deref(), Some("it has not announced itself since it started"));
-        assert_eq!(not_visible_line("it has not announced itself since it started"), "Not visible to your other machines yet: it has not announced itself since it started — gruntas doctor --fix");
         // Its daemon gone: the board says it is not running instead.
         assert_eq!(unseen_why(Some(&s), GRACE_MS, |_| false), None);
         s.refused("unauthorized", "the registry refused this machine's key", 1);
@@ -597,7 +591,7 @@ mod tests {
         // Installed, it passes as `always_on` did until 2026-12-11, and
         // says what stands in the way and its fix.
         let stopped = server(&here, &record("stopped", &[("not_running", Some("gruntas server start")), ("accept_off", Some("gruntas server accept on"))]));
-        assert_eq!((stopped.status, stopped.message.as_str()), (Status::Pass, "The server is installed, but: not_running says — gruntas server start"));
+        assert_eq!((stopped.status, stopped.message.as_str()), (Status::Pass, "The server is installed, but: not_running says: gruntas server start"));
         // Not announced yet has no blocker: the record says why.
         let unseen = server(&here, &record("limited", &[]));
         assert_eq!(unseen.status, Status::Pass);

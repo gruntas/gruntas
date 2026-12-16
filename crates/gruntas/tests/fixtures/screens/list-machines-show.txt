@@ -1,0 +1,15 @@
+$ gruntas machines show mbp-m3
+! primevise-mbp-m3 · online
+
+  Name       mbp-m3
+  System     macOS
+  Seen       now
+  Version    2026.12.5
+  Load       0.44 a core, 9 cores
+  Free       0 B
+  Sessions   5 of 22 slots
+  Ready      claude (claude-opus-5-5), claude:herder
+  Hosts      28 sessions
+
+! has no free memory
+! runs gruntas 2026.12.5

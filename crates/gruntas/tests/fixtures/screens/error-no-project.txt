@@ -1,0 +1,5 @@
+$ gruntas project grunt
+✗ No project called grunt
+
+→ See every project:
+    gruntas projects

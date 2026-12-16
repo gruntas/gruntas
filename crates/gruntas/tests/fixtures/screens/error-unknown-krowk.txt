@@ -1,0 +1,5 @@
+$ gruntas krowk push shot.png
+✗ No command called krowk
+
+→ It is gruntas now:
+    gruntas push

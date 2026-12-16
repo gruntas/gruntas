@@ -1,0 +1,25 @@
+$ gruntas help push
+gruntas push · Upload files, get a link for each
+
+  gruntas push <file...> [flags]
+
+Arguments and flags
+  <file...>                Path to upload
+  --run <string>           Attach to an existing run instead of opening…
+  --revises <string>       Push this file as the next revision of an ar…
+  --note <string>          one line on what changed in this revision
+  --caption <string>       What this file shows, recorded on the artifa…
+  --destination <string>   Print what this tool wants pasted into it
+  --private                Upload where only this workspace can read it
+  --pull-request <string>  Pull request the work belongs to
+  --link <string>          Link this work is about
+  --link-title <string>    What to call the --link before it, instead o…
+  --link-rel <string>      What the --link before it is
+  + 7 more: gruntas help push --all
+
+Examples
+  gruntas push shot.png
+  gruntas push shot.png --private
+  gruntas push a.png --revises art_...
+
+For agents: gruntas push --agents

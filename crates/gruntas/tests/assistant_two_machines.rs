@@ -691,7 +691,7 @@ fn the_second_harness_is_refused(w: &World) {
     use gruntas_harness::assistant::{Harness, RunError};
     eprintln!("== 11. a run on a second harness: Codex is refused for the assistant, pi accepted");
     let (said, ok) = w.terminal(LAPTOP, &["assistant", "on", "--host", "desk", "--account", "codex:work"], "", "");
-    assert!(!ok && said.contains("assistant_harness_refused") && said.contains("The assistant can't run on account codex:work on desk: Codex can't run with only the assistant's tools"), "{said}");
+    assert!(!ok && said.contains("The assistant can't run on account codex:work on desk: Codex can't run with only the assistant's tools"), "{said}");
     let (record, _) = w.records();
     assert!(record.epoch == 2 && record.current().is_none(), "nothing written: {record:?}");
     let runs = std::fs::read_to_string(w.fake_log()).unwrap_or_default().matches("\npid ").count();

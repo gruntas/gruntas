@@ -114,9 +114,9 @@ fn seen_by_server(registry: &Registry, own: Vec<Report>, accounts: &[gruntas_har
                 // Claude Code keeps its login in the Keychain on a Mac.
                 let closed = a.ready && keychain && r.kind.starts_with("claude") && r.readiness == readiness::Readiness::NotSignedIn;
                 notes.push((closed, match a.ready {
-                    true if closed => "this shell can't read the Keychain · the server can".into(),
-                    true => format!("this shell doesn't see {} as ready · the server does", r.instance),
-                    false => format!("this shell sees {} as ready · the server doesn't", r.instance),
+                    true if closed => "This shell can't read the Keychain · the server can".into(),
+                    true => format!("This shell doesn't see {} as ready · the server does", r.instance),
+                    false => format!("This shell sees {} as ready · the server doesn't", r.instance),
                 }));
             }
             readiness::read_elsewhere(r, inst, &a.state, credentials)
@@ -259,7 +259,7 @@ pub(super) fn status(ctx: &mut Ctx) -> Result<(), Error> {
         row
     });
     let data = json!({ "ready": ready, "instances": rows.collect::<Vec<Value>>(), "accountsSeenBy": by });
-    let none = || fail("none_ready", format!("none of the {} instances can run a turn here — each row's fix says what makes it ready", reports.len()));
+    let none = || crate::output::errors::none_ready(reports.len());
     if ctx.format != Format::Human {
         // The rows ride on the failure, so a script reads them either way;
         // a person has just been shown them as the table.
@@ -281,7 +281,7 @@ pub(super) fn status(ctx: &mut Ctx) -> Result<(), Error> {
             readiness::Readiness::Unknown { reason } => Some(reason),
             _ => r.fix.as_ref(),
         };
-        let fix = why.map(|f| format!("  — {f}")).unwrap_or_default();
+        let fix = why.map(|f| format!(" : {f}")).unwrap_or_default();
         let _ = writeln!(out, "{:<wn$}  {:<wk$}  {:<ws$}  {}{fix}", r.instance, label(r), r.readiness.label(), r.source);
         let _ = writeln!(out, "{:<wn$}  {}", "", s.line());
     }
@@ -316,15 +316,15 @@ mod tests {
         let both = || vec![own("codex", Readiness::NotSignedIn), own("claude", Readiness::NotSignedIn)];
         let s = seen(both(), &[server("claude", "ready"), server("codex", "ready")], true);
         assert!(s.ready && s.reports.iter().all(|r| r.readiness.is_ready() && r.fix.is_none()));
-        assert_eq!((s.by, s.note.as_deref()), ("server", Some("this shell can't read the Keychain · the server can")));
+        assert_eq!((s.by, s.note.as_deref()), ("server", Some("This shell can't read the Keychain · the server can")));
         // Not over ssh, or not Claude Code's: only what each sees.
         let s = seen(both(), &[server("claude", "ready")], false);
-        assert_eq!(s.note.as_deref(), Some("this shell doesn't see claude as ready · the server does"));
+        assert_eq!(s.note.as_deref(), Some("This shell doesn't see claude as ready · the server does"));
         // Over ssh, with no `claude` on this shell's PATH: not the Keychain.
         let s = seen(vec![own("claude", Readiness::NotInstalled)], &[server("claude", "ready")], true);
-        assert_eq!(s.note.as_deref(), Some("this shell doesn't see claude as ready · the server does"));
+        assert_eq!(s.note.as_deref(), Some("This shell doesn't see claude as ready · the server does"));
         let s = seen(vec![own("claude", ready())], &[server("claude", "not_signed_in")], true);
-        assert_eq!((s.ready, s.note.as_deref()), (false, Some("this shell sees claude as ready · the server doesn't")));
+        assert_eq!((s.ready, s.note.as_deref()), (false, Some("This shell sees claude as ready · the server doesn't")));
         assert!(s.reports[0].fix.as_deref().is_some_and(|f| f.contains("gruntas connect")), "{:?}", s.reports[0]);
         // A key only this shell has runs here, and not on the server.
         let s = seen(vec![own("claude", ready())], &[server("claude", "key_not_set")], true);

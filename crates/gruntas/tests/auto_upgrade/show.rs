@@ -109,7 +109,7 @@ fn r_aup_17_machines_and_server_status_show_each_machines_auto_upgrade() {
     m.releases.clock("2099-01-02T14:00:00Z");
     let v = m.json();
     assert_eq!(v["autoUpgrade"], serde_json::json!({ "state": "on" }), "on, nothing staged: {v}");
-    assert!(m.status("human").contains("\n  auto-upgrade: on\n"), "{}", m.status("human"));
+    assert!(m.status("human").lines().any(|l| l.trim_start().starts_with("Upgrades") && l.ends_with(" on")), "{}", m.status("human"));
 
     m.record(|s| s.staged = Some(staged("2099.1.2")));
     let v = m.json();
@@ -117,14 +117,14 @@ fn r_aup_17_machines_and_server_status_show_each_machines_auto_upgrade() {
     // demand, and its idle exit is the restart, at any hour.
     let due: jiff::Timestamp = "2099-01-02T14:00:00Z".parse().unwrap();
     assert_eq!(v["autoUpgrade"], serde_json::json!({ "state": "on", "staged": "2099.1.2", "restartDueMs": due.as_millisecond() }), "{v}");
-    assert!(m.status("human").contains("\n  auto-upgrade: 2099.1.2 staged, restarts when idle\n"), "{}", m.status("human"));
+    assert!(m.status("human").lines().any(|l| l.ends_with(" 2099.1.2 staged, restarts when idle")), "{}", m.status("human"));
 
     m.record(|s| s.halt = halt(HaltKind::Paused, "2099.1.3 failed to start twice"));
-    assert!(m.status("human").contains("\n  auto-upgrade: paused: 2099.1.3 failed to start twice — gruntas upgrade resumes\n"), "{}", m.status("human"));
+    assert!(m.status("human").lines().any(|l| l.ends_with(" paused: 2099.1.3 failed to start twice — gruntas upgrade resumes")), "{}", m.status("human"));
     m.record(|s| s.halt = halt(HaltKind::Blocked, "can't verify 2099.1.4"));
     let v = m.json();
     assert_eq!((v["autoUpgrade"]["state"].as_str(), v["autoUpgrade"]["reason"].as_str()), (Some("blocked"), Some("can't verify 2099.1.4")), "{v}");
-    assert!(m.status("human").contains("\n  auto-upgrade: blocked: can't verify 2099.1.4 — reinstall\n"), "{}", m.status("human"));
+    assert!(m.status("human").lines().any(|l| l.ends_with(" blocked: can't verify 2099.1.4 — reinstall")), "{}", m.status("human"));
 
     std::fs::write(m.home.join("config.json"), r#"{"autoUpgrade": "off"}"#).unwrap();
     assert_eq!(m.json()["autoUpgrade"], serde_json::json!({ "state": "off" }));

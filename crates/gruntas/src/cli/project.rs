@@ -99,7 +99,12 @@ pub(crate) fn named(env: &dyn Fn(&str) -> String, shared: Option<&Shared>, arg: 
         // An origin the person has nothing of yet (on this machine, or at
         // all): taken as given, so another machine's work under it shows.
         Some(origin) => Ok(Known::implicit(&origin, project::default_alias(&origin))),
-        None => Err(fail(if line.starts_with("No project") { "unknown_project" } else { "ambiguous_project" }, line)),
+        None if line.starts_with("No project") => {
+            // The close matches the resolver named: "Did you mean: a, b?".
+            let close: Vec<String> = line.split_once("Did you mean: ").and_then(|(_, rest)| rest.split_once('?')).map(|(m, _)| m.split(", ").map(str::to_string).collect()).unwrap_or_default();
+            Err(crate::output::errors::no_project(arg, &close))
+        }
+        None => Err(fail("ambiguous_project", line)),
     })
 }
 

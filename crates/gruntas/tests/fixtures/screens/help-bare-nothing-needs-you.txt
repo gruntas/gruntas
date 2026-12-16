@@ -1,0 +1,11 @@
+$ gruntas
+primevise-arch · signed in
+
+  ✓ Nothing needs you · 1 running · 3 machines
+
+Work           run · status · sessions · projects
+Machines       machines · server · setup
+Accounts       login · connect
+Share and fix  push · doctor · upgrade
+
+gruntas help <command> · gruntas help --all
