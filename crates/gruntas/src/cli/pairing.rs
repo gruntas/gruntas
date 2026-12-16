@@ -771,8 +771,10 @@ fn join_with(ctx: &mut Ctx, client: Client, offers: bool, piped: Option<PairingC
         return Ok(());
     }
     let service = offer_service(ctx);
-    say_ready(ctx, &name, &from, began);
+    // Said whatever the verdict (R-ALLOC-13), and before it: a join ends on
+    // its one next action (D18).
     let _ = writeln!(ctx.io.stderr, "{TAKES_WORK}");
+    say_ready(ctx, &name, &from, began);
     if ctx.format == Format::Human {
         return Ok(());
     }

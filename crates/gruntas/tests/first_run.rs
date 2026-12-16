@@ -4055,4 +4055,6 @@ fn a15_a_join_with_a_code_says_whether_it_is_ready() {
     assert!(add.wait().unwrap().success(), "{:?}", drained.join());
     let text = String::from_utf8_lossy(&out.stdout).to_string();
     assert_eq!(lines_from(&text, "Joined as", 3), ["Joined as 'first'. This machine syncs in every workspace you're a member of.", "✓ Ready for work · Claude Code signed in", "! first can't fetch acme/app yet"]);
+    // Nothing after the verdict to act on.
+    assert!(!text.split("Ready for work").nth(1).unwrap_or_default().contains('→'), "{text}");
 }
