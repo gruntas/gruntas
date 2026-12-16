@@ -21,7 +21,26 @@
 /deny.toml             @elvinaspredkelis
 /.config/nextest.toml  @elvinaspredkelis
 
-# upgrade and signature verification, and the sandbox
+# the build entry points that run the gate and the release
+/Makefile              @elvinaspredkelis
+/action.yml            @elvinaspredkelis
+/.cargo/config.toml    @elvinaspredkelis
+/scripts/keys_site.sh  @elvinaspredkelis
+/scripts/ring_relay.sh @elvinaspredkelis
+/scripts/descriptions_check.mjs @elvinaspredkelis
+/scripts/plugin_bundle.mjs @elvinaspredkelis
+/scripts/wasm_pkg.sh   @elvinaspredkelis
+/scripts/affected.sh   @elvinaspredkelis
+/npm/build.mjs         @elvinaspredkelis
+/npm/publish.mjs       @elvinaspredkelis
+
+# upgrade and signature verification (incl. the embedded Sigstore trust
+# root and the release fixtures it is tested against), and the sandbox
+/crates/gruntas/src/cli/upgrade*                @elvinaspredkelis
+/crates/gruntas/tests/fixtures/release-v0.13.0/ @elvinaspredkelis
+/crates/gruntas/tests/auto_upgrade/             @elvinaspredkelis
+/crates/gruntas-harness/src/daemon/upgrade*     @elvinaspredkelis
+/crates/gruntas-harness/src/sync/upgrades.rs    @elvinaspredkelis
 /crates/gruntas-api/src/autoupgrade/   @elvinaspredkelis
 /crates/gruntas-harness/src/sync/release.rs @elvinaspredkelis
 /crates/gruntas-harness/src/sandbox.rs       @elvinaspredkelis

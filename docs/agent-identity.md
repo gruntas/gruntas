@@ -37,8 +37,9 @@ pushes that change. This is deliberate: it is a second lock on the same door.
    - sign a JWT (RS256, `iss` = App ID, `exp` <= 10 min) with the key, then
    - `POST /app/installations/<id>/access_tokens` with
      `{"repositories":["gruntas"],"permissions":{"contents":"write","pull_requests":"write"}}`.
-4. Export it as `GH_TOKEN` for `gh` and git (`git remote set-url --push origin
-   https://x-access-token:$GH_TOKEN@github.com/gruntas/gruntas.git`).
+4. Export it as `GH_TOKEN` and run `gh auth setup-git` so git uses it through
+   a credential helper (don't put the token in a remote URL: it would land in
+   `.git/config`).
 
 `gh auth status` should show the App's `gruntas-agents[bot]` as the actor; if
 it shows the admin's login, the PR will be unreviewable and must be reopened.
@@ -46,10 +47,17 @@ Commits are authored `gruntas-agents[bot]`.
 
 ## Ruleset (apply by hand; agents may not)
 
-On the `main` ruleset enable "Require a pull request before merging", approvals
-`1`, and **Require review from Code Owners**. Because CODEOWNERS only names the
-sensitive paths, other PRs have no required reviewer and still merge on green
-`signoff`. Enable "Dismiss stale approvals on new commits", and leave the bypass list empty.
+On the `main` ruleset enable "Require a pull request before merging" with
+required approvals `0` and **Require review from Code Owners**. GitHub then
+asks for an owner's approval only on PRs that touch a CODEOWNERS path, so
+ordinary PRs merge on a green `signoff`. If the "Checking it works" test shows
+sensitive PRs are *not* blocked at 0, set approvals to `1`: that makes every PR
+need one approval, which is the fallback, not the goal. Also enable "Dismiss
+stale approvals on new commits", leave the bypass list empty, and add a tag
+ruleset restricting creation of `v*` tags (Contents write lets the App push
+tags, and a `v*.*.*` tag starts `release.yml`; the `release` environment
+approval is only the backstop). Check the CODEOWNERS file shows no errors in
+GitHub's UI; the owner must have write access.
 
 Roll back: untick "Require review from Code Owners" (or set approvals to 0).
 CODEOWNERS is inert without that rule, so it can stay.
