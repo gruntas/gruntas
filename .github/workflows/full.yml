@@ -5,7 +5,9 @@ name: Full
 # modes, what the machine's own tables say), but a pull request is signed off
 # on its author's machine (`make signoff`), and macOS runners are few and
 # queue behind every open pull request. So this runs after the merge, on
-# every push to main, the newest cancelling the one before.
+# every push to main, and each commit that touches anything Full covers gets
+# its own run to the end: a merge never cancels the run of the one before it,
+# so such a commit on main has a result that a release or a break can point at.
 #
 # A release waits for it too (release.yml): no tag becomes bytes until every
 # platform has passed at that commit.
@@ -37,9 +39,13 @@ permissions:
 
 # Actions pinned by commit, because release.yml runs this; dist.yml says why.
 
+# A push to main is keyed by its commit and never cancelled; GitHub keeps only
+# one pending run per group, so a shared group would drop all but the newest
+# merge. Every other run (a pull request, a dispatch, a release's call, which
+# keeps the tag's ref) is keyed by ref and cancels the one before it.
 concurrency:
-  group: full-${{ github.ref }}
-  cancel-in-progress: true
+  group: full-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  cancel-in-progress: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
 
 jobs:
   check:

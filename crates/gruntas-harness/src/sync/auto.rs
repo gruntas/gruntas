@@ -478,6 +478,16 @@ impl Handle {
         self.presence.wait((grace + Duration::from_secs(1)).saturating_sub(started.elapsed()));
     }
 
+    /// `stop`, for an auto-upgrade's restart: the announcement is left up
+    /// rather than taken down, so the person's other machines never see
+    /// this one gone while it comes back on the new release, whose own
+    /// announcement replaces it (D16). One that does not come back has it
+    /// lapse.
+    pub fn stop_for_restart(self, grace: Duration) {
+        self.presence.leave_up();
+        self.stop(grace);
+    }
+
     /// Ends the announcement's publisher as a crash would, its announcement
     /// left to lapse. For a test of what another device sees then.
     #[doc(hidden)]

@@ -473,6 +473,11 @@ struct Client {
     /// closed its side after asking is answered before it is let go.
     pending: Rc<std::cell::Cell<u32>>,
     settled: Rc<Notify>,
+    /// It asked for more than how the daemon is (`status`) or how it runs
+    /// (`stay`, `stop`, a handover, a reload): a turn, a session, a list.
+    /// One that only looked is no work done for the fresh restart
+    /// (`upgrade::Quiet::lookers`).
+    used: bool,
 }
 
 pub(super) type Shared = Rc<RefCell<State>>;
@@ -1002,7 +1007,7 @@ pub(super) fn welcome(state: &Shared, hello: Option<ClientFrame>, token: Option<
     let id = s.next_client;
     let outbox = Rc::new(Outbox::new(s.opts.caps));
     outbox.push("", control(&ServerFrame::Welcome { protocol_version: PROTOCOL_VERSION, gruntas_version: s.opts.gruntas_version.clone(), pid: std::process::id(), epoch: s.epoch }));
-    s.clients.insert(id, Client { outbox: outbox.clone(), cwd, answers, background, local: token.is_none(), pending: Rc::default(), settled: Rc::default() });
+    s.clients.insert(id, Client { outbox: outbox.clone(), cwd, answers, background, local: token.is_none(), pending: Rc::default(), settled: Rc::default(), used: false });
     s.wake.notify_one();
     Ok((id, outbox))
 }
@@ -1068,8 +1073,30 @@ async fn connection(stream: UnixStream, state: Shared) {
     let _ = writer.await;
 }
 
+/// Client `id` marked as using the daemon when `frame` asks for more than
+/// how it is or how it runs (`Client::used`), and, one not a background one, remembered
+/// as work for the fresh restart (`upgrade::Tracker::worked`) even should
+/// it be gone before the next sweep.
+fn note_use(state: &Shared, id: u64, frame: &ClientFrame) {
+    // How it is (`gruntas machines` asks for a pairing offer too), and how
+    // it runs: setting a machine up (`server start`, `install`, `stop`,
+    // `gruntas connect`'s reload) is no work.
+    if matches!(frame, ClientFrame::Status { .. } | ClientFrame::McpStatus { .. } | ClientFrame::PairingOffer { .. } | ClientFrame::Stay { .. } | ClientFrame::Stop { .. } | ClientFrame::Handover { .. } | ClientFrame::Reload { .. }) {
+        return;
+    }
+    let mut s = state.borrow_mut();
+    if let Some(c) = s.clients.get_mut(&id) {
+        c.used = true;
+        // However briefly it stays: work done since the daemon started.
+        if !c.background {
+            s.upgrade.worked();
+        }
+    }
+}
+
 /// One frame from client `id`, after its hello.
 pub(super) fn dispatch(state: &Shared, id: u64, frame: ClientFrame) {
+    note_use(state, id, &frame);
     match frame {
         ClientFrame::Execute { id: cmd_id, command, client_ref } => {
             // Stopping: a turn begun now would end after the syncs were
@@ -1740,15 +1767,10 @@ impl State {
         if self.restart.is_some() || self.stopping {
             return;
         }
-        // One that exits idle restarts as it does (R-AUP-10); `server
-        // start` drops its window, and the quiet is counted from then.
-        if self.opts.idle.is_some() {
-            self.upgrade = super::upgrade::Tracker::default();
-            return;
-        }
         let quiet = super::upgrade::Quiet {
             turns: self.working,
             clients: self.clients.values().filter(|c| !c.background).count(),
+            lookers: self.clients.values().filter(|c| !c.background && !c.used).count(),
             busy_backends: self.hosts.values().map(|h| h.background() as usize).sum(),
             spawned: self.tasks.at_work(),
             commands: crate::sync::commands::in_flight(),
@@ -1757,6 +1779,14 @@ impl State {
             list_changes: self.clients.values().map(|c| c.pending.get()).sum(),
             handover: self.handover.is_some(),
         };
+        // One that exits idle restarts as it does (R-AUP-10); `server
+        // start` drops its window, and the quiet is counted from then. What
+        // it did meanwhile is remembered: work since it started holds the
+        // fresh restart.
+        if self.opts.idle.is_some() {
+            self.upgrade.reset(quiet);
+            return;
+        }
         if let Some(r) = self.upgrade.decide(opts, quiet, Instant::now()) {
             // A command from another device that started since is run
             // first; from here none starts.

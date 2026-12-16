@@ -1,0 +1,69 @@
+name: Journey
+
+# Onboarding A's D19 (R-ONB2-10): the owner's run of 2026-12-15, adding a
+# machine, replayed against real service managers instead of the fake
+# launchctl and systemctl the other tests stub. scripts/journey_linux.sh
+# says what it sets up and asserts; this runs it on a hosted Ubuntu runner,
+# whose systemd gives each user a real user manager. On every pull request,
+# nightly, and from a release (workflow_call). Budget: 6 minutes.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: journey-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  linux:
+    name: The owner's run on Linux, real systemd
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The toolchain and build cache of .github/actions/setup, and only
+      # those, under a generation of its own: this build's packages and
+      # features are not the check job's, so it must not publish into
+      # check's slot. Pushes to main and the nightly run publish it.
+      - name: Set up Rust
+        run: |
+          rustup toolchain install 1.97.1 --profile minimal
+          rustup default 1.97.1
+
+      - uses: jdx/mr-boxington-action@9df1d4b18b2147788a7ee7a2c7b84ecf62fd89d3 # v1.5.0
+        with:
+          version: 1.19.0
+          cache-generation: v1-journey
+
+      # The journey's binaries carry 2099.1.1, so its staged release
+      # (2099.1.2) is newer; the script stamps each copy itself.
+      - name: Build gruntas, gruntas-mcp and the stand-in registry
+        run: GRUNTAS_VERSION=2099.1.1 cargo build --locked -p gruntas --features harness --bin gruntas --bin gruntas-mcp -p gruntas-devregistry --bin devregistry
+
+      - name: The owner's run
+        env:
+          JOURNEY_BIN: target/debug
+        run: JOURNEY_BIN="$PWD/$JOURNEY_BIN" scripts/journey_linux.sh
+
+      - name: Keep what the run wrote
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: journey-linux
+          path: |
+            /tmp/gruntas-journey
+            !/tmp/gruntas-journey/release-*
+            !/tmp/gruntas-journey/gruntas
+          if-no-files-found: ignore
