@@ -567,7 +567,7 @@ fn as10_gruntas_rules_shows_fields_and_accepts_and_deletes_on_a_terminal_only() 
     assert!(!String::from_utf8_lossy(&out.stdout).contains("proposed p1"), "an accepted proposal is no longer offered: {}", said(&out));
     let mut t = pty::Pty::spawn(command(&["rules", "accept", "p1"]), 120, 40);
     assert!(t.wait(Duration::from_secs(30)).is_some_and(|s| !s.success()), "{:?}", t.text());
-    assert!(t.text().contains("proposal_unknown") && !t.text().contains("[y/N]"), "{:?}", t.text());
+    assert!(t.text().contains("No open proposal") && !t.text().contains("[y/N]"), "{:?}", t.text());
 
     // And deletes, after a yes.
     let mut t = pty::Pty::spawn(command(&["rules", "delete", "r-old"]), 120, 40);
@@ -800,7 +800,9 @@ fn as12_gruntas_ok_shows_the_stored_steps_cleaned_and_refuses_off_a_terminal() {
     for line in lines {
         assert!(said.contains(line), "{line:?} in {said}");
     }
-    let shown = &said[..said.find("Run these steps?").unwrap()];
+    // The plan as printed, up to the question, which the input draws.
+    let end = said.find("prompt: Write the release notes.").unwrap() + "prompt: Write the release notes.".len();
+    let shown = &said[..end];
     for c in ['\u{202e}', '\u{202c}', '\x1b', '\u{200b}'] {
         assert!(!shown.contains(c), "{c:?} printed: {shown:?}");
     }
@@ -1393,9 +1395,9 @@ fn as15_codex_runs_gruntas_or_the_limitation_is_documented() {
     assert!(module.contains("export const ASK_COMMAND = 'gruntas:gruntas'") && module.contains("'gruntas', 'assistant', 'ask', '--format', 'human', '--', words"), "the mod answers /gruntas");
     #[cfg(all(feature = "harness", unix))]
     {
-        let out = std::process::Command::new(env!("CARGO_BIN_EXE_gruntas")).args(["help", "assistant"]).env("GRUNTAS_NO_UPDATE_CHECK", "1").output().unwrap();
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_gruntas")).args(["help", "assistant", "--all"]).env("GRUNTAS_NO_UPDATE_CHECK", "1").output().unwrap();
         let help = String::from_utf8_lossy(&out.stdout).split_whitespace().collect::<Vec<_>>().join(" ");
-        assert!(help.contains("Codex has no `/gruntas`: its plugins carry no slash commands, so ask from Claude Code"), "{help}");
+        assert!(help.contains("Codex has no /gruntas: its plugins carry no slash commands, so ask from Claude Code"), "{help}");
         assert!(help.contains("ask <words…> Ask Gruntas, as /gruntas <words> in Claude Code does"), "{help}");
     }
 }

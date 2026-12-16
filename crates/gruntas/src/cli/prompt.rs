@@ -551,7 +551,7 @@ pub(super) fn vendor_of(model: Option<&gruntas_harness::protocol::ModelRef>, reg
 /// `Trust <repo>? [y/N]`. `y` trusts it and a yes is remembered; anything
 /// else, or the end of input, does not.
 pub(super) fn ask_trust(store: &trust::Store, root: &std::path::Path, vendor: &str) -> bool {
-    use std::io::{BufRead as _, Write as _};
+    use std::io::Write as _;
     let runs = trust::what_runs(root);
     let why = match vendor {
         "Claude Code" => "Claude Code runs a repository's own hooks and MCP servers without asking.".to_string(),
@@ -562,11 +562,9 @@ pub(super) fn ask_trust(store: &trust::Store, root: &std::path::Path, vendor: &s
     let changed = store.changes(root);
     let has = if changed.is_empty() { has } else { format!("{has} You trusted it before; {} changed since.", changed.join(", ")) };
     let mut err = std::io::stderr();
-    let _ = write!(err, "{}\n{}\nTrust {}? [y/N] ", crate::termclean::cell(&why), crate::termclean::cell(&has), crate::termclean::cell(&crate::home_relative(root)));
+    let _ = writeln!(err, "{}\n{}", crate::termclean::cell(&why), crate::termclean::cell(&has));
     let _ = err.flush();
-    let mut line = String::new();
-    let _ = std::io::stdin().lock().read_line(&mut line);
-    if !matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+    if !super::input::here::yes_no(&format!("Trust {}?", crate::termclean::cell(&crate::home_relative(root))), Some(false)).unwrap_or(false) {
         let _ = writeln!(err, "Not trusted.");
         return false;
     }

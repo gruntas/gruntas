@@ -1,0 +1,7 @@
+# Not human output, so outside the string ratchet (CLI language D13): a path
+# relative to crates/, a file or a directory, and why.
+gruntas/src/mcp.rs          # MCP tool descriptions and results, read by agents as JSON
+gruntas/src/mcp             # MCP tools' descriptions and results, read by agents as JSON
+gruntas/src/bin/gruntas-mcp.rs  # the MCP server's own entry, JSON to the agent
+gruntas-harness/src/mcp.rs  # MCP configuration written for the harnesses, JSON and TOML
+gruntas/src/cli/assistant/brief.rs  # the assistant's brief, markdown an agent reads

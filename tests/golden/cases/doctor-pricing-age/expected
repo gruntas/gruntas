@@ -6,7 +6,10 @@ stderr:
   "ok": false,
   "error": {
     "error": "doctor_failed",
-    "fix": "1 check failed — each ✗ line says what fixes it",
+    "fix": "",
+    "fix_command": null,
+    "message": "1 check failed",
+    "question": null,
     "retryable": false
   }
 }
@@ -14,13 +17,16 @@ exit: 1
 
 $ gruntas doctor --jq .pricing
 stdout:
-{"age_days":40,"hint":"run `gruntas pricing refresh`, or `gruntas sessions sync`, which refreshes prices once a day","message":"models.dev prices fetched 2025-11-22, <ago>","name":"pricing","status":"warn"}
+{"age_days":40,"hint":"run gruntas pricing refresh, or gruntas sessions sync, which refreshes prices once a day","message":"models.dev prices fetched 2025-11-22, <ago>","name":"pricing","status":"warn"}
 stderr:
 {
   "ok": false,
   "error": {
     "error": "doctor_failed",
-    "fix": "1 check failed — each ✗ line says what fixes it",
+    "fix": "",
+    "fix_command": null,
+    "message": "1 check failed",
+    "question": null,
     "retryable": false
   }
 }
@@ -28,13 +34,16 @@ exit: 1
 
 $ gruntas doctor --jq .pricing
 stdout:
-{"hint":"run `gruntas pricing refresh`, or `gruntas sessions sync`, which refreshes prices once a day","message":"models.dev prices fetched 2027-01-01, which is in the future — this machine's clock is off","name":"pricing","status":"warn"}
+{"hint":"run gruntas pricing refresh, or gruntas sessions sync, which refreshes prices once a day","message":"models.dev prices fetched 2027-01-01, which is in the future — this machine's clock is off","name":"pricing","status":"warn"}
 stderr:
 {
   "ok": false,
   "error": {
     "error": "doctor_failed",
-    "fix": "1 check failed — each ✗ line says what fixes it",
+    "fix": "",
+    "fix_command": null,
+    "message": "1 check failed",
+    "question": null,
     "retryable": false
   }
 }
@@ -42,13 +51,16 @@ exit: 1
 
 $ gruntas doctor --jq .pricing
 stdout:
-{"hint":"run `gruntas pricing refresh`, or `gruntas sessions sync`, which refreshes prices once a day","message":"the price cache holds no prices — the models.dev snapshot 2026-09-10 embedded in this build prices everything","name":"pricing","status":"warn"}
+{"hint":"run gruntas pricing refresh, or gruntas sessions sync, which refreshes prices once a day","message":"the price cache holds no prices — the models.dev snapshot 2026-09-10 embedded in this build prices everything","name":"pricing","status":"warn"}
 stderr:
 {
   "ok": false,
   "error": {
     "error": "doctor_failed",
-    "fix": "1 check failed — each ✗ line says what fixes it",
+    "fix": "",
+    "fix_command": null,
+    "message": "1 check failed",
+    "question": null,
     "retryable": false
   }
 }

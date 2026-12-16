@@ -162,14 +162,10 @@ fn code_wait(ctx: &Ctx) -> std::time::Duration {
 fn typed_code(ctx: &Ctx) -> Result<PairingCode, Error> {
     super::journey::record(super::journey::Event::Code);
     let typed = if ctx.io.stdin_tty && ctx.io.err_tty {
-        gruntas_client::Zeroizing::new(inquire::Text::new("Code:").prompt().map_err(|_| fail("selection_cancelled", "no code was entered"))?)
+        gruntas_client::Zeroizing::new(super::input::here::text(&crate::output::problem::Question::text("code", "Code"))?)
     } else {
-        // Room for the whole read up front, so no copy of the code is left
-        // behind by a reallocation; one line, and no more than a line's worth.
-        let mut line = gruntas_client::Zeroizing::new(String::with_capacity(257));
-        use std::io::{BufRead as _, Read as _};
-        let _ = std::io::stdin().lock().take(256).read_line(&mut line);
-        line
+        // One line, and no more than a line's worth.
+        super::input::piped(256, false)?
     };
     PairingCode::parse(&typed).ok_or_else(|| fail("bad_argument", "a code is 8 letters and digits, like K7Q2-M9XD — check it with the admin who gave it"))
 }

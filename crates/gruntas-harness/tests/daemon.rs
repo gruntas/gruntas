@@ -1567,6 +1567,93 @@ fn r_aup_8_a_running_turn_holds_the_restart_until_ten_quiet_minutes_after_it() {
     assert!(matches!(tick_until_done(&clock, d), daemon::upgrade::Ending::Restart(_)));
 }
 
+/// `server.json` as this process's daemon writes it once it has announced
+/// itself since it started (`upgrade::serving_announced`): the daemons
+/// these tests run in process are this process.
+fn announced_here(opts: &daemon::upgrade::Options) {
+    let now = jiff::Timestamp::now().as_millisecond();
+    let mut st = daemon::state::ServerState::default();
+    st.started(std::process::id(), "2099.1.2", true, now - 1_000);
+    st.announced_at(now);
+    std::fs::write(daemon::state::path(&opts.home), serde_json::to_vec(&st).unwrap()).unwrap();
+}
+
+/// Release `version` staged in the record beside the binaries in `bin`, as
+/// `upgrading` stages one.
+fn stage_fake(bin: &Path, version: &str) {
+    use gruntas_api::autoupgrade::state::{self, Binaries, Kept};
+    state::modify(bin, |s| {
+        s.staged = Some(Binaries { version: version.into(), files: vec![Kept { name: "gruntas".into(), path: ".gruntas.staged-x".into(), sha256: "ab".repeat(32), ..Kept::default() }], ..Binaries::default() });
+        ((), true)
+    })
+    .unwrap();
+}
+
+/// Moves `clock` on five seconds every second, `secs` times, or until
+/// `daemon` has exited.
+fn tick_fresh(clock: &gruntas_api::autoupgrade::seams::ManualClock, daemon: &std::thread::JoinHandle<Result<daemon::upgrade::Ending, String>>, secs: u32) {
+    for _ in 0..secs {
+        if daemon.is_finished() {
+            return;
+        }
+        std::thread::sleep(Duration::from_secs(1));
+        clock.advance(jiff::SignedDuration::from_secs(5));
+    }
+}
+
+/// R-AUP-8, D16: a machine's first version on its first trial, announced
+/// and never at work, takes a release staged at 14:00 at once (`Fresh`);
+/// the same daemon with a turn running when the release is staged does
+/// not, then or after the turn: it has done work, and 14:00 is outside the
+/// window.
+#[test]
+fn r_aup_8_a_fresh_daemon_takes_a_staged_release_unless_it_has_done_work() {
+    use daemon::upgrade::{Ending, Why};
+    let home = Home::new("fresh-quiet", None);
+    let clock = manual_clock("2099-02-01T14:00:00Z");
+    let opts = upgrading(&home, clock.clone(), None);
+    announced_here(&opts);
+    let bin = opts.exe.parent().unwrap().to_path_buf();
+    let d = home.serve_to_end("test", None, None, Hooks { upgrade: Some(opts), ..Hooks::default() });
+    stage_fake(&bin, "2099.1.3");
+    tick_fresh(&clock, &d, 15);
+    assert!(d.is_finished(), "a fresh daemon took the staged release at once");
+    assert!(matches!(d.join().unwrap().unwrap(), Ending::Restart(r) if r.version == "2099.1.3" && r.why == Why::Fresh));
+
+    let home = Home::new("fresh-turn", Some(&format!("@when \"user\"\n{}", fake::typed(60, 0.05, "w", 1))));
+    let clock = manual_clock("2099-02-01T14:00:00Z");
+    let opts = upgrading(&home, clock.clone(), None);
+    announced_here(&opts);
+    let (bin, opts_home) = (opts.exe.parent().unwrap().to_path_buf(), opts.clone());
+    let d = home.serve_to_end("test", None, None, Hooks { upgrade: Some(opts), ..Hooks::default() });
+    let turn_rt = rt();
+    let status = turn_rt.block_on(async {
+        let a = home.client().await;
+        let (tx, mut rx) = mpsc::channel(1024);
+        let exec = a.execute(home_prompt(), tx);
+        // The release is staged while the turn runs.
+        let stage = async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            stage_fake(&bin, "2099.1.3");
+            std::future::pending::<()>().await
+        };
+        let drain = async { while rx.recv().await.is_some() {} };
+        tokio::select! {
+            r = exec => r.unwrap().unwrap().status,
+            () = stage => unreachable!(),
+            () = async { drain.await; std::future::pending::<()>().await } => unreachable!(),
+        }
+    });
+    assert_eq!(status, TurnStatus::Completed, "the turn ran to its end");
+    drop(turn_rt);
+    // Announced just now, so only the work holds it.
+    announced_here(&opts_home);
+    tick_fresh(&clock, &d, 10);
+    assert!(!d.is_finished(), "a daemon that has done work waits for the window");
+    rt().block_on(async { home.client().await.stop(true).await.unwrap() });
+    assert_eq!(d.join().unwrap().unwrap(), Ending::Stopped);
+}
+
 fn home_prompt() -> Command {
     let model = ModelRef { instance: "claude".into(), model: "sonnet".into() };
     Command::Prompt { session_id: None, text: "count".into(), images: Vec::new(), model: Some(model), permission_mode: PermissionMode::Default, toolset: None, effort: None, rollover: None, budget: None, attendance: None, fenced: false, origin: None }

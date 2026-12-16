@@ -207,7 +207,7 @@ fn r_rev_35_a_rolled_back_or_forked_ledger_is_refused_after_a_head_was_seen() {
     std::fs::write(w.root.join("home/revision-heads.json"), "{").unwrap();
     let out = w.gruntas(&["verify", &slugs[2], "--format", "human"]);
     assert_eq!(out.status.code(), Some(4), "{}", text(&out));
-    assert!(text(&out).contains("heads_unreadable"), "{}", text(&out));
+    assert!(text(&out).contains("revision-heads.json is not valid"), "{}", text(&out));
 }
 
 #[test]

@@ -163,7 +163,7 @@ pub(super) fn status(ctx: &mut Ctx) -> Result<(), Error> {
         row
     });
     let data = json!({ "ready": ready, "instances": rows.collect::<Vec<Value>>() });
-    let none = || fail("none_ready", format!("none of the {} instances can run a turn here — each row's fix says what makes it ready", reports.len()));
+    let none = || crate::output::errors::none_ready(reports.len());
     if ctx.format != Format::Human {
         // The rows ride on the failure, so a script reads them either way;
         // a person has just been shown them as the table.
@@ -185,7 +185,7 @@ pub(super) fn status(ctx: &mut Ctx) -> Result<(), Error> {
             readiness::Readiness::Unknown { reason } => Some(reason),
             _ => r.fix.as_ref(),
         };
-        let fix = why.map(|f| format!("  — {f}")).unwrap_or_default();
+        let fix = why.map(|f| format!(" : {f}")).unwrap_or_default();
         let _ = writeln!(out, "{:<wn$}  {:<wk$}  {:<ws$}  {}{fix}", r.instance, label(r), r.readiness.label(), r.source);
         let _ = writeln!(out, "{:<wn$}  {}", "", s.line());
     }

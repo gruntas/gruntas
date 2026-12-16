@@ -1,0 +1,5 @@
+? Which account should this run on?
+> claude:herder
+  claude:herder-2
+  claude:trip1
+[Type to filter · ↑↓ to move · Enter to pick]

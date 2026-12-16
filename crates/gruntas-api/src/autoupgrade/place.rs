@@ -308,8 +308,9 @@ fn keep(dir: &Path, aside: &[Aside], version: &str) -> Result<Option<Binaries>, 
 pub struct Swap {
     /// The live binaries' version, kept as the last confirmed one before
     /// they are replaced (R-AUP-13, R-AUP-15). None, or a version on trial
-    /// right now, keeps nothing and leaves the last confirmed as it is: a
-    /// version not yet through its trial is not confirmed.
+    /// right now (unless `keep_on_trial`), keeps nothing and leaves the
+    /// last confirmed as it is: a version not yet through its trial is not
+    /// confirmed.
     pub live: Option<String>,
     /// The receipt written for the version swapped in: `gruntas upgrade`,
     /// the installer and `machines add` write one (R-AUP-2); the daemon's
@@ -322,6 +323,13 @@ pub struct Swap {
     /// another file by the time the swap holds the lock, another swap came
     /// first, and nothing is kept under `live`'s version.
     pub running: Option<(u64, u64)>,
+    /// The live version kept as the last confirmed even when it is on
+    /// trial: the daemon's fresh restart sets it (a machine's first
+    /// version, serving and announced, replaced inside its first trial,
+    /// R-AUP-13), so a machine always has a version to roll back to after
+    /// its first upgrade. `gruntas upgrade`, the installer and `machines
+    /// add` never set it.
+    pub keep_on_trial: bool,
 }
 
 /// What a swap did.
@@ -374,7 +382,7 @@ pub fn swap_with(dir: &Path, how: &Swap, plugins: Option<PlacePlugins>, rename: 
     let staged_inos: Vec<(u64, u64)> = staged.files.iter().filter_map(|k| std::fs::symlink_metadata(dir.join(&k.path)).ok()).map(|m| ino(&m)).collect();
     let cut_short = aside.iter().any(|a| staged_inos.contains(&ino(&a.meta)));
     let replaced = how.running.is_some_and(|r| aside.iter().any(|a| a.name == BINARIES[0] && ino(&a.meta) != r));
-    let mut kept = match how.live.as_deref().filter(|v| is_release(v) && !on_trial(v) && !cut_short && !replaced) {
+    let mut kept = match how.live.as_deref().filter(|v| is_release(v) && (how.keep_on_trial || !on_trial(v)) && !cut_short && !replaced) {
         Some(v) => keep(dir, &aside, v).inspect_err(|_| remove_aside(dir, &aside))?,
         None => None,
     };
@@ -618,7 +626,7 @@ mod tests {
     }
 
     fn how(live: &str, by: Option<Installer>) -> Swap {
-        Swap { live: Some(live.into()), by, now: "2026-12-12T03:10:00Z".parse().unwrap(), running: None }
+        Swap { live: Some(live.into()), by, now: "2026-12-12T03:10:00Z".parse().unwrap(), running: None, keep_on_trial: false }
     }
 
     /// The dot-prefixed files in `dir` other than the record and its lock.
@@ -859,6 +867,32 @@ mod tests {
         swap(&dir, &how("2026.12.12", None), None).unwrap();
         assert_eq!(state::read(&dir).unwrap().confirmed, Some(earlier), "the last confirmed stays the one that passed its trial");
         assert!(dir.join(".gruntas.confirmed-old").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// R-AUP-13, D16: the fresh restart's swap (`keep_on_trial`) keeps a
+    /// machine's first version, on its first trial with nothing confirmed,
+    /// as the last confirmed, each binary by its SHA-256: the version a
+    /// rollback of the new one restores.
+    #[test]
+    fn r_aup_13_the_fresh_restart_keeps_the_first_version_on_trial_as_confirmed() {
+        let dir = scratch("keep-on-trial");
+        live(&dir, "2026.12.12");
+        state::modify(&dir, |s| {
+            s.trial = Some(Trial { version: "2026.12.12".into(), deliberate_exit: Some("2026-12-12T03:10:00Z".into()), ..Trial::default() });
+            ((), true)
+        })
+        .unwrap();
+        stage(&dir, "2026.12.13", &release("2026.12.13"), None).unwrap();
+        let swapped = swap(&dir, &Swap { keep_on_trial: true, ..how("2026.12.12", None) }, None).unwrap();
+        assert_eq!((swapped.version.as_str(), swapped.kept.as_deref()), ("2026.12.13", Some("2026.12.12")));
+        let confirmed = state::read(&dir).unwrap().confirmed.expect("the first version is kept");
+        assert_eq!(confirmed.version, "2026.12.12");
+        for (name, data) in release("2026.12.12") {
+            let k = confirmed.files.iter().find(|k| k.name == name).unwrap_or_else(|| panic!("{name} is kept: {confirmed:?}"));
+            assert_eq!(k.sha256, sha256(&data));
+            assert_eq!(std::fs::read(dir.join(&k.path)).unwrap(), data);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

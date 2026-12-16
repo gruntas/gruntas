@@ -23,6 +23,7 @@ stdout:
 "jq","string"
 "help","bool"
 "version","bool"
+"agents","bool"
 exit: 0
 
 $ gruntas help --jq '.environment[0] | to_entries[0].key'
@@ -47,7 +48,7 @@ exit: 0
 
 $ gruntas help --jq '.environment[0] | tojson'
 stdout:
-{"name":"GRUNTAS_TOKEN","usage":"API token — wins over the credentials file"}
+{"name":"GRUNTAS_TOKEN","usage":"API token: wins over the credentials file"}
 exit: 0
 
 $ gruntas help --jq '[.commands[0].args[0] | tostream]'
@@ -102,6 +103,9 @@ stderr:
   "error": {
     "error": "jq_failed",
     "fix": "--jq: <jq error>. The command itself succeeded — this is the reading of its result failing, so running it again repeats whatever it did",
+    "fix_command": null,
+    "message": "--jq: <jq error>. The command itself succeeded — this is the reading of its result failing, so running it again repeats whatever it did",
+    "question": null,
     "retryable": false
   }
 }
@@ -119,6 +123,9 @@ stderr:
   "error": {
     "error": "jq_failed",
     "fix": "--jq: halt and halt_error are not honoured — in jq they choose the process's exit code, and gruntas's exit codes are what happened to the artifact. The command itself succeeded — this is the reading of its result failing, so running it again repeats whatever it did",
+    "fix_command": null,
+    "message": "--jq: halt and halt_error are not honoured — in jq they choose the process's exit code, and gruntas's exit codes are what happened to the artifact. The command itself succeeded — this is the reading of its result failing, so running it again repeats whatever it did",
+    "question": null,
     "retryable": false
   }
 }

@@ -4,8 +4,13 @@ stderr:
   "ok": false,
   "error": {
     "error": "not_authenticated",
-    "fix": "run `gruntas login --token krowk_sk_...`, or upload anonymously",
-    "retryable": false
+    "fix": "gruntas login",
+    "fix_command": "gruntas login",
+    "hint": "Sign in",
+    "message": "Not signed in to gruntas",
+    "question": null,
+    "retryable": false,
+    "why": "An upload with no key is anonymous, and lasts 24 hours"
   }
 }
 exit: 3
@@ -16,8 +21,13 @@ stderr:
   "ok": false,
   "error": {
     "error": "not_authenticated",
-    "fix": "no key to verify — run `gruntas login --token krowk_sk_...`, or upload anonymously",
-    "retryable": false
+    "fix": "gruntas login",
+    "fix_command": "gruntas login",
+    "hint": "Sign in",
+    "message": "Not signed in to gruntas",
+    "question": null,
+    "retryable": false,
+    "why": "There is no key to check"
   }
 }
 exit: 3

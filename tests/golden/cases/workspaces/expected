@@ -95,6 +95,9 @@ stderr:
   "error": {
     "error": "unknown_workspace",
     "fix": "no stored key named nope — stored: <ws_1>",
+    "fix_command": null,
+    "message": "No stored key named nope — stored: <ws_1>",
+    "question": null,
     "retryable": false
   }
 }

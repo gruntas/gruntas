@@ -1,0 +1,5 @@
+$ gruntas zzzqqq
+✗ No command called zzzqqq
+
+→ See the commands:
+    gruntas help

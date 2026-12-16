@@ -383,6 +383,7 @@ pub fn watch(dir: &Path, started: &str, start: bool, seams: &Seams, env: &dyn Fn
     })?
     .ok_or_else(|| format!("no trial started at {started} is recorded in {}", dir.display()))?;
     let at: Timestamp = started.parse().map_err(|e| format!("{started} is not a time: {e}"))?;
+    let w = Watched { started, version: &trial.version };
     let home = PathBuf::from(&trial.home);
     let home_s = trial.home.clone();
     let env_home = move |k: &str| if k == "GRUNTAS_HOME" { home_s.clone() } else { env(k) };
@@ -397,9 +398,17 @@ pub fn watch(dir: &Path, started: &str, start: bool, seams: &Seams, env: &dyn Fn
         std::thread::sleep(POLL);
         children.retain_mut(|c| !matches!(c.try_wait(), Ok(Some(_)) | Err(_)));
         let s = state::read(dir)?;
-        let Some(t) = s.trial.filter(|t| t.started_at == started) else { return Ok(format!("the trial of {} is no longer this watcher's", trial.version)) };
-        if t.deliberate_exit.is_some() && seen.is_none_or(|pid| !alive(pid)) {
-            return end_deliberately(dir, started, &t.version);
+        let Some(t) = s.trial.filter(|t| w.is(t)) else { return Ok(format!("the trial of {} is no longer this watcher's", trial.version)) };
+        // On its way out on purpose: never confirmed or rolled back from
+        // here, as a restart may already have swapped another release in
+        // (a machine's first version, replaced inside its trial).
+        // The daemon that marked it, as it said which it is, else the one
+        // seen listening; and never longer than `WATCH_MOST`.
+        if t.deliberate_exit.is_some() {
+            if t.daemon.or(seen).is_none_or(|pid| !alive(pid)) || began.elapsed() >= WATCH_MOST {
+                return end_deliberately(dir, w);
+            }
+            continue;
         }
         // The daemon said which it is since: that one is the one watched.
         if let (Some(d), Some(pid)) = (t.daemon, seen)
@@ -421,24 +430,41 @@ pub fn watch(dir: &Path, started: &str, start: bool, seams: &Seams, env: &dyn Fn
                         // SAFETY: kill only sends a signal.
                         unsafe { libc::kill(p, libc::SIGKILL) };
                     }
-                    return roll_back(dir, started, "it did not open its socket within 30 seconds", seams, &home, &env_home);
+                    return roll_back(dir, w, "it did not open its socket within 30 seconds", seams, &home, &env_home);
                 }
                 _ => {}
             },
-            Some(pid) if !alive(pid) => return roll_back(dir, started, "it was gone within its first 5 minutes, with no deliberate-exit mark", seams, &home, &env_home),
+            Some(pid) if !alive(pid) => return roll_back(dir, w, "it was gone within its first 5 minutes, with no deliberate-exit mark", seams, &home, &env_home),
             Some(_) => {}
         }
         if let Some(pid) = seen
             && (elapsed >= TRIAL || began.elapsed() >= WATCH_MOST)
         {
             if let Some(why) = unannounced(crate::daemon::state::read(&home).as_ref(), pid, &trial.version) {
-                return roll_back_running(dir, started, why, (pid, &trial.version, mode), seams, &home, &env_home);
+                return roll_back_running(dir, w, why, (pid, mode), seams, &home, &env_home);
             }
-            return confirm(dir, started, &trial.version);
+            return confirm(dir, w);
         }
         if began.elapsed() >= WATCH_MOST {
             return Err(format!("gave up watching {} after {} minutes: the daemon never listened and the clock never reached 30 seconds", trial.version, WATCH_MOST.as_secs() / 60));
         }
+    }
+}
+
+/// The trial a watcher watches: the one that started at `started`, of
+/// `version`. A trial recorded since in its place is another watcher's,
+/// even within the same second of the clock: a machine's first version
+/// replaced by the fresh restart inside its own trial (`Why::Fresh`) has
+/// its watcher still running as the new version's trial begins.
+#[derive(Debug, Clone, Copy)]
+struct Watched<'a> {
+    started: &'a str,
+    version: &'a str,
+}
+
+impl Watched<'_> {
+    fn is(&self, t: &Trial) -> bool {
+        t.started_at == self.started && t.version == self.version
     }
 }
 
@@ -471,8 +497,9 @@ pub fn unannounced(state: Option<&crate::daemon::state::ServerState>, pid: u32, 
 /// `STOP_WAIT`). A service's is left to its manager's restart, which stops
 /// it. The record no longer holds the trial by then, so its exit is no
 /// deliberate one of a trial.
-fn roll_back_running(dir: &Path, started: &str, why: &str, (pid, version, mode): (u32, &str, RunMode), seams: &Seams, home: &Path, env: &dyn Fn(&str) -> String) -> Result<String, String> {
-    roll_back_then(dir, started, why, seams, home, env, &|| {
+fn roll_back_running(dir: &Path, w: Watched, why: &str, (pid, mode): (u32, RunMode), seams: &Seams, home: &Path, env: &dyn Fn(&str) -> String) -> Result<String, String> {
+    let version = w.version;
+    roll_back_then(dir, w, why, seams, home, env, &|| {
         let until = Instant::now() + BUSY_WAIT;
         let mut seen = turns(env, version, pid);
         while seen == Turns::Running && Instant::now() < until {
@@ -551,9 +578,10 @@ fn end(pid: u32) {
 
 /// The trial ended by a deliberate exit, so no failure: cleared, so the
 /// version's next start is a trial again.
-fn end_deliberately(dir: &Path, started: &str, version: &str) -> Result<String, String> {
+fn end_deliberately(dir: &Path, w: Watched) -> Result<String, String> {
+    let version = w.version;
     state::modify(dir, |s| {
-        let ours = s.trial.as_ref().is_some_and(|t| t.started_at == started);
+        let ours = s.trial.as_ref().is_some_and(|t| w.is(t));
         if ours {
             s.trial = None;
         }
@@ -566,9 +594,10 @@ fn end_deliberately(dir: &Path, started: &str, version: &str) -> Result<String, 
 /// dot-prefixed names made by hard link, with their SHA-256, and the
 /// failures in a row back to 0. What the earlier confirmed version kept
 /// goes once the record no longer names it.
-fn confirm(dir: &Path, started: &str, version: &str) -> Result<String, String> {
+fn confirm(dir: &Path, w: Watched) -> Result<String, String> {
+    let version = w.version;
     let (said, gone) = state::modify(dir, |s| {
-        if !s.trial.as_ref().is_some_and(|t| t.started_at == started) {
+        if !s.trial.as_ref().is_some_and(|t| w.is(t)) {
             return (Ok((format!("the trial of {version} is no longer this watcher's"), Vec::new())), false);
         }
         let files = match keep(dir) {
@@ -660,17 +689,17 @@ enum Rolled {
 /// checked, the release skipped, one more failure in a row (a second
 /// pauses), and the daemon started again by its mode. A copy that does not
 /// check out restores nothing and pauses.
-fn roll_back(dir: &Path, started: &str, why: &str, seams: &Seams, home: &Path, env: &dyn Fn(&str) -> String) -> Result<String, String> {
-    roll_back_then(dir, started, why, seams, home, env, &|| {})
+fn roll_back(dir: &Path, w: Watched, why: &str, seams: &Seams, home: &Path, env: &dyn Fn(&str) -> String) -> Result<String, String> {
+    roll_back_then(dir, w, why, seams, home, env, &|| {})
 }
 
 /// `roll_back`, with `before` run once the record is rolled back and before
 /// the daemon is started again.
-fn roll_back_then(dir: &Path, started: &str, why: &str, seams: &Seams, home: &Path, env: &dyn Fn(&str) -> String, before: &dyn Fn()) -> Result<String, String> {
+fn roll_back_then(dir: &Path, w: Watched, why: &str, seams: &Seams, home: &Path, env: &dyn Fn(&str) -> String, before: &dyn Fn()) -> Result<String, String> {
     let now = seams.clock.now();
     let mut gone = Vec::new();
     let rolled = state::modify(dir, |s| {
-        let Some(t) = s.trial.clone().filter(|t| t.started_at == started) else { return (Rolled::Gone, false) };
+        let Some(t) = s.trial.clone().filter(|t| w.is(t)) else { return (Rolled::Gone, false) };
         s.trial = None;
         if t.deliberate_exit.is_some() {
             return (Rolled::Deliberate(t.version), true);

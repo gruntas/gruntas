@@ -232,6 +232,9 @@ stderr:
   "error": {
     "error": "ambiguous_session",
     "fix": "store: \"<uuid_4>\" is ambiguous (2 sessions):\n  <uuid_9>  claude\n  <uuid_3>  cursor",
+    "fix_command": null,
+    "message": "Store: \"<uuid_4>\" is ambiguous (2 sessions):\n  <uuid_9>  claude\n  <uuid_3>  cursor",
+    "question": null,
     "retryable": false
   }
 }
@@ -244,6 +247,9 @@ stderr:
   "error": {
     "error": "ambiguous_session",
     "fix": "store: \"<uuid_4>\" is ambiguous (2 sessions):\n  <uuid_9>  claude\n  <uuid_3>  cursor",
+    "fix_command": null,
+    "message": "Store: \"<uuid_4>\" is ambiguous (2 sessions):\n  <uuid_9>  claude\n  <uuid_3>  cursor",
+    "question": null,
     "retryable": false
   }
 }
@@ -253,16 +259,14 @@ $ gruntas sessions show <uuid_4> --format human
 stderr:
 ✗ Store: "<uuid_4>" is ambiguous (2 sessions):
   <uuid_9>  claude
-  <uuid_3>  cursor.
-  Code: ambiguous_session
+  <uuid_3>  cursor
 exit: 1
 
 $ gruntas sessions show <uuid_4> --format markdown
 stderr:
 ✗ Store: "<uuid_4>" is ambiguous (2 sessions):
   <uuid_9>  claude
-  <uuid_3>  cursor.
-  Code: ambiguous_session
+  <uuid_3>  cursor
 exit: 1
 
 $ gruntas sessions show 22222222
@@ -271,7 +275,11 @@ stderr:
   "ok": false,
   "error": {
     "error": "no_session",
-    "fix": "\"22222222\" matches no session — pass a full id, an id prefix of at least 8 chars, or a foreign session id",
+    "fix": "gruntas sessions",
+    "fix_command": "gruntas sessions",
+    "hint": "See the sessions here",
+    "message": "No session 22222222 on this machine",
+    "question": null,
     "retryable": false
   }
 }
@@ -283,7 +291,11 @@ stderr:
   "ok": false,
   "error": {
     "error": "no_session",
-    "fix": "pass the session: `gruntas sessions show <id>`",
+    "fix": "gruntas sessions show <id>",
+    "fix_command": null,
+    "hint": "Like this",
+    "message": "Name the session",
+    "question": null,
     "retryable": false
   }
 }
