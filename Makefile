@@ -303,6 +303,10 @@ golden-run:
 	GRUNTAS_BIN=$(GOLDEN_DIR)/gruntas GRUNTAS_MCP_BIN=$(GOLDEN_DIR)/gruntas-mcp $(GOLDEN_TEST)
 	GOLDEN_CASES=cases-full GRUNTAS_BIN=$(GOLDEN_FULL) GRUNTAS_MCP_BIN=$(GOLDEN_DIR)/gruntas-mcp $(GOLDEN_TEST)
 
-golden-update: bin/devregistry ## Re-record tests/golden/cases after an intended output change
+# Re-records both case sets, lean and full, from the builds `make golden` runs.
+# Re-recording rewrites every `expected`, but a case whose output is unchanged
+# comes back byte for byte, so only the cases an intended change moved differ.
+golden-update: bin/devregistry golden-full ## Re-record tests/golden/cases and cases-full after an intended output change
 	GRUNTAS_VERSION=$(GOLDEN_VERSION) cargo build --profile $(GOLDEN_PROFILE) -p gruntas --features sessions
 	GOLDEN_UPDATE=1 GRUNTAS_BIN=$(GOLDEN_DIR)/gruntas GRUNTAS_MCP_BIN=$(GOLDEN_DIR)/gruntas-mcp cargo test -p gruntas-golden
+	GOLDEN_UPDATE=1 GOLDEN_CASES=cases-full GRUNTAS_BIN=$(GOLDEN_FULL) GRUNTAS_MCP_BIN=$(GOLDEN_DIR)/gruntas-mcp cargo test -p gruntas-golden
