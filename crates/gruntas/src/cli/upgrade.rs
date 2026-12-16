@@ -252,7 +252,11 @@ fn server_moves(ctx: &Ctx, latest: &str) -> Option<(String, Value)> {
             return Some((format!("{ok} Server running {latest}"), json!({ "version": latest, "restarting": false })));
         }
     }
-    waits(format!("{warn} Server restarts onto {latest} once nothing runs in it"))
+    // Not back on it in time: a release before A19 never restarts by
+    // itself, nor one running another binary, or with auto-upgrade
+    // unsupported where it runs. Said as it is, with the way to move it.
+    let line = format!("{warn} Server still runs {}. Move it to {latest} with gruntas server restart", d.gruntas_version);
+    Some((line, json!({ "version": d.gruntas_version, "restarting": false, "turns": 0 })))
 }
 
 /// What a person's `gruntas upgrade` settles beside the binary at `exe`,

@@ -236,7 +236,11 @@ pub fn output(argv: &[String], env: &dyn Fn(&str) -> String) -> std::io::Result<
 /// its `PATH`.
 pub fn allowed(argv: &[String], env: &dyn Fn(&str) -> String) -> Result<PathBuf, String> {
     let Some(program) = argv.first() else { return Err("nothing to run".into()) };
-    if !MANAGERS.contains(&program.as_str()) {
+    // `sudo` runs the command it names (the ladder's `sudo -n loginctl
+    // enable-linger`) from its own secure path: guarded as that command,
+    // judged by where `sudo` itself is found.
+    let named = if program == "sudo" { argv[1..].iter().find(|a| !a.starts_with('-')).unwrap_or(program) } else { program };
+    if !MANAGERS.contains(&named.as_str()) {
         return Ok(PathBuf::from(program));
     }
     // An unset PATH is searched as execvp searches it.
@@ -249,7 +253,7 @@ pub fn allowed(argv: &[String], env: &dyn Fn(&str) -> String) -> Result<PathBuf,
         .into_iter()
         .try_for_each(|e| foreign(&found, &e("HOME"), &e("GRUNTAS_HOME"), account.as_deref(), debug).map_or(Ok(()), Err))
         .map(|()| found)
-        .map_err(|why| format!("`{}` was not run: {why}", argv.join(" ")))
+        .map_err(|why| format!("refused: {why}"))
 }
 
 /// Why the real service manager at `found` is not this gruntas's to
@@ -769,6 +773,12 @@ mod tests {
         // What it does not guard runs as named.
         let scratch_env = |k: &str| if k == "HOME" { "/tmp/x".to_string() } else { String::new() };
         assert_eq!(allowed(&words(&["sudo", "-n", "true"]), &scratch_env), Ok(PathBuf::from("sudo")));
+        // What `sudo` runs for the ladder is guarded as itself, where this
+        // machine's `sudo` is the real one and its account has a home.
+        let sudo = on_path("sudo", &std::env::var("PATH").unwrap_or_default());
+        if sudo.is_some_and(|s| foreign(&s, "/tmp/x", "", account_home().as_deref(), false).is_some()) {
+            assert!(allowed(&sudo_linger("ada"), &scratch_env).is_err());
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

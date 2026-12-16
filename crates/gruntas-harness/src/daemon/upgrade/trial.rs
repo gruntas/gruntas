@@ -314,7 +314,7 @@ fn spawn(argv: &[String], log: &Path) -> Result<std::process::Child, String> {
 /// `argv` run and waited for, for at most `STEP_WAIT`; an error unless it
 /// exits 0.
 fn run(argv: &[String]) -> Result<(), String> {
-    let program = service::allowed(argv, &|k| std::env::var(k).unwrap_or_default())?;
+    let program = service::allowed(argv, &|k| std::env::var(k).unwrap_or_default()).map_err(|e| format!("{} was not run, {e}", argv.join(" ")))?;
     let mut child = std::process::Command::new(&program).args(&argv[1..]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().map_err(|e| format!("{} could not run: {e}", argv[0]))?;
     let until = Instant::now() + STEP_WAIT;
     loop {
