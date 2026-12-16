@@ -72,6 +72,7 @@ if "$sh" release-check 2>/dev/null; then fail "leftover fragment passed release-
 
 # an Unreleased section with hand-written entries is refused, not mangled
 fresh; frag x.fixed.md '- **x.**'
-sed -i 's/^## \[Unreleased\]$/&\n\n### Fixed\n\n- by hand/' "$CHANGELOG_FILE"
+# awk, not sed -i: BSD sed (macOS, where `make signoff` usually runs) reads -i's next word as a backup suffix.
+awk '{ print } /^## \[Unreleased\]$/ { print "\n### Fixed\n\n- by hand" }' "$CHANGELOG_FILE" > "$CHANGELOG_FILE.tmp" && mv "$CHANGELOG_FILE.tmp" "$CHANGELOG_FILE"
 if "$sh" assemble 2026.12.2 2026-12-02 2>/dev/null; then fail "hand-written Unreleased accepted"; fi
 echo "changelog_test: ok"
