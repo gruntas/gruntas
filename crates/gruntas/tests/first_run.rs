@@ -2020,10 +2020,10 @@ fn studio_ready(b: &Sandbox, api: &str) {
         "{names:?}"
     );
     assert!(names.iter().any(|(n, _)| n == "studio"), "{names:?}");
-    // Under way A's runtime directory: the same server, not a second one on
-    // this home.
+    // Under way A's runtime directory (`ssh_run`): the same server, not a
+    // second one on this home.
     let mut setup = b.second_home(api, &["setup", "--json"]);
-    setup.env("XDG_RUNTIME_DIR", b.root.join("run")).stdin(std::process::Stdio::null());
+    setup.env("XDG_RUNTIME_DIR", ssh_run(b)).stdin(std::process::Stdio::null());
     let out = setup.output().unwrap();
     assert_eq!(out.status.code(), Some(0), "{}", said(&out));
     assert!(
