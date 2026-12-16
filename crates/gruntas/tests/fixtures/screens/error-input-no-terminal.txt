@@ -1,0 +1,6 @@
+$ gruntas run claude
+✗ Which account should this run on?
+  No terminal to ask in
+
+→ Name it:
+    gruntas run claude --account claude:herder

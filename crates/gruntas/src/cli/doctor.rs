@@ -990,6 +990,7 @@ mod tests {
         checks.extend((0..10).map(|i| json!({"name": format!("ok{i}"), "status": "pass", "message": format!("check {i} passed")})));
         let report: Map<String, Value> = serde_json::from_value(json!({"version": "2026.12.26", "runtime": "rust linux/x86_64", "api": "https://api.gruntas.com/v1", "registry": "production", "authenticated": true, "checks": checks})).unwrap();
         golden("doctor", &format!("$ gruntas doctor\n{}", lines_of(screen(&report, "primevise-arch", false))));
+        golden("doctor.colour", &format!("$ gruntas doctor\n{}", lines_of(screen(&report, "primevise-arch", true))));
         golden("list-doctor-detail", &format!("$ gruntas doctor --detail\n{}", human(&report, "primevise-arch", false)));
         let mut fixed = report.clone();
         fixed.insert("fixed".into(), json!(["restarted the server on 2026.12.26", "the server announced, seen by mbp-m3 and mbp-x86"]));

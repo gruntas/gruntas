@@ -692,11 +692,12 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         #[cfg(all(feature = "harness", unix))]
         ["server", "restart"] => server::restart(ctx),
         #[cfg(all(feature = "harness", unix))]
-        ["machines", "add"] if !input::terminal(ctx) && !ctx.f.code_stdin && ctx.env("GRUNTAS_TEST_UNATTENDED_DEVICE_APPROVAL") != "1" => Err(output::problem::Problem::needs_answer(
+        ["machines" | "devices", "add"] if !input::terminal(ctx) && !ctx.f.code_stdin && ctx.env("GRUNTAS_TEST_UNATTENDED_DEVICE_APPROVAL") != "1" => Err(output::problem::Problem::needs_answer(
             output::problem::Question::text("host", "Which machine should be added? Its ssh address, or a person at a terminal for a code").flag("<host>"),
             "gruntas machines add",
         )
         .into()),
+        #[cfg(all(feature = "harness", unix))]
         ["machines", "add", ..] => pairing::add(ctx, rest(2)),
         #[cfg(all(feature = "harness", unix))]
         ["machines", "rename", ..] => rename::rename(ctx, rest(2)),

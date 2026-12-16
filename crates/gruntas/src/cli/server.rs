@@ -1130,6 +1130,12 @@ mod tests {
             assert_eq!(text, std::fs::read_to_string(&file).unwrap_or_default(), "{name} changed (GRUNTAS_BLESS=1 rewrites it)");
         };
         golden("server-serving", &serving());
+        let file = std::path::PathBuf::from(format!("{}/tests/fixtures/screens/server-stale.colour.txt", env!("CARGO_MANIFEST_DIR")));
+        let text = format!("$ gruntas server status\n{}\n", Inputs { version: "2026.12.26".into(), ..serving() }.lines_in(true).join("\n"));
+        if std::env::var_os("GRUNTAS_BLESS").is_some() {
+            std::fs::write(&file, &text).unwrap();
+        }
+        assert_eq!(text, std::fs::read_to_string(&file).unwrap_or_default(), "server-stale.colour changed (GRUNTAS_BLESS=1 rewrites it)");
         let stale = Inputs { version: "2026.12.26".into(), ..serving() };
         golden("server-stale", &stale);
         assert!(stale.lines().contains(&"    gruntas server restart".to_string()), "{:?}", stale.lines());

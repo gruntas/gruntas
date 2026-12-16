@@ -71,12 +71,76 @@ fn r_cli_13_every_screen_passes_the_lint() {
     let mut failed = Vec::new();
     for file in screens() {
         let name = file.file_stem().unwrap().to_string_lossy().into_owned();
-        let text = std::fs::read_to_string(&file).unwrap();
+        // A `.colour` screen is linted as it reads: its colour codes away.
+        let text = plain(&std::fs::read_to_string(&file).unwrap());
         for b in lint_kind(&text, Kind::of_file(&name)) {
             failed.push(format!("{name}: {b}"));
         }
     }
     assert!(failed.is_empty(), "the CLI language:\n{}", failed.join("\n"));
+}
+
+/// A screen without its colour codes.
+fn plain(s: &str) -> String {
+    let mut out = String::new();
+    let mut esc = false;
+    for c in s.chars() {
+        match (esc, c) {
+            (false, '\x1b') => esc = true,
+            (true, 'm') => esc = false,
+            (true, _) => {}
+            (false, c) => out.push(c),
+        }
+    }
+    out
+}
+
+/// R-CLI-1, L16: every screen in colour has its twin without, and reads
+/// the same with the colour taken away (NO_COLOR): colour is on glyphs.
+#[test]
+fn r_cli_1_every_colour_screen_reads_the_same_without_colour() {
+    let mut n = 0;
+    for file in screens() {
+        let name = file.file_stem().unwrap().to_string_lossy().into_owned();
+        let Some(base) = name.strip_suffix(".colour") else { continue };
+        let coloured = std::fs::read_to_string(&file).unwrap();
+        assert!(coloured.contains('\x1b'), "{name} has no colour");
+        let twin = std::fs::read_to_string(dir().join(format!("{base}.txt"))).unwrap_or_else(|_| panic!("{name} has no twin {base}.txt"));
+        assert_eq!(plain(&coloured), twin, "{name} reads differently without colour");
+        n += 1;
+    }
+    assert!(n >= 7, "{n} screens in colour");
+}
+
+/// R-CLI-4, L16: with no terminal, machines add with no address asks for
+/// one as data, and the brief of the twelve is schema-valid (above).
+#[test]
+fn r_cli_4_machines_add_with_no_address_off_a_terminal_is_needs_answer() {
+    if !cfg!(all(feature = "harness", unix)) {
+        return;
+    }
+    let home = std::env::temp_dir().join(format!("gruntas-add-needs-{}", std::process::id()));
+    std::fs::create_dir_all(&home).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_gruntas")).args(["machines", "add"]).env_clear().env("HOME", &home).env("GRUNTAS_HOME", home.join(".gruntas")).env("PATH", std::env::var("PATH").unwrap_or_default()).stdin(std::process::Stdio::null()).output().unwrap();
+    let e: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert!(!out.status.success());
+    assert_eq!((e["error"]["error"].as_str(), e["error"]["question"]["id"].as_str(), e["error"]["question"]["flag"].as_str()), (Some("needs_answer"), Some("host"), Some("<host>")), "{e}");
+    assert!(e["error"]["fix_command"].is_null(), "a placeholder is no command to run: {e}");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// R-CLI-6, L16: `machines add --agents`, the mockup's brief, as a golden.
+#[test]
+fn r_cli_6_the_machines_add_brief_as_a_golden() {
+    if !cfg!(all(feature = "harness", unix)) {
+        return;
+    }
+    let b = serde_json::to_string_pretty(&brief("machines add")).unwrap() + "\n";
+    let file = dir().join("agents-machines-add.json");
+    if std::env::var_os("GRUNTAS_BLESS").is_some() {
+        std::fs::write(&file, &b).unwrap();
+    }
+    assert_eq!(b, std::fs::read_to_string(&file).unwrap_or_default(), "the brief changed (GRUNTAS_BLESS=1 rewrites it)");
 }
 
 /// R-CLI-12, L10: an unknown command is one line and one suggestion, old
@@ -263,20 +327,22 @@ fn r_cli_7_every_example_names_real_flags_and_the_twelve_show_theirs() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Pending: the CLI language list's tests for the tickets still to land (L01).
-// Each is ignored with its ticket and requirement, and comes out of ignore
-// with the ticket.
-// ---------------------------------------------------------------------------
-
+/// R-CLI-15, L15: where agents read about gruntas, the contract is said:
+/// the terminal decides, --agents, needs_answer, fix_command.
 #[test]
-#[ignore = "L15 R-CLI-15: the skill, help agents and the README describe --agents, needs_answer and fix_command"]
-fn r_cli_15_the_agent_contract_is_documented() {
-    todo!("L15")
-}
-
-#[test]
-#[ignore = "L16 R-CLI-1: the mockup's screens as goldens, with and without colour"]
-fn r_cli_1_the_mockup_screens() {
-    todo!("L16")
+fn r_cli_15_the_agent_contract_is_documented_where_agents_read_it() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let read = |p: &str| std::fs::read_to_string(root.join(p)).unwrap();
+    let help = String::from_utf8(Command::new(env!("CARGO_BIN_EXE_gruntas")).args(["help", "agents", "--format", "human"]).output().unwrap().stdout).unwrap();
+    for (name, text) in [("skills/gruntas/SKILL.md", read("skills/gruntas/SKILL.md")), ("README.md", read("README.md")), ("gruntas help agents", help)] {
+        for said in ["--agents", "needs_answer", "fix_command"] {
+            assert!(text.contains(said), "{name} does not say {said}");
+        }
+        assert!(text.to_lowercase().contains("terminal"), "{name} does not say the terminal decides");
+    }
+    let changelog = read("CHANGELOG.md");
+    let unreleased = changelog.split("\n## [").nth(1).unwrap_or_default();
+    for said in ["fix` values changed", "--agents", "needs_answer", "gruntas help", "--watch", "Code:"] {
+        assert!(unreleased.contains(said), "the changelog's Unreleased does not say {said}");
+    }
 }

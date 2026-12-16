@@ -199,30 +199,36 @@ $ gruntas help agents --format human
 stdout:
 gruntas help agents: Driving gruntas from an AI agent or a script
 
-When stdout is not a terminal, commands answer with one JSON envelope: on
-stdout when they worked, on stderr when they failed. Help is text unless
---json is given, --version is always text, and gruntas help --json marks
-the other commands that print text no_json. --json asks for the envelope
-on a terminal too, --quiet drops it for the bare record, and --jq filters
-it with no jq binary needed. Pickers are skipped when piped, under --json
-or in CI, failing with a fix instead. A browser login waits for someone to
-approve it, and a command that changes your keys asks a person at the
-terminal, refusing without one.
+The terminal decides. When stdout is not a terminal, every command answers
+with one JSON envelope, on stdout when it worked and on stderr when it
+failed, and never asks a question. At a terminal a person gets the screens.
+Running under Claude Code, Codex or pi changes nothing. --json asks for the
+envelope at a terminal too, --format human for the screens, --quiet drops the
+envelope for the bare record, and --jq filters it with no jq binary needed.
 
   {"ok": true, "data": {…}, "summary": "…", "breadcrumbs": [{…}]}
-  {"ok": false, "error": {"error": "<code>", "fix": "…", "retryable": false}}
-  breadcrumb: {"action": "…", "cmd": "gruntas …", "description": "…"}
+  {"ok": false, "error": {"error": "<code>", "message": "…",
+    "fix_command": "gruntas …" or null, "question": {…} or null,
+    "fix": "…", "retryable": false}}
 
-Report summary. A breadcrumb's cmd is a command left to run, and its
-description says what it does; fill in any <placeholder> first. On a
-failure, fix says what to change, and retryable whether running the same
-command again can help. An upload's envelope also carries paste.markdown
-and paste.url, the forms to put in a pull request or a chat; under --quiet
-each artifact carries its own paste.
+Every error carries message (the line a person reads), and fix_command: a
+command to run as it is, or null when none is known. fix stays, and for a
+rewritten error it now holds the command, not a sentence.
+
+A question gruntas would ask is answered by its flag, then the flag's
+environment variable, then a default where that is safe. With none of
+those, the command fails needs_answer: question names the flag that answers
+it, with its kind, message, default and choices. Run fix_command, or the
+command again with that flag. Questions that change who can read the
+person's sessions need the person at a terminal and take no flag.
+
+gruntas <command> --agents prints how to drive a command as JSON, and runs
+nothing: usage, arguments, flags, its questions and what answers each,
+notes, its errors and their exit codes.
 
 Exit codes
-  0 ok · 1 the command was wrong · 2 not found · 3 credentials · 4 refused
-  5 rate limited · 6 unreachable · 7 registry failed · 8 gone
+  0 ok · 1 the command was wrong, or needs_answer · 2 not found · 3 credentials
+  4 refused · 5 rate limited · 6 unreachable · 7 registry failed · 8 gone
   Retry on 5 and 6; change the command on 1, 2 and 4. gruntas help exit-codes
   says more.
 
@@ -235,6 +241,7 @@ Tasks
   gruntas doctor                   What is wrong with the setup
 
 Discover more
+  gruntas <command> --agents       How to drive one command, run nothing
   gruntas help --json              Every command, argument and flag, as data
   gruntas help <command> --json    One command's arguments and flags
   gruntas help <command>           The same, with what the command is for
