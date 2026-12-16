@@ -5,8 +5,8 @@
   ✓ Joined as '<name>'. No code needed: it came through ssh.
   ✓ Ready for work · Claude Code signed in
   ! <name> can't fetch acme/app yet
-  studio: ✓ claude, codex and pi found
-  studio: ✓ Running in the background, until you log out
+    ✓ claude, codex and pi found
+    ✓ Running in the background, until you log out
 
   0 sessions are on their way to studio.
   Remove: gruntas machines remove <name>
