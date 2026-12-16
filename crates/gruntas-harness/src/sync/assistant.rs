@@ -27,6 +27,7 @@ use gruntas_client::assistant::attributed::{self, ReadError};
 use gruntas_client::assistant::{AssistantRecord, OpenRecord, RecordRefusal, RecordStore};
 use gruntas_client::e2e::DeviceId;
 use gruntas_client::host_command::{AssistantAsk, HostAnswer, HostCommand, RuleAnswerRequest};
+use gruntas_client::lists::ListsPage;
 use std::path::Path;
 
 /// The `assistant` setting's key in the global config (R-AST-11).
@@ -472,26 +473,51 @@ fn run_request(c: &Config, d: &mut Designated, dir: &Path, adapter: Box<dyn crat
 /// that doesn't answer is left out.
 fn open_decisions(a: &super::announce::Announcer, reach: &[String], dir: &Path, now: jiff::Timestamp) -> Vec<crate::assistant::OpenDecision> {
     use gruntas_client::host_command::ListsQuery;
-    use gruntas_client::lists::DecisionState;
     let me = a.device.to_string();
     let online: Vec<String> = a.api.list_presences().unwrap_or_default().into_iter().filter(|p| p.online).map(|p| p.device.to_ascii_lowercase()).collect();
-    let open = |machine: &str, decisions: Vec<gruntas_client::lists::Decision>| decisions.into_iter().filter(|d| d.state == DecisionState::Open).map(|decision| crate::assistant::OpenDecision { machine: machine.to_string(), decision }).collect::<Vec<_>>();
-    let mut found = crate::daemon::lists::read_page(dir, &ListsQuery::default(), now).map(|p| open(&me, p.decisions)).unwrap_or_default();
+    let mine = crate::daemon::lists::read_page(dir, &ListsQuery::default(), now).ok();
     let others: Vec<DeviceId> = reach.iter().filter(|r| !r.eq_ignore_ascii_case(&me) && online.contains(&r.to_ascii_lowercase())).filter_map(|r| DeviceId::parse(r)).collect();
-    let asked: Vec<Vec<crate::assistant::OpenDecision>> = std::thread::scope(|s| {
+    let asked: Vec<Option<(String, ListsPage)>> = std::thread::scope(|s| {
         let threads: Vec<_> = others
             .iter()
             .map(|d| {
                 s.spawn(move || match super::god::ask(a, d, &d.to_string(), &HostCommand::Lists(ListsQuery::default()), super::god::ASK_WAIT) {
-                    Ok(HostAnswer::Lists(page)) => open(&d.to_string(), page.decisions),
-                    _ => Vec::new(),
+                    Ok(HostAnswer::Lists(page)) => Some((d.to_string(), *page)),
+                    _ => None,
                 })
             })
             .collect();
         threads.into_iter().map(|t| t.join().unwrap_or_default()).collect()
     });
-    found.extend(asked.into_iter().flatten());
-    found
+    owned(mine.map(|p| (me, p)).into_iter().chain(asked.into_iter().flatten()).collect())
+}
+
+/// The open decisions in `pages`, each machine's `lists` answer, this
+/// machine's first, each decision once with the machine that owns it. A
+/// machine also holds the store's copy of another's list (central state
+/// D4), so a decision can come back from two: it is kept with the one whose
+/// page has its list's holder registered there (any health but
+/// `NOT_SERVING`, which a daemon says of a holder it doesn't have), the one
+/// that judges an answer to it (`shared_lists::judges`); else with the
+/// first that gave it.
+fn owned(pages: Vec<(String, ListsPage)>) -> Vec<crate::assistant::OpenDecision> {
+    use gruntas_client::lists::DecisionState;
+    let held_by = |page: &ListsPage, d: &gruntas_client::lists::Decision| page.lists.iter().any(|l| l.project == d.project && l.key == d.list && l.holder.health.is_some_and(|h| h != gruntas_client::status::Health::NotServing));
+    let mut found: Vec<(crate::assistant::OpenDecision, bool)> = Vec::new();
+    for (machine, page) in &pages {
+        for decision in page.decisions.iter().filter(|d| d.state == DecisionState::Open) {
+            let held = held_by(page, decision);
+            match found.iter_mut().find(|(f, _)| f.decision.id == decision.id) {
+                Some((f, was_held)) if held && !*was_held => {
+                    *f = crate::assistant::OpenDecision { machine: machine.clone(), decision: decision.clone() };
+                    *was_held = true;
+                }
+                Some(_) => {}
+                None => found.push((crate::assistant::OpenDecision { machine: machine.clone(), decision: decision.clone() }, held)),
+            }
+        }
+    }
+    found.into_iter().map(|(d, _)| d).collect()
 }
 
 /// The machine `id`'s name as the chat shows it (its labels, the run's
@@ -566,6 +592,41 @@ fn known_sessions(a: &super::announce::Announcer) -> Vec<crate::assistant::chat:
 #[cfg(test)]
 mod tests {
     use gruntas_client::device_chain::{Chain, Kind, Subject};
+
+    /// One list holding one open decision, as a machine's `lists` answer
+    /// shows it, the list's holder registered there or not.
+    fn page(held: bool) -> gruntas_client::lists::ListsPage {
+        use crate::daemon::lists::{Claim, Store};
+        use gruntas_client::lists::NewDecision;
+        let dir = std::env::temp_dir().join(format!("gruntas-dc01-owned-{}-{held}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let now = jiff::Timestamp::from_second(1_800_000_000).unwrap();
+        Store::update(&dir, now, |s| {
+            s.put("github.com/someone/billing", "train", Claim { title: "Train".into(), holder: "holder".into(), ..Claim::default() }, now)?;
+            let ask = NewDecision { key: "q".into(), question: "Merge billing now?".into(), options: vec!["Merge".into(), "Wait".into()], ..NewDecision::default() };
+            s.ask("github.com/someone/billing", "train", ask, "holder", now, || "d1".into()).map(drop)
+        })
+        .unwrap()
+        .unwrap();
+        let store = Store::read(&dir, now).unwrap();
+        let health = |_: &str| held.then_some((gruntas_client::status::Health::Serving, None));
+        let page = crate::daemon::lists::page(&store, &Default::default(), now, &health).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        page
+    }
+
+    /// DC01: a decision two machines give (the owner's, and the store's
+    /// copy another holds) is handed to the run once, with the machine that
+    /// has its list's holder, wherever that one comes in the order.
+    #[test]
+    fn dc01_a_decision_two_machines_give_is_kept_once_with_its_holders_machine() {
+        let machines = |d: Vec<crate::assistant::OpenDecision>| d.into_iter().map(|d| (d.machine, d.decision.id)).collect::<Vec<_>>();
+        let one = |m: &str| vec![(m.to_string(), "d1".to_string())];
+        assert_eq!(machines(super::owned(vec![("desk".into(), page(true)), ("laptop".into(), page(false))])), one("desk"));
+        assert_eq!(machines(super::owned(vec![("desk".into(), page(false)), ("laptop".into(), page(true))])), one("laptop"), "the holder's machine, not the first");
+        assert_eq!(machines(super::owned(vec![("desk".into(), page(false)), ("laptop".into(), page(false))])), one("desk"), "no holder anywhere: the first");
+    }
     use gruntas_client::e2e::{DeviceKey, SigningKey};
 
     fn one(name: &str) -> (Chain, gruntas_client::e2e::DeviceId) {
