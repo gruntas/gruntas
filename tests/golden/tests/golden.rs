@@ -580,6 +580,18 @@ static PLAIN: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
 
 fn normalize(text: &str, scratch: &Path, registry: Option<&str>, bins: &Bins) -> String {
     let mut text = text.replace(&scratch.display().to_string(), "<scratch>");
+    // A screen that cuts a line to its width may cut it inside the scratch
+    // path, whose length differs by system (/private/tmp on macOS): what is
+    // left of a cut path, wherever the cut fell, reads the same.
+    static CUT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:<scratch>|(?:/private)?/tmp/gruntasgolden)[^\s…]*…").unwrap());
+    text = CUT.replace_all(&text, "<scratch>…").into_owned();
+    // This machine's own name, which a screen's first line shows.
+    static HOST: LazyLock<String> = LazyLock::new(|| {
+        std::process::Command::new("hostname").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
+    });
+    if HOST.len() > 2 {
+        text = text.replace(HOST.as_str(), "<this-machine>");
+    }
     for (bin, name) in [(bins.mcp, "<gruntas-mcp>"), (bins.gruntas, "<gruntas>")] {
         text = text.replace(&bin.display().to_string(), name);
     }

@@ -168,11 +168,11 @@ exit: 1
 
 $ gruntas doctor --format human
 stdout:
-primevise-arch-machine-1 · gruntas 0.0.0-golden
+<this-machine> · gruntas 0.0.0-golden
 
 ✗ Not signed in to gruntas
 ! No price cache — prices come from the models.dev snapshot 2026-09…
-! Claude sessions can read <scratch>/home/.…
+! Claude sessions can read <scratch>…
 ✓ 1 other check passed
   In full: gruntas doctor --detail
 
