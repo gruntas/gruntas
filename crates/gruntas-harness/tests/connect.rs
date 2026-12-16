@@ -119,9 +119,9 @@ fn r_inst_2_the_account_picker_lists_each_account_with_its_readiness_and_a_new_o
     // which names itself: no name is asked (D8).
     let mut ui = Script::new(true, vec![Answer::Choice(0), Answer::Choice(2)]);
     let req = pa.request(Some("anthropic"), None, Options::default(), &mut ui).unwrap();
-    assert_eq!(ui.asked[0].1, ["Claude subscription (Pro, Max, Team) — Claude Code's own login", "Anthropic API key"]);
+    assert_eq!(ui.asked[0].1, ["Claude subscription (Pro, Max, Team), with Claude Code's own login", "Anthropic API key"]);
     assert_eq!(ui.asked[1].0, "Which account?");
-    assert_eq!(ui.asked[1].1, ["claude (Claude subscription, your own Claude Code login) — not signed in, reconnect", "claude:work (Claude subscription) — ready, reconnect", "+ Add account…"]);
+    assert_eq!(ui.asked[1].1, ["claude (Claude subscription, your own Claude Code login) · not signed in, reconnect", "claude:work (Claude subscription) · ready, reconnect", "+ Add account…"]);
     assert_eq!(req.instance.as_deref(), Some("claude:account"));
 
     let done = pa.connect(&req, &mut ui).unwrap();

@@ -384,7 +384,7 @@ fn r_switch_4_a_switch_to_a_model_without_credentials_is_refused_and_the_session
     let (tx, _rx) = mpsc::channel(16);
     let e = rt.block_on(host.execute(Command::SwitchModel { session_id: Some(id.clone()), model: nokey.clone(), origin: None }, tx)).unwrap_err();
     assert_eq!(e.code, "not_authenticated");
-    assert!(e.message.contains("set UNSET_KEY") && e.message.ends_with("the session stays on claude:work/haiku"), "{}", e.message);
+    assert!(e.message.contains("Set UNSET_KEY") && e.message.ends_with("the session stays on claude:work/haiku"), "{}", e.message);
     // Named on a prompt: the same.
     let (tx, _rx) = mpsc::channel(16);
     let e = rt.block_on(host.execute(prompt(Some(&id), "second", Some(nokey)), tx)).unwrap_err();
@@ -396,7 +396,7 @@ fn r_switch_4_a_switch_to_a_model_without_credentials_is_refused_and_the_session
     let (tx, _rx) = mpsc::channel(16);
     let e = rt.block_on(host.execute(Command::SwitchModel { session_id: Some(id.clone()), model: nologin.clone(), origin: None }, tx)).unwrap_err();
     assert_eq!(e.code, "not_authenticated");
-    assert!(e.message.contains("sign in with `gruntas connect anthropic --method subscription --name nologin`, which runs Claude's own login") && e.message.ends_with("the session stays on claude:work/haiku"), "{}", e.message);
+    assert!(e.message.contains("Sign in with Claude's own login: gruntas connect anthropic --method subscription --name nologin") && e.message.ends_with("the session stays on claude:work/haiku"), "{}", e.message);
     let (tx, _rx) = mpsc::channel(16);
     let e = rt.block_on(host.execute(prompt(Some(&id), "third", Some(nologin.clone())), tx)).unwrap_err();
     assert!(e.message.contains("gruntas connect anthropic --method subscription --name nologin") && e.message.ends_with("the session stays on claude:work/haiku"), "{}", e.message);
