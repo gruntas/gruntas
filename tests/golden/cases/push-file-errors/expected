@@ -49,9 +49,10 @@ stderr:
   "ok": false,
   "error": {
     "error": "no_file",
-    "fix": "pass at least one path: `gruntas push screenshot.png`",
+    "fix": "gruntas push <file>",
     "fix_command": null,
-    "message": "Pass at least one path: `gruntas push screenshot.png`",
+    "hint": "Like this",
+    "message": "Pass at least one path",
     "question": null,
     "retryable": false
   }

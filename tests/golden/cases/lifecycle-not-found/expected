@@ -20,7 +20,7 @@ stderr:
   "ok": false,
   "error": {
     "error": "not_found",
-    "fix": "this workspace holds no such upload — check the slug, and that the key matches the workspace it was uploaded to; an upload that is still anonymous is taken down with its claim token instead",
+    "fix": "this workspace holds no such upload. Check the slug, and that the key matches the workspace it was uploaded to. An upload that is still anonymous is taken down with its claim token instead",
     "fix_command": null,
     "message": "No such record.",
     "question": null,

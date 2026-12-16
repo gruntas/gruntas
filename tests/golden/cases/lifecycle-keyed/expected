@@ -925,9 +925,10 @@ stderr:
   "ok": false,
   "error": {
     "error": "no_artifact",
-    "fix": "pass the artifact: `gruntas artifacts attach art_... --run run_...`",
+    "fix": "gruntas artifacts attach art_... --run run_...",
     "fix_command": null,
-    "message": "Pass the artifact: `gruntas artifacts attach art_... --run run_...`",
+    "hint": "Like this",
+    "message": "Pass the artifact",
     "question": null,
     "retryable": false
   }
@@ -940,9 +941,10 @@ stderr:
   "ok": false,
   "error": {
     "error": "no_run",
-    "fix": "pass the run to attach it to: `gruntas artifacts attach <art_1> --run run_...`",
+    "fix": "gruntas artifacts attach <art_1> --run run_...",
     "fix_command": null,
-    "message": "Pass the run to attach it to: `gruntas artifacts attach <art_1> --run run_...`",
+    "hint": "Like this",
+    "message": "Pass the run to attach it to",
     "question": null,
     "retryable": false
   }
