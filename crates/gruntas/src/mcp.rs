@@ -852,6 +852,7 @@ fn render_push(artifacts: &[Artifact], run: Option<&Run>, notes: &[String]) -> (
 mod delegation {
     use super::*;
     use gruntas_harness::sync::placement::{self, Failure, Handle, HostPin, Progress};
+    use gruntas_harness::protocol::PermissionMode;
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
 
@@ -967,10 +968,28 @@ mod delegation {
         let cwd = std::env::current_dir().map_err(|e| fail("no_working_directory", format!("the working directory is not readable: {e}")))?;
         let model = gruntas_client::host_command::ModelChoice { instance: None, model: Some(a.model.trim().to_string()).filter(|m| !m.is_empty()) };
         let description: String = a.task.trim().lines().next().unwrap_or_default().chars().take(80).collect();
-        let spec = gruntas_harness::sync::placement::TaskSpec { description, prompt: a.task, cwd, host, model, budget: Default::default(), permission_mode: None, store: None, sending_session: std::env::var("GRUNTAS_SESSION").ok().filter(|s| gruntas_harness::log::valid_id(s)), strict: false, needs, job: None, exec: None };
+        let sending_session = std::env::var("GRUNTAS_SESSION").ok().filter(|s| gruntas_harness::log::valid_id(s));
+        let permission_mode = sending_session.as_deref().and_then(session_mode);
+        let spec = gruntas_harness::sync::placement::TaskSpec { description, prompt: a.task, cwd, host, model, budget: Default::default(), permission_mode, store: None, sending_session, strict: false, needs, job: None, exec: None };
         let h = placer.start(spec, gruntas_harness::sync::placement::Here::Worktree);
         started(&h.id);
         Ok((format!("Started task {}. It is being placed on a machine with room; call gruntas_collect with this task_id to wait for it. Its changes land in this working tree when it finishes.", h.id), json!({ "task_id": h.id })))
+    }
+
+    /// The mode a task delegated by `session` is asked to run in (A17): the
+    /// session's own, as its last turn ran, held to `acceptEdits`, since the
+    /// task works in a worktree of its own wherever it runs. None in
+    /// `default`, which would hold back a machine whose settings let it edit,
+    /// and for a session gruntas keeps no log of.
+    fn session_mode(session: &str) -> Option<PermissionMode> {
+        let env = |k: &str| std::env::var(k).unwrap_or_default();
+        let log = gruntas_harness::log::sessions_dir(&env).ok()?.join(session).join(gruntas_harness::log::EVENTS_FILE);
+        let events = gruntas_harness::log::read_events(&log).ok()?;
+        let mode = events.iter().rev().find_map(|e| match &e.body {
+            gruntas_harness::protocol::LogBody::TurnStarted { permission_mode, .. } => Some(*permission_mode),
+            _ => None,
+        })?;
+        Some(gruntas_client::host_command::stricter(mode, PermissionMode::AcceptEdits)).filter(|m| *m != PermissionMode::Default)
     }
 
     /// `id` kept as delegated from this connection, the oldest let go past

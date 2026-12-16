@@ -1356,9 +1356,9 @@ impl Sup {
                     *parking = true;
                 }
                 if viewed {
-                    eprintln!("gruntas: stopped syncing session {s}: nothing ran in it for {}, though a device still has it open; that device's next prompt, or a turn here, syncs it again", human(idle.max(WATCHED_MOST)));
+                    eprintln!("gruntas: stopped syncing session {s}: it has been idle for {}, though a device still has it open; that device's next prompt, or a turn here, syncs it again", human(idle.max(WATCHED_MOST)));
                 } else {
-                    eprintln!("gruntas: stopped syncing session {s}: nothing ran in it, and no device watched it, for {}; its next turn, or a device opening it, syncs it again", human(idle));
+                    eprintln!("gruntas: stopped syncing session {s}: it has been idle, with no device watching it, for {}; its next turn, or a device opening it, syncs it again", human(idle));
                 }
             }
         }

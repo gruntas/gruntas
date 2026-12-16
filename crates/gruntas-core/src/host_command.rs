@@ -574,9 +574,9 @@ pub struct RunTask {
     /// settles that.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sending_session: Option<String>,
-    /// A mode stricter than the host's own for the directory, when the
-    /// supervisor asks for one. Never looser (D13): the host runs the
-    /// stricter of its own and this.
+    /// The mode the task was asked to run in, when the supervisor says one:
+    /// the host runs it in `child_mode` of its own for the directory and
+    /// this, so at most `acceptEdits` (A17).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<PermissionMode>,
     /// When the supervisor stops waiting for the answer and moves on (D11),
@@ -1173,11 +1173,8 @@ pub fn key_shaped(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// The stricter of two permission modes (D13): what a `run`'s child runs
-/// in, of the host's own mode for the directory (already made `default`
-/// when it asks nobody, as for `start`) and the `run`'s `permissionMode`.
-/// From strictest: `plan`, `default`, `acceptEdits`, `bypassPermissions`,
-/// `unhinged`. A `run` can only narrow the host's mode, never loosen it.
+/// The stricter of two permission modes (D13). From strictest: `plan`,
+/// `default`, `acceptEdits`, `bypassPermissions`, `unhinged`.
 pub fn stricter(a: PermissionMode, b: PermissionMode) -> PermissionMode {
     let rank = |m: PermissionMode| match m {
         PermissionMode::Plan => 0,
@@ -1187,6 +1184,22 @@ pub fn stricter(a: PermissionMode, b: PermissionMode) -> PermissionMode {
         PermissionMode::Unhinged => 4,
     };
     if rank(b) < rank(a) { b } else { a }
+}
+
+/// The mode a `run`'s child runs in: of `host`, the host's own for the
+/// directory, and `asked`, the `run`'s `permissionMode`. The person's own
+/// machine asked for it, and the child works in a fresh worktree made for
+/// it, so a host in `default` lets it edit there when asked (A17): a mode
+/// that asks before every edit, with nobody to ask, could write nothing.
+/// Never past `acceptEdits`, so a command still needs the host's own allow
+/// rule (D13); and a host in `plan` stays in it. Else the stricter.
+pub fn child_mode(host: PermissionMode, asked: Option<PermissionMode>) -> PermissionMode {
+    let host = if host.asks_nothing() { PermissionMode::Default } else { host };
+    match asked {
+        Some(PermissionMode::AcceptEdits | PermissionMode::BypassPermissions | PermissionMode::Unhinged) if host == PermissionMode::Default => PermissionMode::AcceptEdits,
+        Some(asked) => stricter(host, asked),
+        None => host,
+    }
 }
 
 /// `s` cut so that it takes at most `most` bytes as JSON, escapes

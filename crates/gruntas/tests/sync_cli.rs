@@ -54,6 +54,10 @@ const DELEGATED: &str = "write-the-delegated-file-9d41";
 /// outlast the test's bound, so only the drop can end it.
 const TEN_MINUTE_TASK: &str = "a-ten-minute-task-4c07";
 
+/// A task that writes a file with the Write tool, which gruntas is asked
+/// about, and then runs a command.
+const WRITES: &str = "write-a-file-and-run-a-command-6b20";
+
 /// The model each machine's fake `claude` plays: a section a prompt
 /// matches (`@when`), the marker for any other. A prompt to make a file
 /// asks for a Bash call (an approval) and makes it once allowed; a long
@@ -90,6 +94,7 @@ fn scenario_text() -> String {
         // A handed-over task: one file made, then done; or a long one, for
         // a machine to drop under (ten minutes at this pace).
         format!("@when {DELEGATED}\n@touch delegated.txt\n{}", fake::answer("made delegated.txt")),
+        format!("@when {WRITES}\n{}\n{}\n@touch ran.txt\n{}", fake::writes("toolu_write", "written.txt"), fake::asks_bash("toolu_run", "touch ran.txt"), fake::answer("tried both")),
         format!("@when {TEN_MINUTE_TASK}\n{}", fake::typed(30_000, 0.02, "taskword", 1)),
         // Every user line holds this: the answer to anything else.
         format!("@when \"type\":\"user\"\n{}", fake::answer(&format!("{ANSWER} one two three"))),
@@ -1899,6 +1904,86 @@ fn alloc_08_gruntas_mcp_delegates_collects_and_lands_the_result() {
     let (said, err, _) = mcp.call("gruntas_collect", serde_json::json!({}));
     assert!(err && said.contains("needs a task_id"), "{said}");
     assert_eq!(std::fs::read_to_string(b.repo.join("delegated.txt")).unwrap(), "", "the change is in B's working tree");
+}
+
+/// `gruntas -p --on a <args>` on `b`: whether it succeeded, its stdout and
+/// its stderr.
+fn placed_on_a(b: &Machine, args: &[&str]) -> (bool, String, String) {
+    let out = b.command(&[&["-p", "--on", "a"], args].concat()).stdin(Stdio::null()).output().unwrap();
+    (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
+}
+
+/// A17: on a machine whose own mode asks before every edit, a task placed
+/// with `--permission-mode acceptEdits` writes in its worktree, and the file
+/// lands here; its command is still denied. `unhinged` is held to the same
+/// and says so; with no mode asked, the machine's own holds. The line of
+/// where it runs names the account (A18).
+#[test]
+fn a17_a_placed_task_asked_to_accept_edits_writes_in_its_worktree() {
+    let w = World::new("a17-edits");
+    let (a, b, _serve) = allocating(&w);
+    std::fs::create_dir_all(a.repo.join(".claude")).unwrap();
+    std::fs::write(a.repo.join(".claude/settings.local.json"), serde_json::json!({"permissions": {"defaultMode": "default"}}).to_string()).unwrap();
+    let written = b.repo.join("written.txt");
+
+    let (ok, out, err) = placed_on_a(&b, &[WRITES]);
+    assert!(ok && out.contains("Denied") && out.contains("Write ") && !written.exists(), "nothing asked: {out}{err}");
+
+    let (ok, out, err) = placed_on_a(&b, &["--permission-mode", "acceptEdits", WRITES]);
+    assert!(ok && written.exists(), "{out}{err}");
+    assert!(out.contains("Denied") && out.contains("Bash ") && !out.contains("Write ") && !b.repo.join("ran.txt").exists(), "a command still needs a rule: {out}");
+    assert!(err.contains("→ a · claude") && !err.contains("acceptEdits"), "{err}");
+    std::fs::remove_file(&written).unwrap();
+
+    let (ok, out, err) = placed_on_a(&b, &["--permission-mode", "unhinged", WRITES]);
+    assert!(ok && written.exists() && !b.repo.join("ran.txt").exists(), "{out}{err}");
+    assert!(err.contains("! a runs it in acceptEdits: commands need an allow rule there"), "{err}");
+}
+
+/// A17: with `--detach` the command returns at once and the turn still runs
+/// to its end on the other machine.
+#[test]
+fn a17_a_detached_task_runs_its_turn() {
+    let w = World::new("a17-detach");
+    let (a, b, _serve) = allocating(&w);
+    let (ok, out, err) = placed_on_a(&b, &["--detach", DELEGATED]);
+    assert!(ok && out.is_empty() && err.contains("follow: gruntas sessions attach "), "{out}{err}");
+    let log = a.home.join(".gruntas/sessions").join(a.session()).join("events.jsonl");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let events = std::fs::read_to_string(&log).unwrap_or_default();
+        if events.contains("\"type\":\"turn.completed\"") {
+            assert!(events.contains("made delegated.txt") && events.contains("\"status\":\"completed\""), "{events}");
+            break;
+        }
+        assert!(Instant::now() < deadline, "the turn never ended: {events}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// A17: where this shell reads no account as signed in and the server does
+/// (macOS's Keychain over ssh), `-p --daemon` runs, with no model and with a
+/// bare one; without `--daemon` it is refused as before.
+#[test]
+fn a17_p_daemon_runs_when_the_server_has_the_account() {
+    let w = World::new("a17-daemon");
+    let (a, _b, _serve) = serving(&w);
+    let shut = a.home.join("shut");
+    std::fs::create_dir_all(&shut).unwrap();
+    let wrapper = format!("#!/bin/sh\nif [ \"$1\" = auth ]; then echo '{{\"loggedIn\":false,\"authMethod\":\"none\",\"apiProvider\":\"firstParty\"}}'; exit 1; fi\nexec '{}' \"$@\"\n", a.home.join("bin/claude").display());
+    std::fs::write(shut.join("claude"), wrapper).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(shut.join("claude"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let over_ssh = |args: &[&str]| {
+        let out = a.command(args).env("PATH", format!("{}:/usr/bin:/bin", shut.display())).stdin(Stdio::null()).output().unwrap();
+        (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    let (ok, _, err) = over_ssh(&["-p", "hello"]);
+    assert!(!ok && err.contains("none_ready"), "this shell sees none: {err}");
+    for args in [&["-p", "--daemon", "hello"][..], &["-p", "--daemon", "--model", "sonnet", "hello"]] {
+        let (ok, out, err) = over_ssh(args);
+        assert!(ok && out.contains(ANSWER), "{args:?}: {out}{err}");
+    }
 }
 
 /// `m` on a local branch with a commit its origin never saw and an

@@ -56,6 +56,7 @@ fn uncommitted(cwd: &std::path::Path) -> bool {
 fn failed(f: Failure) -> Error {
     match f {
         Failure::NoMachine(why) => fail("no_machine", why),
+        Failure::Limited { machine, until } => crate::output::errors::accounts_limited(&super::sync::printable(&machine), until.map(gruntas_harness::host::clock).as_deref()),
         Failure::MachineLimit => fail("sync_machine_limit", f.to_string()),
         f => fail("task_failed", f.to_string()),
     }
@@ -96,7 +97,12 @@ pub(super) fn run(ctx: &mut Ctx, prompt: &str, budget: Option<BudgetLimits>, mod
         Progress::Running { machine, child, why } if !child.is_empty() => {
             let whose = placer.whose(&h);
             let whose = whose.as_ref().map(|(o, c)| (o.as_str(), c.as_str()));
-            let _ = writeln!(ctx.io.stderr, "{}", lines::placed(&super::sync::printable(&machine), whose, &why, changes));
+            // On which account, on a machine of the person's (A18).
+            let on = placer.account(&h).map_or_else(|| machine.clone(), |a| format!("{machine} · {a}"));
+            let _ = writeln!(ctx.io.stderr, "{}", lines::placed(&super::sync::printable(&on), whose, &super::sync::printable(&why), changes));
+            if mode.is_some_and(PermissionMode::asks_nothing) {
+                let _ = writeln!(ctx.io.stderr, "{}", lines::held_to_edits(&super::sync::printable(&machine)));
+            }
             // A teammate's machine new to the person's 30-day set (R-CLU-23).
             if let Some(notice) = placer.notice(&h) {
                 let _ = writeln!(ctx.io.stderr, "{}", super::sync::printable(&notice));

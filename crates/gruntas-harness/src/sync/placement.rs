@@ -246,8 +246,9 @@ pub struct TaskSpec {
     pub model: ModelChoice,
     /// What is left of the supervisor's tree budget (D12).
     pub budget: BudgetLimits,
-    /// The parent's own mode, which the child may only be stricter than
-    /// (D13): sent as the `run`'s `permissionMode`.
+    /// The mode the task was asked to run in, or the parent's own: sent as
+    /// the `run`'s `permissionMode`, which the target holds to `acceptEdits`
+    /// at most (`host_command::child_mode`, A17). None: the target's own.
     pub permission_mode: Option<PermissionMode>,
     /// Where to store the job: the parent's synced session and its lease;
     /// none for a parent that is not synced (gruntas-mcp's), when the
@@ -416,10 +417,13 @@ pub struct Ask<'a> {
     /// Its origin as the supervisor's clone has it, which a fix names
     /// (`git clone <clone_url>`), with any user or password left out.
     pub clone_url: &'a str,
-    /// The model, resolved: its instance must be ready on the machine. The
-    /// model id is not held to the announced list, which is trimmed first.
-    /// `no_model` for a command (FL25), which needs no account.
+    /// The model, resolved here; the account it runs on there is
+    /// `account`'s. The model id is not held to the announced list, which is
+    /// trimmed first. `no_model` for a command (FL25), which needs no account.
     pub model: &'a ModelRef,
+    /// The call named the account itself (`--model <instance>/<model>`), so
+    /// it runs on that one or not at all (A18).
+    pub exact: bool,
     pub host: Option<&'a HostPin>,
     /// What the task needs of its machine (FL13).
     pub needs: &'a [String],
@@ -630,14 +634,110 @@ fn reach(own: bool, clone_url: &str, serving: Option<&super::history::Serving>) 
     ((!clone_url.is_empty()).then(|| without_credentials(clone_url)), serving.map(|h| h.offer.clone()))
 }
 
-/// The model's instance on the machine, when it announces one of that name.
-fn instance<'a>(c: &'a Candidate, ask: &Ask<'_>) -> Option<&'a AnnouncedInstance> {
-    c.announcement.instances.iter().find(|i| i.name == ask.model.instance)
+/// The account a task runs on, on one machine (A18).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Account<'a> {
+    Ready(&'a AnnouncedInstance),
+    /// Every account that could run it is at its limit: when the first of
+    /// them lifts, in milliseconds since the Unix epoch, where it is known.
+    Limited(Option<i64>),
+    /// None that could run it is ready: why, with its fix.
+    Missing(String),
+}
+
+/// The account `c` runs `ask` on (A18): the one asked for, when the call
+/// named it or `c` is this machine, which resolved it. Elsewhere the account
+/// asked for is only this machine's default, so it is that one when `c` has
+/// it ready and not at its limit, else the ready account of the same harness
+/// with the most usage left, one whose usage is not known last.
+pub fn account<'a>(c: &'a Candidate, ask: &Ask<'_>) -> Account<'a> {
+    let (name, wanted) = (&c.announcement.name, &ask.model.instance);
+    let asked = c.announcement.instances.iter().find(|i| i.name == *wanted);
+    let missing = || {
+        Account::Missing(match asked {
+            Some(i) => format!("{name} cannot run {wanted}: {}", i.fix.clone().unwrap_or_else(|| format!("{} is not ready ({})", i.name, i.state))),
+            None => format!("{name} has no account {wanted} to run {}: sign one in there with gruntas connect", ask.model),
+        })
+    };
+    if c.here || ask.exact {
+        return asked.filter(|i| i.ready).map_or_else(missing, Account::Ready);
+    }
+    let now = now_ms();
+    let ready: Vec<&AnnouncedInstance> = c.announcement.instances.iter().filter(|i| i.ready && (i.name == *wanted || crate::instances::runs(&i.kind, &ask.model.model))).collect();
+    if ready.is_empty() {
+        return missing();
+    }
+    let order = |i: &AnnouncedInstance| (i.name != *wanted, used(i, now).unwrap_or(f64::INFINITY));
+    let open = ready.iter().filter(|i| limited(i, now).is_none()).min_by(|a, b| {
+        let (a, b) = (order(a), order(b));
+        a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
+    });
+    match open {
+        Some(i) => Account::Ready(i),
+        None => Account::Limited(ready.iter().filter_map(|i| limited(i, now).flatten()).min()),
+    }
+}
+
+/// What an account last reported of each of its usage windows that has not
+/// reset by `now`: its status, how much is used, and when it resets.
+fn windows(i: &AnnouncedInstance, now: i64) -> impl Iterator<Item = (LimitState, Option<f64>, Option<i64>)> {
+    let last = i.limit.iter().map(|l| (l.status, l.used_percent, l.resets_at_ms));
+    i.windows.iter().map(|w| (w.status, w.used_percent, w.resets_at_ms)).chain(last).filter(move |(_, _, at)| at.is_none_or(|t| t > now))
+}
+
+/// Whether an account is at its limit at `now`, and when that lifts: the
+/// last of the windows it is limited in, none when one gave no time.
+fn limited(i: &AnnouncedInstance, now: i64) -> Option<Option<i64>> {
+    windows(i, now).filter(|(s, _, _)| *s == LimitState::Limited).map(|(_, _, at)| at).reduce(|a, b| a.zip(b).map(|(a, b)| a.max(b)))
+}
+
+/// How much of an account's most-used window is used, 0 to 100, where it
+/// says.
+fn used(i: &AnnouncedInstance, now: i64) -> Option<f64> {
+    windows(i, now).filter_map(|(_, used, _)| used).reduce(f64::max).or_else(|| (!i.windows.is_empty()).then_some(0.0))
+}
+
+/// The model `c` is sent for `ask`: on the account it runs it on there. A
+/// teammate's machine picks among those it shares, and a command runs on none.
+fn model_there(c: &Candidate, ask: &Ask<'_>) -> ModelRef {
+    match account(c, ask) {
+        Account::Ready(i) if c.teammate.is_none() && !is_exec(ask) => ModelRef { instance: i.name.clone(), model: ask.model.model.clone() },
+        _ => ask.model.clone(),
+    }
+}
+
+/// Whether a call's choice of model names the account, rather than leaving
+/// it to this machine's default: `<instance>/<model>`, or an instance alone.
+fn names_account(asked: &ModelChoice, resolved: &ModelRef) -> bool {
+    asked.instance.is_some() || asked.model.as_deref().map(str::trim).is_some_and(|m| m == resolved.instance || m.contains('/'))
+}
+
+/// The refusal of a task pinned to a machine of the person's that could take
+/// it but for its accounts, all at their limit (A18): nothing is sent there.
+/// `called` is the machine as the person asked for it.
+fn pinned_limited(all: &[Candidate], ask: &Ask<'_>, called: &dyn Fn(&Candidate) -> String) -> Option<Failure> {
+    let Some(HostPin::Machine(n)) = ask.host else { return None };
+    let c = all.iter().find(|c| c.teammate.is_none() && answers(c, n))?;
+    match account(c, ask) {
+        Account::Limited(until) if !is_exec(ask) && unfit(c, ask).is_none() => Some(Failure::Limited { machine: called(c), until }),
+        _ => None,
+    }
 }
 
 /// Why `c` cannot take `ask` at all (see the module's docs), with the fix
 /// where there is one ("run: git clone <clone_url>"); none when it can.
 pub fn ruled_out(c: &Candidate, ask: &Ask<'_>) -> Option<String> {
+    // A command runs on no account (FL25).
+    unfit(c, ask).or_else(|| match account(c, ask) {
+        _ if is_exec(ask) => None,
+        Account::Ready(_) => None,
+        Account::Limited(until) => Some(lines::limited(&c.announcement.name, until)),
+        Account::Missing(why) => Some(why),
+    })
+}
+
+/// `ruled_out`, its accounts left aside.
+fn unfit(c: &Candidate, ask: &Ask<'_>) -> Option<String> {
     let a = &c.announcement;
     let name = &a.name;
     // Asleep first: a sleeping machine's presence lapses within seconds, and
@@ -677,15 +777,7 @@ pub fn ruled_out(c: &Candidate, ask: &Ask<'_>) -> Option<String> {
             return Some(format!("{name} has no free agent slot ({taken} of {} in use)", cap.agent_slots.total));
         }
     }
-    // A command runs on no account (FL25).
-    if is_exec(ask) {
-        return None;
-    }
-    match instance(c, ask) {
-        Some(i) if i.ready => None,
-        Some(i) => Some(format!("{name} cannot run {}: {}", ask.model.instance, i.fix.clone().unwrap_or_else(|| format!("{} is not ready ({})", i.name, i.state)))),
-        None => Some(format!("{name} has no account {} to run {}: sign one in there with gruntas connect", ask.model.instance, ask.model)),
-    }
+    None
 }
 
 /// The first of the task's needs `c` does not announce (FL13); none when it
@@ -711,10 +803,10 @@ pub fn no_machine_has(candidates: &[Candidate], needs: &[String]) -> Option<Stri
     Some(format!("No machine of yours has {}; machines with it: {with}.", needs.join(" and ")))
 }
 
-/// Whether a machine's instance of the model reports it is near its usage
-/// limit (D6).
+/// Whether the account `c` would run `ask` on reports it is near its usage
+/// limit (D6), or at it.
 fn near_limit(c: &Candidate, ask: &Ask<'_>) -> bool {
-    instance(c, ask).and_then(|i| i.limit.as_ref()).is_some_and(|l| l.status != LimitState::Allowed)
+    matches!(account(c, ask), Account::Ready(i) if windows(i, now_ms()).any(|(s, _, _)| s != LimitState::Allowed))
 }
 
 /// Whether a machine announces its memory under pressure (FL02): it ranks
@@ -1148,6 +1240,19 @@ pub mod lines {
         format!("{alias}'s cluster")
     }
 
+    /// Why a machine whose accounts are all at their limit takes no task
+    /// (A18): `studio's accounts are limited until 18:30`.
+    pub fn limited(machine: &str, until: Option<i64>) -> String {
+        let until = until.map(|ms| format!(" until {}", crate::host::clock(ms))).unwrap_or_default();
+        format!("{machine}'s accounts are limited{until}")
+    }
+
+    /// What a task asked to run in a mode that asks nobody is told of the
+    /// machine it was placed on (A17).
+    pub fn held_to_edits(machine: &str) -> String {
+        format!("! {machine} runs it in acceptEdits: commands need an allow rule there")
+    }
+
     /// The line after it.
     pub fn follow(session: &str) -> String {
         format!("follow: gruntas sessions attach {session} · gruntas status")
@@ -1359,6 +1464,9 @@ pub enum Failure {
     NoMachine(String),
     /// Every candidate left refused it as over the person's machine limit (D15).
     MachineLimit,
+    /// The machine it was pinned to has no account below its limit (A18):
+    /// when the first lifts, in milliseconds since the Unix epoch.
+    Limited { machine: String, until: Option<i64> },
     /// The job is past `handoff::MAX_JOB`.
     TooBig,
     /// The machine went offline mid-task (R-ALLOC-9).
@@ -1377,6 +1485,7 @@ impl std::fmt::Display for Failure {
         match self {
             Failure::NoMachine(why) => write!(f, "{why}"),
             Failure::MachineLimit => write!(f, "No machine could take it without going over your plan's machine limit. See gruntas billing."),
+            Failure::Limited { machine, until } => write!(f, "{}. Name another machine, or any.", lines::limited(machine, *until)),
             Failure::TooBig => write!(f, "{}", super::handoff::JOB_TOO_BIG),
             Failure::Offline { machine } => write!(f, "{machine} went offline mid-task; its work is in a worktree there."),
             Failure::Asleep { machine } => write!(f, "{machine} went to sleep mid-task; its work is in a worktree there."),
@@ -1568,6 +1677,8 @@ struct Task {
     /// Placed on a teammate's machine: its owner, as the people list names
     /// them (R-CLU-21), and the cluster it was placed in.
     owner: Mutex<Option<(String, String)>>,
+    /// The account it runs on, on another machine of the person's (A18).
+    account: Mutex<Option<String>>,
     /// Placed on a teammate's machine not yet in the person's 30-day set,
     /// on a plan with a machine limit: that it now counts (R-CLU-23).
     notice: Mutex<Option<String>>,
@@ -1735,6 +1846,13 @@ impl Placer {
     pub fn whose(&self, h: &Handle) -> Option<(String, String)> {
         let t = self.tasks.lock().unwrap_or_else(|e| e.into_inner()).get(&h.id).cloned()?;
         t.owner.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// The account the task runs on, once placed on another machine of the
+    /// person's (A18); none here, or on a teammate's.
+    pub fn account(&self, h: &Handle) -> Option<String> {
+        let t = self.tasks.lock().unwrap_or_else(|e| e.into_inner()).get(&h.id).cloned()?;
+        t.account.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// How long the task took, from its start to its end, once it has
@@ -1912,13 +2030,19 @@ impl Placer {
             (Some(pin), Some(asked)) if pin != *asked => why.replace(&pin, asked),
             _ => why,
         };
+        // The machine a pin names is called what the person called it, not
+        // the name it announces, unless they typed its device id.
+        let called = |c: &Candidate| match (&spec.host, &asked) {
+            (Some(HostPin::Machine(_)), Some(asked)) if !asked.eq_ignore_ascii_case(&c.announcement.device) => asked.clone(),
+            _ => c.announcement.name.clone(),
+        };
         let repository = f.repository(&spec.cwd);
         let (origin, clone_url) = repository.clone().unwrap_or_default();
         if let Some(why) = crate::features::unknown(&spec.needs) {
             return Err(Failure::NoMachine(why));
         }
         let task_memory = f.task_memory(&origin);
-        let ask = Ask { origin: &origin, clone_url: &clone_url, model: &model, host: spec.host.as_ref(), needs: &spec.needs, task_memory };
+        let ask = Ask { origin: &origin, clone_url: &clone_url, model: &model, exact: names_account(&spec.model, &model), host: spec.host.as_ref(), needs: &spec.needs, task_memory };
         let mut here = f.here(&model);
         here.placed_recently = self.recently(&here.announcement.device);
         let here_name = here.announcement.name.clone();
@@ -2004,6 +2128,9 @@ impl Placer {
             let holding = waits && began.elapsed() < t.max_wait;
             let (mut all, team, unread) = self.candidates(&spec, &model, &ask, repository.is_some());
             let cooling = self.narrowed(&mut all, &excluded, waits, holding.then_some(&turned_down[..]));
+            if let Some(limited) = pinned_limited(&all, &ask, &called) {
+                return Err(limited);
+            }
             let unread_too = |mut why: String| {
                 if let Some(e) = &unread {
                     why.push_str(&format!("\nYour other machines could not be read ({e})."));
@@ -2090,10 +2217,14 @@ impl Placer {
                     }
                 }
                 let (Some(bundle), Some(jobref)) = (&packed, job.clone()) else { unreachable!("packed above") };
-                let name = to.name.clone();
+                let name = called(&all[i]);
+                if name != to.name {
+                    why = why.replace(&to.name, &name);
+                }
+                let chosen = model_there(&all[i], &ask);
                 let not_after_ms = now_ms() + t.answer_wait.as_millis() as i64;
                 let (clone_url, history) = reach(all[i].teammate.is_none(), &clone_url, serving.as_ref());
-                let run = RunTask { origin: origin.clone(), model: model.clone(), job: jobref.clone(), budget: spec.budget, requested_by: f.device(), sending_session: spec.sending_session.clone(), permission_mode: spec.permission_mode, not_after_ms, clone_url, history };
+                let run = RunTask { origin: origin.clone(), model: chosen.clone(), job: jobref.clone(), budget: spec.budget, requested_by: f.device(), sending_session: spec.sending_session.clone(), permission_mode: spec.permission_mode, not_after_ms, clone_url, history };
                 let sent = send(f, &spec, &all[i], &run, t.answer_wait + t.answer_grace);
                 let mut turned = |code: &str, message: String, booked_stays: bool| {
                     if !booked_stays {
@@ -2121,6 +2252,9 @@ impl Placer {
                         if let Some((prev, _, m)) = refused.last() {
                             why = format!("{prev} would not take it ({m})");
                         }
+                        if all[i].teammate.is_none() && spec.exec.is_none() {
+                            *task.account.lock().unwrap_or_else(|e| e.into_inner()) = Some(chosen.instance.clone());
+                        }
                         if let Some(tm) = &all[i].teammate {
                             *task.owner.lock().unwrap_or_else(|e| e.into_inner()) = Some((tm.owner.clone(), team.named_cluster(spec.host.as_ref()).to_string()));
                             *task.notice.lock().unwrap_or_else(|e| e.into_inner()) = lines::counts(&name, team.limit.map(|(n, _)| n), tm.counted);
@@ -2132,7 +2266,7 @@ impl Placer {
                         }
                         let rerun = lost.as_ref().map(|(m, k)| format!("reran on {name} after {m} was lost ({k})"));
                         let loss = match self.outcome(task, &spec, bundle, &name, &to.device, &session_id)? {
-                            Ok(o) => return Ok(Some(Outcome { why, account: model.instance.clone(), rerun, ..o })),
+                            Ok(o) => return Ok(Some(Outcome { why, account: chosen.instance.clone(), rerun, ..o })),
                             Err(loss) => loss,
                         };
                         if let Some((m, k)) = &lost {
@@ -2691,7 +2825,7 @@ mod tests {
     }
 
     fn ask<'a>(model: &'a ModelRef, host: Option<&'a HostPin>) -> Ask<'a> {
-        Ask { origin: ORIGIN, clone_url: "https://github.com/acme/app.git", model, host, needs: &[], task_memory: None }
+        Ask { origin: ORIGIN, clone_url: "https://github.com/acme/app.git", model, exact: false, host, needs: &[], task_memory: None }
     }
 
     /// R-ALLOC-10: a host is a machine's name, any, or an OS filter.
@@ -3183,6 +3317,101 @@ mod tests {
             event(LogBody::TurnCompleted { turn_id: "t".into(), status: TurnStatus::Completed, usage: Usage { output_tokens: 7, ..Usage::default() }, duration_ms: 1, reported_cost_usd: None, reported_tokens: None, error: None, peak_memory_bytes: Some(3 << 30) }),
             event(LogBody::TaskResult { turn_id: "t".into(), transport: Some("art_rslug".into()), key: Some("ab".repeat(32)), against: "snap".into(), denied: vec!["bash: rm -rf".into()], error: None }),
         ]
+    }
+
+    /// A ready Claude Code account `name`, its five-hour window `used`% used
+    /// and, when `limited`, at its limit until `resets`.
+    fn claude(name: &str, used: f64, limited: bool, resets: i64) -> AnnouncedInstance {
+        let status = if limited { LimitState::Limited } else { LimitState::Allowed };
+        let window = gruntas_client::presence::AnnouncedWindow { window: "five_hour".into(), status, used_percent: Some(used), resets_at_ms: Some(resets), seen_at_ms: 0 };
+        AnnouncedInstance { name: name.into(), kind: "claude-code".into(), ready: true, state: "ready".into(), fix: None, models: Vec::new(), limit: None, login: None, windows: vec![window] }
+    }
+
+    fn on(accounts: Vec<AnnouncedInstance>) -> Candidate {
+        let mut c = machine("mac", false);
+        c.announcement.instances = accounts;
+        c
+    }
+
+    /// A18: this machine's default account, missing there, gives way to the
+    /// ready account of its harness with the most usage left; one at its
+    /// limit is skipped, the default itself included; an account of another
+    /// harness never stands in; and one the call named is that or nothing.
+    #[test]
+    fn a18_the_account_is_one_the_machine_has_and_can_use_now() {
+        let later = now_ms() + 3_600_000;
+        let model = ModelRef { instance: "claude:primevise".into(), model: "claude-opus-5-5".into() };
+        let pin = HostPin::Machine("mac".into());
+        let a = ask(&model, Some(&pin));
+        let picked = |c: &Candidate, a: &Ask<'_>| match account(c, a) {
+            Account::Ready(i) => i.name.clone(),
+            other => format!("{other:?}"),
+        };
+        assert_eq!(picked(&on(vec![claude("claude", 76.0, false, later)]), &a), "claude", "missing there: what it has");
+        assert_eq!(picked(&on(vec![claude("claude", 76.0, false, later), claude("claude:work", 20.0, false, later)]), &a), "claude:work", "the most left");
+        assert_eq!(picked(&on(vec![claude("claude", 5.0, false, later), claude("claude:primevise", 80.0, false, later)]), &a), "claude:primevise", "the one asked for, where it can run");
+        let skips = on(vec![claude("claude:primevise", 100.0, true, later), claude("claude", 99.0, false, later)]);
+        assert_eq!(picked(&skips, &a), "claude", "a limited one never, while another is ready");
+        assert_eq!(model_there(&skips, &a), ModelRef { instance: "claude".into(), model: "claude-opus-5-5".into() });
+        assert_eq!(picked(&on(vec![claude("claude", 100.0, true, now_ms() - 1)]), &a), "claude", "a limit that has reset holds nothing");
+        let mut codex = claude("codex", 0.0, false, later);
+        codex.kind = "codex-app-server".into();
+        assert!(ruled_out(&on(vec![codex]), &a).unwrap().contains("has no account claude:primevise"));
+        // Both limited: until the first of them lifts.
+        let shut = on(vec![claude("claude", 100.0, true, later + 60_000), claude("claude:work", 100.0, true, later)]);
+        assert_eq!(account(&shut, &a), Account::Limited(Some(later)));
+        assert_eq!(ruled_out(&shut, &a), Some(format!("mac's accounts are limited until {}", crate::host::clock(later))));
+        // Named: that account, limited or not, and no other.
+        let exact = Ask { exact: true, ..a };
+        assert_eq!(picked(&skips, &exact), "claude:primevise");
+        assert!(ruled_out(&on(vec![claude("claude", 0.0, false, later)]), &exact).unwrap().contains("has no account claude:primevise"));
+    }
+
+    /// A18: what names an account, and what leaves it to the default.
+    #[test]
+    fn a18_only_an_instance_in_the_model_names_the_account() {
+        let resolved = ModelRef { instance: "claude:work".into(), model: "opus".into() };
+        let of = |m: &str| ModelChoice { instance: None, model: Some(m.into()) };
+        assert!(names_account(&of("claude:work/opus"), &resolved) && names_account(&of("claude:work"), &resolved));
+        assert!(names_account(&ModelChoice { instance: Some("claude:work".into()), model: None }, &resolved));
+        assert!(!names_account(&of("opus"), &resolved) && !names_account(&ModelChoice::default(), &resolved));
+    }
+
+    /// A18: placed for real, the `run` carries the target's own account and
+    /// the task says which; with every account there limited, nothing is
+    /// stored or sent, and the refusal says until when; an account the call
+    /// named is sent as named.
+    #[test]
+    fn a18_a_pinned_task_runs_on_the_machines_account_or_is_refused_before_sending() {
+        let later = now_ms() + 3_600_000;
+        let pinned = |model: ModelChoice| TaskSpec { host: Some(HostPin::Machine("mac".into())), model, ..spec() };
+        let bare = || ModelChoice { instance: None, model: None };
+        let with = |accounts: Vec<AnnouncedInstance>| {
+            let mut f = Arc::try_unwrap(announcing(fleet(false, &["mac"], &[("mac", vec![started()])]))).ok().unwrap();
+            f.others[0].announcement.instances = accounts;
+            f.events = Mutex::new(completed_child());
+            Arc::new(f)
+        };
+
+        let f = with(vec![claude("claude", 10.0, false, later)]);
+        let p = placer(&f);
+        let h = p.start(pinned(bare()), Here::Worktree);
+        let Ok(Progress::Done(o)) = p.wait(&h, Duration::from_secs(10)) else { panic!("it ran") };
+        assert_eq!((o.account.as_str(), p.account(&h).as_deref()), ("claude", Some("claude")));
+        assert_eq!(f.sent.lock().unwrap()[0].1.model, ModelRef { instance: "claude".into(), model: "claude-opus-5-5".into() });
+
+        let shut = || vec![claude("claude", 100.0, true, later)];
+        let f = with(shut());
+        let p = placer(&f);
+        let h = p.start(pinned(bare()), Here::Worktree);
+        assert_eq!(p.wait(&h, Duration::from_secs(10)), Err(Failure::Limited { machine: "mac".into(), until: Some(later) }));
+        assert_eq!((f.opened.load(Ordering::SeqCst), f.sent.lock().unwrap().len()), (0, 0), "refused before anything left");
+
+        let f = with(shut());
+        let p = placer(&f);
+        let h = p.start(pinned(ModelChoice { instance: Some("claude".into()), model: None }), Here::Worktree);
+        assert!(matches!(p.wait(&h, Duration::from_secs(10)), Ok(Progress::Done(_))), "named, it is sent");
+        assert_eq!(f.sent.lock().unwrap()[0].1.model.instance, "claude");
     }
 
     fn started() -> Option<HostAnswer> {

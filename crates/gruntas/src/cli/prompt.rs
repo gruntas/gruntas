@@ -57,7 +57,17 @@ pub(super) fn run(ctx: &mut Ctx, positionals: &[String]) -> Result<(), Error> {
     // Placed elsewhere, as gruntas_delegate places a task (R-CLU-16).
     #[cfg(unix)]
     if ctx.f.given.contains("on") {
-        return super::placed::run(ctx, &prompt, budget, flag_mode);
+        // With no flag, the mode this directory's settings start a session
+        // in, as a run here would take it (A17). `default` is not sent: it
+        // would hold back a machine whose own settings let it edit.
+        let home = Some(ctx.env("HOME")).filter(|h| !h.trim().is_empty()).map(std::path::PathBuf::from);
+        let store = trust::Store::new(Some(super::providers::gruntas_dir()?.join(trust::FILE)), home);
+        let permissions = permissions_config(ctx, &config, Arc::new(move |root: &std::path::Path| store.trusts(root)), false);
+        let mode = match flag_mode {
+            Some(m) => Some(m),
+            None => Some(resolve_mode(None, &permissions, &cwd)?.0).filter(|m| *m != PermissionMode::Default),
+        };
+        return super::placed::run(ctx, &prompt, budget, mode);
     }
     #[cfg(not(unix))]
     if ctx.f.given.contains("on") {
@@ -113,7 +123,10 @@ pub(super) fn run(ctx: &mut Ctx, positionals: &[String]) -> Result<(), Error> {
     // vendor it runs.
     let runs_in = session_cwd.clone().unwrap_or_else(|| cwd.clone());
     let trusted = flag_trust || store.trusts(&trust_as.root(&trust::root(&runs_in)));
-    let model = route(ctx, &registry, asked.as_ref(), session_model.as_ref(), &runs_in, trusted)?;
+    let model = match route(ctx, &registry, asked.as_ref(), session_model.as_ref(), &runs_in, trusted) {
+        Err(e) if ctx.f.daemon && e.code() == "none_ready" => servers_choice(ctx, &registry, asked.as_ref()).ok_or(e)?,
+        routed => routed?,
+    };
     let runs_native = model.as_ref().or(session_model.as_ref()).and_then(|m| registry.get(&m.instance).ok()).is_some_and(|i| i.backend.is_none());
     // D4: gruntas runs a turn only in Claude Code or Codex — an instance named
     // here (`--model`, `defaultModel`, a resumed session's) that is neither
@@ -290,6 +303,20 @@ pub(super) fn route(ctx: &Ctx, registry: &Registry, asked: Option<&instances::As
     };
     let listed = agents_config(ctx.io.env).models;
     readiness::route(registry, asked, session_model, &super::providers::credentials_path()?, &probe, &*listed).map(Some).map_err(|e| engine_error(&e.code, &e.message, e.status))
+}
+
+/// What `--daemon` sends when no account reads as ready from this shell
+/// (A17): over ssh, macOS closes the Keychain to the shell and not to the
+/// server, so whether one is ready is the server's to say. With no model
+/// asked, none, which the server routes itself; a bare id, on the one
+/// account that serves it, which the server checks before the turn. None
+/// when several serve it: the refusal stands, and names them.
+fn servers_choice(ctx: &Ctx, registry: &Registry, asked: Option<&instances::Asked>) -> Option<Option<gruntas_harness::protocol::ModelRef>> {
+    let Some(instances::Asked::Bare(id)) = asked else { return Some(None) };
+    let [only] = registry.candidates(Some(id))[..] else { return None };
+    let listed = agents_config(ctx.io.env).models;
+    let model = registry.model_on(only, Some(id), &*listed).ok()?;
+    Some(Some(gruntas_harness::protocol::ModelRef { instance: only.name.clone(), model }))
 }
 
 /// `--permission-mode`, when given.
