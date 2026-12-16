@@ -1042,6 +1042,10 @@ mod delegation {
         if let Some(peak) = o.peak_memory_bytes {
             data["peak_memory_bytes"] = json!(peak);
         }
+        // The name the machine joined with, beside its handle (A20).
+        if let Some(chain) = &o.chain_name {
+            data["chain_name"] = json!(chain);
+        }
         if let Some(rerun) = &o.rerun {
             data["rerun"] = json!(rerun);
         }
@@ -1155,12 +1159,23 @@ mod delegation {
                 if let Some(peak) = o.peak_memory_bytes {
                     data["peak_memory_bytes"] = json!(peak);
                 }
+                // The name the machine joined with, beside its handle (A20).
+                if let Some(chain) = &o.chain_name {
+                    data["chain_name"] = json!(chain);
+                }
                 if let Some(rerun) = &o.rerun {
                     data["rerun"] = json!(rerun);
                 }
                 Ok((text, data))
             }
-            Progress::Running { machine, why, .. } => Ok((format!("Task {} is still running on {machine} ({why}). Call gruntas_collect again to keep waiting.{notice}", h.id), json!({ "status": "running", "task_id": h.id, "machine": machine, "owner": whose }))),
+            Progress::Running { machine, chain_name, why, .. } => {
+                let mut data = json!({ "status": "running", "task_id": h.id, "machine": machine, "owner": whose });
+                // The name the machine joined with, beside its handle (A20).
+                if let Some(chain) = &chain_name {
+                    data["chain_name"] = json!(chain);
+                }
+                Ok((format!("Task {} is still running on {machine} ({why}). Call gruntas_collect again to keep waiting.{notice}", h.id), data))
+            }
             Progress::Waiting { why } => Ok((format!("Task {} is waiting for room: {why}. It is placed as soon as a machine has room, and runs here anyway after {} of waiting. Call gruntas_collect again to keep waiting.{notice}", h.id, minutes(placement::MAX_WAIT)), json!({ "status": "waiting", "task_id": h.id, "waiting_for": why }))),
             Progress::Placing | Progress::Here { .. } => Ok((format!("Task {} is still running: it is still being placed. Call gruntas_collect again to keep waiting.{notice}", h.id), json!({ "status": "running", "task_id": h.id }))),
         };
@@ -1201,7 +1216,7 @@ mod delegation {
         /// is still going, and not after the last; a task placed here or finished ends it.
         #[test]
         fn fl04_a_long_wait_ticks_each_slice_and_stops_when_done() {
-            let running = || Progress::Running { machine: "mac-mini".into(), child: "c".into(), why: "w".into() };
+            let running = || Progress::Running { machine: "mac-mini".into(), chain_name: None, child: "c".into(), why: "w".into() };
             // How many slices fit depends on how far each sleep overshoots
             // (a busy macOS runner's 10 ms sleep has taken over 50), so this
             // holds to what does not: a tick after every slice but the last,

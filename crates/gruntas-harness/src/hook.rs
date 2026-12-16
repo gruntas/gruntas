@@ -29,7 +29,10 @@
 //! work; the turn's end (`Stop`) asks it whether that work went unreported
 //! and, when it did, answers with a one-line reminder to call
 //! `gruntas_report` (SL03, D2): a `block` the agent reads, never two in a
-//! row (`stop_hook_active`).
+//! row (`stop_hook_active`), and never in a session without that tool
+//! (`NO_REPORT_TOOL`: the `claude -p` children gruntas starts, a delegated
+//! task's among them), whose last answer would otherwise be about a tool it
+//! could not call.
 //!
 //! `PermissionRequest` makes the session input-required, and any later
 //! event clears that (SL04, `daemon::tasks`); a tool call's start off the
@@ -266,13 +269,19 @@ pub fn to_activity(harness: PluginHarness, event: &HookEvent, ctx: &Context) -> 
 /// gives an MCP server's tool (`mcp__plugin_gruntas_gruntas__gruntas_report`).
 /// Any separator before it counts (`__`, `.`, `/`), but not a longer name
 /// that ends the same way.
-fn reports(tool_name: &str) -> bool {
+pub(crate) fn reports(tool_name: &str) -> bool {
     tool_name.strip_suffix("gruntas_report").is_some_and(|before| before.is_empty() || ["__", ".", "/"].iter().any(|sep| before.ends_with(sep)))
 }
 
 /// The one line a turn's end answers when the session did work it has not
 /// reported (D2).
 pub const REMINDER: &str = "gruntas: you did work since your last status report. If you reached a milestone, call gruntas_report (state and a one-line summary) now; otherwise stop.";
+
+/// Set, to anything, in the environment of a session that has no
+/// `gruntas_report` (A21): gruntas sets it on the Claude Code processes it
+/// starts itself, whose only MCP server is its bridge (`claude::Proc`), and
+/// their hooks inherit it. Such a session is never reminded to report.
+pub const NO_REPORT_TOOL: &str = "GRUNTAS_NO_REPORT_TOOL";
 
 /// The Stop answer that hands `REMINDER` to the agent: Claude Code's and
 /// Codex's `block`, whose reason the agent reads before it stops.
@@ -693,7 +702,8 @@ pub fn run_holding(args: &[String], stdin: impl Read, env: &dyn Fn(&str) -> Stri
         // the last (`stop_hook_active`), unless a person's answer replaced
         // a rule answer since, which the daemon hands once (the
         // assistant's D10).
-        Ok(a) if !active || a.renewed => (block(a.report_due, &a.answered), None),
+        // A session without the report tool is not asked to call it.
+        Ok(a) if !active || a.renewed => (block(a.report_due && env(NO_REPORT_TOOL).is_empty(), &a.answered), None),
         Ok(_) => (None, None),
         Err(e) => (None, Some(format!("{event}: {e}"))),
     }

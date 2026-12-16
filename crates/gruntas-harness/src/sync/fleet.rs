@@ -254,7 +254,7 @@ impl Fleet for Registry {
             bookable_memory,
             ..Default::default()
         };
-        super::placement::Candidate { announcement, online: true, here: true, placed_recently: 0, teammate: None }
+        super::placement::Candidate { announcement, online: true, here: true, placed_recently: 0, teammate: None, chain_name: None }
     }
 
     fn others(&self) -> Result<Vec<super::placement::Candidate>, String> {
@@ -271,7 +271,7 @@ impl Fleet for Registry {
             .filter_map(|p| {
                 let from = DeviceId::parse(&p.device)?;
                 let announcement = presence::open(&p.sealed, &from, &a.keys, &a.chain).ok()?;
-                Some(super::placement::Candidate { announcement, online: p.online, here: false, placed_recently: 0, teammate: None })
+                Some(super::placement::Candidate { announcement, online: p.online, here: false, placed_recently: 0, teammate: None, chain_name: None })
             })
             .collect())
     }
@@ -295,6 +295,12 @@ impl Fleet for Registry {
         let status = super::tailscale::status(&super::tailscale::socket(&env)).ok().filter(super::tailscale::Status::running);
         let store = super::records::Registry(&a.api);
         Some(super::machine_names::Named::read(&store, &user, &a.keys, &a.chain, &self.me(), home, status.as_ref()))
+    }
+
+    fn shown(&self) -> Option<super::machine_names::Named> {
+        let home = self.home.as_deref()?;
+        let user = self.announcer.api.user_id().ok()?;
+        Some(super::machine_names::Named::kept(home, &user, &self.announcer.chain, &self.me(), None))
     }
 
     fn repository(&self, cwd: &Path) -> Option<(String, String)> {
