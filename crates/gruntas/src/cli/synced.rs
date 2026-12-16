@@ -321,7 +321,9 @@ fn machines_or_one(ctx: &mut Ctx, only: Option<&str>) -> Result<(), Error> {
             } else {
                 looks_of(a, *online, wakes[i].as_ref(), now, this_version)
             };
-            if let Some(fix) = ready[i].as_ref().filter(|r| *r != "ready" && !h.silent() && *online) {
+            // Taking no work says why once: not again as "can't take work here".
+            let refusing = r.is_some_and(|r| r.not_accepting().is_some());
+            if let Some(fix) = ready[i].as_ref().filter(|r| *r != "ready" && !h.silent() && *online && !refusing) {
                 looks.push(format!("can't take work here: {}", super::sync::printable(fix)));
             }
             let mut detail: Vec<(String, String)> = Vec::new();
@@ -361,8 +363,8 @@ fn machines_or_one(ctx: &mut Ctx, only: Option<&str>) -> Result<(), Error> {
                 slots: c.map(|c| (u64::from(c.agent_slots.in_use), u64::from(c.agent_slots.total))),
                 load: c.map(|c| c.load_1m / f64::from(c.cores.max(1))),
                 free: c.map(|c| c.free_memory),
-                ready: r.map_or(0, |r| r.instances.iter().filter(|i| i.ready).count()),
-                not_ready: r.map_or(0, |r| r.instances.iter().filter(|i| !i.ready).count()),
+                ready: r.filter(|_| c.is_some()).map_or(0, |r| r.instances.iter().filter(|i| i.ready).count()),
+                not_ready: r.filter(|_| c.is_some()).map_or(0, |r| r.instances.iter().filter(|i| !i.ready).count()),
                 looks,
                 detail,
             }
@@ -486,7 +488,8 @@ fn detail_of(a: Option<&gruntas_harness::sync::hosts::Announced>, now: jiff::Tim
     let r = &a.announcement;
     detail.push(("Seen".into(), if a.online { "now".into() } else { ago(&a.updated_at, now) }));
     detail.push(("Version".into(), super::sync::printable(&r.version)));
-    if let Some(c) = &r.capacity {
+    // An offline machine's figures are as it last said them: not shown.
+    if let Some(c) = r.capacity.as_ref().filter(|_| a.online) {
         detail.push(("Load".into(), format!("{:.2} a core, {} cores", c.load_1m / f64::from(c.cores.max(1)), c.cores)));
         detail.push(("Free".into(), crate::output::human_bytes(i64::try_from(c.free_memory).unwrap_or(i64::MAX))));
         detail.push(("Sessions".into(), format!("{} of {} slots", c.agent_slots.in_use, c.agent_slots.total)));

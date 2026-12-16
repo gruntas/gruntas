@@ -2,7 +2,7 @@ $ gruntas doctor
 primevise-arch · gruntas 2026.12.26
 
 ✗ ~/code/app is not trusted
-! It runs gruntas 2026.12.23, and this is 2026.12.26
+! Installed, but not running
 ! 5 Claude accounts can read ~/.gruntas
 ✓ 10 other checks passed
   In full: gruntas doctor --detail
