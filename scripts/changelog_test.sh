@@ -48,6 +48,23 @@ if "$sh" check 2>/dev/null; then fail "bad slug passed"; fi
 fresh; frag x.md '- **x.**'
 if "$sh" check 2>/dev/null; then fail "missing type passed"; fi
 
+# a heading inside an entry cannot forge the security marker or a version section
+fresh; frag x.fixed.md $'- **x.**\n\n### Security\n\n- smuggled'
+if "$sh" check 2>/dev/null; then fail "heading in an entry passed"; fi
+fresh; frag x.fixed.md $'- **x.**\n## [9.9.9] - fake'
+if "$sh" check 2>/dev/null; then fail "version heading in an entry passed"; fi
+
+# a hidden fragment or a symlink is seen by release-check, not skipped
+fresh; frag .x.fixed.md '- **x.**'
+if "$sh" release-check 2>/dev/null; then fail "dotfile fragment passed"; fi
+fresh; ln -s /etc/hostname "$CHANGELOG_FRAGMENTS/x.fixed.md"
+if "$sh" release-check 2>/dev/null; then fail "symlink fragment passed"; fi
+
+# Unreleased as the only section still gets the release, and nothing is lost
+fresh; printf '# Changelog\n\n## [Unreleased]\n' > "$CHANGELOG_FILE"; frag x.fixed.md '- **x.**'
+"$sh" assemble 2026.12.2 2026-12-02
+grep -q '^## \[2026.12.2\]' "$CHANGELOG_FILE" || fail "section lost when Unreleased is last"
+
 # a fragment left over fails the release check, and a valid one passes check
 fresh; frag x.fixed.md '- **x.**'
 "$sh" check || fail "valid fragment failed check"

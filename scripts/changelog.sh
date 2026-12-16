@@ -9,7 +9,8 @@
 #                                              section, in Keep a Changelog's order, and are deleted
 #
 # `### Security` is what scripts/dist.sh reads as "a security release", so the
-# `security` type is the only way to produce that heading.
+# `security` type is the only way to produce that heading: check refuses an
+# entry with a heading line of its own.
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -20,28 +21,40 @@ log=${CHANGELOG_FILE:-CHANGELOG.md}
 types=("added:Added" "changed:Changed" "deprecated:Deprecated" "removed:Removed" "fixed:Fixed" "security:Security" "breaking-change:Breaking change")
 
 fragments() {
-  find "$dir" -maxdepth 1 -type f ! -name README.md ! -name '.*' | LC_ALL=C sort
+  # Everything but the README, so a dotfile, a symlink or a directory is
+  # listed too and check refuses it rather than leaving it unseen.
+  find "$dir" -mindepth 1 -maxdepth 1 ! -name README.md | LC_ALL=C sort
 }
 
+# Names go through %q, so a newline or "::" in one cannot forge a workflow command.
 check() {
-  local bad=0 f n t e known
+  local bad=0 f n q t e known
   while IFS= read -r f; do
     [ -n "$f" ] || continue
     n=${f##*/}
-    if [[ ! "$n" =~ ^[a-z0-9][a-z0-9-]*\.([a-z-]+)\.md$ ]]; then
-      echo "::error file=$f::$n is not <slug>.<type>.md (slug: lowercase letters, digits, dashes)" >&2
+    printf -v q '%q' "$n"
+    if [ ! -f "$f" ] || [ -L "$f" ]; then
+      echo "::error::$q is not a regular file" >&2
       bad=1
-      continue
-    fi
-    t=${BASH_REMATCH[1]}
-    known=0
-    for e in "${types[@]}"; do [ "${e%%:*}" = "$t" ] && known=1; done
-    if [ $known = 0 ]; then
-      echo "::error file=$f::unknown changelog type '$t' in $n; want one of: $(printf '%s ' "${types[@]%%:*}")" >&2
+    elif [[ ! "$n" =~ ^[a-z0-9][a-z0-9-]*\.([a-z-]+)\.md$ ]]; then
+      echo "::error::$q is not <slug>.<type>.md (slug: lowercase letters, digits, dashes)" >&2
       bad=1
-    elif ! grep -q '[^[:space:]]' "$f"; then
-      echo "::error file=$f::$n is empty" >&2
-      bad=1
+    else
+      t=${BASH_REMATCH[1]}
+      known=0
+      for e in "${types[@]}"; do [ "${e%%:*}" = "$t" ] && known=1; done
+      if [ $known = 0 ]; then
+        echo "::error::unknown changelog type '$t' in $q; want one of: $(printf '%s ' "${types[@]%%:*}")" >&2
+        bad=1
+      elif ! grep -q '[^[:space:]]' "$f"; then
+        echo "::error::$q is empty" >&2
+        bad=1
+      elif grep -q '^[[:space:]]*#' "$f"; then
+        # A heading here could forge `### Security`, which dist.sh signs as the
+        # security marker, or open a fake version section.
+        echo "::error::$q has a line starting with #; headings come from the type, not the entry" >&2
+        bad=1
+      fi
     fi
   done < <(fragments)
   return $bad
@@ -50,7 +63,7 @@ check() {
 release_check() {
   check
   if [ -n "$(fragments)" ]; then
-    echo "::error::changelog fragments left after assembly; run scripts/changelog.sh assemble: $(fragments | tr '\n' ' ')" >&2
+    echo "::error::changelog fragments left after assembly; run scripts/changelog.sh assemble: $(fragments | tr '\n' ' ' | sed 's/::/: :/g')" >&2
     return 1
   fi
 }
@@ -87,7 +100,9 @@ assemble() {
     /^## \[Unreleased\]/ { print; u = 1; next }
     u && /^## \[/ { while ((getline l < sect) > 0) print l; print ""; u = 0 }
     { print }
+    END { if (u) { while ((getline l < sect) > 0) print l } }
   ' "$log" > "$tmp"
+  grep -q "^## \\[$version\\]" "$tmp" || { echo "no [Unreleased] section in $log" >&2; rm -f "$sect" "$tmp"; exit 1; }
   cat "$tmp" > "$log"
   rm -f "$sect" "$tmp"
   while IFS= read -r f; do rm -f "$f"; done < <(fragments)
