@@ -1563,14 +1563,28 @@ impl net::Transport for Quiet {
 
     fn await_input(&mut self, timeout: net::NextTimeout) -> Result<bool, ureq::Error> {
         let (timeout, held) = self.held(timeout);
+        let (reason, started) = (timeout.reason, std::time::Instant::now());
+        let mut next = timeout;
         loop {
             // A read a signal broke into (a daemon's child exiting delivers
             // SIGCHLD) took nothing and is read again: with a read timeout
-            // set the kernel never restarts it, and ureq's transport makes
-            // one `read` and says EINTR, which read as an unreachable
-            // registry (DC01). A write is `write_all`, which already retries.
-            match self.inner.await_input(timeout) {
-                Err(ureq::Error::Io(e)) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            // set the kernel never restarts it, and ureq's plain-TCP
+            // transport makes one `read` and says EINTR, which read as an
+            // unreachable registry (DC01). Again within what is left of the
+            // timeout, so signals never stretch the quiet limit. A write is
+            // `write_all`, and rustls's reads, which already retry.
+            match self.inner.await_input(next) {
+                Err(ureq::Error::Io(e)) if e.kind() == std::io::ErrorKind::Interrupted => {
+                    if let net::time::Duration::Exact(after) = timeout.after {
+                        let left = after.saturating_sub(started.elapsed());
+                        if left.is_zero() {
+                            return Err(quiet_or(ureq::Error::Timeout(reason), held));
+                        }
+                        next = net::NextTimeout { after: net::time::Duration::Exact(left), reason };
+                    } else {
+                        next = net::NextTimeout { after: net::time::Duration::NotHappening, reason };
+                    }
+                }
                 r => return r.map_err(|e| quiet_or(e, held)),
             }
         }
@@ -1626,6 +1640,11 @@ mod tests {
         let timeout = || net::NextTimeout { after: net::time::Duration::Exact(Duration::from_secs(5)), reason: ureq::Timeout::Global };
         let mut q = quiet(std::io::ErrorKind::Interrupted, 3);
         assert!(net::Transport::await_input(&mut q, timeout()).unwrap(), "input after three interruptions");
+        // Interrupted without end, it still stalls once the quiet limit
+        // has passed, as a silent registry does (R-REG-1).
+        let mut q = Quiet { inner: Box::new(Failing { buffers: net::LazyBuffers::new(64, 64), kind: std::io::ErrorKind::Interrupted, failing: usize::MAX, reads: 0 }), quiet: Duration::from_millis(50) };
+        let e = net::Transport::await_input(&mut q, timeout()).unwrap_err();
+        assert!(matches!(&e, ureq::Error::Other(o) if o.is::<Stalled>()), "{e:?}");
         let mut q = quiet(std::io::ErrorKind::ConnectionReset, 1);
         let e = net::Transport::await_input(&mut q, timeout()).unwrap_err();
         assert!(matches!(&e, ureq::Error::Io(io) if io.kind() == std::io::ErrorKind::ConnectionReset), "{e:?}");
