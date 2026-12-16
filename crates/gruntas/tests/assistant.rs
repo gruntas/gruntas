@@ -1189,6 +1189,10 @@ mod as15 {
                 ("GRUNTAS_TOKEN".into(), device_list::key(TOKEN, ["desk", "laptop", "gone"][i])),
                 ("GRUNTAS_RELAY_URL".into(), "ws://127.0.0.1:9".into()),
                 ("GRUNTAS_TAILSCALE_SOCKET".into(), h.run.join("no-tailscaled.sock").display().to_string()),
+                // The day the requests are counted in, the test's `today` too:
+                // a `TZ` of the runner's, which the cleared environment
+                // drops, would put the test and the machines on two days.
+                ("TZ".into(), "UTC".into()),
             ]
         }
 
@@ -1238,7 +1242,13 @@ mod as15 {
             let env: std::collections::HashMap<String, String> = self.env(i).into_iter().collect();
             let socket = gruntas_harness::daemon::socket(&|k| env.get(k).cloned().unwrap_or_default()).unwrap();
             let reg = Registration { session_id: SESSION.into(), harness: PluginHarness::Claude, harness_pid: Some(std::process::id()), config_home: None, cwd: Some(self.homes[i].home.display().to_string()), repository: None, transcript_path: None, attendance };
-            gruntas_harness::hook::send(&socket, &self.homes[i].home.display().to_string(), "test", Activity::Register(reg)).unwrap();
+            gruntas_harness::hook::send(&socket, &self.homes[i].home.display().to_string(), "test", Activity::Register(reg.clone())).unwrap();
+            // The daemon answers a registration before its registry file is
+            // written (off its loop, `registry_changed`), and `assistant ask`
+            // reads that file: a hook registers long before the person types
+            // `/gruntas`, so wait, as that time would, for the file to say it.
+            let dir = gruntas_harness::daemon::dir(&|k| env.get(k).cloned().unwrap_or_default()).unwrap();
+            self.until(&format!("the session registered on machine {i} as {attendance:?}"), i, || gruntas_harness::daemon::registry::Registry::read(&dir).get(SESSION) == Some(&reg));
         }
 
         /// An open decision in the desk's lists.
@@ -1255,6 +1265,15 @@ mod as15 {
             })
             .unwrap()
             .unwrap();
+        }
+
+        /// Waits until machine `i`'s lists hold the desk's decision: the
+        /// desk's own, or the store's copy another machine took up.
+        pub fn holds_decision(&self, i: usize) {
+            use gruntas_client::host_command::ListsQuery;
+            let env: std::collections::HashMap<String, String> = self.env(i).into_iter().collect();
+            let dir = gruntas_harness::daemon::dir(&|k| env.get(k).cloned().unwrap_or_default()).unwrap();
+            self.until(&format!("machine {i} holds the decision"), i, || gruntas_harness::daemon::lists::read_page(&dir, &ListsQuery::default(), jiff::Timestamp::now()).is_ok_and(|p| p.decisions.iter().any(|d| d.id == DECISION)));
         }
 
         fn keeper(&self, i: usize, change: impl FnOnce(&mut Keeper, &Registry<'_>, &Reader<'_>, &gruntas_client::e2e::SigningKey)) {
@@ -1330,6 +1349,10 @@ fn as15_gruntas_brief_me_on_another_machine_returns_a_brief_from_the_designated_
     w.serve(LAPTOP);
     w.designate(DESK, Some(Default::default()));
     w.session(LAPTOP, None);
+    // The laptop holds the store's copy of the desk's list before the ask,
+    // so its answer repeats the decision every time, not only when its
+    // sync wins the race: the brief still numbers it once.
+    w.holds_decision(LAPTOP);
 
     let (code, out, err) = w.run(LAPTOP, &["assistant", "ask", "brief", "me", "--format", "human"]);
     assert_eq!(code, 0, "{out}{err}\n{}", w.logs(DESK));
@@ -1347,8 +1370,8 @@ fn as15_gruntas_brief_me_on_another_machine_returns_a_brief_from_the_designated_
     assert!(log.contains("This is the brief run.") && log.contains("Merge billing now?"), "{log}");
 
     // JSON says which brief.
-    let (code, out, _) = w.run(LAPTOP, &["assistant", "ask", "brief", "--json"]);
-    assert_eq!(code, 0, "{out}");
+    let (code, out, err) = w.run(LAPTOP, &["assistant", "ask", "brief", "--json"]);
+    assert_eq!(code, 0, "{out}{err}\n{}", w.logs(DESK));
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(v["data"]["machine"], "desk");
     assert_eq!(v["data"]["brief"].as_str(), w.notebook().briefs.last().map(|b| b.id.as_str()));
@@ -1415,7 +1438,7 @@ fn as15_an_unattended_request_and_the_31st_in_a_day_are_refused() {
     let mut w = World::new("refused", "say nothing");
     w.serve(DESK);
     w.serve(LAPTOP);
-    let today = gruntas_harness::assistant::caps::day(jiff::Timestamp::now(), &jiff::tz::TimeZone::system());
+    let today = gruntas_harness::assistant::caps::day(jiff::Timestamp::now(), &jiff::tz::TimeZone::UTC);
     w.designate(DESK, Some(Notebook { caps: CapCounters { day: today, requests: 29, ..CapCounters::default() }, ..Notebook::default() }));
 
     // Not from a session at all (a script), nor from an unattended one.

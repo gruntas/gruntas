@@ -615,7 +615,13 @@ fn no_link_outlives_a_call(r: &Repo, scope: &Scope) {
     // there: each one planted is gone after the call, which says so.
     let victim = r.base.join("victim");
     std::fs::write(&victim, "mine\n").unwrap();
-    for at in [c.join("worktrees/abcd1234/logs/HEAD"), c.join("logs/refs/heads/gruntas/abcd1234"), c.join("refs/heads/gruntas/evil"), c.join("objects/ee"), c.join("objects/pack/evil.pack")] {
+    // A fan-out directory git has not made yet, where it would make one for
+    // an object whose hash starts so: which ones exist depends on the hashes of the
+    // commits made so far, which carry the time, so a fixed name was at
+    // times one already there — and `rm` of a directory fails before any
+    // link is planted.
+    let fan_out = (0..=255u8).map(|b| c.join("objects").join(format!("{b:02x}"))).find(|d| std::fs::symlink_metadata(d).is_err()).expect("a fan-out directory git has not made");
+    for at in [c.join("worktrees/abcd1234/logs/HEAD"), c.join("logs/refs/heads/gruntas/abcd1234"), c.join("refs/heads/gruntas/evil"), fan_out, c.join("objects/pack/evil.pack")] {
         let (out, err) = bash(&r.wt, scope, &format!("rm -f '{0}' && ln -s '{1}' '{0}'", at.display(), victim.display()));
         assert!(err && out.contains("the sandbox removed") && std::fs::symlink_metadata(&at).is_err(), "{}: {out}", at.display());
     }

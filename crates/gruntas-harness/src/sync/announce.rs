@@ -95,6 +95,10 @@ pub const FRESH_EVERY: Duration = super::host::LIST_EVERY;
 /// nothing, as a release whose server is silent would (D16).
 pub const SILENT_VERSION: &str = "GRUNTAS_TEST_SILENT_VERSION";
 
+/// The variable a debug build's test sets to `idle` for a machine whose
+/// load and memory read as room whatever the runner is doing (`capacity`).
+pub const IDLE_ROOM: &str = "GRUNTAS_TEST_ROOM";
+
 /// How soon a tick is tried again when the daemon did not answer: one
 /// starting has not bound its socket yet.
 const DAEMON_WAIT: Duration = Duration::from_secs(1);
@@ -282,13 +286,22 @@ pub(crate) fn tests_instance(name: &str) -> AnnouncedInstance {
 /// on the person, as the daemon whose directory is `daemon` keeps them,
 /// each counted once: a session under a slot's holder is the slot's.
 /// Ready and quiet sessions hold none.
+///
+/// A debug build's tests pin the OS's readings with `GRUNTAS_TEST_ROOM=idle`
+/// (`IDLE_ROOM`), as `GRUNTAS_TEST_POWER` pins the power: no load, plenty
+/// of memory and none of it under pressure. Two test machines share one
+/// runner, whose load a full test run can push past its cores, and a
+/// test that hands a task to the one with room must not wait on that
+/// (R-ALLOC-1, slice 10). The slots are still read: they are the test's.
+/// A release build reads the machine alone.
 pub fn capacity(builds: &crate::slots::Pool, agents: &crate::slots::Pool, daemon: Option<&Path>) -> presence::Capacity {
     let running = crate::builds::RUNNING.lock().unwrap_or_else(|e| e.into_inner()).count(Instant::now());
+    let idle = cfg!(debug_assertions) && std::env::var(IDLE_ROOM).is_ok_and(|v| v == "idle");
     presence::Capacity {
         cores: u32::try_from(crate::builds::cores()).unwrap_or(u32::MAX).max(1),
-        load_1m: load_1m(),
-        free_memory: crate::builds::available_memory().unwrap_or(0),
-        memory_pressure: crate::builds::memory_pressure(),
+        load_1m: if idle { 0.0 } else { load_1m() },
+        free_memory: if idle { 16 << 30 } else { crate::builds::available_memory().unwrap_or(0) },
+        memory_pressure: if idle { None } else { crate::builds::memory_pressure() },
         build_slots: slots(builds.size(), builds.in_use().ok(), running),
         agent_slots: slots(agents.size(), agents.in_use().ok(), sessions_in_use(agents, daemon)),
     }

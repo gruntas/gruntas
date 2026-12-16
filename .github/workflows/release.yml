@@ -483,6 +483,37 @@ jobs:
           name: signatures
           path: dist
 
+      - name: Set up Node
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+
+      # Reads the binaries the build above wrote out of dist/, so the npm
+      # packages carry the same bytes the checksums cover.
+      - name: Assemble the npm packages
+        run: node npm/build.mjs
+
+      # Trusted publishing (publishing through the OIDC token above, no stored
+      # secret) needs npm 11.5.1 or later; Node 22 ships 10. Pinned, like the
+      # actions here.
+      - name: Install an npm that supports trusted publishing
+        run: npm install -g npm@11.21.3
+
+      # Before anything is published, ask npm whether it will take every
+      # package still to publish: a trusted publisher naming this workflow, or
+      # a token `npm whoami` accepts (DC05). v2026.12.26 and v2026.12.27 found
+      # out on the first `npm publish` (E404 on the token that had published
+      # v2026.12.25), with their GitHub releases already out and marked latest.
+      # `whoami` catches an expired or revoked token only; a trusted publisher
+      # on every package is what makes this check exact.
+      # A refusal here fails the job with nothing published; fix the
+      # credential (see "Publish to npm" below) and re-run.
+      - name: Check npm will take the packages
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: node npm/publish.mjs --check
+
       # A tag like v0.1.0-rc1 becomes a GitHub pre-release, and npm publishes
       # it under the `next` dist-tag rather than `latest`. Re-running on a tag
       # whose release already exists replaces its assets, so a half-finished
@@ -560,23 +591,6 @@ jobs:
             gh release create "$tag" "${assets[@]}" --title "$tag" --notes-file release-notes.md --verify-tag "${prerelease[@]}"
           fi
 
-      - name: Set up Node
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: 22
-          registry-url: https://registry.npmjs.org
-
-      # Reads the binaries the build above wrote out of dist/, so the npm
-      # packages carry the same bytes the checksums cover.
-      - name: Assemble the npm packages
-        run: node npm/build.mjs
-
-      # Trusted publishing (publishing through the OIDC token above, no stored
-      # secret) needs npm 11.5.1 or later; Node 22 ships 10. Pinned, like the
-      # actions here.
-      - name: Install an npm that supports trusted publishing
-        run: npm install -g npm@11.21.3
-
       # With NPM_TOKEN set, npm/publish.mjs publishes with it; without, through
       # trusted publishing; with neither it fails the step. Provenance either
       # way: npm records, from the OIDC token above, which workflow at which
@@ -591,7 +605,8 @@ jobs:
       #      repository gruntas, workflow release.yml, environment release.
       #   2. Delete the NPM_TOKEN repo secret, and revoke the token on npmjs.com.
       # The next release publishes through OIDC; a package missing step 1 fails
-      # the step and names itself.
+      # "Check npm will take the packages" above and names itself, before the
+      # GitHub release is made.
       #
       # @gruntas/pi is staged and held back (manifest.json's `held`) until it
       # has a trusted publisher. A trusted publisher needs the package to
