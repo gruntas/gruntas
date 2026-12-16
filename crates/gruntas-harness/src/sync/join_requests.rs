@@ -3,7 +3,7 @@
 //! workspace join`, which asks the registry for a code; each of the
 //! owner's and admins' hosts reads the request in its presence refresh
 //! (`announce`), and one of them opens the invite pairing and shows its
-//! code: `<person> (<email>) wants to join <workspace> — tell them: <code>`.
+//! code: `<person> (<email>) wants to join <workspace>. Tell them: <code>`.
 //! The registry's one-pairing-per-invitee rule decides which; the others'
 //! open is `pairing_open`, and they leave it be.
 //!

@@ -1475,8 +1475,10 @@ fn teammate_code_on_every_admin_machine() {
         assert!(Instant::now() < deadline, "the laptop showed no code");
         std::thread::sleep(Duration::from_millis(20));
     };
-    notified(&desk, &line);
-    let code = line.rsplit_once(" — tell them: ").unwrap().1.to_string();
+    // The screen's line is the harness's, the notification gruntas-core's.
+    let notice = line.replace(" — tell them: ", ". Tell them: ");
+    notified(&desk, &notice);
+    let code = line.rsplit_once(": ").unwrap().1.to_string();
 
     // Held sealed, for the desk alone.
     let held: serde_json::Value = serde_json::from_str(&stand_in(&r, "GET", "/_pairing_codes", "")).unwrap();
@@ -1492,7 +1494,7 @@ fn teammate_code_on_every_admin_machine() {
     assert!(out.status.success(), "{}", said(&out));
     stop.store(true, std::sync::atomic::Ordering::SeqCst);
     host.join().unwrap();
-    assert_eq!(desk.notifications(), [line], "once");
+    assert_eq!(desk.notifications(), [notice], "once");
 }
 
 /// A person's first machine, set up as `gruntas sync init` does, under
@@ -1526,7 +1528,7 @@ fn person_machine(name: &str, api: &str, token: &str) -> Sandbox {
 /// end screen says whom to ask; a code as an argument is refused with the
 /// stdin form; `gruntas workspace join` asks, the admin's running server
 /// opens the invite pairing and notifies `<person> (<email>) wants to join
-/// <workspace> — tell them: <code>`, and the code piped in joins the list.
+/// <workspace>. Tell them: <code>`, and the code piped in joins the list.
 #[test]
 fn teammate_join_line() {
     use gruntas_harness::sync::join_requests::{Admin, Joins};
