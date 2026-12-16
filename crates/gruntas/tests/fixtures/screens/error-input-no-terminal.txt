@@ -1,6 +1,6 @@
-$ gruntas run claude
+$ gruntas __input pick
 ✗ Which account should this run on?
   No terminal to ask in
 
 → Name it:
-    gruntas run claude --account claude:herder
+    gruntas __input pick --account claude:herder

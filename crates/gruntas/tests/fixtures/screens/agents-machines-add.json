@@ -21,13 +21,27 @@
     "version",
     "agents"
   ],
-  "questions": [],
+  "questions": [
+    {
+      "id": "host",
+      "kind": "text",
+      "message": "Which machine should be added?",
+      "safe_to_default": false,
+      "flag": "<host>",
+      "answered_by": "flag"
+    }
+  ],
   "notes": [
     "With a host it installs over ssh, from a person's terminal or an attended agent session.",
-    "With no host it shows a code for the new machine, and needs a person at a terminal.",
+    "With no host, an attended agent is asked for one (needs_answer); at a terminal it shows a code for the new machine.",
     "Never type a code you were not given by the person."
   ],
   "errors": [
+    {
+      "error": "needs_answer",
+      "retryable": false,
+      "exit": 1
+    },
     {
       "error": "needs_a_person",
       "retryable": false,

@@ -199,11 +199,13 @@ $ gruntas help agents --format human
 stdout:
 gruntas help agents: Driving gruntas from an AI agent or a script
 
-The terminal decides. When stdout is not a terminal, every command answers
-with one JSON envelope, on stdout when it worked and on stderr when it
-failed, and never asks a question. At a terminal a person gets the screens.
-Running under Claude Code, Codex or pi changes nothing. --json asks for the
-envelope at a terminal too, --format human for the screens, --quiet drops the
+Stdout decides the format. When it is not a terminal, commands answer with
+one JSON envelope, on stdout when they worked and on stderr when they
+failed. Help, --version, setup, server logs and a few that only say what
+they did print text; gruntas help --json marks them no_json. Pass --json to
+be sure. Stdin and stderr decide whether a question can be asked: with
+either not a terminal, none is. Running under Claude Code, Codex or pi
+changes nothing. --format human asks for the screens, --quiet drops the
 envelope for the bare record, and --jq filters it with no jq binary needed.
 
   {"ok": true, "data": {…}, "summary": "…", "breadcrumbs": [{…}]}
@@ -212,15 +214,16 @@ envelope for the bare record, and --jq filters it with no jq binary needed.
     "fix": "…", "retryable": false}}
 
 Every error carries message (the line a person reads), and fix_command: a
-command to run as it is, or null when none is known. fix stays, and for a
-rewritten error it now holds the command, not a sentence.
+command to run as it is, or null when none is. Run only fix_command. fix
+stays: it holds the command when there is one, else what to do, in words.
 
 A question gruntas would ask is answered by its flag, then the flag's
 environment variable, then a default where that is safe. With none of
-those, the command fails needs_answer: question names the flag that answers
-it, with its kind, message, default and choices. Run fix_command, or the
-command again with that flag. Questions that change who can read the
-person's sessions need the person at a terminal and take no flag.
+those it fails needs_answer: question names the flag that answers it, with
+its kind, message, default and choices (some commands still fail
+bad_argument or missing_argument naming the flag). A question about who can
+read the person's sessions takes no flag and fails confirmation_required
+off a terminal: ask the person to run it.
 
 gruntas <command> --agents prints how to drive a command as JSON, and runs
 nothing: usage, arguments, flags, its questions and what answers each,

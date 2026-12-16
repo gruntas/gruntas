@@ -80,14 +80,14 @@ breaking changes may affect it without notice.
 
 ### Changed
 
-- **For agents: the terminal decides, and a question is data.** Off a
-  terminal every command answers in JSON and never asks; under Claude
-  Code, Codex or pi nothing else changes. A question it needs answered
+- **For agents: the terminal decides, and a question is data.** Piped,
+  commands answer in JSON, and with stdin or stderr not a terminal nothing
+  asks; under Claude Code, Codex or pi nothing else changes. A question it needs answered
   fails `needs_answer`, with the question and the flag that answers it:
-  `gruntas machines add` with no address, off a terminal, now asks for
-  one. Every error carries
+  `gruntas machines add` with no address, from an attended agent, now asks
+  for one. Every error carries
   `message` and `fix_command`. **`fix` values changed**: for a rewritten
-  error `fix` holds its command rather than a sentence, and other error
+  error `fix` holds its command when there is one, and other error
   and doctor texts lost their em dashes and backticks. `gruntas help
   agents`, the plugin's skill and the README describe the contract.
 

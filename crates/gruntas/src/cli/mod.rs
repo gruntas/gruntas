@@ -25,7 +25,7 @@ pub mod help;
 mod budget;
 pub(crate) mod journey;
 pub(crate) mod input;
-mod briefs;
+pub(crate) mod briefs;
 #[cfg(feature = "harness")]
 pub(crate) mod origin;
 #[cfg(feature = "harness")]
@@ -692,11 +692,12 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         #[cfg(all(feature = "harness", unix))]
         ["server", "restart"] => server::restart(ctx),
         #[cfg(all(feature = "harness", unix))]
-        ["machines" | "devices", "add"] if !input::terminal(ctx) && !ctx.f.code_stdin && ctx.env("GRUNTAS_TEST_UNATTENDED_DEVICE_APPROVAL") != "1" => Err(output::problem::Problem::needs_answer(
-            output::problem::Question::text("host", "Which machine should be added? Its ssh address, or a person at a terminal for a code").flag("<host>"),
-            "gruntas machines add",
-        )
-        .into()),
+        // No address and no terminal: an agent someone watches gets the
+        // question as data (D4); a script or an unattended agent, which may
+        // not add a machine (D17), the refusal it always had, from `add`.
+        ["machines" | "devices", "add"] if !(ctx.io.stdin_tty && ctx.io.err_tty) && !(cfg!(debug_assertions) && ctx.env("GRUNTAS_TEST_UNATTENDED_DEVICE_APPROVAL") == "1") && origin::of(ctx) == origin::Origin::AttendedAgent => {
+            Err(output::problem::Problem::needs_answer(briefs::add_host(), "gruntas machines add").into())
+        }
         #[cfg(all(feature = "harness", unix))]
         ["machines", "add", ..] => pairing::add(ctx, rest(2)),
         #[cfg(all(feature = "harness", unix))]

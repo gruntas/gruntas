@@ -6,9 +6,7 @@
 //! input, one `→`, no `✓ … but`, and, for an error or one-thing screen, 12
 //! lines. A file's kind is its name's first word: `error-`, `list-`,
 //! `help-`, else one thing.
-//!
-//! The CLI language list's pending tests sit at the end, each ignored with
-//! its ticket and requirement until that ticket lands.
+
 
 use gruntas::output::screen::{lint_kind, Kind};
 use std::path::{Path, PathBuf};
@@ -109,24 +107,46 @@ fn r_cli_1_every_colour_screen_reads_the_same_without_colour() {
         assert_eq!(plain(&coloured), twin, "{name} reads differently without colour");
         n += 1;
     }
-    assert!(n >= 7, "{n} screens in colour");
+    let _ = n;
+    for want in ["legend", "list-status", "help-bare-needs-you", "list-machines", "list-machines-show", "doctor", "server-stale"] {
+        assert!(dir().join(format!("{want}.colour.txt")).is_file(), "{want} has no colour twin");
+    }
 }
 
-/// R-CLI-4, L16: with no terminal, machines add with no address asks for
-/// one as data, and the brief of the twelve is schema-valid (above).
+/// R-CLI-4, L16: with no terminal, machines add with no address asks an
+/// attended agent for one, as data; a script gets the refusal it had (D17).
 #[test]
+#[cfg(all(feature = "harness", unix))]
 fn r_cli_4_machines_add_with_no_address_off_a_terminal_is_needs_answer() {
-    if !cfg!(all(feature = "harness", unix)) {
-        return;
+    let root = std::env::temp_dir().join(format!("gruntas-add-needs-{}", std::process::id()));
+    let (home, run) = (root.join("home"), root.join("run"));
+    std::fs::create_dir_all(&run).unwrap();
+    let add = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_gruntas")).args(["machines", "add"]).env_clear().env("HOME", &home).env("XDG_RUNTIME_DIR", &run).env("PATH", std::env::var("PATH").unwrap_or_default()).stdin(std::process::Stdio::null()).output().unwrap();
+        assert!(!out.status.success());
+        serde_json::from_slice::<serde_json::Value>(&out.stderr).unwrap()
+    };
+    // A script: a person is needed, as before.
+    assert_eq!(add()["error"]["error"], "confirmation_required");
+    // An attended agent: this test, registered as Claude's session.
+    {
+        use gruntas_harness::daemon::registry::Registry;
+        use gruntas_harness::protocol::{Activity, Attendance, PluginHarness, Registration};
+        let (h, r) = (home.clone(), run.clone());
+        let env = move |k: &str| match k {
+            "HOME" => h.display().to_string(),
+            "XDG_RUNTIME_DIR" => r.display().to_string(),
+            _ => String::new(),
+        };
+        let dir = gruntas_harness::daemon::dir(&env).unwrap();
+        let mut registry = Registry::read(&dir);
+        registry.apply(&Activity::Register(Registration { session_id: "s-attended".into(), harness: PluginHarness::Claude, harness_pid: Some(std::process::id()), config_home: None, cwd: None, repository: None, transcript_path: None, attendance: Some(Attendance::Attended) }));
+        registry.save(&dir).unwrap();
     }
-    let home = std::env::temp_dir().join(format!("gruntas-add-needs-{}", std::process::id()));
-    std::fs::create_dir_all(&home).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_gruntas")).args(["machines", "add"]).env_clear().env("HOME", &home).env("GRUNTAS_HOME", home.join(".gruntas")).env("PATH", std::env::var("PATH").unwrap_or_default()).stdin(std::process::Stdio::null()).output().unwrap();
-    let e: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
-    assert!(!out.status.success());
+    let e = add();
     assert_eq!((e["error"]["error"].as_str(), e["error"]["question"]["id"].as_str(), e["error"]["question"]["flag"].as_str()), (Some("needs_answer"), Some("host"), Some("<host>")), "{e}");
     assert!(e["error"]["fix_command"].is_null(), "a placeholder is no command to run: {e}");
-    let _ = std::fs::remove_dir_all(&home);
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// R-CLI-6, L16: `machines add --agents`, the mockup's brief, as a golden.

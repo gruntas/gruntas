@@ -36,6 +36,11 @@ pub fn exit_meaning(code: i32) -> &'static str {
     }
 }
 
+/// `machines add`'s question when it has no address and no terminal.
+pub(crate) fn add_host() -> Question {
+    Question::text("host", "Which machine should be added?").flag("<host>")
+}
+
 /// A command's questions, notes, errors as `(code, retryable)`, and the
 /// exit codes it says itself where they are its own (setup's).
 type Extra = (Vec<Question>, &'static [&'static str], &'static [(&'static str, bool)], &'static [(i32, &'static str)]);
@@ -80,13 +85,13 @@ fn extra(path: &str) -> Option<Extra> {
             &[],
         ),
         "machines add" => (
-            vec![],
+            vec![add_host()],
             &[
                 "With a host it installs over ssh, from a person's terminal or an attended agent session.",
-                "With no host it shows a code for the new machine, and needs a person at a terminal.",
+                "With no host, an attended agent is asked for one (needs_answer); at a terminal it shows a code for the new machine.",
                 "Never type a code you were not given by the person.",
             ],
-            &[("needs_a_person", false), ("ssh_failed", false), ("ssh_unreachable", false), ("ssh_host_unknown", false), ("confirmation_required", false)],
+            &[("needs_answer", false), ("needs_a_person", false), ("ssh_failed", false), ("ssh_unreachable", false), ("ssh_host_unknown", false), ("confirmation_required", false)],
             &[],
         ),
         "machines remove" => (

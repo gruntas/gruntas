@@ -69,23 +69,24 @@ See [Lists and decisions](#lists-and-decisions).
 
 **MUST follow these rules.**
 
-1. **Parse the JSON, not the prose.** The terminal decides: off a terminal
-   (a captured stdout, a pipe) every command answers in JSON and never asks a
-   question, whatever agent you are. Pass `--json` anyway on every call whose
-   result you intend to read: it is the contract.
+1. **Parse the JSON, not the prose.** Stdout decides the format: captured or
+   piped, commands answer in JSON (help, `--version`, `setup` and a few others
+   print text). Pass `--json` on every call whose result you intend to read:
+   it is the contract. With stdin or stderr not a terminal, nothing asks a
+   question, whatever agent you are.
 2. **Ask a command how to drive it.** `gruntas <command> --agents` prints its
    brief as JSON and runs nothing: usage, flags, the questions it may ask and
    the flag that answers each, notes, errors and exit codes.
 3. **Answer a question with its flag.** A command that needs an answer it
    was not given fails `needs_answer`: `error.question` names the `flag`,
-   `kind`, `default` and `choices`. Run `error.fix_command` when it is not
-   null, or the same command again with that flag. Never guess an answer to
-   a question about who can read the person's sessions: those need the
-   person at a terminal, and have no flag.
+   `kind`, `default` and `choices` (some still fail `bad_argument` naming the
+   flag). Run `error.fix_command` when it is not null, or the same command
+   again with that flag. A question about who can read the person's sessions
+   fails `confirmation_required` and has no flag: ask the person to run it.
 4. **Run `fix_command`, read `message`.** Every error carries `message` (the
    line a person reads) and `fix_command` (a command to run as it is, or
-   null). `fix` stays, and for a rewritten error holds that command, not a
-   sentence.
+   null). Run only `fix_command`. `fix` stays: the command when there is one,
+   else what to do, in words.
 5. **One envelope, every command.** Success is
    `{"ok": true, "data": …, "paste": …, "summary": …, "breadcrumbs": […]}`.
    Failure is the same shape with `"ok": false` and an `error` object. Read
@@ -637,14 +638,17 @@ a shared shell: `GRUNTAS_TOKEN` in the environment is better.
 
 ## Error Handling
 
-**Read `error.fix` first.** Every failure carries it, and it names the one thing
-to change. Repeating the same call after a non-retryable error gets the same
-answer.
+**Read `error.message`, run `error.fix_command`.** Every failure carries
+`message`, the line a person reads, and `fix_command`, a command to run as it
+is, or null. `fix` is the older key: the command when there is one, else what
+to change, in words. `question`, when not null, is what `needs_answer` needs.
+Repeating the same call after a non-retryable error gets the same answer.
 
 ```json
 {"ok": false,
- "error": {"error": "run_needs_key", "status": 401, "retryable": false,
-           "fix": "gruntas login --token krowk_sk_…, then push again"}}
+ "error": {"error": "not_authenticated", "message": "Not signed in to gruntas",
+           "why": "There is no key to check", "fix_command": "gruntas login",
+           "fix": "gruntas login", "question": null, "retryable": false}}
 ```
 
 - `error.retryable` says whether trying again can work at all. When it is false,

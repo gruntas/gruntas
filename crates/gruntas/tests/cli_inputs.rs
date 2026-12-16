@@ -241,5 +241,5 @@ fn r_cli_3_the_three_inputs_as_goldens() {
 
     // No terminal, as a person would read it.
     let out = gruntas(&["pick", "--format", "human"]).stdin(Stdio::null()).output().unwrap();
-    golden("error-input-no-terminal", &format!("$ gruntas run claude\n{}", String::from_utf8_lossy(&out.stderr).replace("gruntas __input pick --format human", "gruntas run claude")));
+    golden("error-input-no-terminal", &format!("$ gruntas __input pick\n{}", String::from_utf8_lossy(&out.stderr).replace(" --format human", "")));
 }

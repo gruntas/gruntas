@@ -74,7 +74,7 @@ A repository's own hooks and MCP servers run only once you trust it (`gruntas tr
 
 ### For agents
 
-The terminal decides: off a terminal, every command answers with one JSON envelope and never asks a question. `gruntas <command> --agents` prints how to drive a command, without running it. A question with no answer fails `needs_answer`, carrying the question and the flag that answers it. Every error carries `message` and `fix_command`, a command to run as it is, or null. `gruntas help agents` has the whole contract.
+Stdout decides the format: piped, commands answer with one JSON envelope (pass `--json` to be sure). With stdin or stderr not a terminal, nothing asks a question. `gruntas <command> --agents` prints how to drive a command, without running it. A question with no answer fails `needs_answer`, carrying the question and the flag that answers it. Every error carries `message` and `fix_command`, a command to run as it is, or null. `gruntas help agents` has the whole contract.
 
 ## Pricing
 
