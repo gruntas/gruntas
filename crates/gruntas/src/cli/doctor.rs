@@ -848,11 +848,14 @@ fn fix(ctx: &mut Ctx) -> Repairs {
         r.left.push("The server is running turns, so it was left as it is. Run this again once they finish".into());
         return r;
     }
-    let stale = running.as_ref().filter(|d| d.gruntas_version != super::VERSION).map(|d| d.gruntas_version.clone());
+    // This binary's version as `server status` reads it: a test build's
+    // stamp included (an auto-upgrade fixture's release).
+    let here = super::running_version();
+    let stale = running.as_ref().filter(|d| d.gruntas_version != here).map(|d| d.gruntas_version.clone());
     // Only an older release's server is stale: a newer one, or one whose
     // version does not compare (a prerelease, a build), is left as it is.
-    if let Some(v) = stale.as_ref().filter(|v| !daemon::older(v, super::VERSION)) {
-        r.left.push(format!("The server runs gruntas {v}, which this {} does not replace, so it was left as it is", super::VERSION));
+    if let Some(v) = stale.as_ref().filter(|v| !daemon::older(v, &here)) {
+        r.left.push(format!("The server runs gruntas {v}, which this {here} does not replace, so it was left as it is"));
         return r;
     }
     let silent = match running.as_ref().map(|d| silent(state.as_ref(), d.pid)) {
@@ -950,8 +953,8 @@ fn fix(ctx: &mut Ctx) -> Repairs {
                 r.fixed.push(format!("registered the service again with {}", if platform == service::Platform::Launchd { "launchd" } else { "systemd" }));
             }
             match (&stale, silent, running.is_some()) {
-                _ if mismatched => r.fixed.push(format!("restarted the server, from an older gruntas on {}", super::VERSION)),
-                (Some(v), ..) => r.fixed.push(format!("restarted the server, from gruntas {v} on {}", super::VERSION)),
+                _ if mismatched => r.fixed.push(format!("restarted the server, from an older gruntas on {here}")),
+                (Some(v), ..) => r.fixed.push(format!("restarted the server, from gruntas {v} on {here}")),
                 (None, true, _) => r.fixed.push("restarted the server, which re-arms its announcing".into()),
                 (None, false, false) => r.fixed.push("started the server again".into()),
                 _ => {}
