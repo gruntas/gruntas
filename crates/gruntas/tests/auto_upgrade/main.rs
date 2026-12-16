@@ -15,6 +15,8 @@
 //! - `trial`: AU07, the trial and the rollback (R-AUP-12 to 15, 20).
 //! - `plugins`: AU08, the plugins from the signed release (R-AUP-16).
 //! - `show`: AU09, the state on every machine (R-AUP-17, 18, 19).
+//! - `fresh`: a machine just added takes the newest release at once, and
+//!   can roll back to the version it joined on (D16, R-AUP-8, R-AUP-13).
 //! - `end_to_end`: AU10, all of it together on one detached daemon: staged,
 //!   restarted with the plugins, shown, a broken release rolled back and
 //!   skipped, a second one pausing, and `gruntas upgrade` resuming.
@@ -28,6 +30,7 @@ mod contract;
 mod daemon;
 mod end_to_end;
 mod fixture;
+mod fresh;
 mod plugins;
 mod release_metadata;
 mod restart;
