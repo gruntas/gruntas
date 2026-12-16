@@ -1,0 +1,6 @@
+$ gruntas whoami
+[31m✗[0m Not signed in to gruntas
+[2m  There is no key to check[0m
+
+[1m→[0m Sign in:
+    [1mgruntas login[0m

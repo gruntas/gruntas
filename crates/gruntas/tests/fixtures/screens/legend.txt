@@ -1,0 +1,7 @@
+✓ True right now
+✗ Failed, you must act
+! Works, look at it
+? A question waiting for you
+· Separates facts on one line
+→ The one next action, its command alone below it:
+    gruntas doctor --fix

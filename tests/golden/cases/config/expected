@@ -193,6 +193,9 @@ stderr:
   "error": {
     "error": "unknown_config_key",
     "fix": "unknown config key \"bogus_key\", valid keys: workspace",
+    "fix_command": null,
+    "message": "Unknown config key \"bogus_key\", valid keys: workspace",
+    "question": null,
     "retryable": false
   }
 }

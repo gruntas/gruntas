@@ -16,6 +16,9 @@ stderr:
   "error": {
     "error": "bad_flag",
     "fix": "--limit is a maximum, so it cannot be negative",
+    "fix_command": null,
+    "message": "--limit is a maximum, so it cannot be negative",
+    "question": null,
     "retryable": false
   }
 }
@@ -28,6 +31,9 @@ stderr:
   "error": {
     "error": "bad_flag",
     "fix": "`gruntas sessions show` takes one session id, got extra b",
+    "fix_command": null,
+    "message": "`gruntas sessions show` takes one session id, got extra b",
+    "question": null,
     "retryable": false
   }
 }
@@ -40,6 +46,9 @@ stderr:
   "error": {
     "error": "confirmation_required",
     "fix": "rebuilding deletes <scratch>/home/.gruntas/sessions/gruntas.db and re-imports every transcript — run `gruntas sessions rebuild --yes` to confirm when nobody is at a terminal to ask",
+    "fix_command": null,
+    "message": "Rebuilding deletes <scratch>/home/.gruntas/sessions/gruntas.db and re-imports every transcript — run `gruntas sessions rebuild --yes` to confirm when nobody is at a terminal to ask",
+    "question": null,
     "retryable": false
   }
 }

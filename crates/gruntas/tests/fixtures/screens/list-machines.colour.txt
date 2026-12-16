@@ -1,0 +1,16 @@
+$ gruntas machines
+3 machines [2m·[0m 3 clients [2m·[0m 2 online
+
+  [2mNAME    SESSIONS  LOAD   FREE  ACCOUNTS[0m
+[32m✓[0m arch *      0/32  0.12  14 GB  4 ready, 2 not
+[33m![0m mbp-m3      5/22  0.44    0 B  5 ready
+[33m![0m studio         -     -      -  -
+
+[2m  * this machine[0m
+
+[33m![0m mbp-m3 has no free memory
+[33m![0m mbp-m3 runs gruntas 2026.12.5
+[33m![0m studio is not running: on it, run gruntas
+
+[1m→[0m Details for one machine:
+    [1mgruntas machines show mbp-m3[0m

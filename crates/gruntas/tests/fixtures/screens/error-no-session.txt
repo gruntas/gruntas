@@ -1,0 +1,5 @@
+$ gruntas sessions show abc123
+✗ No session abc123 on this machine
+
+→ See the sessions here:
+    gruntas sessions

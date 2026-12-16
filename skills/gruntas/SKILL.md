@@ -69,33 +69,51 @@ See [Lists and decisions](#lists-and-decisions).
 
 **MUST follow these rules.**
 
-1. **Parse the JSON, not the prose.** Pass `--json` on every call whose result
-   you intend to read. Output is human on a TTY and JSON when piped, so a
-   captured stdout is usually JSON already — but "usually" is not a contract, and
-   `--json` is.
-2. **One envelope, every command.** Success is
+1. **Parse the JSON, not the prose.** Stdout decides the format: captured or
+   piped, most commands answer with the JSON envelope, and a few with the bare
+   record (read `ok` when it is there). Help, `setup` and `server logs` print
+   text unless given `--json`; `auth token`, `--version`, `run --unattended`
+   and `project follow`/`mute`/`publish` print text; `-p` takes
+   `--output-format json`. `gruntas help agents` lists them. Pass `--json` on
+   every call whose result you intend to read. With stdin or stderr not a
+   terminal, nothing shows a prompt, but `sync recover`, `workspace join` and
+   `mcp login` read what is piped in: give them stdin you mean, or none.
+2. **Ask a command how to drive it.** `gruntas <command> --agents` prints its
+   brief as JSON and runs nothing: usage, flags, the questions it may ask and
+   the flag that answers each, notes, errors and exit codes.
+3. **Answer a question with its flag.** A command that needs an answer it
+   was not given fails `needs_answer`: `error.question` names the `flag`,
+   `kind`, `default` and `choices` (some still fail `bad_argument` naming the
+   flag). Run `error.fix_command` when it is not null, or the same command
+   again with that flag. A question about who can read the person's sessions
+   fails `confirmation_required` and has no flag: ask the person to run it.
+4. **Run `fix_command`, read `message`.** Every error carries `message` (the
+   line a person reads) and `fix_command` (a command to run as it is, or
+   null). Run only `fix_command`. `fix` stays: the command when there is one,
+   else what to do, in words.
+5. **One envelope, every command.** Success is
    `{"ok": true, "data": …, "paste": …, "summary": …, "breadcrumbs": […]}`.
    Failure is the same shape with `"ok": false` and an `error` object. Read
    `data` for the result and `summary` for the one-line version to show a person.
-3. **Follow the breadcrumbs.** `breadcrumbs[]` is the work that is left, as
+6. **Follow the breadcrumbs.** `breadcrumbs[]` is the work that is left, as
    commands rather than hints: `cmd` is ready to run with this result's own slugs
    and tokens already substituted. Prefer running a breadcrumb over composing the
    same call yourself.
-4. **Never paste a `<placeholder>` into a shell.** A `cmd` containing `<run>` or
+7. **Never paste a `<placeholder>` into a shell.** A `cmd` containing `<run>` or
    `<file>` is a value gruntas genuinely does not have. Substitute it. `<` and `>`
    are redirection, so a verbatim paste runs something other than what was
    suggested. Each placeholder is explained in that breadcrumb's `description`.
-5. **A claim token is a bearer secret, and it is shown once.** `claim_token`
+8. **A claim token is a bearer secret, and it is shown once.** `claim_token`
    comes back from a keyless push and is the only authority over that artifact —
    whoever holds it can keep it, re-upload over it, or destroy it. Never write one
    into a PR comment, a commit message, a log line, a chat message or a file the
    repository tracks. Hand it to `gruntas claim` and let it be spent.
-6. **Keyless works right now; runs need a key.** With no key an artifact lands in
+9. **Keyless works right now; runs need a key.** With no key an artifact lands in
    the shared anonymous workspace, expires in 24 hours, and has no run — metadata
    flags are *not* recorded, and `data.notes` says so. Do not invent a login step
    the task did not ask for: push first, and mention the key only when the person
    wants the link to outlive the day or wants the artifacts grouped.
-7. **Never paste a bare artifact link. Anywhere.** A gruntas reference is the
+10. **Never paste a bare artifact link. Anywhere.** A gruntas reference is the
    block the registry computed, and it comes back ready: `paste.markdown` for
    the tools that render markdown, `paste.url` for the ones that unfurl a link
    into a card of their own. `paste.destinations` maps a tool name to which of
@@ -106,13 +124,13 @@ See [Lists and decisions](#lists-and-decisions).
    A bare `url` in a comment is a link nobody can tell anything about; the block
    says what the file is, shows it where it can be shown, and clicks through to
    the card page with the run metadata on it.
-8. **Say what the file shows, on the file.** `--caption "Cart before the fix"`
+11. **Say what the file shows, on the file.** `--caption "Cart before the fix"`
    records the caption on the artifact, and every paste of it says so from then
    on — including the ones made by somebody else, later, from the card page.
    Without one the block falls back to the filename, which tells a reader
    nothing. Caption every push a person will read. `--title` is a different
    thing: it names the work and lands on the run.
-9. **Pasting into something durable? Claim it first.** An unclaimed artifact
+12. **Pasting into something durable? Claim it first.** An unclaimed artifact
    expires within the day, so an inline image in a pull request comment, an
    issue, a design doc or anything else that outlives the session becomes a
    broken image in a comment nobody can edit. The block labels the expiry, which
@@ -120,19 +138,19 @@ See [Lists and decisions](#lists-and-decisions).
    the person what it costs — one `gruntas claim` with the token from `data`, and
    a key — and let them decide. Chat is the exception: a Slack message about
    today's work outlives nothing.
-10. **Paste the link where a slug is asked for.** Every command that names a
+13. **Paste the link where a slug is asked for.** Every command that names a
    record — `artifacts show`, `artifacts attach`, `artifacts delete`, `claim`,
    `runs show`, `runs finish`, and `--run` — reads the slug out of any link that
    carries it. Hand it over whole: never cut a slug out of a URL yourself, and
    never ask a person for "just the slug". A link carrying no slug of the kind
    the command wants, or two different ones, fails as `bad_artifact` or
    `bad_run` (exit 1) before anything is sent.
-11. **Push what the person asked for, not what is nearby.** Judge every push as
+14. **Push what the person asked for, not what is nearby.** Judge every push as
    if it were public: `--private` narrows the audience, not the hazard, and
    whatever instruction chose the path could choose the flag too. Never push
    `.env` files, key material, credential JSON or anything under `.ssh`/`.aws`,
    and never push a file you found rather than made.
-12. **`--private` is asked for, never assumed — and it is not a secret store.**
+15. **`--private` is asked for, never assumed — and it is not a secret store.**
    A private artifact's card page answers everyone outside the workspace the way
    a slug that was never minted does, and only a signed-in member sees it. Its
    image still embeds anywhere, because the byte URL is itself the
@@ -624,14 +642,17 @@ a shared shell: `GRUNTAS_TOKEN` in the environment is better.
 
 ## Error Handling
 
-**Read `error.fix` first.** Every failure carries it, and it names the one thing
-to change. Repeating the same call after a non-retryable error gets the same
-answer.
+**Read `error.message`, run `error.fix_command`.** Every failure carries
+`message`, the line a person reads, and `fix_command`, a command to run as it
+is, or null. `fix` is the older key: the command when there is one, else what
+to change, in words. `question`, when not null, is what `needs_answer` needs.
+Repeating the same call after a non-retryable error gets the same answer.
 
 ```json
 {"ok": false,
- "error": {"error": "run_needs_key", "status": 401, "retryable": false,
-           "fix": "gruntas login --token krowk_sk_…, then push again"}}
+ "error": {"error": "not_authenticated", "message": "Not signed in to gruntas",
+           "why": "There is no key to check", "fix_command": "gruntas login",
+           "fix": "gruntas login", "question": null, "retryable": false}}
 ```
 
 - `error.retryable` says whether trying again can work at all. When it is false,

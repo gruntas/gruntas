@@ -1,0 +1,7 @@
+[32m✓[0m True right now
+[31m✗[0m Failed, you must act
+[33m![0m Works, look at it
+[34m?[0m A question waiting for you
+[2m·[0m Separates facts on one line
+[1m→[0m The one next action, its command alone below it:
+    [1mgruntas doctor --fix[0m

@@ -111,7 +111,7 @@ fn removals<'a>(target: &'a ChainDevice, revoked: &[&'a ChainDevice], me: Device
 /// rotated to everything else on the list. `gruntas sync status` comes here
 /// too, to finish a dashboard Revoke.
 pub(super) fn finish(ctx: &mut Ctx, me: &super::chain::Me, v: &super::chain::Verified, targets: &[&ChainDevice]) -> Result<(), Error> {
-    use super::chain::{ask, describe};
+    use super::chain::describe;
     let gone = |d: &ChainDevice| targets.iter().any(|t| t.id() == d.id());
     let names = targets.iter().map(|t| format!("'{}'", printable(&t.name))).collect::<Vec<_>>().join(" and ");
     let kept: Vec<String> = v.chain.devices().iter().filter(|d| !gone(d)).map(|d| describe(d, &v.entries)).collect();
@@ -119,8 +119,9 @@ pub(super) fn finish(ctx: &mut Ctx, me: &super::chain::Me, v: &super::chain::Ver
     if targets.len() > 1 {
         let _ = writeln!(ctx.io.stderr, "(Every device revoked on the dashboard is removed with it: a new key must not reach one.)");
     }
-    if !ask(ctx, "Remove?")? {
-        return Err(fail("selection_cancelled", "not confirmed, so nothing was removed"));
+    let q = crate::output::problem::Question::yes_no("remove", "Remove?").person_only();
+    if !super::input::confirm(ctx, &q, None)? {
+        return Err(crate::output::errors::cancelled());
     }
     carry_out(ctx, me, v, targets)
 }

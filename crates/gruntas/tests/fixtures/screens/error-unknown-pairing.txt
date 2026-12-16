@@ -1,0 +1,5 @@
+$ gruntas pairing
+✗ No command called pairing
+
+→ To add a machine:
+    gruntas machines add

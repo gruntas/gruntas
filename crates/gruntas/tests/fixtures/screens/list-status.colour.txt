@@ -1,0 +1,17 @@
+$ gruntas status
+12 sessions [2m·[0m 2 machines
+
+[1mNeeds you 2[0m
+  [34m?[0m 2m    storefront  asks: run the migration?
+  [34m?[0m 5m    gruntas     permission: Bash(cargo test)
+
+[1mFailed 1[0m
+  [31m✗[0m 1h    docs        failed: build broke
+
+[1mReady 1[0m
+  [32m✓[0m 14m   api         "bump rails to 8.1" · turn ended
+
+[2mRunning 5 · Quiet 3[0m
+
+[1m→[0m Show every row:
+    [1mgruntas status --detail[0m

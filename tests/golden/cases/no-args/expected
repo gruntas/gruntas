@@ -1,42 +1,20 @@
 $ gruntas
 stdout:
-█▀▀▀  Gruntas 0.0.0-golden
-█▄██  Permalinks for agent output
-
-Usage
-  gruntas <command> [flags]
-  gruntas push shot.png      Upload a file, get a link
-
-Examples
-  gruntas push shot.png      Upload a screenshot and get a link to paste
-  gruntas push shot.png --json
-                             The same, as JSON for a script or an agent
-  gruntas login              Add a key, so uploads keep and group under runs
-
-Accounts
-  login         Sign in to your gruntas account
-  whoami        Show the key and its workspace
-  billing       Choose or manage the workspace's plan
+gruntas 0.0.0-golden
 
 Work
-  sessions      List and read agent sessions on this machine
+  sessions   Agent sessions on this machine
 
-Publish
-  push          Upload files, get a link for each
+Accounts
+  login      Sign in to gruntas
 
-Health
-  doctor        Check this machine's setup
-  upgrade       Upgrade gruntas
-  config        Show or set configuration
+Share and fix
+  push       Upload a file, get a link
+  doctor     Check this machine
+  upgrade    Upgrade gruntas
 
-Flags
-  --json · --jq <expr>       Output as JSON, or filter it
-  -h, --help · -v, --version
-
-gruntas help <command>
-                      A command's own flags
-gruntas help --all    Every command and subcommand
-gruntas help topics   Flags, exit codes, environment, workspaces, links
-gruntas help agents   For AI agents and scripts: the output contract
+  gruntas help <command>      one command
+  gruntas help --all          every command
+  gruntas <command> --agents  how an agent drives it
 exit: 0
 

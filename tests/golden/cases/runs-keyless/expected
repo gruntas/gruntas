@@ -5,7 +5,9 @@ stderr:
   "error": {
     "error": "unauthorized",
     "fix": "this endpoint needs an API key — run `gruntas login --token krowk_sk_...`, or set GRUNTAS_TOKEN",
+    "fix_command": null,
     "message": "Provide a valid API key as `Authorization: Bearer krowk_sk_...`.",
+    "question": null,
     "retryable": false,
     "status": 401
   }
@@ -19,7 +21,9 @@ stderr:
   "error": {
     "error": "unauthorized",
     "fix": "this endpoint needs an API key — run `gruntas login --token krowk_sk_...`, or set GRUNTAS_TOKEN",
+    "fix_command": null,
     "message": "Provide a valid API key as `Authorization: Bearer krowk_sk_...`.",
+    "question": null,
     "retryable": false,
     "status": 401
   }
@@ -33,7 +37,9 @@ stderr:
   "error": {
     "error": "unauthorized",
     "fix": "this endpoint needs an API key — run `gruntas login --token krowk_sk_...`, or set GRUNTAS_TOKEN",
+    "fix_command": null,
     "message": "Provide a valid API key as `Authorization: Bearer krowk_sk_...`.",
+    "question": null,
     "retryable": false,
     "status": 401
   }
@@ -47,7 +53,9 @@ stderr:
   "error": {
     "error": "unauthorized",
     "fix": "this endpoint needs an API key — run `gruntas login --token krowk_sk_...`, or set GRUNTAS_TOKEN",
+    "fix_command": null,
     "message": "Provide a valid API key as `Authorization: Bearer krowk_sk_...`.",
+    "question": null,
     "retryable": false,
     "status": 401
   }

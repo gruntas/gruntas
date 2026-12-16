@@ -1,28 +1,23 @@
 $ gruntas push --format human
 stderr:
-✗ Pass at least one path.
-  Try: gruntas push screenshot.png
-  Code: no_file
+✗ Pass at least one path: `gruntas push screenshot.png`
 exit: 1
 
 $ gruntas push --format markdown
 stderr:
-✗ Pass at least one path.
-  Try: gruntas push screenshot.png
-  Code: no_file
+✗ Pass at least one path: `gruntas push screenshot.png`
 exit: 1
 
 $ gruntas push --format url
 stderr:
-✗ Pass at least one path.
-  Try: gruntas push screenshot.png
-  Code: no_file
+✗ Pass at least one path: `gruntas push screenshot.png`
 exit: 1
 
 $ gruntas bogus --format human
 stderr:
-✗ `bogus` is not a gruntas command.
-  Try: gruntas --help
-  Code: unknown_command
+✗ No command called bogus
+
+→ See the commands:
+    gruntas help
 exit: 1
 

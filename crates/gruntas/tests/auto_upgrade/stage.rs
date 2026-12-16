@@ -120,7 +120,7 @@ fn r_aup_11_both_binaries_swap_together_and_a_failed_second_swap_undoes_the_firs
     let newer = fixture::unpack(&m.releases.healthy("2099.1.3", "2099-01-02T00:00:00Z", false));
     place::stage(&m.bin, "2099.1.3", &newer, None).unwrap();
     let (live, record) = (m.live(), m.record());
-    let how = Swap { live: Some("2099.1.2".into()), by: None, now: "2099-02-01T00:00:00Z".parse().unwrap(), running: None };
+    let how = Swap { live: Some("2099.1.2".into()), by: None, now: "2099-02-01T00:00:00Z".parse().unwrap(), running: None, keep_on_trial: false };
     let mut renames = 0;
     let e = place::swap_with(&m.bin, &how, None, &mut |from, to| {
         renames += 1;

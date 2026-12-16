@@ -1,0 +1,5 @@
+$ gruntas pussh
+✗ No command called pussh
+
+→ Did you mean:
+    gruntas push

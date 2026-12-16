@@ -1,0 +1,15 @@
+$ gruntas
+primevise-arch [2m·[0m signed in
+
+  [34m?[0m 2 need you [2m·[0m 1 failed [2m·[0m 1 ready [2m·[0m 5 running
+
+  [34m?[0m 2m    storefront  asks: run the migration?                      arch
+  [34m?[0m 5m    gruntas     permission: Bash(cargo test)                  mac
+  + 1 more: [1mgruntas status[0m
+
+Work           run [2m·[0m status [2m·[0m sessions [2m·[0m projects
+Machines       machines [2m·[0m server [2m·[0m setup
+Accounts       login [2m·[0m connect
+Share and fix  push [2m·[0m doctor [2m·[0m upgrade
+
+[2mgruntas help <command> · gruntas help --all[0m
