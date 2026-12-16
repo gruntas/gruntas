@@ -333,7 +333,18 @@ fn machines_or_one(ctx: &mut Ctx, only: Option<&str>) -> Result<(), Error> {
             }
             detail.push(("System".into(), super::sync::printable(&h.os)));
             detail.extend(detail_of(a, now, &jiff::tz::TimeZone::system()));
-            detail.push(("Hosts".into(), if h.sessions == 1 { "1 session".into() } else { format!("{} sessions", h.sessions) }));
+            // How it is reached, from here: as the old rows said it.
+            let reach = match (&h.tailnet, &h.peer) {
+                _ if h.this_machine => "this machine",
+                _ if status.is_none() => "Tailscale is not running here",
+                (_, Some(p)) if p.online => "reachable directly",
+                (_, Some(_)) => "offline on the tailnet",
+                (Some(_), None) => "not on this tailnet",
+                (None, None) => "no tailnet address known",
+            };
+            detail.push(("Reach".into(), reach.into()));
+            let n = if h.sessions == 1 { "1 session".to_string() } else { format!("{} sessions", h.sessions) };
+            detail.push(("Hosts".into(), if h.hosting { format!("{n}, hosting one now") } else { n }));
             // An offline machine's last figures are no figures now.
             let c = c.filter(|_| *online && !h.silent());
             let mut answers_to = vec![h.name.clone()];
@@ -508,7 +519,7 @@ fn detail_of(a: Option<&gruntas_harness::sync::hosts::Announced>, now: jiff::Tim
         detail.push(("Directories".into(), super::sync::printable(&dirs.join(", "))));
     }
     for (j, line) in reach_lines(r).into_iter().enumerate() {
-        detail.push((if j == 0 { "Reach".into() } else { String::new() }, super::sync::printable(&line)));
+        detail.push((if j == 0 { "Can run".into() } else { String::new() }, super::sync::printable(&line)));
     }
     // R-CLU-24: who used its shared keys, and how much.
     for (j, line) in r.teammates.iter().flat_map(|t| t.spend.iter().map(super::spend::line)).enumerate() {

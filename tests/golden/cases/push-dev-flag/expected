@@ -5,11 +5,11 @@ stdout:
   "runtime": "<runtime>",
   "api": "http://localhost:8787/v1",
   "registry": "local",
-  "api_status": "unreachable — network_unreachable — <transport error>",
+  "api_status": "unreachable (network_unreachable) <transport error>",
   "authenticated": false,
   "token_source": "none",
-  "key": "none — uploads will be anonymous",
-  "workspace": "none — uploads will be anonymous",
+  "key": "none: uploads will be anonymous",
+  "workspace": "none: uploads will be anonymous",
   "runs_available": false,
   "credentials": "<scratch>/home/.gruntas/credentials.json",
   "config": "global <scratch>/home/.gruntas/config.json (absent)",
@@ -22,7 +22,7 @@ stdout:
     "name": "pricing",
     "status": "warn",
     "message": "no price cache — prices come from the models.dev snapshot 2026-09-10 embedded in this build",
-    "hint": "run `gruntas pricing refresh`, or `gruntas sessions sync`, which refreshes prices once a day"
+    "hint": "run gruntas pricing refresh, or gruntas sessions sync, which refreshes prices once a day"
   },
   "providers": {
     "name": "providers",
@@ -111,8 +111,8 @@ stdout:
       "name": "pricing",
       "status": "warn",
       "message": "no price cache — prices come from the models.dev snapshot 2026-09-10 embedded in this build",
-      "hint": "run `gruntas pricing refresh`, or `gruntas sessions sync`, which refreshes prices once a day",
-      "fix": "run `gruntas pricing refresh`, or `gruntas sessions sync`, which refreshes prices once a day"
+      "hint": "run gruntas pricing refresh, or gruntas sessions sync, which refreshes prices once a day",
+      "fix": "run gruntas pricing refresh, or gruntas sessions sync, which refreshes prices once a day"
     },
     {
       "name": "sandbox",
@@ -157,9 +157,9 @@ stderr:
   "ok": false,
   "error": {
     "error": "doctor_failed",
-    "fix": "1 check failed — each ✗ line says what fixes it",
+    "fix": "",
     "fix_command": null,
-    "message": "1 check failed — each ✗ line says what fixes it",
+    "message": "1 check failed",
     "question": null,
     "retryable": false
   }
@@ -173,11 +173,11 @@ stdout:
   "runtime": "<runtime>",
   "api": "http://localhost:8787/v1",
   "registry": "local",
-  "api_status": "unreachable — network_unreachable — <transport error>",
+  "api_status": "unreachable (network_unreachable) <transport error>",
   "authenticated": false,
   "token_source": "none",
-  "key": "none — uploads will be anonymous",
-  "workspace": "none — uploads will be anonymous",
+  "key": "none: uploads will be anonymous",
+  "workspace": "none: uploads will be anonymous",
   "runs_available": false,
   "credentials": "<scratch>/home/.gruntas/credentials.json",
   "config": "global <scratch>/home/.gruntas/config.json (absent)",
@@ -190,7 +190,7 @@ stdout:
     "name": "pricing",
     "status": "warn",
     "message": "no price cache — prices come from the models.dev snapshot 2026-09-10 embedded in this build",
-    "hint": "run `gruntas pricing refresh`, or `gruntas sessions sync`, which refreshes prices once a day"
+    "hint": "run gruntas pricing refresh, or gruntas sessions sync, which refreshes prices once a day"
   },
   "providers": {
     "name": "providers",
@@ -279,8 +279,8 @@ stdout:
       "name": "pricing",
       "status": "warn",
       "message": "no price cache — prices come from the models.dev snapshot 2026-09-10 embedded in this build",
-      "hint": "run `gruntas pricing refresh`, or `gruntas sessions sync`, which refreshes prices once a day",
-      "fix": "run `gruntas pricing refresh`, or `gruntas sessions sync`, which refreshes prices once a day"
+      "hint": "run gruntas pricing refresh, or gruntas sessions sync, which refreshes prices once a day",
+      "fix": "run gruntas pricing refresh, or gruntas sessions sync, which refreshes prices once a day"
     },
     {
       "name": "sandbox",
@@ -325,9 +325,9 @@ stderr:
   "ok": false,
   "error": {
     "error": "doctor_failed",
-    "fix": "1 check failed — each ✗ line says what fixes it",
+    "fix": "",
     "fix_command": null,
-    "message": "1 check failed — each ✗ line says what fixes it",
+    "message": "1 check failed",
     "question": null,
     "retryable": false
   }
@@ -342,9 +342,9 @@ stderr:
   "ok": false,
   "error": {
     "error": "doctor_failed",
-    "fix": "1 check failed — each ✗ line says what fixes it",
+    "fix": "",
     "fix_command": null,
-    "message": "1 check failed — each ✗ line says what fixes it",
+    "message": "1 check failed",
     "question": null,
     "retryable": false
   }

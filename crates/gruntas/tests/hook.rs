@@ -604,8 +604,8 @@ fn kt07_doctor_reports_the_sandbox_block() {
     let gaps = |dir: &Path| settings.iter().find(|s| s["path"] == dir.join("settings.json").display().to_string()).map(|s| s["gaps"].as_array().unwrap().len()).unwrap_or_else(|| panic!("{dir:?} in {check}"));
     assert_eq!((gaps(&home.join(".claude")), gaps(&work)), (5, 0), "{check}");
     assert_eq!(check["block"], block(&gruntas_home), "{check}");
-    let human = String::from_utf8(doctor(&["--format", "human"]).stdout).unwrap();
-    assert!(human.contains("Sandbox") && human.contains("\"failIfUnavailable\": true") && human.contains(&format!("\"Read(/{}/**)\"", gruntas_home.display())), "{human}");
+    let human = String::from_utf8(doctor(&["--detail", "--format", "human"]).stdout).unwrap();
+    assert!(human.contains("sandbox") && human.contains("\"failIfUnavailable\": true") && human.contains(&format!("\"Read(/{}/**)\"", gruntas_home.display())), "{human}");
     // Read, never written, the one without the block included.
     assert_eq!(std::fs::read(home.join(".claude/settings.json")).unwrap(), before);
 

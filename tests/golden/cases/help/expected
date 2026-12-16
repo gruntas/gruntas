@@ -857,8 +857,16 @@ stdout:
     },
     {
       "name": "doctor",
-      "usage": "gruntas doctor",
+      "usage": "gruntas doctor [--detail]",
       "summary": "Check this machine's setup",
+      "flags": [
+        {
+          "name": "detail",
+          "type": "bool",
+          "default": "false",
+          "usage": "Every check, with its fix"
+        }
+      ],
       "hidden": false,
       "notes": [
         "--fix repairs the server here and says what it could not. It never joins, approves or renames anything.",

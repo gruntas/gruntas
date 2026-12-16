@@ -639,7 +639,7 @@ fn the_overview_shows_the_top_problem_and_nothing_when_nothing_is_wrong() {
     assert!(login.status.success(), "{}", String::from_utf8_lossy(&login.stderr));
     let out = b.command(&api, &[]).output().unwrap();
     let said = String::from_utf8_lossy(&out.stdout);
-    assert!(out.status.success() && said.contains("This machine is not registered for sync — gruntas login"), "{said}");
+    assert!(out.status.success() && said.split_whitespace().collect::<Vec<_>>().join(" ").contains("This machine is not registered for sync: gruntas login"), "{said}");
     // Not in `gruntas help`, which is the same page without the setup's state.
     let out = b.command(&api, &["help"]).output().unwrap();
     assert!(!String::from_utf8_lossy(&out.stdout).contains("not registered"));
@@ -3548,12 +3548,12 @@ fn r_onb2_5_a_silent_machine_is_listed_on_the_other_within_30s() {
     let listed = loop {
         let out = with_daemon(&b, &api, &["machines", "--format", "human"]).output().unwrap();
         let text = String::from_utf8_lossy(&out.stdout).to_string();
-        if text.contains("not running · on studio, run: gruntas") || Instant::now() >= until {
+        if text.contains("studio is not running: on it, run gruntas") || Instant::now() >= until {
             break text;
         }
         std::thread::sleep(Duration::from_millis(500));
     };
-    assert!(listed.contains("not running · on studio, run: gruntas"), "{listed}");
+    assert!(listed.contains("studio is not running: on it, run gruntas"), "{listed}");
     let json = with_daemon(&b, &api, &["machines", "--json"]).output().unwrap();
     let v: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
     let all = v.get("machines").or(v.get("data").and_then(|d| d.get("machines"))).and_then(|m| m.as_array()).cloned().unwrap_or_default();

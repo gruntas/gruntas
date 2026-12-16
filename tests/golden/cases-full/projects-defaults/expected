@@ -35,7 +35,7 @@ exit: 0
 
 $ gruntas lists work --all --format human
 stderr:
-✗ `gruntas lists` takes a project or --all, not both: - in its place with --all reads every project's
+✗ Gruntas lists takes a project or --all, not both: - in its place with --all reads every project's
 exit: 1
 
 $ gruntas project --format human
