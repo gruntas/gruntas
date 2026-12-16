@@ -64,6 +64,14 @@ pub fn typed(n: usize, pause: f64, word: &str, per: usize) -> String {
     format!("@type {n} {pause} {word} {per}\n{}", result("typed"))
 }
 
+/// A Write of `file`, in the working directory, made once gruntas allows it.
+pub fn writes(id: &str, file: &str) -> String {
+    let input = serde_json::json!({"file_path": format!("{{{{CWD}}}}/{file}"), "content": ""});
+    let call = serde_json::json!({"type": "assistant", "message": {"id": format!("msg_{id}"), "model": "{{MODEL}}", "role": "assistant", "content": [{"type": "tool_use", "id": id, "name": "Write", "input": input}]}, "parent_tool_use_id": null, "session_id": "{{SESSION}}"});
+    let ask = serde_json::json!({"subtype": "can_use_tool", "tool_name": "Write", "input": input, "tool_use_id": id});
+    format!("{call}\n@ask {ask}\n@tool_result {id}\n@touch {file}")
+}
+
 /// A Bash call the model makes, gruntas asked whether it may run, and the
 /// result the model reads (a denial's message, or empty). The fake runs
 /// nothing either way: a test wanting the command's file made adds a

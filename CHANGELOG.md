@@ -52,6 +52,34 @@ breaking changes may affect it without notice.
   any hour. The version it joined on is kept, so a new version that fails
   its first start rolls back to it. While a machine restarts onto a new
   release, your other machines no longer see it as not running.
+- **A task sent to another machine runs on an account that machine has and
+  can use now.** It used to ask for this machine's default account, and
+  was refused when the other machine had a different one. It now takes a
+  ready account there for the same model, the one with the most usage left,
+  and never one at its limit while another is ready. The line of where it
+  runs names the account: `→ studio · claude`. When every account on the
+  machine you named is at its limit, nothing is sent and you are told until
+  when. `--model <account>/<model>` still means exactly that account.
+
+### Fixed
+
+- **A task on another machine can edit files when you ask it to.** `gruntas
+  -p --on studio --permission-mode acceptEdits` writes in the worktree made
+  for the task, where every edit was denied on a machine in the default
+  mode. With no flag, your settings' `defaultMode` goes with the task, and
+  a task an agent delegates takes its session's mode. A task from another
+  of your machines never runs looser than `acceptEdits`: it edits and
+  publishes files of its own worktree; commands still need an allow rule
+  there. To hold a machine back, set it to `plan` or give it an `Edit` ask
+  rule. A teammate's task always runs in the shared machine's own mode. The
+  machine that runs the task needs this release.
+- **`gruntas -p --daemon` over ssh on a Mac runs when the server has a ready
+  account.** macOS closes the Keychain to an ssh shell, so it refused with
+  "no account is ready" while the server could run the turn. With a bare
+  `--model opus` and several accounts, it uses the session's or your
+  default one, else name it: `--model <account>/opus`.
+- The server's log no longer says nothing ran in a session that finished and
+  then sat idle.
 
 ### Fixed
 

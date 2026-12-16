@@ -301,7 +301,7 @@ fn machines_or_one(ctx: &mut Ctx, only: Option<&str>) -> Result<(), Error> {
     };
     let no_model = gruntas_client::protocol::ModelRef { instance: String::new(), model: String::new() };
     let (origin, url) = here.clone().unwrap_or_default();
-    let ask = gruntas_harness::sync::placement::Ask { origin: &origin, clone_url: &url, model: &no_model, host: None, needs: &[], task_memory: None };
+    let ask = gruntas_harness::sync::placement::Ask { origin: &origin, clone_url: &url, model: &no_model, exact: false, host: None, needs: &[], task_memory: None };
     let teammates: Vec<(&gruntas_harness::sync::placement::Candidate, Option<String>)> = shared.iter().map(|c| (c, gruntas_harness::sync::placement::teammate_ruled_out(c, &ask, &team, false))).collect();
     // This machine's learned sizes, for inspection (FL16): its own, never
     // another's.
