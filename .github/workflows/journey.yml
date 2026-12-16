@@ -2,10 +2,19 @@ name: Journey
 
 # Onboarding A's D19 (R-ONB2-10): the owner's run of 2026-12-15, adding a
 # machine, replayed against real service managers instead of the fake
-# launchctl and systemctl the other tests stub. scripts/journey_linux.sh
-# says what it sets up and asserts; this runs it on a hosted Ubuntu runner,
-# whose systemd gives each user a real user manager. On every pull request,
-# nightly, and from a release (workflow_call). Budget: 6 minutes.
+# launchctl and systemctl the other tests stub: systemd on Ubuntu
+# (scripts/journey_linux.sh), launchd on Apple Silicon and Intel macOS
+# (scripts/journey_macos.sh). One run and one set of assertions for all three
+# (scripts/journey_run.sh).
+#
+# When: on a pull request, and on main after it, that touches onboarding
+# (scripts/journey_paths.sh); nightly; by hand; and before every release
+# (release.yml calls it). The last three run it whatever changed.
+#
+# The check to require is `Journey`, the last job. It reports on every pull
+# request, and passes one that touches no onboarding path: a filter on the
+# workflow itself (`on.pull_request.paths`) would leave a required check
+# waiting for ever.
 on:
   pull_request:
   push:
@@ -14,19 +23,76 @@ on:
     - cron: "17 3 * * *"
   workflow_dispatch:
   workflow_call:
+    inputs:
+      all:
+        description: Run it whatever changed; a call's own event is its caller's, so it says so
+        type: boolean
+        default: true
 
 permissions:
   contents: read
 
+# Actions pinned by commit, because release.yml runs this; dist.yml says why.
+
 concurrency:
-  group: journey-${{ github.ref }}
+  # One at a time for a pull request, the newest; every other run is its own,
+  # or a push that touches nothing here could take the place of one waiting
+  # that does.
+  group: journey-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  linux:
-    name: The owner's run on Linux, real systemd
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
+  changes:
+    name: Does it touch onboarding
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.filter.outputs.run }}
+    steps:
+      # A pull request is checked out as its merge commit, whose first parent
+      # is the base: the two are all the diff needs.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: The filter's dry run
+        run: scripts/journey_paths_test.sh
+
+      - id: filter
+        env:
+          ALL: ${{ inputs.all || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          base=HEAD^1
+          if [ "$ALL" != true ] && [ "$EVENT" = push ]; then
+            # A push can carry many commits; one whose start can't be had
+            # (a new or rewritten branch) runs.
+            base=$BEFORE
+            git fetch -q --depth=1 origin "$BEFORE" || ALL=true
+          fi
+          if [ "$ALL" = true ]; then
+            run=true
+          else
+            files=$(git diff --no-renames --name-only "$base" HEAD)
+            run=$(scripts/journey_paths.sh <<<"$files")
+          fi
+          echo "run=$run" | tee -a "$GITHUB_OUTPUT"
+
+  journey:
+    name: The owner's run (${{ matrix.name }})
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: "Linux, systemd", os: ubuntu-24.04, script: journey_linux.sh, artifact: journey-linux }
+          - { name: "macOS Apple Silicon, launchd", os: macos-latest, script: journey_macos.sh, artifact: journey-macos-arm64 }
+          - { name: "macOS Intel, launchd", os: macos-15-intel, script: journey_macos.sh, artifact: journey-macos-x64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -36,16 +102,24 @@ jobs:
       # The toolchain and build cache of .github/actions/setup, and only
       # those, under a generation of its own: this build's packages and
       # features are not the check job's, so it must not publish into
-      # check's slot. Pushes to main and the nightly run publish it.
+      # check's slot. Pushes to main publish it.
       - name: Set up Rust
         run: |
           rustup toolchain install 1.97.1 --profile minimal
           rustup default 1.97.1
 
       - uses: jdx/mr-boxington-action@9df1d4b18b2147788a7ee7a2c7b84ecf62fd89d3 # v1.5.0
+        if: matrix.os != 'macos-15-intel'
         with:
           version: 1.19.0
           cache-generation: v1-journey
+
+      # mr boxington has no Intel macOS build, and no other job builds there:
+      # this one's runs on main publish the cache its pull requests restore.
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        if: matrix.os == 'macos-15-intel'
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # The journey's binaries carry 2099.1.1, so its staged release
       # (2099.1.2) is newer; the script stamps each copy itself.
@@ -53,17 +127,32 @@ jobs:
         run: GRUNTAS_VERSION=2099.1.1 cargo build --locked -p gruntas --features harness --bin gruntas --bin gruntas-mcp -p gruntas-devregistry --bin devregistry
 
       - name: The owner's run
-        env:
-          JOURNEY_BIN: target/debug
-        run: JOURNEY_BIN="$PWD/$JOURNEY_BIN" scripts/journey_linux.sh
+        run: JOURNEY_BIN="$PWD/target/debug" scripts/${{ matrix.script }}
 
       - name: Keep what the run wrote
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: journey-linux
+          name: ${{ matrix.artifact }}
           path: |
             /tmp/gruntas-journey
             !/tmp/gruntas-journey/release-*
             !/tmp/gruntas-journey/gruntas
+            !/tmp/gruntas-journey/agent/in
+            !/tmp/gruntas-journey/rc.*
           if-no-files-found: ignore
+
+  required:
+    name: Journey
+    needs: [changes, journey]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          CHANGES: ${{ needs.changes.result }}
+          RUN: ${{ needs.changes.outputs.run }}
+          JOURNEY: ${{ needs.journey.result }}
+        run: |
+          echo "filter: $CHANGES, touches onboarding: $RUN, journey: $JOURNEY"
+          [ "$CHANGES" = success ] || exit 1
+          [ "$RUN" = false ] || [ "$JOURNEY" = success ]

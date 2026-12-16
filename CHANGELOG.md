@@ -19,6 +19,31 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+### Added
+
+- **Adding a machine ends with whether it can take work.** After
+  `gruntas machines add <host>`, or a join with a code, the second line is
+  "✓ Ready for work · Claude Code signed in" only when the new machine's
+  own server sees a signed-in account that isn't at its usage limit, and
+  your other machines can see that server. Otherwise it is `!`, why, and
+  the one command that fixes it, such as `ssh -t ada@studio gruntas
+  connect`. Nothing is run on your accounts to check.
+- **A new machine says which of your repositories it can't fetch.** Its
+  server tries up to five of the adding machine's trusted repositories
+  with `git ls-remote`, never asking for a password, and the join and
+  `gruntas machines` say "! studio can't fetch acme/app yet" for one it is
+  refused. The join waits at most five seconds more for it, and succeeds
+  either way. It is tried again after five minutes, then ever more rarely
+  up to once a day, and whenever the server starts. One the new machine
+  has a trusted clone of isn't checked, and between machines that reach
+  each other over Tailscale a refusal isn't mentioned: there, the history
+  already comes from the machine that sent the task.
+- **`gruntas machines --json` says whether each machine can take work**:
+  `ready`, and `readyReason` when not (`not_running`, `asleep`,
+  `accept_off`, `on_battery`, `no_account`, `usage_limit`, or `checking`
+  while that can't be told), with `cantFetch` for the repositories above.
+  `gruntas_machines` carries them too.
+
 ### Changed
 
 - **A machine you just added takes the newest release right away, instead
@@ -27,6 +52,89 @@ breaking changes may affect it without notice.
   any hour. The version it joined on is kept, so a new version that fails
   its first start rolls back to it. While a machine restarts onto a new
   release, your other machines no longer see it as not running.
+- **A task sent to another machine runs on an account that machine has and
+  can use now.** It used to ask for this machine's default account, and
+  was refused when the other machine had a different one. It now takes a
+  ready account there for the same model, the one with the most usage left,
+  and never one at its limit while another is ready. The line of where it
+  runs names the account: `→ studio · claude`. When every account on the
+  machine you named is at its limit, nothing is sent and you are told until
+  when. `--model <account>/<model>` still means exactly that account.
+
+### Fixed
+
+- **A task on another machine can edit files when you ask it to.** `gruntas
+  -p --on studio --permission-mode acceptEdits` writes in the worktree made
+  for the task, where every edit was denied on a machine in the default
+  mode. With no flag, your settings' `defaultMode` goes with the task, and
+  a task an agent delegates takes its session's mode. A task from another
+  of your machines never runs looser than `acceptEdits`: it edits and
+  publishes files of its own worktree; commands still need an allow rule
+  there. To hold a machine back, set it to `plan` or give it an `Edit` ask
+  rule. A teammate's task always runs in the shared machine's own mode. The
+  machine that runs the task needs this release.
+- **`gruntas -p --daemon` over ssh on a Mac runs when the server has a ready
+  account.** macOS closes the Keychain to an ssh shell, so it refused with
+  "no account is ready" while the server could run the turn. With a bare
+  `--model opus` and several accounts, it uses the session's or your
+  default one, else name it: `--model <account>/opus`.
+- The server's log no longer says nothing ran in a session that finished and
+  then sat idle.
+
+### Fixed
+
+- **Over ssh, gruntas no longer says a signed-in account isn't.** macOS
+  closes the Keychain to an ssh session, so `gruntas server status`,
+  `gruntas doctor` and `gruntas providers list --check` called a Claude
+  account "not signed in" while your other machines saw it ready. While the
+  server runs on a machine set up to sync, all three now say what it sees,
+  and add one line when this shell reads an account otherwise, such as
+  "This shell can't read the Keychain · the server can". Their JSON gains
+  `accountsSeenBy`: `server`, or `shell` when the answer is this shell's
+  own.
+- **`gruntas doctor` warns when the server stops at logout.** On Linux with
+  linger off, doctor passed the server; it now shows `!` with the one
+  command that fixes it. It is a check of its own, `linger`, in the JSON.
+- **A sandboxed gruntas that can't restart the server says so.** When launchd
+  or systemd has stopped the server, the next gruntas command starts it again,
+  but a sandbox such as Claude Code's on a Mac refuses that, and gruntas said
+  nothing. It now prints one line on stderr: "The server is down. Run in a
+  terminal: gruntas doctor --fix", or, to an agent, to call the MCP tool
+  `gruntas_doctor`, which runs outside the sandbox. A restart launchd or
+  systemd refused no longer counts as one, so the next gruntas you run outside
+  the sandbox brings the server back at once instead of up to 10 minutes
+  later.
+- **After an upgrade, the running server moves onto the new release by
+  itself.** Once `gruntas upgrade` (or another machine's auto-upgrade
+  swap) has replaced its binary, a server that never exits idle restarts
+  onto the new release after half a minute with nothing running in it.
+  This happens at any hour and whatever auto-upgrade is set to. A running
+  turn is never cut short. `gruntas upgrade` ends with "✓ Server running
+  2026.12.NN", or "! Server restarts when its 2 turns finish".
+- **A Mac's server whose LaunchAgent was unloaded comes back.** If no
+  server answers and launchd no longer has the agent loaded, the next
+  `gruntas` command loads it again. Before, the machine stayed silent
+  until `gruntas server install`.
+- **A gruntas on another home never commands this account's launchd,
+  systemd, linger or crontab.** The service is one per account, so a
+  gruntas whose `HOME` isn't the account's own (a test's scratch home)
+  could boot out the person's own server. It is now refused, with the
+  reason. Running the test suite on a Mac was what unloaded its server
+  overnight.
+- **A delegated task names your machine by the name you gave it.**
+  `gruntas -p --on` and `gruntas_delegate` used to print the name a
+  machine joined with, such as `DESKTOP-RC87616.localdomain`, even after
+  you named it. The route line, refusals, failures and results now use
+  its handle, and "you asked for" repeats what you typed. A pin by the old
+  name still reaches the machine. The JSON keeps the old name in
+  `chain_name`.
+- **A delegated task's answer no longer ends with a note about a status
+  report.** Claude Code sessions that gruntas starts itself, delegated
+  tasks among them, have no `gruntas_report` tool. The plugin's Stop hook
+  used to ask them to call it anyway, and their final answer, which is
+  the task's result, ended by saying they couldn't. The hook now skips
+  that reminder in those sessions. Your own sessions are reminded as
+  before.
 
 ### Fixed
 

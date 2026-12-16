@@ -103,6 +103,13 @@ pub fn none_ready(n: usize) -> Error {
     Problem::new("none_ready", "Nothing here can run an agent").why(why).fix("Connect an account", "gruntas connect").into()
 }
 
+/// Every account of the machine a task was pinned to is at its limit, the
+/// first lifting at `until` (A18).
+pub fn accounts_limited(machine: &str, until: Option<&str>) -> Error {
+    let until = until.map(|u| format!(" until {u}")).unwrap_or_default();
+    Problem::new("rate_limited", format!("{machine}'s accounts are limited{until}")).fix("Run it elsewhere", "gruntas -p --on any \"…\"").into()
+}
+
 /// This machine's server is not running.
 pub fn server_down(name: &str) -> Error {
     Problem::new("server_down", format!("{name} is not taking work")).why("Its server is not running").fix("Start it", "gruntas server install").into()
@@ -155,6 +162,18 @@ mod tests {
         assert_eq!(text, std::fs::read_to_string(&file).unwrap_or_default(), "error-not-signed-in.colour changed (GRUNTAS_BLESS=1 rewrites it)");
     }
 
+    /// A18: the refusal of a task for a machine whose accounts are all at
+    /// their limit, as a golden, which `r_cli_13` lints.
+    #[test]
+    fn a18_a_limited_machines_refusal_as_a_golden() {
+        let text = format!("$ gruntas -p --on primevise-mbp-x86 \"…\"\n{}\n", error(&accounts_limited("primevise-mbp-x86", Some("18:30")), Format::Human, false, false));
+        let file = std::path::PathBuf::from(format!("{}/tests/fixtures/screens/error-accounts-limited.txt", env!("CARGO_MANIFEST_DIR")));
+        if std::env::var_os("GRUNTAS_BLESS").is_some() {
+            std::fs::write(&file, &text).unwrap();
+        }
+        assert_eq!(text, std::fs::read_to_string(&file).unwrap_or_default(), "error-accounts-limited changed (GRUNTAS_BLESS=1 rewrites it)");
+    }
+
     /// R-CLI-2, L03: the common errors' screens pass the lint, carry no
     /// code, and keep `fix` in JSON.
     #[test]
@@ -175,13 +194,15 @@ mod tests {
             no_account("work", &["claude".into(), "claude:herder".into(), "claude:trip1".into()], "gruntas connect anthropic --name work"),
             none_ready(2),
             server_down("primevise-arch"),
+            accounts_limited("primevise-mbp-x86", Some("18:30")),
+            accounts_limited("primevise-mbp-x86", None),
             no_worktree("feature-x"),
             no_home("the gruntas plugin"),
             unknown_flag("--nope", Some("--note"), "gruntas help push"),
             flag_needs_value("--resume", "gruntas help"),
             cancelled(),
         ];
-        assert_eq!(all.len(), 20);
+        assert_eq!(all.len(), 22);
         for e in &all {
             for colour in [false, true] {
                 let human = error(e, Format::Human, false, colour);

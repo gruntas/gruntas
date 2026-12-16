@@ -71,7 +71,7 @@ mod mn03 {
         let instance = AnnouncedInstance { name: "claude".into(), kind: "claude".into(), ready: true, state: "ready".into(), fix: None, models: vec!["opus".into()], limit: None, login: None, windows: Vec::new() };
         let capacity = Capacity { cores: 8, load_1m: 0.1, free_memory: 16 << 30, memory_pressure: None, build_slots: Slots { in_use: 0, total: 2 }, agent_slots: Slots { in_use: 0, total: 2 } };
         let announcement = Announcement { device: device.into(), name: name.into(), os: "linux".into(), version: "0.31.0".into(), online_since_ms: 0, instances: vec![instance], directories: vec!["/w/app".into()], sessions: Vec::new(), capacity: Some(capacity), repositories: vec![AnnouncedRepository { directory: "/w/app".into(), origin: ORIGIN.into() }], accepting: true, steer: None, form: None, not_accepting_reason: None, assistant_record: 0, capabilities: Vec::new(), teammates: None, auto_upgrade: None, ..Default::default() };
-        Candidate { announcement, online: true, here: false, placed_recently: 0, teammate: None }
+        Candidate { announcement, online: true, here: false, placed_recently: 0, teammate: None, chain_name: None }
     }
 
     /// Where a task pinned to `host` goes among `candidates`, resolved by
@@ -79,7 +79,7 @@ mod mn03 {
     pub(super) fn placed(named: &Named, host: &str, candidates: &[Candidate]) -> Result<String, String> {
         let model = ModelRef { instance: "claude".into(), model: "opus".into() };
         let pin = resolve_pin(named, HostPin::parse(host)?, &[])?;
-        let ask = Ask { origin: ORIGIN, clone_url: "https://github.com/acme/app.git", model: &model, host: Some(&pin), needs: &[], task_memory: None };
+        let ask = Ask { origin: ORIGIN, clone_url: "https://github.com/acme/app.git", model: &model, exact: false, host: Some(&pin), needs: &[], task_memory: None };
         let choice = choose_with(candidates, &ask, &Team::default())?;
         match choice.picks[0] {
             Pick::There(i) => Ok(candidates[i].announcement.device.clone()),

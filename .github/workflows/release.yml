@@ -181,10 +181,16 @@ jobs:
     if: needs.passed.outputs.bench != 'true'
     uses: ./.github/workflows/bench.yml
 
+  # D19: the owner's run, adding a machine, on real systemd and launchd.
+  # Always run here, never reused: a green run on main may be one whose path
+  # filter skipped it.
+  journey:
+    uses: ./.github/workflows/journey.yml
+
   # Nothing is built for release until every gate has passed, here or before.
   dist:
-    needs: [check, passed, full, bench]
-    if: ${{ !cancelled() && needs.check.result == 'success' && needs.passed.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.full.result) && contains(fromJSON('["success","skipped"]'), needs.bench.result) }}
+    needs: [check, passed, full, bench, journey]
+    if: ${{ !cancelled() && needs.check.result == 'success' && needs.passed.result == 'success' && needs.journey.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.full.result) && contains(fromJSON('["success","skipped"]'), needs.bench.result) }}
     uses: ./.github/workflows/dist.yml
     with:
       version: ${{ needs.check.outputs.version }}
@@ -250,8 +256,8 @@ jobs:
   # binaries. The hash file is signed like checksums.txt (`sign`). The ring
   # relay (web/ring) is archived here the same way, with its own hash.
   site:
-    needs: [check, passed, full, bench]
-    if: ${{ !cancelled() && needs.check.result == 'success' && needs.passed.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.full.result) && contains(fromJSON('["success","skipped"]'), needs.bench.result) }}
+    needs: [check, passed, full, bench, journey]
+    if: ${{ !cancelled() && needs.check.result == 'success' && needs.passed.result == 'success' && needs.journey.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.full.result) && contains(fromJSON('["success","skipped"]'), needs.bench.result) }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

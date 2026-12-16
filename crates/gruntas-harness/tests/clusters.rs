@@ -14,6 +14,13 @@
 //! `presence::Teammates`, whose shared vectors are
 //! `crates/gruntas-core/tests/fixtures/people_list_vectors.json`.
 
+#[cfg(unix)]
+#[path = "common/fake.rs"]
+mod fake;
+#[cfg(unix)]
+#[path = "common/scratch.rs"]
+mod scratch;
+
 /// CL02 — Join a workspace once by a code from an admin. Two people on
 /// one stand-in — Maya, the workspace's owner, and Dana with two machines
 /// — and Eve, a member who has not joined, each device with its own home,
@@ -1229,7 +1236,7 @@ mod cl04 {
         assert_eq!(machines.iter().map(|m| (m.announcement.name.as_str(), m.teammate.as_ref().map(|t| t.user.as_str()))).collect::<Vec<_>>(), vec![("desk", Some(w.maya.user.as_str()))]);
         let model = ModelRef { instance: "anthropic".into(), model: MODEL.into() };
         let pin = HostPin::parse("cluster:default").unwrap();
-        let ask = Ask { origin: "github.com/acme/app", clone_url: "https://github.com/acme/app.git", model: &model, host: Some(&pin), needs: &[], task_memory: None };
+        let ask = Ask { origin: "github.com/acme/app", clone_url: "https://github.com/acme/app.git", model: &model, exact: false, host: Some(&pin), needs: &[], task_memory: None };
         let choice = choose_with(&machines, &ask, &t).unwrap();
         let Some(Pick::There(i)) = choice.picks.first() else { panic!("{choice:?}") };
         assert_eq!(machines[*i].announcement.name, "desk");
@@ -1297,7 +1304,7 @@ mod cl05 {
 
     /// One of the person's own machines; `here` is this one.
     fn mine(name: &str, here: bool) -> Candidate {
-        Candidate { announcement: announcement(name, "anthropic"), online: true, here, placed_recently: 0, teammate: None }
+        Candidate { announcement: announcement(name, "anthropic"), online: true, here, placed_recently: 0, teammate: None, chain_name: None }
     }
 
     /// This machine, busy: every build slot in use.
@@ -1311,7 +1318,7 @@ mod cl05 {
     fn theirs(name: &str, owner: &str, ws: &str, clusters: &[&str]) -> Candidate {
         let mut a = announcement(name, "work-api");
         a.teammates = Some(Teammates { owner: "aa".repeat(32), clusters: clusters.iter().map(|c| ClusterRef { workspace: ws.into(), cluster: (*c).into() }).collect(), shareable: vec!["work-api".into()], slots: Slots { in_use: 0, total: 2 }, spend: Vec::new(), people_list_at: NOW - DAY });
-        Candidate { announcement: a, online: true, here: false, placed_recently: 0, teammate: Some(Teammate { owner: owner.into(), user: format!("user-{owner}"), root: [0xaa; 32], device_seq: 0, workspace: ws.into(), workspace_name: "Acme".into(), counted: false }) }
+        Candidate { announcement: a, online: true, here: false, placed_recently: 0, teammate: Some(Teammate { owner: owner.into(), user: format!("user-{owner}"), root: [0xaa; 32], device_seq: 0, workspace: ws.into(), workspace_name: "Acme".into(), counted: false }), chain_name: None }
     }
 
     fn team() -> Team {
@@ -1320,7 +1327,7 @@ mod cl05 {
 
     fn pick(c: &[Candidate], host: Option<&HostPin>, t: &Team) -> Result<Choice, String> {
         let m = model();
-        choose_with(c, &Ask { origin: ORIGIN, clone_url: URL, model: &m, host, needs: &[], task_memory: None }, t)
+        choose_with(c, &Ask { origin: ORIGIN, clone_url: URL, model: &m, exact: false, host, needs: &[], task_memory: None }, t)
     }
 
     fn first(c: &[Candidate], choice: &Choice) -> String {
@@ -1476,7 +1483,7 @@ mod cl05 {
         let mut old = base();
         old.announcement.teammates = None;
         let m = model();
-        let ask = Ask { origin: ORIGIN, clone_url: URL, model: &m, host: None, needs: &[], task_memory: None };
+        let ask = Ask { origin: ORIGIN, clone_url: URL, model: &m, exact: false, host: None, needs: &[], task_memory: None };
         assert_eq!(teammate_ruled_out(&old, &ask, &t, false).as_deref(), Some("rig runs a gruntas older than clusters — Maya can update it: gruntas upgrade"));
         assert_eq!(pick(&[busy_here(), old], None, &t).unwrap().picks, vec![Pick::Here]);
         assert_eq!(lines::no_account("rig", "Maya", "default", Some("claude-sonnet-5-5")), "rig has no account teammates can use for claude-sonnet-5-5 — Maya can add one: gruntas cluster join default --account <api-key account>");
@@ -1927,7 +1934,7 @@ mod cl07 {
         /// announcements, and teammates' machines from their copies.
         fn place(&self, i: usize, pin: Option<&HostPin>, busy_here: bool) -> (Registry, Vec<Candidate>, Result<Choice, String>) {
             let f = self.dana.fleet(&self.url, i);
-            let mut here = Candidate { announcement: announcement(&self.dana.devices[i].device, "here", if busy_here { 4 } else { 0 }), online: true, here: true, placed_recently: 0, teammate: None };
+            let mut here = Candidate { announcement: announcement(&self.dana.devices[i].device, "here", if busy_here { 4 } else { 0 }), online: true, here: true, placed_recently: 0, teammate: None, chain_name: None };
             here.announcement.instances.retain(|x| x.name == "work-api");
             here.announcement.instances[0].name = "anthropic".into();
             let mut all = vec![here];
@@ -1942,11 +1949,11 @@ mod cl07 {
                 t.workspace = Some(self.ws.clone());
                 all.extend(theirs);
                 let m = model();
-                let choice = choose_with(&all, &Ask { origin: ORIGIN, clone_url: URL, model: &m, host: pin, needs: &[], task_memory: None }, &t);
+                let choice = choose_with(&all, &Ask { origin: ORIGIN, clone_url: URL, model: &m, exact: false, host: pin, needs: &[], task_memory: None }, &t);
                 return (f, all, choice);
             }
             let m = model();
-            let choice = choose_with(&all, &Ask { origin: ORIGIN, clone_url: URL, model: &m, host: pin, needs: &[], task_memory: None }, &Default::default());
+            let choice = choose_with(&all, &Ask { origin: ORIGIN, clone_url: URL, model: &m, exact: false, host: pin, needs: &[], task_memory: None }, &Default::default());
             (f, all, choice)
         }
 
@@ -2474,5 +2481,180 @@ mod cl07 {
         cut(&w.url, &w.dana.user, 3);
         let (_, theirs) = w.dana.fleet(&w.url, 0).team(&w.root);
         assert_eq!(theirs.len(), 1);
+    }
+
+    /// `git <args>` in `at`.
+    fn git(at: &Path, args: &[&str]) {
+        let out = std::process::Command::new("git").arg("-C").arg(at).args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    /// D13 (A17), the desk's real supervisor and daemon: a teammate's task
+    /// carries no mode, so on a machine in `default` it runs in `default`
+    /// and its edit is denied, whatever mode Dana asked for or was in. Only
+    /// a task from the person's own machine is ever raised to `acceptEdits`.
+    #[test]
+    fn a17_a_teammates_task_runs_in_the_shared_machines_own_mode_whatever_they_asked_for() {
+        use gruntas_client::protocol::PermissionMode;
+        use gruntas_harness::daemon::{self, server};
+        use gruntas_harness::instances::{InstancesConfig, Registry as Instances};
+        use gruntas_harness::sync::{announce, auto, host};
+        use std::sync::Arc;
+
+        let w = world("a17-mode", "");
+        let now = jiff::Timestamp::now().as_second() as u64;
+        // The desk's daemon reads the real clock: a list signed by it.
+        w.sign(0, Change::Refresh, now);
+        let root = super::scratch::root("cl-a17");
+        // The worktrees the desk makes go under the test's own directory.
+        // SAFETY: no other test of this process reads or sets it.
+        unsafe { std::env::set_var("XDG_DATA_HOME", root.join("data")) };
+
+        // One repository, cloned by both.
+        let (theirs, mine) = (root.join("desk/app"), root.join("laptop/app"));
+        for d in [&theirs, &root.join("laptop"), &root.join("run")] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        git(&theirs, &["init", "-q", "-b", "main"]);
+        std::fs::write(theirs.join("lib.rs"), "fn a() {}\n").unwrap();
+        git(&theirs, &["add", "."]);
+        git(&theirs, &["commit", "-qm", "one"]);
+        git(&root, &["clone", "-q", theirs.to_str().unwrap(), mine.to_str().unwrap()]);
+        git(&theirs, &["remote", "add", "origin", URL]);
+        git(&theirs, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        git(&mine, &["remote", "set-url", "origin", URL]);
+
+        // The desk's `work-api`: a fake `claude` that tries one Write.
+        let scenario = format!("@when \"type\":\"user\"\n{}\n{}", super::fake::writes("toolu_write", "written.txt"), super::fake::answer("tried it"));
+        let instances = InstancesConfig { instances: [("work-api".to_string(), super::fake::claude(&root, "work-api", Some(&scenario)))].into_iter().collect(), default_model: Some(format!("work-api/{MODEL}")), ..Default::default() };
+        let env = {
+            let root = root.clone();
+            move |k: &str| match k {
+                "HOME" => root.join("desk").display().to_string(),
+                "XDG_RUNTIME_DIR" => root.join("run").display().to_string(),
+                _ => String::new(),
+            }
+        };
+        let desk = &w.maya.devices[0];
+        let socket = daemon::socket(&env).unwrap();
+        let (turns, turns_rx) = tokio::sync::mpsc::unbounded_channel();
+        let bridged: Arc<Mutex<BTreeSet<String>>> = Arc::default();
+        {
+            let (socket, instances, env, sessions, home, user_home) = (socket.clone(), instances.clone(), env.clone(), w.sessions.clone(), desk.home.clone(), root.join("desk"));
+            let bridged = bridged.clone();
+            std::thread::spawn(move || {
+                let factory: server::Factory = Box::new(move |cwd: &Path, answers: bool| {
+                    Ok(gruntas_harness::host::HostConfig {
+                        sessions_dir: sessions.clone(),
+                        cwd: cwd.to_path_buf(),
+                        registry: Instances::resolve(&instances, &env),
+                        gruntas_version: "test".into(),
+                        pricer: Arc::new(|_, _, _| None),
+                        catalog: Arc::new(|_, _| None),
+                        credentials: home.join("credentials.json"),
+                        trust: gruntas_harness::trust::allow_all(),
+                        publisher: None,
+                        permissions: gruntas_harness::permissions::Config { approvals: answers, gruntas_dir: Some(home.clone()), home: Some(user_home.clone()), ..Default::default() },
+                        agents: gruntas_harness::agents::AgentsConfig::none(),
+                        session: Default::default(),
+                    })
+                });
+                let _ = server::run(server::Options { socket, idle: None, gruntas_version: "test".into(), turns: Some(turns), bridged: Some(bridged), ..Default::default() }, factory);
+            });
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while std::os::unix::net::UnixStream::connect(&socket).is_err() {
+            assert!(std::time::Instant::now() < deadline, "the desk's daemon never listened");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        // Its supervisor, which takes the commands sent to the desk and
+        // bridges what it runs, over a relay of the test's own.
+        let relay = TcpListener::bind("127.0.0.1:0").unwrap();
+        let relay_at = format!("ws://{}", relay.local_addr().unwrap());
+        let roster = format!(r#"{{"ticketKeys": {{"{}": "{}"}}}}"#, hex(&gruntas_devregistry::TICKET_KID), hex(&gruntas_devregistry::ticket_public_key()));
+        let roster = gruntas_harness::relay::Roster::parse(&roster).unwrap();
+        std::thread::spawn(move || gruntas_harness::relay::run(relay, gruntas_harness::relay::Config { roster, origin: None, limits: Default::default(), state: None, origins: Vec::new(), whois: None, pin: None }));
+        let secret = desk.signing.secret_bytes();
+        let signing = move || SigningKey::from_secret(&*secret).unwrap();
+        let (device, chain, user) = (desk.device.id(), w.maya.chain.clone(), w.maya.keys.newest().clone());
+        let api = Arc::new(Client::new(&w.url, &desk.token).signed_by(DeviceSigner::new(device, signing()).shared()));
+        let trusted = gruntas_harness::trust::Store::new(Some(desk.home.join(gruntas_harness::trust::FILE)), Some(root.join("desk")));
+        trusted.trust(&theirs.canonicalize().unwrap()).unwrap();
+        std::fs::create_dir_all(desk.home.join("probe")).unwrap();
+        let reports = {
+            let (instances, env, home) = (instances.clone(), env.clone(), desk.home.clone());
+            move || {
+                let registry = Instances::resolve(&instances, &env);
+                let all: Vec<_> = registry.instances.values().filter(|i| i.name == "work-api").collect();
+                let reports = gruntas_harness::readiness::check_all(&all, &home.join("credentials.json"), &gruntas_harness::readiness::Probe::at(home.join("probe")));
+                (registry, reports)
+            }
+        };
+        let (registry, said) = reports();
+        let shared = announce::instances(&registry, &said, None);
+        assert!(shared.iter().any(|i| i.name == "work-api" && i.ready && i.models.contains(&MODEL.to_string())), "{shared:?}");
+        // What Dana's laptop sees of the desk.
+        w.publish_desk(|a| a.instances = shared);
+        let f = w.dana.fleet(&w.url, 0).with_signing(SigningKey::from_secret(&*w.dana.devices[0].signing.secret_bytes()).unwrap());
+        let seen = f.team(&root).1.into_iter().find(|c| c.announcement.name == "desk").expect("Dana sees the desk");
+
+        let build: auto::Build = {
+            let (api, chain, user, signing, sessions) = (api.clone(), chain.clone(), user.clone(), signing.clone(), w.sessions.clone());
+            Box::new(move |session: &str, cwd: &Path| {
+                Ok(host::Options { relay: relay_at.clone(), env: "development".into(), api: api.clone(), device, signing: signing(), keys: UserKeys::new(user.clone(), []).unwrap(), chain: chain.clone(), session: session.into(), title: "a task".into(), cwd: cwd.display().to_string(), sessions: sessions.clone(), ttl: host::LEASE_TTL, keep: host::KEEP, direct: None, tailnet: None, handed: None, approval_wait: host::APPROVAL_WAIT, grant: None, stale: None, supervised: None })
+            })
+        };
+        let options = announce::Options {
+            every: Duration::from_millis(200),
+            ttl: 10,
+            online_since_ms: 0,
+            keys: Box::new(move |_| Ok(Announcer { api: api.clone(), keys: UserKeys::new(user.clone(), []).unwrap(), chain: chain.clone(), device })),
+            instances: Box::new(reports),
+            catalog: Box::new(|| None),
+            trusted,
+            mode_for: Box::new(|_| Ok(PermissionMode::Default)),
+            take: None,
+            introductions: None,
+            joins: None,
+            announced: None,
+            on_battery: Box::new(|| false),
+            ledger: None,
+            upgrade: None,
+            awake: false,
+            wire: None,
+        };
+        let policy = || auto::policy(&|_| String::new(), None).map(|p| auto::Policy { accepting: true, ..p });
+        let supervisor = auto::Supervisor::spawn(auto::Config { socket, sessions: w.sessions.clone(), version: "test".into(), gruntas_home: Some(desk.home.clone()), build, policy: Box::new(policy), ready: Box::new(|| Ok(())), bridged, paid_pause: auto::PAID_PAUSE, parked_recheck: auto::PARKED_RECHECK, lease_held_wait: Duration::from_secs(1), announce: Some(options) }, turns_rx);
+
+        let mut denied = 0;
+        for asked in [None, Some(PermissionMode::AcceptEdits), Some(PermissionMode::Unhinged)] {
+            let store = f.open_store(None).unwrap();
+            let bundle = f.pack_job(&mine, &store.session, "write the file", false).unwrap();
+            let job = f.put_job(&store, &bundle).unwrap();
+            let sent = RunTask { job, permission_mode: asked, ..task(&w.dana.devices[0], &desk_now(now)) };
+            let answer = f.send_teammate_run(&seen, &sent, Duration::from_secs(60)).unwrap();
+            let Some(HostAnswer::Started { session_id }) = answer else { panic!("asked {asked:?}: {answer:?}") };
+            let log = w.sessions.join(&session_id).join("events.jsonl");
+            let deadline = std::time::Instant::now() + Duration::from_secs(60);
+            let events = loop {
+                let read: Vec<serde_json::Value> = std::fs::read_to_string(&log).unwrap().lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+                if read.iter().any(|e| e["type"] == "turn.completed") {
+                    break read;
+                }
+                assert!(std::time::Instant::now() < deadline, "asked {asked:?}: the turn never ended: {read:?}");
+                std::thread::sleep(Duration::from_millis(50));
+            };
+            let of = |t: &str| events.iter().find(|e| e["type"] == t).unwrap_or_else(|| panic!("no {t}: {events:?}"));
+            assert_eq!(of("turn.started")["permissionMode"], "default", "asked {asked:?}");
+            // The worktree goes with the task, so what the edit was answered
+            // is read from the backend's side.
+            let played = super::fake::log(&root, "work-api");
+            denied += 1;
+            let answered = |b: &str| played.lines().filter(|l| l.starts_with("in ") && l.contains(&format!(r#""behavior":"{b}""#))).count();
+            assert_eq!((answered("deny"), answered("allow")), (denied, 0), "asked {asked:?}: {played}");
+        }
+        supervisor.stop(Duration::from_secs(10));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

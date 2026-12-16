@@ -5,7 +5,7 @@
 //! binaries in, and comes back as its mode says; read through its log, its
 //! exit, and the daemon answering afterwards.
 
-use super::daemon::{exited, machine, Machine};
+use super::daemon::{exited, install, machine, Machine};
 use super::fixture;
 use gruntas_api::autoupgrade::place;
 use std::path::Path;
@@ -162,4 +162,39 @@ fn r_aup_11_the_daemon_runs_the_path_it_captured_at_start_after_a_swap() {
         }
     }
     assert!(found.is_empty(), "the daemon's path is `daemon::own_exe()`, captured once:\n{}", found.join("\n"));
+}
+
+/// A19: a person's `gruntas upgrade` replaces the binary of a daemon that
+/// never exits idle (no auto-upgrade staged anything, and it is noon,
+/// outside the window). Once nothing has run in it for half a minute by
+/// the clock, it restarts onto the new binary, and answers, and so
+/// announces itself, as the new release.
+#[test]
+fn a19_a_daemon_whose_binary_was_replaced_restarts_onto_it_when_idle() {
+    let m = machine("replaced", "2099.1.2", true, "2099-02-01T12:00:00Z");
+    let mut d = m.serve(&[("GRUNTAS_HOST_IDLE", "0")]);
+    m.said("listening on", 30);
+    // As `gruntas upgrade` leaves it: the new binary in place, its receipt.
+    install(&m.bin, "2099.1.3");
+    gruntas_api::autoupgrade::state::modify(&m.bin, |s| {
+        s.receipt.as_mut().unwrap().version = "2099.1.3".into();
+        ((), true)
+    })
+    .unwrap();
+    // The quiet counts by the clock: a minute on, every two seconds.
+    let mut at: jiff::Timestamp = "2099-02-01T12:00:00Z".parse().unwrap();
+    for _ in 0..15 {
+        if m.log().contains("restarting onto it") {
+            break;
+        }
+        at = at.checked_add(jiff::SignedDuration::from_mins(1)).unwrap();
+        m.releases.clock(&at.to_string());
+        std::thread::sleep(std::time::Duration::from_secs(2));
+    }
+    assert_eq!(exited(&mut d, 60, &m), Some(0), "{}", m.log());
+    assert!(m.log().contains("auto-upgrade: this binary was replaced by 2099.1.3, restarting onto it as a started daemon"), "{}", m.log());
+    m.said("gruntas server 2099.1.3 listening on", 30);
+    let s = m.status().expect("the daemon is back");
+    m.pids.borrow_mut().push(s.pid);
+    assert_eq!((s.gruntas_version.as_str(), s.mode.as_deref()), ("2099.1.3", Some("started")), "{}", m.log());
 }
