@@ -3,9 +3,9 @@
 
   ✓ gruntas <version> installed
   ✓ Joined as '<name>'. No code needed: it came through ssh.
-  studio: ✓ claude, codex and pi found
-  studio: ✓ Running in the background, until you log out
-  studio: This machine is set up.
+    ✓ claude, codex and pi found
+    ✓ Running in the background, until you log out
+    This machine is set up.
 
   0 sessions are on their way to studio.
   Remove: gruntas machines remove <name>
