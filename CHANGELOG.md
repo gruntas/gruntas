@@ -87,7 +87,7 @@ breaking changes may affect it without notice.
   `gruntas machines add` with no address, from an attended agent, now asks
   for one. Every error carries
   `message` and `fix_command`. **`fix` values changed**: for a rewritten
-  error `fix` holds its command when there is one, and other error
+  error `fix` holds its command when there is one, and some other error
   and doctor texts lost their em dashes and backticks. `gruntas help
   agents`, the plugin's skill and the README describe the contract.
 

@@ -97,7 +97,6 @@ fn plain(s: &str) -> String {
 /// the same with the colour taken away (NO_COLOR): colour is on glyphs.
 #[test]
 fn r_cli_1_every_colour_screen_reads_the_same_without_colour() {
-    let mut n = 0;
     for file in screens() {
         let name = file.file_stem().unwrap().to_string_lossy().into_owned();
         let Some(base) = name.strip_suffix(".colour") else { continue };
@@ -105,10 +104,8 @@ fn r_cli_1_every_colour_screen_reads_the_same_without_colour() {
         assert!(coloured.contains('\x1b'), "{name} has no colour");
         let twin = std::fs::read_to_string(dir().join(format!("{base}.txt"))).unwrap_or_else(|_| panic!("{name} has no twin {base}.txt"));
         assert_eq!(plain(&coloured), twin, "{name} reads differently without colour");
-        n += 1;
     }
-    let _ = n;
-    for want in ["legend", "list-status", "help-bare-needs-you", "list-machines", "list-machines-show", "doctor", "server-stale"] {
+    for want in ["legend", "list-status", "help-bare-needs-you", "list-machines", "list-machines-show", "doctor", "server-stale", "server-serving", "error-not-signed-in"] {
         assert!(dir().join(format!("{want}.colour.txt")).is_file(), "{want} has no colour twin");
     }
 }

@@ -1292,7 +1292,7 @@ fn report(io: &mut Io, err: &Error, format: Format, quiet: bool, colour: bool, f
 
 /// Whether a person is at the terminal to be asked a question.
 pub(crate) fn interactive(ctx: &Ctx) -> bool {
-    ctx.io.tty && ctx.format == Format::Human && !ctx.f.quiet && !in_ci(ctx)
+    ctx.io.tty && ctx.io.stdin_tty && ctx.io.err_tty && ctx.format == Format::Human && !ctx.f.quiet && !in_ci(ctx)
 }
 
 pub(super) fn in_ci(ctx: &Ctx) -> bool {

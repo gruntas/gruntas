@@ -198,12 +198,13 @@ fn agents(colour: bool) -> String {
 const AGENTS_OUTPUT: &str = "\
 Stdout decides the format. When it is not a terminal, commands answer with
 one JSON envelope, on stdout when they worked and on stderr when they
-failed. Help, --version, setup, server logs and a few that only say what
-they did print text; gruntas help --json marks them no_json. Pass --json to
-be sure. Stdin and stderr decide whether a question can be asked: with
-either not a terminal, none is. Running under Claude Code, Codex or pi
-changes nothing. --format human asks for the screens, --quiet drops the
-envelope for the bare record, and --jq filters it with no jq binary needed.
+failed. auth token and --version have no JSON; help, setup and server logs
+print text unless given --json, and setup --json prints one event a line.
+Stdin and stderr decide whether a question can be asked: with either not a
+terminal, none is, except sync recover's words, which may be piped.
+Running under Claude Code, Codex or pi changes nothing. --format human asks
+for the screens, --quiet drops the envelope for the bare record, and --jq
+filters it with no jq binary needed.
 
   {\"ok\": true, \"data\": {…}, \"summary\": \"…\", \"breadcrumbs\": [{…}]}
   {\"ok\": false, \"error\": {\"error\": \"<code>\", \"message\": \"…\",
