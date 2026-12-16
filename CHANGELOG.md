@@ -19,6 +19,31 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+### Added
+
+- **Adding a machine ends with whether it can take work.** After
+  `gruntas machines add <host>`, or a join with a code, the second line is
+  "✓ Ready for work · Claude Code signed in" only when the new machine's
+  own server sees a signed-in account that isn't at its usage limit, and
+  your other machines can see that server. Otherwise it is `!`, why, and
+  the one command that fixes it, such as `ssh -t ada@studio gruntas
+  connect`. Nothing is run on your accounts to check.
+- **A new machine says which of your repositories it can't fetch.** Its
+  server tries up to five of the adding machine's trusted repositories
+  with `git ls-remote`, never asking for a password, and the join and
+  `gruntas machines` say "! studio can't fetch acme/app yet" for one it is
+  refused. The join waits at most five seconds more for it, and succeeds
+  either way. It is tried again after five minutes, then ever more rarely
+  up to once a day, and whenever the server starts. One the new machine
+  has a trusted clone of isn't checked, and between machines that reach
+  each other over Tailscale a refusal isn't mentioned: there, the history
+  already comes from the machine that sent the task.
+- **`gruntas machines --json` says whether each machine can take work**:
+  `ready`, and `readyReason` when not (`not_running`, `asleep`,
+  `accept_off`, `on_battery`, `no_account`, `usage_limit`, or `checking`
+  while that can't be told), with `cantFetch` for the repositories above.
+  `gruntas_machines` carries them too.
+
 ### Changed
 
 - **A machine you just added takes the newest release right away, instead
@@ -27,6 +52,21 @@ breaking changes may affect it without notice.
   any hour. The version it joined on is kept, so a new version that fails
   its first start rolls back to it. While a machine restarts onto a new
   release, your other machines no longer see it as not running.
+
+### Fixed
+
+- **Over ssh, gruntas no longer says a signed-in account isn't.** macOS
+  closes the Keychain to an ssh session, so `gruntas server status`,
+  `gruntas doctor` and `gruntas providers list --check` called a Claude
+  account "not signed in" while your other machines saw it ready. While the
+  server runs on a machine set up to sync, all three now say what it sees,
+  and add one line when this shell reads an account otherwise, such as
+  "This shell can't read the Keychain · the server can". Their JSON gains
+  `accountsSeenBy`: `server`, or `shell` when the answer is this shell's
+  own.
+- **`gruntas doctor` warns when the server stops at logout.** On Linux with
+  linger off, doctor passed the server; it now shows `!` with the one
+  command that fixes it. It is a check of its own, `linger`, in the JSON.
 
 ## [2026.12.28] - 2026-12-16
 

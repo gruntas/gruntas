@@ -3,9 +3,9 @@
 
   ✓ gruntas <version> installed
   ✓ Joined as '<name>'. No code needed: it came through ssh.
+  ! Not ready for work yet: no account is signed in
+  → Sign one in:
+      ssh -t <name> .local/bin/gruntas connect
   studio: ✓ claude, codex and pi found
   studio: ✓ Running in the background, until you log out
-  studio: This machine is set up.
-
-  0 sessions are on their way to studio.
   Remove: gruntas machines remove <name>

@@ -461,6 +461,22 @@ pub fn report(inst: &Resolved, readiness: Readiness, credentials: &Path) -> Repo
     Report { instance: inst.name.clone(), kind: inst.kind, label: crate::instances::account_label(inst), readiness, source, fix }
 }
 
+/// `own`, this process's report of `inst`, as the server read it: its
+/// `state` (`Readiness::state`), with the source and fix that go with it.
+/// What says nothing of the login leaves `own` as it is: a check that
+/// failed there, a key or a binary only this process has, and a state this
+/// gruntas does not know.
+pub fn read_elsewhere(own: &Report, inst: &Resolved, state: &str, credentials: &Path) -> Report {
+    let readiness = match state {
+        s if s == own.readiness.state() => return own.clone(),
+        "ready" => Readiness::Ready { source: expected_source(inst, credentials) },
+        "not_signed_in" => Readiness::NotSignedIn,
+        "expired" => Readiness::Expired,
+        _ => return own.clone(),
+    };
+    report(inst, readiness, credentials)
+}
+
 /// Where the credential would come from, said of an instance that is not
 /// ready, so the person knows which variable or login to look at.
 fn expected_source(inst: &Resolved, credentials: &Path) -> String {

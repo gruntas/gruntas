@@ -738,6 +738,7 @@ impl From<Error> for Spent {
 const CODES_A_RUN: usize = 3;
 
 fn join_with(ctx: &mut Ctx, client: Client, offers: bool, piped: Option<PairingCode>) -> Result<(), Error> {
+    let began = jiff::Timestamp::now().as_millisecond();
     let key = client.verify_key()?;
     let who = if !key.email.is_empty() { &key.email } else if key.workspace_name.is_empty() { &key.workspace } else { &key.workspace_name };
     let _ = writeln!(ctx.io.stderr, "Signed in as {}", printable(who));
@@ -749,7 +750,7 @@ fn join_with(ctx: &mut Ctx, client: Client, offers: bool, piped: Option<PairingC
     // The pairing a spent code was for, which the registry may still list
     // a moment after it ended: never joined again.
     let mut spent = None;
-    let (seq, name, device) = loop {
+    let (seq, name, device, from) = loop {
         tried += 1;
         match join_once(ctx, &client, &key, &store, piped.take(), spent.as_deref()) {
             Ok(joined) => break joined,
@@ -766,19 +767,42 @@ fn join_with(ctx: &mut Ctx, client: Client, offers: bool, piped: Option<PairingC
         let _ = writeln!(ctx.io.stdout, "{summary}");
     }
     if !offers {
+        say_ready(ctx, &name, &from, began);
         return Ok(());
     }
     let service = offer_service(ctx);
+    // Said whatever the verdict (R-ALLOC-13), and before it: a join ends on
+    // its one next action (D18).
     let _ = writeln!(ctx.io.stderr, "{TAKES_WORK}");
+    say_ready(ctx, &name, &from, began);
     if ctx.format == Format::Human {
         return Ok(());
     }
     super::sessions::emit_data(ctx, json!({ "device": device.to_string(), "name": name, "seq": seq, "joined": true, "hostService": service }), summary)
 }
 
+/// Whether this machine, joined through `from` in a run that began at
+/// `began`, can take work (A15):
+/// said to a person, or an agent reading for one; not with `--json`, where
+/// `gruntas machines --json` says it.
+#[cfg(unix)]
+fn say_ready(ctx: &mut Ctx, name: &str, from: &DeviceId, began: i64) {
+    if ctx.format != Format::Human {
+        return;
+    }
+    let repositories = super::ready::offered_by(ctx, from);
+    for line in super::ready::lines(&super::ready::here(ctx, repositories, began), name, None) {
+        let _ = writeln!(ctx.io.stdout, "{}", printable(&line));
+    }
+}
+
+#[cfg(not(unix))]
+fn say_ready(_: &mut Ctx, _: &str, _: &DeviceId, _: i64) {}
+
 /// One pairing: the keys this machine joins with (new ones if a removed
-/// device left them), the pairing and its code, and the join.
-fn join_once(ctx: &mut Ctx, client: &Client, key: &gruntas_api::Key, store: &Keystore, piped: Option<PairingCode>, spent: Option<&str>) -> Result<(u64, String, DeviceId), Spent> {
+/// device left them), the pairing and its code, and the join. The last is
+/// the machine that added it.
+fn join_once(ctx: &mut Ctx, client: &Client, key: &gruntas_api::Key, store: &Keystore, piped: Option<PairingCode>, spent: Option<&str>) -> Result<(u64, String, DeviceId, DeviceId), Spent> {
     let mut device = store.device_key().map_err(|e| fail("sync_setup_failed", e))?;
     let (mut signing, mut shared) = signer(store, &device)?;
     // Nothing here is forgotten on the registry's word: a user key left by
@@ -826,7 +850,7 @@ fn join_once(ctx: &mut Ctx, client: &Client, key: &gruntas_api::Key, store: &Key
     let joined = pairing_join::join(&mailbox, store, &device, binding, code, me, &pairing_join::Timing::default());
     drop(waited);
     match joined {
-        Ok(pairing_join::Joined { seq, name }) => Ok((seq, name, device.id())),
+        Ok(pairing_join::Joined { seq, name }) => Ok((seq, name, device.id(), a_device)),
         Err(JoinFailed::CodeUsedUp) => Err(Spent::Code(from, open.id, asked)),
         Err(JoinFailed::NotAdded) => Err(fail(
             "pairing_failed",

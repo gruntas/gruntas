@@ -56,6 +56,10 @@ pub(super) struct Inputs {
     pub machine: Machine,
     /// Whether any account here can run a task; None when it was not read.
     pub accounts_ready: Option<bool>,
+    /// Which process read them: `server` or `shell` (`status::seen`).
+    pub accounts_seen_by: &'static str,
+    /// One line, when this shell reads them otherwise than the server.
+    pub accounts_note: Option<String>,
     /// This machine's name, as the device list has it when it is on one.
     pub name: String,
     /// How long an on-demand daemon stays up idle.
@@ -291,6 +295,7 @@ impl Inputs {
                 Power::Unknown => "unknown",
             },
             "machine": self.name,
+            "accountsSeenBy": self.accounts_seen_by,
             "blockers": blockers.iter().map(Blocker::json).collect::<Vec<_>>(),
             "service": { "platform": file, "file": self.service_file, "unit": unit },
             "socket": socket,
@@ -450,8 +455,13 @@ impl Inputs {
     /// started), config.json, the account and this machine's keys, and the
     /// accounts' readiness.
     pub fn here(ctx: &Ctx) -> Result<Inputs, Error> {
-        let accounts_ready = super::status::reports(ctx).ok().map(|(_, _, reports)| reports.iter().any(|r| r.readiness.is_ready()));
-        Self::with_accounts(ctx, accounts_ready)
+        let seen = super::status::reports(ctx).ok().map(|(_, registry, own)| super::status::seen(ctx, &registry, own));
+        let accounts_ready = seen.as_ref().map(|s| s.ready);
+        let mut inputs = Self::with_accounts(ctx, accounts_ready)?;
+        if let Some(s) = seen {
+            (inputs.accounts_seen_by, inputs.accounts_note) = (s.by, s.note);
+        }
+        Ok(inputs)
     }
 
     /// As `here`, with the accounts' readiness already read (doctor's, so
@@ -489,7 +499,7 @@ impl Inputs {
             (u, line)
         });
         let state = gruntas_api::home::dir(ctx.io.env).ok().and_then(|h| server_state::read(&h));
-        Ok(Inputs { platform, service_file, login, linger, user, daemon, version: super::running_version(), accept_setting, config_unreadable, signed_in, machine, accounts_ready, name, idle_minutes, power, auto_upgrade, state, now_ms: jiff::Timestamp::now().as_millisecond() })
+        Ok(Inputs { platform, service_file, login, linger, user, daemon, version: super::running_version(), accept_setting, config_unreadable, signed_in, machine, accounts_ready, accounts_seen_by: "shell", accounts_note: None, name, idle_minutes, power, auto_upgrade, state, now_ms: jiff::Timestamp::now().as_millisecond() })
     }
 }
 
@@ -533,6 +543,9 @@ fn emit_record(ctx: &mut Ctx, inputs: &Inputs, record: Value) -> Result<(), Erro
     }
     for line in inputs.lines_in(ctx.colour) {
         let _ = writeln!(ctx.io.stdout, "{line}");
+    }
+    if let Some(n) = &inputs.accounts_note {
+        let _ = writeln!(ctx.io.stdout, "{}", crate::output::paint(ctx.colour, crate::output::DIM, &format!("  {n}")));
     }
     failure.map_or(Ok(()), Err)
 }
@@ -1067,6 +1080,8 @@ mod tests {
             signed_in: true,
             machine: Machine::Registered { name: "desk".into(), machines: 2, kit: true },
             accounts_ready: Some(true),
+            accounts_seen_by: "server",
+            accounts_note: None,
             name: "desk".into(),
             idle_minutes: 10,
             power: Power::Ac,

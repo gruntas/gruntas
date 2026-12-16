@@ -412,7 +412,12 @@ pub fn status(env: &dyn Fn(&str) -> String, version: &str) -> Result<Option<crat
 /// The mode the running daemon names (`HostStatus.mode`), or none when none
 /// runs, it fails, or it does not answer within `wait`. Never starts one.
 pub fn mode(env: &dyn Fn(&str) -> String, version: &str, wait: Duration) -> Option<String> {
-    runtime().ok()?.block_on(async { tokio::time::timeout(wait, async { running(env, version).await.ok().flatten()?.status().await.ok()?.mode }).await.ok().flatten() })
+    status_within(env, version, wait)?.mode
+}
+
+/// `status`, or none when it fails or does not answer within `wait`.
+pub fn status_within(env: &dyn Fn(&str) -> String, version: &str, wait: Duration) -> Option<crate::protocol::HostStatus> {
+    runtime().ok()?.block_on(async { tokio::time::timeout(wait, async { running(env, version).await.ok().flatten()?.status().await.ok() }).await.ok().flatten() })
 }
 
 /// The pairing the daemon opened for a new machine that signed in, or none

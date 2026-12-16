@@ -326,6 +326,8 @@ fn machines_or_one(ctx: &mut Ctx, only: Option<&str>) -> Result<(), Error> {
             if let Some(fix) = ready[i].as_ref().filter(|r| *r != "ready" && !h.silent() && *online && !refusing) {
                 looks.push(format!("can't take work here: {}", super::sync::printable(fix)));
             }
+            // A15: gone once it can, or once the machine that has it sends it.
+            looks.extend(r.and_then(|r| super::ready::cant_fetch(&shown(i), &r.cant_fetch)).map(|l| super::sync::printable(&l)));
             let mut detail: Vec<(String, String)> = Vec::new();
             if let Some(v) = views[i].as_ref() {
                 detail.push(("Name".into(), super::sync::printable(v.typed())));
@@ -402,8 +404,16 @@ fn machines_or_one(ctx: &mut Ctx, only: Option<&str>) -> Result<(), Error> {
             })
             .collect();
         // D15: joined, and its server not seen (the macro is at its depth).
+        // A15: whether it can take work as its server announces it, and what
+        // it can't fetch.
+        let now_ms = now.as_millisecond();
         for (row, h) in json_rows.iter_mut().zip(&hosts) {
             row["silent"] = json!(h.silent());
+            let a = h.announced.as_ref();
+            let why = gruntas_harness::sync::hosts::unready(a.map(|a| &a.announcement), a.is_some_and(|a| a.online), now_ms);
+            row["ready"] = json!(why.is_none());
+            row["readyReason"] = json!(why);
+            row["cantFetch"] = json!(a.map(|a| &a.announcement.cant_fetch[..]).unwrap_or_default());
         }
         if let Some(i) = one {
             return ctx.emit(&json!({"machine": json_rows[i]}).to_string());
@@ -411,9 +421,10 @@ fn machines_or_one(ctx: &mut Ctx, only: Option<&str>) -> Result<(), Error> {
         json_rows.extend(teammates.iter().map(|(c, reason)| {
             let a = &c.announcement;
             let instances: Vec<_> = a.instances.iter().map(|i| json!({"name": i.name, "kind": i.kind, "ready": i.ready, "state": i.state, "models": i.models})).collect();
+            let unready = gruntas_harness::sync::hosts::unready(Some(a), c.online, now_ms);
             json!({"device": a.device, "name": a.name, "os": a.os, "thisMachine": false, "online": c.online, "version": a.version, "instances": instances, "capacity": a.capacity, "accepting": a.accepting, "notAcceptingReason": a.not_accepting().map(|r| r.code()), "asleep": a.asleep, "attended": a.attended, "features": a.features,
                 "owner": c.teammate.as_ref().map(|t| t.owner.as_str()), "clusters": cluster_names(a), "teammateSlots": a.teammates.as_ref().map(|t| json!({"inUse": t.slots.in_use, "total": t.slots.total})),
-                "usable": reason.is_none(), "reason": reason})
+                "usable": reason.is_none(), "reason": reason, "ready": unready.is_none(), "readyReason": unready})
         }));
         return ctx.emit(&json!({"machines": json_rows, "repository": here.as_ref().map(|(origin, _)| origin), "tailscale": status.is_some(), "unopened": unopened, "recoveryReminder": super::recovery::reminder_due(&k.chain)}).to_string());
     }
