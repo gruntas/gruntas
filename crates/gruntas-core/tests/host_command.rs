@@ -362,10 +362,10 @@ fn fl25_an_exec_opens_as_sent_and_is_held_to_a_runs_checks() {
     assert!(matches!(browser, Err(HostAnswer::Refused { code, .. }) if code == "not_for_browser"));
 }
 
-/// Slice 05 (D13): a `run`'s mode only narrows the host's: the stricter
-/// of the two, in the documented order, either way round.
+/// Slice 05 (D13): the stricter of two modes, in the documented order,
+/// either way round.
 #[test]
-fn alloc_05_a_runs_mode_only_narrows_the_hosts() {
+fn alloc_05_the_stricter_of_two_modes() {
     use PermissionMode::*;
     let order = [Plan, Default, AcceptEdits, BypassPermissions, Unhinged];
     for (i, a) in order.iter().enumerate() {

@@ -57,7 +57,17 @@ pub(super) fn run(ctx: &mut Ctx, positionals: &[String]) -> Result<(), Error> {
     // Placed elsewhere, as gruntas_delegate places a task (R-CLU-16).
     #[cfg(unix)]
     if ctx.f.given.contains("on") {
-        return super::placed::run(ctx, &prompt, budget, flag_mode);
+        // With no flag, the mode this directory's settings start a session
+        // in, as a run here would take it (A17). `default` is not sent: it
+        // would hold back a machine whose own settings let it edit.
+        let home = Some(ctx.env("HOME")).filter(|h| !h.trim().is_empty()).map(std::path::PathBuf::from);
+        let store = trust::Store::new(Some(super::providers::gruntas_dir()?.join(trust::FILE)), home);
+        let permissions = permissions_config(ctx, &config, Arc::new(move |root: &std::path::Path| store.trusts(root)), false);
+        let mode = match flag_mode {
+            Some(m) => Some(m),
+            None => Some(resolve_mode(None, &permissions, &cwd)?.0).filter(|m| *m != PermissionMode::Default),
+        };
+        return super::placed::run(ctx, &prompt, budget, mode);
     }
     #[cfg(not(unix))]
     if ctx.f.given.contains("on") {
@@ -113,7 +123,10 @@ pub(super) fn run(ctx: &mut Ctx, positionals: &[String]) -> Result<(), Error> {
     // vendor it runs.
     let runs_in = session_cwd.clone().unwrap_or_else(|| cwd.clone());
     let trusted = flag_trust || store.trusts(&trust_as.root(&trust::root(&runs_in)));
-    let model = route(ctx, &registry, asked.as_ref(), session_model.as_ref(), &runs_in, trusted)?;
+    let model = match route(ctx, &registry, asked.as_ref(), session_model.as_ref(), &runs_in, trusted) {
+        Err(e) if ctx.f.daemon && e.code() == "none_ready" => servers_choice(&registry, asked.as_ref(), session_model.as_ref(), &*agents_config(ctx.io.env).models).ok_or(e)?,
+        routed => routed?,
+    };
     let runs_native = model.as_ref().or(session_model.as_ref()).and_then(|m| registry.get(&m.instance).ok()).is_some_and(|i| i.backend.is_none());
     // D4: gruntas runs a turn only in Claude Code or Codex — an instance named
     // here (`--model`, `defaultModel`, a resumed session's) that is neither
@@ -290,6 +303,29 @@ pub(super) fn route(ctx: &Ctx, registry: &Registry, asked: Option<&instances::As
     };
     let listed = agents_config(ctx.io.env).models;
     readiness::route(registry, asked, session_model, &super::providers::credentials_path()?, &probe, &*listed).map(Some).map_err(|e| engine_error(&e.code, &e.message, e.status))
+}
+
+/// What `--daemon` sends when no account reads as ready from this shell
+/// (A17): over ssh, macOS closes the Keychain to the shell and not to the
+/// server, so whether one is ready is the server's to say. With no model
+/// asked, none, which the server routes itself; a bare id, on the account
+/// the session is on (`current`), else `defaultModel`'s, else the only one
+/// that serves it, which the server checks before the turn. None when it
+/// could be any of several: the refusal stands, and lists them.
+fn servers_choice(registry: &Registry, asked: Option<&instances::Asked>, current: Option<&gruntas_harness::protocol::ModelRef>, listed: &dyn Fn(&str) -> Vec<gruntas_harness::catalog::Listed>) -> Option<Option<gruntas_harness::protocol::ModelRef>> {
+    let Some(instances::Asked::Bare(id)) = asked else { return Some(None) };
+    let serve = registry.candidates(Some(id));
+    let default = match registry.default_model.as_deref().map(|d| registry.read_model(d)) {
+        Some(Ok(instances::Asked::Exact(d))) => Some(d.instance),
+        _ => None,
+    };
+    let preferred = current.map(|c| c.instance.as_str()).into_iter().chain(default.as_deref()).find_map(|p| serve.iter().find(|i| i.name == p));
+    let on = preferred.or(match &serve[..] {
+        [only] => Some(only),
+        _ => None,
+    })?;
+    let model = registry.model_on(on, Some(id), listed).ok()?;
+    Some(Some(gruntas_harness::protocol::ModelRef { instance: on.name.clone(), model }))
 }
 
 /// `--permission-mode`, when given.
@@ -649,5 +685,32 @@ mod sandbox_tests {
         assert!(sandbox_flag("").is_ok() && sandbox_flag("off").is_ok());
         assert!(sandbox_flag("workspace").unwrap_err().fix().contains("outside gruntas's sandbox"));
         assert!(sandbox_flag("loose").unwrap_err().fix().contains("not a profile"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A17: the account `--daemon` sends a bare id on when this shell sees
+    /// none ready: the session's, then `defaultModel`'s, then the only one;
+    /// a guess between several never.
+    #[test]
+    fn a17_the_servers_account_is_the_sessions_then_the_defaults_then_the_only_one() {
+        let registry = |config: serde_json::Value| Registry::resolve(&instances::from_config_json(&config).unwrap(), &|k| if k == "HOME" { "/h".into() } else { String::new() });
+        let work = serde_json::json!({ "claude:work": { "kind": "claude-code", "configDir": "/h/work" } });
+        let bare = instances::Asked::Bare("opus".into());
+        let on = |r: &Registry, current: Option<&str>| {
+            let current = current.map(|i| gruntas_harness::protocol::ModelRef { instance: i.into(), model: "sonnet".into() });
+            servers_choice(r, Some(&bare), current.as_ref(), &|_| Vec::new()).map(|m| m.unwrap().to_string())
+        };
+        let several = registry(serde_json::json!({ "instances": work }));
+        assert_eq!(on(&several, None), None);
+        assert_eq!(on(&several, Some("claude:work")).as_deref(), Some("claude:work/opus"));
+        let default = registry(serde_json::json!({ "instances": work, "defaultModel": "claude/sonnet" }));
+        assert_eq!(on(&default, None).as_deref(), Some("claude/opus"));
+        assert_eq!(on(&default, Some("claude:work")).as_deref(), Some("claude:work/opus"), "a session stays on its account");
+        assert_eq!(on(&registry(serde_json::json!({})), None).as_deref(), Some("claude/opus"));
+        assert_eq!(servers_choice(&several, None, None, &|_| Vec::new()), Some(None), "no model: the server routes it");
     }
 }

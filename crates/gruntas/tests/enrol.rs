@@ -28,8 +28,13 @@ const BROWSER: &str = "krowk_sk_enrol#browser";
 fn root(name: &str) -> PathBuf {
     let root = std::env::temp_dir().join(format!("gruntas-enrol-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
+    // Each home has declined the server: enrol ends in setup's server step,
+    // which would otherwise install one with this machine's own service
+    // manager, whose agent is the account's (it booted out the developer's
+    // own server, A22), and start a server outside the test's reach.
     for d in ["laptop", "desktop"] {
-        std::fs::create_dir_all(root.join(d)).unwrap();
+        std::fs::create_dir_all(root.join(d).join(".gruntas")).unwrap();
+        std::fs::write(root.join(d).join(".gruntas/config.json"), r#"{"server":{"declined":true}}"#).unwrap();
     }
     root.canonicalize().unwrap()
 }
@@ -144,7 +149,7 @@ fn enrol_two_homes_over_a_pipe() {
         let list = client.device_list_all().unwrap();
         list.entries.iter().map(|e| SignedEntry::from_parts(e2e::unhex(&e.entry).unwrap(), &e2e::unhex(&e.signatures).unwrap()).unwrap()).collect()
     };
-    let side = HostSide { client: &client, device: &device, signing: &signing, entries, chain, keys: store.user_keys().unwrap().unwrap() };
+    let side = HostSide { client: &client, device: &device, signing: &signing, entries, chain, keys: store.user_keys().unwrap().unwrap(), repositories: Default::default() };
     let mut keep = |entries: &[SignedEntry]| store.save_device_list(entries).map(|_| ());
     let enrolled = enrol::host(side, &mut from_b as &mut dyn BufRead, &mut to_b, &mut keep, &mut |_| {});
     drop(to_b);
@@ -296,7 +301,7 @@ fn enrol_hostile_registry() {
         let list = client.device_list_all().unwrap();
         let entries = list.entries.iter().map(|e| SignedEntry::from_parts(e2e::unhex(&e.entry).unwrap(), &e2e::unhex(&e.signatures).unwrap()).unwrap()).collect();
         let held = store.user_keys().unwrap().unwrap();
-        let side = HostSide { client: &client, device: &w.laptop.0, signing: &w.laptop.1, entries, chain, keys: held };
+        let side = HostSide { client: &client, device: &w.laptop.0, signing: &w.laptop.1, entries, chain, keys: held, repositories: Default::default() };
         let (c, s) = (DeviceKey::generate(), SigningKey::generate());
         let me = gruntas_client::pairing::NewDevice { kind: Kind::Device, device: c.public(), signing: s.public(), name: "intruder".into(), os: "Linux".into() };
         let (joiner, hello) = enrol::hello(me.clone(), "0", "new");

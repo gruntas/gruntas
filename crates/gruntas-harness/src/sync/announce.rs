@@ -489,8 +489,8 @@ pub fn repositories(directories: &[String]) -> Vec<presence::AnnouncedRepository
 /// names a thing with a character the record refuses is left out (a fix
 /// line, and an auto-upgrade reason, has it replaced), the lists cut to
 /// their counts, and then, while the record is still too long, teammate
-/// spend (the smallest bill first), then the auto-upgrade reason, then
-/// models, then directories, then sessions, then the clones gruntas made
+/// spend (the smallest bill first), then the auto-upgrade reason, then where
+/// its repositories are fetched from, then models, then directories, then sessions, then the clones gruntas made
 /// (FL21), then repositories go: the oldest-released model, the directory
 /// last on the list, the oldest session, the clone least recently used,
 /// the repository last on the list; then the auto-upgrade state
@@ -518,6 +518,13 @@ pub fn fit(a: &mut Announcement) {
     a.repositories.truncate(MAX_REPOSITORIES);
     a.cloned.retain(|o| clean(o));
     a.cloned.truncate(MAX_REPOSITORIES);
+    a.cant_fetch.retain(|o| clean(o));
+    a.cant_fetch.truncate(presence::MAX_FETCH_FROM);
+    if let Some(f) = &mut a.fetch_from {
+        f.urls.retain(|u| clean(u));
+        f.urls.truncate(presence::MAX_FETCH_FROM);
+        f.direct.truncate(presence::MAX_FETCH_FROM);
+    }
     if let Some(u) = &mut a.auto_upgrade {
         u.reason = u.reason.as_ref().map(|r| {
             let r: String = r.chars().map(|c| if refused_in_name(c) { ' ' } else { c }).collect();
@@ -543,6 +550,9 @@ pub fn fit(a: &mut Announcement) {
             t.spend.pop().is_some()
         } else if let Some(u) = a.auto_upgrade.as_mut().filter(|u| u.reason.is_some()) {
             u.reason.take().is_some()
+        } else if a.fetch_from.take().is_some() {
+            // Read only as a machine joins (A15).
+            true
         } else if let Some(i) = a.instances.iter_mut().filter(|i| !i.windows.is_empty()).max_by_key(|i| i.windows.len()) {
             // Usage next, the oldest reading first: a hint for spending
             // spare tokens (FL18), where models route work.
@@ -731,8 +741,11 @@ struct Ticks {
     refreshes: u64,
     /// The error codes said since the last success.
     said: HashSet<String>,
-    /// When the list and the instances were last read fresh.
+    /// When the list was last read fresh.
     fresh_at: Option<Instant>,
+    /// When the last read of the instances began, and the person's last
+    /// change to them it knew of (`accountsChangedMs`).
+    accounts_at: Option<(i64, Option<i64>)>,
     instances: Vec<AnnouncedInstance>,
     /// The instances that may be shared now (`sharing::shareable`), read
     /// with them: a mark on one that has since become a subscription
@@ -776,6 +789,9 @@ struct Ticks {
     /// What this machine can be woken by and its subnets (FL23), found as
     /// its features are, every `wake::EVERY`.
     lan: Arc<Mutex<crate::wake::Lan>>,
+    /// Where its trusted repositories are fetched from (A15), read with the
+    /// instances: the outer none is never read.
+    fetch_from: Option<Option<presence::FetchFrom>>,
 }
 
 impl Ticks {
@@ -798,7 +814,11 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
     super::feed::spawn(c.clone(), stopping.clone(), live.clone(), commands.clone());
     let found = features(&stopping);
     let lan = lan(&stopping, o.wire());
-    let mut t = Ticks { published: false, refreshes: 0, said: HashSet::new(), fresh_at: None, instances: Vec::new(), shareable: Vec::new(), pools: None, spend: Vec::new(), copies: TeamCopies::default(), release: super::release::Releaser::default(), paused: None, daemon: None, stop: stopping, responsive: Responsive::default(), load: super::load::History::open(c.gruntas_home.as_deref(), jiff::Timestamp::now()), announced: o.announced.clone(), state: o.announced.as_ref().and(c.gruntas_home.clone()), recorded: None, live, asleep: None, features: found, lan };
+    // What a machine that added this one asked it to fetch (A15).
+    if let Some(home) = c.gruntas_home.clone() {
+        super::fetchable::spawn(home, stopping.clone());
+    }
+    let mut t = Ticks { published: false, refreshes: 0, said: HashSet::new(), fresh_at: None, accounts_at: None, instances: Vec::new(), shareable: Vec::new(), pools: None, spend: Vec::new(), copies: TeamCopies::default(), release: super::release::Releaser::default(), paused: None, daemon: None, stop: stopping, responsive: Responsive::default(), load: super::load::History::open(c.gruntas_home.as_deref(), jiff::Timestamp::now()), announced: o.announced.clone(), state: o.announced.as_ref().and(c.gruntas_home.clone()), recorded: None, live, asleep: None, features: found, lan, fetch_from: None };
     let mut last: Option<Announcer> = None;
     // The status board (R-STA-5) is checked every `boards::POLL` between
     // refreshes, and owed with each.
@@ -919,6 +939,7 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
         return Next::After(o.every);
     }
     if t.paused.is_some_and(|until| Instant::now() < until) {
+        read_accounts(c, o, t);
         return Next::After(o.every);
     }
     t.paused = None;
@@ -943,6 +964,7 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
         // Set up, and off: taken down, and nothing sent until on again.
         Err(None) => {
             take_down(t, last);
+            read_accounts(c, o, t);
             note_state(t, crate::daemon::state::SYNC_OFF, |s| s.refused(crate::daemon::state::SYNC_OFF, "automatic sync is off here", jiff::Timestamp::now().as_millisecond()));
             return Next::After(o.every);
         }
@@ -950,6 +972,7 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
         // fault, not the person's choice — recorded as why it is unseen.
         Err(Some(e)) => {
             take_down(t, last);
+            read_accounts(c, o, t);
             return refused(c, o, t, &Refusal::new(CONFIG_INVALID, e));
         }
     };
@@ -959,20 +982,11 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
         // read is not asked for again every tick.
         t.fresh_at = Some(Instant::now());
     }
+    read_accounts(c, o, t);
     let a = match (o.keys)(fresh) {
         Ok(a) => a,
         Err(r) => return refused(c, o, t, &r),
     };
-    if fresh || t.instances.is_empty() {
-        let (registry, reports) = (o.instances)();
-        t.instances = instances(&registry, &reports, (o.catalog)().as_deref());
-        if let Some(home) = c.gruntas_home.as_deref() {
-            with_usage(&mut t.instances, &crate::usage::Usage::in_home(home).read(), jiff::Timestamp::now().as_millisecond());
-        }
-        t.shareable = registry.instances.values().filter(|i| super::sharing::shareable(i).is_ok()).map(|i| i.name.clone()).collect();
-        t.pools = Some(pools_of(&registry));
-        t.spend = c.gruntas_home.as_deref().and_then(|home| crate::spend::read(home).ok()).map(|turns| crate::spend::totals(&turns)).unwrap_or_default();
-    }
     let Some(me) = a.chain.devices().iter().find(|d| d.id() == a.device) else {
         return refused(c, o, t, &Refusal::new("device_revoked", "this machine was removed from your machines"));
     };
@@ -1012,6 +1026,12 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
         (record.wake, record.subnets) = (lan.wake.clone(), lan.subnets.clone());
     }
     record.auto_upgrade = o.upgrade.as_ref().map(super::upgrades::Source::read);
+    if fresh || t.fetch_from.is_none() {
+        let from = super::fetchable::offer(&record.directories, &gruntas_api::home::process_env);
+        t.fetch_from = Some((!from.urls.is_empty()).then_some(from));
+    }
+    record.fetch_from = t.fetch_from.clone().flatten();
+    record.cant_fetch = c.gruntas_home.as_deref().and_then(super::fetchable::read).map(|r| r.cant_fetch).unwrap_or_default();
     record.teammates = c.gruntas_home.as_deref().and_then(|home| teammates_offer(home, &a.chain.root(), &record, &t.shareable));
     if let Some(shared) = record.teammates.as_mut() {
         shared.spend = t.spend.clone();
@@ -1433,6 +1453,40 @@ fn note_state(t: &mut Ticks, what: &str, f: impl FnOnce(&mut crate::daemon::stat
         crate::daemon::state::note(home, f);
         t.recorded = Some((what.to_string(), Instant::now()));
     }
+}
+
+/// This machine's instances read again, once every `FRESH_EVERY` and at
+/// once when the person changed an account, and recorded in `server.json`
+/// for the commands here (A14). Announced or not: paused, with sync off or
+/// with the registry down, the commands still ask the server.
+fn read_accounts(c: &Config, o: &Options, t: &mut Ticks) {
+    let changed = t.state.as_deref().and_then(crate::daemon::state::read).and_then(|s| s.accounts_changed_ms);
+    let began = jiff::Timestamp::now().as_millisecond();
+    let again = t.accounts_at.is_some_and(|(_, knew)| knew != changed);
+    // By the wall clock, as `accounts_seen` is: a read before a sleep is old.
+    let fresh = t.accounts_at.is_some_and(|(at, _)| (0..FRESH_EVERY.as_millis() as i64).contains(&(began - at)));
+    if !again && fresh && !t.instances.is_empty() {
+        return;
+    }
+    if again {
+        // A "signed in" believed for a minute may be of the login that changed.
+        t.instances.iter().for_each(|i| crate::readiness::forget(&i.name));
+    }
+    t.accounts_at = Some((began, changed));
+    let (registry, reports) = (o.instances)();
+    t.instances = instances(&registry, &reports, (o.catalog)().as_deref());
+    // Before they are recorded, which says whether each is at its limit (A15).
+    if let Some(home) = c.gruntas_home.as_deref() {
+        with_usage(&mut t.instances, &crate::usage::Usage::in_home(home).read(), jiff::Timestamp::now().as_millisecond());
+    }
+    if let Some(home) = &t.state {
+        let of = |name: &str| registry.instances.get(name)?.backend.as_ref()?.home.as_ref().map(|h| h.display().to_string());
+        let accounts = t.instances.iter().map(|i| crate::daemon::state::Account { name: i.name.clone(), ready: i.ready, state: i.state.clone(), kind: i.kind.clone(), limited: i.limited(began), home: of(&i.name) }).collect();
+        crate::daemon::state::note(home, |s| s.accounts_read(accounts, began, changed));
+    }
+    t.shareable = registry.instances.values().filter(|i| super::sharing::shareable(i).is_ok()).map(|i| i.name.clone()).collect();
+    t.pools = Some(pools_of(&registry));
+    t.spend = c.gruntas_home.as_deref().and_then(|home| crate::spend::read(home).ok()).map(|turns| crate::spend::totals(&turns)).unwrap_or_default();
 }
 
 /// The codes that say this device may no longer act for the person: the

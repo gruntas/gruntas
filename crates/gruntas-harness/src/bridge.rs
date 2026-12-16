@@ -213,6 +213,26 @@ pub fn definitions() -> Vec<ToolDefinition> {
     EXPOSED.iter().map(|t| ToolDefinition { name: format!("mcp__{SERVER}__{}", t.name), description: t.description.into(), input_schema: (t.input_schema)(), grammar: None }).collect()
 }
 
+/// Set, to anything, in the environment of a session that has no
+/// `gruntas_report` (A21): gruntas sets it on the Claude Code processes it
+/// starts itself, whose only MCP server is its bridge (`claude::Proc`), and
+/// their hooks inherit it. Such a session is never reminded to report.
+pub const NO_REPORT_TOOL: &str = "GRUNTAS_NO_REPORT_TOOL";
+
+/// Whether a tool is gruntas's report tool, by whatever name the harness
+/// gives an MCP server's tool (`mcp__plugin_gruntas_gruntas__gruntas_report`).
+/// Any separator before it counts (`__`, `.`, `/`), but not a longer name
+/// that ends the same way.
+pub(crate) fn reports(tool_name: &str) -> bool {
+    tool_name.strip_suffix("gruntas_report").is_some_and(|before| before.is_empty() || ["__", ".", "/"].iter().any(|sep| before.ends_with(sep)))
+}
+
+/// Whether the bridge offers gruntas's report tool, which the plugin's
+/// Stop hook reminds a session to call (`NO_REPORT_TOOL`).
+pub fn offers_report() -> bool {
+    definitions().iter().any(|d| reports(&d.name))
+}
+
 /// Answers one JSON-RPC message from the backend's MCP client. A
 /// notification is acknowledged with an empty result, which is what a
 /// control channel that expects an answer to every request is sent.
@@ -320,5 +340,14 @@ mod tests {
         assert_eq!(refused["result"]["isError"], true);
         assert!(refused["result"]["content"][0]["text"].as_str().unwrap().contains("needs approval"), "judged by the one evaluator: {refused}");
         assert!(rx.try_recv().is_err(), "nothing was published");
+    }
+
+    /// A21: the bridge has no report tool, so the Claude Code processes it
+    /// is the only MCP server of are marked as without one, and the
+    /// plugin's Stop hook does not remind them to call it.
+    #[test]
+    fn a21_the_bridge_offers_no_report_tool() {
+        assert!(!offers_report());
+        assert!(reports("mcp__gruntas__gruntas_report"), "would it offer one, it would count");
     }
 }

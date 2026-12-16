@@ -852,6 +852,7 @@ fn render_push(artifacts: &[Artifact], run: Option<&Run>, notes: &[String]) -> (
 mod delegation {
     use super::*;
     use gruntas_harness::sync::placement::{self, Failure, Handle, HostPin, Progress};
+    use gruntas_harness::protocol::PermissionMode;
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
 
@@ -967,10 +968,25 @@ mod delegation {
         let cwd = std::env::current_dir().map_err(|e| fail("no_working_directory", format!("the working directory is not readable: {e}")))?;
         let model = gruntas_client::host_command::ModelChoice { instance: None, model: Some(a.model.trim().to_string()).filter(|m| !m.is_empty()) };
         let description: String = a.task.trim().lines().next().unwrap_or_default().chars().take(80).collect();
-        let spec = gruntas_harness::sync::placement::TaskSpec { description, prompt: a.task, cwd, host, model, budget: Default::default(), permission_mode: None, store: None, sending_session: std::env::var("GRUNTAS_SESSION").ok().filter(|s| gruntas_harness::log::valid_id(s)), strict: false, needs, job: None, exec: None };
+        let sending_session = std::env::var("GRUNTAS_SESSION").ok().filter(|s| gruntas_harness::log::valid_id(s));
+        let session_mode = sending_session.as_deref().and_then(session_mode);
+        let spec = gruntas_harness::sync::placement::TaskSpec { description, prompt: a.task, cwd, host, model, budget: Default::default(), permission_mode: None, session_mode, store: None, sending_session, strict: false, needs, job: None, exec: None };
         let h = placer.start(spec, gruntas_harness::sync::placement::Here::Worktree);
         started(&h.id);
         Ok((format!("Started task {}. It is being placed on a machine with room; call gruntas_collect with this task_id to wait for it. Its changes land in this working tree when it finishes.", h.id), json!({ "task_id": h.id })))
+    }
+
+    /// The mode a task delegated by `session` asks another machine for (A17):
+    /// the session's own, as its last turn ran. None in `default`, which would hold back a machine whose settings let it edit,
+    /// and for a session gruntas keeps no log of.
+    fn session_mode(session: &str) -> Option<PermissionMode> {
+        let env = |k: &str| std::env::var(k).unwrap_or_default();
+        let log = gruntas_harness::log::sessions_dir(&env).ok()?.join(session).join(gruntas_harness::log::EVENTS_FILE);
+        let events = gruntas_harness::log::read_events(&log).ok()?;
+        events.iter().rev().find_map(|e| match &e.body {
+            gruntas_harness::protocol::LogBody::TurnStarted { permission_mode, .. } => Some(*permission_mode),
+            _ => None,
+        }).filter(|m| *m != PermissionMode::Default)
     }
 
     /// `id` kept as delegated from this connection, the oldest let go past
@@ -1012,7 +1028,7 @@ mod delegation {
         let placer = crate::cli::placer().ok_or_else(no_sync)?;
         let cwd = std::env::current_dir().map_err(|e| fail("no_working_directory", format!("the working directory is not readable: {e}")))?;
         let description: String = format!("run: {}", command.lines().next().unwrap_or_default()).chars().take(80).collect();
-        let spec = gruntas_harness::sync::placement::TaskSpec { description, prompt: command, cwd, host, model: Default::default(), budget: Default::default(), permission_mode: None, store: None, sending_session: None, strict: false, needs, job: None, exec: Some(placement::Exec { artifacts }) };
+        let spec = gruntas_harness::sync::placement::TaskSpec { description, prompt: command, cwd, host, model: Default::default(), budget: Default::default(), permission_mode: None, session_mode: None, store: None, sending_session: None, strict: false, needs, job: None, exec: Some(placement::Exec { artifacts }) };
         let h = placer.start(spec, gruntas_harness::sync::placement::Here::Worktree);
         started(&h.id);
         {
@@ -1041,6 +1057,10 @@ mod delegation {
         let mut data = json!({ "status": "done", "task_id": h.id, "machine": o.machine, "owner": whose, "exit_code": gruntas_harness::sync::exec::exit_code(&summary), "ended": summary.lines().next().unwrap_or_default(), "output": output, "artifacts": o.applied, "wall_seconds": took.as_secs() });
         if let Some(peak) = o.peak_memory_bytes {
             data["peak_memory_bytes"] = json!(peak);
+        }
+        // The name the machine joined with, beside its handle (A20).
+        if let Some(chain) = &o.chain_name {
+            data["chain_name"] = json!(chain);
         }
         if let Some(rerun) = &o.rerun {
             data["rerun"] = json!(rerun);
@@ -1155,12 +1175,23 @@ mod delegation {
                 if let Some(peak) = o.peak_memory_bytes {
                     data["peak_memory_bytes"] = json!(peak);
                 }
+                // The name the machine joined with, beside its handle (A20).
+                if let Some(chain) = &o.chain_name {
+                    data["chain_name"] = json!(chain);
+                }
                 if let Some(rerun) = &o.rerun {
                     data["rerun"] = json!(rerun);
                 }
                 Ok((text, data))
             }
-            Progress::Running { machine, why, .. } => Ok((format!("Task {} is still running on {machine} ({why}). Call gruntas_collect again to keep waiting.{notice}", h.id), json!({ "status": "running", "task_id": h.id, "machine": machine, "owner": whose }))),
+            Progress::Running { machine, chain_name, why, .. } => {
+                let mut data = json!({ "status": "running", "task_id": h.id, "machine": machine, "owner": whose });
+                // The name the machine joined with, beside its handle (A20).
+                if let Some(chain) = &chain_name {
+                    data["chain_name"] = json!(chain);
+                }
+                Ok((format!("Task {} is still running on {machine} ({why}). Call gruntas_collect again to keep waiting.{notice}", h.id), data))
+            }
             Progress::Waiting { why } => Ok((format!("Task {} is waiting for room: {why}. It is placed as soon as a machine has room, and runs here anyway after {} of waiting. Call gruntas_collect again to keep waiting.{notice}", h.id, minutes(placement::MAX_WAIT)), json!({ "status": "waiting", "task_id": h.id, "waiting_for": why }))),
             Progress::Placing | Progress::Here { .. } => Ok((format!("Task {} is still running: it is still being placed. Call gruntas_collect again to keep waiting.{notice}", h.id), json!({ "status": "running", "task_id": h.id }))),
         };
@@ -1201,7 +1232,7 @@ mod delegation {
         /// is still going, and not after the last; a task placed here or finished ends it.
         #[test]
         fn fl04_a_long_wait_ticks_each_slice_and_stops_when_done() {
-            let running = || Progress::Running { machine: "mac-mini".into(), child: "c".into(), why: "w".into() };
+            let running = || Progress::Running { machine: "mac-mini".into(), chain_name: None, child: "c".into(), why: "w".into() };
             // How many slices fit depends on how far each sleep overshoots
             // (a busy macOS runner's 10 ms sleep has taken over 50), so this
             // holds to what does not: a tick after every slice but the last,
@@ -1976,7 +2007,7 @@ fn delegation_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "gruntas_machines",
-            "description": "List your machines, and teammates' machines shared with you, as `gruntas machines --json` does: each one's name and handle — a machine is named by its handle, an alias or the name it joined with, which it also lists (aliases, chainName), with its Tailscale default (tailscale) — its owner (you, or the teammate), the clusters it is in, its teammate slots in use and total, whether it is usable for this repository and the reason when not, whether it is online, whether it is silent (silent: one of your machines whose server isn't seen; running gruntas on it starts it), its capacity (cores, load, free memory, build and agent slots), the repositories it has, whether it accepts work and why not (notAcceptingReason: accept_off, or on_battery until it is on mains power again), whether it is asleep (asleep) and, if so, whether another machine on its network can wake it (canWake; gruntas_wake wakes it), what it can run (features: its OS and processor, and xcode, cuda, gpu, docker, browser or android where it has them), whether it is ready for this repository or what would make it ready, and its auto-upgrade (autoUpgrade: on, asap, off, paused or blocked with the reason, or unsupported with the reason; the release staged and restartDueMs, when the restart onto it is due; null from a machine on a gruntas older than auto-upgrade).",
+            "description": "List your machines, and teammates' machines shared with you, as `gruntas machines --json` does: each one's name and handle — a machine is named by its handle, an alias or the name it joined with, which it also lists (aliases, chainName), with its Tailscale default (tailscale) — its owner (you, or the teammate), the clusters it is in, its teammate slots in use and total, whether it is usable for this repository and the reason when not, whether it is online, whether it can take work at all (ready, and readyReason when not: not_running, asleep, accept_off, on_battery, no_account when no account is signed in there, usage_limit, or checking while that can't be told), the repositories it was asked to fetch and can't yet (cantFetch), whether it is silent (silent: one of your machines whose server isn't seen; running gruntas on it starts it), its capacity (cores, load, free memory, build and agent slots), the repositories it has, whether it accepts work and why not (notAcceptingReason: accept_off, or on_battery until it is on mains power again), whether it is asleep (asleep) and, if so, whether another machine on its network can wake it (canWake; gruntas_wake wakes it), what it can run (features: its OS and processor, and xcode, cuda, gpu, docker, browser or android where it has them), whether it is ready for this repository or what would make it ready, and its auto-upgrade (autoUpgrade: on, asap, off, paused or blocked with the reason, or unsupported with the reason; the release staged and restartDueMs, when the restart onto it is due; null from a machine on a gruntas older than auto-upgrade).",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
         }),
     ]

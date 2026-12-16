@@ -38,7 +38,8 @@ stderr:
           "sharedWith": [],
           "config_dir": "<scratch>/home/.codex"
         }
-      ]
+      ],
+      "accountsSeenBy": "shell"
     },
     "error": "none_ready",
     "fix": "gruntas connect",
@@ -92,7 +93,8 @@ stderr:
           "sharedWith": [],
           "config_dir": "<scratch>/home/.codex"
         }
-      ]
+      ],
+      "accountsSeenBy": "shell"
     },
     "error": "none_ready",
     "fix": "gruntas connect",
@@ -146,7 +148,8 @@ stderr:
           "sharedWith": [],
           "config_dir": "<scratch>/home/.codex"
         }
-      ]
+      ],
+      "accountsSeenBy": "shell"
     },
     "error": "none_ready",
     "fix": "gruntas connect",

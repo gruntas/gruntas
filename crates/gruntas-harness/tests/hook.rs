@@ -619,3 +619,63 @@ mod fleet {
         let _ = std::fs::remove_dir_all(&root);
     }
 }
+
+/// A21: the turn's end reminds a session to report only when it has the
+/// report tool. A `claude -p` child gruntas starts (a delegated task's)
+/// has none, so its answer, which a person reads as the task's result,
+/// carries no line about one; an interactive session is reminded as before.
+mod report_tool {
+    use super::*;
+    use gruntas_harness::protocol::ServerFrame;
+
+    /// A daemon that answers one turn's end: work went unreported.
+    fn daemon(socket: &Path) -> std::thread::JoinHandle<()> {
+        let l = std::os::unix::net::UnixListener::bind(socket).unwrap();
+        std::thread::spawn(move || {
+            let (s, _) = l.accept().unwrap();
+            let mut out = s.try_clone().unwrap();
+            for line in BufReader::new(s).lines() {
+                let v: Value = serde_json::from_str(&line.unwrap()).unwrap();
+                if v["type"] == "activity" {
+                    assert_eq!(v["activity"]["type"], "turnEnd", "{v}");
+                    let frame = ServerFrame::Activity { id: 1, error: None, task: None, report_due: true, list: None, answered: Vec::new(), renewed: false, hold: None };
+                    writeln!(out, "{}", serde_json::to_string(&frame).unwrap()).unwrap();
+                    break;
+                }
+            }
+        })
+    }
+
+    /// Claude Code's Stop hook against `daemon`, `marked` in the session's
+    /// environment or not: its stdout.
+    fn stop(name: &str, marked: bool) -> Option<String> {
+        let root = scratch::root(&format!("a21-{name}"));
+        std::fs::create_dir_all(root.join("run")).unwrap();
+        let env = |k: &str| match k {
+            "XDG_RUNTIME_DIR" => root.join("run").display().to_string(),
+            "GRUNTAS_HOME" => root.join("home").display().to_string(),
+            k if k == hook::NO_REPORT_TOOL && marked => "1".into(),
+            _ => String::new(),
+        };
+        let socket = gruntas_harness::daemon::socket(&env).unwrap();
+        std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+        let t = daemon(&socket);
+        let mut payload = fixture("claude", "Stop");
+        payload["cwd"] = Value::String(root.display().to_string());
+        let (out, why) = hook::run(&["claude".into(), "Stop".into()], serde_json::to_vec(&payload).unwrap().as_slice(), &env, "t");
+        t.join().unwrap();
+        assert_eq!(why, None);
+        let _ = std::fs::remove_dir_all(&root);
+        out
+    }
+
+    #[test]
+    fn a21_a_delegated_child_without_the_report_tool_gets_no_nudge() {
+        assert_eq!(stop("child", true), None);
+    }
+
+    #[test]
+    fn a21_an_interactive_session_with_the_tool_is_nudged_as_before() {
+        assert_eq!(stop("person", false), Some(hook::reminder()));
+    }
+}

@@ -424,7 +424,7 @@ pub(super) fn stop_quiet(ctx: &mut Ctx, force: bool) -> Result<Option<u32>, Erro
     if managed && stopped.is_some() {
         // SAFETY: getuid has no preconditions and cannot fail.
         let c = service::stop(platform, unsafe { libc::getuid() });
-        let failed = match std::process::Command::new(&c[0]).args(&c[1..]).stdin(std::process::Stdio::null()).output() {
+        let failed = match service::output(&c, ctx.io.env) {
             Ok(o) if o.status.success() => None,
             Ok(o) => Some(String::from_utf8_lossy(&o.stderr).trim().to_string()),
             Err(e) => Some(e.to_string()),
@@ -513,7 +513,7 @@ pub(super) fn apply_service(ctx: &mut Ctx, on: bool, login: bool, say: bool) -> 
         for c in service::uninstall(platform, &file, uid) {
             said(ctx, &c);
             // Stopping one that is not loaded is no failure: it is stopped.
-            let _ = std::process::Command::new(&c[0]).args(&c[1..]).stdin(std::process::Stdio::null()).output();
+            let _ = service::output(&c, ctx.io.env);
         }
         match std::fs::remove_file(&file) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(fail("write_failed", format!("{} could not be removed: {e}", file.display()))),
@@ -527,7 +527,7 @@ pub(super) fn apply_service(ctx: &mut Ctx, on: bool, login: bool, say: bool) -> 
     let env = move |k: &str| if k == "PATH" { path.clone() } else { outer(k) };
     let text = service::render(platform, &exe, &log_path(ctx)?, &env, login);
     let user = user_name(ctx);
-    let active = ran(&service::active(platform, uid));
+    let active = ran(ctx.io.env, &service::active(platform, uid));
     // A daemon started on demand holds the socket the service would bind,
     // and a service that cannot bind fails its restarts. One running a turn
     // is never interrupted: the service is only enabled, and the daemon
@@ -536,7 +536,7 @@ pub(super) fn apply_service(ctx: &mut Ctx, on: bool, login: bool, say: bool) -> 
     let mut held = !active && daemon::status(ctx.io.env, super::VERSION).ok().flatten().is_some_and(|s| s.sessions.iter().any(|x| x.running));
     let mut found = service::Found {
         text: std::fs::read_to_string(&file).ok(),
-        enabled: ran(&service::enabled(platform, uid)),
+        enabled: ran(ctx.io.env, &service::enabled(platform, uid)),
         active,
         linger: (platform == service::Platform::Systemd && !login).then(|| lingers(&user)).flatten(),
         held,
@@ -566,8 +566,7 @@ pub(super) fn apply_service(ctx: &mut Ctx, on: bool, login: bool, say: bool) -> 
     for step in plan.steps {
         let c = &step.argv;
         said(ctx, c);
-        let ran = std::process::Command::new(&c[0]).args(&c[1..]).stdin(std::process::Stdio::null()).output();
-        match ran {
+        match service::output(c, ctx.io.env) {
             Ok(o) if o.status.success() => {}
             Ok(_) | Err(_) if !step.needed => {}
             Ok(o) => return Err(fail("service_failed", format!("{} failed: {}. {} is written. Fix that, then run gruntas server install", c.join(" "), String::from_utf8_lossy(&o.stderr).trim(), file.display()))),
@@ -579,10 +578,10 @@ pub(super) fn apply_service(ctx: &mut Ctx, on: bool, login: bool, say: bool) -> 
     if handed == Some(Handed::Gone) {
         let start = service::handover_start(platform, &file, uid);
         said(ctx, &start);
-        let _ = std::process::Command::new(&start[0]).args(&start[1..]).stdin(std::process::Stdio::null()).output();
+        let _ = service::output(&start, ctx.io.env);
     }
     if plan.starts || handed == Some(Handed::Gone) {
-        up(platform, uid, &file)?;
+        up(ctx.io.env, platform, uid, &file)?;
     }
     Ok((file, handed))
 }
@@ -647,7 +646,7 @@ pub(super) fn keep_on(ctx: &mut Ctx, person: bool) -> service::Reached {
         }
         service::Rung::SudoLinger => {
             let c = service::sudo_linger(&user);
-            person && up && systemd && ran(&c) && lingers(&user) == Some(true)
+            person && up && systemd && ran(ctx.io.env, &c) && lingers(&user) == Some(true)
         }
         service::Rung::Detached => detach(ctx, up),
     })
@@ -655,19 +654,21 @@ pub(super) fn keep_on(ctx: &mut Ctx, person: bool) -> service::Reached {
 
 /// Whether the person's crontab has the `@reboot` line setup adds (the
 /// ladder's last rung).
-pub(super) fn detached_on() -> bool {
-    std::process::Command::new("crontab").arg("-l").stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().is_ok_and(|o| o.status.success() && service::cron_without(&String::from_utf8_lossy(&o.stdout)).is_some())
+pub(super) fn detached_on(env: &dyn Fn(&str) -> String) -> bool {
+    let Ok(crontab) = service::allowed(&["crontab".to_string()], env) else { return false };
+    std::process::Command::new(crontab).arg("-l").stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().is_ok_and(|o| o.status.success() && service::cron_without(&String::from_utf8_lossy(&o.stdout)).is_some())
 }
 
 /// `setup remove`: the `@reboot` line setup added, and the detached server it
 /// started. Nothing to do where there is neither.
 pub(super) fn remove_detached(ctx: &Ctx) {
     use std::io::Write;
-    let list = std::process::Command::new("crontab").arg("-l").stdin(std::process::Stdio::null()).output();
+    let Ok(crontab) = service::allowed(&["crontab".to_string()], ctx.io.env) else { return };
+    let list = std::process::Command::new(&crontab).arg("-l").stdin(std::process::Stdio::null()).output();
     if let Ok(o) = list
         && o.status.success()
         && let Some(text) = service::cron_without(&String::from_utf8_lossy(&o.stdout))
-        && let Ok(mut child) = std::process::Command::new("crontab").arg("-").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn()
+        && let Ok(mut child) = std::process::Command::new(&crontab).arg("-").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn()
     {
         if let Some(mut i) = child.stdin.take() {
             let _ = i.write_all(text.as_bytes());
@@ -675,7 +676,7 @@ pub(super) fn remove_detached(ctx: &Ctx) {
         let _ = child.wait();
     }
     // Only a server that was left running outside a service is stopped here.
-    if !ran(&service::active(service::Platform::here(), unsafe { libc::getuid() })) {
+    if !ran(ctx.io.env, &service::active(service::Platform::here(), unsafe { libc::getuid() })) {
         let _ = daemon::stop(ctx.io.env, super::VERSION, false);
     }
 }
@@ -689,7 +690,10 @@ fn detach(ctx: &mut Ctx, service_up: bool) -> bool {
     let outer = ctx.io.env;
     let env = move |k: &str| if k == "PATH" { path.clone() } else { outer(k) };
     let Some(line) = service::cron_line(&exe, &env) else { return false };
-    let list = std::process::Command::new("crontab").arg("-l").stdin(std::process::Stdio::null()).output();
+    // Another home's gruntas has no business in the account's crontab, nor
+    // in starting a server outside it (`service::allowed`).
+    let Ok(crontab) = service::allowed(&["crontab".to_string()], ctx.io.env) else { return false };
+    let list = std::process::Command::new(&crontab).arg("-l").stdin(std::process::Stdio::null()).output();
     let existing = match list {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
         Ok(o) if String::from_utf8_lossy(&o.stderr).contains("no crontab") => String::new(),
@@ -703,7 +707,7 @@ fn detach(ctx: &mut Ctx, service_up: bool) -> bool {
     }
     let write = |text: &str| {
         use std::io::Write;
-        let Ok(mut child) = std::process::Command::new("crontab").arg("-").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() else { return false };
+        let Ok(mut child) = std::process::Command::new(&crontab).arg("-").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() else { return false };
         let wrote = child.stdin.take().is_some_and(|mut i| i.write_all(text.as_bytes()).is_ok());
         child.wait().is_ok_and(|s| s.success()) && wrote
     };
@@ -758,20 +762,20 @@ pub(super) fn lingers(user: &str) -> Option<bool> {
 }
 
 /// Whether a service manager's command succeeds.
-pub(super) fn ran(c: &[String]) -> bool {
-    std::process::Command::new(&c[0]).args(&c[1..]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success())
+pub(super) fn ran(env: &dyn Fn(&str) -> String, c: &[String]) -> bool {
+    service::output(c, env).is_ok_and(|o| o.status.success())
 }
 
 /// Whether the service is up: asked a second after it was started, and
 /// again up to three seconds in, since a unit that cannot run is started,
 /// then fails.
-fn up(platform: service::Platform, uid: u32, file: &std::path::Path) -> Result<(), Error> {
+fn up(env: &dyn Fn(&str) -> String, platform: service::Platform, uid: u32, file: &std::path::Path) -> Result<(), Error> {
     let _waited = super::journey::waiting();
     let c = service::active(platform, uid);
     let mut last = String::new();
     for _ in 0..3 {
         std::thread::sleep(std::time::Duration::from_secs(1));
-        match std::process::Command::new(&c[0]).args(&c[1..]).stdin(std::process::Stdio::null()).output() {
+        match service::output(&c, env) {
             Ok(o) if o.status.success() => return Ok(()),
             Ok(o) => last = String::from_utf8_lossy(&o.stdout).trim().to_string() + String::from_utf8_lossy(&o.stderr).trim(),
             Err(e) => last = e.to_string(),

@@ -89,7 +89,7 @@ fn check_host(host: &str) -> Result<(), Error> {
 }
 
 /// `s` as one word for `sh`.
-fn quote(s: &str) -> String {
+pub(super) fn quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
@@ -615,14 +615,27 @@ pub(super) fn add(ctx: &mut Ctx, host: &str) -> Result<(), Error> {
             &format!("  ✓ Joined as '{name}'. No code needed: it came through ssh."),
         );
     }
-    for line in &lines {
-        say(ctx, &format!("  {name}: {line}"));
+    // The join's second line (A15): whether it can take work.
+    if let Some(r) = &done.ready {
+        for line in super::ready::lines(r, &name, Some(host)) {
+            say(ctx, &format!("  {line}"));
+        }
     }
-    let sessions = super::synced::synced_count(ctx);
+    // D18: B's lines go under the joined line, not after its name, which
+    // would push a long name's lines past 72 columns.
+    for line in &lines {
+        say(ctx, &format!("    {line}"));
+    }
+    // D18's one next action and 12 lines: a machine not ready has its fix
+    // above, and the sessions wait for a screen with room.
+    let ready = done.ready.as_ref().is_none_or(|r| r.account.is_some());
+    let sessions = if human && !ready { None } else { super::synced::synced_count(ctx) };
     // D18: within 12 lines and 72 columns, so the machines' list is
     // `gruntas machines`'s, not repeated here.
     if human {
-        let _ = writeln!(ctx.io.stdout);
+        if ready {
+            let _ = writeln!(ctx.io.stdout);
+        }
         if let Some(n) = sessions {
             let _ = writeln!(ctx.io.stdout, "  {n} sessions are on their way to {name}.");
         }
@@ -632,9 +645,23 @@ pub(super) fn add(ctx: &mut Ctx, host: &str) -> Result<(), Error> {
     let summary = format!("'{name}' was added over ssh from {host}");
     super::sessions::emit_data(
         ctx,
-        json!({ "name": done.device.name, "os": done.device.os, "host": host, "seq": done.seq, "relisted": done.relisted, "lines": lines }),
+        json!({ "name": done.device.name, "os": done.device.os, "host": host, "seq": done.seq, "relisted": done.relisted, "lines": lines, "ready": done.ready.as_ref().map(|r| r.account.is_some()), "readyReason": done.ready.as_ref().map(|r| &r.reason).filter(|r| !r.is_empty()), "cantFetch": done.ready.as_ref().map(|r| &r.cant_fetch[..]).unwrap_or_default() }),
         summary,
     )
+}
+
+/// Where this machine's trusted repositories are fetched from, for B to
+/// check it can (A15): less those its policy keeps out of sync, and none
+/// under a policy that does not read.
+fn repositories(ctx: &Ctx) -> gruntas_client::presence::FetchFrom {
+    let read = || {
+        let home = gruntas_api::home::dir(ctx.io.env).ok()?;
+        let policy = gruntas_harness::sync::auto::policy(ctx.io.env, Some(&super::prompt::config_json().ok()?)).ok()?;
+        let trusted = gruntas_harness::sync::fleet::trust_store(&home).directories();
+        let offered: Vec<String> = trusted.into_iter().filter(|d| policy.opted_out(d, Some(&home)).is_none()).map(|d| d.display().to_string()).collect();
+        Some(gruntas_harness::sync::fetchable::offer(&offered, ctx.io.env))
+    };
+    read().unwrap_or_default()
 }
 
 /// B's announcement (R-ONB-32), for a re-run that found B listed: added
@@ -715,6 +742,7 @@ fn enrol_over(ctx: &Ctx, ssh: &Ssh, bin: &str, force: bool, origin: Origin) -> E
             entries: a.entries,
             chain: a.chain,
             keys: a.keys,
+            repositories: repositories(ctx),
         };
         enrol::host(
             side,

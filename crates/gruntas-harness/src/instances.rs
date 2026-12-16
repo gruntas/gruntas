@@ -900,6 +900,12 @@ fn line_of_kind(kind: &str) -> Option<Line> {
     }
 }
 
+/// Whether an account of `kind` runs `model` by its line: a Claude model on
+/// Claude Code, a GPT on Codex (D4: no other kind runs a turn).
+pub fn runs(kind: &str, model: &str) -> bool {
+    matches!(kind, "claude-code" | "codex-app-server") && line_of_kind(kind) == Some(line_of(model))
+}
+
 /// What a bare id — with none, any model — is, in the words of a refusal,
 /// and the implicit instances whose `connect_command` connects one to run
 /// it.

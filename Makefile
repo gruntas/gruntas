@@ -252,6 +252,7 @@ release-check: ## Validate the release layout, the npm launchers and the install
 	node --check npm/mcp/bin/gruntas-mcp.js
 	node --test npm/publish_test.mjs
 	node scripts/descriptions_check.mjs
+	scripts/journey_paths_test.sh
 	# The installer downloads what this file produces, so it belongs to the
 	# release pipeline rather than to `check`: it needs python3,
 	# which a plain test run has no business requiring.

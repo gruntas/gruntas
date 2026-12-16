@@ -596,7 +596,7 @@
           ]
         },
         "permissionMode": {
-          "description": "A mode stricter than the host's own for the directory, when the\nsupervisor asks for one. Never looser (D13): the host runs the\nstricter of its own and this.",
+          "description": "The mode the task was asked to run in, when the supervisor says one:\nthe host runs it in `child_mode` of its own for the directory and\nthis, so at most `acceptEdits` (A17).",
           "anyOf": [
             {
               "$ref": "#/$defs/PermissionMode"

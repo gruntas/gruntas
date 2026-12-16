@@ -55,6 +55,15 @@ const LOOK_EVERY: SignedDuration = SignedDuration::from_mins(1);
 /// at the records, by the sweep's own monotonic time: a release staged, its
 /// announcement up.
 const FRESH_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
+/// How long nothing upgrade-idle counts may run before a daemon whose
+/// binary a newer release has replaced (a person's `gruntas upgrade`, or
+/// another daemon's swap) restarts onto it (A19): long enough that an agent
+/// loop's next turn comes first, short enough that the person's other
+/// machines see the new version within minutes. It needs no window: the
+/// binary changed already, and the daemon runs the old one.
+pub const REPLACED_IDLE: SignedDuration = SignedDuration::from_secs(30);
+/// How often a quiet daemon looks whether its binary was replaced.
+const REPLACED_LOOK_EVERY: SignedDuration = SignedDuration::from_secs(5);
 /// The code a service's daemon exits with to restart onto a staged release:
 /// not 0, so a unit or agent an earlier release wrote (`Restart=on-failure`,
 /// `KeepAlive` with `SuccessfulExit` false) restarts on it too; one written
@@ -168,6 +177,9 @@ pub enum Why {
     /// newest release at once, at any hour, and keeps the version it joined
     /// on to roll back to (D16, R-AUP-8, R-AUP-13).
     Fresh,
+    /// Its binary is a newer release already (`replaced`, A19): nothing
+    /// to swap in, only to start again.
+    Replaced,
 }
 
 /// A restart onto the staged release.
@@ -210,6 +222,8 @@ pub struct Tracker {
     /// that version's first-start trial: that never comes back for the
     /// same process.
     not_first: bool,
+    /// When it last looked whether its binary was replaced.
+    looked_replaced: Option<Timestamp>,
 }
 
 /// What the fresh restart's look found.
@@ -279,7 +293,14 @@ impl Tracker {
                 Fresh::Never => self.not_first = true,
             }
         }
-        if at.duration_since(since) < UPGRADE_IDLE {
+        let quiet_for = at.duration_since(since);
+        if quiet_for >= REPLACED_IDLE && !self.looked_replaced.is_some_and(|l| at >= l && at.duration_since(l) < REPLACED_LOOK_EVERY) {
+            self.looked_replaced = Some(at);
+            if let Some(version) = replaced(opts) {
+                return Some(Restart { version, why: Why::Replaced });
+            }
+        }
+        if quiet_for < UPGRADE_IDLE {
             return None;
         }
         if self.looked.is_some_and(|l| at >= l && at.duration_since(l) < LOOK_EVERY) {
@@ -355,6 +376,33 @@ pub fn serving_announced(state: Option<&crate::daemon::state::ServerState>, pid:
     }
     let since_start = s.last_announce_ms.zip(s.started_ms).is_some_and(|(at, since)| at >= since);
     s.announced && since_start && s.last_error.is_none() && s.last_announce_ms.is_some_and(|at| now_ms - at < FRESH_MS)
+}
+
+/// The newer release this daemon's binary was replaced with, if it was
+/// (A19): the binaries beside it are known to be a release newer than the
+/// one running (`newest_here`: a person's `gruntas upgrade`, as its receipt
+/// says, or another daemon's swap), and the file at its path is no longer
+/// the one it started from, when that was captured. Whatever
+/// auto-upgrade's setting: the person put it there, or allowed it to be.
+pub fn replaced(opts: &Options) -> Option<String> {
+    let dir = opts.exe.parent()?;
+    let running = opts.seams.version.as_str();
+    if !gruntas_api::autoupgrade::release::is_release(running) || !BinaryState::path(dir).exists() {
+        return None;
+    }
+    let record = state::read(dir).ok()?;
+    let newest = newest_here(running, &record);
+    if !version_less(running, newest) {
+        return None;
+    }
+    let file = std::fs::metadata(&opts.exe).ok().map(|m| {
+        use std::os::unix::fs::MetadataExt;
+        (m.dev(), m.ino())
+    });
+    if super::own_file().is_some_and(|own| file == Some(own)) {
+        return None;
+    }
+    Some(newest.to_string())
 }
 
 /// The global config.json's auto-upgrade settings, read again each time
@@ -484,9 +532,16 @@ pub fn restart(opts: &Options, mode: RunMode, ended: &Ending) -> Result<Option<i
             // it to stay: it comes back so.
             let mode = if mode == RunMode::OnDemand { RunMode::Started } else { mode };
             // Still pending as the daemon goes: a person's `gruntas upgrade`
-            // since the decision is not swapped back.
+            // since the decision is not swapped back. A replaced binary is
+            // in place already, and its trial, if any, its installer's.
             let still = pending(opts).ok().flatten().is_some_and(|(s, _)| s.version == r.version);
-            match if still { swap(opts, r.why == Why::Fresh) } else { Err("it is no longer newer than these binaries".into()) } {
+            let swapped = match r.why {
+                Why::Replaced => Err(String::new()),
+                _ if still => swap(opts, r.why == Why::Fresh),
+                _ => Err("it is no longer newer than these binaries".into()),
+            };
+            match swapped {
+                Err(_) if r.why == Why::Replaced => eprintln!("auto-upgrade: this binary was replaced by {}, restarting onto it as a {} daemon", r.version, mode_words(mode)),
                 Ok(v) => {
                     eprintln!("auto-upgrade: swapped in {v} ({}), restarting as a {} daemon", why_words(r.why), mode_words(mode));
                     // A service's plugins before its trial, whose clock
@@ -579,6 +634,7 @@ fn why_words(why: Why) -> &'static str {
         Why::Security => "a security fix, idle",
         Why::MissedWindows => "idle, three windows missed",
         Why::Fresh => "a machine just added, announced and never at work",
+        Why::Replaced => "idle, its binary replaced",
     }
 }
 
@@ -863,7 +919,9 @@ mod tests {
         assert_eq!(newest_here("2099.1.2", &state::read(dir).unwrap()), "2099.1.4");
         assert!(pending(&s.opts).unwrap().is_none());
         let mut t = Tracker::default();
-        assert_eq!(s.sweep(&mut t, Quiet::default(), 11 * 60), None);
+        // It restarts onto the binary in place (A19), never the older staging.
+        let (r, _) = s.sweep(&mut t, Quiet::default(), 11 * 60).expect("onto the upgrade by hand");
+        assert_eq!(r, Restart { version: "2099.1.4".into(), why: Why::Replaced });
 
         // Another home's daemon swapped 2099.1.5 in: on trial, then
         // confirmed. A rollback's skipped version counts for nothing.
@@ -991,6 +1049,34 @@ mod tests {
         s.pending_since("2099-02-01T07:00:00Z");
         let (r, _) = s.sweep(&mut Tracker::default(), Quiet::default(), 20 * 60).expect("three windows ended since");
         assert_eq!(r.why, Why::MissedWindows);
+    }
+
+    /// A19: a binary a person's `gruntas upgrade` replaced with a newer
+    /// release (its receipt says so) restarts the daemon onto it once it
+    /// has been quiet `REPLACED_IDLE`, at any hour and whatever
+    /// auto-upgrade's setting; a running turn holds it until it ends, and
+    /// a receipt no newer than the running version restarts nothing.
+    #[test]
+    fn a19_a_replaced_binary_restarts_the_daemon_once_nothing_runs() {
+        for config in ["{}", r#"{"autoUpgrade": "off"}"#] {
+            let s = setup("replaced", "2099-02-01T12:00:00Z", None, config);
+            assert_eq!(s.sweep(&mut Tracker::default(), Quiet::default(), 2 * 60), None, "its own release: nothing replaced it");
+            state::modify(s.opts.exe.parent().unwrap(), |r| {
+                r.receipt.as_mut().unwrap().version = "2099.1.3".into();
+                ((), true)
+            })
+            .unwrap();
+            let mut t = Tracker::default();
+            let busy = Quiet { turns: 1, ..Quiet::default() };
+            assert_eq!(s.sweep(&mut t, busy, 60 * 60), None, "a running turn is never cut short");
+            assert_eq!(s.sweep(&mut t, Quiet::default(), 29), None, "the turn just ended");
+            let (r, at) = s.sweep(&mut t, Quiet::default(), 60).expect("quiet for REPLACED_IDLE, it restarts");
+            assert_eq!(r, Restart { version: "2099.1.3".into(), why: Why::Replaced }, "{config}");
+            assert!(at <= 5, "at the next look: {at}");
+        }
+        let mut dev = setup("replaced-dev", "2099-02-01T12:00:00Z", None, "{}");
+        dev.opts.seams.version = "dev".into();
+        assert_eq!(replaced(&dev.opts), None, "a source build is not a release to move off");
     }
 
     /// R-AUP-8: a clock set back starts the quiet again.

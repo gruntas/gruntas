@@ -214,3 +214,59 @@ fn ease_07_old_commands_are_hidden_from_help_but_listed_by_all() {
     }
     let _ = std::fs::remove_dir_all(&home);
 }
+
+/// A22: a gruntas on a scratch home (a test's) never commands the
+/// account's own service manager, whose agent or unit is one per account
+/// whatever `HOME` says: `enrol_two_homes_over_a_pipe` once booted out the
+/// developer's own server through its server step. Install, start,
+/// restart-on-use and uninstall each refuse the real `launchctl`,
+/// `systemctl`, `loginctl` and `crontab`. Here those names are links to
+/// the system's `touch`, which the guard takes for the real thing; had one
+/// run, it would have left a file named for its verb in `witness`, and
+/// nothing else. The account's own agent, loaded before, is loaded after
+/// (asked read-only, on macOS).
+#[test]
+fn a22_a_scratch_home_never_commands_the_accounts_service_manager() {
+    let home = home("a22-scratch");
+    let (bin, witness) = (home.join("bin"), home.join("witness"));
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(&witness).unwrap();
+    let touch = ["/usr/bin/touch", "/bin/touch"].into_iter().find(|p| Path::new(p).exists()).expect("a touch");
+    for name in ["launchctl", "systemctl", "loginctl", "crontab"] {
+        std::os::unix::fs::symlink(touch, bin.join(name)).unwrap();
+    }
+    let agent_loaded = || {
+        // SAFETY: getuid has no preconditions.
+        let uid = unsafe { libc::getuid() };
+        cfg!(target_os = "macos") && Command::new("/bin/launchctl").args(["print", &format!("gui/{uid}/com.gruntas.host")]).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+    };
+    let before = agent_loaded();
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_gruntas"))
+            .args(args)
+            .env_clear()
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .env("HOME", &home)
+            .env("GRUNTAS_NO_UPDATE_CHECK", "1")
+            .env("GRUNTAS_API_URL", "http://127.0.0.1:9/v1")
+            .current_dir(&witness)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        (out.status.code(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+    };
+    let install = run(&["server", "install"]);
+    assert_ne!(install.0, Some(0), "{install:?}");
+    assert!(install.1.contains("refused: this gruntas runs on another home"), "{install:?}");
+    let start = run(&["server", "start"]);
+    assert_ne!(start.0, Some(0), "{start:?}");
+    // Restart-on-use: a server its manager stopped, its service file in place.
+    std::fs::write(home.join(".gruntas/server.json"), json!({"schema": 1, "answering": false, "pid": 1, "managerStopped": true}).to_string()).unwrap();
+    run(&["machines", "accept", "on"]);
+    let uninstall = run(&["server", "uninstall"]);
+    assert_eq!(uninstall.0, Some(0), "{uninstall:?}");
+    let ran: Vec<String> = std::fs::read_dir(&witness).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    assert!(ran.is_empty(), "a service manager command ran: {ran:?}");
+    assert!(!before || agent_loaded(), "the account's own agent was unloaded");
+    let _ = std::fs::remove_dir_all(&home);
+}

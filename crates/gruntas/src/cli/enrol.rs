@@ -17,6 +17,8 @@ pub(super) fn run(ctx: &mut Ctx) -> Result<(), Error> {
     if !ctx.f.stdio {
         return Err(fail("bad_usage", "`gruntas enrol` is run by `gruntas machines add <host>` on the machine it adds, as `gruntas enrol --stdio`"));
     }
+    #[cfg(unix)]
+    let began = jiff::Timestamp::now().as_millisecond();
     // `--force`: this machine's keys were a removed machine's (A said so,
     // R-ONB-27), so they and the sign-in they held are moved aside, kept,
     // and the enrolment starts over with new ones.
@@ -58,14 +60,26 @@ pub(super) fn run(ctx: &mut Ctx) -> Result<(), Error> {
     // said before where it stands.
     let mut lines = super::setup::lines(ctx);
     #[cfg(unix)]
-    {
-        let (_, server) = super::server_on::setup_lines(ctx, false);
-        let at = lines.len().saturating_sub(1);
-        lines.splice(at..at, server);
-    }
+    let ready = {
+        let from = enrol::repositories(&mut stdin.lock());
+        let (_, mut server) = super::server_on::setup_lines(ctx, false);
+        let ready = super::ready::here(ctx, from, began);
+        // How to start it is the adding machine's to say, run from there.
+        if ready.reason == "not_running" {
+            server.clear();
+        }
+        // "This machine is set up" is `ready`'s to say now (A15); a setup
+        // still owing something keeps its line.
+        let end = if super::setup::state(ctx) == super::setup::State::Ready { lines.len() } else { lines.len() - 1 };
+        lines.splice(lines.len() - 1..end, server);
+        ready
+    };
     for text in lines {
         let _ = out.write_all(enrol::Message::Event { text }.line().as_bytes());
     }
+    // Whether it can take work, as that server sees it (A15).
+    #[cfg(unix)]
+    let _ = out.write_all(enrol::Message::Ready(ready).line().as_bytes());
     let _ = out.flush();
     Ok(())
 }

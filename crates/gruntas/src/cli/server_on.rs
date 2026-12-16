@@ -16,6 +16,10 @@
 //!   that its service manager stopped (`managerStopped`), and starts it
 //!   again, unless the person turned it off or declined it, or an
 //!   exemption applies; at most `BACKOFF_MAX` times in `BACKOFF_WINDOW_MS`.
+//!   One that is refused is said (`down`): macOS's sandbox (Seatbelt) denies
+//!   `launchctl bootstrap` its `job-creation`, which even a profile that
+//!   allows everything by default does not grant, and a sandbox's command
+//!   may not write `server.json`.
 
 use super::Ctx;
 use gruntas_api::{fail, Error};
@@ -89,6 +93,19 @@ fn no_manager(ctx: &Ctx) -> bool {
     cfg!(target_os = "linux") && !on_path(ctx, "systemctl") && !on_path(ctx, "crontab")
 }
 
+/// What starts a server that does not run here (`Ready.start`): `start` one
+/// the person stopped, or with nothing to keep it on; `status` says why an
+/// installed one does not answer; else `install`.
+pub(super) fn starts_with(ctx: &Ctx) -> &'static str {
+    let stopped = gruntas_api::home::dir(ctx.io.env).ok().and_then(|h| server_state::read(&h)).is_some_and(|s| s.off == Some(server_state::Off::Stopped));
+    let installed = service::path(service::Platform::here(), ctx.io.env).is_ok_and(|p| p.is_file());
+    match (stopped || no_manager(ctx), installed) {
+        (true, _) => "start",
+        (_, true) => "status",
+        _ => "install",
+    }
+}
+
 /// Docker's and Podman's marks, and the `container` variable they and
 /// systemd-nspawn set.
 fn in_container(ctx: &Ctx) -> bool {
@@ -131,8 +148,8 @@ fn uid() -> u32 {
 
 /// Whether the service manager has the service loaded: systemd's
 /// `is-enabled`, launchd's `print`.
-pub(super) fn loaded() -> bool {
-    super::host::ran(&service::enabled(service::Platform::here(), uid()))
+pub(super) fn loaded(ctx: &Ctx) -> bool {
+    super::host::ran(ctx.io.env, &service::enabled(service::Platform::here(), uid()))
 }
 
 /// `server.json` changed by the CLI; unwritten is said in the daemon's way,
@@ -145,7 +162,7 @@ fn note(ctx: &Ctx, f: impl FnOnce(&mut ServerState)) {
 
 /// `loaded` in `server.json`, as the service manager answers it now.
 pub(super) fn note_loaded(ctx: &Ctx) -> bool {
-    let loaded = loaded();
+    let loaded = loaded(ctx);
     note(ctx, |s| s.loaded = Some(loaded));
     loaded
 }
@@ -159,7 +176,7 @@ pub(super) fn register(ctx: &Ctx) -> Result<(), Error> {
     let file = service::path(platform, ctx.io.env).map_err(|e| fail("no_home", e))?;
     for c in service::register(platform, &file, uid()) {
         super::journey::record(super::journey::Event::Command(&c.join(" ")));
-        match std::process::Command::new(&c[0]).args(&c[1..]).stdin(std::process::Stdio::null()).output() {
+        match service::output(&c, ctx.io.env) {
             Ok(o) if o.status.success() => {}
             Ok(o) => return Err(fail("service_failed", format!("`{}` failed: {}", c.join(" "), String::from_utf8_lossy(&o.stderr).trim()))),
             Err(e) => return Err(fail("service_failed", format!("`{}` could not run: {e}", c.join(" ")))),
@@ -188,7 +205,7 @@ pub(super) fn bring_up(ctx: &mut Ctx, login: bool) -> Result<(), Error> {
             return Err(tried.err().unwrap_or_else(|| fail("service_failed", format!("the server did not answer within {} s", UP_WITHIN.as_secs()))));
         }
         std::thread::sleep(Duration::from_secs(1));
-        if service::Platform::here() == service::Platform::Launchd && loaded() {
+        if service::Platform::here() == service::Platform::Launchd && loaded(ctx) {
             tried = Ok(());
             continue;
         }
@@ -227,7 +244,7 @@ pub(super) fn setup_lines(ctx: &mut Ctx, person: bool) -> (Outcome, Vec<String>)
     let running = match &mode {
         None => false,
         Some(_) if installed => note_loaded(ctx),
-        Some(m) => super::host::detached_on() || (m.as_deref() == Some("started") && edge(ctx).is_some()),
+        Some(m) => super::host::detached_on(ctx.io.env) || (m.as_deref() == Some("started") && edge(ctx).is_some()),
     };
     if running {
         return (Outcome::Running, vec!["✓ Running in the background".into()]);
@@ -287,34 +304,83 @@ fn stayed(ctx: &Ctx) -> (Outcome, Vec<String>) {
 /// or that its service manager stopped, is started again through its service manager, which is not waited for.
 /// Not for `server`, `host` and `enrol`, which see to the server
 /// themselves, nor `setup`, which starts it.
-pub(super) fn on_use(ctx: &Ctx, words: &[String]) {
+///
+/// A restart refused, as a sandbox refuses it, is said in one line, except
+/// by `doctor`, which reports on the server itself, and where the server
+/// may well be up (`surely_down`). One its service manager refused started
+/// nothing, so it counts towards neither the backoff nor the wait for one
+/// coming up: the next command outside the sandbox starts the server at once.
+pub(super) fn on_use(ctx: &mut Ctx, words: &[String]) {
     if ctx.f.help || matches!(words.first().map(String::as_str), Some("server" | "host" | "enrol" | "setup")) || exempt(ctx) {
         return;
     }
     let Ok(home) = gruntas_api::home::dir(ctx.io.env) else { return };
     let now = jiff::Timestamp::now().as_millisecond();
     // The common case reads one small file, and runs nothing.
-    if !server_state::read(&home).is_some_and(|s| due(&s, now).is_some()) {
+    let state = server_state::read(&home);
+    let is_down = state.as_ref().is_some_and(|s| due(s, now).is_some());
+    if !is_down && !state.as_ref().is_some_and(|s| unloaded_due(s, now).is_some()) {
         return;
     }
     let installed = service::path(service::Platform::here(), ctx.io.env).is_ok_and(|p| p.is_file());
-    if !installed && !super::host::detached_on() {
+    // A22: no server answers, and its service file is in place, but the
+    // manager no longer has it (an agent booted out): loaded again, which
+    // starts it. Asked only once nothing answers, so a running service
+    // costs nothing.
+    if !is_down && (!installed || loaded(ctx)) {
         return;
     }
-    let mut go = false;
+    if !installed && !super::host::detached_on(ctx.io.env) {
+        return;
+    }
+    let ns = server_state::pid_namespace();
+    let (mut go, mut sure) = (false, false);
     // Decided again under the file's lock: two commands at once restart it once.
-    let _ = server_state::update(&home, now, |s| {
-        if let Some(kept) = due(s, now) {
+    let decided = server_state::update(&home, now, |s| {
+        if let Some(kept) = if is_down { due(s, now) } else { unloaded_due(s, now) } {
+            sure = surely_down(s, ns.as_deref());
             s.restarts = kept;
             s.restarts.push(now);
             go = true;
         }
     });
-    if go && installed {
-        restart(ctx);
-    } else if go {
-        let _ = stay(ctx);
+    match decided {
+        // One that may not write the file restarts nothing: the backoff
+        // would not hold.
+        Err(_) => sure = server_state::read(&home).is_some_and(|s| (if is_down { due(&s, now) } else { unloaded_due(&s, now) }).is_some() && surely_down(&s, ns.as_deref())),
+        Ok(()) if !go => return,
+        Ok(()) if installed => {
+            if restart(ctx) {
+                return;
+            }
+            if sure {
+                note(ctx, |s| s.restarts.retain(|t| *t != now));
+            }
+        }
+        // It may have run and died, so this one counts.
+        Ok(()) => {
+            if stay(ctx).is_ok() {
+                return;
+            }
+        }
     }
+    if sure && words.first().is_none_or(|w| w != "doctor") && !answering(ctx) {
+        ctx.warn(down(super::origin::has_agent_marker(ctx.io.env)));
+    }
+}
+
+/// Whether a server `due` says is down is: its manager's stop it wrote
+/// itself, but a crash is read from its pid, which names no process in
+/// another pid namespace than its own, `ns` being this one's: a command in
+/// Claude Code's or Codex's sandbox on Linux finds it dead, running or not.
+fn surely_down(s: &ServerState, ns: Option<&str>) -> bool {
+    (!s.answering && s.manager_stopped) || s.pid_ns.as_deref() == ns
+}
+
+/// What a refused restart says: the repair that works from where it is
+/// read. An agent's is the MCP tool, which runs outside its sandbox.
+fn down(agent: bool) -> &'static str {
+    if agent { "The server is down. Call the MCP tool gruntas_doctor with fix: true" } else { "The server is down. Run in a terminal: gruntas doctor --fix" }
 }
 
 /// A server started outside a service, with no idle exit, as `gruntas
@@ -341,6 +407,18 @@ fn due(s: &ServerState, now_ms: i64) -> Option<Vec<i64>> {
     Some(kept)
 }
 
+/// Whether restart-on-use asks the service manager about the server in
+/// `s` at `now_ms` (A22): no server answers, though nothing the person did
+/// ended it (an idle exit, an upgrade's restart, or an agent its manager
+/// booted out), with `due`'s backoff. The caller then loads it again only
+/// when its service file is in place and the manager has it not.
+fn unloaded_due(s: &ServerState, now_ms: i64) -> Option<Vec<i64>> {
+    if s.answering && s.pid.is_some_and(alive) {
+        return None;
+    }
+    due(&ServerState { answering: false, manager_stopped: true, ..s.clone() }, now_ms)
+}
+
 /// Whether process `pid` is alive (another user's counts).
 fn alive(pid: u32) -> bool {
     // One that does not fit a pid_t names no process (and a cast would
@@ -354,13 +432,17 @@ fn alive(pid: u32) -> bool {
 }
 
 /// The service started: by name when it is loaded, else registered again.
-fn restart(ctx: &Ctx) {
-    if loaded() {
-        let _ = super::host::ran(&service::start(service::Platform::here(), uid()));
-    } else {
-        let _ = register(ctx);
+/// Whether its manager took it: launchd refuses to register one another
+/// command registered meanwhile, which is loaded all the same.
+fn restart(ctx: &Ctx) -> bool {
+    if loaded(ctx) {
+        let started = super::host::ran(ctx.io.env, &service::start(service::Platform::here(), uid()));
+        note_loaded(ctx);
+        return started;
     }
-    note_loaded(ctx);
+    let registered = register(ctx).is_ok();
+    let loaded = note_loaded(ctx);
+    registered || (loaded && service::Platform::here() == service::Platform::Launchd)
 }
 
 #[cfg(test)]
@@ -406,6 +488,27 @@ mod tests {
         for edge in [Edge::Root, Edge::Container, Edge::NoServiceManager] {
             let screen = format!("  {}\n    {}\n", edge.not_started(), edge.command());
             assert_eq!(crate::output::screen::lint(&screen), [], "{screen}");
+        }
+    }
+
+    /// A live server's pid looks dead in a sandbox with pids of its own: only
+    /// its manager's stop, which it wrote itself, is said there.
+    #[test]
+    fn r_onb2_10_a_crash_is_not_said_where_pids_are_others() {
+        let stopped = ServerState { answering: false, manager_stopped: true, ..crashed(vec![]) };
+        let of = |ns: &str, s: ServerState| ServerState { pid_ns: Some(ns.into()), ..s };
+        assert!(surely_down(&of("pid:[1]", crashed(vec![])), Some("pid:[1]")) && !surely_down(&of("pid:[1]", crashed(vec![])), Some("pid:[2]")));
+        // Written by an earlier release, which did not say: not known.
+        assert!(!surely_down(&crashed(vec![]), Some("pid:[1]")) && surely_down(&crashed(vec![]), None), "no namespaces on macOS");
+        assert!(surely_down(&of("pid:[1]", stopped), Some("pid:[2]")));
+    }
+
+    /// A refused restart's line, to a person and to an agent, within D18.
+    #[test]
+    fn r_onb2_10_the_refused_restarts_line_passes_d18() {
+        for agent in [false, true] {
+            let line = crate::output::warning(false, down(agent));
+            assert_eq!(crate::output::screen::lint_kind(&line, crate::output::screen::Kind::OneThing), [], "{line}");
         }
     }
 }

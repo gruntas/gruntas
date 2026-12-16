@@ -65,9 +65,9 @@
 //! read it too) and applied into a fresh worktree (`handoff::apply_job`;
 //! else `bad_job`, the slot let go), and the child, a full session, runs
 //! the one turn, the job's prompt. Its mode is the host's own for that
-//! directory, made `default` when it asks nobody, as for a start, then
-//! the stricter of that and the `run`'s (`host_command::stricter`): a
-//! `run` only ever narrows it (D13). Its lease refused over the machine limit is
+//! directory, made `default` when it asks nobody, as for a start, or the
+//! `run`'s, when that is stricter or lets the child edit its worktree
+//! (`host_command::child_mode`, A17). Its lease refused over the machine limit is
 //! `machine_limit`. `started` carries the child's session id, and is not
 //! sent past `notAfterMs`: the child is stopped and its worktree removed
 //! instead, as the supervisor has moved on. When the turn completes, the
@@ -605,7 +605,7 @@ fn teammate_run(c: &Config, host: &str, admitted: &gruntas_client::teammate::Adm
     // holder's for them: none of it is the owner's.
     let a = Announcer { api: Arc::new(a.api.holder_for(&run.workspace, user)), ..a };
     let mode = match (o.mode_for)(&directory) {
-        Ok(m) => child_mode(m, None),
+        Ok(m) => host_command::child_mode(m, None),
         Err((code, message)) => return tell(HostAnswer::refused(&code, message)),
     };
     let bad = |message: String| tell(RunRefusal::BadJob.answer(message));
@@ -1040,14 +1040,6 @@ const DENIED_CHARS: usize = 200;
 /// machine's.
 const LEASE_EVERY: Duration = Duration::from_millis(200);
 
-/// The permission mode a handed-over task's child runs in (D13): the
-/// host's own for the directory, as a remote start runs in it (never one
-/// that asks nobody), or the supervisor's when that is stricter.
-fn child_mode(host: PermissionMode, asked: Option<PermissionMode>) -> PermissionMode {
-    let host = if host.asks_nothing() { PermissionMode::Default } else { host };
-    asked.map_or(host, |a| host_command::stricter(host, a))
-}
-
 fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
@@ -1135,7 +1127,7 @@ fn run_task(c: &Config, o: &Options, host: &str, task: RunTask, tell: &dyn Fn(Ho
             return tell(HostAnswer::refused(&code, message));
         }
     };
-    let mode = child_mode(host_mode, task.permission_mode);
+    let mode = host_command::child_mode(host_mode, task.permission_mode);
     let applied = match applied {
         Some(j) => j,
         None => match handoff::apply_job_with(&bundle, &directory, &worktrees, task.history.as_ref(), false) {
@@ -1885,16 +1877,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(&runtime);
     }
 
-    /// D13: the child runs in the host's own mode, or the supervisor's when
-    /// that is stricter, and never one that asks nobody.
+    /// D13, A17: the child runs in the host's own mode, or the supervisor's
+    /// when that is stricter or lets it edit its own worktree, and never one
+    /// that asks nobody.
     #[test]
-    fn a_tasks_child_runs_in_the_hosts_mode_or_a_stricter_one() {
+    fn a17_a_tasks_child_edits_when_asked_to_and_never_runs_looser() {
+        use host_command::child_mode;
         use PermissionMode::*;
         assert_eq!(child_mode(AcceptEdits, None), AcceptEdits);
         assert_eq!(child_mode(AcceptEdits, Some(Default)), Default, "stricter asked");
         assert_eq!(child_mode(AcceptEdits, Some(Plan)), Plan);
-        assert_eq!(child_mode(Default, Some(AcceptEdits)), Default, "never looser");
-        assert_eq!(child_mode(Default, Some(Unhinged)), Default);
+        assert_eq!(child_mode(Default, Some(AcceptEdits)), AcceptEdits, "asked to edit, it edits");
+        for asks_nobody in [BypassPermissions, Unhinged] {
+            assert_eq!(child_mode(Default, Some(asks_nobody)), AcceptEdits, "held to edits");
+            assert_eq!(child_mode(AcceptEdits, Some(asks_nobody)), AcceptEdits);
+            assert_eq!(child_mode(asks_nobody, Some(AcceptEdits)), AcceptEdits);
+            assert_eq!(child_mode(Plan, Some(asks_nobody)), Plan, "a host in plan stays in it");
+        }
+        assert_eq!(child_mode(Default, None), Default, "nothing asked: the host's own");
         assert_eq!(child_mode(Plan, Some(Default)), Plan);
         assert_eq!(child_mode(Unhinged, None), Default, "a host that asks nobody still has a remote child ask");
         assert_eq!(child_mode(BypassPermissions, Some(Plan)), Plan);

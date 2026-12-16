@@ -184,6 +184,7 @@ pub(super) fn connect(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         }
         pa.connect(&req, &mut ui).map_err(engine)?
     };
+    super::status::accounts_changed(ctx);
     #[cfg(unix)]
     if ctx.f.shareable {
         let home = super::chain::home(ctx)?;
@@ -213,6 +214,7 @@ pub(super) fn add(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         let (pa, mut ui) = parts(ctx, false)?;
         pa.connect(&Request { method: way, instance: None, options: opts, default: MakeDefault::Never }, &mut ui).map_err(engine)?
     };
+    super::status::accounts_changed(ctx);
     report(ctx, &done, "added")
 }
 
@@ -288,6 +290,7 @@ pub(super) fn disconnect(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         let target = pa.disconnect_target(args.first().map(String::as_str), &mut ui).map_err(engine)?;
         pa.disconnect(&target, remove, own, &mut ui).map_err(engine)?
     };
+    super::status::accounts_changed(ctx);
     let instance = &done.instance;
     let config = config_path()?;
     if ctx.format != Format::Human {
@@ -430,6 +433,7 @@ pub(super) fn rename(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         let (from, new) = pa.rename_target(args.first().map(String::as_str), args.get(1).map(String::as_str), &mut ui).map_err(engine)?;
         pa.rename(&from, &new).map_err(engine)?
     };
+    super::status::accounts_changed(ctx);
     if ctx.format != Format::Human {
         let summary = format!("renamed {} to {}", done.from, done.to);
         let report = json!({ "from": done.from, "to": done.to, "kind": done.kind, "moved_login": done.login, "default_model": done.default_model, "api_key_env": done.key_env });
@@ -451,6 +455,7 @@ pub(super) fn remove(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         let (pa, _) = parts(ctx, false)?;
         pa.remove(&instance).map_err(engine)?
     };
+    super::status::accounts_changed(ctx);
     // A backend account's directory holds the vendor's own login, which is
     // the vendor's to sign out of: gruntas leaves it as it is.
     let kept = gone.kept.map(|(dir, codex)| {
