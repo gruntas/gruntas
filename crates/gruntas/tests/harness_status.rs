@@ -205,7 +205,7 @@ fn providers_list_check_is_the_readiness_check_and_status_is_not() {
         let watch = b.gruntas(args, &[]);
         let err = String::from_utf8_lossy(&watch.stderr);
         assert!(watch.status.code() != Some(0) && watch.stdout.is_empty(), "{args:?}: {err}");
-        assert!(err.contains("gruntas status --watch needs a terminal at least 80×20; gruntas status prints the board once."), "{args:?}: {err}");
+        assert!(err.contains("gruntas status --watch needs a terminal. gruntas status prints the board once."), "{args:?}: {err}");
     }
     assert_eq!(stdout_json(&b.gruntas(&["providers", "--check", "--json"], &[])), stdout_json(&check), "bare providers lists as providers list");
     let elsewhere = b.gruntas(&["mcp", "list", "--check", "--json"], &[]);
@@ -282,10 +282,11 @@ fn doctor_checks_everything_names_the_fix_and_exits_non_zero_exactly_when_a_chec
     assert_eq!((check(&d, "account")["status"].as_str(), check(&d, "account")["fix"].as_str()), (Some("fail"), Some("gruntas login")), "{d}");
     assert!(!out.status.success(), "a failed check is a non-zero exit");
     let human = b.gruntas(&["doctor", "--format", "human"], &[]);
-    assert!(String::from_utf8_lossy(&human.stdout).contains("✗ Not signed in to gruntas — gruntas login"), "{}", String::from_utf8_lossy(&human.stdout));
+    let shown = String::from_utf8_lossy(&human.stdout);
+    assert!(shown.contains("✗ Not signed in to gruntas") && shown.contains("gruntas login"), "{shown}");
     assert!(!human.status.success());
 
-    let human = b.gruntas(&["doctor", "--format", "human"], &[]);
+    let human = b.gruntas(&["doctor", "--detail", "--format", "human"], &[]);
     let said = String::from_utf8_lossy(&human.stdout);
     assert!(said.contains(&format!("  claude {}/.claude: plugin missing · MCP server missing · hooks missing\n    claude plugin marketplace add", b.home().display())), "{said}");
 

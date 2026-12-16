@@ -71,6 +71,9 @@ stderr:
     },
     "error": "budget_exceeded",
     "fix": "session <uuid_1> is over budget: 1738 tokens generated, over --max-tokens 1 — stop the run; gruntas cancels nothing, and the provider keeps billing whatever is still running",
+    "fix_command": null,
+    "message": "Session <uuid_1> is over budget: 1738 tokens generated, over --max-tokens 1 — stop the run; gruntas cancels nothing, and the provider keeps billing whatever is still running",
+    "question": null,
     "retryable": false
   }
 }
@@ -83,6 +86,9 @@ stderr:
   "error": {
     "error": "bad_flag",
     "fix": "--max-usd was given with no value — pass the limit, or leave the flag out",
+    "fix_command": null,
+    "message": "--max-usd was given with no value — pass the limit, or leave the flag out",
+    "question": null,
     "retryable": false
   }
 }

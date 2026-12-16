@@ -261,7 +261,7 @@ fn d7_a_removed_device_cannot_open_a_session_sealed_after_its_removal() {
 fn d6_a_skipped_kit_is_warned_about_once() {
     let (_r, api) = registry();
     let r = root("skip");
-    let out = gruntas(&r.join("laptop"), &api, LAPTOP, &["sync", "init"], "s", "");
+    let out = gruntas(&r.join("laptop"), &api, LAPTOP, &["sync", "init"], "n", "");
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     assert_eq!(said.matches("no recovery kit").count(), 1, "{said}");

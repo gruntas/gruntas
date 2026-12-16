@@ -43,6 +43,9 @@ stderr:
   "error": {
     "error": "jq_failed",
     "fix": "--jq: <jq error>. The command itself succeeded — this is the reading of its result failing, so running it again repeats whatever it did",
+    "fix_command": null,
+    "message": "--jq: <jq error>. The command itself succeeded — this is the reading of its result failing, so running it again repeats whatever it did",
+    "question": null,
     "retryable": false
   }
 }
@@ -55,6 +58,9 @@ stderr:
   "error": {
     "error": "jq_failed",
     "fix": "--jq: halt and halt_error are not honoured — in jq they choose the process's exit code, and gruntas's exit codes are what happened to the artifact. The command itself succeeded — this is the reading of its result failing, so running it again repeats whatever it did",
+    "fix_command": null,
+    "message": "--jq: halt and halt_error are not honoured — in jq they choose the process's exit code, and gruntas's exit codes are what happened to the artifact. The command itself succeeded — this is the reading of its result failing, so running it again repeats whatever it did",
+    "question": null,
     "retryable": false
   }
 }
@@ -67,6 +73,9 @@ stderr:
   "error": {
     "error": "bad_jq",
     "fix": "--jq: <jq error>",
+    "fix_command": null,
+    "message": "--jq: <jq error>",
+    "question": null,
     "retryable": false
   }
 }
@@ -79,6 +88,9 @@ stderr:
   "error": {
     "error": "bad_jq",
     "fix": "a blank --jq is not an expression — pass one, e.g. --jq '.data.artifacts[].slug'",
+    "fix_command": null,
+    "message": "A blank --jq is not an expression — pass one, e.g. --jq '.data.artifacts[].slug'",
+    "question": null,
     "retryable": false
   }
 }
@@ -91,6 +103,9 @@ stderr:
   "error": {
     "error": "bad_flag",
     "fix": "--jq reads the JSON, so it cannot be combined with --format human — drop one of the two",
+    "fix_command": null,
+    "message": "--jq reads the JSON, so it cannot be combined with --format human — drop one of the two",
+    "question": null,
     "retryable": false
   }
 }

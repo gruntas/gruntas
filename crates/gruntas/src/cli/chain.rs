@@ -54,150 +54,40 @@ pub(super) fn attended(ctx: &Ctx) -> bool {
 /// that follow read the terminal itself. Debug builds let the test suite
 /// answer.
 pub(super) fn need_person(ctx: &Ctx, what: &str, piped_words: bool) -> Result<(), Error> {
-    if attended(ctx) || (ctx.io.err_tty && piped_words) {
+    if attended(ctx) {
+        return Ok(());
+    }
+    if ctx.io.err_tty && piped_words {
+        super::input::PIPED_WORDS.store(true, std::sync::atomic::Ordering::SeqCst);
         return Ok(());
     }
     Err(fail("confirmation_required", format!("{what}, so it needs a person at a terminal — run it in one")))
 }
 
-/// The debug build's stand-in answer to the next prompt, from
-/// GRUNTAS_TEST_ANSWERS (`|`-separated, taken in order).
-fn test_answer(ctx: &Ctx) -> Option<String> {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    if !unattended(ctx) {
-        return None;
-    }
-    let all = ctx.env("GRUNTAS_TEST_ANSWERS");
-    let i = NEXT.fetch_add(1, Ordering::SeqCst);
-    Some(all.split('|').nth(i).unwrap_or("").to_string())
-}
-
 /// A yes or no from the person, with no default: Enter alone is not an
-/// answer.
+/// answer. Only the person answers it (D4's exception).
 pub(super) fn ask(ctx: &mut Ctx, question: &str) -> Result<bool, Error> {
-    super::journey::record(super::journey::Event::Question(question));
-    if let Some(a) = test_answer(ctx) {
-        return Ok(matches!(a.trim(), "y" | "yes"));
-    }
-    inquire::Confirm::new(question).prompt().map_err(|_| fail("selection_cancelled", "not answered, so nothing was done"))
+    super::input::confirm(ctx, &crate::output::problem::Question::yes_no("confirm", question).person_only(), None)
 }
 
-/// A yes or no whose default is yes: Enter alone is yes, and a question not
-/// answered (Ctrl-C, the end of input) is no.
-pub(super) fn ask_yes(ctx: &mut Ctx, question: &str) -> bool {
-    super::journey::record(super::journey::Event::Question(question));
-    if let Some(a) = test_answer(ctx) {
-        return !matches!(a.trim(), "n" | "no");
-    }
-    inquire::Confirm::new(question).with_default(true).prompt().unwrap_or(false)
-}
-
-/// One answer from a set of keys, in plain text on stderr: `title`, then the
-/// keys and what each does. When every key is a single character (or Enter),
-/// the answer is the key pressed, with no Enter needed: `""` for Enter alone.
-/// Otherwise it is a line typed after the question, trimmed and lowercased.
-/// Either way `"esc"` is the answer at the end of input.
-/// The debug build's test suite answers with the next stand-in answer
-/// instead.
+/// One answer from a set of keys: onboarding's last hotkey prompts
+/// (pairing, the server offer), which onboarding's own list moves to the
+/// three inputs; deleted with its last caller (R-CLI-14).
 pub(super) fn ask_key(ctx: &mut Ctx, title: &str, options: &[(&str, &str)]) -> String {
-    use std::io::BufRead as _;
-    super::journey::record(super::journey::Event::Question(title));
-    if let Some(a) = test_answer(ctx) {
-        return a;
-    }
-    // What was typed before the question was asked is not its answer: an
-    // Enter pressed while waiting would otherwise take a `[Y/n]`'s yes.
-    #[cfg(unix)]
-    if ctx.io.stdin_tty {
-        // SAFETY: tcflush only discards the terminal's pending input on fd 0.
-        unsafe {
-            libc::tcflush(0, libc::TCIFLUSH);
-        }
-    }
-    let keys: Vec<String> = options.iter().map(|(k, what)| format!("[{k}] {what}")).collect();
-    let _ = if keys.is_empty() { write!(ctx.io.stderr, "\n{title} ") } else { write!(ctx.io.stderr, "\n{title}\n  {} ", keys.join("   ")) };
-    let _ = ctx.io.stderr.flush();
-    #[cfg(unix)]
-    let one_key = (ctx.io.stdin_tty && !options.is_empty() && options.iter().all(|(k, _)| k.len() == 1 || *k == "Enter")).then(read_one_key).flatten();
-    #[cfg(unix)]
-    if let Some(answer) = one_key {
-        let _ = writeln!(ctx.io.stderr);
-        return answer;
-    }
-    let mut line = String::new();
-    match std::io::stdin().lock().read_line(&mut line) {
-        Ok(0) | Err(_) => "esc".into(),
-        Ok(_) => line.trim().to_ascii_lowercase(),
-    }
-}
-
-/// One key from the terminal, read without Enter: echo and line editing are
-/// off for the read and restored after it. Enter is `""`, Esc (or any escape
-/// sequence) is `"esc"`, and Ctrl-C stops the process as it always does, once
-/// the terminal is back to how it was. `None` when stdin is not a terminal
-/// gruntas can change, so the caller reads a line instead.
-#[cfg(unix)]
-fn read_one_key() -> Option<String> {
-    // SAFETY: termios is plain data, and every call below is on fd 0 with
-    // the struct it reads or writes.
-    unsafe {
-        let mut orig: libc::termios = std::mem::zeroed();
-        if libc::tcgetattr(0, &mut orig) != 0 {
-            return None;
-        }
-        let mut raw = orig;
-        // ISIG is off so Ctrl-C arrives as a byte: the terminal is restored
-        // before the signal is raised again, below.
-        raw.c_lflag &= !(libc::ICANON | libc::ECHO | libc::ISIG);
-        raw.c_cc[libc::VMIN] = 1;
-        raw.c_cc[libc::VTIME] = 0;
-        if libc::tcsetattr(0, libc::TCSANOW, &raw) != 0 {
-            return None;
-        }
-        let mut byte = [0u8; 1];
-        let n = libc::read(0, byte.as_mut_ptr().cast(), 1);
-        libc::tcsetattr(0, libc::TCSANOW, &orig);
-        Some(match (n, byte[0]) {
-            (n, _) if n <= 0 => "esc".into(),
-            (_, b'\n' | b'\r') => String::new(),
-            (_, 0x03) => {
-                libc::raise(libc::SIGINT);
-                "esc".into()
-            }
-            (_, 0x1b) => "esc".into(),
-            (_, b) => (b as char).to_ascii_lowercase().to_string(),
-        })
-    }
-}
-
-/// A line from the person.
-pub(super) fn ask_line(ctx: &mut Ctx, prompt: &str) -> Result<String, Error> {
-    super::journey::record(super::journey::Event::Question(prompt));
-    if let Some(a) = test_answer(ctx) {
-        return Ok(a);
-    }
-    inquire::Text::new(prompt).prompt().map_err(|_| fail("selection_cancelled", "not answered, so nothing was done"))
+    super::input::legacy_key(ctx, title, options)
 }
 
 /// Twelve words, at a prompt that doesn't echo them, or piped in — never
 /// as an argument, which a shell keeps in its history and every process
 /// list shows. Empty when the person just pressed Enter.
 pub(super) fn ask_words(ctx: &mut Ctx, prompt: &str) -> Result<gruntas_client::Zeroizing<String>, Error> {
-    super::journey::record(super::journey::Event::Question(prompt));
-    // Piped words are read from stdin below, and take no stand-in answer.
-    if let Some(a) = ctx.io.stdin_tty.then(|| test_answer(ctx)).flatten() {
-        return Ok(gruntas_client::Zeroizing::new(a));
-    }
     if ctx.io.stdin_tty {
-        let typed = inquire::Password::new(prompt).without_confirmation().prompt().map_err(|_| fail("selection_cancelled", "no words were entered, so nothing was done"))?;
-        return Ok(gruntas_client::Zeroizing::new(typed));
+        let q = crate::output::problem::Question::text("words", prompt).secret().person_only();
+        return super::input::text(ctx, &q, None).map(gruntas_client::Zeroizing::new);
     }
-    use std::io::Read;
-    // Room for the most it reads, so the words are never reallocated (and
-    // an unwiped copy left behind).
-    let mut raw = gruntas_client::Zeroizing::new(String::with_capacity(WORDS_MAX + 1));
-    std::io::stdin().take(WORDS_MAX as u64 + 1).read_to_string(&mut raw).map_err(|e| fail("bad_recovery_kit", format!("the words could not be read from stdin: {e}")))?;
+    // Piped words take no stand-in answer.
+    super::journey::record(super::journey::Event::Question(prompt));
+    let raw = super::input::piped(WORDS_MAX, true).map_err(|e| fail("bad_recovery_kit", format!("the words could not be read from stdin: {}", e.fix())))?;
     if raw.len() > WORDS_MAX {
         return Err(fail("bad_recovery_kit", "more than 4 KiB was piped in, which is no recovery kit"));
     }
@@ -375,7 +265,7 @@ fn reset(at: Option<u64>) -> Error {
 }
 
 pub(super) fn not_set_up() -> Error {
-    fail("not_set_up", "sync is not set up on this machine — run `gruntas` here to set it up, or to add it from one of your devices with a code from `gruntas machines add`, and `gruntas sync recover` gets back in with the recovery kit")
+    crate::output::errors::not_set_up("This machine has not joined your other machines yet")
 }
 
 /// The user keys this device holds (`Keystore::user_keys`).

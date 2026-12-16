@@ -1,140 +1,112 @@
 $ @tty gruntas --help
 tty:
-█▀▀▀  \e[1mGruntas\e[0m 0.0.0-golden
-█▄██  Permalinks for agent output
-
-\e[1mUsage\e[0m
-  gruntas <command> [flags]
-  gruntas push shot.png      Upload a file, get a link
-
-\e[1mExamples\e[0m
-  gruntas push shot.png      Upload a screenshot and get a link to paste
-  gruntas push shot.png --json
-                             The same, as JSON for a script or an agent
-  gruntas login              Add a key, so uploads keep and group under runs
-
-\e[1mAccounts\e[0m
-  login         Sign in to your gruntas account
-  whoami        Show the key and its workspace
-  billing       Choose or manage the workspace's plan
+gruntas 0.0.0-golden
 
 \e[1mWork\e[0m
-  sessions      List and read agent sessions on this machine
+  \e[1msessions\e[0m
+             Agent sessions on this machine
 
-\e[1mPublish\e[0m
-  push          Upload files, get a link for each
+\e[1mAccounts\e[0m
+  \e[1mlogin\e[0m
+             Sign in to gruntas
 
-\e[1mHealth\e[0m
-  doctor        Check this machine's setup
-  upgrade       Upgrade gruntas
-  config        Show or set configuration
+\e[1mShare and fix\e[0m
+  \e[1mpush\e[0m
+             Upload a file, get a link
+  \e[1mdoctor\e[0m
+             Check this machine
+  \e[1mupgrade\e[0m
+             Upgrade gruntas
 
-\e[1mFlags\e[0m
-  --json · --jq <expr>       Output as JSON, or filter it
-  -h, --help · -v, --version
-
-gruntas help <command>
-                      A command's own flags
-gruntas help --all    Every command and subcommand
-gruntas help topics   Flags, exit codes, environment, workspaces, links
-gruntas help agents   For AI agents and scripts: the output contract
+  \e[1mgruntas help <command>\e[0m      \e[2mone command\e[0m
+  \e[1mgruntas help --all\e[0m          \e[2mevery command\e[0m
+  \e[1mgruntas <command> --agents\e[0m  \e[2mhow an agent drives it\e[0m
 exit: 0
 
 $ gruntas help --format human
 stdout:
-█▀▀▀  Gruntas 0.0.0-golden
-█▄██  Permalinks for agent output
-
-Usage
-  gruntas <command> [flags]
-  gruntas push shot.png      Upload a file, get a link
-
-Examples
-  gruntas push shot.png      Upload a screenshot and get a link to paste
-  gruntas push shot.png --json
-                             The same, as JSON for a script or an agent
-  gruntas login              Add a key, so uploads keep and group under runs
-
-Accounts
-  login         Sign in to your gruntas account
-  whoami        Show the key and its workspace
-  billing       Choose or manage the workspace's plan
+gruntas 0.0.0-golden
 
 Work
-  sessions      List and read agent sessions on this machine
+  sessions   Agent sessions on this machine
 
-Publish
-  push          Upload files, get a link for each
+Accounts
+  login      Sign in to gruntas
 
-Health
-  doctor        Check this machine's setup
-  upgrade       Upgrade gruntas
-  config        Show or set configuration
+Share and fix
+  push       Upload a file, get a link
+  doctor     Check this machine
+  upgrade    Upgrade gruntas
 
-Flags
-  --json · --jq <expr>       Output as JSON, or filter it
-  -h, --help · -v, --version
-
-gruntas help <command>
-                      A command's own flags
-gruntas help --all    Every command and subcommand
-gruntas help topics   Flags, exit codes, environment, workspaces, links
-gruntas help agents   For AI agents and scripts: the output contract
+  gruntas help <command>      one command
+  gruntas help --all          every command
+  gruntas <command> --agents  how an agent drives it
 exit: 0
 
 $ gruntas help --all --format human
 stdout:
-gruntas — every command and subcommand
+gruntas 0.0.0-golden · every command
 
 Accounts
-  login                  Sign in to your gruntas account
-  whoami                 Show the key and its workspace
-  billing                Choose or manage the workspace's plan
+  login                   Sign in to your gruntas account
+  whoami                  Show the key and its workspace
+  billing                 Choose or manage the workspace's plan
 
 Work
-  sessions               List and read agent sessions on this machine
-  sessions show          Read one session back: its turns, messages and parts
-  sessions import        Import this machine's agent transcripts
-  sessions rebuild       Delete the local store and re-import every transcript
-  sessions budget        Check a session against a spend limit
-  sessions sync          Import what changed since last import, refresh prices
+  sessions                List and read agent sessions on this machine
+  sessions show           Read one session back: its turns, messages and
+                         parts
+  sessions import         Import this machine's agent transcripts
+  sessions rebuild        Delete the local store and re-import every
+                         transcript
+  sessions budget         Check a session against a spend limit
+  sessions sync           Import what changed since last import, refresh
+                         prices
 
 Publish
-  push                   Upload files, get a link for each
+  push                    Upload files, get a link for each
 
 Health
-  doctor                 Check this machine's setup
-  upgrade                Upgrade gruntas
-  upgrade place          Install the binaries beside this one into <into>
-  config show            The effective config, and which layer set each value
-  config get             One key's effective value and where it comes from
-  config set             Write one value into the repo config, or the global one
-  config unset           Remove one value from the repo config, or the global
-                         one
+  doctor                  Check this machine's setup
+  upgrade                 Upgrade gruntas
+  upgrade place           Install the binaries beside this one into
+                         <into>
+  config show             The effective config, and which layer set each
+                         value
+  config get              One key's effective value and where it comes
+                         from
+  config set              Write one value into the repo config, or the
+                         global one
+  config unset            Remove one value from the repo config, or the
+                         global one
 
 More
-  logout                 Remove this machine's key
-  workspaces list        List the stored keys, and the one in use here
-  workspaces use         Make a stored key the machine-wide default
-  auth login             The long form of `gruntas login`
-  auth logout            The long form of `gruntas logout`
-  auth token             Print the stored token
-  auth verify            The long form of `gruntas whoami`
-  runs start             Open a run to group uploads under
-  runs list              List the workspace's runs, newest first
-  runs show              Read one run back, with its metadata
-  runs finish            Close a run
-  artifacts create       Upload files: the long form of `gruntas push`
-  artifacts list         List artifacts, newest first, of a run or the workspace
-  artifacts show         Read one artifact back
-  artifacts attach       Put an artifact under a run afterwards
-  artifacts delete       Take an artifact down — immediate, cannot be undone
-  artifacts claim        The long form of `gruntas claim`
-  claim                  Keep an anonymous upload past expiry
-  history                Read the change ledger of an artifact's revisions
-  verify                 Verify an artifact's revision ledger and its bytes
-  pricing refresh        Refresh the models.dev price cache
-  help                   This, a command's help, or a topic
+  logout                  Remove this machine's key
+  workspaces list         List the stored keys, and the one in use here
+  workspaces use          Make a stored key the machine-wide default
+  auth login              The long form of gruntas login
+  auth logout             The long form of gruntas logout
+  auth token              Print the stored token
+  auth verify             The long form of gruntas whoami
+  runs start              Open a run to group uploads under
+  runs list               List the workspace's runs, newest first
+  runs show               Read one run back, with its metadata
+  runs finish             Close a run
+  artifacts create        Upload files: the long form of gruntas push
+  artifacts list          List artifacts, newest first, of a run or the
+                         workspace
+  artifacts show          Read one artifact back
+  artifacts attach        Put an artifact under a run afterwards
+  artifacts delete        Take an artifact down: immediate, cannot be
+                         undone
+  artifacts claim         The long form of gruntas claim
+  claim                   Keep an anonymous upload past expiry
+  history                 Read the change ledger of an artifact's
+                         revisions
+  verify                  Verify an artifact's revision ledger and its
+                         bytes
+  pricing refresh         Refresh the models.dev price cache
+  help                    This, a command's help, or a topic
 
 gruntas help <command>
                       A command's own flags and explanation
@@ -158,140 +130,115 @@ exit: 0
 
 $ gruntas help exit-codes --format human
 stdout:
-gruntas help exit-codes — What each exit code means
+gruntas help exit-codes: What each exit code means
 
 Exit codes
   0  It worked.
-  1  The command was wrong, or gruntas failed on its own — also anything
+  1  The command was wrong, or gruntas failed on its own. Also anything
      unclassified.
-  2  Not found — no such artifact or run in this workspace, or no such
+  2  Not found: no such artifact or run in this workspace, or no such
      endpoint.
-  3  Refused for want of credentials — no key, a key the registry rejects, a
+  3  Refused for want of credentials: no key, a key the registry rejects, a
      browser login somebody denied or that nothing on CI could approve, or no
      claim token where that is the only authority (a claim token the registry
      does not recognise is 2, since it answers that as no such record).
-  4  Refused by the registry on the request or the state of things — retrying
-     unchanged answers the same; also a session over its `sessions budget`.
-  5  Rate limited — wait and retry.
-  6  The bytes did not move — the registry or object storage could not be
+  4  Refused by the registry on the request or the state of things: retrying
+     unchanged answers the same. Also a session over its sessions budget.
+  5  Rate limited: wait and retry.
+  6  The bytes did not move: the registry or object storage could not be
      reached.
-  7  The registry failed on its side, or answered something unreadable — or a
-     login page gruntas will not open, which is the same news.
-  8  Gone — the artifact expired or was taken down, or a browser login lapsed
-     before anybody approved it; no retry brings any of them back.
+  7  The registry failed on its side, or answered something unreadable. Also
+     a login page gruntas will not open, which is the same news.
+  8  Gone: the artifact expired or was taken down, or a browser login lapsed
+     before anybody approved it. No retry brings any of them back.
+130  Ctrl-C at a question: cancelled, and nothing changed.
 exit: 0
 
 $ gruntas help exit-codes --json
 stdout:
-"gruntas help exit-codes — What each exit code means\n\nExit codes\n  0  It worked.\n  1  The command was wrong, or gruntas failed on its own — also anything\n     unclassified.\n  2  Not found — no such artifact or run in this workspace, or no such\n     endpoint.\n  3  Refused for want of credentials — no key, a key the registry rejects, a\n     browser login somebody denied or that nothing on CI could approve, or no\n     claim token where that is the only authority (a claim token the registry\n     does not recognise is 2, since it answers that as no such record).\n  4  Refused by the registry on the request or the state of things — retrying\n     unchanged answers the same; also a session over its `sessions budget`.\n  5  Rate limited — wait and retry.\n  6  The bytes did not move — the registry or object storage could not be\n     reached.\n  7  The registry failed on its side, or answered something unreadable — or a\n     login page gruntas will not open, which is the same news.\n  8  Gone — the artifact expired or was taken down, or a browser login lapsed\n     before anybody approved it; no retry brings any of them back."
+"gruntas help exit-codes: What each exit code means\n\nExit codes\n  0  It worked.\n  1  The command was wrong, or gruntas failed on its own. Also anything\n     unclassified.\n  2  Not found: no such artifact or run in this workspace, or no such\n     endpoint.\n  3  Refused for want of credentials: no key, a key the registry rejects, a\n     browser login somebody denied or that nothing on CI could approve, or no\n     claim token where that is the only authority (a claim token the registry\n     does not recognise is 2, since it answers that as no such record).\n  4  Refused by the registry on the request or the state of things: retrying\n     unchanged answers the same. Also a session over its sessions budget.\n  5  Rate limited: wait and retry.\n  6  The bytes did not move: the registry or object storage could not be\n     reached.\n  7  The registry failed on its side, or answered something unreadable. Also\n     a login page gruntas will not open, which is the same news.\n  8  Gone: the artifact expired or was taken down, or a browser login lapsed\n     before anybody approved it. No retry brings any of them back.\n130  Ctrl-C at a question: cancelled, and nothing changed."
 exit: 0
 
 $ gruntas help push --format human
 stdout:
-gruntas push — Upload files, get a link for each
+gruntas push · Upload files, get a link for each
 
-Usage
   gruntas push <file...> [flags]
 
-Upload files.
-
-Run metadata — the pull request, the links, the references, the session — is
-recorded on a run, and a run belongs to a workspace, so it needs an API key.
-Without one an upload still works: it lands anonymously, expires within a
-day, and comes back with a claim token that `gruntas claim` spends to move it
-into a workspace — where a paid plan keeps it and a free one gives it another
-day.
-
-Arguments
+Arguments and flags
   <file...>                Path to upload
-
-Flags
-  --run <string>           Attach to an existing run instead of opening one. Its
-                           slug, or a link carrying it
-  --revises <string>       Push this file as the next revision of an artifact's
-                           chain: the chain's head slug, or any link carrying
-                           it. Takes exactly one file and an API key; when it is
-                           not the head, the refusal names the head
-  --note <string>          With --revises: one line on what changed in this
-                           revision. Always write one — it is what the ledger
-                           shows
-  --caption <string>       What this file shows, recorded on the artifact as
-                           `krowk.caption` and used wherever it is pasted.
-                           Repeat to caption several files, in the order they
-                           are given
-  --destination <string>   Print what this tool wants pasted into it: the
-                           gruntas block for github, linear and the like, the
-                           bare link for the ones that unfurl it themselves,
-                           like slack. A tool gruntas has not been told about
-                           gets the block
-  --private                Upload where only this workspace can read it. The
-                           image still embeds — the byte URL is the capability —
-                           but the card opens only for a signed-in member, reads
-                           as not found to everyone else, and unfurls nowhere.
-                           Needs an API key
+  --run <string>           Attach to an existing run instead of opening…
+  --revises <string>       Push this file as the next revision of an ar…
+  --note <string>          one line on what changed in this revision
+  --caption <string>       What this file shows, recorded on the artifa…
+  --destination <string>   Print what this tool wants pasted into it
+  --private                Upload where only this workspace can read it
   --pull-request <string>  Pull request the work belongs to
-  --link <string>          Link this work is about — the issue, the spec, the
-                           discussion. An absolute http(s) URL, repeatable up to
-                           20, recorded on the run as `krowk.links`; label or
-                           classify each with --link-title and --link-rel
-  --link-title <string>    What to call the --link before it, instead of its
-                           URL. One line
-  --link-rel <string>      What the --link before it is: tracks, fixes, spec,
-                           discussion, source, supersedes — or a word of your
-                           own
-  --reference <string>     Related identifier that is not a URL, e.g. a ticket
-                           key — repeat for more than one. A URL is a --link
-  --session <string>       Override the detected agent session ID
-  --title <string>         Title for the work this push belongs to, recorded on
-                           the run. What a pasted link says is the artifact's
-                           --caption
-  --repo <string>          Override the detected repository
-  --commit <string>        Override the detected commit
-  --agent <string>         Override the detected agent
-  --metadata <string>      Extra key=value metadata, repeatable: on push it
-                           lands on each artifact, on `runs start` on the run.
-                           Your value wins over a detected one. Metadata is
-                           public
+  --link <string>          Link this work is about
+  --link-title <string>    What to call the --link before it, instead o…
+  --link-rel <string>      What the --link before it is
+  + 7 more: gruntas help push --all
 
-Global flags: --workspace --dev --format --json --quiet --jq — see `help flags`
+Examples
+  gruntas push shot.png
+  gruntas push shot.png --private
+  gruntas push a.png --revises art_...
+
+For agents: gruntas push --agents
 exit: 0
 
 $ gruntas help exit codes --format human
 stderr:
-✗ `exit codes` is not a gruntas command or help topic.
-  Try: gruntas help
-  Code: unknown_command
+✗ No command or help topic called exit codes
+
+→ See the commands:
+    gruntas help
 exit: 1
 
 $ gruntas help agents --format human
 stdout:
-gruntas help agents — Driving gruntas from an AI agent or a script
+gruntas help agents: Driving gruntas from an AI agent or a script
 
-When stdout is not a terminal, commands answer with one JSON envelope — on
-stdout when they worked, on stderr when they failed. Help is text unless
---json is given, --version is always text, and `gruntas help --json` marks
-the other commands that print text `no_json`. --json asks for the envelope
-on a terminal too, --quiet drops it for the bare record, and --jq filters
-it with no jq binary needed. Pickers are skipped when piped, under --json
-or in CI, failing with a fix instead. A browser login waits for someone to
-approve it, and a command that changes your keys asks a person at the
-terminal, refusing without one.
+Stdout decides the format. When it is not a terminal, most commands answer
+with one JSON envelope on stdout, and every failure is one on stderr. Some
+print the bare record instead (machines, doctor, cluster, project name):
+read ok when it is there. auth token, --version and run --unattended print
+text; -p takes --output-format json; help, setup and server logs print text
+unless given --json; project follow, mute, publish and workspace use --here
+print a sentence. Running under an agent changes no format: machines add and
+setup do look at who runs them. --format human asks for the screens, --quiet
+drops the envelope, and --jq filters it with no jq binary needed.
+
+Stdin and stderr decide whether a question is asked: with either not a
+terminal, none is. A few read what is piped in: sync recover's words,
+workspace join's code and mcp login's pasted address. Give them stdin you
+mean, or none.
 
   {"ok": true, "data": {…}, "summary": "…", "breadcrumbs": [{…}]}
-  {"ok": false, "error": {"error": "<code>", "fix": "…", "retryable": false}}
-  breadcrumb: {"action": "…", "cmd": "gruntas …", "description": "…"}
+  {"ok": false, "error": {"error": "<code>", "message": "…",
+    "fix_command": "gruntas …" or null, "question": {…} or null,
+    "fix": "…", "retryable": false}}
 
-Report `summary`. A breadcrumb's `cmd` is a command left to run, and its
-`description` says what it does; fill in any <placeholder> first. On a
-failure, `fix` says what to change, and `retryable` whether running the same
-command again can help. An upload's envelope also carries `paste.markdown`
-and `paste.url`, the forms to put in a pull request or a chat; under --quiet
-each artifact carries its own `paste`.
+Every error carries message (the line a person reads), and fix_command: a
+command to run as it is, or null when none is. Run only fix_command. fix
+stays: it holds the command when there is one, else what to do, in words.
+
+A question gruntas would ask is answered by its flag, then the flag's
+environment variable, then a default where that is safe. With none of
+those it fails needs_answer: question names the flag that answers it, with
+its kind, message, default and choices (some commands still fail
+bad_argument or missing_argument naming the flag). A question about who can
+read the person's sessions takes no flag and fails confirmation_required
+off a terminal: ask the person to run it.
+
+gruntas <command> --agents prints how to drive a command as JSON, and runs
+nothing: usage, arguments, flags, its questions and what answers each,
+notes, its errors and their exit codes.
 
 Exit codes
-  0 ok · 1 the command was wrong · 2 not found · 3 credentials · 4 refused
-  5 rate limited · 6 unreachable · 7 registry failed · 8 gone
-  Retry on 5 and 6; change the command on 1, 2 and 4. `gruntas help exit-codes`
+  0 ok · 1 the command was wrong, or needs_answer · 2 not found · 3 credentials
+  4 refused · 5 rate limited · 6 unreachable · 7 registry failed · 8 gone
+  Retry on 5 and 6; change the command on 1, 2 and 4. gruntas help exit-codes
   says more.
 
 Tasks
@@ -303,6 +250,7 @@ Tasks
   gruntas doctor                   What is wrong with the setup
 
 Discover more
+  gruntas <command> --agents       How to drive one command, run nothing
   gruntas help --json              Every command, argument and flag, as data
   gruntas help <command> --json    One command's arguments and flags
   gruntas help <command>           The same, with what the command is for

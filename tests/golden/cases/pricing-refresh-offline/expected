@@ -19,8 +19,13 @@ stderr:
   "ok": false,
   "error": {
     "error": "unknown_command",
-    "fix": "the pricing command needs a subcommand: refresh; run `gruntas help pricing`",
-    "retryable": false
+    "fix": "gruntas help pricing",
+    "fix_command": "gruntas help pricing",
+    "hint": "See them all",
+    "message": "Pricing needs one more word",
+    "question": null,
+    "retryable": false,
+    "why": "It takes refresh"
   }
 }
 exit: 1
@@ -31,8 +36,13 @@ stderr:
   "ok": false,
   "error": {
     "error": "unknown_command",
-    "fix": "`pricing bogus` is not a gruntas command; the pricing command takes refresh; run `gruntas help pricing`",
-    "retryable": false
+    "fix": "gruntas help pricing",
+    "fix_command": "gruntas help pricing",
+    "hint": "See them all",
+    "message": "No command called pricing bogus",
+    "question": null,
+    "retryable": false,
+    "why": "It takes refresh"
   }
 }
 exit: 1

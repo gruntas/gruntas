@@ -1,0 +1,7 @@
+$ gruntas
+gruntas dev · not set up on this machine
+
+→ Set it up, about a minute:
+    gruntas setup
+
+gruntas help · gruntas help --all

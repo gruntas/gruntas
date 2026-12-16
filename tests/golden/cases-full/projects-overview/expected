@@ -13,8 +13,6 @@ exit: 0
 
 $ gruntas projects extra --format human
 stderr:
-✗ `gruntas projects` takes no arguments, and got `extra`.
-  One project's page: gruntas project <name>.
-  Code: unexpected_argument
+✗ `gruntas projects` takes no arguments, and got `extra` — one project's page: gruntas project <name>
 exit: 1
 

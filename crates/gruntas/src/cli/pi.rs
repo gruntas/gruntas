@@ -219,7 +219,7 @@ fn fetch_sdk(dir: &Path, npm: &[&OsStr], version: &str) -> Result<(), String> {
 
 /// `gruntas pi extension`: writes the carried files and prints where they are.
 pub(super) fn extension(ctx: &mut Ctx) -> Result<(), Error> {
-    let dir = dir(ctx.io.env).ok_or_else(|| fail("no_home", "there is no home directory to keep the pi extension in — set HOME"))?;
+    let dir = dir(ctx.io.env).ok_or_else(|| crate::output::errors::no_home("the pi extension"))?;
     let c = install(&dir).map_err(|e| fail("write_failed", format!("the pi extension could not be written to {}: {e}", dir.display())))?;
     if ctx.format != Format::Human {
         let summary = format!("pi extension {} at {}", super::VERSION, c.extension.display());

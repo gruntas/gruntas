@@ -1,0 +1,5 @@
+$ gruntas sessions show
+✗ Name the session
+
+→ Like this:
+    gruntas sessions show <id>

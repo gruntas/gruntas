@@ -50,6 +50,9 @@ stderr:
   "error": {
     "error": "unexpected_argument",
     "fix": "`logout` is your gruntas account and takes no provider — model providers are disconnected in the full build (a release, or `--features harness`), with its disconnect command",
+    "fix_command": null,
+    "message": "`logout` is your gruntas account and takes no provider — model providers are disconnected in the full build (a release, or `--features harness`), with its disconnect command",
+    "question": null,
     "retryable": false
   }
 }
@@ -62,6 +65,9 @@ stderr:
   "error": {
     "error": "unexpected_argument",
     "fix": "`gruntas logout` takes no arguments, and got `everything` — nothing was removed",
+    "fix_command": null,
+    "message": "`gruntas logout` takes no arguments, and got `everything` — nothing was removed",
+    "question": null,
     "retryable": false
   }
 }
@@ -113,8 +119,13 @@ stderr:
   "ok": false,
   "error": {
     "error": "not_authenticated",
-    "fix": "no key to verify — run `gruntas login --token krowk_sk_...`, or upload anonymously",
-    "retryable": false
+    "fix": "gruntas login",
+    "fix_command": "gruntas login",
+    "hint": "Sign in",
+    "message": "Not signed in to gruntas",
+    "question": null,
+    "retryable": false,
+    "why": "There is no key to check"
   }
 }
 exit: 3
@@ -142,6 +153,9 @@ stderr:
   "error": {
     "error": "unexpected_argument",
     "fix": "`login` is your gruntas account and takes no provider — model providers are connected in the full build (a release, or `--features harness`), with its connect command",
+    "fix_command": null,
+    "message": "`login` is your gruntas account and takes no provider — model providers are connected in the full build (a release, or `--features harness`), with its connect command",
+    "question": null,
     "retryable": false
   }
 }
@@ -154,6 +168,9 @@ stderr:
   "error": {
     "error": "unexpected_argument",
     "fix": "`login` is your gruntas account and takes no provider — model providers are connected in the full build (a release, or `--features harness`), with its connect command",
+    "fix_command": null,
+    "message": "`login` is your gruntas account and takes no provider — model providers are connected in the full build (a release, or `--features harness`), with its connect command",
+    "question": null,
     "retryable": false
   }
 }

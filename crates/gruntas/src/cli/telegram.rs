@@ -87,7 +87,7 @@ pub(super) fn telegram(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
 
     // Consent to the transfer, before anything reaches Telegram.
     let _ = writeln!(ctx.io.stderr, "{CONSENT}");
-    if !matches!(chain::ask_key(ctx, CONSENT_QUESTION, &[]).as_str(), "y" | "yes") {
+    if !super::input::person_yes(ctx, "consent", CONSENT_QUESTION)? {
         let _ = writeln!(ctx.io.stderr, "Nothing was paired.");
         return Ok(());
     }
@@ -103,7 +103,9 @@ pub(super) fn telegram(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let _ = writeln!(ctx.io.stderr, "Added. '{}' ({}) is one of your devices.", printable(&added.name), printable(&added.os));
 
     // The last yes: everything on this machine, approvals included.
-    let full = matches!(chain::ask_key(ctx, "Let this phone do everything on this machine, approvals included? [y/N]", &[]).as_str(), "y" | "yes");
+    // The phone is on the list from here: Esc is a no, and the rest goes
+    // on; Ctrl-C stops, saying so.
+    let full = after_pairing(super::input::person_yes(ctx, "full", "Let this phone do everything on this machine, approvals included?"), &added.name, false, 0)?;
     let mut pinned = None;
     if full {
         let pin = approval_pin(&added);
@@ -125,8 +127,8 @@ pub(super) fn telegram(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     for (id, since) in &old {
         let v = chain::verified(ctx, &keyed_client(ctx, "`gruntas telegram`")?, &me)?;
         let Some(d) = v.chain.devices().iter().find(|d| d.id().to_string() == *id) else { continue };
-        let q = format!("Remove '{}' (paired {since})? [Y/n]", printable(&d.name));
-        if matches!(chain::ask_key(ctx, &q, &[]).as_str(), "" | "y" | "yes") {
+        let q = crate::output::problem::Question::yes_no("remove", format!("Remove '{}' (paired {since})?", printable(&d.name))).default("y").person_only();
+        if after_pairing(super::input::confirm(ctx, &q, None), &added.name, full, removed.len())? {
             let name = d.name.clone();
             super::devices::carry_out(ctx, &me, &v, &[d])?;
             removed.push(name);
@@ -219,6 +221,41 @@ pub(super) fn qr(text: &str) -> String {
     }
     out.pop();
     out
+}
+
+
+/// An answer asked once the phone is on the list: Esc is a no, so the
+/// pairing goes on; Ctrl-C stops it, saying what was already done: the
+/// phone added, with full control here when it was given it, and how many
+/// older ones were removed.
+fn after_pairing(answer: Result<bool, Error>, phone: &str, full: bool, removed: usize) -> Result<bool, Error> {
+    match answer {
+        Err(e) if e.code() == "selection_cancelled" => Ok(false),
+        Err(e) if e.code() == "input_interrupted" => {
+            let mut why = String::from("The phone is on your list");
+            if full {
+                why += ", with full control here";
+            }
+            why += &match removed {
+                0 => ", and older ones are kept".to_string(),
+                1 => ", and 1 older one was removed".to_string(),
+                n => format!(", and {n} older ones were removed"),
+            };
+            Err(crate::output::problem::Problem::new("input_interrupted", format!("Stopped after adding {}", printable(phone)))
+                .why(why)
+                .fix_elsewhere("To take it off", format!("gruntas machines remove {}", shell_word(&printable(phone))))
+                .into())
+        }
+        other => other,
+    }
+}
+
+/// `s` as one shell word: as it is when it is plain, else single-quoted.
+fn shell_word(s: &str) -> String {
+    if !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "._:/@+=".contains(c)) {
+        return s.to_string();
+    }
+    format!("'{}'", s.replace('\'', "'\\''"))
 }
 
 #[cfg(test)]

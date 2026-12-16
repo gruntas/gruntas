@@ -4,7 +4,11 @@ stderr:
   "ok": false,
   "error": {
     "error": "unknown_command",
-    "fix": "`bogus` is not a gruntas command — run `gruntas --help`",
+    "fix": "gruntas help",
+    "fix_command": "gruntas help",
+    "hint": "See the commands",
+    "message": "No command called bogus",
+    "question": null,
     "retryable": false
   }
 }
@@ -16,8 +20,13 @@ stderr:
   "ok": false,
   "error": {
     "error": "unknown_command",
-    "fix": "`artifacts bogus` is not a gruntas command; the artifacts command takes create, list, show, attach, delete or claim; run `gruntas help artifacts`",
-    "retryable": false
+    "fix": "gruntas help artifacts",
+    "fix_command": "gruntas help artifacts",
+    "hint": "See them all",
+    "message": "No command called artifacts bogus",
+    "question": null,
+    "retryable": false,
+    "why": "It takes create, list, show, attach, delete or claim"
   }
 }
 exit: 1
@@ -28,8 +37,13 @@ stderr:
   "ok": false,
   "error": {
     "error": "unknown_command",
-    "fix": "the runs command needs a subcommand: start, list, show or finish; run `gruntas help runs`",
-    "retryable": false
+    "fix": "gruntas help runs",
+    "fix_command": "gruntas help runs",
+    "hint": "See them all",
+    "message": "Runs needs one more word",
+    "question": null,
+    "retryable": false,
+    "why": "It takes start, list, show or finish"
   }
 }
 exit: 1
@@ -40,8 +54,13 @@ stderr:
   "ok": false,
   "error": {
     "error": "unknown_command",
-    "fix": "the auth command needs a subcommand: login, logout, token or verify; run `gruntas help auth`",
-    "retryable": false
+    "fix": "gruntas help auth",
+    "fix_command": "gruntas help auth",
+    "hint": "See them all",
+    "message": "Auth needs one more word",
+    "question": null,
+    "retryable": false,
+    "why": "It takes login, logout, token or verify"
   }
 }
 exit: 1
@@ -52,8 +71,13 @@ stderr:
   "ok": false,
   "error": {
     "error": "unknown_command",
-    "fix": "the config command needs a subcommand: show, get, set or unset; run `gruntas help config`",
-    "retryable": false
+    "fix": "gruntas help config",
+    "fix_command": "gruntas help config",
+    "hint": "See them all",
+    "message": "Config needs one more word",
+    "question": null,
+    "retryable": false,
+    "why": "It takes show, get, set or unset"
   }
 }
 exit: 1
@@ -64,7 +88,11 @@ stderr:
   "ok": false,
   "error": {
     "error": "unknown_command",
-    "fix": "`pussh a.txt` is not a gruntas command — did you mean `gruntas push`?",
+    "fix": "gruntas push",
+    "fix_command": "gruntas push",
+    "hint": "Did you mean",
+    "message": "No command called pussh",
+    "question": null,
     "retryable": false
   }
 }
@@ -76,8 +104,13 @@ stderr:
   "ok": false,
   "error": {
     "error": "unknown_command",
-    "fix": "`artifacts lsit` is not a gruntas command — did you mean `gruntas artifacts list`?",
-    "retryable": false
+    "fix": "gruntas artifacts list",
+    "fix_command": "gruntas artifacts list",
+    "hint": "Did you mean",
+    "message": "No command called artifacts lsit",
+    "question": null,
+    "retryable": false,
+    "why": "It takes create, list, show, attach, delete or claim"
   }
 }
 exit: 1
@@ -88,7 +121,11 @@ stderr:
   "ok": false,
   "error": {
     "error": "unknown_command",
-    "fix": "`pussh` is not a gruntas command or help topic — did you mean `gruntas help push`?",
+    "fix": "gruntas help push",
+    "fix_command": "gruntas help push",
+    "hint": "Did you mean",
+    "message": "No command or help topic called pussh",
+    "question": null,
     "retryable": false
   }
 }
@@ -96,29 +133,28 @@ exit: 1
 
 $ @tty gruntas runs
 tty:
-\e[31m✗\e[0m \e[1mThe runs command needs a subcommand: start, list, show or finish.\e[0m
-\e[2m  Try:\e[0m \e[36mgruntas help runs\e[0m
-\e[2m  Code: unknown_command\e[0m
+\e[31m✗\e[0m Runs needs one more word
+\e[2m  It takes start, list, show or finish\e[0m
+
+\e[1m→\e[0m See them all:
+    \e[1mgruntas help runs\e[0m
 exit: 1
 
 $ gruntas login extra --format human
 stderr:
-✗ `gruntas login` takes no arguments, and got `extra`.
-  The key goes behind --token.
-  Code: unexpected_argument
+✗ `gruntas login` takes no arguments, and got `extra` — the key goes behind --token
 exit: 1
 
 $ gruntas logout extra --format human
 stderr:
-✗ `gruntas logout` takes no arguments, and got `extra`.
-  Nothing was removed.
-  Code: unexpected_argument
+✗ `gruntas logout` takes no arguments, and got `extra` — nothing was removed
 exit: 1
 
 $ gruntas pussh --format human
 stderr:
-✗ `pussh` is not a gruntas command.
-  Try: gruntas push
-  Code: unknown_command
+✗ No command called pussh
+
+→ Did you mean:
+    gruntas push
 exit: 1
 

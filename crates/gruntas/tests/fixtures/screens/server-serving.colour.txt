@@ -1,0 +1,8 @@
+$ gruntas server status
+[32m✓[0m Server on [2m·[0m taking work from your other machines
+
+  Machine     desk
+  Up          3d02h
+  Version     2026.12.2
+  Announced   4s ago
+  Starts      at boot

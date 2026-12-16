@@ -1,0 +1,11 @@
+$ gruntas doctor
+primevise-arch · gruntas 2026.12.26
+
+✗ ~/code/app is not trusted
+! Installed, but not running
+! 5 Claude accounts can read ~/.gruntas
+✓ 10 other checks passed
+  In full: gruntas doctor --detail
+
+→ Fix it:
+    gruntas trust

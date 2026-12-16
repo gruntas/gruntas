@@ -19,7 +19,27 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+## [2026.12.28] - 2026-12-16
+
+**Every machine you add is visible, and the CLI speaks one language.** The
+server starts on every install and says ✓ only once it answers; a machine
+your others can't see says why and how to fix it, and `gruntas doctor --fix`
+repairs it. Every screen is short and says the one thing to do next: bare
+`gruntas`, `status`, `machines`, `doctor`, `server status` and `help` are
+rebuilt, and every error says what happened, why, and the command that fixes
+it. For agents, a question gruntas would ask comes back as data naming the
+flag that answers it, errors carry `fix_command`, and `<command> --agents`
+says how to drive any command. **Error JSON's `fix` values changed:** read
+`fix_command`.
+
 ### Added
+
+- **`gruntas <command> --agents` says how an agent drives a command, and
+  runs nothing.** It prints the command's brief as JSON: usage, arguments,
+  flags, the questions it may ask and the flag that answers each, notes on
+  using it well, its errors and its exit codes. The brief is read from the
+  same catalog as the help, and `gruntas help <command> --json` carries
+  the same fields.
 
 - **`gruntas doctor --fix` repairs this machine's server, and agents can
   call it.** It restarts a server that stopped, runs an older gruntas or
@@ -72,6 +92,86 @@ breaking changes may affect it without notice.
   listed as machines.
 
 ### Changed
+
+- **For agents: the terminal decides, and a question is data.** Piped,
+  most commands answer in JSON, and with stdin or stderr not a terminal no
+  prompt shows; an agent changes no format. A question it needs answered
+  fails `needs_answer`, with the question and the flag that answers it:
+  `gruntas machines add` with no address, from an attended agent, now asks
+  for one. Every error carries
+  `message` and `fix_command`. **`fix` values changed**: for a rewritten
+  error `fix` holds its command when there is one, and some other error
+  and doctor texts lost their em dashes and backticks. `gruntas help
+  agents`, the plugin's skill and the README describe the contract.
+
+- **`gruntas machines` is a table.** One row per machine: name, sessions,
+  load, free memory and accounts, a ✓ or ! before each and `*` for this
+  one, with a line under the table for anything to look at (offline,
+  asleep, no free memory, an older gruntas, not running). Browsers and
+  phones are counted as clients, never listed here. `gruntas machines
+  show <name>` (new) has one machine's details.
+- **`gruntas doctor` fits a screen.** This machine and its version, each
+  failure and warning on one line, how many other checks passed, and the
+  one command that fixes the first failure. `--detail` (new) has every
+  check, and `--fix` says what it repaired and what still needs you.
+- **`gruntas server status` says it plainly, and `gruntas server
+  restart` is new.** A headline, then the machine, how long it has been
+  up, its version and when it starts. A server a version behind says so
+  and suggests `gruntas server restart`, which waits for running turns to
+  end (naming them), then stops the server and starts it on this gruntas.
+
+- **`gruntas status` fits a screen, and `--watch` is a plain refresh.**
+  Line 1 counts sessions and machines; Needs you, Ready and Failed show
+  at most three rows each with `+ N more`, then one dim `Running N ·
+  Quiet N` line. `gruntas status --detail` (new) shows every row with its
+  machine. `--watch` is the same screen drawn again every 2 seconds with
+  `Updated Ns ago · Ctrl-C to stop` under it: it reads no keys, so the
+  full-screen view, its row details and its key bindings are gone.
+- **Bare `gruntas` says where things stand, then the commands.** Once set
+  up it shows this machine, what needs you (the top two, and `+ N more:
+  gruntas status`) or "Nothing needs you", then the four command groups
+  and where help is. Before setup it says one thing: `gruntas setup`.
+
+- **`gruntas help` lists twelve commands in four groups.** Work (run,
+  status, sessions, projects), Machines (machines, server, setup),
+  Accounts (login, connect) and Share and fix (push, doctor, upgrade),
+  with no logo. `gruntas help --all` lists every command, and marks the
+  older names that still run ("older name for gruntas machines"). A
+  command's own help fits 24 lines: its usage, commands or flags, up to
+  three examples, and how an agent drives it; the long explanation is in
+  `gruntas help <command> --all`, and Tailscale's in `gruntas help
+  tailscale`.
+- **Every question is asked one of three ways, and none by a single key.**
+  gruntas asks for text, a yes or no, or one pick from a list, and every
+  answer ends with Enter: no more single-key answers such as the recovery
+  kit's `[s] later`, which is now "Saved the 12 words? [y/N]". A yes or no
+  that changes something you can't undo has no default, so Enter alone
+  asks again. Esc or Ctrl-C cancels and changes nothing (exit 1, or 130
+  for Ctrl-C), and keys typed before a yes or no is shown no longer answer
+  it.
+- **With no terminal, a question never waits.** It is answered by its
+  flag, then by that flag's environment variable, then by its default
+  where that is safe; otherwise the command fails with `needs_answer`,
+  naming the flag and carrying the question (its kind, message, default
+  and choices) in the JSON. Questions that change who can read your
+  sessions still need you at a terminal, as before.
+
+- **Errors say what happened, why, and the one command that fixes it.**
+  A common error now reads in four short parts: what happened, why, an
+  arrow, and the command alone on its own line, ready to copy. No error
+  prints `Code:` or an internal id any more. An unknown command answers
+  "No command called pairing" with one suggestion, and older words are
+  understood: `gruntas pairing` and `gruntas device` point to `gruntas
+  machines add`, and `gruntas krowk push` to `gruntas push`. Errors not
+  yet rewritten print their text on one line until the rest are.
+- **Error JSON gains `message`, `fix_command` and `question`.** Beside the
+  keys it already had, every error in the JSON envelope now carries the
+  line a person reads (`message`), a command a script can run as it is,
+  or `null` (`fix_command`), and the question it needs answered, or
+  `null` (`question`). `fix_command` is `null` when no command runs as
+  it is: one with a placeholder, one for another machine, or an error not
+  yet rewritten. `fix` stays, and for a rewritten error now holds its
+  command rather than a sentence.
 
 - **A new machine joins under a clean name.** `.local` and `.localdomain`
   come off and it is lowercased; a generic host name (`DESKTOP-…`,
