@@ -768,14 +768,14 @@ impl Registry {
     pub fn read_model(&self, s: &str) -> Result<Asked, String> {
         let s = s.trim();
         if s.is_empty() {
-            return Err("the model is empty — pass `<instance>/<model>` or a model id".into());
+            return Err("the model is empty. Pass <account>/<model> or a model id".into());
         }
         // A name an instance was renamed from still names it.
         if let Some((instance, model)) = s.split_once('/').map(|(i, m)| (self.current(i), m))
             && self.instances.contains_key(&instance)
         {
             if model.is_empty() {
-                return Err(format!("{s:?} names the instance {instance:?} but no model — e.g. {instance}/{DEFAULT_MODEL}"));
+                return Err(format!("{s:?} names the account {instance:?} but no model, e.g. {instance}/{DEFAULT_MODEL}"));
             }
             return Ok(Asked::Exact(ModelRef { instance, model: model.into() }));
         }
@@ -821,7 +821,7 @@ impl Registry {
     /// this instance cannot take it.
     pub fn model_on(&self, inst: &Resolved, model: Option<&str>, listed: &dyn Fn(&str) -> Vec<crate::catalog::Listed>) -> Result<String, String> {
         let Some(m) = model else {
-            return default_model_of(inst.kind).map(String::from).ok_or_else(|| format!("{} has no default model — name one as {}/<model>", inst.name, inst.name));
+            return default_model_of(inst.kind).map(String::from).ok_or_else(|| format!("{} has no default model. Name one as {}/<model>", inst.name, inst.name));
         };
         let alias = m.to_ascii_lowercase();
         if !ALIASES.contains(&alias.as_str()) {
@@ -832,13 +832,13 @@ impl Registry {
         }
         let family = format!("claude-{alias}");
         crate::catalog::newest(&listed(&inst.provider), &family)
-            .ok_or_else(|| format!("{m:?} is Claude Code's alias for the {family} family, which the model catalog does not list for {} — run `gruntas pricing refresh`, or name the model as {}/<model>", inst.name, inst.name))
+            .ok_or_else(|| format!("{m:?} is Claude Code's alias for the {family} family, which the model catalog does not list for {}. Name the model as {}/<model>, or run gruntas pricing refresh", inst.name, inst.name))
     }
 
     pub fn get(&self, name: &str) -> Result<&Resolved, String> {
         self.instances.get(name).ok_or_else(|| {
             let known: Vec<&str> = self.instances.keys().map(String::as_str).collect();
-            format!("no instance named {name:?} — this host has {}; connect one with `gruntas connect`", known.join(", "))
+            format!("no account named {name:?}. This machine has {}. Connect one with gruntas connect", known.join(", "))
         })
     }
 }
@@ -1137,7 +1137,7 @@ fn resolve_one(name: &str, kind: &InstanceKind, env: &dyn Fn(&str) -> String) ->
 
 /// A `rollover` setting, config's or a repository's.
 pub fn parse_rollover(v: &serde_json::Value) -> Result<Rollover, String> {
-    let name = v.as_str().ok_or_else(|| format!("\"rollover\" must be a string — one of {}", Rollover::NAMES.join(", ")))?;
+    let name = v.as_str().ok_or_else(|| format!("\"rollover\" must be a string, one of {}", Rollover::NAMES.join(", ")))?;
     Rollover::parse(name).map_err(|e| format!("\"rollover\": {e}"))
 }
 
@@ -1152,12 +1152,12 @@ pub fn from_config_json(raw: &serde_json::Value) -> Result<InstancesConfig, Stri
             if let InstanceKind::ClaudeCode { env, .. } = kind
                 && env.contains_key("CLAUDE_CONFIG_DIR")
             {
-                return Err(format!("\"instances\": {name} sets CLAUDE_CONFIG_DIR in its env — name the directory with \"configDir\" instead, the one place gruntas reads it from"));
+                return Err(format!("\"instances\": {name} sets CLAUDE_CONFIG_DIR in its env. Name the directory with \"configDir\" instead, the one place gruntas reads it from"));
             }
             if let InstanceKind::CodexAppServer { env, .. } = kind
                 && env.contains_key("CODEX_HOME")
             {
-                return Err(format!("\"instances\": {name} sets CODEX_HOME in its env — name the directory with \"codexHome\" instead, the one place gruntas reads it from"));
+                return Err(format!("\"instances\": {name} sets CODEX_HOME in its env. Name the directory with \"codexHome\" instead, the one place gruntas reads it from"));
             }
         }
     }
@@ -1167,7 +1167,7 @@ pub fn from_config_json(raw: &serde_json::Value) -> Result<InstancesConfig, Stri
     if let Some(v) = raw.get("toolset") {
         let name = v.as_str().ok_or("\"toolset\" must be a string")?;
         if crate::toolset::by_name(name).is_none() {
-            return Err(format!("\"toolset\": {name:?} is not a toolset — one of {}", crate::toolset::names().join(", ")));
+            return Err(format!("\"toolset\": {name:?} is not a toolset. Use one of {}", crate::toolset::names().join(", ")));
         }
         cfg.toolset = Some(name.to_string());
     }
@@ -1175,7 +1175,7 @@ pub fn from_config_json(raw: &serde_json::Value) -> Result<InstancesConfig, Stri
         cfg.rollover = Some(parse_rollover(v)?);
     }
     if let Some(v) = raw.get("rolloverOrder") {
-        cfg.rollover_order = serde_json::from_value(v.clone()).map_err(|e| format!("\"rolloverOrder\": {e} — a list of instance names"))?;
+        cfg.rollover_order = serde_json::from_value(v.clone()).map_err(|e| format!("\"rolloverOrder\": {e}. It takes a list of account names"))?;
     }
     if let Some(v) = raw.get("ladder") {
         cfg.ladder = serde_json::from_value(v.clone()).map_err(|e| format!("\"ladder\": {e}"))?;
@@ -1202,7 +1202,7 @@ pub fn from_config_json(raw: &serde_json::Value) -> Result<InstancesConfig, Stri
         }
     }
     if let Some(v) = raw.get("renamed") {
-        cfg.renamed = serde_json::from_value(v.clone()).map_err(|e| format!("\"renamed\": {e} — an object of old instance names and the names they became"))?;
+        cfg.renamed = serde_json::from_value(v.clone()).map_err(|e| format!("\"renamed\": {e}. It takes an object of old account names and the names they became"))?;
     }
     Ok(cfg)
 }
@@ -1278,7 +1278,7 @@ mod tests {
         assert_eq!((w.api_key.as_str(), w.base_url.as_str(), w.effort), ("sk-work", "https://gw.example/v1", Some(Effort::High)), "OPENAI_BASE_URL is the default instance's only");
         let x = reg.get("xai").unwrap();
         assert_eq!((x.provider.as_str(), x.api_key_env.as_str(), x.base_url.as_str(), x.wire_api), ("xai", "XAI_API_KEY", XAI_API_URL, WireApi::ChatCompletions));
-        assert!(x.missing_key().unwrap().contains("set XAI_API_KEY"));
+        assert!(x.missing_key().unwrap().contains("Set XAI_API_KEY"));
         assert_eq!(reg.get("openrouter").unwrap().base_url, OPENROUTER_API_URL);
         let l = reg.get("local").unwrap();
         assert_eq!((l.auth.clone(), l.provider.as_str(), l.missing_key()), (Auth::Keyless, "openai-compatible", None));
@@ -1347,7 +1347,7 @@ mod tests {
         assert_eq!(router.backend.as_ref().unwrap().key, Some(("ANTHROPIC_AUTH_TOKEN".to_string(), "sk-or-test".to_string())), "a router's bearer token");
         assert_eq!(r.get("claude:console").unwrap().backend.as_ref().unwrap().key.as_ref().unwrap().0, "ANTHROPIC_API_KEY");
         assert!(!format!("{router:?} {:?}", router.backend).contains("sk-or-test"), "a key never prints");
-        assert!(r.get("claude:unset").unwrap().missing_key().unwrap().contains("set NOT_SET"));
+        assert!(r.get("claude:unset").unwrap().missing_key().unwrap().contains("Set NOT_SET"));
         assert_eq!(r.get("claude").unwrap().missing_key(), None, "Claude Code's own login needs no key");
         let e = from_config_json(&serde_json::json!({"instances": {"claude:x": {"kind": "claude-code", "env": {"CLAUDE_CONFIG_DIR": "/elsewhere"}}}})).unwrap_err();
         assert!(e.contains("configDir"), "{e}");

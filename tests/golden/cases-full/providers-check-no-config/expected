@@ -13,7 +13,7 @@ stderr:
           "state": "not_installed",
           "ready": false,
           "source": "Claude Code's own login in <scratch>/home/.claude",
-          "fix": "install Claude Code (https://claude.com/claude-code), or name the binary with `gruntas connect anthropic --method subscription --binary <path>`",
+          "fix": "install Claude Code (https://claude.com/claude-code), or name the binary: gruntas connect anthropic --method subscription --binary <path>",
           "var": null,
           "reason": null,
           "login": null,
@@ -29,7 +29,7 @@ stderr:
           "state": "not_installed",
           "ready": false,
           "source": "Codex's own login in <scratch>/home/.codex",
-          "fix": "install Codex (https://developers.openai.com/codex), or name the binary with `gruntas connect openai --method subscription --binary <path>`",
+          "fix": "install Codex (https://developers.openai.com/codex), or name the binary: gruntas connect openai --method subscription --binary <path>",
           "var": null,
           "reason": null,
           "login": null,
@@ -68,7 +68,7 @@ stderr:
           "state": "not_installed",
           "ready": false,
           "source": "Claude Code's own login in <scratch>/home/.claude",
-          "fix": "install Claude Code (https://claude.com/claude-code), or name the binary with `gruntas connect anthropic --method subscription --binary <path>`",
+          "fix": "install Claude Code (https://claude.com/claude-code), or name the binary: gruntas connect anthropic --method subscription --binary <path>",
           "var": null,
           "reason": null,
           "login": null,
@@ -84,7 +84,7 @@ stderr:
           "state": "not_installed",
           "ready": false,
           "source": "Codex's own login in <scratch>/home/.codex",
-          "fix": "install Codex (https://developers.openai.com/codex), or name the binary with `gruntas connect openai --method subscription --binary <path>`",
+          "fix": "install Codex (https://developers.openai.com/codex), or name the binary: gruntas connect openai --method subscription --binary <path>",
           "var": null,
           "reason": null,
           "login": null,
@@ -123,7 +123,7 @@ stderr:
           "state": "not_installed",
           "ready": false,
           "source": "Claude Code's own login in <scratch>/home/.claude",
-          "fix": "install Claude Code (https://claude.com/claude-code), or name the binary with `gruntas connect anthropic --method subscription --binary <path>`",
+          "fix": "install Claude Code (https://claude.com/claude-code), or name the binary: gruntas connect anthropic --method subscription --binary <path>",
           "var": null,
           "reason": null,
           "login": null,
@@ -139,7 +139,7 @@ stderr:
           "state": "not_installed",
           "ready": false,
           "source": "Codex's own login in <scratch>/home/.codex",
-          "fix": "install Codex (https://developers.openai.com/codex), or name the binary with `gruntas connect openai --method subscription --binary <path>`",
+          "fix": "install Codex (https://developers.openai.com/codex), or name the binary: gruntas connect openai --method subscription --binary <path>",
           "var": null,
           "reason": null,
           "login": null,
@@ -165,9 +165,9 @@ exit: 3
 
 $ gruntas providers list --check --format human
 stdout:
-claude  Claude subscription   not installed  Claude Code's own login in <scratch>/home/.claude : install Claude Code (https://claude.com/claude-code), or name the binary with `gruntas connect anthropic --method subscription --binary <path>`
+claude  Claude subscription   not installed  Claude Code's own login in <scratch>/home/.claude : install Claude Code (https://claude.com/claude-code), or name the binary: gruntas connect anthropic --method subscription --binary <path>
         login unknown · usage unknown
-codex   ChatGPT subscription  not installed  Codex's own login in <scratch>/home/.codex : install Codex (https://developers.openai.com/codex), or name the binary with `gruntas connect openai --method subscription --binary <path>`
+codex   ChatGPT subscription  not installed  Codex's own login in <scratch>/home/.codex : install Codex (https://developers.openai.com/codex), or name the binary: gruntas connect openai --method subscription --binary <path>
         login unknown · usage unknown
 stderr:
 ✗ Nothing here can run an agent
