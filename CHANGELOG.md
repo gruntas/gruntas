@@ -24,13 +24,14 @@ breaking changes may affect it without notice.
 - **A brief asked with `/gruntas brief me` lists each open decision once.**
   Another machine the assistant reaches also keeps a copy of a shared list,
   so a decision could come back from two machines and be numbered twice in
-  the brief. Copies are now dropped, as the assistant's own tools already
-  did.
-- **A call to the registry no longer fails as "cannot reach" when the
-  machine's server is interrupted mid-read.** A run the server started
-  ending at the moment it read the registry's answer broke the read, and
-  the call failed as an unreachable registry: an assistant request said
-  its notebook could not be written. Such a read is now made again.
+  the brief. It is now kept once, under the machine whose session holds
+  its list, where `gruntas decide --brief` answers it.
+- **A call to a registry over plain `http://` no longer fails as "cannot
+  reach" when the machine's server is interrupted mid-read.** A run the
+  server started ending at the moment it read the registry's answer broke
+  the read, and an assistant request said its notebook could not be
+  written. Such a read is now made again. HTTPS registries were not
+  affected.
 
 ## [2026.12.28] - 2026-12-16
 
