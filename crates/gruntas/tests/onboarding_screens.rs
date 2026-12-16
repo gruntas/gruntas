@@ -26,6 +26,41 @@ fn owes(name: &str, rule: &str) -> bool {
     OWED.iter().any(|(n, r, _)| *n == name && *r == rule)
 }
 
+/// The CLI language's rules (D13) over the same transcripts, `(transcript,
+/// rule, ticket)` for each breach they had the day the rules landed: the
+/// onboarding screens list (B12–B14) rewrites these screens in the
+/// language, and takes its lines out.
+const OWED_CLI: &[(&str, &str, &str)] = &[
+    ("budget-copy-prompt", "arrow", "onboarding B12–B14"),
+    ("budget-ssh", "arrow", "onboarding B12–B14"),
+    ("not-visible-status", "word", "onboarding B12–B14"),
+];
+
+/// R-CLI-13: the onboarding transcripts under the CLI language's rules,
+/// less what is owed; an owed breach that is fixed fails until its line
+/// comes out.
+#[test]
+fn r_cli_13_onboarding_transcripts_pass_the_cli_language_or_are_owed() {
+    use gruntas::output::screen::{lint_kind, Kind};
+    let mut failed = Vec::new();
+    for file in transcripts() {
+        let name = file.file_stem().unwrap().to_string_lossy().into_owned();
+        let text = std::fs::read_to_string(&file).unwrap();
+        let rules = lint_kind(&text, Kind::OneThing);
+        let owed = |rule: &str| OWED_CLI.iter().any(|(n, r, _)| *n == name && *r == rule);
+        // D18's own breaches are the test above's.
+        for r in rules.iter().filter(|r| !matches!(r.rule(), "width" | "lines") && !owed(r.rule())) {
+            failed.push(format!("{name}: {r}"));
+        }
+        for (_, rule, ticket) in OWED_CLI.iter().filter(|(n, ..)| *n == name) {
+            if !rules.iter().any(|r| r.rule() == *rule) {
+                failed.push(format!("{name} no longer breaks the CLI language's {rule}: take its line out of OWED_CLI ({ticket})"));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "the CLI language:\n{}", failed.join("\n"));
+}
+
 #[test]
 fn r_onb2_21_every_onboarding_transcript_passes_d18() {
     let mut failed = Vec::new();

@@ -16,7 +16,7 @@ pub(crate) fn billing(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     }
     let client = new_client(ctx)?;
     if !client.authenticated() {
-        return Err(fail("not_authenticated", "billing is a workspace's — run `gruntas login` first"));
+        return Err(crate::output::errors::not_signed_in("Billing belongs to a workspace"));
     }
     let key = client.verify_key()?;
     if key.can_manage_billing != Some(true) {

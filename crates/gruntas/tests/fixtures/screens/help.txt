@@ -1,0 +1,26 @@
+$ gruntas help
+gruntas dev
+
+Work
+  run        Start Claude Code, Codex or pi
+  status     Every session, what needs you first
+  sessions   Agent sessions on this machine
+  projects   Projects across your machines
+
+Machines
+  machines   List, add and remove machines
+  server     Let this machine take work
+  setup      Set this machine up
+
+Accounts
+  login      Sign in to gruntas
+  connect    Connect a Claude or Codex account
+
+Share and fix
+  push       Upload a file, get a link
+  doctor     Check this machine
+  upgrade    Upgrade gruntas
+
+  gruntas help <command>      one command
+  gruntas help --all          every command
+  gruntas <command> --agents  how an agent drives it

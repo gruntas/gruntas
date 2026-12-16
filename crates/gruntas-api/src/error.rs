@@ -24,8 +24,16 @@ impl Error {
         }
     }
 
-    /// The human- and agent-readable remedy, when there is one.
+    /// The human- and agent-readable remedy, when there is one. An error
+    /// built from a Problem (CLI language D2) carries its command alone in
+    /// the body's `fix`; said here, where it is read inside a sentence, it
+    /// is what happened, why, and the command.
     pub fn fix(&self) -> String {
+        if self.status == 0
+            && let Some(said) = problem_sentence(&|k| self.body.get(k))
+        {
+            return said;
+        }
         match self.body.get("fix") {
             Some(Value::String(s)) => s.clone(),
             _ => String::new(),
@@ -40,6 +48,35 @@ impl Error {
             _ => self.status == 429 || self.status >= 500,
         }
     }
+}
+
+/// An error built from a Problem (CLI language D2), said as one sentence:
+/// what happened, why, and the hint with its command. `None` for any other
+/// error. `get` reads the error's keys.
+fn problem_sentence<'a>(get: &dyn Fn(&str) -> Option<&'a Value>) -> Option<String> {
+    let said = |k: &str| get(k).and_then(Value::as_str).filter(|s| !s.is_empty());
+    // A Problem says a why, a hint or a command; an error that is none (an
+    // unconverted one, a registry's) carries `fix_command: null` in JSON.
+    let problem = get("status").and_then(Value::as_u64).unwrap_or(0) == 0 && (said("why").is_some() || said("hint").is_some() || said("fix_command").is_some());
+    let what = said("message").filter(|_| problem)?;
+    // Sentences joined with a full stop, unless one ends a question.
+    let join = |a: String, b: &str| if a.ends_with(['?', '!']) { format!("{a} {b}") } else { format!("{a}. {b}") };
+    let mut out = what.trim_end_matches('.').to_string();
+    if let Some(why) = said("why") {
+        out = join(out, why.trim_end_matches('.'));
+    }
+    let cmd = said("fix_command").or_else(|| said("fix").filter(|_| said("hint").is_some()));
+    if let Some(cmd) = cmd {
+        out = join(out, &format!("{}: {cmd}", said("hint").unwrap_or("Run")));
+    }
+    Some(out)
+}
+
+/// The sentence a JSON error tells (its `error` object, as another gruntas
+/// wrote it): a Problem's whole sentence, else its `fix`, else its
+/// `message`. What a reader of another process's failure says.
+pub fn reason(error: &Value) -> Option<String> {
+    problem_sentence(&|k| error.get(k)).or_else(|| error.get("fix").or_else(|| error.get("message")).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string))
 }
 
 impl std::fmt::Display for Error {

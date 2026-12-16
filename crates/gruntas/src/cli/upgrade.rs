@@ -258,7 +258,7 @@ pub(crate) fn place(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         .collect::<Result<Vec<_>, _>>()?;
     let live = live_version(&into.join(place::BINARIES[0]));
     place::stage(into, version, &files, None).map_err(|e| fail("not_upgradable", e))?;
-    let how = place::Swap { live: live.as_ref().map(|(v, _)| v.clone()), by: Some(by), now: auto::seams(ctx.io.env).clock.now(), running: live.map(|(_, f)| f) };
+    let how = place::Swap { live: live.as_ref().map(|(v, _)| v.clone()), by: Some(by), now: auto::seams(ctx.io.env).clock.now(), running: live.map(|(_, f)| f), keep_on_trial: false };
     // The installer and `machines add` bring no plugin bundles: `gruntas
     // setup`, which follows each, puts this release's in place.
     let kept = place::swap(into, &how, None).map_err(|e| fail("not_upgradable", e))?.kept;
@@ -383,7 +383,7 @@ fn self_upgrade(env: &dyn Fn(&str) -> String, seams: &Seams, exe: &Path, running
     let receipted = state::BinaryState::path(dir).exists() && state::read(dir).is_ok_and(|s| s.receipt.is_some());
     let by = (receipted || place::adoptable(exe, Path::new(&env("HOME"))).is_ok()).then_some(state::Installer::Upgrade);
     stage(seams, dir, version)?;
-    let how = place::Swap { live: Some(current.to_string()), by, now: seams.clock.now(), running };
+    let how = place::Swap { live: Some(current.to_string()), by, now: seams.clock.now(), running, keep_on_trial: false };
     // The plugins move with the binaries, into the gruntas home the
     // harnesses read them from (R-AUP-16); a build without them has none.
     #[cfg(feature = "harness")]

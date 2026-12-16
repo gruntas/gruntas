@@ -1778,8 +1778,8 @@ impl Drop for InFlight {
 fn refusal(out: &str) -> Option<(String, String)> {
     let error = out.match_indices('{').map(|(i, _)| i).rfind(|i| *i == 0 || out[..*i].ends_with('\n')).and_then(|i| {
         let v: serde_json::Value = serde_json::from_str(out[i..].trim()).ok()?;
-        let fix = v["error"]["fix"].as_str().or_else(|| v["error"]["message"].as_str())?;
-        Some((v["error"]["error"].as_str().unwrap_or_default().to_string(), fix.to_string()))
+        let fix = gruntas_api::error::reason(&v["error"])?;
+        Some((v["error"]["error"].as_str().unwrap_or_default().to_string(), fix))
     });
     error.or_else(|| out.lines().map(str::trim).rfind(|l| !l.is_empty()).map(|l| (String::new(), l.strip_prefix("gruntas: ").unwrap_or(l).to_string())))
 }

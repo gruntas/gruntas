@@ -328,7 +328,8 @@ pub(super) fn offer(ctx: &mut Ctx, latest: Option<&str>) -> Vec<String> {
     let rows = super::plugin_state::rows(ctx);
     let origin = Origin::of(ctx);
     if super::interactive(ctx) && ctx.io.stdin_tty {
-        offer_to(ctx, &origin, &rows, latest, Some(&mut |ctx: &mut Ctx, q: &str| super::chain::ask_yes(ctx, q)))
+        let ask = |ctx: &mut Ctx, q: &str| super::input::confirm(ctx, &crate::output::problem::Question::yes_no("plugins", q).default("y"), None).unwrap_or(false);
+        offer_to(ctx, &origin, &rows, latest, Some(&mut { ask }))
     } else {
         offer_to(ctx, &origin, &rows, latest, None)
     }

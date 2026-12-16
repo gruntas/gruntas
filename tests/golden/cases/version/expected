@@ -9,7 +9,11 @@ stderr:
   "ok": false,
   "error": {
     "error": "unknown_command",
-    "fix": "`version` is not a gruntas command — run `gruntas --help`",
+    "fix": "gruntas help",
+    "fix_command": "gruntas help",
+    "hint": "See the commands",
+    "message": "No command called version",
+    "question": null,
     "retryable": false
   }
 }

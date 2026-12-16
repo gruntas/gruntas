@@ -1,0 +1,11 @@
+$ gruntas server status
+! Server is on, a version behind
+
+  Machine     desk
+  Up          3d02h
+  Version     2026.12.2, this CLI is 2026.12.26
+  Announced   4s ago
+  Starts      at boot
+
+→ Restart it on 2026.12.26:
+    gruntas server restart

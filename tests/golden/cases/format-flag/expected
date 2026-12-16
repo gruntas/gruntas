@@ -202,6 +202,9 @@ stderr:
   "error": {
     "error": "bad_format",
     "fix": "unknown --format yaml (expected human, json, markdown or url)",
+    "fix_command": null,
+    "message": "Unknown --format yaml (expected human, json, markdown or url)",
+    "question": null,
     "retryable": false
   }
 }
