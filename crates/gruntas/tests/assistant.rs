@@ -1263,6 +1263,15 @@ mod as15 {
             .unwrap();
         }
 
+        /// Waits until machine `i`'s lists hold the desk's decision: the
+        /// desk's own, or the store's copy another machine took up.
+        pub fn holds_decision(&self, i: usize) {
+            use gruntas_client::host_command::ListsQuery;
+            let env: std::collections::HashMap<String, String> = self.env(i).into_iter().collect();
+            let dir = gruntas_harness::daemon::dir(&|k| env.get(k).cloned().unwrap_or_default()).unwrap();
+            self.until(&format!("machine {i} holds the decision"), i, || gruntas_harness::daemon::lists::read_page(&dir, &ListsQuery::default(), jiff::Timestamp::now()).is_ok_and(|p| p.decisions.iter().any(|d| d.id == DECISION)));
+        }
+
         fn keeper(&self, i: usize, change: impl FnOnce(&mut Keeper, &Registry<'_>, &Reader<'_>, &gruntas_client::e2e::SigningKey)) {
             let ks = Keystore::new(&self.homes[i].home.join(".gruntas"));
             let api = self.people.client(&self.api, TOKEN, i);
@@ -1336,6 +1345,10 @@ fn as15_gruntas_brief_me_on_another_machine_returns_a_brief_from_the_designated_
     w.serve(LAPTOP);
     w.designate(DESK, Some(Default::default()));
     w.session(LAPTOP, None);
+    // The laptop holds the store's copy of the desk's list before the ask,
+    // so its answer repeats the decision every time, not only when its
+    // sync wins the race: the brief still numbers it once.
+    w.holds_decision(LAPTOP);
 
     let (code, out, err) = w.run(LAPTOP, &["assistant", "ask", "brief", "me", "--format", "human"]);
     assert_eq!(code, 0, "{out}{err}\n{}", w.logs(DESK));
