@@ -6,6 +6,6 @@
   ! Not ready for work yet: no account is signed in
   → Sign one in:
       ssh -t <name> .local/bin/gruntas connect
-  studio: ✓ claude, codex and pi found
-  studio: ✓ Running in the background, until you log out
+    ✓ claude, codex and pi found
+    ✓ Running in the background, until you log out
   Remove: gruntas machines remove <name>

@@ -3208,7 +3208,7 @@ fn r_onb2_1_every_install_path_ends_answering() {
     listed_first(&b, &api);
     let out = add_over_ssh(&b, &api, "studio").output().unwrap();
     assert!(out.status.success(), "{}", said(&out));
-    assert!(said(&out).contains("studio: ✓ Running in the background"), "{}", said(&out));
+    assert!(said(&out).contains("    ✓ Running in the background"), "{}", said(&out));
     assert!(answers_within_30s(&b, &api, &b.home2), "{}", said(&out));
 }
 

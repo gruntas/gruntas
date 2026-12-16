@@ -621,8 +621,10 @@ pub(super) fn add(ctx: &mut Ctx, host: &str) -> Result<(), Error> {
             say(ctx, &format!("  {line}"));
         }
     }
+    // D18: B's lines go under the joined line, not after its name, which
+    // would push a long name's lines past 72 columns.
     for line in &lines {
-        say(ctx, &format!("  {name}: {line}"));
+        say(ctx, &format!("    {line}"));
     }
     // D18's one next action and 12 lines: a machine not ready has its fix
     // above, and the sessions wait for a screen with room.
