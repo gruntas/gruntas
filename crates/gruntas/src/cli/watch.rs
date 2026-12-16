@@ -28,15 +28,25 @@ pub(crate) fn footer(age: Duration, colour: bool) -> String {
 /// A frame of at most `rows` lines: the screen cleared, its lines (the
 /// first kept, the rest cut to fit with `+ N more`), what failed last
 /// read, and the footer, each line ended.
-pub(crate) fn frame(lines: &[String], failed: Option<&str>, age: Duration, rows: usize, colour: bool) -> String {
-    let below: Vec<String> = failed.map(|f| crate::output::ui::wrap(&gruntas_client::board::sanitise(f, 400), 72, "! ", "  ")).unwrap_or_default();
+pub(crate) fn frame(lines: &[String], failed: Option<&str>, age: Duration, (cols, rows): (usize, usize), colour: bool) -> String {
+    let cols = cols.max(20);
+    // The terminal's rows a line takes: a narrow one wraps it.
+    let height = |l: &String| crate::output::ui::visible(l).div_ceil(cols).max(1);
+    let below: Vec<String> = failed.map(|f| crate::output::ui::wrap(&gruntas_client::board::sanitise(f, 400), 72.min(cols), "! ", "  ")).unwrap_or_default();
     // Lines, a blank, the footer, and the row the cursor ends on: never a
     // scroll, so line 1 stays.
-    let room = rows.saturating_sub(3 + below.len()).max(1);
-    let mut shown: Vec<String> = lines.to_vec();
-    if shown.len() > room {
-        shown.truncate(room.saturating_sub(1));
-        shown.push(format!("  + {} more lines: gruntas status --detail", lines.len() - shown.len()));
+    let room = rows.saturating_sub(3 + below.iter().map(height).sum::<usize>()).max(1);
+    let mut shown: Vec<String> = Vec::new();
+    let mut used = 0;
+    for (i, l) in lines.iter().enumerate() {
+        let rest = lines.len() - i;
+        // Room kept for the `+ N more` line, unless this is the last.
+        if used + height(l) + usize::from(rest > 1) > room {
+            shown.push(format!("  + {rest} more lines: gruntas status --detail"));
+            break;
+        }
+        used += height(l);
+        shown.push(l.clone());
     }
     let mut out = String::from("\x1b[H\x1b[2J");
     for line in shown.iter().chain(&below) {
@@ -53,7 +63,7 @@ pub(crate) fn frame(lines: &[String], failed: Option<&str>, age: Duration, rows:
 /// footer's age redrawn each second between reads. A read that fails keeps
 /// the last screen, says why under it, and its age grows. `size` gives the
 /// terminal's rows; `frames` caps how many reads it draws (the suite's).
-pub(crate) fn run(out: &mut dyn Write, mut read: impl FnMut() -> Read, size: impl Fn() -> usize, colour: bool, frames: Option<usize>) -> std::io::Result<()> {
+pub(crate) fn run(out: &mut dyn Write, mut read: impl FnMut() -> Read, size: impl Fn() -> (usize, usize), colour: bool, frames: Option<usize>) -> std::io::Result<()> {
     let mut shown: Vec<String> = Vec::new();
     let mut failed: Option<String>;
     let mut at = Instant::now();
@@ -99,7 +109,7 @@ mod tests {
     fn r_cli_9_a_failed_read_keeps_the_screen() {
         let mut out = Vec::new();
         let mut reads = vec![Ok(vec!["4 sessions".to_string()]), Err("the board can't be read now".to_string()), Ok(vec!["3 sessions".to_string()])].into_iter();
-        run(&mut out, || reads.next().unwrap(), || 40, false, Some(3)).unwrap();
+        run(&mut out, || reads.next().unwrap(), || (100, 40), false, Some(3)).unwrap();
         let text = String::from_utf8(out).unwrap();
         let frames: Vec<&str> = text.split("\x1b[H\x1b[2J").filter(|f| !f.is_empty()).collect();
         assert!(frames.iter().any(|f| f.contains("4 sessions") && f.contains("can't be read") && f.contains("Updated 2s ago")), "the last screen kept, its age growing: {frames:?}");
@@ -119,7 +129,7 @@ mod tests {
                 n += 1;
                 Ok(vec![format!("{n} sessions · 1 machine")])
             },
-            || 40,
+            || (100, 40),
             false,
             Some(1),
         )
@@ -131,12 +141,18 @@ mod tests {
     #[test]
     fn r_cli_9_a_frame_fits_the_terminal_and_says_a_failed_read_once() {
         let lines: Vec<String> = (0..30).map(|i| format!("line {i}")).collect();
-        let f = frame(&lines, Some("the board can't be read now"), Duration::from_secs(7), 10, false);
+        let f = frame(&lines, Some("the board can't be read now"), Duration::from_secs(7), (100, 10), false);
         let rows: Vec<&str> = f.trim_start_matches("\x1b[H\x1b[2J").split("\r\n").collect();
         assert!(f.matches("\r\n").count() < 10, "no scroll: {rows:?}");
         assert_eq!(rows[0], "line 0", "the header stays");
         assert!(rows.iter().any(|r| r.starts_with("  + ") && r.ends_with("gruntas status --detail")), "{rows:?}");
         assert_eq!(rows.iter().filter(|r| r.contains("can't be read")).count(), 1);
         assert!(f.contains("Updated 7s ago"));
+        // A narrow terminal wraps long lines: still no scroll.
+        let long: Vec<String> = (0..30).map(|i| format!("line {i} {}", "x".repeat(60))).collect();
+        let f = frame(&long, None, Duration::ZERO, (50, 12), false);
+        let rows: usize = f.trim_start_matches("\x1b[H\x1b[2J").split("\r\n").map(|l| l.chars().count().div_ceil(50).max(1)).sum();
+        // The rows written, and the one the cursor rests on.
+        assert!(rows <= 12, "{rows} rows on a 12-row terminal: {f:?}");
     }
 }

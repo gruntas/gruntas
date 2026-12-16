@@ -244,7 +244,10 @@ fn board(ctx: &Ctx) -> Option<(String, gruntas_client::board::View, usize, Optio
     said.sort_by_key(|a| !a.starts_with(gruntas_harness::board::NOT_SERVING));
     // A machine whose board does not open here is unread too.
     let unread = b.unopened.iter().map(|(_, name, _)| format!("{}'s sessions can't be read here", gruntas_client::board::sanitise(name, 40))).next();
-    let first = said.first().map(|a| gruntas_client::board::sanitise(a, 200)).or(unread);
+    // A note of a store not read (a warm cache standing in) is partial too;
+    // the cache not being written is not.
+    let noted = b.notes.iter().find(|n| !n.starts_with("the status cache could not be written")).map(|n| gruntas_client::board::sanitise(n, 200));
+    let first = said.first().map(|a| gruntas_client::board::sanitise(a, 200)).or(unread).or(noted);
     Some((b.this_name, b.view, b.machines.len().max(1), first))
 }
 
