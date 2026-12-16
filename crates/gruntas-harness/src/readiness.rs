@@ -209,7 +209,7 @@ impl Resolved {
             // A stored reference owns the instance: its variable, not the
             // definition's, is the one to set.
             Stored::Env(v) => format!("no API key for the {} account. Its stored key is ${v}, which is not set, and gruntas does not fall back to ${} for it. Set {v}, or store another key: {store}", self.name, self.api_key_env),
-            Stored::Command { .. } | Stored::Unreadable(_) => format!("the {} instance's stored key has not been read", self.name),
+            Stored::Command { .. } | Stored::Unreadable(_) => format!("the {} account's stored key has not been read", self.name),
             Stored::Literal => format!("the {} account's stored key is empty. Store another: {store}", self.name),
             // A backend's key is the environment's alone.
             _ if self.backend.is_some() => format!("no API key for the {} account. Set {}", self.name, self.api_key_env),
