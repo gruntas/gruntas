@@ -1563,7 +1563,17 @@ impl net::Transport for Quiet {
 
     fn await_input(&mut self, timeout: net::NextTimeout) -> Result<bool, ureq::Error> {
         let (timeout, held) = self.held(timeout);
-        self.inner.await_input(timeout).map_err(|e| quiet_or(e, held))
+        loop {
+            // A read a signal broke into (a daemon's child exiting delivers
+            // SIGCHLD) took nothing and is read again: with a read timeout
+            // set the kernel never restarts it, and ureq's transport makes
+            // one `read` and says EINTR, which read as an unreachable
+            // registry (DC01). A write is `write_all`, which already retries.
+            match self.inner.await_input(timeout) {
+                Err(ureq::Error::Io(e)) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                r => return r.map_err(|e| quiet_or(e, held)),
+            }
+        }
     }
 
     fn is_open(&mut self) -> bool {
@@ -1578,6 +1588,48 @@ impl net::Transport for Quiet {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A transport whose first `failing` reads fail as `kind` says, and
+    /// whose next one takes input.
+    #[derive(Debug)]
+    struct Failing {
+        buffers: net::LazyBuffers,
+        kind: std::io::ErrorKind,
+        failing: usize,
+        reads: usize,
+    }
+
+    impl net::Transport for Failing {
+        fn buffers(&mut self) -> &mut dyn net::Buffers {
+            &mut self.buffers
+        }
+        fn transmit_output(&mut self, _: usize, _: net::NextTimeout) -> Result<(), ureq::Error> {
+            Ok(())
+        }
+        fn await_input(&mut self, _: net::NextTimeout) -> Result<bool, ureq::Error> {
+            self.reads += 1;
+            if self.reads <= self.failing {
+                return Err(ureq::Error::Io(std::io::Error::from(self.kind)));
+            }
+            Ok(true)
+        }
+        fn is_open(&mut self) -> bool {
+            true
+        }
+    }
+
+    /// DC01: a read a signal interrupted is read again, not given up as an
+    /// unreachable registry; any other failure is still said.
+    #[test]
+    fn dc01_a_read_a_signal_interrupted_is_read_again() {
+        let quiet = |kind, failing| Quiet { inner: Box::new(Failing { buffers: net::LazyBuffers::new(64, 64), kind, failing, reads: 0 }), quiet: Duration::from_secs(30) };
+        let timeout = || net::NextTimeout { after: net::time::Duration::Exact(Duration::from_secs(5)), reason: ureq::Timeout::Global };
+        let mut q = quiet(std::io::ErrorKind::Interrupted, 3);
+        assert!(net::Transport::await_input(&mut q, timeout()).unwrap(), "input after three interruptions");
+        let mut q = quiet(std::io::ErrorKind::ConnectionReset, 1);
+        let e = net::Transport::await_input(&mut q, timeout()).unwrap_err();
+        assert!(matches!(&e, ureq::Error::Io(io) if io.kind() == std::io::ErrorKind::ConnectionReset), "{e:?}");
+    }
 
     /// A gap in a session's log is a log no reader gets past, so the fix for
     /// a chunk that exists never says to skip to the next index.

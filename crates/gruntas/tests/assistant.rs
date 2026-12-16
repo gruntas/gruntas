@@ -1366,8 +1366,8 @@ fn as15_gruntas_brief_me_on_another_machine_returns_a_brief_from_the_designated_
     assert!(log.contains("This is the brief run.") && log.contains("Merge billing now?"), "{log}");
 
     // JSON says which brief.
-    let (code, out, _) = w.run(LAPTOP, &["assistant", "ask", "brief", "--json"]);
-    assert_eq!(code, 0, "{out}");
+    let (code, out, err) = w.run(LAPTOP, &["assistant", "ask", "brief", "--json"]);
+    assert_eq!(code, 0, "{out}{err}\n{}", w.logs(DESK));
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(v["data"]["machine"], "desk");
     assert_eq!(v["data"]["brief"].as_str(), w.notebook().briefs.last().map(|b| b.id.as_str()));
