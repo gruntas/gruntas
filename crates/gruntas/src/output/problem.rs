@@ -302,6 +302,10 @@ fn question_from(v: &Value) -> Option<Question> {
 /// The command line that answers with a flag: `--account claude:herder`,
 /// `--yes` for a yes.
 fn flag_with(flag: &str, kind: QuestionKind, value: &str) -> String {
+    // A positional (`<host>`): the value in its place, or the token itself.
+    if flag.starts_with('<') {
+        return if value.starts_with('<') { flag.to_string() } else { value.to_string() };
+    }
     match kind {
         QuestionKind::Boolean => flag.to_string(),
         _ if value.contains(' ') => format!("{flag} \"{value}\""),

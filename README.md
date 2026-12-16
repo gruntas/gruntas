@@ -72,6 +72,10 @@ A repository's own hooks and MCP servers run only once you trust it (`gruntas tr
 
 `gruntas help --all` lists every command. [`skills/gruntas/SKILL.md`](skills/gruntas/SKILL.md) teaches an agent to use gruntas.
 
+### For agents
+
+The terminal decides: off a terminal, every command answers with one JSON envelope and never asks a question. `gruntas <command> --agents` prints how to drive a command, without running it. A question with no answer fails `needs_answer`, carrying the question and the flag that answers it. Every error carries `message` and `fix_command`, a command to run as it is, or null. `gruntas help agents` has the whole contract.
+
 ## Pricing
 
 The CLI is free and open source: MIT or Apache-2.0. Sync and publishing have a Free plan; Pro is $150/year or $15/month, and Business is $490/year or $49/month per workspace: [gruntas.com/pricing](https://gruntas.com/pricing).
