@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Publish what npm/build.mjs staged, in the order the manifest lists it.
 //
-//   node npm/publish.mjs [--dir dist/npm] [--dry-run]
+//   node npm/publish.mjs [--dir dist/npm] [--dry-run | --check]
 //
 // Two things this handles that a `for` loop in the workflow would not:
 //
@@ -16,6 +16,12 @@
 //   Already published — npm versions are immutable, so a re-run of a release
 //   that got halfway must be able to finish rather than die on the first
 //   package it already sent.
+//
+//   --check — publish nothing; fail unless every package still to publish has
+//   a credential npm will take. The release job runs it before it creates the
+//   GitHub release (DC05): v2026.12.26 and v2026.12.27 died on npm's E404 for a
+//   token that had stopped working, after their GitHub releases were already
+//   out, and left both half published.
 
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -32,6 +38,7 @@ function flag(name, fallback) {
 
 const stagedIn = path.resolve(repo, flag("dir", "dist/npm"));
 const dryRun = process.argv.includes("--dry-run");
+const checkOnly = process.argv.includes("--check");
 
 function die(message) {
   process.stderr.write("npm/publish.mjs: " + message + "\n");
@@ -93,7 +100,7 @@ if (token) {
       "\n  (trusted publishing needs npm " + TRUSTED_NPM.join(".") + " or later).");
   }
   auth = "trusted publishing (OIDC)";
-} else if (dryRun) {
+} else if (dryRun && !checkOnly) {
   auth = "none (dry run)";
 } else {
   die("no way to publish " + manifest.version + ": NODE_AUTH_TOKEN and NPM_TOKEN are unset," +
@@ -101,7 +108,7 @@ if (token) {
     "\n  `permissions: id-token: write`). Set the NPM_TOKEN repo secret or configure" +
     "\n  a trusted publisher for each package, then re-run this workflow.");
 }
-process.stdout.write("npm/publish.mjs: publishing with " + auth + "\n");
+process.stdout.write("npm/publish.mjs: " + (checkOnly ? "checking " : "publishing with ") + auth + "\n");
 
 // A prerelease under `latest` would hand every `npx @gruntas/cli` an rc. Park it on
 // `next` and leave `latest` where it was.
@@ -115,6 +122,51 @@ function alreadyPublished(name, version) {
   // having a day — means "publish and find out", which fails loudly rather than
   // skipping something that needed to go out.
   return seen.status === 0 && seen.stdout.trim() === version;
+}
+
+// What npm itself does for trusted publishing (npm 11.5.1+): ask GitHub for an
+// OIDC token meant for npm, and trade it for a short-lived publish token for
+// one package. The trade succeeds only for a package whose trusted publisher
+// names this workflow, and the token it returns is thrown away unused.
+async function trustedPublisher(name) {
+  try {
+    const request = new URL(process.env.ACTIONS_ID_TOKEN_REQUEST_URL);
+    request.searchParams.set("audience", "npm:registry.npmjs.org");
+    const id = await fetch(request, {
+      headers: { Authorization: "Bearer " + process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN },
+    });
+    if (!id.ok) return false;
+    const { value } = await id.json();
+    const registry = process.env.NPM_CONFIG_REGISTRY || "https://registry.npmjs.org/";
+    const exchange = await fetch(
+      new URL("-/npm/v1/oidc/token/exchange/package/" + name.replace("/", "%2f"), registry),
+      { method: "POST", headers: { Authorization: "Bearer " + value } },
+    );
+    return exchange.ok;
+  } catch {
+    return false;
+  }
+}
+
+if (checkOnly) {
+  const pending = manifest.packages.filter((p) => !p.held && !alreadyPublished(p.name, manifest.version));
+  // A token npm no longer takes answers `whoami` with E401, where `publish`
+  // answers E404 only after the release is out. Asked once, as every package
+  // without a trusted publisher falls back to the same token.
+  const tokenWorks = token && spawnSync("npm", ["whoami"], { stdio: ["ignore", "ignore", "inherit"] }).status === 0;
+  const refused = [];
+  for (const pkg of pending) {
+    if (!(oidc && await trustedPublisher(pkg.name)) && !tokenWorks) refused.push(pkg.name);
+  }
+  if (refused.length) {
+    die("npm would refuse " + refused.join(", ") + " at " + manifest.version + ":" +
+      (token ? " npm whoami rejects the token," : " there is no token,") +
+      (oidc ? " and npm has no trusted publisher naming this workflow for them." : " and no OIDC token.") +
+      "\n  Nothing is published yet. Give each a trusted publisher (see release.yml)," +
+      "\n  or set a working NPM_TOKEN, then re-run this workflow.");
+  }
+  process.stdout.write("npm/publish.mjs: npm will take " + pending.length + " packages at " + manifest.version + "\n");
+  process.exit(0);
 }
 
 for (const pkg of manifest.packages) {
