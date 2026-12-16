@@ -20,8 +20,8 @@
 //   --check — publish nothing; fail unless every package still to publish has
 //   a credential npm will take. The release job runs it before it creates the
 //   GitHub release (DC05): v2026.12.26 and v2026.12.27 died on npm's E404 for a
-//   token that had stopped working, after their GitHub releases were already
-//   out, and left both half published.
+//   token that had published v2026.12.25 the day before, after their GitHub
+//   releases were already out, and left both half published.
 
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -154,9 +154,11 @@ async function trustedPublisher(name) {
 
 if (checkOnly) {
   const pending = manifest.packages.filter((p) => !p.held && !alreadyPublished(p.name, manifest.version));
-  // A token npm no longer takes answers `whoami` with E401, where `publish`
-  // answers E404 only after the release is out. Asked once, as every package
-  // without a trusted publisher falls back to the same token.
+  // An expired or revoked token answers `whoami` with E401, where `publish`
+  // answers E404 only after the release is out. That is all `whoami` proves: a
+  // token that still logs in but may not publish passes it, which only a
+  // trusted publisher, checked exactly above, rules out. Asked once, as every
+  // package without a trusted publisher falls back to the same token.
   const tokenWorks = token && spawnSync("npm", ["whoami"], { stdio: ["ignore", "ignore", "inherit"] }).status === 0;
   const refused = [];
   for (const pkg of pending) {

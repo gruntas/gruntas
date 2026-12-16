@@ -497,8 +497,10 @@ jobs:
       # Before anything is published, ask npm whether it will take every
       # package still to publish: a trusted publisher naming this workflow, or
       # a token `npm whoami` accepts (DC05). v2026.12.26 and v2026.12.27 found
-      # out on the first `npm publish` (E404 on a token that had stopped
-      # working), with their GitHub releases already out and marked latest.
+      # out on the first `npm publish` (E404 on the token that had published
+      # v2026.12.25), with their GitHub releases already out and marked latest.
+      # `whoami` catches an expired or revoked token only; a trusted publisher
+      # on every package is what makes this check exact.
       # A refusal here fails the job with nothing published; fix the
       # credential (see "Publish to npm" below) and re-run.
       - name: Check npm will take the packages
