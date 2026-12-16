@@ -49,7 +49,7 @@ Commits are authored `gruntas-agents[bot]`.
 On the `main` ruleset enable "Require a pull request before merging", approvals
 `1`, and **Require review from Code Owners**. Because CODEOWNERS only names the
 sensitive paths, other PRs have no required reviewer and still merge on green
-`signoff`. Do not enable "Dismiss stale approvals" off, and leave bypass empty.
+`signoff`. Enable "Dismiss stale approvals on new commits", and leave the bypass list empty.
 
 Roll back: untick "Require review from Code Owners" (or set approvals to 0).
 CODEOWNERS is inert without that rule, so it can stay.
