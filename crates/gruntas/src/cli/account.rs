@@ -80,7 +80,7 @@ fn run(ctx: &mut Ctx, args: &[String], pid: Option<u32>, var: &dyn Fn(&str) -> S
         .map(|r| r.instance.as_str())
         .collect();
     let valid = || match choices.is_empty() {
-        true => format!("no other {} account is ready on another login — sign one in with `gruntas connect`", harness.name()),
+        true => format!("no other {} account is ready on another login, so sign one in with gruntas connect", harness.name()),
         false => format!("choose one of {}", choices.join(", ")),
     };
     let queued = daemon.as_deref().zip(pid).and_then(|(d, p)| attended::queued(d, p));
@@ -128,7 +128,7 @@ fn run(ctx: &mut Ctx, args: &[String], pid: Option<u32>, var: &dyn Fn(&str) -> S
         }
         [name] => {
             let (Some(d), Some(p), Some(l)) = (daemon.as_deref(), pid, launched) else {
-                return Err(format!("This session was not started by gruntas, so it cannot move to another account: start Claude Code with `gruntas run {}` to be able to.", harness.name()));
+                return Err(format!("This session was not started by gruntas, so it cannot move to another account. Start Claude Code with gruntas run {} to be able to.", harness.name()));
             };
             // Only this harness's own session, where the daemon knows which
             // runs where: one registered elsewhere, or not among this
@@ -150,7 +150,7 @@ fn run(ctx: &mut Ctx, args: &[String], pid: Option<u32>, var: &dyn Fn(&str) -> S
             }
             let r = reports.iter().find(|r| r.instance == to).ok_or_else(|| format!("{name} could not be checked: {}.", valid()))?;
             if !r.readiness.is_ready() {
-                let why = r.fix.as_ref().map(|f| format!(" — {f}")).unwrap_or_default();
+                let why = r.fix.as_ref().map(|f| format!(", {f}")).unwrap_or_default();
                 return Err(format!("{name} is not ready ({}{why}): {}.", r.readiness.label(), valid()));
             }
             if login(&to) == login(&from) {
@@ -182,7 +182,7 @@ fn list(reports: &[Report], standings: &[Standing], current: Option<&str>, queue
         out.push("This session's account is not one gruntas knows.".into());
     }
     if let Some(n) = queued {
-        out.push(format!("Queued: /exit continues on {} (`/gruntas:account --cancel` drops it).", n.account));
+        out.push(format!("Queued: /exit continues on {} (/gruntas:account --cancel drops it).", n.account));
     }
     out.join("\n")
 }

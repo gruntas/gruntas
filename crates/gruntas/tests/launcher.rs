@@ -100,8 +100,8 @@ fn run_refuses_what_it_cannot_launch_and_names_the_fix() {
     failed(&b.gruntas(&["run", "claude", "--account", "work", "--unattended", "fix it", "--no-sandbox"]), 1, "drop --no-sandbox");
     failed(&b.gruntas(&["run", "claude", "--settings", "gone.json"]), 1, "--settings gone.json");
     // Before the harness, or anywhere else, gruntas's run flags are refused.
-    failed(&b.gruntas(&["run", "--account", "work", "claude"]), 1, "right after `run`");
-    failed(&b.gruntas(&["push", "a.png", "--account", "work"]), 1, "only a flag of `gruntas run`");
+    failed(&b.gruntas(&["run", "--account", "work", "claude"]), 1, "Name the harness right after run");
+    failed(&b.gruntas(&["push", "a.png", "--account", "work"]), 1, "only a flag of gruntas run");
     assert!(!b.root.join("claude.args").exists(), "nothing started");
     let help = b.gruntas(&["help", "run"]);
     assert!(help.status.success() && String::from_utf8_lossy(&help.stdout).contains("gruntas run <claude|codex|pi>"));
@@ -548,7 +548,7 @@ fn providers_next_ranks_subscriptions_over_the_usage_record() {
     std::fs::write(b.root.join("accounts/claude-spare/signed-out"), "").unwrap();
     assert_eq!(next(&[]), serde_json::json!({ "next": "claude:apart", "mode": "auto", "resetsAt": null }));
     failed(&b.gruntas(&["providers", "next", "--from", "codex:team"]), 2, "not a claude account");
-    failed(&b.gruntas(&["providers", "list", "--tried", "x"]), 1, "only a flag of `gruntas providers next`");
+    failed(&b.gruntas(&["providers", "list", "--tried", "x"]), 1, "only a flag of gruntas providers next");
 }
 
 /// `script`, as `script` does, run by a copy of bash named `harness`: a
@@ -1090,7 +1090,7 @@ fn rl07_a_picked_account_continues_the_session_after_exit() {
     // Outside a session `gruntas run` started: the list, and no move.
     let o = b.command(&["hook", "claude", "account", session, "claude:spare"]).env("XDG_RUNTIME_DIR", b.root.join("run")).output().unwrap();
     assert_eq!(o.status.code(), Some(1));
-    assert_eq!(String::from_utf8_lossy(&o.stdout), "This session was not started by gruntas, so it cannot move to another account: start Claude Code with `gruntas run claude` to be able to.\n");
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "This session was not started by gruntas, so it cannot move to another account. Start Claude Code with gruntas run claude to be able to.\n");
     let o = b.command(&["hook", "claude", "account", session]).env("XDG_RUNTIME_DIR", b.root.join("run")).output().unwrap();
     let list = String::from_utf8_lossy(&o.stdout);
     assert!(o.status.success() && list.contains("* claude ") && list.contains("claude:spare"), "the session's home is ~/.claude: {list}");

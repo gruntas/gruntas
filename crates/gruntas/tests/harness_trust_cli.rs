@@ -162,5 +162,5 @@ fn trust_flags_are_checked() {
     assert!(text(&b.gruntas(&["trust", "--list", "x"])).contains("takes no path"));
     assert!(text(&b.gruntas(&["trust", "a", "b"])).contains("takes one directory"));
     assert!(text(&b.gruntas(&["trust", "/no/such/dir"])).contains("is not a directory"));
-    assert!(text(&b.gruntas(&["status", "--revoke"])).contains("only a flag of `gruntas trust`"));
+    assert!(text(&b.gruntas(&["status", "--revoke"])).contains("only a flag of gruntas trust"));
 }

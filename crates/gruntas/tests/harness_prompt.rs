@@ -116,7 +116,7 @@ fn p_flags_are_refused_elsewhere_and_bad_values_are_named() {
     let b = Sandbox::new("flags");
     let out = b.gruntas(&["sessions", "--model", "x"]);
     assert_eq!(out.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("only a flag of `gruntas -p`"));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("only a flag of gruntas -p"));
     let out = b.gruntas(&["-p", "hi", "--permission-mode", "yolo"]);
     assert!(String::from_utf8_lossy(&out.stderr).contains("bypassPermissions"));
     let out = b.gruntas(&["-p", "hi", "--output-format", "xml"]);

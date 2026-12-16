@@ -279,7 +279,7 @@ fn r_back_6_headless_refuses_an_untrusted_repository_before_claude_is_spawned() 
     assert_eq!(out.status.code(), Some(4), "{}", String::from_utf8_lossy(&out.stderr));
     // The native engine runs nothing of the repository's and never asks.
     let out = b.gruntas(&["sessions", "--trust"], &[]);
-    assert!(String::from_utf8_lossy(&out.stderr).contains("only a flag of `gruntas -p`"));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("only a flag of gruntas -p"));
 }
 
 #[test]
