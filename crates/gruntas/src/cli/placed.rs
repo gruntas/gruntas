@@ -93,7 +93,7 @@ pub(super) fn run(ctx: &mut Ctx, prompt: &str, budget: Option<BudgetLimits>, mod
         }
     };
     let machine = match placed {
-        Progress::Running { machine, child, why } if !child.is_empty() => {
+        Progress::Running { machine, child, why, .. } if !child.is_empty() => {
             let whose = placer.whose(&h);
             let whose = whose.as_ref().map(|(o, c)| (o.as_str(), c.as_str()));
             let _ = writeln!(ctx.io.stderr, "{}", lines::placed(&super::sync::printable(&machine), whose, &why, changes));

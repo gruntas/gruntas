@@ -1341,8 +1341,9 @@ pub enum Progress {
     Waiting { why: String },
     /// Placed on this machine, for the caller to run (`Here::Caller`).
     Here { why: String },
-    /// Running on `machine` as session `child`.
-    Running { machine: String, child: String, why: String },
+    /// Running on `machine` (by its handle; `chain_name` the name it
+    /// joined with, when that differs, A20) as session `child`.
+    Running { machine: String, chain_name: Option<String>, child: String, why: String },
     /// Over, its result landed.
     Done(Outcome),
 }
@@ -1586,7 +1587,7 @@ enum State {
     Placing,
     Waiting(String),
     Here(String),
-    Running { machine: String, child: String, why: String },
+    Running { machine: String, chain_name: Option<String>, child: String, why: String },
     Done(Result<Outcome, Failure>),
 }
 
@@ -1806,13 +1807,13 @@ impl Placer {
             match &*state {
                 State::Done(r) => return r.clone().map(Progress::Done),
                 State::Here(why) => return Ok(Progress::Here { why: why.clone() }),
-                State::Running { machine, child, why } if placed_is_enough => return Ok(Progress::Running { machine: machine.clone(), child: child.clone(), why: why.clone() }),
+                State::Running { machine, chain_name, child, why } if placed_is_enough => return Ok(Progress::Running { machine: machine.clone(), chain_name: chain_name.clone(), child: child.clone(), why: why.clone() }),
                 _ => {}
             }
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 return Ok(match &*state {
-                    State::Running { machine, child, why } => Progress::Running { machine: machine.clone(), child: child.clone(), why: why.clone() },
+                    State::Running { machine, chain_name, child, why } => Progress::Running { machine: machine.clone(), chain_name: chain_name.clone(), child: child.clone(), why: why.clone() },
                     State::Waiting(why) => Progress::Waiting { why: why.clone() },
                     _ => Progress::Placing,
                 });
@@ -1969,7 +1970,7 @@ impl Placer {
         let room = room && headroom(&here) > 1.0 - ROOMIER_BY;
         if spec.host.is_none() && room && !self.anyone_waits() {
             self.placed_on(&here_device);
-            return self.at_home(task, &spec, here_mode, &model, &here_name, "this machine has room".into());
+            return self.at_home(task, &spec, here_mode, &model, (&here_name, here_chain.as_deref()), "this machine has room".into());
         }
         let elsewhere = match &spec.host {
             Some(HostPin::Machine(n)) => !here_name.eq_ignore_ascii_case(n) && !here_device.eq_ignore_ascii_case(n),
@@ -2096,7 +2097,7 @@ impl Placer {
                         let says = refused.last().map_or(why.clone(), |(n, _, m)| format!("{n} would not take it ({m})"));
                         let rerun = lost.as_ref().map(|(m, k)| format!("reran here after {m} was lost ({k})"));
                         let says = rerun.clone().unwrap_or(says);
-                        return self.at_home(task, &spec, here_mode, &model, &here_name, says).map(|o| o.map(|o| Outcome { rerun, chain_name: here_chain.clone(), ..o }));
+                        return self.at_home(task, &spec, here_mode, &model, (&here_name, here_chain.as_deref()), says).map(|o| o.map(|o| Outcome { rerun, ..o }));
                     }
                     Pick::There(i) => *i,
                 };
@@ -2161,7 +2162,7 @@ impl Placer {
                             *task.owner.lock().unwrap_or_else(|e| e.into_inner()) = Some((tm.owner.clone(), team.named_cluster(spec.host.as_ref()).to_string()));
                             *task.notice.lock().unwrap_or_else(|e| e.into_inner()) = lines::counts(&name, team.limit.map(|(n, _)| n), tm.counted);
                         }
-                        task.set(State::Running { machine: name.clone(), child: session_id.clone(), why: why.clone() });
+                        task.set(State::Running { machine: name.clone(), chain_name: all[i].chain_name.clone(), child: session_id.clone(), why: why.clone() });
                         if task.is_cancelled() {
                             let _ = f.stop(&session_id);
                             return Err(Failure::Failed { machine: name, reason: "the task was interrupted".into() });
@@ -2389,7 +2390,10 @@ impl Placer {
 
     /// The task placed on this machine: for the caller to run, or run here
     /// by the `Placer` in a worktree.
-    fn at_home(&self, task: &Task, spec: &TaskSpec, mode: Here, model: &ModelRef, name: &str, why: String) -> Result<Option<Outcome>, Failure> {
+    /// `at` is this machine's handle and, when it differs, the name it
+    /// joined with (A20).
+    fn at_home(&self, task: &Task, spec: &TaskSpec, mode: Here, model: &ModelRef, at: (&str, Option<&str>), why: String) -> Result<Option<Outcome>, Failure> {
+        let (name, chain_name) = (at.0, at.1.map(str::to_string));
         let f = &*self.fleet;
         // Booked here as on any machine by the caller (D9, FL03): its slot
         // and memory count before this machine's own reading shows them.
@@ -2397,11 +2401,11 @@ impl Placer {
             task.set(State::Here(why));
             return Ok(None);
         }
-        task.set(State::Running { machine: name.to_string(), child: String::new(), why: why.clone() });
+        task.set(State::Running { machine: name.to_string(), chain_name: chain_name.clone(), child: String::new(), why: why.clone() });
         let failed = |reason: String| Failure::Failed { machine: name.to_string(), reason };
         if spec.exec.is_some() {
             let ran = f.run_exec_local(spec).map_err(failed)?;
-            return Ok(Some(Outcome { summary: ran.summary, applied: ran.applied, kept: None, denied: Vec::new(), usage: Usage::default(), machine: name.to_string(), chain_name: None, why, account: String::new(), peak_memory_bytes: ran.peak_memory_bytes, rerun: None }));
+            return Ok(Some(Outcome { summary: ran.summary, applied: ran.applied, kept: None, denied: Vec::new(), usage: Usage::default(), machine: name.to_string(), chain_name, why, account: String::new(), peak_memory_bytes: ran.peak_memory_bytes, rerun: None }));
         }
         let ran = f.run_local(spec, model).map_err(failed)?;
         let (applied, kept) = match &ran.worktree {
@@ -2411,7 +2415,7 @@ impl Placer {
             }
             None => (Vec::new(), None),
         };
-        Ok(Some(Outcome { summary: ran.summary, applied, kept, denied: ran.denied, usage: ran.usage, machine: name.to_string(), chain_name: None, why, account: model.instance.clone(), peak_memory_bytes: ran.peak_memory_bytes, rerun: None }))
+        Ok(Some(Outcome { summary: ran.summary, applied, kept, denied: ran.denied, usage: ran.usage, machine: name.to_string(), chain_name, why, account: model.instance.clone(), peak_memory_bytes: ran.peak_memory_bytes, rerun: None }))
     }
 
     /// Follows the child `child` on `machine` until its one turn is over,
@@ -4316,7 +4320,8 @@ mod tests {
             *f.events.lock().unwrap() = completed_child();
             let p = placer(&f);
             let h = p.start(pinned(), Here::Caller);
-            let Ok(Progress::Running { machine, child, why }) = p.placed(&h, Duration::from_secs(5)) else { panic!("not sent") };
+            let Ok(Progress::Running { machine, chain_name, child, why }) = p.placed(&h, Duration::from_secs(5)) else { panic!("not sent") };
+            assert_eq!(chain_name.as_deref(), Some(CHAIN), "the running task keeps it beside, for JSON");
             golden("route", &format!("{TYPED}{}\n{}\n", lines::placed(&machine, None, &why, false), lines::follow(&child)));
             let Ok(Progress::Done(o)) = p.wait(&h, Duration::from_secs(5)) else { panic!("not done") };
             assert_eq!((o.machine.as_str(), o.chain_name.as_deref()), (HANDLE, Some(CHAIN)), "the chain name is kept beside, for JSON");
