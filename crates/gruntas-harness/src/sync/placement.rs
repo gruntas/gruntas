@@ -886,7 +886,7 @@ fn choose_in(candidates: &[Candidate], base: &[usize], ask: &Ask<'_>) -> Result<
         // A machine by name: that one alone, with no fallback.
         Some(HostPin::Machine(n)) => {
             let i = can[0];
-            let why = if candidates[i].here { "you asked for this machine".to_string() } else { format!("you asked for {}", if candidates[i].announcement.device.eq_ignore_ascii_case(n) { &candidates[i].announcement.name } else { n }) };
+            let why = if candidates[i].here { "you asked for this machine".to_string() } else { lines::asked_for(if candidates[i].announcement.device.eq_ignore_ascii_case(n) { &candidates[i].announcement.name } else { n }) };
             Ok(Choice { picks: vec![pick(i)], why })
         }
         Some(pin) => {
@@ -1240,6 +1240,11 @@ pub mod lines {
         format!("{alias}'s cluster")
     }
 
+    /// Why a machine a pin named was picked.
+    pub fn asked_for(machine: &str) -> String {
+        format!("you asked for {machine}")
+    }
+
     /// Why a machine whose accounts are all at their limit takes no task
     /// (A18): `studio's accounts are limited until 18:30`.
     pub fn limited(machine: &str, until: Option<i64>) -> String {
@@ -1250,7 +1255,7 @@ pub mod lines {
     /// What a task asked to run in a mode that asks nobody is told of the
     /// machine it was placed on (A17).
     pub fn held_to_edits(machine: &str) -> String {
-        format!("! {machine} runs it in acceptEdits: commands need an allow rule there")
+        format!("! {machine} runs it in acceptEdits at most: commands need an allow rule there")
     }
 
     /// The line after it.
@@ -2218,8 +2223,8 @@ impl Placer {
                 }
                 let (Some(bundle), Some(jobref)) = (&packed, job.clone()) else { unreachable!("packed above") };
                 let name = called(&all[i]);
-                if name != to.name {
-                    why = why.replace(&to.name, &name);
+                if why == lines::asked_for(&to.name) {
+                    why = lines::asked_for(&name);
                 }
                 let chosen = model_there(&all[i], &ask);
                 let not_after_ms = now_ms() + t.answer_wait.as_millis() as i64;

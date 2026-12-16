@@ -1935,9 +1935,11 @@ fn a17_a_placed_task_asked_to_accept_edits_writes_in_its_worktree() {
     assert!(err.contains("→ a · claude") && !err.contains("acceptEdits"), "{err}");
     std::fs::remove_file(&written).unwrap();
 
-    let (ok, out, err) = placed_on_a(&b, &["--permission-mode", "unhinged", WRITES]);
+    // A machine is called what it was asked for as.
+    let out = b.command(&["-p", "--on", "A", "--permission-mode", "unhinged", WRITES]).stdin(Stdio::null()).output().unwrap();
+    let (ok, out, err) = (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned());
     assert!(ok && written.exists() && !b.repo.join("ran.txt").exists(), "{out}{err}");
-    assert!(err.contains("! a runs it in acceptEdits: commands need an allow rule there"), "{err}");
+    assert!(err.contains("→ A · claude") && err.contains("— you asked for A\n") && err.contains("! A runs it in acceptEdits at most: commands need an allow rule there"), "{err}");
 }
 
 /// A17: with `--detach` the command returns at once and the turn still runs
