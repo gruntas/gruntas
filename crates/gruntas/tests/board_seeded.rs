@@ -66,19 +66,20 @@ fn w1_10_what_needs_you_on_a_seeded_machine_before_sign_in() {
     let out = gruntas(&f, &api, &["status", "--all", "--format", "human"]);
     let text = String::from_utf8_lossy(&out.stdout);
     let lines: Vec<&str> = text.lines().collect();
-    assert_eq!(lines[0], "gruntas · seeded-machine · this machine only", "{text}");
-    assert_eq!(lines[2], "NEEDS YOU 2", "{text}");
-    assert!(lines[3].contains("asks: run the migration") && lines[4].contains("permission: Bash(cargo test"), "{text}");
-    assert!(text.contains("started before gruntas · restart it to steer"), "{text}");
+    assert!(lines[0].ends_with(" sessions · 1 machine"), "{text}");
+    let first = lines.iter().position(|l| *l == "Needs you 2").unwrap_or_else(|| panic!("{text}"));
+    assert!(lines[first + 1].contains("asks: run the migration") && lines[first + 2].contains("permission: Bash(cargo test"), "{text}");
+    let detail = String::from_utf8_lossy(&gruntas(&f, &api, &["status", "--all", "--detail", "--format", "human"]).stdout).into_owned();
+    assert!(detail.contains("started before gruntas · restart it to steer"), "{detail}");
 
     // Setup's end screen, set up to work on this machine: the same first.
     std::fs::write(f.home.join(".gruntas/first-run.json"), r#"{"always_on_asked": true, "server_asked": true, "completed": true, "local": true}"#).unwrap();
     let out = gruntas(&f, &api, &[]);
     let screen = String::from_utf8_lossy(&out.stdout);
     assert!(screen.lines().count() <= 15, "{screen}");
-    let first = screen.lines().position(|l| l.starts_with("Needs you 2")).unwrap_or_else(|| panic!("{screen}"));
-    assert!(screen.lines().nth(first + 1).is_some_and(|l| l.contains("asks: run the migrati")), "{screen}");
-    assert!(screen.lines().nth(first + 2).is_some_and(|l| l.contains("permission: Bash(carg")), "{screen}");
+    let first = screen.lines().position(|l| l.contains("need you")).unwrap_or_else(|| panic!("{screen}"));
+    assert!(screen.lines().nth(first + 2).is_some_and(|l| l.contains("asks: run the migrati")), "{screen}");
+    assert!(screen.lines().nth(first + 3).is_some_and(|l| l.contains("permission: Bash(carg")), "{screen}");
 
     // A connection not yet accepted is counted once it is: given time.
     std::thread::sleep(std::time::Duration::from_millis(300));

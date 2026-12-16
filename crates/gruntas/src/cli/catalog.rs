@@ -749,8 +749,8 @@ pub fn catalog(version: &str) -> Catalog {
     #[cfg(all(feature = "harness", unix))]
     c.commands.push(Command {
         args: vec![arg("project", "Only this project, e.g. github.com/acme/app; inside a repo, its project when left out", false)],
-        flags: vec![flag("all", BOOL, "Every project, even inside a repo"), flag("watch", BOOL, "The board, live: ↑↓ move, Enter details, q quit")],
-        ..cmd("status", "gruntas status [project] [--all] [--watch]", "Every agent on your machines, sorted by what needs you")
+        flags: vec![flag("all", BOOL, "Every project, even inside a repo"), flag("watch", BOOL, "The same screen, drawn again every 2 seconds, until Ctrl-C"), flag("detail", BOOL, "Every row, with its machine")],
+        ..cmd("status", "gruntas status [project] [--all] [--detail] [--watch]", "Every agent on your machines, sorted by what needs you")
     });
     #[cfg(all(feature = "harness", unix))]
     c.commands.push(Command {
@@ -1970,7 +1970,7 @@ pub const OLDER: &[(&str, &str)] = &[
 pub fn examples(path: &str) -> &'static [&'static str] {
     match path {
         "run" => &["gruntas run claude", "gruntas run claude --account claude:work", "gruntas run codex --unattended \"fix the flaky test\""],
-        "status" => &["gruntas status", "gruntas status --all", "gruntas status --watch"],
+        "status" => &["gruntas status", "gruntas status --detail", "gruntas status --watch"],
         "sessions" => &["gruntas sessions", "gruntas sessions show <id>", "gruntas sessions --json"],
         "projects" => &["gruntas projects", "gruntas project gruntas"],
         "machines" => &["gruntas machines", "gruntas machines add user@host", "gruntas machines remove studio"],

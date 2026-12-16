@@ -277,6 +277,41 @@ pub fn clock(secs: u64) -> String {
     }
 }
 
+/// `text` in lines of at most `width` columns: the first after `first`,
+/// the rest after `hang`, broken at spaces.
+pub fn wrap(text: &str, width: usize, first: &str, hang: &str) -> Vec<String> {
+    let mut lines = vec![first.to_string()];
+    let mut fresh = true;
+    for word in text.split(' ').filter(|w| !w.is_empty()) {
+        let last = lines.last_mut().expect("one line at least");
+        if !fresh && visible(last) + 1 + visible(word) > width {
+            lines.push(format!("{hang}{word}"));
+        } else {
+            if !fresh {
+                last.push(' ');
+            }
+            last.push_str(word);
+        }
+        fresh = false;
+    }
+    lines
+}
+
+/// How many columns `s` takes on screen: its characters, less colour codes.
+pub fn visible(s: &str) -> usize {
+    let mut n = 0;
+    let mut esc = false;
+    for c in s.chars() {
+        match (esc, c) {
+            (false, '\x1b') => esc = true,
+            (true, 'm') => esc = false,
+            (true, _) => {}
+            (false, _) => n += 1,
+        }
+    }
+    n
+}
+
 /// A screen, for a person.
 pub fn render(blocks: &[Block], colour: bool) -> String {
     blocks.iter().flat_map(|b| b.human(colour)).collect::<Vec<_>>().join("\n")

@@ -14,7 +14,6 @@ const READS: [&str; 6] = ["inquire::", ".read_line(", "event::read", "libc::read
 const MOVING: &[(&str, &str)] = &[
     ("cli/pairing.rs", "onboarding B12–B14"),
     ("cli/setup.rs", "onboarding B12–B14"),
-    ("cli/watch.rs", "L11: --watch reads no keys"),
 ];
 
 fn src() -> PathBuf {

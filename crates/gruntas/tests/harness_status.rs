@@ -205,7 +205,7 @@ fn providers_list_check_is_the_readiness_check_and_status_is_not() {
         let watch = b.gruntas(args, &[]);
         let err = String::from_utf8_lossy(&watch.stderr);
         assert!(watch.status.code() != Some(0) && watch.stdout.is_empty(), "{args:?}: {err}");
-        assert!(err.contains("gruntas status --watch needs a terminal at least 80×20; gruntas status prints the board once."), "{args:?}: {err}");
+        assert!(err.contains("gruntas status --watch needs a terminal. gruntas status prints the board once."), "{args:?}: {err}");
     }
     assert_eq!(stdout_json(&b.gruntas(&["providers", "--check", "--json"], &[])), stdout_json(&check), "bare providers lists as providers list");
     let elsewhere = b.gruntas(&["mcp", "list", "--check", "--json"], &[]);

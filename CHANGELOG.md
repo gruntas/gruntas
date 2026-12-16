@@ -80,6 +80,18 @@ breaking changes may affect it without notice.
 
 ### Changed
 
+- **`gruntas status` fits a screen, and `--watch` is a plain refresh.**
+  Line 1 counts sessions and machines; Needs you, Ready and Failed show
+  at most three rows each with `+ N more`, then one dim `Running N ·
+  Quiet N` line. `gruntas status --detail` (new) shows every row with its
+  machine. `--watch` is the same screen drawn again every 2 seconds with
+  `Updated Ns ago · Ctrl-C to stop` under it: it reads no keys, so the
+  full-screen view, its row details and its key bindings are gone.
+- **Bare `gruntas` says where things stand, then the commands.** Once set
+  up it shows this machine, what needs you (the top two, and `+ N more:
+  gruntas status`) or "Nothing needs you", then the four command groups
+  and where help is. Before setup it says one thing: `gruntas setup`.
+
 - **`gruntas help` lists twelve commands in four groups.** Work (run,
   status, sessions, projects), Machines (machines, server, setup),
   Accounts (login, connect) and Share and fix (push, doctor, upgrade),

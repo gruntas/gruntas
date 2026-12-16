@@ -387,16 +387,16 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
             let _ = writeln!(ctx.io.stdout, "{}", first_run::end_screen(&ctx).join("\n"));
             return exit::OK;
         }
-        let shown = show_help(&mut ctx, topic);
-        // Setup not run to its end (a pipe, a stop): the catalog, and what
-        // needs attention under it.
+        // Setup not run to its end (a pipe, a stop): the one next action
+        // (D8), and what needs attention under it.
         #[cfg(feature = "harness")]
-        if bare && shown.is_ok() && help_is_human(&ctx) {
-            for line in first_run::attention(&ctx) {
-                let _ = writeln!(ctx.io.stdout, "\n{}", output::warning(ctx.colour, &line));
-            }
+        if bare && help_is_human(&ctx) {
+            let mut lines = first_run::before_setup(ctx.colour);
+            lines.extend(first_run::attention(&ctx).iter().map(|a| output::warning(ctx.colour, a)));
+            let _ = writeln!(ctx.io.stdout, "{}", lines.join("\n"));
+            return exit::OK;
         }
-        shown
+        show_help(&mut ctx, topic)
     } else {
         reject_misplaced_sessions_flags(&ctx.f, &positionals).and_then(|()| dispatch(&mut ctx, &positionals, &typed))
     };
