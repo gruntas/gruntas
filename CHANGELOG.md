@@ -6,27 +6,22 @@ than for the people who wrote it. Newest first.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 the versions are the `v*` tags a release is cut from. Entries land under
 `[Unreleased]` as the work merges, and move under a version when it is tagged.
+Each pull request adds its entry as its own file in `changelog.d/` (named
+`<slug>.<type>.md`; see its README) rather than editing this file, and
+`scripts/changelog.sh assemble` writes the fragments into the version's section
+when the release is cut, so `[Unreleased]` here stays empty.
 
 Versions are calendar versions, `YYYY.M.N`: the release's year, its month,
 and `N` counting that month's releases from 0 (`2026.11.0`, `2026.11.1`,
 `2026.12.0`); a prerelease adds `-rcK`. Releases up to `0.18.0` used semver.
 The number promises nothing about compatibility. A breaking change — removing
 or changing the meaning of a command, flag, environment variable, config key,
-or MCP tool or its arguments — is announced here at least one release ahead,
-with the date it takes effect, and the release that makes it lists it under
-**Breaking change**. Each release is supported for one year, after which
+or MCP tool or its arguments — is announced here at least one release and 14
+days ahead, with the date it takes effect, and the release that makes it lists
+it under **Breaking change**. Each release is supported for one year, after which
 breaking changes may affect it without notice.
 
 ## [Unreleased]
-
-### Changed
-
-- **A machine you just added takes the newest release right away, instead
-  of waiting for the night.** Once your other machines can see it, and
-  before it has done any work, it restarts onto a release it staged, at
-  any hour. The version it joined on is kept, so a new version that fails
-  its first start rolls back to it. While a machine restarts onto a new
-  release, your other machines no longer see it as not running.
 
 ## [2026.12.28] - 2026-12-16
 

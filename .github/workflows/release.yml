@@ -45,6 +45,12 @@ jobs:
           v=$(scripts/release_tag.sh "$GITHUB_REF_NAME")
           echo "version=$v" >> "$GITHUB_OUTPUT"
 
+      # DC06: entries are fragments in changelog.d/ until the release commit
+      # assembles them into CHANGELOG.md (scripts/changelog.sh assemble). A
+      # fragment of an unknown type, or one left over, stops the tag here.
+      - name: Changelog fragments are assembled
+        run: scripts/changelog.sh release-check
+
       # The release notes are the tag's CHANGELOG.md section, written for the
       # people upgrading, rather than a list of every commit.
       - name: Release notes from CHANGELOG.md

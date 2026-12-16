@@ -2,7 +2,7 @@
 # A checkout and a release should not disagree about what version this is.
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null | sed 's/^v//' || echo dev)
 
-.PHONY: build test test-build test-run test-doc lint lint-lean lint-sessions lint-harness check check-build check-run quick-check signoff install dev mock clean dist release-check golden golden-build golden-device golden-full golden-run golden-update bin/devregistry schema codex-schema codex-schema-update lean-deps core-wasm wasm-test wasm-pkg wasm-check wasm-typings keys-test keys-e2e keys-unit ring-test ring-typecheck name-sweep bench pi-test pi-bundle seams-release-test
+.PHONY: build test test-build test-run test-doc lint lint-lean lint-sessions lint-harness check check-build check-run quick-check signoff install dev mock clean dist release-check golden golden-build golden-device golden-full golden-run golden-update bin/devregistry schema codex-schema codex-schema-update lean-deps core-wasm wasm-test wasm-pkg wasm-check wasm-typings keys-test keys-e2e keys-unit ring-test ring-typecheck name-sweep bench pi-test pi-bundle seams-release-test changelog-test
 
 build: ## Build target/release/gruntas (the full build) and gruntas-mcp
 	GRUNTAS_VERSION=$(VERSION) cargo build --release -p gruntas --features harness
@@ -63,7 +63,7 @@ check: ## Everything CI runs
 	$(MAKE) -j$(CHECK_JOBS) $(OUTPUT_SYNC) check-build
 	$(MAKE) check-run
 
-check-build: lint lean-deps core-wasm name-sweep test-build test-doc golden-build pi-test keys-unit ring-test seams-release-test
+check-build: lint lean-deps core-wasm name-sweep test-build test-doc golden-build pi-test keys-unit ring-test seams-release-test changelog-test
 
 check-run: golden-run test-run
 
@@ -175,6 +175,12 @@ ring-test: ## The ring relay's tests, and its release bundle against its hash
 
 ring-typecheck: ## Type-check the ring relay
 	$(TSC) -p web/ring
+
+# DC06: the changelog fragments' names, and assembling them into a section
+# dist.sh's notes and security marker read as before.
+changelog-test: ## Check changelog fragments and the assembler
+	scripts/changelog.sh check
+	scripts/changelog_test.sh
 
 # R-REN-13: every use of the old name is on scripts/name_sweep.allow, with why.
 name-sweep: ## Fail on the old product name outside its allowlist

@@ -82,7 +82,7 @@ The CLI is free and open source: MIT or Apache-2.0. Sync and publishing have a F
 
 ## Versions
 
-Calendar versions, `YYYY.M.N`. Breaking changes are announced in [CHANGELOG.md](CHANGELOG.md) at least one release ahead, and each release is supported for a year. `uses: gruntas/gruntas@v0` follows every stable release; pin a tag to stay on one.
+Calendar versions, `YYYY.M.N`. Breaking changes are announced in [CHANGELOG.md](CHANGELOG.md) at least one release and 14 days ahead, and each release is supported for a year. `uses: gruntas/gruntas@v0` follows every stable release; pin a tag to stay on one.
 
 Building from source: [development docs](https://gruntas.com/docs#development).
 
