@@ -231,6 +231,16 @@ pub(super) fn synced_count(ctx: &Ctx) -> Option<usize> {
 }
 
 pub(super) fn machines(ctx: &mut Ctx) -> Result<(), Error> {
+    machines_or_one(ctx, None)
+}
+
+/// `gruntas machines show <name>` (CLI language D10): one machine's key and
+/// value, by any name it answers to.
+pub(super) fn machine_show(ctx: &mut Ctx, name: &str) -> Result<(), Error> {
+    machines_or_one(ctx, Some(name))
+}
+
+fn machines_or_one(ctx: &mut Ctx, only: Option<&str>) -> Result<(), Error> {
     use gruntas_harness::sync::{hosts::Announced, tailscale};
     let k = keys(ctx)?;
     let api = signed(ctx, &k, "gruntas machines")?;
@@ -296,8 +306,81 @@ pub(super) fn machines(ctx: &mut Ctx) -> Result<(), Error> {
     // This machine's learned sizes, for inspection (FL16): its own, never
     // another's.
     let learned = super::chain::home(ctx).ok().map(|home| gruntas_harness::sizes::sizes(&home));
+    let now = jiff::Timestamp::now();
+    let this_version = super::VERSION;
+    let rows: Vec<super::machines_view::Machine> = hosts
+        .iter()
+        .zip(&online)
+        .enumerate()
+        .map(|(i, (h, online))| {
+            let a = h.announced.as_ref();
+            let r = a.map(|a| &a.announcement);
+            let c = r.and_then(|r| r.capacity.as_ref());
+            let mut looks = if h.silent() {
+                vec![format!("is not running: on it, run gruntas (as {})", super::sync::printable(views[i].as_ref().map_or(&h.name, |v| &v.name)))]
+            } else {
+                looks_of(a, *online, wakes[i].as_ref(), now, this_version)
+            };
+            // Taking no work says why once: not again as "can't take work here".
+            let refusing = r.is_some_and(|r| r.not_accepting().is_some());
+            if let Some(fix) = ready[i].as_ref().filter(|r| *r != "ready" && !h.silent() && *online && !refusing) {
+                looks.push(format!("can't take work here: {}", super::sync::printable(fix)));
+            }
+            let mut detail: Vec<(String, String)> = Vec::new();
+            if let Some(v) = views[i].as_ref() {
+                detail.push(("Name".into(), super::sync::printable(v.typed())));
+                if !v.aliases.is_empty() {
+                    detail.push(("Also".into(), super::sync::printable(&v.aliases.join(", "))));
+                }
+            }
+            detail.push(("System".into(), super::sync::printable(&h.os)));
+            detail.extend(detail_of(a, now, &jiff::tz::TimeZone::system()));
+            // How it is reached, from here: as the old rows said it.
+            let reach = match (&h.tailnet, &h.peer) {
+                _ if h.this_machine => "this machine",
+                _ if status.is_none() => "Tailscale is not running here",
+                (_, Some(p)) if p.online => "reachable directly",
+                (_, Some(_)) => "offline on the tailnet",
+                (Some(_), None) => "not on this tailnet",
+                (None, None) => "no tailnet address known",
+            };
+            detail.push(("Reach".into(), reach.into()));
+            let n = if h.sessions == 1 { "1 session".to_string() } else { format!("{} sessions", h.sessions) };
+            detail.push(("Hosts".into(), if h.hosting { format!("{n}, hosting one now") } else { n }));
+            // An offline machine's last figures are no figures now.
+            let c = c.filter(|_| *online && !h.silent());
+            let mut answers_to = vec![h.name.clone()];
+            if let Some(v) = views[i].as_ref() {
+                answers_to.push(v.typed().to_string());
+                answers_to.extend(v.aliases.iter().cloned());
+            }
+            super::machines_view::Machine {
+                name: super::sync::printable(&shown(i)),
+                answers_to,
+                this_machine: h.this_machine,
+                online: *online,
+                silent: h.silent(),
+                slots: c.map(|c| (u64::from(c.agent_slots.in_use), u64::from(c.agent_slots.total))),
+                load: c.map(|c| c.load_1m / f64::from(c.cores.max(1))),
+                free: c.map(|c| c.free_memory),
+                ready: r.filter(|_| c.is_some()).map_or(0, |r| r.instances.iter().filter(|i| i.ready).count()),
+                not_ready: r.filter(|_| c.is_some()).map_or(0, |r| r.instances.iter().filter(|i| !i.ready).count()),
+                looks,
+                detail,
+            }
+        })
+        .collect();
+    // `show`: the one machine the name picks, by the label the table prints.
+    let one = match only {
+        Some(name) => match super::machines_view::find(&rows, name) {
+            Ok(i) => Some(i),
+            Err(0) => return Err(crate::output::errors::no_machine(&super::sync::printable(name))),
+            Err(_) => return Err(fail("machine_ambiguous", format!("{} names more than one of your machines: give its whole name", super::sync::printable(name)))),
+        },
+        None => None,
+    };
     if ctx.format == crate::output::Format::Json {
-        let mut rows: Vec<_> = hosts
+        let mut json_rows: Vec<_> = hosts
             .iter()
             .zip(online.iter().zip(&ready))
             .zip(&views)
@@ -319,86 +402,133 @@ pub(super) fn machines(ctx: &mut Ctx) -> Result<(), Error> {
             })
             .collect();
         // D15: joined, and its server not seen (the macro is at its depth).
-        for (row, h) in rows.iter_mut().zip(&hosts) {
+        for (row, h) in json_rows.iter_mut().zip(&hosts) {
             row["silent"] = json!(h.silent());
         }
-        rows.extend(teammates.iter().map(|(c, reason)| {
+        if let Some(i) = one {
+            return ctx.emit(&json!({"machine": json_rows[i]}).to_string());
+        }
+        json_rows.extend(teammates.iter().map(|(c, reason)| {
             let a = &c.announcement;
             let instances: Vec<_> = a.instances.iter().map(|i| json!({"name": i.name, "kind": i.kind, "ready": i.ready, "state": i.state, "models": i.models})).collect();
             json!({"device": a.device, "name": a.name, "os": a.os, "thisMachine": false, "online": c.online, "version": a.version, "instances": instances, "capacity": a.capacity, "accepting": a.accepting, "notAcceptingReason": a.not_accepting().map(|r| r.code()), "asleep": a.asleep, "attended": a.attended, "features": a.features,
                 "owner": c.teammate.as_ref().map(|t| t.owner.as_str()), "clusters": cluster_names(a), "teammateSlots": a.teammates.as_ref().map(|t| json!({"inUse": t.slots.in_use, "total": t.slots.total})),
                 "usable": reason.is_none(), "reason": reason})
         }));
-        return ctx.emit(&json!({"machines": rows, "repository": here.as_ref().map(|(origin, _)| origin), "tailscale": status.is_some(), "unopened": unopened, "recoveryReminder": super::recovery::reminder_due(&k.chain)}).to_string());
+        return ctx.emit(&json!({"machines": json_rows, "repository": here.as_ref().map(|(origin, _)| origin), "tailscale": status.is_some(), "unopened": unopened, "recoveryReminder": super::recovery::reminder_due(&k.chain)}).to_string());
     }
-    let now = jiff::Timestamp::now();
-    for (i, (h, online)) in hosts.iter().zip(&online).enumerate() {
-        // D15: a machine that joined and isn't seen, and the one fix, run
-        // there.
-        let lines = if h.silent() { vec![super::sync::printable(&silent_line(&shown(i), views[i].as_ref().map_or(&h.name, |v| &v.name)))] } else { host_lines(h, &shown(i), *online, wakes[i].as_ref(), status.is_some(), now) };
-        for line in lines {
-            let _ = writeln!(ctx.io.stdout, "{line}");
-        }
+    if let Some(i) = one {
+        let _ = writeln!(ctx.io.stdout, "{}", super::machines_view::show_lines(&rows[i], ctx.colour).join("\n"));
+        return Ok(());
     }
-    if let Some((origin, _)) = &here {
-        let _ = writeln!(ctx.io.stdout, "\nFor {}:", super::sync::printable(origin));
-        for (i, ready) in ready.iter().enumerate() {
-            if let Some(ready) = ready {
-                let _ = writeln!(ctx.io.stdout, "  {}  {}", super::sync::printable(&shown(i)), super::sync::printable(ready));
-            }
-        }
+    let clients = k.chain.devices().iter().filter(|d| d.kind == gruntas_client::device_chain::Kind::Browser).count();
+    let mut lines = super::machines_view::table_lines(&rows, clients, ctx.colour);
+    if unopened > 0 {
+        lines.insert(1, format!("{} {unopened} machine{} could not be read on this one", crate::output::ui::Glyph::Warn.paint(ctx.colour), if unopened == 1 { "" } else { "s" }));
     }
     if !teammates.is_empty() {
-        let _ = writeln!(ctx.io.stdout, "\nTeammates' shared machines:");
+        lines.push(String::new());
+        lines.push("Teammates' machines shared with you".to_string());
         for (c, reason) in &teammates {
             let a = &c.announcement;
             let owner = c.teammate.as_ref().map_or("", |t| t.owner.as_str());
-            let slots = a.teammates.as_ref().map_or_else(String::new, |t| format!("  {} of {} teammate slots free", t.slots.total.saturating_sub(t.slots.in_use), t.slots.total));
-            let _ = writeln!(ctx.io.stdout, "{}  {}'s  {}  {}{slots}", super::sync::printable(&a.name), super::sync::printable(owner), cluster_names(a).join(", "), if c.online { "online" } else { "offline" });
-            if let Some(why) = reason {
-                let _ = writeln!(ctx.io.stdout, "  {}", super::sync::printable(why));
-            }
+            let state = if c.online { "online" } else { "offline" };
+            let said = crate::output::ui::facts(ctx.colour, &[super::sync::printable(&a.name), format!("{}'s", super::sync::printable(owner)), state.to_string(), reason.as_deref().map(super::sync::printable).unwrap_or_default()]);
+            lines.extend(crate::output::ui::wrap(&said, 72, &format!("{} ", if reason.is_none() && c.online { crate::output::ui::Glyph::Ok } else { crate::output::ui::Glyph::Warn }.paint(ctx.colour)), "  "));
         }
-    }
-    if unopened > 0 {
-        let _ = writeln!(ctx.io.stdout, "{unopened} host{} announcement could not be opened on this machine", if unopened == 1 { "'s" } else { "s'" });
     }
     // D5: while the person has one machine and no kit.
     if super::recovery::reminder_due(&k.chain) {
-        let _ = writeln!(ctx.io.stdout, "\n{}", super::recovery::REMINDER);
+        lines.push(String::new());
+        lines.push(super::recovery::REMINDER.to_string());
     }
-    if hosts.is_empty() {
-        let _ = writeln!(ctx.io.stdout, "no machine of yours hosts a synced session or announces itself yet — `gruntas server start` on one hosts it");
-    }
+    let _ = writeln!(ctx.io.stdout, "{}", lines.join("\n"));
     // A new machine that signed in, and the code to type on it: last, as it
     // waits on a person.
     super::pairing::show_offer(ctx);
     Ok(())
 }
 
-/// A host's lines in `gruntas machines`, shown as `shown`: online or not
-/// and its capacity, whether it hosts and how it is reached, and what it
-/// announced.
-fn host_lines(h: &gruntas_harness::sync::hosts::Host, shown: &str, online: bool, wake: Option<&Result<(), gruntas_harness::sync::wake::Unwakeable>>, tailscale: bool, now: jiff::Timestamp) -> Vec<String> {
-    let reach = match (&h.tailnet, &h.peer) {
-        _ if h.this_machine => "this machine",
-        _ if !tailscale => "Tailscale is not running here",
-        (_, Some(p)) if p.online => "reachable directly",
-        (_, Some(_)) => "offline on the tailnet",
-        (Some(_), None) => "not on this tailnet",
-        (None, None) => "no tailnet address known",
-    };
-    let n = if h.sessions == 1 { "1 session".to_string() } else { format!("{} sessions", h.sessions) };
-    let a = h.announced.as_ref();
-    let mut out = vec![
-        format!("{}  {}  {}", super::sync::printable(shown), if online { "online" } else { "offline" }, a.map_or_else(|| "no announcement yet".to_string(), |a| capacity_line(&a.announcement, wake))),
-        format!("  {}  {reach}  {n}", if h.hosting { "hosting" } else { "not hosting" }),
-    ];
-    if let Some(a) = a {
-        let lines = announced_lines(a, now, &jiff::tz::TimeZone::system()).into_iter().chain(reach_lines(&a.announcement));
-        out.extend(lines.map(|line| format!("  {}", super::sync::printable(&line))));
+/// What to look at on a machine, each said after its name (CLI language
+/// D10): offline or never announced, asleep and whether it can be woken,
+/// taking no work and why, no free memory, a gruntas other than this one.
+fn looks_of(a: Option<&gruntas_harness::sync::hosts::Announced>, online: bool, wake: Option<&Result<(), gruntas_harness::sync::wake::Unwakeable>>, now: jiff::Timestamp, this_version: &str) -> Vec<String> {
+    let mut looks = Vec::new();
+    if !online {
+        looks.push(a.map_or_else(|| "has not announced itself yet".to_string(), |a| format!("is offline, last seen {}", ago(&a.updated_at, now))));
     }
-    out
+    let Some(r) = a.map(|a| &a.announcement) else { return looks };
+    if r.asleep {
+        looks.push(match wake {
+            Some(Ok(())) => "is asleep, and can be woken: gruntas machines wake".to_string(),
+            Some(Err(e)) => format!("is asleep, and can't be woken: {}", e.shown()),
+            None => "is asleep".to_string(),
+        });
+    } else if let Some(why) = r.not_accepting() {
+        looks.push(match why {
+            gruntas_client::presence::NotAccepting::OnBattery => "takes no work: on battery".to_string(),
+            _ => "takes no work: gruntas server accept on, there".to_string(),
+        });
+    }
+    if online && r.capacity.as_ref().is_some_and(|c| c.free_memory == 0) {
+        looks.push("has no free memory".to_string());
+    }
+    if online && r.version != this_version && this_version != "dev" {
+        looks.push(format!("runs gruntas {}", super::sync::printable(&r.version)));
+    }
+    looks
+}
+
+/// A machine's key and value from its announcement, for `machines show`:
+/// when it was seen, its version, capacity, accounts, upgrades, directories
+/// (home as `~`), how it is reached, and teammates' spend on it.
+fn detail_of(a: Option<&gruntas_harness::sync::hosts::Announced>, now: jiff::Timestamp, tz: &jiff::tz::TimeZone) -> Vec<(String, String)> {
+    let mut detail: Vec<(String, String)> = Vec::new();
+    let Some(a) = a else { return detail };
+    let r = &a.announcement;
+    detail.push(("Seen".into(), if a.online { "now".into() } else { ago(&a.updated_at, now) }));
+    detail.push(("Version".into(), super::sync::printable(&r.version)));
+    // An offline machine's figures are as it last said them: not shown.
+    if let Some(c) = r.capacity.as_ref().filter(|_| a.online) {
+        detail.push(("Load".into(), format!("{:.2} a core, {} cores", c.load_1m / f64::from(c.cores.max(1)), c.cores)));
+        detail.push(("Free".into(), crate::output::human_bytes(i64::try_from(c.free_memory).unwrap_or(i64::MAX))));
+        detail.push(("Sessions".into(), format!("{} of {} slots", c.agent_slots.in_use, c.agent_slots.total)));
+        detail.push(("Builds".into(), format!("{} of {} slots", c.build_slots.in_use, c.build_slots.total)));
+    }
+    detail.push(("Takes work".into(), if r.accepting { "yes".into() } else { "no".into() }));
+    let ready: Vec<String> = r.instances.iter().filter(|i| i.ready).map(|i| match &i.models[..] {
+        [] => i.name.clone(),
+        [one] => format!("{} ({one})", i.name),
+        [first, ..] => format!("{} ({first}, more)", i.name),
+    }).collect();
+    if !ready.is_empty() {
+        detail.push(("Ready".into(), super::sync::printable(&ready.join(", "))));
+    }
+    for (j, i) in r.instances.iter().filter(|i| !i.ready).enumerate() {
+        let said = match &i.fix {
+            Some(fix) => format!("{}: {fix}", i.name),
+            None => format!("{} ({})", i.name, i.state),
+        };
+        detail.push((if j == 0 { "Not ready".into() } else { String::new() }, super::sync::printable(&said)));
+    }
+    if let Some(u) = &r.auto_upgrade {
+        detail.push(("Upgrades".into(), super::sync::printable(&gruntas_harness::sync::upgrades::line(u, now, tz))));
+    }
+    if !r.directories.is_empty() {
+        let mut dirs: Vec<String> = r.directories.iter().take(3).map(|d| home_as_tilde(d)).collect();
+        if r.directories.len() > 3 {
+            dirs.push(format!("+ {} more", r.directories.len() - 3));
+        }
+        detail.push(("Directories".into(), super::sync::printable(&dirs.join(", "))));
+    }
+    for (j, line) in reach_lines(r).into_iter().enumerate() {
+        detail.push((if j == 0 { "Can run".into() } else { String::new() }, super::sync::printable(&line)));
+    }
+    // R-CLU-24: who used its shared keys, and how much.
+    for (j, line) in r.teammates.iter().flat_map(|t| t.spend.iter().map(super::spend::line)).enumerate() {
+        detail.push((if j == 0 { "Teammates".into() } else { String::new() }, super::sync::printable(&line)));
+    }
+    detail
 }
 
 /// A machine that joined and isn't seen, as every other machine lists it
@@ -480,76 +610,11 @@ fn wakeable(a: &gruntas_client::presence::Announcement, here: &[String], all: &[
     gruntas_harness::sync::wake::route(a, here, &peers).map(|_| ())
 }
 
-/// A machine's capacity, accepting or not, on one line: load per core, free
-/// memory, build and agent slots in use of total. What it did not announce
-/// is not guessed.
-fn capacity_line(a: &gruntas_client::presence::Announcement, wake: Option<&Result<(), gruntas_harness::sync::wake::Unwakeable>>) -> String {
-    let asleep = match wake {
-        Some(Ok(())) => "asleep (can wake)".to_string(),
-        Some(Err(gruntas_harness::sync::wake::Unwakeable::NoPeer(_))) => "asleep (no machine on its network can wake it)".to_string(),
-        Some(Err(e)) => format!("asleep ({})", e.shown()),
-        None => "asleep".to_string(),
-    };
-    let accepting = match a.not_accepting() {
-        _ if a.asleep => asleep.as_str(),
-        None => "accepting",
-        Some(gruntas_client::presence::NotAccepting::OnBattery) => "not accepting: on battery",
-        Some(_) => "not accepting",
-    };
-    let accepting = if a.attended { format!("{accepting}  attended") } else { accepting.to_string() };
-    match &a.capacity {
-        Some(c) => format!("load {:.2}/core  {} free  builds {}/{}  agents {}/{}  {accepting}", c.load_1m / f64::from(c.cores.max(1)), crate::output::human_bytes(i64::try_from(c.free_memory).unwrap_or(i64::MAX)), c.build_slots.in_use, c.build_slots.total, c.agent_slots.in_use, c.agent_slots.total),
-        None => format!("capacity not announced  {accepting}"),
-    }
-}
-
 /// The repository of the current directory, as the other machines name it
 /// (its project's canonical origin, the resolver's) and as this clone has
 /// its remote: none outside a clone, and for a local or unresolved one.
 fn repository_here() -> Option<(String, String)> {
     gruntas_client::project::remote_url(std::path::Path::new("."))
-}
-
-/// The lines under an announced host: online or when it was last seen,
-/// its ready instances with their first model, the others with their fix,
-/// its directories, home as `~`, and its auto-upgrade, in the time zone
-/// `tz`.
-fn announced_lines(a: &gruntas_harness::sync::hosts::Announced, now: jiff::Timestamp, tz: &jiff::tz::TimeZone) -> Vec<String> {
-    let r = &a.announcement;
-    let mut out = vec![if a.online { format!("online · gruntas {}", r.version) } else { format!("offline · last seen {}", ago(&a.updated_at, now)) }];
-    let ready: Vec<String> = r.instances.iter().filter(|i| i.ready).map(|i| match &i.models[..] {
-        [] => i.name.clone(),
-        [one] => format!("{} ({one})", i.name),
-        [first, ..] => format!("{} ({first}, …)", i.name),
-    }).collect();
-    if !ready.is_empty() {
-        out.push(format!("ready: {}", ready.join(", ")));
-    }
-    for i in r.instances.iter().filter(|i| !i.ready) {
-        out.push(match &i.fix {
-            Some(fix) => format!("not ready: {} — {fix}", i.name),
-            None => format!("not ready: {} ({})", i.name, i.state),
-        });
-    }
-    if !r.directories.is_empty() {
-        const SHOWN: usize = 3;
-        let mut dirs: Vec<String> = r.directories.iter().take(SHOWN).map(|d| home_as_tilde(d)).collect();
-        if r.directories.len() > SHOWN {
-            dirs.push("…".into());
-        }
-        out.push(format!("directories: {}", dirs.join(", ")));
-    }
-    // R-CLU-24: who used its shared keys and how much — this is the
-    // owner's view, as only the owner's devices open the announcement.
-    if let Some(t) = &r.teammates {
-        out.extend(t.spend.iter().map(super::spend::line));
-    }
-    // R-AUP-17: a machine on a gruntas older than auto-upgrade announces
-    // none, and shows nothing here, never "off".
-    if let Some(u) = &r.auto_upgrade {
-        out.push(format!("auto-upgrade: {}", gruntas_harness::sync::upgrades::line(u, now, tz)));
-    }
-    out
 }
 
 /// A path on another machine with its home shown as `~`: `/home/<name>`,
@@ -583,7 +648,7 @@ pub(super) fn ago(at: &str, now: jiff::Timestamp) -> String {
 fn one(args: &[String], what: &str) -> Result<String, Error> {
     match args {
         [s] => Ok(s.clone()),
-        _ => Err(fail("bad_args", format!("`gruntas {what}` takes one session id"))),
+        _ => Err(fail("bad_args", format!("gruntas {what} takes one session id"))),
     }
 }
 
@@ -643,7 +708,7 @@ pub(super) fn host_session(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> 
     // the bridge would take the session's lease in the registry and then
     // have nothing to follow: said here, before anything is written there.
     if !gruntas_harness::log::valid_id(&session) {
-        return Err(fail("bad_session", format!("{session:?} is not a session id — `gruntas sessions` lists this machine's")));
+        return Err(fail("bad_session", format!("{session:?} is not a session id, gruntas sessions lists this machine's")));
     }
     let session = local_log(ctx, &session)?;
     // Synced already by this machine's daemon (automatic sync): a second
@@ -865,7 +930,7 @@ fn local_log(ctx: &Ctx, session: &str) -> Result<String, Error> {
         return Ok(session.to_string());
     }
     log_id_for(ctx, session).filter(|id| has_log(id)).ok_or_else(|| {
-        fail("no_session", format!("this machine has no session {session} to host — start one here (`gruntas`, or `gruntas -p \"...\"`), then `gruntas server start`; `gruntas sessions` lists this machine's"))
+        fail("no_session", format!("this machine has no session {session} to host: start one here (gruntas, or gruntas -p \"...\"), then gruntas server start; gruntas sessions lists this machine's"))
     })
 }
 
@@ -896,7 +961,7 @@ pub(super) fn take(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let from_log = ctx.f.from_log;
     let session = one(args, "sessions take")?;
     if !gruntas_harness::log::valid_id(&session) {
-        return Err(fail("bad_session", format!("{session:?} is not a session id — `gruntas sessions` lists them")));
+        return Err(fail("bad_session", format!("{session:?} is not a session id, gruntas sessions lists them")));
     }
     let cwd = std::env::current_dir().map_err(|e| fail("no_cwd", e.to_string()))?;
     current(ctx)?;
@@ -904,17 +969,17 @@ pub(super) fn take(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let api = Arc::new(signed(ctx, &k, "gruntas sessions take")?);
     let me = k.device.to_string();
     let read_log = |api: &Client| -> Result<Vec<serde_json::Value>, Error> {
-        let s = api.show_sync_session(&session).map_err(|e| if e.status == 404 { fail("no_session", format!("the registry holds no synced session {session} — `gruntas sessions` lists them")) } else { e })?;
+        let s = api.show_sync_session(&session).map_err(|e| if e.status == 404 { fail("no_session", format!("the registry holds no synced session {session}: gruntas sessions lists them")) } else { e })?;
         let key = store::open_session_key(&s, &session, &k.user, &k.chain, gruntas_client::session_record::Signer::EverHeld).map_err(|e| fail("sync_failed", e))?;
         let index = store::open_index(&key, &session, &s.sealed_index).map_err(|e| fail("sync_failed", e))?;
         Ok(store::attach(api, &key, &session, index, None).map_err(|e| fail("sync_failed", e))?.events)
     };
     match api.show_sync_session(&session).ok().and_then(|s| s.lease) {
         Some(l) if l.device == me => return Err(fail("already_here", format!("this machine hosts session {session} already"))),
-        Some(_) if from_log => return Err(fail("host_awake", format!("session {session} has a host that is up, so it can hand its uncommitted work over: `gruntas sessions take {session}` without --from-log"))),
+        Some(_) if from_log => return Err(fail("host_awake", format!("session {session} has a host that is up, so it can hand its uncommitted work over: gruntas sessions take {session} without --from-log"))),
         Some(_) => {}
         None if from_log => return continue_from_log(ctx, &session, &cwd, &api, read_log(&api)?),
-        None => return Err(fail("no_host", format!("session {session} has no host right now, so there is no live work to move; `gruntas server start` on the machine that has it, then take it again — or `gruntas sessions take {session} --from-log` to continue it here from its synced log and pushed commits, leaving its uncommitted work where it was"))),
+        None => return Err(fail("no_host", format!("session {session} has no host right now, so there is no live work to move; gruntas server start on the machine that has it, then take it again. Or run gruntas sessions take {session} --from-log to continue it here from its synced log and pushed commits, leaving its uncommitted work where it was"))),
     }
     let events = read_log(&api)?;
     let home = ready_here(ctx, &session, &events, &cwd)?;
@@ -931,7 +996,7 @@ pub(super) fn take(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         // The host may have handed the lease over with an answer that never
         // came: said as it is, not as a refusal.
         Err(e) if api.show_sync_session(&session).ok().and_then(|s| s.lease).is_some_and(|l| l.device == me) => {
-            return Err(fail("handoff_lost", format!("the host handed session {session} to this machine, but its answer did not arrive ({e}); the lease lapses in a minute — then `gruntas server start` on the machine whose work it is")));
+            return Err(fail("handoff_lost", format!("the host handed session {session} to this machine, but its answer did not arrive ({e}); the lease lapses in a minute: then gruntas server start on the machine whose work it is")));
         }
         // This machine is over its machine limit: the host said why, and
         // the session stays there (R-SYNC-17).
@@ -952,8 +1017,8 @@ pub(super) fn take(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let sealed = api.read_transport(&handed.transport).map_err(give_back)?;
     let plain = gruntas_client::e2e::open_transport(&sealed, &gruntas_harness::daemon::ws::uuid(&session), &key).map_err(|e| give_back(fail("handoff_failed", e.to_string())))?;
     let bundle = handoff::Bundle::decode(&plain, &session).map_err(|e| give_back(fail("handoff_failed", e)))?;
-    let root = gruntas_api::home::worktrees_root(ctx.io.env).ok_or_else(|| give_back(fail("no_home", "gruntas found no home directory to make worktrees under — set HOME or XDG_DATA_HOME")))?;
-    let applied = handoff::apply(&bundle, &cwd, &root).map_err(|e| give_back(fail("handoff_failed", format!("{e} — the session's lease was given back; host it again where it was"))))?;
+    let root = gruntas_api::home::worktrees_root(ctx.io.env).ok_or_else(|| give_back(fail("no_home", "gruntas found no home directory to make worktrees under: set HOME or XDG_DATA_HOME")))?;
+    let applied = handoff::apply(&bundle, &cwd, &root).map_err(|e| give_back(fail("handoff_failed", format!("{e}: the session's lease was given back; host it again where it was"))))?;
     let _ = api.spend_transport(&handed.transport);
     // And past here the worktree goes too.
     let undo = |e: Error| {
@@ -1008,7 +1073,7 @@ fn continue_from_log(ctx: &mut Ctx, session: &str, cwd: &std::path::Path, api: &
         .and_then(|i| i.host.map(|h| h.device))
         .unwrap_or_default();
     let bundle = handoff::Bundle { v: handoff::BUNDLE_V1, session: session.to_string(), base, subdir: String::new(), diff: Vec::new(), untracked: Vec::new(), transcript: None, commits: Vec::new(), prompt: String::new(), trust: None };
-    let root = gruntas_api::home::worktrees_root(ctx.io.env).ok_or_else(|| fail("no_home", "gruntas found no home directory to make worktrees under — set HOME or XDG_DATA_HOME"))?;
+    let root = gruntas_api::home::worktrees_root(ctx.io.env).ok_or_else(|| fail("no_home", "gruntas found no home directory to make worktrees under: set HOME or XDG_DATA_HOME"))?;
     let applied = handoff::apply(&bundle, cwd, &root).map_err(|e| fail("handoff_failed", e))?;
     let undo = |e: Error| {
         let _ = gruntas_harness::worktree::discard(&applied.worktree);
@@ -1035,7 +1100,7 @@ fn ready_here(ctx: &Ctx, session: &str, events: &[serde_json::Value], cwd: &std:
     let stays = "the session stays where it is";
     let config = super::prompt::config_json()?;
     let registry = gruntas_harness::instances::Registry::resolve(&super::prompt::instances_from(&config)?, &gruntas_api::home::process_env);
-    let inst = registry.get(&name).map_err(|_| fail("instance_missing", format!("session {session} runs on the {name} instance, which this machine does not have — {stays}; connect it here under the same name with `gruntas connect`, then take it again")))?;
+    let inst = registry.get(&name).map_err(|_| fail("instance_missing", format!("session {session} runs on the {name} instance, which this machine does not have: {stays}; connect it here under the same name with gruntas connect, then take it again")))?;
     // D4: a session on an instance gruntas would run itself goes nowhere.
     if inst.backend.is_none() {
         return Err(fail("removed_provider", gruntas_harness::connect::NO_DIRECT_MODELS));
@@ -1043,13 +1108,13 @@ fn ready_here(ctx: &Ctx, session: &str, events: &[serde_json::Value], cwd: &std:
     let creds = super::providers::credentials_path()?;
     let probe = readiness::Probe { dir: cwd.to_path_buf(), within: std::time::Duration::from_secs(20) };
     if let Some(e) = readiness::check(inst, &creds, &probe).refusal(inst) {
-        return Err(fail(&e.code, format!("{} — {stays}", e.message)));
+        return Err(fail(&e.code, format!("{}: {stays}", e.message)));
     }
     let Some(b) = &inst.backend else { return Ok(None) };
     let store = trust::Store::new(Some(super::providers::gruntas_dir()?.join(trust::FILE)), Some(ctx.env("HOME")).filter(|h| !h.is_empty()).map(Into::into));
     let root = trust::root(cwd);
     if !store.trusts(&root) {
-        return Err(fail("untrusted_directory", format!("{} is not a repository you have trusted, and the session runs on {}, which runs what a repository configures — {stays}; run `gruntas trust` there, then take it again", root.display(), inst.vendor)));
+        return Err(fail("untrusted_directory", format!("{} is not a repository you have trusted, and the session runs on {}, which runs what a repository configures: {stays}; run gruntas trust there, then take it again", root.display(), inst.vendor)));
     }
     Ok(b.home.clone())
 }
@@ -1089,11 +1154,11 @@ pub(super) fn new_session(ctx: &mut Ctx, args: &[String], form: &str) -> Result<
     let on = if form == "sync new" { "--host" } else { "--on" };
     let example = format!("e.g. gruntas {form} {on} desktop --cwd ~/code/app \"fix the tests\"");
     if prompt.trim().is_empty() {
-        return Err(fail("bad_args", format!("`gruntas {form}` takes the session's first prompt — {example}")));
+        return Err(fail("bad_args", format!("gruntas {form} takes the session's first prompt: {example}")));
     }
     let (asked, dir) = (ctx.f.host.trim().to_string(), ctx.f.cwd.trim().to_string());
     if asked.is_empty() {
-        return Err(fail("bad_args", format!("`gruntas {form}` needs {on}, the machine to start the session on (`gruntas machines` lists yours) — {example}")));
+        return Err(fail("bad_args", format!("gruntas {form} needs {on}, the machine to start the session on (gruntas machines lists yours): {example}")));
     }
     // A cluster's machine (R-CLU-16): placed from this working tree as
     // `gruntas -p --on` places it, a teammate's shared machine included.
@@ -1104,7 +1169,7 @@ pub(super) fn new_session(ctx: &mut Ctx, args: &[String], form: &str) -> Result<
         return super::placed::run(ctx, &prompt, None, None);
     }
     if dir.is_empty() {
-        return Err(fail("bad_args", format!("`gruntas {form}` needs --cwd, the directory there to start it in (`gruntas machines` lists what each machine offers) — {example}")));
+        return Err(fail("bad_args", format!("gruntas {form} needs --cwd, the directory there to start it in (gruntas machines lists what each machine offers): {example}")));
     }
     let here = std::env::current_dir().map_err(|e| fail("no_cwd", e.to_string()))?;
     let cwd = absolute(&dir, &ctx.env("HOME"), &here)?;
@@ -1125,7 +1190,7 @@ pub(super) fn new_session(ctx: &mut Ctx, args: &[String], form: &str) -> Result<
             // Offline is what matters then, whatever its last words were
             // sealed under.
             Err(_) if !p.online => return Err(offline(&name, &format!("last seen {}", ago(&p.updated_at, now)))),
-            Err(e) => return Err(fail("host_unreadable", format!("{name}'s announcement does not open on this machine ({e}) — `gruntas machines` here, and on {name}, checks each one's keys"))),
+            Err(e) => return Err(fail("host_unreadable", format!("{name}'s announcement does not open on this machine ({e}): gruntas machines here, and on {name}, checks each one's keys"))),
         },
     };
     let model = startable(&name, announced.as_ref(), &cwd, &ctx.f.model, now)?;
@@ -1146,11 +1211,11 @@ pub(super) fn new_session(ctx: &mut Ctx, args: &[String], form: &str) -> Result<
                 std::thread::sleep(ANSWER_EVERY * tries);
             }
             // The last try may have landed with its answer lost.
-            Err(e) if unreachable(&e) => return Err(fail(&e.code(), format!("the start could not be sent to {name} ({}) — it may still have reached it and start the session; gruntas sessions will list it", e.code()))),
+            Err(e) if unreachable(&e) => return Err(fail(&e.code(), format!("the start could not be sent to {name} ({}): it may still have reached it and start the session; gruntas sessions will list it", e.code()))),
             Err(e) => return Err(e),
         }
     }
-    let _ = writeln!(ctx.io.stderr, "gruntas: asked {} to start the session — waiting for it (up to 10 s)…", super::sync::printable(&name));
+    let _ = writeln!(ctx.io.stderr, "gruntas: asked {} to start the session, waiting for it (up to 10 s)…", super::sync::printable(&name));
     let deadline = std::time::Instant::now() + ANSWER_WAIT;
     let answer = loop {
         match api.host_command(&to.to_string(), &id) {
@@ -1163,7 +1228,7 @@ pub(super) fn new_session(ctx: &mut Ctx, args: &[String], form: &str) -> Result<
             Err(e) => return Err(e),
         }
         if std::time::Instant::now() >= deadline {
-            return Err(fail("host_silent", format!("{name} didn't answer within 30 s — it may still start the session; gruntas sessions will list it")));
+            return Err(fail("host_silent", format!("{name} didn't answer within 30 s: it may still start the session; gruntas sessions will list it")));
         }
         std::thread::sleep(ANSWER_EVERY);
     };
@@ -1184,7 +1249,7 @@ pub(super) fn new_session(ctx: &mut Ctx, args: &[String], form: &str) -> Result<
             Ok(_) => break,
             Err(e) if (e.status == 404 || unreachable(&e)) && std::time::Instant::now() < deadline => std::thread::sleep(ANSWER_EVERY),
             Err(e) if e.status == 404 => {
-                return Err(fail("no_session", format!("{name} started session {session}, but it has not reached the registry within 10 s — `gruntas sessions attach {session}` follows it once it does")));
+                return Err(fail("no_session", format!("{name} started session {session}, but it has not reached the registry within 10 s: gruntas sessions attach {session} follows it once it does")));
             }
             Err(e) => return Err(e),
         }
@@ -1208,7 +1273,7 @@ fn refusal_code(code: &str) -> &str {
 pub(super) fn find_host<'a>(chain: &'a Chain, named: &Named, asked: &str) -> Result<&'a gruntas_client::device_chain::Device, Error> {
     find_device(chain, named, asked)?.ok_or_else(|| match named.resolve(asked) {
         Err(e) => fail("no_host", super::sync::printable(&e.to_string())),
-        Ok(_) => fail("no_host", format!("no machine named '{}' — gruntas machines lists yours", super::sync::printable(asked))),
+        Ok(_) => fail("no_host", format!("no machine named '{}': gruntas machines lists yours", super::sync::printable(asked))),
     })
 }
 
@@ -1227,7 +1292,7 @@ pub(super) fn find_device<'a>(chain: &'a Chain, named: &Named, asked: &str) -> R
     match found[..] {
         [] => Ok(None),
         [one] => Ok(Some(one)),
-        _ => Err(fail("ambiguous_host", format!("'{}' starts more than one machine's id — give more of it", super::sync::printable(asked)))),
+        _ => Err(fail("ambiguous_host", format!("'{}' starts more than one machine's id: give more of it", super::sync::printable(asked)))),
     }
 }
 
@@ -1262,7 +1327,7 @@ fn startable(name: &str, announced: Option<&gruntas_harness::sync::hosts::Announ
         _ => return Err(offline(name, &announced.map_or_else(|| "not announced".to_string(), |a| format!("last seen {}", ago(&a.updated_at, now))))),
     };
     if !a.directories.iter().any(|d| d == cwd) {
-        let offers = if a.directories.is_empty() { "none yet — run `gruntas trust` in a repository there".to_string() } else { a.directories.join(", ") };
+        let offers = if a.directories.is_empty() { "none yet: run gruntas trust in a repository there".to_string() } else { a.directories.join(", ") };
         return Err(fail("directory_not_offered", super::sync::printable(&format!("{shown} does not offer {cwd}; it offers: {offers}"))));
     }
     let model = model.trim();
@@ -1272,14 +1337,14 @@ fn startable(name: &str, announced: Option<&gruntas_harness::sync::hosts::Announ
             return Ok(ModelRef { instance: i.name.clone(), model: m.clone() });
         }
         if !ready.is_empty() {
-            return Err(fail("no_ready_model", format!("{shown} announces no model for its ready instances — name one with --model <instance>/<id>")));
+            return Err(fail("no_ready_model", format!("{shown} announces no model for its ready instances: name one with --model <instance>/<id>")));
         }
-        let fixes: Vec<String> = a.instances.iter().map(|i| format!("{} — {}", i.name, i.fix.clone().unwrap_or_else(|| i.state.clone()))).collect();
-        let fixes = if fixes.is_empty() { "it has no instance — connect one there with gruntas connect".to_string() } else { fixes.join("; ") };
+        let fixes: Vec<String> = a.instances.iter().map(|i| format!("{}: {}", i.name, i.fix.clone().unwrap_or_else(|| i.state.clone()))).collect();
+        let fixes = if fixes.is_empty() { "it has no instance: connect one there with gruntas connect".to_string() } else { fixes.join("; ") };
         return Err(fail("no_ready_model", super::sync::printable(&format!("{shown} has no ready model: {fixes}"))));
     }
     let Some((instance, id)) = model.split_once('/').filter(|(i, m)| !i.is_empty() && !m.is_empty()) else {
-        return Err(fail("bad_model", format!("--model takes <instance>/<id>, e.g. anthropic/claude-opus-5-5 — `gruntas machines` lists {shown}'s instances")));
+        return Err(fail("bad_model", format!("--model takes <instance>/<id>, e.g. anthropic/claude-opus-5-5: gruntas machines lists {shown}'s instances")));
     };
     let fix = match a.instances.iter().find(|i| i.name == instance) {
         Some(i) if i.ready => return Ok(ModelRef { instance: instance.into(), model: id.into() }),
@@ -1287,7 +1352,7 @@ fn startable(name: &str, announced: Option<&gruntas_harness::sync::hosts::Announ
         None => {
             let has: Vec<&str> = a.instances.iter().map(|i| i.name.as_str()).collect();
             let has = if has.is_empty() { "none".to_string() } else { has.join(", ") };
-            format!("it has no instance {instance} — its instances: {has}")
+            format!("it has no instance {instance}: its instances: {has}")
         }
     };
     Err(fail("model_not_ready", super::sync::printable(&format!("{shown} can't run {model}: {fix}"))))
@@ -1305,7 +1370,7 @@ fn absolute(dir: &str, home: &str, here: &std::path::Path) -> Result<String, Err
     use std::path::{Path, PathBuf};
     let rest = if dir == "~" { Some("") } else { dir.strip_prefix("~/") };
     let path = match rest {
-        Some(_) if home.is_empty() => return Err(fail("no_home", format!("--cwd {dir} starts with ~, and HOME is not set — name the directory in full"))),
+        Some(_) if home.is_empty() => return Err(fail("no_home", format!("--cwd {dir} starts with ~, and HOME is not set: name the directory in full"))),
         Some(rest) => Path::new(home).join(rest),
         None => PathBuf::from(dir),
     };
@@ -1343,7 +1408,7 @@ pub(super) fn resume(ctx: &mut Ctx) -> Option<Result<(), Error>> {
     gruntas_harness::sync::store::open_session_key(&s, &id, &k.user, &k.chain, gruntas_client::session_record::Signer::EverHeld).ok()?;
     // Said plainly, on stderr: what follows is stream-json, as
     // `gruntas sync attach` prints it.
-    let _ = writeln!(ctx.io.stderr, "gruntas: session {id} runs on another machine — following it through sync as stream-json (`gruntas sessions attach`)");
+    let _ = writeln!(ctx.io.stderr, "gruntas: session {id} runs on another machine, following it through sync as stream-json (gruntas sessions attach)");
     Some(attach(ctx, &[id]))
 }
 
@@ -1356,21 +1421,26 @@ mod tests {
     /// can send the packet, and says so when none is.
     #[test]
     fn fl23_an_asleep_machine_says_whether_it_can_be_woken() {
-        use super::{capacity_line, wakeable};
+        use super::wakeable;
         use gruntas_client::presence::{Announcement, WakeInterface, WAKE};
         let sleeper = Announcement { device: "ss".into(), name: "build-box".into(), asleep: true, wake: vec![WakeInterface { mac: "aa:bb:cc:00:00:01".into(), subnets: vec!["192.168.1.0/24".into()], verified: true }], subnets: vec!["192.168.1.0/24".into()], ..Default::default() };
         let peer = Announcement { device: "pp".into(), name: "mac-mini".into(), subnets: vec!["192.168.1.0/24".into()], capabilities: vec![WAKE.into()], ..Default::default() };
-        let line = |a: &Announcement, w: &Result<(), gruntas_harness::sync::wake::Unwakeable>| capacity_line(a, Some(w));
+        let now: jiff::Timestamp = "2026-10-25T10:00:00Z".parse().unwrap();
+        let line = |a: &Announcement, w: &Result<(), gruntas_harness::sync::wake::Unwakeable>| {
+            let announced = gruntas_harness::sync::hosts::Announced { online: true, updated_at: "2026-10-25T10:00:00Z".into(), announcement: a.clone() };
+            super::looks_of(Some(&announced), true, Some(w), now, "dev").join(" | ")
+        };
         let all = [(&sleeper, false), (&peer, true)];
         let from_peer = wakeable(&sleeper, &[], &all, "me");
-        assert!(line(&sleeper, &from_peer).contains("asleep (can wake)"), "{}", line(&sleeper, &from_peer));
+        assert!(line(&sleeper, &from_peer).contains("is asleep, and can be woken"), "{}", line(&sleeper, &from_peer));
         assert_eq!(wakeable(&sleeper, &["192.168.1.0/24".into()], &[(&sleeper, false)], "me"), Ok(()), "this machine first");
         let offline = [(&sleeper, false), (&peer, false)];
         let none = wakeable(&sleeper, &["10.0.0.0/8".into()], &offline, "me");
-        assert!(line(&sleeper, &none).contains("asleep (no machine on its network can wake it)"), "{}", line(&sleeper, &none));
+        assert!(line(&sleeper, &none).contains("can't be woken: no machine on its network can wake it"), "{}", line(&sleeper, &none));
         let nothing = wakeable(&Announcement { wake: Vec::new(), ..sleeper.clone() }, &[], &all, "me");
-        assert!(line(&sleeper, &nothing).contains("asleep (no way to wake it announced)"));
-        assert!(capacity_line(&sleeper, None).contains("asleep") && !capacity_line(&sleeper, None).contains("wake"));
+        assert!(line(&sleeper, &nothing).contains("can't be woken: no way to wake it announced"), "{}", line(&sleeper, &nothing));
+        let unknown = gruntas_harness::sync::hosts::Announced { online: true, updated_at: "2026-10-25T10:00:00Z".into(), announcement: sleeper.clone() };
+        assert_eq!(super::looks_of(Some(&unknown), true, None, now, "dev"), ["is asleep"]);
         // This machine is never its own peer: it is the `here` of the plan.
         let me = Announcement { device: "me".into(), subnets: vec!["192.168.1.0/24".into()], capabilities: vec![WAKE.into()], ..Default::default() };
         assert!(wakeable(&sleeper, &[], &[(&sleeper, false), (&me, true)], "me").is_err());
@@ -1386,9 +1456,15 @@ mod tests {
         let announcement = Announcement { device: "d".into(), name: "a".into(), os: "linux".into(), version: "0.31.0".into(), online_since_ms: 0, instances: vec![inst("anthropic", true, &["claude-sonnet-4-5", "claude-opus-4-1"]), inst("codex", true, &[]), inst("openai", false, &[])], directories: vec!["/home/ann/code/gruntas".into(), "/Users/ann".into(), "/srv/x".into(), "/root/y".into()], sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, steer: None, form: None, not_accepting_reason: None, assistant_record: 0, capabilities: Vec::new(), teammates: None, auto_upgrade: None, ..Default::default() };
         let mut a = gruntas_harness::sync::hosts::Announced { online: true, updated_at: "2026-10-25T10:00:00Z".into(), announcement };
         let now: jiff::Timestamp = "2026-10-25T10:12:30Z".parse().unwrap();
-        assert_eq!(super::announced_lines(&a, now, &jiff::tz::TimeZone::UTC), ["online · gruntas 0.31.0", "ready: anthropic (claude-sonnet-4-5, …), codex", "not ready: openai — set OPENAI_API_KEY", "directories: ~/code/gruntas, ~, /srv/x, …"]);
+        let detail = super::detail_of(Some(&a), now, &jiff::tz::TimeZone::UTC);
+        let said = |k: &str| detail.iter().find(|(key, _)| key == k).map(|(_, v)| v.clone());
+        assert_eq!(said("Seen").as_deref(), Some("now"));
+        assert_eq!(said("Version").as_deref(), Some("0.31.0"));
+        assert_eq!(said("Ready").as_deref(), Some("anthropic (claude-sonnet-4-5, more), codex"));
+        assert_eq!(said("Not ready").as_deref(), Some("openai: set OPENAI_API_KEY"));
+        assert_eq!(said("Directories").as_deref(), Some("~/code/gruntas, ~, /srv/x, + 1 more"));
         a.online = false;
-        assert_eq!(super::announced_lines(&a, now, &jiff::tz::TimeZone::UTC)[0], "offline · last seen 12m ago");
+        assert_eq!(super::looks_of(Some(&a), false, None, now, "dev")[0], "is offline, last seen 12m ago");
         assert_eq!(super::home_as_tilde("/root/y"), "~/y");
         assert_eq!(super::home_as_tilde("/home/"), "/home/");
         assert_eq!(super::ago("not a time", now), "a while ago");
@@ -1405,10 +1481,11 @@ mod tests {
         let mut a = gruntas_harness::sync::hosts::Announced { online: true, updated_at: "2026-12-16T14:00:00Z".into(), announcement: older };
         let now: jiff::Timestamp = "2026-12-16T14:00:00Z".parse().unwrap();
         let utc = jiff::tz::TimeZone::UTC;
-        assert_eq!(super::announced_lines(&a, now, &utc), ["online · gruntas 2026.12.1"], "nothing about auto-upgrade");
+        assert!(!super::detail_of(Some(&a), now, &utc).iter().any(|(k, _)| k == "Upgrades"), "nothing about auto-upgrade");
         let says = |a: &mut gruntas_harness::sync::hosts::Announced, u: AutoUpgrade| {
             a.announcement.auto_upgrade = Some(u);
-            super::announced_lines(a, now, &utc).pop().unwrap()
+            let d = super::detail_of(Some(a), now, &utc);
+            format!("auto-upgrade: {}", d.iter().find(|(k, _)| k == "Upgrades").map(|(_, v)| v.clone()).unwrap_or_default())
         };
         let due = "2026-12-17T03:00:00Z".parse::<jiff::Timestamp>().unwrap().as_millisecond();
         assert_eq!(says(&mut a, AutoUpgrade { state: UpgradeState::On, staged: Some("2026.12.16".into()), restart_due_ms: Some(due), ..AutoUpgrade::default() }), "auto-upgrade: 2026.12.16 staged, restarts tonight");
@@ -1438,10 +1515,10 @@ mod tests {
         assert_eq!(super::startable("desk", Some(&a), "/srv/x", "anthropic/claude-sonnet-5-5", now).unwrap().to_string(), "anthropic/claude-sonnet-5-5");
         assert_eq!(refused(Some(&a), "/home/ann/other", ""), ("directory_not_offered".into(), "desk does not offer /home/ann/other; it offers: /home/ann/app, /srv/x".into()));
         assert_eq!(refused(Some(&a), "/srv/x", "openai/gpt-5"), ("model_not_ready".into(), "desk can't run openai/gpt-5: set the key of openai".into()));
-        assert_eq!(refused(Some(&a), "/srv/x", "xai/grok-4").1, "desk can't run xai/grok-4: it has no instance xai — its instances: openai, codex, anthropic");
+        assert_eq!(refused(Some(&a), "/srv/x", "xai/grok-4").1, "desk can't run xai/grok-4: it has no instance xai: its instances: openai, codex, anthropic");
         assert_eq!(refused(Some(&a), "/srv/x", "claude-opus-5-5").0, "bad_model");
         a.announcement.instances.retain(|i| !i.ready);
-        assert_eq!(refused(Some(&a), "/srv/x", ""), ("no_ready_model".into(), "desk has no ready model: openai — set the key of openai".into()));
+        assert_eq!(refused(Some(&a), "/srv/x", ""), ("no_ready_model".into(), "desk has no ready model: openai: set the key of openai".into()));
         a.online = false;
         assert_eq!(refused(Some(&a), "/srv/x", ""), ("host_offline".into(), "desk is offline (last seen 12m ago): start gruntas there, or gruntas server install".into()));
         assert_eq!(refused(None, "/srv/x", "").1, "desk is offline (not announced): start gruntas there, or gruntas server install");

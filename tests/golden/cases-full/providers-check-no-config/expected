@@ -162,9 +162,9 @@ exit: 3
 
 $ gruntas providers list --check --format human
 stdout:
-claude  Claude subscription   not installed  Claude Code's own login in <scratch>/home/.claude  — install Claude Code (https://claude.com/claude-code), or name the binary with `gruntas connect anthropic --method subscription --binary <path>`
+claude  Claude subscription   not installed  Claude Code's own login in <scratch>/home/.claude : install Claude Code (https://claude.com/claude-code), or name the binary with `gruntas connect anthropic --method subscription --binary <path>`
         login unknown · usage unknown
-codex   ChatGPT subscription  not installed  Codex's own login in <scratch>/home/.codex  — install Codex (https://developers.openai.com/codex), or name the binary with `gruntas connect openai --method subscription --binary <path>`
+codex   ChatGPT subscription  not installed  Codex's own login in <scratch>/home/.codex : install Codex (https://developers.openai.com/codex), or name the binary with `gruntas connect openai --method subscription --binary <path>`
         login unknown · usage unknown
 stderr:
 ✗ Nothing here can run an agent

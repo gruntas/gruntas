@@ -1,30 +1,11 @@
 $ gruntas
 stdout:
-gruntas 0.0.0-golden
+gruntas 0.0.0-golden · not set up on this machine
 
-Work
-  run        Start Claude Code, Codex or pi
-  status     Every session, what needs you first
-  sessions   Agent sessions on this machine
-  projects   Projects across your machines
+→ Set it up, about a minute:
+    gruntas setup
 
-Machines
-  machines   List, add and remove machines
-  server     Let this machine take work
-  setup      Set this machine up
-
-Accounts
-  login      Sign in to gruntas
-  connect    Connect a Claude or Codex account
-
-Share and fix
-  push       Upload a file, get a link
-  doctor     Check this machine
-  upgrade    Upgrade gruntas
-
-  gruntas help <command>      one command
-  gruntas help --all          every command
-  gruntas <command> --agents  how an agent drives it
+gruntas help · gruntas help --all
 exit: 0
 
 $ gruntas --json
@@ -826,7 +807,7 @@ stdout:
     },
     {
       "name": "doctor",
-      "usage": "gruntas doctor [--fix]",
+      "usage": "gruntas doctor [--fix] [--detail]",
       "summary": "Check this machine's setup",
       "flags": [
         {
@@ -834,6 +815,12 @@ stdout:
           "type": "bool",
           "default": "false",
           "usage": "Repair this machine's server: restart it, register it again, re-arm its announcing"
+        },
+        {
+          "name": "detail",
+          "type": "bool",
+          "default": "false",
+          "usage": "Every check, with its fix"
         }
       ],
       "hidden": false,
@@ -1738,6 +1725,12 @@ stdout:
           "hidden": false
         },
         {
+          "name": "restart",
+          "usage": "gruntas server restart",
+          "summary": "Stop it once no turn runs, and start it again on this gruntas",
+          "hidden": false
+        },
+        {
           "name": "run",
           "usage": "gruntas server run",
           "summary": "Run it in the foreground, for a supervisor of your own",
@@ -1963,6 +1956,19 @@ stdout:
             }
           ],
           "hidden": true
+        },
+        {
+          "name": "show",
+          "usage": "gruntas machines show <machine>",
+          "summary": "One machine: its state, capacity, accounts and reach",
+          "args": [
+            {
+              "name": "machine",
+              "summary": "Its name, a handle or an alias, as gruntas machines shows it",
+              "required": true
+            }
+          ],
+          "hidden": false
         },
         {
           "name": "add",
@@ -2792,7 +2798,7 @@ stdout:
     },
     {
       "name": "status",
-      "usage": "gruntas status [project] [--all] [--watch]",
+      "usage": "gruntas status [project] [--all] [--detail] [--watch]",
       "summary": "Every agent on your machines, sorted by what needs you",
       "args": [
         {
@@ -2812,7 +2818,13 @@ stdout:
           "name": "watch",
           "type": "bool",
           "default": "false",
-          "usage": "The board, live: ↑↓ move, Enter details, q quit"
+          "usage": "The same screen, drawn again every 2 seconds, until Ctrl-C"
+        },
+        {
+          "name": "detail",
+          "type": "bool",
+          "default": "false",
+          "usage": "Every row, with its machine"
         }
       ],
       "hidden": false,
@@ -3797,72 +3809,22 @@ exit: 0
 
 $ gruntas
 stdout:
-gruntas 0.0.0-golden
+gruntas 0.0.0-golden · not set up on this machine
 
-Work
-  run        Start Claude Code, Codex or pi
-  status     Every session, what needs you first
-  sessions   Agent sessions on this machine
-  projects   Projects across your machines
+→ Set it up, about a minute:
+    gruntas setup
 
-Machines
-  machines   List, add and remove machines
-  server     Let this machine take work
-  setup      Set this machine up
-
-Accounts
-  login      Sign in to gruntas
-  connect    Connect a Claude or Codex account
-
-Share and fix
-  push       Upload a file, get a link
-  doctor     Check this machine
-  upgrade    Upgrade gruntas
-
-  gruntas help <command>      one command
-  gruntas help --all          every command
-  gruntas <command> --agents  how an agent drives it
+gruntas help · gruntas help --all
 exit: 0
 
 $ @tty gruntas
 tty:
-gruntas 0.0.0-golden
+gruntas 0.0.0-golden \e[2m·\e[0m not set up on this machine
 
-\e[1mWork\e[0m
-  \e[1mrun\e[0m
-             Start Claude Code, Codex or pi
-  \e[1mstatus\e[0m
-             Every session, what needs you first
-  \e[1msessions\e[0m
-             Agent sessions on this machine
-  \e[1mprojects\e[0m
-             Projects across your machines
+\e[1m→\e[0m Set it up, about a minute:
+    \e[1mgruntas setup\e[0m
 
-\e[1mMachines\e[0m
-  \e[1mmachines\e[0m
-             List, add and remove machines
-  \e[1mserver\e[0m
-             Let this machine take work
-  \e[1msetup\e[0m
-             Set this machine up
-
-\e[1mAccounts\e[0m
-  \e[1mlogin\e[0m
-             Sign in to gruntas
-  \e[1mconnect\e[0m
-             Connect a Claude or Codex account
-
-\e[1mShare and fix\e[0m
-  \e[1mpush\e[0m
-             Upload a file, get a link
-  \e[1mdoctor\e[0m
-             Check this machine
-  \e[1mupgrade\e[0m
-             Upgrade gruntas
-
-  \e[1mgruntas help <command>\e[0m      \e[2mone command\e[0m
-  \e[1mgruntas help --all\e[0m          \e[2mevery command\e[0m
-  \e[1mgruntas <command> --agents\e[0m  \e[2mhow an agent drives it\e[0m
+\e[2mgruntas help · gruntas help --all\e[0m
 exit: 0
 
 $ @tty gruntas --json
@@ -4664,7 +4626,7 @@ tty:
     },
     {
       "name": "doctor",
-      "usage": "gruntas doctor [--fix]",
+      "usage": "gruntas doctor [--fix] [--detail]",
       "summary": "Check this machine's setup",
       "flags": [
         {
@@ -4672,6 +4634,12 @@ tty:
           "type": "bool",
           "default": "false",
           "usage": "Repair this machine's server: restart it, register it again, re-arm its announcing"
+        },
+        {
+          "name": "detail",
+          "type": "bool",
+          "default": "false",
+          "usage": "Every check, with its fix"
         }
       ],
       "hidden": false,
@@ -5576,6 +5544,12 @@ tty:
           "hidden": false
         },
         {
+          "name": "restart",
+          "usage": "gruntas server restart",
+          "summary": "Stop it once no turn runs, and start it again on this gruntas",
+          "hidden": false
+        },
+        {
           "name": "run",
           "usage": "gruntas server run",
           "summary": "Run it in the foreground, for a supervisor of your own",
@@ -5801,6 +5775,19 @@ tty:
             }
           ],
           "hidden": true
+        },
+        {
+          "name": "show",
+          "usage": "gruntas machines show <machine>",
+          "summary": "One machine: its state, capacity, accounts and reach",
+          "args": [
+            {
+              "name": "machine",
+              "summary": "Its name, a handle or an alias, as gruntas machines shows it",
+              "required": true
+            }
+          ],
+          "hidden": false
         },
         {
           "name": "add",
@@ -6630,7 +6617,7 @@ tty:
     },
     {
       "name": "status",
-      "usage": "gruntas status [project] [--all] [--watch]",
+      "usage": "gruntas status [project] [--all] [--detail] [--watch]",
       "summary": "Every agent on your machines, sorted by what needs you",
       "args": [
         {
@@ -6650,7 +6637,13 @@ tty:
           "name": "watch",
           "type": "bool",
           "default": "false",
-          "usage": "The board, live: ↑↓ move, Enter details, q quit"
+          "usage": "The same screen, drawn again every 2 seconds, until Ctrl-C"
+        },
+        {
+          "name": "detail",
+          "type": "bool",
+          "default": "false",
+          "usage": "Every row, with its machine"
         }
       ],
       "hidden": false,

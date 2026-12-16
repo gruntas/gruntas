@@ -110,7 +110,10 @@ $ gruntas help doctor
 stdout:
 gruntas doctor · Check this machine's setup
 
-  gruntas doctor
+  gruntas doctor [--detail]
+
+Arguments and flags
+  --detail  Every check, with its fix
 
 Examples
   gruntas doctor

@@ -1,0 +1,13 @@
+$ gruntas server status
+Not visible to your other machines yet
+Why: it has not announced itself since it started
+Run this to fix it:
+  gruntas doctor --fix
+
+! Server on, not reachable from your other machines
+
+  Machine     desk
+  Up          3d02h
+  Version     2026.12.2
+  Announced   not yet
+  Starts      at boot

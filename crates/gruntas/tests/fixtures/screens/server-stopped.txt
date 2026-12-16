@@ -1,0 +1,10 @@
+$ gruntas server status
+✗ Server stopped
+
+  Machine   desk
+  Starts    at boot
+
+! Installed, but not running
+
+→ Fix it:
+    gruntas server start

@@ -56,6 +56,8 @@ Work
                          and follow it
   machines list           Your machines, and what each can take
   machines accept         older name for gruntas server accept
+  machines show           One machine: its state, capacity, accounts and
+                         reach
   machines add            Add a machine over ssh, or show a code that
                          adds one
   machines remove         Take a machine off your list and rotate your
@@ -78,6 +80,8 @@ Work
   server start            Keep it running now, with no idle exit, until
                          stopped
   server stop             Stop it now, once no turn runs in it
+  server restart          Stop it once no turn runs, and start it again
+                         on this gruntas
   server run              Run it in the foreground, for a supervisor of
                          your own
   server teammates        How many agent slots teammates may use here

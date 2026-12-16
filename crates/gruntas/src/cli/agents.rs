@@ -410,10 +410,16 @@ fn watch(ctx: &mut Ctx, asked: Option<&String>, here: Option<&String>) -> Result
         };
         b.view.scope.project.clone_from(&shown);
         b.only(only.as_deref());
-        Ok(screen(&b, shown.as_deref(), detail, colour))
+        // What plain `status` says under the screen: machines not read.
+        let mut lines = screen(&b, shown.as_deref(), detail, colour);
+        let under: Vec<String> = b.unopened.iter().map(|(_, name, e)| format!("{}'s status board does not open here: {}", printable(name), printable(e))).chain(said(&b.machines, &b.notes)).collect();
+        for u in under {
+            lines.extend(crate::output::ui::wrap(&u, 72, &format!("{} ", crate::output::ui::Glyph::Warn.paint(colour)), "  "));
+        }
+        Ok(lines)
     };
     let mut out = std::io::stdout();
-    let rows = || crossterm::terminal::size().map_or(24, |(_, r)| usize::from(r));
+    let rows = || crossterm::terminal::size().map_or((80, 24), |(c, r)| (usize::from(c), usize::from(r)));
     super::watch::run(&mut out, read, rows, colour, frames).map_err(|e| fail("terminal_failed", format!("the board stopped: {e}")))
 }
 

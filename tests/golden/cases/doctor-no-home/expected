@@ -5,11 +5,11 @@ stdout:
   "runtime": "<runtime>",
   "api": "http://127.0.0.1:9/v1",
   "registry": "custom (GRUNTAS_API_URL)",
-  "api_status": "unreachable — network_unreachable — <transport error>",
+  "api_status": "unreachable (network_unreachable) <transport error>",
   "authenticated": false,
   "token_source": "none",
-  "key": "none — uploads will be anonymous",
-  "workspace": "none — uploads will be anonymous",
+  "key": "none: uploads will be anonymous",
+  "workspace": "none: uploads will be anonymous",
   "runs_available": false,
   "credentials": "(no home directory)",
   "config": "global (no home directory)",
@@ -23,7 +23,7 @@ stdout:
     "name": "pricing",
     "status": "warn",
     "message": "no price cache — prices come from the models.dev snapshot 2026-09-10 embedded in this build",
-    "hint": "run `gruntas pricing refresh`, or `gruntas sessions sync`, which refreshes prices once a day"
+    "hint": "run gruntas pricing refresh, or gruntas sessions sync, which refreshes prices once a day"
   },
   "providers": {
     "name": "providers",
@@ -84,8 +84,8 @@ stdout:
       "name": "pricing",
       "status": "warn",
       "message": "no price cache — prices come from the models.dev snapshot 2026-09-10 embedded in this build",
-      "hint": "run `gruntas pricing refresh`, or `gruntas sessions sync`, which refreshes prices once a day",
-      "fix": "run `gruntas pricing refresh`, or `gruntas sessions sync`, which refreshes prices once a day"
+      "hint": "run gruntas pricing refresh, or gruntas sessions sync, which refreshes prices once a day",
+      "fix": "run gruntas pricing refresh, or gruntas sessions sync, which refreshes prices once a day"
     },
     {
       "name": "sandbox",
@@ -99,9 +99,9 @@ stderr:
   "ok": false,
   "error": {
     "error": "doctor_failed",
-    "fix": "2 checks failed — each ✗ line says what fixes it",
+    "fix": "",
     "fix_command": null,
-    "message": "2 checks failed — each ✗ line says what fixes it",
+    "message": "2 checks failed",
     "question": null,
     "retryable": false
   }

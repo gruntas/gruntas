@@ -580,11 +580,11 @@ pub fn catalog(version: &str) -> Catalog {
             },
             #[cfg(feature = "harness")]
             Command {
-                flags: vec![flag("fix", BOOL, "Repair this machine's server: restart it, register it again, re-arm its announcing")],
-                ..cmd("doctor", "gruntas doctor [--fix]", "Check this machine's setup")
+                flags: vec![flag("fix", BOOL, "Repair this machine's server: restart it, register it again, re-arm its announcing"), flag("detail", BOOL, "Every check, with its fix")],
+                ..cmd("doctor", "gruntas doctor [--fix] [--detail]", "Check this machine's setup")
             },
             #[cfg(not(feature = "harness"))]
-            cmd("doctor", "gruntas doctor", "Check this machine's setup"),
+            Command { flags: vec![flag("detail", BOOL, "Every check, with its fix")], ..cmd("doctor", "gruntas doctor [--detail]", "Check this machine's setup") },
             #[cfg(feature = "harness")]
             Command {
                 args: vec![arg("status|remove", "status: each harness's plugin, the server and the account, as current or missing; remove: take away what setup installed", false)],
@@ -1129,6 +1129,10 @@ fn machines_subcommands() -> Vec<Command> {
     vec![
         cmd("list", "gruntas machines [list]", "Your machines, and what each can take"),
         machines_accept(),
+        Command {
+            args: vec![arg("machine", "Its name, a handle or an alias, as gruntas machines shows it", true)],
+            ..cmd("show", "gruntas machines show <machine>", "One machine: its state, capacity, accounts and reach")
+        },
         Command { args: vec![arg("host", "Add the machine at this ssh host (an alias or user@host), over your ssh, with no code", false)], ..cmd("add", "gruntas machines add [<host>]", "Add a machine over ssh, or show a code that adds one") },
         Command { args: vec![arg("name", "The machine's name, as gruntas machines lists it", true)], ..cmd("remove", "gruntas machines remove NAME", "Take a machine off your list and rotate your key") },
         Command {
@@ -1185,6 +1189,7 @@ fn server_command() -> Command {
                 ],
                 ..cmd("stop", "gruntas server stop [--if-idle] [--force]", "Stop it now, once no turn runs in it")
             },
+            cmd("restart", "gruntas server restart", "Stop it once no turn runs, and start it again on this gruntas"),
             cmd("run", "gruntas server run", "Run it in the foreground, for a supervisor of your own"),
             Command {
                 args: vec![arg("slots", "1 to the agent slots, or default (half, rounded up)", false)],

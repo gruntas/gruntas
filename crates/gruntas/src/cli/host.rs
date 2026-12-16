@@ -85,9 +85,9 @@ pub(super) fn serve(ctx: &mut Ctx) -> Result<(), Error> {
             return Ok(());
         }
         if let Some(why) = store.refuses(root) {
-            return Err(trust::untrusted(root, &format!("It cannot be trusted for good — {why}. Run `gruntas -p --trust` there, in this process rather than the daemon, for one run.")));
+            return Err(trust::untrusted(root, &format!("It cannot be trusted for good: {why}. Run gruntas -p --trust there, in this process rather than the daemon, for one run.")));
         }
-        Err(store.untrusted(root, "The host daemon asks nobody: run `gruntas trust` in that repository, then send the prompt again."))
+        Err(store.untrusted(root, "The host daemon asks nobody: run gruntas trust in that repository, then send the prompt again."))
     });
     // A session another device starts here runs in the mode `gruntas -p`
     // would with no `--permission-mode` (R-HOST-4): the most specific
@@ -305,7 +305,7 @@ fn auto_sync(ctx: &Ctx, socket: &std::path::Path, sessions: std::path::PathBuf, 
                 // included — not as the daemon's `/` would. `GRUNTAS_TOKEN`
                 // names the key outright, and no config is read for it.
                 if ctx.env("GRUNTAS_TOKEN").is_empty() {
-                    let pinned = crate::config::load(&cwd.display().to_string(), ctx.io.env, &ctx.f.workspace).map_err(|e| fail("bad_config", format!("{e} — fix the file or remove it; `gruntas config show` names every layer")))?;
+                    let pinned = crate::config::load(&cwd.display().to_string(), ctx.io.env, &ctx.f.workspace).map_err(|e| fail("bad_config", format!("{e}: fix the file or remove it; gruntas config show names every layer")))?;
                     ctx.f.workspace = pinned.workspace;
                 }
                 super::synced::options(ctx, session, cwd, None)
@@ -394,23 +394,8 @@ pub(super) fn uptime(ms: u64) -> String {
 /// The service's, its manager is told too, which would otherwise start it
 /// again (D16: the service restarts after any exit it was not told of).
 pub(super) fn stop(ctx: &mut Ctx) -> Result<(), Error> {
-    let platform = service::Platform::here();
-    // A service's daemon, with its service installed: a detached one (the
-    // `@reboot` line's) says it is a service too, and has no manager.
-    let managed = daemon::status(ctx.io.env, super::VERSION).ok().flatten().is_some_and(|d| d.mode.as_deref() == Some("service")) && service::path(platform, ctx.io.env).is_ok_and(|p| p.is_file());
-    let stopped = daemon::stop(ctx.io.env, super::VERSION, ctx.f.force).map_err(engine)?;
-    if managed && stopped.is_some() {
-        // SAFETY: getuid has no preconditions and cannot fail.
-        let c = service::stop(platform, unsafe { libc::getuid() });
-        let failed = match std::process::Command::new(&c[0]).args(&c[1..]).stdin(std::process::Stdio::null()).output() {
-            Ok(o) if o.status.success() => None,
-            Ok(o) => Some(String::from_utf8_lossy(&o.stderr).trim().to_string()),
-            Err(e) => Some(e.to_string()),
-        };
-        if let Some(why) = failed {
-            let _ = writeln!(ctx.io.stderr, "`{}` failed, so the service may start the server again: {why}", c.join(" "));
-        }
-    }
+    let force = ctx.f.force;
+    let stopped = stop_quiet(ctx, force)?;
     let summary = match stopped {
         Some(pid) => format!("the host daemon (pid {pid}) has stopped"),
         None => "no host daemon was running".to_string(),
@@ -422,10 +407,32 @@ pub(super) fn stop(ctx: &mut Ctx) -> Result<(), Error> {
     Ok(())
 }
 
+/// `stop`, saying nothing: the pid that stopped, or none when none ran.
+pub(super) fn stop_quiet(ctx: &mut Ctx, force: bool) -> Result<Option<u32>, Error> {
+    let platform = service::Platform::here();
+    // A service's daemon, with its service installed: a detached one (the
+    // `@reboot` line's) says it is a service too, and has no manager.
+    let managed = daemon::status(ctx.io.env, super::VERSION).ok().flatten().is_some_and(|d| d.mode.as_deref() == Some("service")) && service::path(platform, ctx.io.env).is_ok_and(|p| p.is_file());
+    let stopped = daemon::stop(ctx.io.env, super::VERSION, force).map_err(engine)?;
+    if managed && stopped.is_some() {
+        // SAFETY: getuid has no preconditions and cannot fail.
+        let c = service::stop(platform, unsafe { libc::getuid() });
+        let failed = match std::process::Command::new(&c[0]).args(&c[1..]).stdin(std::process::Stdio::null()).output() {
+            Ok(o) if o.status.success() => None,
+            Ok(o) => Some(String::from_utf8_lossy(&o.stderr).trim().to_string()),
+            Err(e) => Some(e.to_string()),
+        };
+        if let Some(why) = failed {
+            let _ = writeln!(ctx.io.stderr, "{} failed, so the service may start the server again: {why}", c.join(" "));
+        }
+    }
+    Ok(stopped)
+}
+
 /// Every frame of the session as stream-json, until its running turn ends.
 pub(super) fn attach(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let [session] = args else {
-        return Err(fail("bad_args", "`gruntas sessions attach` takes one session id — the sessionId a result names"));
+        return Err(fail("bad_args", "gruntas sessions attach takes one session id: the sessionId a result names"));
     };
     daemon::attach(ctx.io.env, super::VERSION, session, ctx.io.stdout).map_err(engine)
 }
@@ -547,7 +554,7 @@ pub(super) fn apply_service(ctx: &mut Ctx, on: bool, login: bool, say: bool) -> 
     // for (its PATH): said, since the change waits for its next load.
     if say && platform == service::Platform::Launchd && active && plan.write && plan.steps.is_empty() {
         let out: &mut dyn std::io::Write = if ctx.format == Format::Human { &mut *ctx.io.stdout } else { &mut *ctx.io.stderr };
-        let _ = writeln!(out, "the server's PATH is updated: it applies when the agent next loads (`gruntas server uninstall`, then `gruntas server install`, applies it now)");
+        let _ = writeln!(out, "the server's PATH is updated: it applies when the agent next loads (gruntas server uninstall, then gruntas server install, applies it now)");
     }
     for step in plan.steps {
         let c = &step.argv;
@@ -556,8 +563,8 @@ pub(super) fn apply_service(ctx: &mut Ctx, on: bool, login: bool, say: bool) -> 
         match ran {
             Ok(o) if o.status.success() => {}
             Ok(_) | Err(_) if !step.needed => {}
-            Ok(o) => return Err(fail("service_failed", format!("`{}` failed: {} — {} is written; fix that and run `gruntas server install` again", c.join(" "), String::from_utf8_lossy(&o.stderr).trim(), file.display()))),
-            Err(e) => return Err(fail("service_failed", format!("`{}` could not run: {e} — {} is written; start it with your service manager", c.join(" "), file.display()))),
+            Ok(o) => return Err(fail("service_failed", format!("{} failed: {}. {} is written. Fix that, then run gruntas server install", c.join(" "), String::from_utf8_lossy(&o.stderr).trim(), file.display()))),
+            Err(e) => return Err(fail("service_failed", format!("{} could not run: {e}, {} is written; start it with your service manager", c.join(" "), file.display()))),
         }
     }
     let hand = held.then(|| daemon::hand_over(ctx.io.env, super::VERSION));
@@ -763,7 +770,7 @@ fn up(platform: service::Platform, uid: u32, file: &std::path::Path) -> Result<(
             Err(e) => last = e.to_string(),
         }
     }
-    Err(fail("service_failed", format!("the service did not stay up (`{}`: {last}) — {} is written; its log is ~/.gruntas/host.log, or `journalctl --user -u {}`", c.join(" "), file.display(), service::UNIT)))
+    Err(fail("service_failed", format!("the service did not stay up ({}: {last}), {} is written; its log is ~/.gruntas/host.log, or journalctl --user -u {}", c.join(" "), file.display(), service::UNIT)))
 }
 
 #[cfg(test)]

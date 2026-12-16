@@ -270,24 +270,6 @@ fn r_cli_7_every_example_names_real_flags_and_the_twelve_show_theirs() {
 // ---------------------------------------------------------------------------
 
 #[test]
-#[ignore = "L12 R-CLI-10: machines is a table of five columns, and machines show"]
-fn r_cli_10_machines() {
-    todo!("L12")
-}
-
-#[test]
-#[ignore = "L13 R-CLI-11: doctor, --detail and --fix as in the mockup"]
-fn r_cli_11_doctor() {
-    todo!("L13")
-}
-
-#[test]
-#[ignore = "L14 R-CLI-10, R-CLI-11: server status, and server restart waits for a running turn"]
-fn r_cli_11_server() {
-    todo!("L14")
-}
-
-#[test]
 #[ignore = "L15 R-CLI-15: the skill, help agents and the README describe --agents, needs_answer and fix_command"]
 fn r_cli_15_the_agent_contract_is_documented() {
     todo!("L15")
