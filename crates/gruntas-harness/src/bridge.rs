@@ -213,10 +213,24 @@ pub fn definitions() -> Vec<ToolDefinition> {
     EXPOSED.iter().map(|t| ToolDefinition { name: format!("mcp__{SERVER}__{}", t.name), description: t.description.into(), input_schema: (t.input_schema)(), grammar: None }).collect()
 }
 
+/// Set, to anything, in the environment of a session that has no
+/// `gruntas_report` (A21): gruntas sets it on the Claude Code processes it
+/// starts itself, whose only MCP server is its bridge (`claude::Proc`), and
+/// their hooks inherit it. Such a session is never reminded to report.
+pub const NO_REPORT_TOOL: &str = "GRUNTAS_NO_REPORT_TOOL";
+
+/// Whether a tool is gruntas's report tool, by whatever name the harness
+/// gives an MCP server's tool (`mcp__plugin_gruntas_gruntas__gruntas_report`).
+/// Any separator before it counts (`__`, `.`, `/`), but not a longer name
+/// that ends the same way.
+pub(crate) fn reports(tool_name: &str) -> bool {
+    tool_name.strip_suffix("gruntas_report").is_some_and(|before| before.is_empty() || ["__", ".", "/"].iter().any(|sep| before.ends_with(sep)))
+}
+
 /// Whether the bridge offers gruntas's report tool, which the plugin's
-/// Stop hook reminds a session to call (`hook::NO_REPORT_TOOL`).
+/// Stop hook reminds a session to call (`NO_REPORT_TOOL`).
 pub fn offers_report() -> bool {
-    definitions().iter().any(|d| crate::hook::reports(&d.name))
+    definitions().iter().any(|d| reports(&d.name))
 }
 
 /// Answers one JSON-RPC message from the backend's MCP client. A
@@ -334,6 +348,6 @@ mod tests {
     #[test]
     fn a21_the_bridge_offers_no_report_tool() {
         assert!(!offers_report());
-        assert!(crate::hook::reports("mcp__gruntas__gruntas_report"), "would it offer one, it would count");
+        assert!(reports("mcp__gruntas__gruntas_report"), "would it offer one, it would count");
     }
 }

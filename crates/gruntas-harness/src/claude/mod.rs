@@ -1273,7 +1273,7 @@ impl Proc {
         // Its only MCP server is the bridge: without `gruntas_report` there,
         // the plugin's Stop hook does not remind it to call one (A21).
         if !bridge::offers_report() {
-            cmd.env(crate::hook::NO_REPORT_TOOL, "1");
+            cmd.env(bridge::NO_REPORT_TOOL, "1");
         }
         // (2.1.340's switch; older versions have none but the one for every
         // attachment, plan mode's included, which is not set); and no

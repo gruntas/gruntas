@@ -265,23 +265,13 @@ pub fn to_activity(harness: PluginHarness, event: &HookEvent, ctx: &Context) -> 
     }
 }
 
-/// Whether a tool is gruntas's report tool, by whatever name the harness
-/// gives an MCP server's tool (`mcp__plugin_gruntas_gruntas__gruntas_report`).
-/// Any separator before it counts (`__`, `.`, `/`), but not a longer name
-/// that ends the same way.
-pub(crate) fn reports(tool_name: &str) -> bool {
-    tool_name.strip_suffix("gruntas_report").is_some_and(|before| before.is_empty() || ["__", ".", "/"].iter().any(|sep| before.ends_with(sep)))
-}
+pub(crate) use crate::bridge::reports;
 
 /// The one line a turn's end answers when the session did work it has not
 /// reported (D2).
 pub const REMINDER: &str = "gruntas: you did work since your last status report. If you reached a milestone, call gruntas_report (state and a one-line summary) now; otherwise stop.";
 
-/// Set, to anything, in the environment of a session that has no
-/// `gruntas_report` (A21): gruntas sets it on the Claude Code processes it
-/// starts itself, whose only MCP server is its bridge (`claude::Proc`), and
-/// their hooks inherit it. Such a session is never reminded to report.
-pub const NO_REPORT_TOOL: &str = "GRUNTAS_NO_REPORT_TOOL";
+pub use crate::bridge::NO_REPORT_TOOL;
 
 /// The Stop answer that hands `REMINDER` to the agent: Claude Code's and
 /// Codex's `block`, whose reason the agent reads before it stops.
