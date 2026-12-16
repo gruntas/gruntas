@@ -19,6 +19,19 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+## [2026.12.28] - 2026-12-16
+
+**Every machine you add is visible, and the CLI speaks one language.** The
+server starts on every install and says ✓ only once it answers; a machine
+your others can't see says why and how to fix it, and `gruntas doctor --fix`
+repairs it. Every screen is short and says the one thing to do next: bare
+`gruntas`, `status`, `machines`, `doctor`, `server status` and `help` are
+rebuilt, and every error says what happened, why, and the command that fixes
+it. For agents, a question gruntas would ask comes back as data naming the
+flag that answers it, errors carry `fix_command`, and `<command> --agents`
+says how to drive any command. **Error JSON's `fix` values changed:** read
+`fix_command`.
+
 ### Added
 
 - **`gruntas <command> --agents` says how an agent drives a command, and
