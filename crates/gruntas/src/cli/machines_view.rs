@@ -90,7 +90,7 @@ pub(crate) fn table_lines(machines: &[Machine], clients: usize, colour: bool) ->
         lines.push(String::new());
         lines.push(crate::output::paint(colour, crate::output::DIM, "  * this machine"));
     }
-    let looks: Vec<String> = machines.iter().flat_map(|m| m.looks.iter().map(move |l| format!("{} {} {l}", Glyph::Warn.paint(colour), &m.name[cut..]))).collect();
+    let looks: Vec<String> = machines.iter().flat_map(|m| m.looks.iter().flat_map(move |l| ui::wrap(&format!("{} {l}", &m.name[cut..]), 72, &format!("{} ", Glyph::Warn.paint(colour)), "  "))).collect();
     if !looks.is_empty() {
         lines.push(String::new());
         lines.extend(looks);
@@ -98,7 +98,9 @@ pub(crate) fn table_lines(machines: &[Machine], clients: usize, colour: bool) ->
     // The one next action: the first machine to look at, else the first.
     let pick = machines.iter().find(|m| !m.looks.is_empty() || m.silent || !m.online).unwrap_or(&machines[0]);
     lines.push(String::new());
-    lines.extend(ui::hint_lines(colour, "Details for one machine", &format!("gruntas machines show {}", shell_word(&pick.name[cut..]))));
+    // The label, where it finds that machine; else its whole name.
+    let label = if find(machines, &pick.name[cut..]).is_ok_and(|i| std::ptr::eq(&machines[i], pick)) { &pick.name[cut..] } else { pick.name.as_str() };
+    lines.extend(ui::hint_lines(colour, "Details for one machine", &format!("gruntas machines show {}", shell_word(label))));
     lines
 }
 
@@ -108,11 +110,18 @@ pub(crate) fn table_lines(machines: &[Machine], clients: usize, colour: bool) ->
 pub(crate) fn find(machines: &[Machine], wanted: &str) -> Result<usize, usize> {
     let cut = shared_prefix(&machines.iter().map(|m| m.name.as_str()).collect::<Vec<_>>());
     let wanted = wanted.trim();
-    let hits: Vec<usize> = machines.iter().enumerate().filter(|(_, m)| m.name.eq_ignore_ascii_case(wanted) || m.name[cut..].eq_ignore_ascii_case(wanted) || m.answers_to.iter().any(|a| a.eq_ignore_ascii_case(wanted))).map(|(i, _)| i).collect();
-    match hits[..] {
-        [one] => Ok(one),
-        _ => Err(hits.len()),
+    // In order: a whole name, then the label the table printed, then any
+    // other name it answers to; the first that names one machine.
+    let tiers: [&dyn Fn(&Machine) -> bool; 3] = [&|m| m.name.eq_ignore_ascii_case(wanted), &|m| m.name[cut..].eq_ignore_ascii_case(wanted), &|m| m.answers_to.iter().any(|a| a.eq_ignore_ascii_case(wanted))];
+    let mut most = 0;
+    for tier in tiers {
+        let hits: Vec<usize> = machines.iter().enumerate().filter(|(_, m)| tier(m)).map(|(i, _)| i).collect();
+        match hits[..] {
+            [one] => return Ok(one),
+            _ => most = most.max(hits.len()),
+        }
     }
+    Err(most)
 }
 
 /// `gruntas machines show <name>` (D10): its name and state, then key and
@@ -128,10 +137,16 @@ pub(crate) fn show_lines(m: &Machine, colour: bool) -> Vec<String> {
     let glyph = if m.looks.is_empty() && m.online && !m.silent { Glyph::Ok } else { Glyph::Warn };
     let mut head = vec![format!("{} {}", glyph.paint(colour), ui::facts(colour, &[m.name.clone(), state, if m.this_machine { "this machine".to_string() } else { String::new() }]))];
     head.push(String::new());
-    head.extend(Block::Kv(m.detail.clone()).human(colour));
+    // Values wrapped under themselves, within the line.
+    let w = m.detail.iter().map(|(k, _)| k.chars().count()).max().unwrap_or(0);
+    for (k, v) in &m.detail {
+        let first = format!("  {k}{}   ", " ".repeat(w - k.chars().count()));
+        let hang = " ".repeat(first.chars().count());
+        head.extend(ui::wrap(v, 72, &first, &hang));
+    }
     if !m.looks.is_empty() {
         head.push(String::new());
-        head.extend(m.looks.iter().map(|l| format!("{} {l}", Glyph::Warn.paint(colour))));
+        head.extend(m.looks.iter().flat_map(|l| ui::wrap(l, 72, &format!("{} ", Glyph::Warn.paint(colour)), "  ")));
     }
     head
 }

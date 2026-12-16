@@ -175,13 +175,41 @@ fn fix_of(fix: &str) -> (String, String) {
         return (String::new(), fix.to_string());
     }
     // A fix that is under each row, or a block to add: --detail has it.
-    if ["under each", "this block", "each ✗ line", "below"].iter().any(|w| fix.contains(w)) {
+    if under_the_check(fix) {
         return ("See it under the check".to_string(), "gruntas doctor --detail".to_string());
+    }
+    // A gruntas command said in prose, with no backticks: from "gruntas"
+    // to the end of its clause.
+    if !fix.contains('`')
+        && let Some(at) = fix.find("gruntas ")
+    {
+        let cmd = &fix[at..];
+        let end = [". ", ", or ", ", then ", "; "].iter().filter_map(|sep| cmd.find(sep)).min().unwrap_or(cmd.len());
+        let said = fix[..at].trim_end_matches(|c: char| c == ':' || c == ',' || c.is_whitespace()).trim_end_matches(" run").trim().to_string();
+        return (said, cmd[..end].trim_end_matches('.').to_string());
     }
     let lines = crate::output::fix::fix_lines(fix);
     let cmd = lines.iter().map(|l| l.cmd.clone()).find(|c| !c.is_empty()).unwrap_or_default();
     let said = lines.first().map(|l| l.say.trim_end_matches('.').to_string()).unwrap_or_default();
     (said, cmd)
+}
+
+/// Whether a fix lives under its check (a row each, a block to add), which
+/// only `--detail` shows.
+fn under_the_check(fix: &str) -> bool {
+    ["under each", "this block", "each ✗ line", "below"].iter().any(|w| fix.contains(w))
+}
+
+/// A check that passed with something to look at: `(what to look at, its
+/// command)`. An installed server that is not well is a pass in the JSON
+/// (as `always_on` was); a person reads it as one to look at.
+fn passed_but(message: &str) -> Option<(String, Option<String>)> {
+    let rest = message.strip_prefix("The server is installed, but")?.trim_start_matches(':').trim();
+    // Its command, where the message ends on one.
+    match rest.rfind(": gruntas ").or_else(|| rest.rfind(", gruntas ")) {
+        Some(at) => Some((rest[..at].to_string(), Some(rest[at + 2..].trim_end_matches('.').to_string()))),
+        None => Some((rest.to_string(), None)),
+    }
 }
 
 /// `gruntas doctor` (CLI language D11): this machine and its version,
@@ -197,8 +225,6 @@ fn screen(report: &Map<String, Value>, machine: &str, colour: bool) -> Vec<Strin
     // One line a check: what it says first, within the line (--detail has it whole).
     let cut_any = std::cell::Cell::new(false);
     let one_line = |s: String| {
-        // "installed, but: <what>": what is to look at is after the "but".
-        let s = s.split_once(", but: ").map_or(s.clone(), |(_, what)| what.to_string());
         let whole = s.clone();
         let cut = [": ", " ("].iter().filter_map(|sep| s.find(sep)).filter(|i| *i > 20).min().unwrap_or(s.len());
         let mut s = s[..cut].to_string();
@@ -232,20 +258,25 @@ fn screen(report: &Map<String, Value>, machine: &str, colour: bool) -> Vec<Strin
             lines.push(format!("{} {}", glyph.paint(colour), sentence(l.to_string())));
         }
     }
-    let failed: Vec<&&Value> = checks.iter().filter(|c| c["status"] == "fail").collect();
-    // A check that passed with something to look at ("installed, but: …")
-    // is said as one to look at, its JSON status as it was.
-    let looks = |c: &&&Value| c["status"] == "warn" || c["status"] == "pass" && text(c, "message").contains(", but:");
-    let warned: Vec<&&Value> = checks.iter().filter(looks).collect();
-    for c in &failed {
-        lines.push(format!("{} {}", Glyph::Fail.paint(colour), one_line(text(c, "message"))));
+    // What to say: each failure, then each thing to look at, with its fix
+    // as `(said, command)`; a passed-but check among the latter.
+    let mut said: Vec<(Glyph, String, (String, String))> = Vec::new();
+    for c in checks.iter().filter(|c| c["status"] == "fail") {
+        said.push((Glyph::Fail, one_line(text(c, "message")), fix_of(&text(c, "fix"))));
     }
-    for c in &warned {
-        lines.push(format!("{} {}", Glyph::Warn.paint(colour), one_line(text(c, "message"))));
+    for c in &checks {
+        match (c["status"].as_str(), passed_but(&text(c, "message"))) {
+            (Some("warn"), _) => said.push((Glyph::Warn, one_line(text(c, "message")), fix_of(&text(c, "fix")))),
+            (Some("pass"), Some((what, cmd))) => said.push((Glyph::Warn, one_line(what), (String::new(), cmd.unwrap_or_default()))),
+            _ => {}
+        }
     }
-    let passed = checks.iter().filter(|c| c["status"] == "pass" && !text(c, "message").contains(", but:")).count();
+    for (glyph, line, _) in &said {
+        lines.push(format!("{} {line}", glyph.paint(colour)));
+    }
+    let passed = checks.iter().filter(|c| c["status"] == "pass" && passed_but(&text(c, "message")).is_none()).count();
     if passed > 0 {
-        let other = if failed.is_empty() && warned.is_empty() { "" } else { " other" };
+        let other = if said.is_empty() { "" } else { " other" };
         lines.push(format!("{} {passed}{other} check{} passed", Glyph::Ok.paint(colour), if passed == 1 { "" } else { "s" }));
     }
     if let Some(repair) = report.get("repair").and_then(Value::as_str) {
@@ -254,20 +285,19 @@ fn screen(report: &Map<String, Value>, machine: &str, colour: bool) -> Vec<Strin
     if cut_any.get() {
         lines.push(crate::output::paint(colour, crate::output::DIM, "  In full: gruntas doctor --detail"));
     }
-    // The one next action: the first failure's fix, else a warning's.
-    if let Some(c) = failed.iter().chain(&warned).find(|c| !text(c, "fix").is_empty()) {
-        let (said, cmd) = fix_of(&text(c, "fix"));
+    // The one next action: the first fix said, a failure's before a look's.
+    if let Some((_, _, (fix_said, cmd))) = said.iter().find(|(_, _, (s, c))| !s.is_empty() || !c.is_empty()) {
         let needs_you = if fixing.is_some() { "This one needs you" } else { "Fix it" };
         lines.push(String::new());
         if cmd.is_empty() {
-            lines.push(format!("{} {needs_you}: {}", crate::output::paint(colour, crate::output::BOLD, "→"), sentence(said)));
+            lines.push(format!("{} {needs_you}: {}", crate::output::paint(colour, crate::output::BOLD, "→"), sentence(fix_said.clone())));
         } else {
-            let label = match (said.is_empty(), fixing.is_some()) {
+            let label = match (fix_said.is_empty(), fixing.is_some()) {
                 (true, _) => needs_you.to_string(),
-                (false, true) => format!("{needs_you}. {}", sentence(said)),
-                (false, false) => sentence(said),
+                (false, true) => format!("{needs_you}. {}", sentence(fix_said.clone())),
+                (false, false) => sentence(fix_said.clone()),
             };
-            lines.extend(hint_lines(colour, &label, &cmd));
+            lines.extend(hint_lines(colour, &label, cmd));
         }
     }
     lines
@@ -324,11 +354,12 @@ fn human(report: &Map<String, Value>, machine: &str, colour: bool) -> String {
     for check in report.get("checks").and_then(Value::as_array).into_iter().flatten() {
         let text = |key: &str| check.get(key).and_then(Value::as_str).unwrap_or_default();
         // Passed with something to look at is a `!`: a ✓ never says "but".
-        let status = if text("status") == "pass" && text("message").contains(", but:") { "warn" } else { text("status") };
+        let status = if text("status") == "pass" && passed_but(text("message")).is_some() { "warn" } else { text("status") };
         lines.extend(crate::output::ui::wrap(&crate::output::fix::capitalised(text("message")), 72, &format!("{} ", mark(status)), "  "));
         // Under one that did not pass: its fix, and the settings to add.
         if text("status") != "pass" && !text("fix").is_empty() {
-            let (said, cmd) = fix_of(text("fix"));
+            // Here the fix is shown under its check: said whole.
+            let (said, cmd) = if under_the_check(text("fix")) { (text("fix").to_string(), String::new()) } else { fix_of(text("fix")) };
             if !said.is_empty() {
                 lines.extend(crate::output::ui::wrap(&crate::output::fix::capitalised(&said), 72, "  ", "  ").into_iter().map(|l| paint(colour, DIM, &l)));
             }
@@ -953,7 +984,7 @@ mod tests {
         };
         let mut checks = vec![
             json!({"name": "trust", "status": "fail", "message": "~/code/app is not trusted, or something in it that can run code changed", "fix": "gruntas trust"}),
-            json!({"name": "server", "status": "pass", "message": "The server is installed, but: it runs gruntas 2026.12.23, and this is 2026.12.26", "fix": "gruntas doctor --fix"}),
+            json!({"name": "server", "status": "pass", "message": "The server is installed, but: Installed, but not running: gruntas server start"}),
             json!({"name": "sandbox", "status": "warn", "message": "5 Claude accounts can read ~/.gruntas: their settings have no sandbox block", "fix": ""}),
         ];
         checks.extend((0..10).map(|i| json!({"name": format!("ok{i}"), "status": "pass", "message": format!("check {i} passed")})));

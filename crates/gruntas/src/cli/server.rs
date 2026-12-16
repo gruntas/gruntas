@@ -321,6 +321,41 @@ impl Inputs {
         record
     }
 
+    /// The screen's line 1: what state it is in, in words.
+    fn headline(&self, state: &str, stale: bool, blockers: &[Blocker], colour: bool) -> String {
+        use crate::output::ui::{facts, Glyph};
+        let linger_off = blockers.iter().any(|b| b.code == "linger_off");
+        let on_battery = blockers.iter().any(|b| b.code == "on_battery");
+        match state {
+            _ if stale => format!("{} Server is on, a version behind", Glyph::Warn.paint(colour)),
+            "serving" => format!("{} {}", Glyph::Ok.paint(colour), facts(colour, &["Server on".to_string(), "taking work from your other machines".to_string()])),
+            "stopped" => format!("{} Server stopped", Glyph::Fail.paint(colour)),
+            "off" => format!("{} Server off", Glyph::Fail.paint(colour)),
+            _ if linger_off => format!("{} Server on, until you log out", Glyph::Warn.paint(colour)),
+            _ if !self.reachable() => format!("{} Server on, not reachable from your other machines", Glyph::Warn.paint(colour)),
+            _ if on_battery => format!("{} Server on, not taking work on battery", Glyph::Warn.paint(colour)),
+            _ if !self.accepting() => format!("{} Server on, not taking work", Glyph::Warn.paint(colour)),
+            _ => format!("{} Server on", Glyph::Warn.paint(colour)),
+        }
+    }
+
+    /// The one next action, where there is one: none when the not-visible
+    /// lead said its own.
+    fn hint(&self, state: &str, stale: bool, newer: bool, lead: bool, linger_off: bool, blockers: &[Blocker]) -> Option<(String, String)> {
+        if lead {
+            None} else if stale {
+            Some((format!("Restart it on {}", self.version), "gruntas server restart".into()))
+        } else if newer {
+            Some(("Upgrade this CLI".into(), "gruntas upgrade".into()))
+        } else {
+            match state {
+                "off" => Some(("Turn it on".into(), "gruntas server install".into())),
+                "serving" => None,
+                _ => blockers.iter().find_map(|b| b.fix.clone().map(|f| (if linger_off { "Fix it, then gruntas server install".into() } else { "Fix it".to_string() }, f))),
+            }
+        }
+    }
+
     /// The human lines (CLI language D11): what is in the way of being
     /// seen, first (onboarding D15); a headline; the machine, how long it
     /// has been up, its version and when it starts, as key and value; each
@@ -332,7 +367,7 @@ impl Inputs {
 
     /// `lines`, with colour on the glyphs where the terminal has it.
     pub fn lines_in(&self, colour: bool) -> Vec<String> {
-        use crate::output::ui::{facts, hint_lines, Block, Glyph};
+        use crate::output::ui::{hint_lines, Block, Glyph};
         let blockers = self.blockers();
         let state = self.state(&blockers);
         let mut out = Vec::new();
@@ -346,18 +381,7 @@ impl Inputs {
         // A newer server is no restart onto this older one.
         let stale = blockers.iter().any(|b| b.code == "stale_daemon") && self.daemon.as_ref().is_some_and(|d| daemon::older(&d.gruntas_version, &self.version));
         let linger_off = blockers.iter().any(|b| b.code == "linger_off");
-        let on_battery = blockers.iter().any(|b| b.code == "on_battery");
-        out.push(match state {
-            _ if stale => format!("{} Server is on, a version behind", Glyph::Warn.paint(colour)),
-            "serving" => format!("{} {}", Glyph::Ok.paint(colour), facts(colour, &["Server on".to_string(), "taking work from your other machines".to_string()])),
-            "stopped" => format!("{} Server stopped", Glyph::Fail.paint(colour)),
-            "off" => format!("{} Server off", Glyph::Fail.paint(colour)),
-            _ if linger_off => format!("{} Server on, until you log out", Glyph::Warn.paint(colour)),
-            _ if !self.reachable() => format!("{} Server on, not reachable from your other machines", Glyph::Warn.paint(colour)),
-            _ if on_battery => format!("{} Server on, not taking work on battery", Glyph::Warn.paint(colour)),
-            _ if !self.accepting() => format!("{} Server on, not taking work", Glyph::Warn.paint(colour)),
-            _ => format!("{} Server on", Glyph::Warn.paint(colour)),
-        });
+        out.push(self.headline(state, stale, &blockers, colour));
         out.push(String::new());
         let mut kv: Vec<(String, String)> = vec![("Machine".into(), self.name.clone())];
         if let Some(d) = &self.daemon {
@@ -375,6 +399,8 @@ impl Inputs {
             match self.starts_at() {
                 Some("boot") => "at boot".into(),
                 Some(_) => "at login".into(),
+                // A systemd unit with linger off starts at login, and stops at logout.
+                None if self.installed() && self.linger == Some(false) => "at login, until you log out".into(),
                 None if self.installed() => "when its service is loaded".into(),
                 None if self.daemon.as_ref().is_some_and(|d| d.idle_exit_ms.is_none()) => "by gruntas server start, until it stops".into(),
                 None => format!("with gruntas, and stops {} idle minutes after", self.idle_minutes),
@@ -395,8 +421,13 @@ impl Inputs {
         if self.platform == service::Platform::Launchd && self.installed() {
             looks.push("A Mac that should serve after a restart needs automatic login".into());
         }
+        // A newer server than this CLI: no restart onto the older one.
+        let newer = blockers.iter().any(|b| b.code == "stale_daemon") && !stale;
+        if newer && let Some(d) = &self.daemon {
+            looks.push(format!("It runs a newer gruntas ({}) than this CLI ({})", d.gruntas_version, self.version));
+        }
         if state != "off" {
-            looks.extend(blockers.iter().filter(|b| lead.is_none_or(|l| l.code != b.code) && !(stale && b.code == "stale_daemon")).map(|b| match b.code {
+            looks.extend(blockers.iter().filter(|b| lead.is_none_or(|l| l.code != b.code) && b.code != "stale_daemon").map(|b| match b.code {
                 "on_battery" => "It takes work again on mains power".to_string(),
                 _ => crate::output::fix::capitalised(&b.message),
             }));
@@ -405,18 +436,7 @@ impl Inputs {
             out.push(String::new());
             out.extend(looks.iter().map(|l| format!("{} {l}", Glyph::Warn.paint(colour))));
         }
-        // One next action: the not-visible lead said its own.
-        let hint: Option<(String, String)> = if lead.is_some() {
-            None
-        } else if stale {
-            Some((format!("Restart it on {}", self.version), "gruntas server restart".into()))
-        } else {
-            match state {
-                "off" => Some(("Turn it on".into(), "gruntas server install".into())),
-                "serving" => None,
-                _ => blockers.iter().filter(|b| lead.is_none_or(|l| l.code != b.code)).find_map(|b| b.fix.clone().map(|f| (if linger_off { "Fix it, then gruntas server install".into() } else { "Fix it".to_string() }, f))),
-            }
-        };
+        let hint = self.hint(state, stale, newer, lead.is_some(), linger_off, &blockers);
         if let Some((label, cmd)) = hint {
             out.push(String::new());
             out.extend(hint_lines(colour, &label, &cmd));
@@ -692,7 +712,9 @@ pub(super) fn restart(ctx: &mut Ctx) -> Result<(), Error> {
     let running = || -> Result<Vec<String>, Error> { Ok(daemon::status(env, super::VERSION).map_err(engine)?.map(|d| d.sessions.iter().filter(|s| s.running).map(|s| s.session_id.clone()).collect()).unwrap_or_default()) };
     // From inside a turn the server runs, the wait would be for itself.
     let mine: Vec<String> = ["GRUNTAS_SESSION", "CLAUDE_CODE_SESSION_ID"].iter().map(|k| ctx.env(k)).filter(|v| !v.is_empty()).collect();
-    if running()?.iter().any(|s| mine.contains(s)) {
+    let server_pid = daemon::status(env, super::VERSION).ok().flatten().map(|d| d.pid);
+    let under_it = server_pid.is_some_and(|pid| ancestors().contains(&pid));
+    if under_it || running()?.iter().any(|s| mine.contains(s)) {
         return Err(crate::output::problem::Problem::new("restart_from_a_turn", "Can't restart the server from inside a turn it runs").why("The restart would wait for this turn to end").fix("Run it from a terminal", "gruntas server restart").into());
     }
     // Wait, then stop; a turn that started in between: wait again. A
@@ -723,6 +745,24 @@ pub(super) fn restart(ctx: &mut Ctx) -> Result<(), Error> {
         let _ = writeln!(ctx.io.stdout, "{} Its service runs another gruntas than this one: gruntas server install points it here", crate::output::ui::Glyph::Warn.paint(ctx.colour));
     }
     Ok(())
+}
+
+/// This process's parents, up to init: whether it runs under the server
+/// (a turn the server runs), read with `ps`.
+fn ancestors() -> Vec<u32> {
+    let mut out = Vec::new();
+    let mut pid = std::process::id();
+    for _ in 0..64 {
+        let Ok(o) = std::process::Command::new("ps").args(["-o", "ppid=", "-p", &pid.to_string()]).output() else { break };
+        match String::from_utf8_lossy(&o.stdout).trim().parse::<u32>() {
+            Ok(parent) if parent > 1 && !out.contains(&parent) => {
+                out.push(parent);
+                pid = parent;
+            }
+            _ => break,
+        }
+    }
+    out
 }
 
 /// Until `running` names no session: the sessions it waits for, said once
