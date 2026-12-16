@@ -130,17 +130,21 @@ function alreadyPublished(name, version) {
 // names this workflow, and the token it returns is thrown away unused.
 async function trustedPublisher(name) {
   try {
+    // As npm does: the audience names the registry's host, and a call that
+    // hangs counts as a refusal rather than holding the release job open.
+    const registry = process.env.NPM_CONFIG_REGISTRY || "https://registry.npmjs.org/";
+    const signal = AbortSignal.timeout(30_000);
     const request = new URL(process.env.ACTIONS_ID_TOKEN_REQUEST_URL);
-    request.searchParams.set("audience", "npm:registry.npmjs.org");
+    request.searchParams.set("audience", "npm:" + new URL(registry).hostname);
     const id = await fetch(request, {
       headers: { Authorization: "Bearer " + process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN },
+      signal,
     });
     if (!id.ok) return false;
     const { value } = await id.json();
-    const registry = process.env.NPM_CONFIG_REGISTRY || "https://registry.npmjs.org/";
     const exchange = await fetch(
-      new URL("-/npm/v1/oidc/token/exchange/package/" + name.replace("/", "%2f"), registry),
-      { method: "POST", headers: { Authorization: "Bearer " + value } },
+      new URL("/-/npm/v1/oidc/token/exchange/package/" + name.replace("/", "%2f"), registry),
+      { method: "POST", headers: { Authorization: "Bearer " + value }, signal },
     );
     return exchange.ok;
   } catch {

@@ -175,17 +175,19 @@ test("a re-run of a half-published release publishes only the packages npm lacks
 
 // GitHub's OIDC token endpoint and npm's token exchange in one: the exchange
 // succeeds for the packages in `trusted` only, as npm's does for packages whose
-// trusted publisher names the workflow.
+// trusted publisher names the workflow. Its audience is the registry's host,
+// here 127.0.0.1.
 async function fakeOidc(trusted) {
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, "http://x");
     if (url.pathname === "/token") {
-      const ok = url.searchParams.get("audience") === "npm:registry.npmjs.org" &&
+      const ok = url.searchParams.get("audience") === "npm:127.0.0.1" &&
         req.headers.authorization === "Bearer request-token";
       res.writeHead(ok ? 200 : 403).end(JSON.stringify({ value: "id-token" }));
       return;
     }
-    const name = decodeURIComponent(url.pathname.replace("/-/npm/v1/oidc/token/exchange/package/", ""));
+    // npm's escaped form, @scope%2fname: an unescaped slash matches nothing.
+    const name = url.pathname.replace("/-/npm/v1/oidc/token/exchange/package/", "").replace("%2f", "/");
     const ok = req.method === "POST" && req.headers.authorization === "Bearer id-token" && trusted.includes(name);
     res.writeHead(ok ? 201 : 404).end(JSON.stringify({ token: "short-lived" }));
   });
