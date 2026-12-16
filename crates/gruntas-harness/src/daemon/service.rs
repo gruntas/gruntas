@@ -207,6 +207,107 @@ fn words(v: &[&str]) -> Vec<String> {
     v.iter().map(|x| x.to_string()).collect()
 }
 
+/// What `allowed` guards: the service managers, whose label (`LABEL`,
+/// `UNIT`) is one per user account whatever `HOME` a gruntas runs with,
+/// and the account's linger and crontab, which the ladder's rungs change.
+const MANAGERS: [&str; 4] = ["launchctl", "systemctl", "loginctl", "crontab"];
+
+/// Where a system's own programs live; a program found anywhere else is a
+/// stand-in (a test's fake), which may be told anything.
+const SYSTEM_DIRS: [&str; 11] = ["/bin/", "/sbin/", "/usr/", "/lib/", "/lib64/", "/nix/", "/run/current-system/", "/System/", "/opt/", "/snap/", "/etc/"];
+
+/// A service manager command run for its output, with no input, once
+/// `allowed` lets it; refused, it is an error that says why. The program
+/// run is the one `allowed` looked at.
+pub fn output(argv: &[String], env: &dyn Fn(&str) -> String) -> std::io::Result<std::process::Output> {
+    let program = allowed(argv, env).map_err(std::io::Error::other)?;
+    std::process::Command::new(program).args(&argv[1..]).stdin(std::process::Stdio::null()).output()
+}
+
+/// Whether this gruntas may run `argv`, and the program to run: the real
+/// service manager only from the account's own home. Its agent or unit
+/// is the account's one (`gui/<uid>/com.gruntas.host`,
+/// `gruntas-host.service`), so a gruntas on any other `HOME` (a test's
+/// scratch home), or a debug build on another `GRUNTAS_HOME`, that told
+/// it to boot out or bootstrap would stop the person's own server, or
+/// replace it with its own. A stand-in found on `PATH` before the real
+/// one is let through: tests fake the manager that way. `env` is the
+/// command's; the process's own is asked too, as the program is found on
+/// its `PATH`.
+pub fn allowed(argv: &[String], env: &dyn Fn(&str) -> String) -> Result<PathBuf, String> {
+    let Some(program) = argv.first() else { return Err("nothing to run".into()) };
+    // `sudo` runs the command it names (the ladder's `sudo -n loginctl
+    // enable-linger`) from its own secure path: guarded as that command,
+    // judged by where `sudo` itself is found.
+    let named = if program == "sudo" { argv[1..].iter().find(|a| !a.starts_with('-')).unwrap_or(program) } else { program };
+    if !MANAGERS.contains(&named.as_str()) {
+        return Ok(PathBuf::from(program));
+    }
+    // An unset PATH is searched as execvp searches it.
+    let path = std::env::var_os("PATH").map_or_else(|| "/usr/bin:/bin:/usr/sbin:/sbin".to_string(), |p| p.to_string_lossy().into_owned());
+    let Some(found) = on_path(program, &path) else { return Ok(PathBuf::from(program)) };
+    let process = |k: &str| std::env::var(k).unwrap_or_default();
+    let account = account_home();
+    let debug = cfg!(debug_assertions);
+    [env, &process as &dyn Fn(&str) -> String]
+        .into_iter()
+        .try_for_each(|e| foreign(&found, &e("HOME"), &e("GRUNTAS_HOME"), account.as_deref(), debug).map_or(Ok(()), Err))
+        .map(|()| found)
+        .map_err(|why| format!("refused: {why}"))
+}
+
+/// Why the real service manager at `found` is not this gruntas's to
+/// command, if it is not: `home` (and in a debug build `gruntas_home`)
+/// is not `account`'s. None when `found` is a stand-in, or when nothing
+/// says the home is another's (no account home known, no `HOME`).
+pub fn foreign(found: &Path, home: &str, gruntas_home: &str, account: Option<&Path>, debug: bool) -> Option<String> {
+    let real = std::fs::canonicalize(found).unwrap_or_else(|_| found.to_path_buf());
+    let real = real.to_string_lossy();
+    if !SYSTEM_DIRS.iter().any(|d| real.starts_with(d)) {
+        return None;
+    }
+    let account = account?;
+    if !home.is_empty() && !same(Path::new(home), account) {
+        return Some(format!("this gruntas runs on another home ({home}) than the account's ({}), and the service is the account's own", account.display()));
+    }
+    if debug && !gruntas_home.is_empty() && !same(Path::new(gruntas_home), &account.join(".gruntas")) {
+        return Some(format!("this test build runs on another gruntas home ({gruntas_home}) than the account's, and the service is the account's own"));
+    }
+    None
+}
+
+/// The same directory: both resolved when they exist, else as written.
+fn same(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a.components().eq(b.components()),
+    }
+}
+
+/// `program`'s first file on `path`'s absolute entries.
+fn on_path(program: &str, path: &str) -> Option<PathBuf> {
+    if program.contains('/') {
+        return Some(PathBuf::from(program));
+    }
+    path.split(':').filter(|d| Path::new(d).is_absolute()).map(|d| Path::new(d).join(program)).find(|p| p.is_file())
+}
+
+/// This account's home, as the system's user database has it (not `HOME`).
+fn account_home() -> Option<PathBuf> {
+    // SAFETY: getpwuid_r writes only into `pw`, `buf` and `out`, all valid
+    // for its call; `buf` outlives every read of what `pw` points into.
+    unsafe {
+        let mut pw: libc::passwd = std::mem::zeroed();
+        let mut buf = vec![0 as libc::c_char; 16 * 1024];
+        let mut out: *mut libc::passwd = std::ptr::null_mut();
+        if libc::getpwuid_r(libc::getuid(), &mut pw, buf.as_mut_ptr(), buf.len(), &mut out) != 0 || out.is_null() || pw.pw_dir.is_null() {
+            return None;
+        }
+        let dir = std::ffi::CStr::from_ptr(pw.pw_dir).to_string_lossy().into_owned();
+        (!dir.is_empty()).then(|| PathBuf::from(dir))
+    }
+}
+
 /// The command that stops the running service through its manager, as the
 /// person's `gruntas server stop` does once its daemon has exited (D16):
 /// the service restarts after any exit it was not told of (`Restart=always`,
@@ -633,6 +734,52 @@ mod tests {
         assert_eq!(register(Platform::Systemd, plist, 501), [words(&["systemctl", "--user", "daemon-reload"]), words(&["systemctl", "--user", "enable", "--now", UNIT])]);
         assert_eq!(active(Platform::Systemd, 501), ["systemctl", "--user", "is-active", "gruntas-host.service"]);
         assert_eq!(enabled(Platform::Systemd, 501), ["systemctl", "--user", "is-enabled", "gruntas-host.service"]);
+    }
+
+    /// A22: the account's service manager is commanded only from the
+    /// account's own home. A gruntas on a scratch `HOME` (a test's), or a
+    /// debug build on a scratch `GRUNTAS_HOME`, is refused the real
+    /// `launchctl` or `systemctl`, which would boot out the person's own
+    /// agent; a stand-in found first on `PATH` (a test's fake) is not.
+    #[test]
+    fn a22_only_the_accounts_own_home_commands_its_service_manager() {
+        let account = Path::new("/Users/ada");
+        let real = Path::new("/bin/launchctl");
+        assert_eq!(foreign(real, "/Users/ada", "", Some(account), true), None);
+        assert_eq!(foreign(real, "/Users/ada/", "/Users/ada/.gruntas", Some(account), true), None);
+        let scratch = foreign(real, "/tmp/enrol-pipe/desktop", "", Some(account), false).expect("a scratch HOME is refused");
+        assert!(scratch.contains("/tmp/enrol-pipe/desktop") && scratch.contains("/Users/ada"), "{scratch}");
+        assert!(foreign(Path::new("/usr/bin/systemctl"), "/tmp/x", "", Some(account), false).is_some());
+        // A debug build on another gruntas home; a release's person may keep theirs elsewhere.
+        assert!(foreign(real, "/Users/ada", "/tmp/x/.gruntas", Some(account), true).is_some());
+        assert_eq!(foreign(real, "/Users/ada", "/data/gruntas", Some(account), false), None);
+        // A test's fake, wherever its home is.
+        let dir = std::env::temp_dir().join(format!("gruntas-service-guard-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = dir.join("launchctl");
+        std::fs::write(&fake, "#!/bin/sh\n").unwrap();
+        assert_eq!(foreign(&fake, "/tmp/x", "/tmp/x/.gruntas", Some(account), true), None);
+        // A link to a system program is that program.
+        let link = dir.join("systemctl");
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink("/usr/bin/true", &link).unwrap();
+        assert!(foreign(&link, "/tmp/x", "", Some(account), false).is_some());
+        // Nothing says the home is another's: no account home, no HOME.
+        assert_eq!(foreign(real, "/tmp/x", "", None, true), None);
+        assert_eq!(foreign(real, "", "", Some(account), false), None);
+        // Found on PATH as the system finds it.
+        assert_eq!(on_path("launchctl", &format!("rel:{}", dir.display())), Some(fake.clone()));
+        assert_eq!(on_path("nothing-here", &dir.display().to_string()), None);
+        // What it does not guard runs as named.
+        let scratch_env = |k: &str| if k == "HOME" { "/tmp/x".to_string() } else { String::new() };
+        assert_eq!(allowed(&words(&["sudo", "-n", "true"]), &scratch_env), Ok(PathBuf::from("sudo")));
+        // What `sudo` runs for the ladder is guarded as itself, where this
+        // machine's `sudo` is the real one and its account has a home.
+        let sudo = on_path("sudo", &std::env::var("PATH").unwrap_or_default());
+        if sudo.is_some_and(|s| foreign(&s, "/tmp/x", "", account_home().as_deref(), false).is_some()) {
+            assert!(allowed(&sudo_linger("ada"), &scratch_env).is_err());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn argv(steps: &[Step]) -> Vec<String> {

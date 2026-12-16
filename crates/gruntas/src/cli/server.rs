@@ -801,7 +801,7 @@ fn wait_for_turns(mut running: impl FnMut() -> Vec<String>, said: &mut dyn FnMut
 /// manager has not loaded is registered again (R-ONB2-2), since a start
 /// by name cannot start it.
 fn start_service(ctx: &mut Ctx, platform: service::Platform, quiet: bool) -> Result<(), Error> {
-    if !super::server_on::loaded() {
+    if !super::server_on::loaded(ctx) {
         if ctx.format == Format::Human && !quiet {
             let _ = writeln!(ctx.io.stdout, "The service was not loaded: registering it again");
         }
@@ -811,7 +811,8 @@ fn start_service(ctx: &mut Ctx, platform: service::Platform, quiet: bool) -> Res
     } else {
         // SAFETY: getuid has no preconditions and cannot fail.
         let uid = unsafe { libc::getuid() };
-        let run = |c: &[String]| std::process::Command::new(&c[0]).args(&c[1..]).stdin(std::process::Stdio::null()).output();
+        let env = ctx.io.env;
+        let run = |c: &[String]| service::output(c, env);
         let mut c = service::start(platform, uid);
         if ctx.format == Format::Human && !quiet {
             let _ = writeln!(ctx.io.stdout, "$ {}", c.join(" "));

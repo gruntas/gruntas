@@ -890,7 +890,7 @@ fn fix(ctx: &mut Ctx) -> Repairs {
         // `@reboot` line's), started again the same way. One started on
         // demand is started again by the next command, as it was.
         let crashed = state.as_ref().is_some_and(|s| s.crashed(daemon::registry::alive));
-        let stays = super::host::detached_on() || super::server_on::edge(ctx).is_some();
+        let stays = super::host::detached_on(ctx.io.env) || super::server_on::edge(ctx).is_some();
         let on_demand = !stays || running.as_ref().is_some_and(|d| d.mode.as_deref() == Some("on_demand"));
         if mismatched {
             r.left.push("The server runs an older gruntas this one cannot reach; it runs this one once it next exits".into());
@@ -927,13 +927,13 @@ fn fix(ctx: &mut Ctx) -> Repairs {
         r.left.push(format!("The service runs {} (gruntas {v}), so it was not pointed at this one", named.display()));
     }
     let old = other.is_none() && outdated(&text, &exe);
-    let unloaded = !super::server_on::loaded();
+    let unloaded = !super::server_on::loaded(ctx);
     if running.is_some() && stale.is_none() && !silent && !old && !unloaded {
         return r;
     }
     if mismatched {
         // SAFETY: getuid has no preconditions and cannot fail.
-        let _ = super::host::ran(&service::stop(platform, unsafe { libc::getuid() }));
+        let _ = super::host::ran(ctx.io.env, &service::stop(platform, unsafe { libc::getuid() }));
         // One the service did not start (on demand, detached) outlives
         // that: the pid its record names, which runs no turn (above).
         if let Some(pid) = state.as_ref().and_then(|s| s.pid).filter(|p| daemon::registry::alive(*p))
@@ -957,7 +957,7 @@ fn fix(ctx: &mut Ctx) -> Repairs {
     let up = match other {
         Some(_) if unloaded => super::server_on::register(ctx),
         // SAFETY: getuid has no preconditions and cannot fail.
-        Some(_) if !super::host::ran(&service::start(platform, unsafe { libc::getuid() })) => Err(gruntas_api::fail("service_failed", "its service manager did not start it")),
+        Some(_) if !super::host::ran(ctx.io.env, &service::start(platform, unsafe { libc::getuid() })) => Err(gruntas_api::fail("service_failed", "its service manager did not start it")),
         Some(_) => Ok(()),
         None => super::server_on::bring_up(ctx, login),
     };
