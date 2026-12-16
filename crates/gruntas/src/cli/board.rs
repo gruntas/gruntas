@@ -391,10 +391,13 @@ mod tests {
         let v = view(two_machines());
         let status = |detail| [vec!["$ gruntas status".to_string()], super::super::agents::screen_lines(&v, 2, None, &[], true, None, detail, false)].concat();
         golden("list-status", &status(false));
+        golden("list-status.colour", &[vec!["$ gruntas status".to_string()], super::super::agents::screen_lines(&v, 2, None, &[], true, None, false, true)].concat());
         golden("list-status-detail", &[vec!["$ gruntas status --detail".to_string()], super::super::agents::screen_lines(&v, 2, None, &[], true, None, true, false)].concat());
         let groups = super::super::help::group_lines(&super::super::catalog::catalog("dev"), false);
         let bare = |view: Option<(&View, usize)>| [vec!["$ gruntas".to_string()], super::super::first_run::bare_lines(&[], "primevise-arch", true, &[], view, true, &groups, false)].concat();
         golden("help-bare-needs-you", &bare(Some((&v, 3))));
+        let groups_c = super::super::help::group_lines(&super::super::catalog::catalog("dev"), true);
+        golden("help-bare-needs-you.colour", &[vec!["$ gruntas".to_string()], super::super::first_run::bare_lines(&[], "primevise-arch", true, &[], Some((&v, 3)), true, &groups_c, true)].concat());
         let calm = view(vec![s("w1", "storefront", "add stripe webhooks", 60)]);
         golden("help-bare-nothing-needs-you", &bare(Some((&calm, 3))));
         golden("help-bare-before-setup", &[vec!["$ gruntas".to_string()], super::super::first_run::before_setup(false)].concat());

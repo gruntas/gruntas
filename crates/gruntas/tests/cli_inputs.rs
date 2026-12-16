@@ -200,3 +200,46 @@ fn r_cli_4_a_session_access_question_is_refused_off_a_terminal_as_today() {
     let (ok, out, _) = off_terminal(&["person"], &[("GRUNTAS_TEST_UNATTENDED_DEVICE_APPROVAL", "1"), ("GRUNTAS_TEST_ANSWERS", "y")]);
     assert!(ok && out.contains("true"), "{out}");
 }
+
+/// The screen as a person sees it, trailing spaces trimmed, without the
+/// debug command's own `answer:` line.
+fn shown(t: &pty::Pty) -> String {
+    let lines: Vec<String> = t.screen().lines().map(|l| l.trim_end().to_string()).filter(|l| !l.is_empty() && !l.starts_with("answer:")).collect();
+    lines.join("\n") + "\n"
+}
+
+/// Held to its golden screen, which `GRUNTAS_BLESS=1` rewrites.
+fn golden(name: &str, text: &str) {
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/screens").join(format!("{name}.txt"));
+    if std::env::var_os("GRUNTAS_BLESS").is_some() {
+        std::fs::write(&file, text).unwrap();
+    }
+    assert_eq!(text, std::fs::read_to_string(&file).unwrap_or_default(), "{name} changed (GRUNTAS_BLESS=1 rewrites it)");
+}
+
+/// R-CLI-3, L16: the mockup's inputs, asked, answered and cancelled, and
+/// with no terminal, as goldens the lint holds.
+#[test]
+fn r_cli_3_the_three_inputs_as_goldens() {
+    let mut t = asked("text", "? Name this machine [elvinas-mbp]:");
+    golden("input-text-asked", &shown(&t));
+    t.write(b"studio\r");
+    assert_eq!(ends(&mut t), Some(0));
+    golden("input-text-answered", &shown(&t));
+
+    let mut t = asked("no", "[y/N]");
+    golden("input-yes-no-asked", &shown(&t));
+    t.write(b"\x03");
+    let _ = ends(&mut t);
+    golden("error-input-cancelled", &shown(&t));
+
+    let mut t = asked("pick", "Type to filter");
+    std::thread::sleep(Duration::from_millis(200));
+    golden("input-pick-asked", &shown(&t));
+    t.write(b"\r");
+    let _ = ends(&mut t);
+
+    // No terminal, as a person would read it.
+    let out = gruntas(&["pick", "--format", "human"]).stdin(Stdio::null()).output().unwrap();
+    golden("error-input-no-terminal", &format!("$ gruntas __input pick\n{}", String::from_utf8_lossy(&out.stderr).replace(" --format human", "")));
+}

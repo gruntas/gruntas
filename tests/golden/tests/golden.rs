@@ -193,7 +193,9 @@ fn run_case(case: &Path, n: usize, bins: &Bins) -> String {
     // Under /tmp rather than $TMPDIR, and with no dash in the name: Cursor
     // spells a project path with `/` as `-` and decodes it back, so a dash
     // anywhere in the scratch path would make a fixture decode to nowhere.
-    let scratch = PathBuf::from("/tmp").join(format!("gruntasgolden{}x{n}", std::process::id()));
+    // Of one length whatever the pid: a screen that cuts a line to its
+    // width cuts it before the path is masked, at the same place each run.
+    let scratch = PathBuf::from("/tmp").join(format!("gruntasgolden{:010}x{n:04}", std::process::id()));
     let _ = fs::remove_dir_all(&scratch);
     // Canonical, so a path the binary resolves (macOS puts temp under a
     // /var -> /private/var link) still masks.

@@ -80,6 +80,17 @@ breaking changes may affect it without notice.
 
 ### Changed
 
+- **For agents: the terminal decides, and a question is data.** Piped,
+  most commands answer in JSON, and with stdin or stderr not a terminal no
+  prompt shows; an agent changes no format. A question it needs answered
+  fails `needs_answer`, with the question and the flag that answers it:
+  `gruntas machines add` with no address, from an attended agent, now asks
+  for one. Every error carries
+  `message` and `fix_command`. **`fix` values changed**: for a rewritten
+  error `fix` holds its command when there is one, and some other error
+  and doctor texts lost their em dashes and backticks. `gruntas help
+  agents`, the plugin's skill and the README describe the contract.
+
 - **`gruntas machines` is a table.** One row per machine: name, sessions,
   load, free memory and accounts, a ✓ or ! before each and `*` for this
   one, with a line under the table for anything to look at (offline,

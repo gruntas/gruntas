@@ -240,6 +240,7 @@ mod tests {
         let mut three = fleet();
         three.remove(2);
         golden("list-machines", &[vec!["$ gruntas machines".to_string()], table_lines(&three, 3, false)].concat());
+        golden("list-machines.colour", &[vec!["$ gruntas machines".to_string()], table_lines(&three, 3, true)].concat());
         let mut one = three.remove(1);
         one.detail = vec![
             ("Name".into(), "mbp-m3".into()),
@@ -253,5 +254,6 @@ mod tests {
             ("Hosts".into(), "28 sessions".into()),
         ];
         golden("list-machines-show", &[vec!["$ gruntas machines show mbp-m3".to_string()], show_lines(&one, false)].concat());
+        golden("list-machines-show.colour", &[vec!["$ gruntas machines show mbp-m3".to_string()], show_lines(&one, true)].concat());
     }
 }

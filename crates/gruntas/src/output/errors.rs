@@ -143,6 +143,18 @@ mod tests {
     use super::*;
     use crate::output::{error, screen, Format};
 
+    /// R-CLI-1, L16: an error in four parts, in colour; its twin without is
+    /// the binary's own (`error-not-signed-in`, in tests/cli_screens.rs).
+    #[test]
+    fn r_cli_1_an_error_in_colour_as_a_golden() {
+        let text = format!("$ gruntas whoami\n{}\n", error(&not_signed_in("There is no key to check"), Format::Human, false, true));
+        let file = std::path::PathBuf::from(format!("{}/tests/fixtures/screens/error-not-signed-in.colour.txt", env!("CARGO_MANIFEST_DIR")));
+        if std::env::var_os("GRUNTAS_BLESS").is_some() {
+            std::fs::write(&file, &text).unwrap();
+        }
+        assert_eq!(text, std::fs::read_to_string(&file).unwrap_or_default(), "error-not-signed-in.colour changed (GRUNTAS_BLESS=1 rewrites it)");
+    }
+
     /// R-CLI-2, L03: the common errors' screens pass the lint, carry no
     /// code, and keep `fix` in JSON.
     #[test]

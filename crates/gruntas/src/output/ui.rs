@@ -505,4 +505,28 @@ mod tests {
         assert_eq!(counts(false, 3, 0), "3 machines");
         assert_eq!(counts(true, 4, 3), "4 machines \x1b[2m·\x1b[0m 3 clients");
     }
+
+    /// R-CLI-1, L16: the language's legend, the mockup's first screen, with
+    /// and without colour.
+    #[test]
+    fn r_cli_1_the_legend_as_goldens() {
+        let legend = |colour: bool| -> String {
+            let mut lines = vec![
+                format!("{} True right now", Glyph::Ok.paint(colour)),
+                format!("{} Failed, you must act", Glyph::Fail.paint(colour)),
+                format!("{} Works, look at it", Glyph::Warn.paint(colour)),
+                format!("{} A question waiting for you", Glyph::Ask.paint(colour)),
+                format!("{} Separates facts on one line", dot(colour)),
+            ];
+            lines.extend(hint_lines(colour, "The one next action, its command alone below it", "gruntas doctor --fix"));
+            lines.join("\n") + "\n"
+        };
+        for (name, colour) in [("legend", false), ("legend.colour", true)] {
+            let file = std::path::PathBuf::from(format!("{}/tests/fixtures/screens/{name}.txt", env!("CARGO_MANIFEST_DIR")));
+            if std::env::var_os("GRUNTAS_BLESS").is_some() {
+                std::fs::write(&file, legend(colour)).unwrap();
+            }
+            assert_eq!(legend(colour), std::fs::read_to_string(&file).unwrap_or_default(), "{name} changed (GRUNTAS_BLESS=1 rewrites it)");
+        }
+    }
 }

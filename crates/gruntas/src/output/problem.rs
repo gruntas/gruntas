@@ -302,6 +302,14 @@ fn question_from(v: &Value) -> Option<Question> {
 /// The command line that answers with a flag: `--account claude:herder`,
 /// `--yes` for a yes.
 fn flag_with(flag: &str, kind: QuestionKind, value: &str) -> String {
+    // A positional (`<host>`): the value in its place, or the token itself.
+    if flag.starts_with('<') {
+        return match value {
+            v if v.starts_with('<') => flag.to_string(),
+            v if v.contains(' ') => format!("\"{v}\""),
+            v => v.to_string(),
+        };
+    }
     match kind {
         QuestionKind::Boolean => flag.to_string(),
         _ if value.contains(' ') => format!("{flag} \"{value}\""),
@@ -401,6 +409,11 @@ mod tests {
         assert_eq!(b["fix_command"], "gruntas run claude --account claude:herder");
         // A yes/no is answered by the flag alone.
         assert_eq!(Problem::needs_answer(Question::yes_no("go", "Go?").flag("--yes"), "gruntas server install").fix_command(), Some("gruntas server install --yes"));
+        // A positional: the value in its place, quoted with a space, or the
+        // usage token when there is none.
+        assert_eq!(Problem::needs_answer(Question::text("host", "Which?").flag("<host>"), "gruntas machines add").fix.map(|f| f.1), Some("gruntas machines add <host>".to_string()));
+        assert_eq!(Problem::needs_answer(Question::text("host", "Which?").default("box").flag("<host>"), "gruntas machines add").fix_command(), Some("gruntas machines add box"));
+        assert_eq!(Problem::needs_answer(Question::text("n", "Which?").default("my box").flag("<name>"), "gruntas x").fix_command(), Some("gruntas x \"my box\""));
         // A person-only question names no flag.
         let person = Problem::needs_answer(Question::yes_no("kit", "Saved the 12 words?").person_only(), "gruntas setup");
         assert_eq!(person.fix_command(), None);
