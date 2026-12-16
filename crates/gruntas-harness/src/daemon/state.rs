@@ -137,6 +137,12 @@ pub struct Account {
     /// The config home whose login it is, for one that has one: a shell
     /// with another (`CLAUDE_CONFIG_DIR`) reads another login.
     pub home: Option<String>,
+    /// Its readiness report's kind: `claude-code`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub kind: String,
+    /// It is at a usage limit that had not reset when it was read.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub limited: bool,
 }
 
 /// A refused announcement: the registry's or the keys' code, and its words.
@@ -361,7 +367,7 @@ mod tests {
         s.started(4242, "2026.12.27", true, 1_000);
         s.refused("unauthorized", "the registry refused this key", 2_000);
         s.accounts_changed(2_400);
-        s.accounts_read(vec![Account { name: "claude".into(), ready: true, state: "ready".into(), home: Some("/u/.claude".into()) }], 2_500, Some(2_400));
+        s.accounts_read(vec![Account { name: "claude".into(), ready: true, state: "ready".into(), home: Some("/u/.claude".into()), ..Default::default() }], 2_500, Some(2_400));
         s.off = Some(Off::Declined);
         s.restarts = vec![3_000];
         s.manager_stopped = true;
@@ -447,7 +453,7 @@ mod tests {
     /// A14: the accounts are the answering daemon's own, and fresh.
     #[test]
     fn a14_the_accounts_are_this_daemons_and_fresh() {
-        let claude = || vec![Account { name: "claude".into(), ready: true, state: "ready".into(), home: None }];
+        let claude = || vec![Account { name: "claude".into(), ready: true, state: "ready".into(), home: None, ..Default::default() }];
         let mut s = ServerState::default();
         s.started(7, "v", true, 1_000);
         assert_eq!(s.accounts_seen(7, 1_000), None, "none read yet");

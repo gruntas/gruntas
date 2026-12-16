@@ -49,6 +49,8 @@ mod rename;
 #[cfg(all(feature = "harness", unix))]
 mod wake;
 #[cfg(all(feature = "harness", unix))]
+mod ready;
+#[cfg(all(feature = "harness", unix))]
 mod god;
 #[cfg(all(feature = "harness", unix))]
 mod host;

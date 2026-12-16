@@ -132,6 +132,29 @@ pub fn hosts(listed: &[Listed], announced: &[Announced], chain: &Chain, me: &str
     out
 }
 
+/// Whether a machine can take work at `now_ms` (Onboarding A15), as its own
+/// server announces it: none when it can, else why not — `not_running`,
+/// `asleep`, `accept_off` or `on_battery` (`NotAccepting::code`),
+/// `no_account` or `usage_limit`. About the machine alone: whether it fits a
+/// repository is `fix`'s to say.
+pub fn unready(a: Option<&Announcement>, online: bool, now_ms: i64) -> Option<&'static str> {
+    let Some(a) = a else { return Some("not_running") };
+    if a.asleep {
+        return Some("asleep");
+    }
+    if !online {
+        return Some("not_running");
+    }
+    if let Some(why) = a.not_accepting() {
+        return Some(why.code());
+    }
+    let mut ready = a.instances.iter().filter(|i| i.ready).peekable();
+    if ready.peek().is_none() {
+        return Some("no_account");
+    }
+    ready.all(|i| i.limited(now_ms)).then_some("usage_limit")
+}
+
 /// What a machine on battery says in place of a fix (R-SRV-9): nothing
 /// to run, never `accept on`.
 pub const ON_BATTERY: &str = "on battery — it takes work again on mains power";
@@ -168,7 +191,7 @@ pub fn fix(a: &Announcement, origin: &str, clone_url: &str) -> Option<String> {
 /// URL loses its whole userinfo, an ssh one (`ssh://`, `git+ssh://`) keeps
 /// the user alone (`git@`), which names no secret. A scp-style
 /// `git@host:path` has only that user and stays as it is.
-fn without_credentials(url: &str) -> String {
+pub(super) fn without_credentials(url: &str) -> String {
     let url = url.split(['?', '#']).next().unwrap_or_default();
     let Some((scheme, rest)) = url.split_once("://") else { return url.to_string() };
     let (authority, path) = rest.split_once('/').map_or((rest, ""), |(a, p)| (a, p));
@@ -201,6 +224,34 @@ mod tests {
         assert_eq!(fix(&battery, origin, url).as_deref(), Some("on battery — it takes work again on mains power"));
         let signed_out = Announcement { instances: vec![AnnouncedInstance { ready: false, state: "loggedOut".into(), fix: Some("run claude /login".into()), ..ready }], ..a };
         assert!(fix(&signed_out, origin, url).unwrap().contains("claude /login"));
+    }
+
+    /// A15: ready is a signed-in account, not at its limit, on a machine
+    /// that is there and takes work.
+    #[test]
+    fn a15_a_machine_is_ready_with_a_signed_in_account_that_has_room() {
+        use crate::protocol::LimitState;
+        use gruntas_client::presence::{AnnouncedInstance, AnnouncedWindow};
+        let window = |status, resets_at_ms| AnnouncedWindow { window: "five_hour".into(), status, used_percent: None, resets_at_ms, seen_at_ms: 0 };
+        let claude = AnnouncedInstance { name: "claude".into(), kind: "claude".into(), ready: true, state: "ready".into(), fix: None, models: Vec::new(), limit: None, login: None, windows: vec![window(LimitState::Warning, None)] };
+        let out = AnnouncedInstance { ready: false, state: "not_signed_in".into(), ..claude.clone() };
+        let spent = AnnouncedInstance { windows: vec![window(LimitState::Limited, Some(100))], ..claude.clone() };
+        let with = |instances: Vec<AnnouncedInstance>| Announcement { instances, accepting: true, ..Default::default() };
+        let of = |a: &Announcement| unready(Some(a), true, 50);
+        assert_eq!(of(&with(vec![out.clone(), claude.clone()])), None);
+        assert_eq!(of(&with(vec![])), Some("no_account"));
+        assert_eq!(of(&with(vec![out])), Some("no_account"));
+        assert_eq!(of(&with(vec![spent.clone()])), Some("usage_limit"));
+        assert_eq!(of(&with(vec![spent.clone(), claude.clone()])), None, "another account has room");
+        assert_eq!(unready(Some(&with(vec![spent])), true, 100), None, "reset since");
+        let ok = with(vec![claude]);
+        assert_eq!(unready(None, false, 50), Some("not_running"));
+        assert_eq!(unready(Some(&ok), false, 50), Some("not_running"));
+        assert_eq!(of(&Announcement { accepting: false, ..ok.clone() }), Some("accept_off"));
+        assert_eq!(of(&Announcement { accepting: false, not_accepting_reason: Some(NotAccepting::OnBattery), ..ok.clone() }), Some("on_battery"));
+        assert_eq!(unready(Some(&Announcement { asleep: true, ..ok.clone() }), false, 50), Some("asleep"));
+        // What it can't fetch never makes it unready.
+        assert_eq!(of(&Announcement { cant_fetch: vec!["github.com/acme/app".into()], ..ok }), None);
     }
 
     /// The fix names no secret, in any way a URL carries one, and a machine

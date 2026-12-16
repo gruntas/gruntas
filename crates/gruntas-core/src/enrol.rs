@@ -19,6 +19,8 @@
 //!    it from the X25519 key, and the signature covers it.
 //! 4. `confirm_code`, `payload` (`pairing_payload`'s, unchanged), `joined`
 //!    and `event` carry the rest (the client's `enrol` runs them).
+//! 5. Once joined, A → B `repositories` and B → A `ready` (A15) say what B
+//!    can do; neither is part of the trust argument, and either may be lost.
 //!
 //! A signs nothing to B: the channel is the authentication, and B checks
 //! the device list in the payload as a pairing does.
@@ -34,6 +36,7 @@
 use crate::device_chain::{confusable_names, refused_in_name, Kind};
 use crate::e2e::{self, DeviceId, DeviceKey, DevicePublic, Error, SigningKey, SigningPublic};
 use crate::pairing::{NewDevice, MAX_NAME, MAX_OS, MAX_USER_ID};
+use crate::presence::FetchFrom;
 use serde::{Deserialize, Serialize};
 
 /// What B's proof signs under.
@@ -61,6 +64,34 @@ pub enum Message {
     Payload { payload: String },
     Joined { seq: u64, name: String },
     Event { text: String },
+    /// A → B, once B joined (A15): the repositories B checks it can fetch.
+    Repositories(FetchFrom),
+    /// B → A, after its setup's events (A15): whether B can take work.
+    Ready(Ready),
+}
+
+/// Whether a machine that just joined can take work (A15), as its own
+/// server sees it: what the join's second line says.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Ready {
+    /// The harness of an account that is ready there, as shown: none while
+    /// the machine can't take work.
+    pub account: Option<String>,
+    /// Why it can't: `no_account`, `usage_limit`, `not_running` (its server),
+    /// `accept_off`, `on_battery`, `sync_off`, `config_invalid`, `older` (its server runs an
+    /// earlier gruntas) or `checking` (the server has not said yet). Empty
+    /// when it can.
+    pub reason: String,
+    /// Which command starts a server that is `not_running`: `install`,
+    /// `start`, or `status` for one that should run and does not. A word A
+    /// matches, never a command it prints.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub start: String,
+    /// `gruntas` is on the `PATH` a command run there over ssh gets.
+    pub on_path: bool,
+    /// The normalised origins it can't fetch yet: said, and never a reason.
+    pub cant_fetch: Vec<String>,
 }
 
 impl Message {

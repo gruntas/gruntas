@@ -106,6 +106,26 @@ says how to drive any command. **Error JSON's `fix` values changed:** read
   and `--json` marks it `"silent": true`. Browsers and phones are never
   listed as machines.
 
+- **Adding a machine ends with whether it can take work.** After
+  `gruntas machines add <host>`, or a join with a code, the second line is
+  "✓ Ready for work · Claude Code signed in" only when the new machine's own
+  server sees a signed-in account that isn't at its usage limit. Otherwise
+  it is `!`, why, and the one command that fixes it, such as `ssh -t
+  ada@studio gruntas connect`. Nothing is run on your accounts to check.
+- **A new machine says which of your repositories it can't fetch.** Its
+  server tries up to five of the adding machine's trusted repositories with
+  `git ls-remote`, never asking for a password, and the join and `gruntas
+  machines` say "! studio can't fetch acme/app yet" for one it is refused.
+  The join waits at most five seconds more for it, and succeeds either
+  way. It is tried again after five minutes, then ever more rarely up to once
+  a day, and whenever the server starts. Machines that reach each other over Tailscale skip the check:
+  there, a refused fetch already gets the history from the machine that
+  sent the task.
+- **`gruntas machines --json` says whether each machine can take work**:
+  `ready`, and `readyReason` when not (`not_running`, `asleep`,
+  `accept_off`, `on_battery`, `no_account` or `usage_limit`), with
+  `cantFetch` for the repositories above. `gruntas_machines` carries them too.
+
 ### Changed
 
 - **For agents: the terminal decides, and a question is data.** Piped,

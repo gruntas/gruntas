@@ -89,6 +89,19 @@ fn no_manager(ctx: &Ctx) -> bool {
     cfg!(target_os = "linux") && !on_path(ctx, "systemctl") && !on_path(ctx, "crontab")
 }
 
+/// What starts a server that does not run here (`Ready.start`): `start` one
+/// the person stopped, or with nothing to keep it on; `status` says why an
+/// installed one does not answer; else `install`.
+pub(super) fn starts_with(ctx: &Ctx) -> &'static str {
+    let stopped = gruntas_api::home::dir(ctx.io.env).ok().and_then(|h| server_state::read(&h)).is_some_and(|s| s.off == Some(server_state::Off::Stopped));
+    let installed = service::path(service::Platform::here(), ctx.io.env).is_ok_and(|p| p.is_file());
+    match (stopped || no_manager(ctx), installed) {
+        (true, _) => "start",
+        (_, true) => "status",
+        _ => "install",
+    }
+}
+
 /// Docker's and Podman's marks, and the `container` variable they and
 /// systemd-nspawn set.
 fn in_container(ctx: &Ctx) -> bool {
