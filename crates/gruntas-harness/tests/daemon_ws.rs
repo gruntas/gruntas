@@ -177,6 +177,62 @@ fn rt() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap()
 }
 
+/// A thread with nothing on it, timed as the daemon's lateness probe times
+/// its own (a 5 ms tokio sleep on a runtime of its own): how late the
+/// machine alone holds a thread, tick by tick. Where the probe cannot take
+/// off the thread's wait for a CPU (no schedstat: macOS), a runner's stall
+/// holds every thread at once, the test's own included — 120 ms at a time
+/// mid-tool on a macOS runner, with nothing on the daemon's thread to do
+/// (DC02) — and what the witness was held at that moment is the machine's,
+/// not the daemon's. Work on the daemon's thread holds that thread alone.
+struct Witness {
+    /// When each tick ended, and how late.
+    ticks: Arc<Mutex<Vec<(Instant, Duration)>>>,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Witness {
+    fn start() -> Witness {
+        const TICK: Duration = Duration::from_millis(5);
+        let (ticks, stop) = (Arc::<Mutex<Vec<(Instant, Duration)>>>::default(), Arc::<std::sync::atomic::AtomicBool>::default());
+        let (t, s) = (ticks.clone(), stop.clone());
+        let thread = std::thread::spawn(move || {
+            rt().block_on(async move {
+                while !s.load(Ordering::Relaxed) {
+                    let at = Instant::now();
+                    tokio::time::sleep(TICK).await;
+                    let now = Instant::now();
+                    t.lock().unwrap().push((now, (now - at).saturating_sub(TICK)));
+                }
+            })
+        });
+        Witness { ticks, stop, thread: Some(thread) }
+    }
+
+    /// The most the machine held a thread up by, of the ticks that ended
+    /// from `from` to `to`, a tick's margin either side for a stall that
+    /// ended a probe's tick and the witness's on either side of a bound.
+    /// None where the probe already takes the machine's share off itself.
+    fn held(&self, from: Instant, to: Instant) -> Duration {
+        if std::path::Path::new("/proc/thread-self/schedstat").exists() {
+            return Duration::ZERO;
+        }
+        let margin = Duration::from_millis(10);
+        let ticks = self.ticks.lock().unwrap();
+        ticks.iter().filter(|(at, _)| *at + margin >= from && *at <= to + margin).map(|(_, l)| *l).max().unwrap_or_default()
+    }
+}
+
+impl Drop for Witness {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
 /// `n` distinct words, so a word twice or missing shows: what the fake's
 /// `@type n … w` types.
 fn words(n: usize) -> String {
@@ -742,13 +798,15 @@ fn r_lag_4_r_lag_10_a_suspended_unix_client_is_caught_up_from_its_cursor_in_boun
 
 /// R-LAG-9: a tool that blocks for five seconds holds up neither the
 /// daemon's pings nor its answers to the client's: a busy host never looks
-/// like a dead one.
+/// like a dead one. Each budget is the daemon's: what an idle thread was
+/// held at the same moment (`Witness`) is the machine's and is taken off.
 #[test]
 fn r_lag_9_a_tool_that_blocks_for_five_seconds_does_not_delay_heartbeats() {
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let home = Home::new("heartbeat", Some(&runs_bash("sleep 5", 5.0, &fake::answer("Slept."))));
     let beat = Duration::from_millis(100);
     let daemon = home.serve(beat, Caps::default());
+    let witness = Witness::start();
     rt().block_on(async {
         let (addr, token) = home.websocket().await;
         let (mut c, _) = Ws::connect(&addr, Some(&token), &home.repo()).await;
@@ -760,12 +818,12 @@ fn r_lag_9_a_tool_that_blocks_for_five_seconds_does_not_delay_heartbeats() {
         // the turn the thread was held: at its start (the host's setup, the
         // tool's spawn) or in the middle of the tool's sleep, where the
         // daemon has nothing to do and only the machine can hold it.
-        let mut when = Vec::new();
+        let mut when = vec![(started, Duration::ZERO)];
         let mut ask = tokio::time::interval(Duration::from_millis(100));
         loop {
             tokio::select! {
                 _ = ask.tick() => {
-                    when.push((started.elapsed(), home.lateness()));
+                    when.push((Instant::now(), home.lateness()));
                     if asked.is_none() {
                         c.wire.send(Message::Ping(Vec::new().into())).await.unwrap();
                         asked = Some(Instant::now());
@@ -773,7 +831,7 @@ fn r_lag_9_a_tool_that_blocks_for_five_seconds_does_not_delay_heartbeats() {
                 }
                 got = c.next() => match got.expect("the connection stayed up") {
                     Got::Ping => pings.push(Instant::now()),
-                    Got::Pong => rtts.push(asked.take().expect("a pong answers a ping").elapsed()),
+                    Got::Pong => rtts.push((asked.take().expect("a pong answers a ping"), Instant::now())),
                     Got::Batch(_, frames) => {
                         if frames.iter().any(|f| matches!(f, ServerFrame::Done { id: 1, .. })) {
                             break;
@@ -783,18 +841,24 @@ fn r_lag_9_a_tool_that_blocks_for_five_seconds_does_not_delay_heartbeats() {
             }
         }
         let took = started.elapsed();
-        when.push((took, home.lateness()));
-        let late = when.iter().map(|(_, l)| *l).max().unwrap();
-        let held: Vec<String> = when.iter().filter(|(_, l)| *l >= Duration::from_millis(5)).map(|(at, l)| format!("{l:?} by {at:?}")).collect();
+        when.push((Instant::now(), home.lateness()));
+        // The witness's tick past the last beat logged before it is read.
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        // Each beat: the daemon's thread's lateness, and the machine's share
+        // of it over the same beat.
+        let beats: Vec<(Duration, Duration, Duration)> = when.windows(2).map(|w| (w[1].0 - started, w[1].1, witness.held(w[0].0, w[1].0))).collect();
+        let late = beats.iter().map(|(_, l, m)| l.saturating_sub(*m)).max().unwrap();
+        let held: Vec<String> = beats.iter().filter(|(_, l, _)| *l >= Duration::from_millis(5)).map(|(at, l, m)| format!("{l:?} by {at:?} (machine {m:?})")).collect();
         assert!(took >= Duration::from_secs(5), "the tool ran its five seconds: {took:?}");
-        assert!(late < Duration::from_millis(30), "the daemon's thread was blocked {late:?} during the turn — held {held:?}");
-        let gap = pings.windows(2).map(|w| w[1] - w[0]).max().unwrap();
-        let rtt = rtts.iter().max().unwrap();
-        eprintln!("{} pings, longest gap {gap:?}; {} pongs, slowest {rtt:?}", pings.len(), rtts.len());
+        assert!(late < Duration::from_millis(30), "the daemon's thread was blocked {late:?} past the machine during the turn — held {held:?}");
+        let (gap, gap_machine) = pings.windows(2).map(|w| (w[1] - w[0], witness.held(w[0], w[1]))).max_by_key(|(g, m)| g.saturating_sub(*m)).unwrap();
+        let (rtt, rtt_machine) = rtts.iter().map(|(a, b)| (*b - *a, witness.held(*a, *b))).max_by_key(|(r, m)| r.saturating_sub(*m)).unwrap();
+        eprintln!("{} pings, longest gap {gap:?} (machine {gap_machine:?}); {} pongs, slowest {rtt:?} (machine {rtt_machine:?})", pings.len(), rtts.len());
         assert!(pings.len() as u128 >= took.as_millis() / beat.as_millis() - 2, "a ping every beat: {}", pings.len());
-        assert!(gap < beat + Duration::from_millis(50), "pings went on while the tool blocked: {gap:?}");
-        assert!(*rtt < Duration::from_millis(50), "and pings were answered at once: {rtt:?}");
+        assert!(gap.saturating_sub(gap_machine) < beat + Duration::from_millis(50), "pings went on while the tool blocked: {gap:?}, the machine {gap_machine:?} of it");
+        assert!(rtt.saturating_sub(rtt_machine) < Duration::from_millis(50), "and pings were answered at once: {rtt:?}, the machine {rtt_machine:?} of it");
     });
+    drop(witness);
     daemon.join().unwrap().unwrap();
 }
 

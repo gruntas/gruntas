@@ -1660,6 +1660,14 @@ fn allocating(w: &World) -> (Machine, Machine, Running) {
     }
     a.env.retain(|(k, _)| k != "GRUNTAS_HOST_IDLE");
     a.env.push(("GRUNTAS_HOST_IDLE".into(), "0".into()));
+    // A has room whatever the runner's load: A and B are one machine, and a
+    // full test run on a 3-core runner reads busy by load (R-ALLOC-1), so
+    // a task with no host waited placement's ten minutes for room (DC02).
+    // Nobody at its keyboard either, so no person's reserve comes off it
+    // (FL14) on a desktop in use.
+    a.env.push((gruntas_harness::sync::announce::IDLE_ROOM.into(), "idle".into()));
+    a.env.retain(|(k, _)| k != "GRUNTAS_TEST_ATTENDED");
+    a.env.push(("GRUNTAS_TEST_ATTENDED".into(), "no".into()));
     std::fs::write(a.home.join(".gruntas/trusted.json"), serde_json::json!({"directories": [a.repo]}).to_string()).unwrap();
     std::fs::write(a.home.join(".gruntas/config.json"), serde_json::json!({"permissions": {"defaultMode": "acceptEdits"}}).to_string()).unwrap();
     let serve = Running::spawn(a.command(&["host", "serve"]));
@@ -1959,13 +1967,25 @@ fn gruntas_mcp_runs_a_task_pinned_here_in_a_worktree() {
 fn alloc_10_with_this_machine_busy_gruntas_mcp_runs_the_task_on_the_other() {
     let w = World::new("ci-mcp");
     let (_a, b, _serve) = allocating(&w);
+    let a = machines_row(&b, "a", |_| true);
+    assert_eq!((a["capacity"]["load1m"].as_f64(), a["capacity"]["freeMemory"].as_u64()), (Some(0.0), Some(16 << 30)), "A has room whatever the runner's load: {a}");
     mid_work(&b);
     let _ci = all_build_slots(&b);
     let mut mcp = Mcp::start(&b);
     let (said, err, started) = mcp.call("gruntas_delegate", serde_json::json!({"task": DELEGATED}));
     assert!(!err, "{said}");
     let id = started["task_id"].as_str().unwrap().to_string();
-    let (said, err, done) = mcp.call("gruntas_collect", serde_json::json!({"task_id": id}));
+    // Collected a little at a time, so a task still waiting for room fails
+    // here saying why, well inside the test's timeout, rather than in
+    // collect's own nine-minute wait.
+    let since = Instant::now();
+    let (said, err, done) = loop {
+        let (said, err, done) = mcp.call("gruntas_collect", serde_json::json!({"task_id": id, "wait_seconds": 15}));
+        if err || !matches!(done["status"].as_str(), Some("running" | "waiting")) {
+            break (said, err, done);
+        }
+        assert!(since.elapsed() < Duration::from_secs(150), "not done on A in 150 s: {said}");
+    };
     assert!(!err, "{said}");
     assert_eq!(done["machine"], "a", "B is busy, so A: {done}");
     assert!(said.contains("build slots in use"), "why A: {said}");
