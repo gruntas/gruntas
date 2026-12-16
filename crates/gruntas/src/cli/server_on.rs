@@ -311,11 +311,12 @@ pub(super) fn on_use(ctx: &mut Ctx, words: &[String]) {
     if !installed && !super::host::detached_on() {
         return;
     }
+    let ns = server_state::pid_namespace();
     let (mut go, mut sure) = (false, false);
     // Decided again under the file's lock: two commands at once restart it once.
     let decided = server_state::update(&home, now, |s| {
         if let Some(kept) = due(s, now) {
-            sure = surely_down(s, other_pids());
+            sure = surely_down(s, ns.as_deref());
             s.restarts = kept;
             s.restarts.push(now);
             go = true;
@@ -324,13 +325,15 @@ pub(super) fn on_use(ctx: &mut Ctx, words: &[String]) {
     match decided {
         // One that may not write the file restarts nothing: the backoff
         // would not hold.
-        Err(_) => sure = server_state::read(&home).is_some_and(|s| surely_down(&s, other_pids())),
+        Err(_) => sure = server_state::read(&home).is_some_and(|s| due(&s, now).is_some() && surely_down(&s, ns.as_deref())),
         Ok(()) if !go => return,
         Ok(()) if installed => {
             if restart(ctx) {
                 return;
             }
-            note(ctx, |s| s.restarts.retain(|t| *t != now));
+            if sure {
+                note(ctx, |s| s.restarts.retain(|t| *t != now));
+            }
         }
         // It may have run and died, so this one counts.
         Ok(()) => {
@@ -345,18 +348,11 @@ pub(super) fn on_use(ctx: &mut Ctx, words: &[String]) {
 }
 
 /// Whether a server `due` says is down is: its manager's stop it wrote
-/// itself, but a crash is read from its pid, which says nothing where other
-/// processes have the numbers (`other_pids`).
-fn surely_down(s: &ServerState, other_pids: bool) -> bool {
-    !other_pids || (!s.answering && s.manager_stopped)
-}
-
-/// Whether this process has a pid namespace of its own, as a command in
-/// Claude Code's or Codex's sandbox on Linux has: the server's pid names no
-/// process there, running or not. The machine's own namespace always has
-/// the kernel's `PROC_PID_INIT_INO`.
-fn other_pids() -> bool {
-    cfg!(target_os = "linux") && std::fs::read_link("/proc/self/ns/pid").is_ok_and(|l| l.as_os_str() != "pid:[4026531836]")
+/// itself, but a crash is read from its pid, which names no process in
+/// another pid namespace than its own, `ns` being this one's: a command in
+/// Claude Code's or Codex's sandbox on Linux finds it dead, running or not.
+fn surely_down(s: &ServerState, ns: Option<&str>) -> bool {
+    (!s.answering && s.manager_stopped) || s.pid_ns.as_deref() == ns
 }
 
 /// What a refused restart says: the repair that works from where it is
@@ -466,8 +462,11 @@ mod tests {
     #[test]
     fn r_onb2_10_a_crash_is_not_said_where_pids_are_others() {
         let stopped = ServerState { answering: false, manager_stopped: true, ..crashed(vec![]) };
-        assert!(surely_down(&crashed(vec![]), false) && !surely_down(&crashed(vec![]), true));
-        assert!(surely_down(&stopped, false) && surely_down(&stopped, true));
+        let of = |ns: &str, s: ServerState| ServerState { pid_ns: Some(ns.into()), ..s };
+        assert!(surely_down(&of("pid:[1]", crashed(vec![])), Some("pid:[1]")) && !surely_down(&of("pid:[1]", crashed(vec![])), Some("pid:[2]")));
+        // Written by an earlier release, which did not say: not known.
+        assert!(!surely_down(&crashed(vec![]), Some("pid:[1]")) && surely_down(&crashed(vec![]), None), "no namespaces on macOS");
+        assert!(surely_down(&of("pid:[1]", stopped), Some("pid:[2]")));
     }
 
     /// A refused restart's line, to a person and to an agent, within D18.
