@@ -1238,7 +1238,13 @@ mod as15 {
             let env: std::collections::HashMap<String, String> = self.env(i).into_iter().collect();
             let socket = gruntas_harness::daemon::socket(&|k| env.get(k).cloned().unwrap_or_default()).unwrap();
             let reg = Registration { session_id: SESSION.into(), harness: PluginHarness::Claude, harness_pid: Some(std::process::id()), config_home: None, cwd: Some(self.homes[i].home.display().to_string()), repository: None, transcript_path: None, attendance };
-            gruntas_harness::hook::send(&socket, &self.homes[i].home.display().to_string(), "test", Activity::Register(reg)).unwrap();
+            gruntas_harness::hook::send(&socket, &self.homes[i].home.display().to_string(), "test", Activity::Register(reg.clone())).unwrap();
+            // The daemon answers a registration before its registry file is
+            // written (off its loop, `registry_changed`), and `assistant ask`
+            // reads that file: a hook registers long before the person types
+            // `/gruntas`, so wait, as that time would, for the file to say it.
+            let dir = gruntas_harness::daemon::dir(&|k| env.get(k).cloned().unwrap_or_default()).unwrap();
+            self.until(&format!("the session registered on machine {i} as {attendance:?}"), i, || gruntas_harness::daemon::registry::Registry::read(&dir).get(SESSION) == Some(&reg));
         }
 
         /// An open decision in the desk's lists.
