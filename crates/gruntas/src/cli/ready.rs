@@ -16,7 +16,7 @@ use gruntas_harness::sync::fetchable;
 use std::time::{Duration, Instant};
 
 /// How long a join waits for the server's word: it reads the accounts as it
-/// starts.
+/// starts, and announces them a moment later.
 const WITHIN: Duration = Duration::from_secs(30);
 /// How much longer it waits for what can't be fetched, once the accounts are
 /// known: what takes longer is for `gruntas machines` to say.
@@ -51,13 +51,19 @@ pub(super) fn here(ctx: &Ctx, from: FetchFrom, since_ms: i64) -> Ready {
     let until = Instant::now() + WITHIN;
     let mut known: Option<Instant> = None;
     loop {
-        let accounts = self::server(ctx).and_then(|s| seen(s.pid));
+        let verdict = self::server(ctx).and_then(|s| seen(s.pid)).map(|accounts| of(&accounts));
+        // ✓ only once the other machines see it: an account no task can be
+        // sent to takes no work.
+        let state = server_state::read(&home).unwrap_or_default();
+        let seen_there = state.announced && state.last_error.is_none();
         let tried = fetchable::read(&home).is_none_or(|r| r.checked);
-        let enough = accounts.is_some() && (tried || known.get_or_insert_with(Instant::now).elapsed() >= FETCH_WITHIN);
+        let settled = verdict.as_ref().is_some_and(|v| v.is_err() || seen_there);
+        let enough = settled && (tried || known.get_or_insert_with(Instant::now).elapsed() >= FETCH_WITHIN);
         if enough || older || Instant::now() >= until {
-            let mut r = match accounts.as_deref().map(of) {
+            let mut r = match verdict {
                 None => said(if older { "older" } else { "checking" }),
                 Some(Err(reason)) => said(reason),
+                Some(Ok(_)) if !seen_there && !older => said(if state.last_error.is_some() { "not_announced" } else { "checking" }),
                 Some(Ok(account)) => Ready { account: Some(account), ..said("") },
             };
             r.cant_fetch = fetchable::read(&home).map(|r| r.cant_fetch).unwrap_or_default();
@@ -89,6 +95,8 @@ fn of(accounts: &[server_state::Account]) -> Result<String, &'static str> {
     match accounts.iter().find(|a| a.ready && !a.limited) {
         Some(a) => Ok(harness(&a.kind).to_string()),
         None if accounts.iter().any(|a| a.ready) => Err("usage_limit"),
+        // A vendor that did not answer in time: not the same as signed out.
+        None if accounts.iter().any(|a| a.state == "unknown") => Err("checking"),
         None => Err("no_account"),
     }
 }
@@ -147,15 +155,18 @@ pub(super) fn lines(r: &Ready, name: &str, host: Option<&str>) -> Vec<String> {
         (None, "sync_off") => vec![not("automatic sync is off there"), "→ Take sync.auto out of its ~/.gruntas/config.json".into()],
         (None, "config_invalid") => vec![not("its config.json can't be read"), "→ See why:".into(), run("server status")],
         (None, "older") => vec![not("its server runs an older gruntas"), "→ Restart it:".into(), run(super::health::REPAIR.trim_start_matches("gruntas "))],
+        (None, "not_announced") => vec![not("your other machines can't see it"), "→ Fix it:".into(), run(super::health::REPAIR.trim_start_matches("gruntas "))],
         (None, _) => vec!["! Not known to be ready for work yet: its server is still checking".into(), "→ Look again in a minute:".into(), "    gruntas machines".into()],
     };
-    out.extend(cant_fetch(&r.cant_fetch).map(|l| format!("! {name} {l}")));
+    out.extend(cant_fetch(name, &r.cant_fetch).map(|l| format!("! {name} {l}")));
     out
 }
 
-/// `can't fetch acme/app yet`, said after the machine's name: the first
-/// repository named and the rest counted; none when it fetches them all.
-pub(super) fn cant_fetch(origins: &[String]) -> Option<String> {
+/// `can't fetch acme/app yet`, said after the name of the machine, `name`:
+/// the first repository named and the rest counted; none when it fetches
+/// them all. A long path loses its start, to keep `! <name> <this>` within
+/// D18's width.
+pub(super) fn cant_fetch(name: &str, origins: &[String]) -> Option<String> {
     let first = origins.first()?;
     // Without its host: `github.com/acme/app` is `acme/app`.
     let repo = first.split_once('/').map_or(first.as_str(), |(_, path)| path);
@@ -163,7 +174,17 @@ pub(super) fn cant_fetch(origins: &[String]) -> Option<String> {
         0 => String::new(),
         n => format!(" and {n} more"),
     };
-    Some(format!("can't fetch {repo}{more} yet"))
+    let look = |repo: &str| format!("can't fetch {repo}{more} yet");
+    // Indented by two, after `! <name> `.
+    let room = (crate::output::screen::WIDTH - 2).saturating_sub(format!("! {name} {}", look("")).chars().count()).max(12);
+    let long = repo.chars().count();
+    // Too long: its last part, else as much of its end as fits.
+    let last = repo.rsplit('/').next().unwrap_or(repo);
+    Some(match long <= room {
+        true => look(repo),
+        false if last.chars().count() + 2 <= room => look(&format!("…/{last}")),
+        false => look(&format!("…{}", repo.chars().skip(long + 1 - room).collect::<String>())),
+    })
 }
 
 /// `host` as the person types it at a shell, quoted when it must be.
@@ -188,6 +209,11 @@ mod tests {
         assert_eq!((harness("anthropic-api"), harness("xai-oauth"), harness("later")), ("Anthropic", "SuperGrok", "an account"));
         assert_eq!(of(&[account("claude", true, true)]), Err("usage_limit"));
         assert_eq!(of(&[account("claude", false, false)]), Err("no_account"));
+        // One whose check did not finish may well be signed in.
+        let untold = Account { state: "unknown".into(), ..account("claude", false, false) };
+        assert_eq!(of(&[account("codex", false, false), untold.clone()]), Err("checking"));
+        assert_eq!(of(&[untold.clone(), account("codex", true, true)]), Err("usage_limit"));
+        assert_eq!(of(&[untold, account("codex", true, false)]), Ok("Codex".into()));
     }
 
     /// D18: every wording fits the screen, ✓ only when it is ready, and the
@@ -206,7 +232,7 @@ mod tests {
             assert_eq!(lines(&r, "studio", Some("studio"))[2], format!("    ssh -t studio gruntas {command}"));
             assert_eq!(lines(&r, "studio", None)[2], format!("    gruntas {command}"));
         }
-        for reason in ["no_account", "usage_limit", "not_running", "accept_off", "on_battery", "sync_off", "config_invalid", "older", "checking", "a later gruntas's"] {
+        for reason in ["no_account", "usage_limit", "not_running", "accept_off", "on_battery", "sync_off", "config_invalid", "older", "not_announced", "checking", "a later gruntas's"] {
             for host in [None, Some("ada@studio")] {
                 let r = Ready { cant_fetch: vec!["github.com/acme/app".into(), "github.com/acme/site".into()], ..not(reason) };
                 let screen = lines(&r, "studio", host).join("\n");
@@ -214,6 +240,11 @@ mod tests {
                 assert!(!screen.contains('✓') && screen.ends_with("! studio can't fetch acme/app and 1 more yet"), "{screen}");
             }
         }
+        let line = format!("! elvinas-macbook-pro {}", cant_fetch("elvinas-macbook-pro", &["github.com/some-organisation/a-long-repository-name".into(), "github.com/acme/app".into()]).unwrap());
+        assert_eq!(line, "! elvinas-macbook-pro can't fetch …long-repository-name and 1 more yet");
+        assert!(crate::output::screen::lint(&format!("  {line}")).is_empty());
+        let line = format!("! studio {}", cant_fetch("studio", &["gitlab.com/some-organisation/a-group/and-a-subgroup/the-repository".into()]).unwrap());
+        assert_eq!(line, "! studio can't fetch …/the-repository yet");
         // It never takes the ✓ away.
         let r = Ready { cant_fetch: vec!["github.com/acme/app".into()], ..ready };
         assert_eq!(lines(&r, "studio", None), ["✓ Ready for work · Claude Code signed in", "! studio can't fetch acme/app yet"]);

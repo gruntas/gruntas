@@ -79,9 +79,10 @@ pub struct Ready {
     /// the machine can't take work.
     pub account: Option<String>,
     /// Why it can't: `no_account`, `usage_limit`, `not_running` (its server),
-    /// `accept_off`, `on_battery`, `sync_off`, `config_invalid`, `older` (its server runs an
-    /// earlier gruntas) or `checking` (the server has not said yet). Empty
-    /// when it can.
+    /// `accept_off`, `on_battery`, `sync_off`, `config_invalid`, `older` (its
+    /// server runs an earlier gruntas), `not_announced` (the person's other
+    /// machines can't see it) or `checking` (the server can't say yet).
+    /// Empty when it can.
     pub reason: String,
     /// Which command starts a server that is `not_running`: `install`,
     /// `start`, or `status` for one that should run and does not. A word A

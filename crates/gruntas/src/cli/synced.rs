@@ -327,7 +327,7 @@ fn machines_or_one(ctx: &mut Ctx, only: Option<&str>) -> Result<(), Error> {
                 looks.push(format!("can't take work here: {}", super::sync::printable(fix)));
             }
             // A15: gone once it can, or once the machine that has it sends it.
-            looks.extend(r.and_then(|r| super::ready::cant_fetch(&r.cant_fetch)).map(|l| super::sync::printable(&l)));
+            looks.extend(r.and_then(|r| super::ready::cant_fetch(&shown(i), &r.cant_fetch)).map(|l| super::sync::printable(&l)));
             let mut detail: Vec<(String, String)> = Vec::new();
             if let Some(v) = views[i].as_ref() {
                 detail.push(("Name".into(), super::sync::printable(v.typed())));

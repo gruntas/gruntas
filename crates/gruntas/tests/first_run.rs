@@ -3955,7 +3955,10 @@ fn a15_a_signed_in_join_is_ready_and_says_what_it_cant_fetch() {
     let row = machine_row(&b, &api, "studio", |m| m["cantFetch"].as_array().is_some_and(|c| !c.is_empty()));
     assert_eq!((&row["ready"], &row["readyReason"], &row["cantFetch"]), (&serde_json::json!(true), &serde_json::Value::Null, &serde_json::json!(["127.0.0.1/acme/app"])), "{row}");
     let listed = with_daemon(&b, &api, &["machines", "--format", "human"]).stdin(std::process::Stdio::null()).output().unwrap();
-    assert!(said(&listed).lines().any(|l| l == "  ! studio can't fetch acme/app yet"), "{}", said(&listed));
+    assert!(said(&listed).lines().any(|l| l == "! studio can't fetch acme/app yet"), "{}", said(&listed));
+    // `machines show` says it after the name, as it says each thing to look at.
+    let shown = with_daemon(&b, &api, &["machines", "show", "studio", "--format", "human"]).stdin(std::process::Stdio::null()).output().unwrap();
+    assert!(said(&shown).lines().any(|l| l == "! can't fetch acme/app yet"), "{}", said(&shown));
 }
 
 /// With no account signed in, `!` and the one fix, run from here; signed in

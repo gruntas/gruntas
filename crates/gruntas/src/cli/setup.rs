@@ -385,7 +385,7 @@ fn found_step(ctx: &mut Ctx, person: bool) {
     let _ = ctx.io.stdout.flush();
 }
 
-pub(super) fn harness_name(h: &str) -> &str {
+fn harness_name(h: &str) -> &str {
     match h {
         "claude" => "Claude Code",
         "codex" => "Codex",

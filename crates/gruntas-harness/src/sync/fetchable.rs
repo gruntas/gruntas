@@ -11,11 +11,14 @@
 //! Keychain to a shell. What it can't fetch is announced (`cant_fetch`),
 //! tried again ever more rarely, and gone once it can.
 //!
-//! A repository the adding machine can send directly (FL22,
-//! `super::history`) is never said: a refused fetch falls back to its
-//! history. That takes a direct path, so it holds only where this machine
-//! sees the other on its tailnet (`covered`). With none, the clone is
-//! refused and the task fails.
+//! A refusal is not said where the adding machine can send the history
+//! directly (FL22, `super::history`): the clone falls back to it. That takes
+//! a direct path, so it holds only where this machine sees the other on its
+//! tailnet (`covered`; a LAN path is there only with `GRUNTAS_DIRECT_LAN`,
+//! and is not counted). With none, the clone is refused and the task fails.
+//! A remote that never answers is said even so: git waits on it past the
+//! time a task has to start. One this machine has a trusted clone of is
+//! never asked: a task runs from that.
 
 use super::tailscale::Status;
 use gruntas_client::presence::{normalise_origin, FetchFrom, MAX_FETCH_FROM};
@@ -88,7 +91,9 @@ pub(super) fn spawn(home: std::path::PathBuf, stopping: Arc<AtomicBool>) {
             tries.step(&home, Instant::now(), &|from| {
                 let status = super::tailscale::status(&super::tailscale::socket(&gruntas_api::home::process_env)).ok();
                 let git = !git_is_a_stub();
-                refused(from, status.as_ref(), &|url| git && super::clones::clonable(url) && answers(url, WITHIN))
+                let trusted = super::fleet::trust_store(&home).directories();
+                let here: Vec<String> = trusted.iter().filter_map(|d| gruntas_client::project::remote_url(d)).map(|(origin, _)| origin).collect();
+                refused(from, &here, status.as_ref(), &|url| if git && super::clones::clonable(url) { answers(url, WITHIN) } else { Answer::Refused })
             });
             std::thread::sleep(Duration::from_secs(1));
         }
@@ -132,15 +137,25 @@ fn git_is_a_stub() -> bool {
     cfg!(target_os = "macos") && git().is_some_and(|p| p == Path::new("/usr/bin/git")) && !tools()
 }
 
-/// The origins `from` names that `answers` says can't be fetched: none
-/// where the machine that asked sends the history itself.
-fn refused(from: &FetchFrom, status: Option<&Status>, answers: &(dyn Fn(&str) -> bool + Sync)) -> Vec<String> {
-    if covered(from, status) {
-        return Vec::new();
-    }
+/// What a remote said to `git ls-remote`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Answer {
+    Listed,
+    Refused,
+    /// Nothing, in the time it had.
+    Silent,
+}
+
+/// The origins `from` names that can't be fetched, as `answers` says: less
+/// those this machine has a clone of (`here`), and the refused ones where
+/// the machine that asked sends the history itself.
+fn refused(from: &FetchFrom, here: &[String], status: Option<&Status>, answers: &(dyn Fn(&str) -> Answer + Sync)) -> Vec<String> {
+    let covered = covered(from, status);
     std::thread::scope(|s| {
-        let asked: Vec<_> = from.urls.iter().take(MAX_FETCH_FROM).filter_map(|url| normalise_origin(url).map(|origin| (origin, s.spawn(move || answers(url))))).collect();
-        asked.into_iter().filter_map(|(origin, t)| (!t.join().unwrap_or(false)).then_some(origin)).collect()
+        let origins = from.urls.iter().take(MAX_FETCH_FROM).filter_map(|url| Some((normalise_origin(url)?, url))).filter(|(origin, _)| !here.contains(origin));
+        let asked: Vec<_> = origins.map(|(origin, url)| (origin, s.spawn(move || answers(url)))).collect();
+        let cant = |a: Answer| a == Answer::Silent || (a == Answer::Refused && !covered);
+        asked.into_iter().filter_map(|(origin, t)| cant(t.join().unwrap_or(Answer::Refused)).then_some(origin)).collect()
     })
 }
 
@@ -150,30 +165,30 @@ fn covered(from: &FetchFrom, status: Option<&Status>) -> bool {
     status.filter(|s| s.running()).and_then(|s| s.peer.as_ref()).is_some_and(|peers| peers.values().any(|p| p.online && p.tailscale_ips.iter().any(|ip| from.direct.contains(ip))))
 }
 
-/// Whether `url` answers `git ls-remote` within `within`, with this
+/// What `url` answers `git ls-remote` within `within`, with this
 /// process's own git credentials and nobody asked for any: no terminal (a
 /// session of its own, so ssh finds no `/dev/tty` either) and no askpass.
-fn answers(url: &str, within: Duration) -> bool {
+fn answers(url: &str, within: Duration) -> Answer {
     use std::os::unix::process::CommandExt;
     // In no repository: one's config is not this question's.
-    let Ok(mut c) = gruntas_api::git::command(Path::new("/")) else { return false };
+    let Ok(mut c) = gruntas_api::git::command(Path::new("/")) else { return Answer::Refused };
     c.env("GIT_TERMINAL_PROMPT", "0").env("GIT_ASKPASS", "").env("SSH_ASKPASS", "").env("SSH_ASKPASS_REQUIRE", "never").env("GCM_INTERACTIVE", "never");
     c.args(["-c", "protocol.file.allow=never", "-c", "protocol.ext.allow=never", "ls-remote", "--quiet", "--", url, "HEAD"]);
     c.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     // SAFETY: setsid is async-signal-safe, and the closure touches no memory.
     unsafe { c.pre_exec(|| if libc::setsid() < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }) };
-    let Ok(mut child) = c.spawn() else { return false };
+    let Ok(mut child) = c.spawn() else { return Answer::Refused };
     let until = Instant::now() + within;
     loop {
         match child.try_wait() {
-            Ok(Some(status)) => return status.success(),
+            Ok(Some(status)) => return if status.success() { Answer::Listed } else { Answer::Refused },
             Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(50)),
             _ => {
                 // git and the ssh or helper it started, which share its group.
                 // SAFETY: the group is the child's own, not reaped yet.
                 unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
                 let _ = child.wait();
-                return false;
+                return Answer::Silent;
             }
         }
     }
@@ -192,13 +207,16 @@ mod tests {
     #[test]
     fn a15_a_refused_fetch_is_said_unless_the_history_comes_directly() {
         let asked = from(&["git@github.com:acme/app.git", "https://github.com/acme/site"], &["100.64.0.1"]);
-        let app_refused = |url: &str| !url.contains("acme/app");
-        assert_eq!(refused(&asked, None, &app_refused), ["github.com/acme/app"]);
+        let app_is = |a: Answer| move |url: &str| if url.contains("acme/app") { a } else { Answer::Listed };
+        let app_refused = app_is(Answer::Refused);
+        assert_eq!(refused(&asked, &[], None, &app_refused), ["github.com/acme/app"]);
+        assert!(refused(&asked, &["github.com/acme/app".into()], None, &app_refused).is_empty(), "a clone is here");
         let tailnet = |ip: &str, online: bool| -> Status { serde_json::from_value(serde_json::json!({"BackendState": "Running", "Self": {"TailscaleIPs": ["100.64.0.9"]}, "Peer": {"k": {"HostName": "laptop", "TailscaleIPs": [ip], "Online": online}}})).unwrap() };
-        assert!(refused(&asked, Some(&tailnet("100.64.0.1", true)), &app_refused).is_empty());
-        assert_eq!(refused(&asked, Some(&tailnet("100.64.0.1", false)), &app_refused).len(), 1, "offline there");
-        assert_eq!(refused(&asked, Some(&tailnet("100.64.0.2", true)), &app_refused).len(), 1, "another machine");
-        assert_eq!(refused(&from(&asked.urls.iter().map(String::as_str).collect::<Vec<_>>(), &[]), Some(&tailnet("100.64.0.1", true)), &app_refused).len(), 1, "it has no direct path");
+        assert!(refused(&asked, &[], Some(&tailnet("100.64.0.1", true)), &app_refused).is_empty());
+        assert_eq!(refused(&asked, &[], Some(&tailnet("100.64.0.1", true)), &app_is(Answer::Silent)), ["github.com/acme/app"], "git would wait on it");
+        assert_eq!(refused(&asked, &[], Some(&tailnet("100.64.0.1", false)), &app_refused).len(), 1, "offline there");
+        assert_eq!(refused(&asked, &[], Some(&tailnet("100.64.0.2", true)), &app_refused).len(), 1, "another machine");
+        assert_eq!(refused(&from(&asked.urls.iter().map(String::as_str).collect::<Vec<_>>(), &[]), &[], Some(&tailnet("100.64.0.1", true)), &app_refused).len(), 1, "it has no direct path");
     }
 
     /// A remote that takes the connection and never answers is given up
@@ -208,10 +226,10 @@ mod tests {
         let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = silent.local_addr().unwrap().port();
         let start = Instant::now();
-        assert!(!answers(&format!("http://127.0.0.1:{port}/acme/app.git"), Duration::from_millis(500)));
+        assert_eq!(answers(&format!("http://127.0.0.1:{port}/acme/app.git"), Duration::from_millis(500)), Answer::Silent);
         assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
         drop(silent);
-        assert!(!answers(&format!("http://127.0.0.1:{port}/acme/app.git"), WITHIN));
+        assert_eq!(answers(&format!("http://127.0.0.1:{port}/acme/app.git"), WITHIN), Answer::Refused);
     }
 
     /// A remote that answers is fetchable: git's dumb http protocol, served
@@ -231,7 +249,7 @@ mod tests {
                 let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
             }
         });
-        assert!(answers(&format!("http://127.0.0.1:{port}/acme/app.git"), WITHIN));
+        assert_eq!(answers(&format!("http://127.0.0.1:{port}/acme/app.git"), WITHIN), Answer::Listed);
     }
 
     /// A refusal is tried again after `EVERY`, then twice as long, and is

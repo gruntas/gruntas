@@ -135,7 +135,8 @@ pub fn hosts(listed: &[Listed], announced: &[Announced], chain: &Chain, me: &str
 /// Whether a machine can take work at `now_ms` (Onboarding A15), as its own
 /// server announces it: none when it can, else why not — `not_running`,
 /// `asleep`, `accept_off` or `on_battery` (`NotAccepting::code`),
-/// `no_account` or `usage_limit`. About the machine alone: whether it fits a
+/// `no_account`, `usage_limit`, or `checking` when a vendor did not answer
+/// whether its account is signed in. About the machine alone: whether it fits a
 /// repository is `fix`'s to say.
 pub fn unready(a: Option<&Announcement>, online: bool, now_ms: i64) -> Option<&'static str> {
     let Some(a) = a else { return Some("not_running") };
@@ -150,7 +151,7 @@ pub fn unready(a: Option<&Announcement>, online: bool, now_ms: i64) -> Option<&'
     }
     let mut ready = a.instances.iter().filter(|i| i.ready).peekable();
     if ready.peek().is_none() {
-        return Some("no_account");
+        return Some(if a.instances.iter().any(|i| i.state == "unknown") { "checking" } else { "no_account" });
     }
     ready.all(|i| i.limited(now_ms)).then_some("usage_limit")
 }
@@ -240,6 +241,8 @@ mod tests {
         let of = |a: &Announcement| unready(Some(a), true, 50);
         assert_eq!(of(&with(vec![out.clone(), claude.clone()])), None);
         assert_eq!(of(&with(vec![])), Some("no_account"));
+        let untold = AnnouncedInstance { state: "unknown".into(), ..out.clone() };
+        assert_eq!(of(&with(vec![out.clone(), untold])), Some("checking"), "its vendor did not say");
         assert_eq!(of(&with(vec![out])), Some("no_account"));
         assert_eq!(of(&with(vec![spent.clone()])), Some("usage_limit"));
         assert_eq!(of(&with(vec![spent.clone(), claude.clone()])), None, "another account has room");
