@@ -19,6 +19,14 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A brief asked with `/gruntas brief me` lists each open decision once.**
+  Another machine the assistant reaches also keeps a copy of a shared list,
+  so a decision could come back from two machines and be numbered twice in
+  the brief. Copies are now dropped, as the assistant's own tools already
+  did.
+
 ## [2026.12.28] - 2026-12-16
 
 **Every machine you add is visible, and the CLI speaks one language.** The

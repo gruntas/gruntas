@@ -490,7 +490,15 @@ fn open_decisions(a: &super::announce::Announcer, reach: &[String], dir: &Path, 
             .collect();
         threads.into_iter().map(|t| t.join().unwrap_or_default()).collect()
     });
-    found.extend(asked.into_iter().flatten());
+    // A machine in reach also holds the store's copy of another's list
+    // (central state D4), so its answer can repeat a decision already
+    // found: kept once, as the run's tools keep it (`Reach::decisions`), or
+    // a brief numbers it twice.
+    for d in asked.into_iter().flatten() {
+        if !found.iter().any(|f| f.decision.id == d.decision.id) {
+            found.push(d);
+        }
+    }
     found
 }
 
