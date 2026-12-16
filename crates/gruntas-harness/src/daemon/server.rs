@@ -219,12 +219,14 @@ impl Handover {
     // blocking: after the runtime is gone, with nobody left to serve.
     fn start(self) {
         remove_ours(&self.socket, self.ours);
-        let Some((program, args)) = self.start.split_first() else { return };
+        if self.start.is_empty() {
+            return;
+        }
         let said = self.start.join(" ");
         eprintln!("handing over to the service: {said}");
-        match std::process::Command::new(program).args(args).stdin(std::process::Stdio::null()).status() {
-            Ok(s) if s.success() => {}
-            Ok(s) => return eprintln!("`{said}` failed ({s}): the service starts at the next boot or login, or with `gruntas server install`"),
+        match super::service::output(&self.start, &|k| std::env::var(k).unwrap_or_default()) {
+            Ok(o) if o.status.success() => {}
+            Ok(o) => return eprintln!("`{said}` failed ({}): the service starts at the next boot or login, or with `gruntas server install`", o.status),
             Err(e) => return eprintln!("`{said}` could not run ({e}): the service starts at the next boot or login, or with `gruntas server install`"),
         }
         let deadline = Instant::now() + HANDOVER_WAIT;

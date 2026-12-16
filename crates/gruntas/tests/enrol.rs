@@ -28,8 +28,13 @@ const BROWSER: &str = "krowk_sk_enrol#browser";
 fn root(name: &str) -> PathBuf {
     let root = std::env::temp_dir().join(format!("gruntas-enrol-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
+    // Each home has declined the server: enrol ends in setup's server step,
+    // which would otherwise install one with this machine's own service
+    // manager, whose agent is the account's (it booted out the developer's
+    // own server, A22), and start a server outside the test's reach.
     for d in ["laptop", "desktop"] {
-        std::fs::create_dir_all(root.join(d)).unwrap();
+        std::fs::create_dir_all(root.join(d).join(".gruntas")).unwrap();
+        std::fs::write(root.join(d).join(".gruntas/config.json"), r#"{"server":{"declined":true}}"#).unwrap();
     }
     root.canonicalize().unwrap()
 }

@@ -202,7 +202,57 @@ pub(crate) fn upgrade(ctx: &mut Ctx) -> Result<(), Error> {
     for line in auto.iter().chain(&plugins) {
         human.push_str(&format!("\n{line}"));
     }
-    report(ctx, json!({ "upgraded": true, "version": latest, "from": current, "binaries": replaced, "autoUpgrade": auto, "plugins": plugins }), &human)
+    // The running server, last: on the new release, or when it gets there.
+    #[cfg(all(feature = "harness", unix))]
+    let server = server_moves(ctx, &latest);
+    #[cfg(not(all(feature = "harness", unix)))]
+    let server: Option<(String, Value)> = None;
+    if let Some((line, _)) = &server {
+        human.push_str(&format!("\n{line}"));
+    }
+    report(ctx, json!({ "upgraded": true, "version": latest, "from": current, "binaries": replaced, "autoUpgrade": auto, "plugins": plugins, "server": server.map(|(_, v)| v) }), &human)
+}
+
+/// How long `upgrade` waits for an idle server to come back on the new
+/// release: its quiet (`REPLACED_IDLE`), its look, and its start.
+#[cfg(all(feature = "harness", unix))]
+const SERVER_MOVES_WITHIN: Duration = Duration::from_secs(50);
+
+/// The running server after an upgrade to `latest` (A19), as the last line
+/// and its data: none runs, nothing to say. One that runs turns restarts
+/// onto it when they finish, which is said; an idle one that never exits
+/// idle restarts by itself (`upgrade::Tracker`), and is waited for, read
+/// from `server.json` so no connection of this command's holds it up. One
+/// started on demand runs the new release from its next start.
+#[cfg(all(feature = "harness", unix))]
+fn server_moves(ctx: &Ctx, latest: &str) -> Option<(String, Value)> {
+    use crate::output::ui::Glyph;
+    use gruntas_harness::daemon;
+    let d = daemon::status(ctx.io.env, VERSION).ok().flatten()?;
+    let ok = Glyph::Ok.paint(ctx.colour);
+    let warn = Glyph::Warn.paint(ctx.colour);
+    if d.gruntas_version == latest {
+        return Some((format!("{ok} Server running {latest}"), json!({ "version": latest, "restarting": false })));
+    }
+    let turns = d.sessions.iter().filter(|s| s.running).count();
+    let waits = |line: String| Some((line, json!({ "version": d.gruntas_version, "restarting": true, "turns": turns })));
+    if turns > 0 {
+        let finish = if turns == 1 { "its turn finishes".to_string() } else { format!("its {turns} turns finish") };
+        return waits(format!("{warn} Server restarts when {finish}"));
+    }
+    if d.idle_exit_ms.is_some() {
+        return waits(format!("{warn} Server runs {latest} from its next start"));
+    }
+    let home = gruntas_api::home::dir(ctx.io.env).ok()?;
+    let until = std::time::Instant::now() + SERVER_MOVES_WITHIN;
+    let _waited = super::journey::waiting();
+    while std::time::Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(500));
+        if daemon::state::read(&home).is_some_and(|s| s.answering && s.version.as_deref() == Some(latest)) {
+            return Some((format!("{ok} Server running {latest}"), json!({ "version": latest, "restarting": false })));
+        }
+    }
+    waits(format!("{warn} Server restarts onto {latest} once nothing runs in it"))
 }
 
 /// What a person's `gruntas upgrade` settles beside the binary at `exe`,

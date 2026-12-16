@@ -131,8 +131,8 @@ fn uid() -> u32 {
 
 /// Whether the service manager has the service loaded: systemd's
 /// `is-enabled`, launchd's `print`.
-pub(super) fn loaded() -> bool {
-    super::host::ran(&service::enabled(service::Platform::here(), uid()))
+pub(super) fn loaded(ctx: &Ctx) -> bool {
+    super::host::ran(ctx.io.env, &service::enabled(service::Platform::here(), uid()))
 }
 
 /// `server.json` changed by the CLI; unwritten is said in the daemon's way,
@@ -145,7 +145,7 @@ fn note(ctx: &Ctx, f: impl FnOnce(&mut ServerState)) {
 
 /// `loaded` in `server.json`, as the service manager answers it now.
 pub(super) fn note_loaded(ctx: &Ctx) -> bool {
-    let loaded = loaded();
+    let loaded = loaded(ctx);
     note(ctx, |s| s.loaded = Some(loaded));
     loaded
 }
@@ -159,7 +159,7 @@ pub(super) fn register(ctx: &Ctx) -> Result<(), Error> {
     let file = service::path(platform, ctx.io.env).map_err(|e| fail("no_home", e))?;
     for c in service::register(platform, &file, uid()) {
         super::journey::record(super::journey::Event::Command(&c.join(" ")));
-        match std::process::Command::new(&c[0]).args(&c[1..]).stdin(std::process::Stdio::null()).output() {
+        match service::output(&c, ctx.io.env) {
             Ok(o) if o.status.success() => {}
             Ok(o) => return Err(fail("service_failed", format!("`{}` failed: {}", c.join(" "), String::from_utf8_lossy(&o.stderr).trim()))),
             Err(e) => return Err(fail("service_failed", format!("`{}` could not run: {e}", c.join(" ")))),
@@ -188,7 +188,7 @@ pub(super) fn bring_up(ctx: &mut Ctx, login: bool) -> Result<(), Error> {
             return Err(tried.err().unwrap_or_else(|| fail("service_failed", format!("the server did not answer within {} s", UP_WITHIN.as_secs()))));
         }
         std::thread::sleep(Duration::from_secs(1));
-        if service::Platform::here() == service::Platform::Launchd && loaded() {
+        if service::Platform::here() == service::Platform::Launchd && loaded(ctx) {
             tried = Ok(());
             continue;
         }
@@ -227,7 +227,7 @@ pub(super) fn setup_lines(ctx: &mut Ctx, person: bool) -> (Outcome, Vec<String>)
     let running = match &mode {
         None => false,
         Some(_) if installed => note_loaded(ctx),
-        Some(m) => super::host::detached_on() || (m.as_deref() == Some("started") && edge(ctx).is_some()),
+        Some(m) => super::host::detached_on(ctx.io.env) || (m.as_deref() == Some("started") && edge(ctx).is_some()),
     };
     if running {
         return (Outcome::Running, vec!["✓ Running in the background".into()]);
@@ -294,17 +294,26 @@ pub(super) fn on_use(ctx: &Ctx, words: &[String]) {
     let Ok(home) = gruntas_api::home::dir(ctx.io.env) else { return };
     let now = jiff::Timestamp::now().as_millisecond();
     // The common case reads one small file, and runs nothing.
-    if !server_state::read(&home).is_some_and(|s| due(&s, now).is_some()) {
+    let state = server_state::read(&home);
+    let down = state.as_ref().is_some_and(|s| due(s, now).is_some());
+    if !down && !state.as_ref().is_some_and(|s| unloaded_due(s, now).is_some()) {
         return;
     }
     let installed = service::path(service::Platform::here(), ctx.io.env).is_ok_and(|p| p.is_file());
-    if !installed && !super::host::detached_on() {
+    // A22: no server answers, and its service file is in place, but the
+    // manager no longer has it (an agent booted out): loaded again, which
+    // starts it. Asked only once nothing answers, so a running service
+    // costs nothing.
+    if !down && (!installed || loaded(ctx)) {
+        return;
+    }
+    if !installed && !super::host::detached_on(ctx.io.env) {
         return;
     }
     let mut go = false;
     // Decided again under the file's lock: two commands at once restart it once.
     let _ = server_state::update(&home, now, |s| {
-        if let Some(kept) = due(s, now) {
+        if let Some(kept) = if down { due(s, now) } else { unloaded_due(s, now) } {
             s.restarts = kept;
             s.restarts.push(now);
             go = true;
@@ -341,6 +350,18 @@ fn due(s: &ServerState, now_ms: i64) -> Option<Vec<i64>> {
     Some(kept)
 }
 
+/// Whether restart-on-use asks the service manager about the server in
+/// `s` at `now_ms` (A22): no server answers, though nothing the person did
+/// ended it (an idle exit, an upgrade's restart, or an agent its manager
+/// booted out), with `due`'s backoff. The caller then loads it again only
+/// when its service file is in place and the manager has it not.
+fn unloaded_due(s: &ServerState, now_ms: i64) -> Option<Vec<i64>> {
+    if s.answering && s.pid.is_some_and(alive) {
+        return None;
+    }
+    due(&ServerState { answering: false, manager_stopped: true, ..s.clone() }, now_ms)
+}
+
 /// Whether process `pid` is alive (another user's counts).
 fn alive(pid: u32) -> bool {
     // One that does not fit a pid_t names no process (and a cast would
@@ -355,8 +376,8 @@ fn alive(pid: u32) -> bool {
 
 /// The service started: by name when it is loaded, else registered again.
 fn restart(ctx: &Ctx) {
-    if loaded() {
-        let _ = super::host::ran(&service::start(service::Platform::here(), uid()));
+    if loaded(ctx) {
+        let _ = super::host::ran(ctx.io.env, &service::start(service::Platform::here(), uid()));
     } else {
         let _ = register(ctx);
     }

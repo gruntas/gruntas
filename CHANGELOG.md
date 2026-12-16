@@ -19,6 +19,26 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+### Fixed
+
+- **After an upgrade, the running server moves onto the new release by
+  itself.** Once `gruntas upgrade` (or another machine's auto-upgrade
+  swap) has replaced its binary, a server that never exits idle restarts
+  onto the new release after half a minute with nothing running in it.
+  This happens at any hour and whatever auto-upgrade is set to. A running
+  turn is never cut short. `gruntas upgrade` ends with "✓ Server running
+  2026.12.NN", or "! Server restarts when its 2 turns finish".
+- **A Mac's server whose LaunchAgent was unloaded comes back.** If no
+  server answers and launchd no longer has the agent loaded, the next
+  `gruntas` command loads it again. Before, the machine stayed silent
+  until `gruntas server install`.
+- **A gruntas on another home never commands this account's launchd,
+  systemd, linger or crontab.** The service is one per account, so a
+  gruntas whose `HOME` isn't the account's own (a test's scratch home)
+  could boot out the person's own server. It is now refused, with the
+  reason. Running the test suite on a Mac was what unloaded its server
+  overnight.
+
 ## [2026.12.28] - 2026-12-16
 
 **Every machine you add is visible, and the CLI speaks one language.** The
