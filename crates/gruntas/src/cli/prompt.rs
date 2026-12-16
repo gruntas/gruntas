@@ -308,12 +308,18 @@ pub(super) fn route(ctx: &Ctx, registry: &Registry, asked: Option<&instances::As
 /// What `--daemon` sends when no account reads as ready from this shell
 /// (A17): over ssh, macOS closes the Keychain to the shell and not to the
 /// server, so whether one is ready is the server's to say. With no model
-/// asked, none, which the server routes itself; a bare id, on the one
-/// account that serves it, which the server checks before the turn. None
-/// when several serve it: the refusal stands, and names them.
+/// asked, none, which the server routes itself; a bare id, on the account
+/// `defaultModel` names or the only one that serves it, which the server
+/// checks before the turn. None when it could be any of several: the refusal
+/// stands, and lists them.
 fn servers_choice(ctx: &Ctx, registry: &Registry, asked: Option<&instances::Asked>) -> Option<Option<gruntas_harness::protocol::ModelRef>> {
     let Some(instances::Asked::Bare(id)) = asked else { return Some(None) };
-    let [only] = registry.candidates(Some(id))[..] else { return None };
+    let serve = registry.candidates(Some(id));
+    let default = registry.default_model.as_deref().and_then(|d| d.split_once('/')).map(|(i, _)| i);
+    let only = serve.iter().find(|i| Some(i.name.as_str()) == default).copied().or(match serve[..] {
+        [only] => Some(only),
+        _ => None,
+    })?;
     let listed = agents_config(ctx.io.env).models;
     let model = registry.model_on(only, Some(id), &*listed).ok()?;
     Some(Some(gruntas_harness::protocol::ModelRef { instance: only.name.clone(), model }))

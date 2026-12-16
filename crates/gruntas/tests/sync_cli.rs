@@ -1697,7 +1697,11 @@ struct Mcp {
 
 impl Mcp {
     fn start(m: &Machine) -> Mcp {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_gruntas-mcp")).env_clear().envs(m.env.iter().map(|(k, v)| (k, v))).current_dir(&m.repo).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+        Mcp::start_in(m, &[])
+    }
+
+    fn start_in(m: &Machine, env: &[(&str, &str)]) -> Mcp {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_gruntas-mcp")).env_clear().envs(m.env.iter().map(|(k, v)| (k, v))).envs(env.iter().copied()).current_dir(&m.repo).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
         let stdin = child.stdin.take().unwrap();
         let stdout = child.stdout.take().unwrap();
         let (tx, out) = mpsc::channel();
@@ -1940,6 +1944,34 @@ fn a17_a_placed_task_asked_to_accept_edits_writes_in_its_worktree() {
     let (ok, out, err) = (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned());
     assert!(ok && written.exists() && !b.repo.join("ran.txt").exists(), "{out}{err}");
     assert!(err.contains("→ A · claude") && err.contains("— you asked for A\n") && err.contains("! A runs it in acceptEdits at most: commands need an allow rule there"), "{err}");
+}
+
+/// A17: with no flag, the mode of where the task comes from goes with it:
+/// `-p --on` sends this machine's `defaultMode`, and gruntas_delegate the
+/// mode of the session that delegates.
+#[test]
+fn a17_a_placed_task_takes_the_mode_it_was_sent_from() {
+    let w = World::new("a17-from");
+    let (a, b, _serve) = allocating(&w);
+    std::fs::create_dir_all(a.repo.join(".claude")).unwrap();
+    std::fs::write(a.repo.join(".claude/settings.local.json"), serde_json::json!({"permissions": {"defaultMode": "default"}}).to_string()).unwrap();
+    let written = b.repo.join("written.txt");
+
+    // A session of B's, whose one turn ran in acceptEdits.
+    let made = b.command(&["-p", "--permission-mode", "acceptEdits", "--model", "claude/sonnet", "hello"]).stdin(Stdio::null()).output().unwrap();
+    assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+    let session = b.session();
+    let mut mcp = Mcp::start_in(&b, &[("GRUNTAS_SESSION", &session)]);
+    let (said, err, started) = mcp.call("gruntas_delegate", serde_json::json!({"task": WRITES, "host": "a"}));
+    assert!(!err, "{said}");
+    let (said, err, _) = mcp.call("gruntas_collect", serde_json::json!({"task_id": started["task_id"]}));
+    assert!(!err && written.exists() && !b.repo.join("ran.txt").exists(), "the session's mode: {said}");
+    std::fs::remove_file(&written).unwrap();
+
+    std::fs::write(b.home.join(".gruntas/config.json"), serde_json::json!({"permissions": {"defaultMode": "bypassPermissions"}}).to_string()).unwrap();
+    let (ok, out, err) = placed_on_a(&b, &[WRITES]);
+    assert!(ok && written.exists() && !b.repo.join("ran.txt").exists(), "the settings' mode, held to edits: {out}{err}");
+    assert!(!err.contains("acceptEdits"), "said for a flag alone: {err}");
 }
 
 /// A17: with `--detach` the command returns at once and the turn still runs

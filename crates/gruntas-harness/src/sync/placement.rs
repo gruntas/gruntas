@@ -250,6 +250,10 @@ pub struct TaskSpec {
     /// the `run`'s `permissionMode`, which the target holds to `acceptEdits`
     /// at most (`host_command::child_mode`, A17). None: the target's own.
     pub permission_mode: Option<PermissionMode>,
+    /// The mode of the session that delegates the task, asked of another
+    /// machine when `permission_mode` is none (A17). A child here takes this
+    /// machine's own settings, as it always did.
+    pub session_mode: Option<PermissionMode>,
     /// Where to store the job: the parent's synced session and its lease;
     /// none for a parent that is not synced (gruntas-mcp's), when the
     /// `Placer` registers one of its own.
@@ -667,43 +671,57 @@ pub fn account<'a>(c: &'a Candidate, ask: &Ask<'_>) -> Account<'a> {
     if ready.is_empty() {
         return missing();
     }
-    let order = |i: &AnnouncedInstance| (i.name != *wanted, used(i, now).unwrap_or(f64::INFINITY));
-    let open = ready.iter().filter(|i| limited(i, now).is_none()).min_by(|a, b| {
+    let order = |i: &AnnouncedInstance| (i.name != *wanted, used(i, &ask.model.model, now).unwrap_or(f64::INFINITY));
+    let open = ready.iter().filter(|i| limited(i, &ask.model.model, now).is_none()).min_by(|a, b| {
         let (a, b) = (order(a), order(b));
         a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
     });
     match open {
         Some(i) => Account::Ready(i),
-        None => Account::Limited(ready.iter().filter_map(|i| limited(i, now).flatten()).min()),
+        None => Account::Limited(ready.iter().filter_map(|i| limited(i, &ask.model.model, now).flatten()).min()),
     }
 }
 
-/// What an account last reported of each of its usage windows that has not
-/// reset by `now`: its status, how much is used, and when it resets.
-fn windows(i: &AnnouncedInstance, now: i64) -> impl Iterator<Item = (LimitState, Option<f64>, Option<i64>)> {
-    let last = i.limit.iter().map(|l| (l.status, l.used_percent, l.resets_at_ms));
-    i.windows.iter().map(|w| (w.status, w.used_percent, w.resets_at_ms)).chain(last).filter(move |(_, _, at)| at.is_none_or(|t| t > now))
+/// Whether a usage window counts `model`'s use: one named for a family of
+/// Claude models (`seven_day_opus`) counts that family's alone.
+fn counts(window: &str, model: &str) -> bool {
+    ["opus", "sonnet", "haiku", "fable"].iter().find(|f| window.contains(**f)).is_none_or(|f| model.contains(*f))
+}
+
+/// What an account last reported of each usage window that counts `model`'s
+/// use and has not reset by `now`: its status, how much is used, and when it
+/// resets.
+fn windows<'a>(i: &'a AnnouncedInstance, model: &'a str, now: i64) -> impl Iterator<Item = (LimitState, Option<f64>, Option<i64>)> + 'a {
+    let last = i.limit.iter().map(|l| (l.window.as_deref().unwrap_or_default(), l.status, l.used_percent, l.resets_at_ms));
+    let all = i.windows.iter().map(|w| (w.window.as_str(), w.status, w.used_percent, w.resets_at_ms)).chain(last);
+    all.filter(move |(w, _, _, at)| counts(w, model) && at.is_none_or(|t| t > now)).map(|(_, s, used, at)| (s, used, at))
 }
 
 /// Whether an account is at its limit at `now`, and when that lifts: the
 /// last of the windows it is limited in, none when one gave no time.
-fn limited(i: &AnnouncedInstance, now: i64) -> Option<Option<i64>> {
-    windows(i, now).filter(|(s, _, _)| *s == LimitState::Limited).map(|(_, _, at)| at).reduce(|a, b| a.zip(b).map(|(a, b)| a.max(b)))
+fn limited(i: &AnnouncedInstance, model: &str, now: i64) -> Option<Option<i64>> {
+    windows(i, model, now).filter(|(s, _, _)| *s == LimitState::Limited).map(|(_, _, at)| at).reduce(|a, b| a.zip(b).map(|(a, b)| a.max(b)))
 }
 
 /// How much of an account's most-used window is used, 0 to 100, where it
 /// says.
-fn used(i: &AnnouncedInstance, now: i64) -> Option<f64> {
-    windows(i, now).filter_map(|(_, used, _)| used).reduce(f64::max).or_else(|| (!i.windows.is_empty()).then_some(0.0))
+fn used(i: &AnnouncedInstance, model: &str, now: i64) -> Option<f64> {
+    windows(i, model, now).filter_map(|(_, used, _)| used).reduce(f64::max).or_else(|| (!i.windows.is_empty()).then_some(0.0))
+}
+
+/// `account`'s, when one is ready.
+fn instance<'a>(c: &'a Candidate, ask: &Ask<'_>) -> Option<&'a AnnouncedInstance> {
+    match account(c, ask) {
+        Account::Ready(i) => Some(i),
+        Account::Limited(_) | Account::Missing(_) => None,
+    }
 }
 
 /// The model `c` is sent for `ask`: on the account it runs it on there. A
 /// teammate's machine picks among those it shares, and a command runs on none.
 fn model_there(c: &Candidate, ask: &Ask<'_>) -> ModelRef {
-    match account(c, ask) {
-        Account::Ready(i) if c.teammate.is_none() && !is_exec(ask) => ModelRef { instance: i.name.clone(), model: ask.model.model.clone() },
-        _ => ask.model.clone(),
-    }
+    let own = c.teammate.is_none() && !is_exec(ask);
+    instance(c, ask).filter(|_| own).map_or_else(|| ask.model.clone(), |i| ModelRef { instance: i.name.clone(), model: ask.model.model.clone() })
 }
 
 /// Whether a call's choice of model names the account, rather than leaving
@@ -806,7 +824,9 @@ pub fn no_machine_has(candidates: &[Candidate], needs: &[String]) -> Option<Stri
 /// Whether the account `c` would run `ask` on reports it is near its usage
 /// limit (D6), or at it.
 fn near_limit(c: &Candidate, ask: &Ask<'_>) -> bool {
-    matches!(account(c, ask), Account::Ready(i) if windows(i, now_ms()).any(|(s, _, _)| s != LimitState::Allowed))
+    // A teammate's machine runs it on one it shares.
+    let on = if c.teammate.is_some() { shareable_for(c, ask) } else { instance(c, ask) };
+    on.is_some_and(|i| windows(i, &ask.model.model, now_ms()).any(|(s, _, _)| s != LimitState::Allowed))
 }
 
 /// Whether a machine announces its memory under pressure (FL02): it ranks
@@ -2229,7 +2249,7 @@ impl Placer {
                 let chosen = model_there(&all[i], &ask);
                 let not_after_ms = now_ms() + t.answer_wait.as_millis() as i64;
                 let (clone_url, history) = reach(all[i].teammate.is_none(), &clone_url, serving.as_ref());
-                let run = RunTask { origin: origin.clone(), model: chosen.clone(), job: jobref.clone(), budget: spec.budget, requested_by: f.device(), sending_session: spec.sending_session.clone(), permission_mode: spec.permission_mode, not_after_ms, clone_url, history };
+                let run = RunTask { origin: origin.clone(), model: chosen.clone(), job: jobref.clone(), budget: spec.budget, requested_by: f.device(), sending_session: spec.sending_session.clone(), permission_mode: spec.permission_mode.or(spec.session_mode), not_after_ms, clone_url, history };
                 let sent = send(f, &spec, &all[i], &run, t.answer_wait + t.answer_grace);
                 let mut turned = |code: &str, message: String, booked_stays: bool| {
                     if !booked_stays {
@@ -3362,6 +3382,12 @@ mod tests {
         let mut codex = claude("codex", 0.0, false, later);
         codex.kind = "codex-app-server".into();
         assert!(ruled_out(&on(vec![codex]), &a).unwrap().contains("has no account claude:primevise"));
+        // A window of one family of models holds no other.
+        let mut opus = claude("claude", 100.0, true, later);
+        opus.windows[0].window = "seven_day_opus".into();
+        let sonnet = ModelRef { model: "claude-sonnet-5-5".into(), ..model.clone() };
+        assert_eq!(account(&on(vec![opus.clone()]), &a), Account::Limited(Some(later)));
+        assert_eq!(picked(&on(vec![opus]), &ask(&sonnet, Some(&pin))), "claude");
         // Both limited: until the first of them lifts.
         let shut = on(vec![claude("claude", 100.0, true, later + 60_000), claude("claude:work", 100.0, true, later)]);
         assert_eq!(account(&shut, &a), Account::Limited(Some(later)));
@@ -3432,7 +3458,7 @@ mod tests {
     }
 
     fn spec() -> TaskSpec {
-        TaskSpec { description: "fix it".into(), prompt: "fix the test".into(), cwd: "/work/app".into(), host: None, model: ModelChoice::default(), budget: BudgetLimits::default(), permission_mode: None, store: None, sending_session: None, strict: false, needs: Vec::new(), job: None, exec: None }
+        TaskSpec { description: "fix it".into(), prompt: "fix the test".into(), cwd: "/work/app".into(), host: None, model: ModelChoice::default(), budget: BudgetLimits::default(), permission_mode: None, session_mode: None, store: None, sending_session: None, strict: false, needs: Vec::new(), job: None, exec: None }
     }
 
     /// A fleet of `here` busy (all build slots in use) and the machines

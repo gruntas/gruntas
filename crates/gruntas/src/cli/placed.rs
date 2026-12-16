@@ -76,7 +76,7 @@ pub(super) fn run(ctx: &mut Ctx, prompt: &str, budget: Option<BudgetLimits>, mod
     let changes = uncommitted(&cwd);
     let model = gruntas_client::host_command::ModelChoice { instance: None, model: Some(ctx.f.model.trim().to_string()).filter(|m| !m.is_empty()) };
     let description: String = prompt.trim().lines().next().unwrap_or_default().chars().take(80).collect();
-    let spec = TaskSpec { description, prompt: prompt.to_string(), cwd, host: Some(pin), model, budget: budget.unwrap_or_default(), permission_mode: mode, store: None, sending_session: None, strict: ctx.f.strict, needs: Vec::new(), job: None, exec: None };
+    let spec = TaskSpec { description, prompt: prompt.to_string(), cwd, host: Some(pin), model, budget: budget.unwrap_or_default(), permission_mode: mode, session_mode: None, store: None, sending_session: None, strict: ctx.f.strict, needs: Vec::new(), job: None, exec: None };
     let h = placer.start(spec, Here::Worktree);
     // Waiting for room (FL09): said once for each reason, until it is
     // placed or runs here anyway.
@@ -100,7 +100,8 @@ pub(super) fn run(ctx: &mut Ctx, prompt: &str, budget: Option<BudgetLimits>, mod
             // On which account, on a machine of the person's (A18).
             let on = placer.account(&h).map_or_else(|| machine.clone(), |a| format!("{machine} · {a}"));
             let _ = writeln!(ctx.io.stderr, "{}", lines::placed(&super::sync::printable(&on), whose, &super::sync::printable(&why), changes));
-            if mode.is_some_and(PermissionMode::asks_nothing) {
+            // Said for a flag alone: settings start every session in theirs.
+            if whose.is_none() && ctx.f.given.contains("permission-mode") && mode.is_some_and(PermissionMode::asks_nothing) {
                 let _ = writeln!(ctx.io.stderr, "{}", lines::held_to_edits(&super::sync::printable(&machine)));
             }
             // A teammate's machine new to the person's 30-day set (R-CLU-23).
