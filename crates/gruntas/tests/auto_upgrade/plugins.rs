@@ -48,6 +48,12 @@ impl Machine {
         let exe = m.bin.join("gruntas");
         std::fs::write(&exe, fixture::stamped("2099.1.2")).unwrap();
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // The server is declined here, as setup off a terminal declines it
+        // on a Linux with no service manager on the PATH: macOS always has
+        // launchd, and setup would try a `launchctl` this PATH lacks and
+        // leave a service file for `setup remove` to find.
+        std::fs::create_dir_all(&m.home).unwrap();
+        std::fs::write(m.home.join("config.json"), "{\"server\": {\"declined\": true}}\n").unwrap();
         m.publish("2099.1.2");
         m
     }

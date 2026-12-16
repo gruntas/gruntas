@@ -358,10 +358,11 @@ fn r_cli_15_the_agent_contract_is_documented_where_agents_read_it() {
         assert!(text.to_lowercase().contains("terminal"), "{name} does not say the terminal decides");
     }
     let changelog = read("CHANGELOG.md");
-    // The newest section that says anything: Unreleased, or once it is
-    // cut, the release it went out in.
-    let newest = changelog.split("\n## [").skip(1).find(|s| s.lines().skip(1).any(|l| !l.trim().is_empty())).unwrap_or_default();
+    // The newest section that names the contract: Unreleased, or once it is
+    // cut, the release it went out in, with later entries above it. It says
+    // all of it in that one section.
+    let section = changelog.split("\n## [").skip(1).find(|s| s.contains("--agents")).unwrap_or_default();
     for said in ["fix` values changed", "--agents", "needs_answer", "gruntas help", "--watch", "Code:"] {
-        assert!(newest.contains(said), "the changelog's newest section does not say {said}");
+        assert!(section.contains(said), "the changelog's section with the agent contract does not say {said}");
     }
 }

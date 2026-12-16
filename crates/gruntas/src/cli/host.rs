@@ -196,7 +196,14 @@ pub(super) fn serve(ctx: &mut Ctx) -> Result<(), Error> {
         libc::signal(libc::SIGTERM, libc::SIG_DFL);
         libc::signal(libc::SIGINT, libc::SIG_DFL);
     }
-    auto.stop(gruntas_harness::host::SHUTDOWN_GRACE);
+    // An auto-upgrade's restart leaves the announcement up for the daemon
+    // coming back to replace: the person's other machines never see this
+    // one gone while it upgrades (D16).
+    if matches!(served, Ok(daemon::upgrade::Ending::Restart(_))) {
+        auto.stop_for_restart(gruntas_harness::host::SHUTDOWN_GRACE);
+    } else {
+        auto.stop(gruntas_harness::host::SHUTDOWN_GRACE);
+    }
     // The daemon a service manager ran ended on a signal: the manager
     // stopped it (`systemctl --user stop`, `launchctl bootout`), which
     // restart-on-use restarts unless the person's own stop or no says
