@@ -5,9 +5,9 @@ name: Full
 # modes, what the machine's own tables say), but a pull request is signed off
 # on its author's machine (`make signoff`), and macOS runners are few and
 # queue behind every open pull request. So this runs after the merge, on
-# every push to main, and each commit gets its own run to the end: a merge
-# never cancels the run of the one before it, so every commit on main has a
-# result that a release or a break-finding can point at.
+# every push to main, and each commit that touches anything Full covers gets
+# its own run to the end: a merge never cancels the run of the one before it,
+# so such a commit on main has a result that a release or a break can point at.
 #
 # A release waits for it too (release.yml): no tag becomes bytes until every
 # platform has passed at that commit.
