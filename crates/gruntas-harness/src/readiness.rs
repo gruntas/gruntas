@@ -181,16 +181,16 @@ impl Report {
     /// tell, which is left to the turn.
     pub fn refusal(&self, inst: &Resolved) -> Option<EngineError> {
         let name = &self.instance;
-        let fix = self.fix.clone().unwrap_or_default();
+        let fix = connect::capitalised(&self.fix.clone().unwrap_or_default());
         Some(match &self.readiness {
             Readiness::Ready { .. } | Readiness::Unknown { .. } => return None,
             Readiness::KeyNotSet { .. } => EngineError::new("not_authenticated", inst.missing_key().unwrap_or(fix)),
-            Readiness::NotInstalled => EngineError::new("backend_not_found", format!("{} was not found — {fix}", inst.backend.as_ref().map(|b| b.binary.as_str()).unwrap_or_default())),
+            Readiness::NotInstalled => EngineError::new("backend_not_found", format!("{} was not found. {fix}", inst.backend.as_ref().map(|b| b.binary.as_str()).unwrap_or_default())),
             Readiness::NotSignedIn => match inst.auth {
-                Auth::OAuth { .. } => EngineError::new("not_authenticated", format!("the {name} instance is not signed in — {fix} (a SuperGrok or X Premium subscription)")),
-                _ => EngineError::new("not_authenticated", format!("{} is not signed in for the {name} instance — {fix}", inst.vendor)).with_status(401),
+                Auth::OAuth { .. } => EngineError::new("not_authenticated", format!("the {name} account (a SuperGrok or X Premium subscription) is not signed in. {fix}")),
+                _ => EngineError::new("not_authenticated", format!("{} is not signed in for the {name} account. {fix}", inst.vendor)).with_status(401),
             },
-            Readiness::Expired => EngineError::new("not_authenticated", format!("the {name} instance's login has expired and cannot be refreshed — {fix}")).with_status(401),
+            Readiness::Expired => EngineError::new("not_authenticated", format!("the {name} account's login has expired and cannot be refreshed. {fix}")).with_status(401),
         })
     }
 }
@@ -208,12 +208,12 @@ impl Resolved {
         Some(match &self.stored {
             // A stored reference owns the instance: its variable, not the
             // definition's, is the one to set.
-            Stored::Env(v) => format!("no API key for the {} instance — its stored key is ${v}, which is not set; set {v}, or store another with `{store}` (gruntas does not fall back to ${} for it)", self.name, self.api_key_env),
-            Stored::Command { .. } | Stored::Unreadable(_) => format!("the {} instance's stored key has not been read", self.name),
-            Stored::Literal => format!("the {} instance's stored key is empty — store another with `{store}`", self.name),
+            Stored::Env(v) => format!("no API key for the {} account. Its stored key is ${v}, which is not set, and gruntas does not fall back to ${} for it. Set {v}, or store another key: {store}", self.name, self.api_key_env),
+            Stored::Command { .. } | Stored::Unreadable(_) => format!("the {} account's stored key has not been read", self.name),
+            Stored::Literal => format!("the {} account's stored key is empty. Store another: {store}", self.name),
             // A backend's key is the environment's alone.
-            _ if self.backend.is_some() => format!("no API key for the {} instance — set {}", self.name, self.api_key_env),
-            _ => format!("no API key for the {} instance — set {}, or store one with `{store}`", self.name, self.api_key_env),
+            _ if self.backend.is_some() => format!("no API key for the {} account. Set {}", self.name, self.api_key_env),
+            _ => format!("no API key for the {} account. Set {}, or store one: {store}", self.name, self.api_key_env),
         })
     }
 }
@@ -413,7 +413,7 @@ pub fn route(
                 .1
                 .iter()
                 .filter_map(|v| reg.instances.get(*v))
-                .filter_map(|i| suggested(i).map(|c| format!("`{c}` ({})", kind_label(i.kind))))
+                .filter_map(|i| suggested(i).map(|c| format!("{c} ({})", kind_label(i.kind))))
                 .collect();
             let run = match run.split_last() {
                 Some((last, [])) => last.clone(),
@@ -423,7 +423,7 @@ pub fn route(
             let needs: Vec<String> = rows.iter().map(|(i, r)| format!("  {}, {} ({}): {}", i.name, account_label(i), r.readiness.label(), r.fix.clone().unwrap_or_default())).collect();
             let needs = if needs.is_empty() { String::new() } else { format!(". What each one needs:\n{}", needs.join("\n")) };
             let said = match bare {
-                Some(_) => format!("no connected account serves {what} (asked for {asked}) — run {run}, or name the account that runs it: `--model <account>/<id>`"),
+                Some(_) => format!("no connected account serves {what} (asked for {asked}). Run {run}, or name the account that runs it with --model <account>/<id>"),
                 None => format!("no connected account is ready to run {asked}"),
             };
             Err(EngineError::new("none_ready", format!("{said}{needs}")))
@@ -433,15 +433,15 @@ pub fn route(
                 .iter()
                 .map(|i| {
                     let m = reg.model_on(i, bare, listed).unwrap_or_else(|_| "<model>".into());
-                    let unchecked = if unknown.iter().any(|u| u.name == i.name) { " (could not be checked — see `gruntas providers list --check`)" } else { "" };
+                    let unchecked = if unknown.iter().any(|u| u.name == i.name) { " (could not be checked, see gruntas providers list --check)" } else { "" };
                     format!("  {}, {}: --model {}/{m}{unchecked}", i.name, account_label(i), i.name)
                 })
                 .collect();
-            let example = several.iter().find_map(|i| suggested(i)).map(|c| format!(" (e.g. `{c} --default`)")).unwrap_or_default();
+            let example = several.iter().find_map(|i| suggested(i)).map(|c| format!(" (e.g. {c} --default)")).unwrap_or_default();
             Err(EngineError::new(
                 "ambiguous_model",
                 format!(
-                    "{} connected instances could run {asked}, and gruntas does not choose between them for you — pick one with --model <instance>/<id>:\n{}\nor make one the default with `gruntas connect <vendor> --default`{example}",
+                    "{} connected accounts could run {asked}, and gruntas does not choose between them for you. Pick one with --model <account>/<id>:\n{}\nor make one the default with gruntas connect <vendor> --default{example}",
                     several.len(),
                     picks.join("\n")
                 ),
@@ -503,15 +503,15 @@ fn fix(inst: &Resolved, r: &Readiness) -> Option<String> {
     Some(match r {
         Readiness::Ready { .. } => return None,
         Readiness::KeyNotSet { var } if inst.backend.is_some() => format!("set {var}"),
-        Readiness::KeyNotSet { var } => format!("set {var}, or store a key with `{}`", connect::connect_command(&inst.name, inst.kind)),
-        Readiness::NotSignedIn | Readiness::Expired if matches!(inst.auth, Auth::OAuth { .. }) => format!("sign in with `{}`", connect::connect_command(&inst.name, inst.kind)),
+        Readiness::KeyNotSet { var } => format!("set {var}, or store a key: {}", connect::connect_command(&inst.name, inst.kind)),
+        Readiness::NotSignedIn | Readiness::Expired if matches!(inst.auth, Auth::OAuth { .. }) => format!("sign in: {}", connect::connect_command(&inst.name, inst.kind)),
         Readiness::NotSignedIn | Readiness::Expired => {
             let own = if codex { "Codex's" } else { "Claude's" };
-            format!("sign in with `{}`, which runs {own} own login", connect::connect_command(&inst.name, inst.kind))
+            format!("sign in with {own} own login: {}", connect::connect_command(&inst.name, inst.kind))
         }
-        Readiness::NotInstalled if codex => format!("install Codex (https://developers.openai.com/codex), or name the binary with `{} --binary <path>`", connect::connect_command(&inst.name, inst.kind)),
-        Readiness::NotInstalled => format!("install Claude Code (https://claude.com/claude-code), or name the binary with `{} --binary <path>`", connect::connect_command(&inst.name, inst.kind)),
-        Readiness::Unknown { .. } => "see the reason, then run `gruntas providers list --check` again".into(),
+        Readiness::NotInstalled if codex => format!("install Codex (https://developers.openai.com/codex), or name the binary: {} --binary <path>", connect::connect_command(&inst.name, inst.kind)),
+        Readiness::NotInstalled => format!("install Claude Code (https://claude.com/claude-code), or name the binary: {} --binary <path>", connect::connect_command(&inst.name, inst.kind)),
+        Readiness::Unknown { .. } => "see the reason, then check again: gruntas providers list --check".into(),
     })
 }
 
