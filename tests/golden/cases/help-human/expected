@@ -204,9 +204,10 @@ one JSON envelope, on stdout when they worked and on stderr when they
 failed. auth token and --version have no JSON; help, setup and server logs
 print text unless given --json, and setup --json prints one event a line.
 Stdin and stderr decide whether a question can be asked: with either not a
-terminal, none is, except sync recover's words, which may be piped. Running under Claude Code, Codex or pi
-changes nothing. --format human asks for the screens, --quiet drops the
-envelope for the bare record, and --jq filters it with no jq binary needed.
+terminal, none is, except sync recover's words, which may be piped.
+Running under Claude Code, Codex or pi changes nothing. --format human asks
+for the screens, --quiet drops the envelope for the bare record, and --jq
+filters it with no jq binary needed.
 
   {"ok": true, "data": {…}, "summary": "…", "breadcrumbs": [{…}]}
   {"ok": false, "error": {"error": "<code>", "message": "…",
