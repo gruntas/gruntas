@@ -5,8 +5,15 @@ name: CI
 # author already is, by `make signoff`, which puts a green `signoff` status on
 # the pushed commit (gh-signoff, see the Makefile). full.yml runs it again on
 # every platform after the merge, and the budgets wait for a release.
+#
+# `gate` (DC09) is the one check that summarises the rest, on a pull request
+# and on the merge queue's temporary merge commit under the same name, so the
+# queue can require it. In shadow mode: reported, not required; `signoff`
+# stays the required one. Read its pass rate later with
+#   gh run list --workflow ci.yml --event merge_group --json conclusion,createdAt,updatedAt
 on:
   pull_request:
+  merge_group:
   push:
     branches: [main]
 
@@ -211,3 +218,61 @@ jobs:
 
       - name: The pinned app-server schema is current
         run: make codex-schema
+
+  # DC09: `make check` on the merge queue's merge commit, Linux x64 and arm.
+  # Only there: a pull request already has `signoff` from the author's run, and
+  # macOS stays after the merge (full.yml).
+  check:
+    if: github.event_name == 'merge_group'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup
+        with:
+          cache: check
+
+      - name: Lint, unit tests and golden cases
+        run: make check
+        env:
+          NEXTEST_PROFILE: ci
+
+  # DC09: the single check name for a ruleset to require. It runs whatever its
+  # dependencies did (`always()`), and fails unless each succeeded; a skipped
+  # or cancelled one fails it too. `check` is skipped by design on a pull
+  # request, and nowhere else. The job's name is fixed, identical on
+  # pull_request and merge_group.
+  gate:
+    name: gate
+    if: always()
+    needs:
+      - deny
+      - core-wasm
+      - browser-device-module
+      - pi
+      - key-origin
+      - key-origin-e2e
+      - codex-schema
+      - ring-relay
+      - check
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Every dependency succeeded
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          ALLOWED: ${{ github.event_name == 'merge_group' && 'none' || 'check' }}
+        # shellcheck disable=SC2086
+        run: printf '%s' "$NEEDS" | scripts/gate_check.sh $ALLOWED
