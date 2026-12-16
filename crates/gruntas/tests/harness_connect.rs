@@ -249,7 +249,7 @@ fn connect_refuses_a_name_that_would_share_a_login_or_a_key_or_pass_for_another_
         assert!(stderr(&out).contains(why), "{args:?}: {}", stderr(&out));
     };
     // `a:b` and `a-b` would be one directory.
-    refused(&["connect", "anthropic", "--method", "subscription", "--name", "claude:a:b"], "holds no `:`");
+    refused(&["connect", "anthropic", "--method", "subscription", "--name", "claude:a:b"], "holds no colon");
     // A whole name keeps its method's prefix.
     refused(&["connect", "anthropic", "--method", "api-key", "--name", "codex:x"], "is not a anthropic name");
     // A built-in of another kind is not taken over.
@@ -375,15 +375,15 @@ fn connect_at_a_terminal_walks_vendor_method_and_account() {
     cmd.env("TERM", "xterm-256color");
     let mut t = pty::Pty::spawn(cmd, 120, 30);
     let wait = Duration::from_secs(20);
-    assert!(t.wait_for("Anthropic — Claude", wait).is_some(), "the vendors: {}", t.text());
+    assert!(t.wait_for("Anthropic (Claude)", wait).is_some(), "the vendors: {}", t.text());
     t.write(b"\r");
     assert!(t.wait_for("Claude subscription (Pro, Max, Team)", wait).is_some(), "the methods: {}", t.text());
     t.write(b"\r");
     // The accounts there are, each with its readiness, and a new one.
     assert!(t.wait_for("+ Add account", wait).is_some(), "the accounts: {}", t.text());
     let text = t.text();
-    assert!(text.contains("claude:work (Claude subscription) — ready, reconnect"), "{text}");
-    assert!(text.contains("claude (Claude subscription, your own Claude Code login) — not signed in, reconnect"), "{text}");
+    assert!(text.contains("claude:work (Claude subscription) · ready, reconnect"), "{text}");
+    assert!(text.contains("claude (Claude subscription, your own Claude Code login) · not signed in, reconnect"), "{text}");
     t.write(b"\x1b[B\x1b[B\r");
     let exit = t.wait(wait).expect("gruntas connect finished");
     assert!(exit.success(), "{}", t.text());
@@ -648,7 +648,7 @@ fn d3_a_keys_codex_account_on_the_chat_wire_api_moves_to_responses_with_one_noti
     let said: Vec<&str> = err.lines().filter(|l| l.contains("Responses API")).collect();
     assert_eq!(
         said,
-        ["gruntas: local now uses the Responses API — Codex no longer accepts the chat wire API", "gruntas: xai now uses the Responses API — Codex no longer accepts the chat wire API"],
+        ["gruntas: local now uses the Responses API, since Codex no longer accepts the chat wire API", "gruntas: xai now uses the Responses API, since Codex no longer accepts the chat wire API"],
         "{err}"
     );
     let now = b.config();
@@ -726,9 +726,9 @@ fn r_nat_2_an_existing_native_key_account_is_converted_on_first_use_with_one_not
     assert_eq!(
         said,
         [
-            "gruntas: anthropic:work now runs in Claude Code, on the same key — gruntas no longer runs models directly",
-            "gruntas: local now runs in Codex, on the same server — gruntas no longer runs models directly",
-            "gruntas: openrouter now runs in Codex, on the same key — gruntas no longer runs models directly",
+            "gruntas: anthropic:work now runs in Claude Code, on the same key, since gruntas no longer runs models directly",
+            "gruntas: local now runs in Codex, on the same server, since gruntas no longer runs models directly",
+            "gruntas: openrouter now runs in Codex, on the same key, since gruntas no longer runs models directly",
         ],
         "{}",
         stderr(&first)

@@ -275,11 +275,11 @@ fn with_nothing_connected_the_refusal_is_the_one_line() {
     let out = b.gruntas(&["-p", "hi", "--model", "sonnet"], &[]);
     let err = fail(&out, "none_ready");
     assert_eq!(out.status.code(), Some(3), "{err}");
-    assert!(err.starts_with("no connected account serves Claude models (asked for \"sonnet\") — run `gruntas connect anthropic --method api-key` (Anthropic API key) or `gruntas connect anthropic --method subscription` (Claude subscription)"), "{err}");
+    assert!(err.starts_with("no connected account serves Claude models (asked for \"sonnet\"). Run gruntas connect anthropic --method api-key (Anthropic API key) or gruntas connect anthropic --method subscription (Claude subscription)"), "{err}");
     assert!(!err.contains("openai") && !err.contains("anthropic,") && err.contains("\n  claude, Claude subscription (not signed in): sign in with"), "{err}");
     let out = b.gruntas(&["-p", "hi", "--model", "grok-4.7"], &[]);
     let err = fail(&out, "none_ready");
-    assert!(!err.to_lowercase().contains("supergrok") && err.contains("`gruntas connect xai --method api-key`"), "{err}");
+    assert!(!err.to_lowercase().contains("supergrok") && err.contains("gruntas connect xai --method api-key ("), "{err}");
     // Neither run spawned anything but the status checks, and those in
     // gruntas's own directory.
     assert!(b.turns().is_empty());
@@ -317,6 +317,6 @@ fn an_explicit_instance_is_never_rerouted_even_when_only_another_one_is_ready() 
     let out = b.gruntas(&["-p", "hi", "--model", "codex/gpt-5.5", "--trust"], &[]);
     let err = String::from_utf8_lossy(&out.stderr).into_owned();
     assert_eq!(out.status.code(), Some(3), "{err}");
-    assert!(err.contains("Codex is not signed in for the codex instance"), "the codex instance's own refusal: {err}");
+    assert!(err.contains("Codex is not signed in for the codex account"), "the codex instance's own refusal: {err}");
     assert!(b.turns().is_empty(), "claude never ran in its place: {}", b.fake_log());
 }
