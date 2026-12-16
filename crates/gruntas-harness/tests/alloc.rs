@@ -58,7 +58,7 @@ fn machine(name: &str, here: bool, builds_in_use: u32) -> Candidate {
         auto_upgrade: None,
         ..Default::default()
     };
-    Candidate { announcement, online: true, here, placed_recently: 0, teammate: None }
+    Candidate { announcement, online: true, here, placed_recently: 0, teammate: None, chain_name: None }
 }
 
 /// Slice 10: with A's build slots full the task goes to B, from A's exact

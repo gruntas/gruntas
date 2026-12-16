@@ -308,6 +308,27 @@ pub struct Candidate {
     /// A teammate's shared machine (the clusters spec): whose, and from
     /// which workspace's people list. None for the person's own.
     pub teammate: Option<Teammate>,
+    /// The name it joined with (its chain name), when it shows by the
+    /// handle the person chose instead (`by_handle`, A20): kept for JSON
+    /// and for a pin that still names it so. None when the two are one.
+    pub chain_name: Option<String>,
+}
+
+/// One of the person's own machines `c` shown by its handle, the name
+/// they chose (the machine names spec, A20), rather than the name it
+/// joined with, which may be a stranger's (`DESKTOP-RC87616.localdomain`):
+/// every line placement says names it so. The chain name is kept beside it.
+/// A teammate's machine, one not on `named`'s roster, and one with no
+/// usable handle are left as they are.
+pub fn by_handle(named: &super::machine_names::Named, c: &mut Candidate) {
+    if c.teammate.is_some() {
+        return;
+    }
+    let Some(handle) = named.view(&c.announcement.device).and_then(|v| v.handle) else { return };
+    if handle != c.announcement.name {
+        c.chain_name.get_or_insert_with(|| c.announcement.name.clone());
+        c.announcement.name = handle;
+    }
 }
 
 /// A teammate's shared machine as placement sees it, from its teammates'
@@ -794,7 +815,9 @@ fn choose_in(candidates: &[Candidate], base: &[usize], ask: &Ask<'_>) -> Result<
         // A machine by name: that one alone, with no fallback.
         Some(HostPin::Machine(n)) => {
             let i = can[0];
-            let why = if candidates[i].here { "you asked for this machine".to_string() } else { format!("you asked for {}", if candidates[i].announcement.device.eq_ignore_ascii_case(n) { &candidates[i].announcement.name } else { n }) };
+            // The pin as written: the `Placer` puts back what the person
+            // typed for one it resolved to a device id (A20).
+            let why = if candidates[i].here { "you asked for this machine".to_string() } else { format!("you asked for {n}") };
             Ok(Choice { picks: vec![pick(i)], why })
         }
         Some(pin) => {
@@ -850,7 +873,7 @@ fn choose_in(candidates: &[Candidate], base: &[usize], ask: &Ask<'_>) -> Result<
 /// resolved by the person's machine names is (`resolved`), or by the name
 /// it announces.
 fn answers(c: &Candidate, n: &str) -> bool {
-    c.announcement.device.eq_ignore_ascii_case(n) || c.announcement.name.eq_ignore_ascii_case(n)
+    c.announcement.device.eq_ignore_ascii_case(n) || c.announcement.name.eq_ignore_ascii_case(n) || c.chain_name.as_deref().is_some_and(|m| m.eq_ignore_ascii_case(n))
 }
 
 /// `pin` resolved by the person's machine names `named` (the machine
@@ -1337,8 +1360,10 @@ pub struct Outcome {
     /// The approvals denied because a remote child cannot ask (R-ALLOC-14).
     pub denied: Vec<String>,
     pub usage: Usage,
-    /// The machine it ran on.
+    /// The machine it ran on, by its handle.
     pub machine: String,
+    /// The name that machine joined with, when it is not its handle (A20).
+    pub chain_name: Option<String>,
     /// Why there: what `Progress` said as it started.
     pub why: String,
     /// The account (instance) it ran on: `claude:work`.
@@ -1460,6 +1485,13 @@ pub trait Fleet: Send + Sync {
     /// resolved by (the machine names spec, D8, R-NAME-5); none where
     /// they can't be read, when a pin names a machine by its chain name.
     fn named(&self) -> Option<super::machine_names::Named> {
+        None
+    }
+    /// The person's machine names as this machine keeps them, read without
+    /// waiting on the registry: every line names their machines by these
+    /// handles (`by_handle`, A20). None where they can't be read, when a
+    /// machine shows by the name it joined with.
+    fn shown(&self) -> Option<super::machine_names::Named> {
         None
     }
     /// Whether a teammate's machine can run a task `send_teammate_run`
@@ -1920,8 +1952,11 @@ impl Placer {
         let task_memory = f.task_memory(&origin);
         let ask = Ask { origin: &origin, clone_url: &clone_url, model: &model, host: spec.host.as_ref(), needs: &spec.needs, task_memory };
         let mut here = f.here(&model);
+        if let Some(named) = f.shown() {
+            by_handle(&named, &mut here);
+        }
         here.placed_recently = self.recently(&here.announcement.device);
-        let here_name = here.announcement.name.clone();
+        let (here_name, here_chain) = (here.announcement.name.clone(), here.chain_name.clone());
         let here_device = here.announcement.device.clone();
         // FL09: a task with no machine pin waits for room rather than run on
         // a busy machine. A pin by name, or to a cluster, keeps its own
@@ -2012,7 +2047,8 @@ impl Placer {
             };
             let (all, choice, why_none) = choose_waiting(all, &ask, &team, holding).map_err(as_asked).map_err(unread_too)?;
             let mut picks: Vec<Pick> = choice.as_ref().map_or_else(Vec::new, |c| c.picks.clone());
-            let mut why = choice.as_ref().map_or_else(String::new, |c| c.why.clone());
+            // "you asked for" echoes what the person typed (A20).
+            let mut why = choice.as_ref().map_or_else(String::new, |c| as_asked(c.why.clone()));
             if holding && busy_now(&all[0], &ask).is_some() {
                 picks.retain(|p| *p != Pick::Here);
             }
@@ -2060,7 +2096,7 @@ impl Placer {
                         let says = refused.last().map_or(why.clone(), |(n, _, m)| format!("{n} would not take it ({m})"));
                         let rerun = lost.as_ref().map(|(m, k)| format!("reran here after {m} was lost ({k})"));
                         let says = rerun.clone().unwrap_or(says);
-                        return self.at_home(task, &spec, here_mode, &model, &here_name, says).map(|o| o.map(|o| Outcome { rerun, ..o }));
+                        return self.at_home(task, &spec, here_mode, &model, &here_name, says).map(|o| o.map(|o| Outcome { rerun, chain_name: here_chain.clone(), ..o }));
                     }
                     Pick::There(i) => *i,
                 };
@@ -2132,7 +2168,7 @@ impl Placer {
                         }
                         let rerun = lost.as_ref().map(|(m, k)| format!("reran on {name} after {m} was lost ({k})"));
                         let loss = match self.outcome(task, &spec, bundle, &name, &to.device, &session_id)? {
-                            Ok(o) => return Ok(Some(Outcome { why, account: model.instance.clone(), rerun, ..o })),
+                            Ok(o) => return Ok(Some(Outcome { why, account: model.instance.clone(), rerun, chain_name: all[i].chain_name.clone(), ..o })),
                             Err(loss) => loss,
                         };
                         if let Some((m, k)) = &lost {
@@ -2309,6 +2345,7 @@ impl Placer {
     /// held to; and why the others could not be read.
     fn candidates(&self, spec: &TaskSpec, model: &ModelRef, ask: &Ask<'_>, has_origin: bool) -> (Vec<Candidate>, Team, Option<String>) {
         let f = &*self.fleet;
+        let named = f.shown();
         let mut here = f.here(model);
         here.placed_recently = self.recently(&here.announcement.device);
         let room = ruled_out(&here, ask).is_none() && busy_for(&here, ask).is_none() && headroom(&here) > 1.0 - ROOMIER_BY;
@@ -2343,6 +2380,10 @@ impl Placer {
                 }
             }
         }
+        // The person's machines by their handles (A20).
+        if let Some(named) = &named {
+            all.iter_mut().for_each(|c| by_handle(named, c));
+        }
         (all, team, unread)
     }
 
@@ -2360,7 +2401,7 @@ impl Placer {
         let failed = |reason: String| Failure::Failed { machine: name.to_string(), reason };
         if spec.exec.is_some() {
             let ran = f.run_exec_local(spec).map_err(failed)?;
-            return Ok(Some(Outcome { summary: ran.summary, applied: ran.applied, kept: None, denied: Vec::new(), usage: Usage::default(), machine: name.to_string(), why, account: String::new(), peak_memory_bytes: ran.peak_memory_bytes, rerun: None }));
+            return Ok(Some(Outcome { summary: ran.summary, applied: ran.applied, kept: None, denied: Vec::new(), usage: Usage::default(), machine: name.to_string(), chain_name: None, why, account: String::new(), peak_memory_bytes: ran.peak_memory_bytes, rerun: None }));
         }
         let ran = f.run_local(spec, model).map_err(failed)?;
         let (applied, kept) = match &ran.worktree {
@@ -2370,7 +2411,7 @@ impl Placer {
             }
             None => (Vec::new(), None),
         };
-        Ok(Some(Outcome { summary: ran.summary, applied, kept, denied: ran.denied, usage: ran.usage, machine: name.to_string(), why, account: model.instance.clone(), peak_memory_bytes: ran.peak_memory_bytes, rerun: None }))
+        Ok(Some(Outcome { summary: ran.summary, applied, kept, denied: ran.denied, usage: ran.usage, machine: name.to_string(), chain_name: None, why, account: model.instance.clone(), peak_memory_bytes: ran.peak_memory_bytes, rerun: None }))
     }
 
     /// Follows the child `child` on `machine` until its one turn is over,
@@ -2453,7 +2494,7 @@ impl Placer {
                 if spec.exec.is_some() {
                     let applied = super::exec::copy_back(&result, &spec.cwd).map_err(|e| failed(format!("its artifacts could not be copied back: {e}")))?;
                     f.spend_job(&JobRef { session: child.to_string(), transport: transport.clone(), key: key.clone() });
-                    return Ok(Outcome { summary: done.summary, applied, kept: None, denied: Vec::new(), usage: done.usage, machine: machine.to_string(), why: String::new(), account: String::new(), peak_memory_bytes: done.peak_memory_bytes, rerun: None });
+                    return Ok(Outcome { summary: done.summary, applied, kept: None, denied: Vec::new(), usage: done.usage, machine: machine.to_string(), chain_name: None, why: String::new(), account: String::new(), peak_memory_bytes: done.peak_memory_bytes, rerun: None });
                 }
                 let (wt, landed) = f.land(job, &result, &spec.cwd).map_err(|e| failed(format!("its result could not be applied: {e}")))?;
                 // Spent only once landed: a failed landing can read it again.
@@ -2462,7 +2503,7 @@ impl Placer {
             }
             _ => (Vec::new(), None),
         };
-        Ok(Outcome { summary: done.summary, applied, kept, denied: done.denied, usage: done.usage, machine: machine.to_string(), why: String::new(), account: String::new(), peak_memory_bytes: done.peak_memory_bytes, rerun: None })
+        Ok(Outcome { summary: done.summary, applied, kept, denied: done.denied, usage: done.usage, machine: machine.to_string(), chain_name: None, why: String::new(), account: String::new(), peak_memory_bytes: done.peak_memory_bytes, rerun: None })
     }
 }
 
@@ -2679,7 +2720,7 @@ mod tests {
             auto_upgrade: None,
             ..Default::default()
         };
-        Candidate { announcement, online: true, here, placed_recently: 0, teammate: None }
+        Candidate { announcement, online: true, here, placed_recently: 0, teammate: None, chain_name: None }
     }
 
     fn cap(c: &mut Candidate) -> &mut Capacity {
@@ -3065,6 +3106,9 @@ mod tests {
         execs: Mutex<Vec<(String, ExecTask)>>,
         /// The files a result carries (FL25).
         artifacts: Vec<super::super::handoff::Untracked>,
+        /// The person's machine names, which pins resolve by and lines
+        /// show machines by (A20).
+        names: Option<super::super::machine_names::Named>,
     }
 
     impl Fake {
@@ -3082,6 +3126,12 @@ mod tests {
     impl Fleet for Shared {
         fn device(&self) -> String {
             "here-id".into()
+        }
+        fn named(&self) -> Option<super::super::machine_names::Named> {
+            self.0.names.clone()
+        }
+        fn shown(&self) -> Option<super::super::machine_names::Named> {
+            self.0.names.clone()
         }
         fn resolve_model(&self, asked: &ModelChoice) -> Result<ModelRef, String> {
             Ok(ModelRef { instance: asked.instance.clone().unwrap_or("anthropic".into()), model: asked.model.clone().unwrap_or("claude-opus-5-5".into()) })
@@ -3662,7 +3712,7 @@ mod tests {
     /// FL05: the line's parts, as they read.
     #[test]
     fn fl05_the_done_and_failed_lines() {
-        let out = Outcome { summary: String::new(), applied: Vec::new(), kept: None, denied: Vec::new(), usage: Usage { input_tokens: 182_400, ..Usage::default() }, machine: "mac-mini".into(), why: String::new(), account: "claude:work".into(), peak_memory_bytes: Some(3_328_599_654), rerun: None };
+        let out = Outcome { summary: String::new(), applied: Vec::new(), kept: None, denied: Vec::new(), usage: Usage { input_tokens: 182_400, ..Usage::default() }, machine: "mac-mini".into(), chain_name: None, why: String::new(), account: "claude:work".into(), peak_memory_bytes: Some(3_328_599_654), rerun: None };
         assert_eq!(done_line(&out, Duration::from_secs(401)), "done on mac-mini in 6m41s · 182k tokens (claude:work) · peak 3.1G memory");
         // An older target: no peak, and no account named.
         let old = Outcome { peak_memory_bytes: None, account: String::new(), usage: Usage { output_tokens: 740, ..Usage::default() }, ..out };
@@ -4212,5 +4262,95 @@ mod tests {
         let h = p.start(TaskSpec { needs: vec!["cuda".into()], ..spec() }, Here::Caller);
         let Err(Failure::NoMachine(why)) = p.wait(&h, Duration::from_secs(5)) else { panic!("not refused") };
         assert!(why.contains("gpu-box is asleep"), "{why}");
+    }
+
+    /// A20: a machine of the person's that joined as
+    /// `DESKTOP-RC87616.localdomain` and was named `primevise-mbp-x86`
+    /// (alias `mbp`), as `gruntas -p --on mbp` prints it: the route line,
+    /// a refusal (`no_machine`) and a failure (`task_failed`), each held to
+    /// its golden in tests/fixtures/placement (`GRUNTAS_BLESS=1` rewrites
+    /// them), and none says the chain name. JSON keeps it beside.
+    mod a20 {
+        use super::*;
+        use gruntas_client::machine_names::{Entry, Machine, Names};
+
+        const CHAIN: &str = "DESKTOP-RC87616.localdomain";
+        const HANDLE: &str = "primevise-mbp-x86";
+        const DEVICE: &str = "3f2a9c1e";
+        const TYPED: &str = "$ gruntas -p --on mbp \"fix the test\"\n";
+
+        /// A fleet of a busy `here` and the Mac, answering `answers`.
+        fn fleet(answers: Vec<Option<HostAnswer>>, ready: bool) -> Arc<Fake> {
+            let mut mac = machine(CHAIN, false);
+            mac.announcement.device = DEVICE.into();
+            mac.announcement.instances[0].ready = ready;
+            mac.announcement.instances[0].state = if ready { "ready" } else { "signed_out" }.into();
+            mac.announcement.instances[0].fix = (!ready).then(|| "sign in there: gruntas connect anthropic".into());
+            let mut here = machine("here", true);
+            cap(&mut here).build_slots.in_use = 4;
+            let entry = Entry { name: Some(HANDLE.into()), aliases: vec!["mbp".into()], ..Entry::default() };
+            let names = Names { machines: [(DEVICE.to_string(), entry)].into_iter().collect() };
+            let roster = vec![Machine { device: DEVICE.into(), chain_name: CHAIN.into(), tailscale: None }, Machine { device: "here-id".into(), chain_name: "here".into(), tailscale: None }];
+            let answers = [(HANDLE.to_string(), answers.into_iter().collect())].into_iter().collect();
+            Arc::new(Fake { here: Some(here), others: vec![mac], answers: Mutex::new(answers), names: Some(super::super::super::machine_names::Named::new(names, roster)), ..Fake::default() })
+        }
+
+        fn pinned() -> TaskSpec {
+            TaskSpec { host: Some(HostPin::Machine("mbp".into())), ..spec() }
+        }
+
+        /// Held to tests/fixtures/placement/`name`.txt; never the chain name.
+        fn golden(name: &str, text: &str) {
+            assert!(!text.contains(CHAIN) && !text.contains(DEVICE), "{name} names the machine by its chain name or id:\n{text}");
+            let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/placement").join(format!("{name}.txt"));
+            if std::env::var_os("GRUNTAS_BLESS").is_some() {
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::write(&file, text).unwrap();
+            }
+            assert_eq!(text, std::fs::read_to_string(&file).unwrap_or_default(), "{name} changed (GRUNTAS_BLESS=1 rewrites it)");
+        }
+
+        #[test]
+        fn a20_the_route_line_names_the_handle_and_echoes_what_was_typed() {
+            let f = fleet(vec![started()], true);
+            *f.events.lock().unwrap() = completed_child();
+            let p = placer(&f);
+            let h = p.start(pinned(), Here::Caller);
+            let Ok(Progress::Running { machine, child, why }) = p.placed(&h, Duration::from_secs(5)) else { panic!("not sent") };
+            golden("route", &format!("{TYPED}{}\n{}\n", lines::placed(&machine, None, &why, false), lines::follow(&child)));
+            let Ok(Progress::Done(o)) = p.wait(&h, Duration::from_secs(5)) else { panic!("not done") };
+            assert_eq!((o.machine.as_str(), o.chain_name.as_deref()), (HANDLE, Some(CHAIN)), "the chain name is kept beside, for JSON");
+            assert_eq!(f.sent.lock().unwrap()[0].0, HANDLE);
+        }
+
+        #[test]
+        fn a20_no_machine_names_the_handle() {
+            let p = placer(&fleet(Vec::new(), false));
+            let h = p.start(pinned(), Here::Caller);
+            let Err(Failure::NoMachine(why)) = p.placed(&h, Duration::from_secs(5)) else { panic!("placed") };
+            golden("no-machine", &format!("{TYPED}{why}\n"));
+        }
+
+        #[test]
+        fn a20_task_failed_names_the_handle() {
+            let f = fleet(vec![started()], true);
+            *f.events.lock().unwrap() = vec![event(LogBody::TurnCompleted { turn_id: "t".into(), status: TurnStatus::Failed, usage: Usage::default(), duration_ms: 1, reported_cost_usd: None, reported_tokens: None, error: Some(ErrorInfo { code: "x".into(), message: "the model quit".into(), http_status: None, resets_at_ms: None }), peak_memory_bytes: None })];
+            let p = placer(&f);
+            let h = p.start(pinned(), Here::Caller);
+            let failed = p.wait(&h, Duration::from_secs(5)).unwrap_err();
+            golden("task-failed", &format!("{TYPED}{failed}\n"));
+        }
+
+        /// A pin by the name it joined with still reaches it, and is echoed
+        /// as typed.
+        #[test]
+        fn a20_the_chain_name_still_pins_it() {
+            let f = fleet(vec![started()], true);
+            let p = placer(&f);
+            let h = p.start(TaskSpec { host: Some(HostPin::Machine(CHAIN.into())), ..spec() }, Here::Caller);
+            let Ok(Progress::Running { machine, why, .. }) = p.placed(&h, Duration::from_secs(5)) else { panic!("not sent") };
+            assert_eq!((machine.as_str(), why), (HANDLE, format!("you asked for {CHAIN}")));
+            p.cancel(&h);
+        }
     }
 }

@@ -4589,7 +4589,7 @@ async fn fl23_a_machine_announces_what_wakes_it_and_sends_the_packet_it_is_asked
         use gruntas_harness::sync::placement::{Candidate, Fleet};
         let announcer = announce::Announcer { api: w.as_device(&b), keys: UserKeys::new(w.user_key(), []).unwrap(), chain: w.chain(), device: b.key.id() };
         let registry = gruntas_harness::sync::fleet::Registry::new(announcer);
-        let peer = Candidate { announcement: got.clone(), online: true, here: false, placed_recently: 0, teammate: None };
+        let peer = Candidate { announcement: got.clone(), online: true, here: false, placed_recently: 0, teammate: None, chain_name: None };
         let sleeper = gruntas_client::presence::Announcement { device: "ff".repeat(16), name: "build-box".into(), asleep: true, wake: vec![gruntas_client::presence::WakeInterface { mac: "02:00:00:00:00:99".into(), subnets: vec!["192.168.77.0/24".into()], verified: true }], ..Default::default() };
         let before = wire.sent.lock().unwrap().len();
         let said = tokio::task::spawn_blocking(move || registry.wake(&sleeper, &[peer])).await.unwrap();

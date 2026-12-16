@@ -1042,6 +1042,10 @@ mod delegation {
         if let Some(peak) = o.peak_memory_bytes {
             data["peak_memory_bytes"] = json!(peak);
         }
+        // The name the machine joined with, beside its handle (A20).
+        if let Some(chain) = &o.chain_name {
+            data["chain_name"] = json!(chain);
+        }
         if let Some(rerun) = &o.rerun {
             data["rerun"] = json!(rerun);
         }
@@ -1154,6 +1158,10 @@ mod delegation {
                 let mut data = json!({ "status": "done", "task_id": h.id, "machine": o.machine, "owner": whose, "summary": o.summary, "applied": o.applied, "kept": o.kept, "denied": o.denied, "usage": usage, "wall_seconds": took.as_secs(), "tokens": u.total(), "account": o.account });
                 if let Some(peak) = o.peak_memory_bytes {
                     data["peak_memory_bytes"] = json!(peak);
+                }
+                // The name the machine joined with, beside its handle (A20).
+                if let Some(chain) = &o.chain_name {
+                    data["chain_name"] = json!(chain);
                 }
                 if let Some(rerun) = &o.rerun {
                     data["rerun"] = json!(rerun);

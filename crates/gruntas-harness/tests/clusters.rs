@@ -1297,7 +1297,7 @@ mod cl05 {
 
     /// One of the person's own machines; `here` is this one.
     fn mine(name: &str, here: bool) -> Candidate {
-        Candidate { announcement: announcement(name, "anthropic"), online: true, here, placed_recently: 0, teammate: None }
+        Candidate { announcement: announcement(name, "anthropic"), online: true, here, placed_recently: 0, teammate: None, chain_name: None }
     }
 
     /// This machine, busy: every build slot in use.
@@ -1311,7 +1311,7 @@ mod cl05 {
     fn theirs(name: &str, owner: &str, ws: &str, clusters: &[&str]) -> Candidate {
         let mut a = announcement(name, "work-api");
         a.teammates = Some(Teammates { owner: "aa".repeat(32), clusters: clusters.iter().map(|c| ClusterRef { workspace: ws.into(), cluster: (*c).into() }).collect(), shareable: vec!["work-api".into()], slots: Slots { in_use: 0, total: 2 }, spend: Vec::new(), people_list_at: NOW - DAY });
-        Candidate { announcement: a, online: true, here: false, placed_recently: 0, teammate: Some(Teammate { owner: owner.into(), user: format!("user-{owner}"), root: [0xaa; 32], device_seq: 0, workspace: ws.into(), workspace_name: "Acme".into(), counted: false }) }
+        Candidate { announcement: a, online: true, here: false, placed_recently: 0, teammate: Some(Teammate { owner: owner.into(), user: format!("user-{owner}"), root: [0xaa; 32], device_seq: 0, workspace: ws.into(), workspace_name: "Acme".into(), counted: false }), chain_name: None }
     }
 
     fn team() -> Team {
@@ -1927,7 +1927,7 @@ mod cl07 {
         /// announcements, and teammates' machines from their copies.
         fn place(&self, i: usize, pin: Option<&HostPin>, busy_here: bool) -> (Registry, Vec<Candidate>, Result<Choice, String>) {
             let f = self.dana.fleet(&self.url, i);
-            let mut here = Candidate { announcement: announcement(&self.dana.devices[i].device, "here", if busy_here { 4 } else { 0 }), online: true, here: true, placed_recently: 0, teammate: None };
+            let mut here = Candidate { announcement: announcement(&self.dana.devices[i].device, "here", if busy_here { 4 } else { 0 }), online: true, here: true, placed_recently: 0, teammate: None, chain_name: None };
             here.announcement.instances.retain(|x| x.name == "work-api");
             here.announcement.instances[0].name = "anthropic".into();
             let mut all = vec![here];
