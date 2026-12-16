@@ -293,9 +293,10 @@ fn stayed(ctx: &Ctx) -> (Outcome, Vec<String>) {
 /// themselves, nor `setup`, which starts it.
 ///
 /// A restart refused, as a sandbox refuses it, is said in one line, except
-/// by `doctor`, which reports on the server itself. It started nothing, so
-/// it counts towards neither the backoff nor the wait for one coming up:
-/// the next command outside the sandbox starts the server at once.
+/// by `doctor`, which reports on the server itself, and where the server
+/// may well be up (`surely_down`). One its service manager refused started
+/// nothing, so it counts towards neither the backoff nor the wait for one
+/// coming up: the next command outside the sandbox starts the server at once.
 pub(super) fn on_use(ctx: &mut Ctx, words: &[String]) {
     if ctx.f.help || matches!(words.first().map(String::as_str), Some("server" | "host" | "enrol" | "setup")) || exempt(ctx) {
         return;
@@ -310,27 +311,52 @@ pub(super) fn on_use(ctx: &mut Ctx, words: &[String]) {
     if !installed && !super::host::detached_on() {
         return;
     }
-    let mut go = false;
+    let (mut go, mut sure) = (false, false);
     // Decided again under the file's lock: two commands at once restart it once.
     let decided = server_state::update(&home, now, |s| {
         if let Some(kept) = due(s, now) {
+            sure = surely_down(s, other_pids());
             s.restarts = kept;
             s.restarts.push(now);
             go = true;
         }
     });
-    // One that may not write the file restarts nothing: the backoff would
-    // not hold.
-    if decided.is_ok() {
-        let up = !go || (installed && restart(ctx)) || (!installed && stay(ctx).is_ok());
-        if up {
-            return;
+    match decided {
+        // One that may not write the file restarts nothing: the backoff
+        // would not hold.
+        Err(_) => sure = server_state::read(&home).is_some_and(|s| surely_down(&s, other_pids())),
+        Ok(()) if !go => return,
+        Ok(()) if installed => {
+            if restart(ctx) {
+                return;
+            }
+            note(ctx, |s| s.restarts.retain(|t| *t != now));
         }
-        note(ctx, |s| s.restarts.retain(|t| *t != now));
+        // It may have run and died, so this one counts.
+        Ok(()) => {
+            if stay(ctx).is_ok() {
+                return;
+            }
+        }
     }
-    if words.first().is_none_or(|w| w != "doctor") {
+    if sure && words.first().is_none_or(|w| w != "doctor") && !answering(ctx) {
         ctx.warn(down(super::origin::has_agent_marker(ctx.io.env)));
     }
+}
+
+/// Whether a server `due` says is down is: its manager's stop it wrote
+/// itself, but a crash is read from its pid, which says nothing where other
+/// processes have the numbers (`other_pids`).
+fn surely_down(s: &ServerState, other_pids: bool) -> bool {
+    !other_pids || (!s.answering && s.manager_stopped)
+}
+
+/// Whether this process has a pid namespace of its own, as a command in
+/// Claude Code's or Codex's sandbox on Linux has: the server's pid names no
+/// process there, running or not. The machine's own namespace always has
+/// the kernel's `PROC_PID_INIT_INO`.
+fn other_pids() -> bool {
+    cfg!(target_os = "linux") && std::fs::read_link("/proc/self/ns/pid").is_ok_and(|l| l.as_os_str() != "pid:[4026531836]")
 }
 
 /// What a refused restart says: the repair that works from where it is
@@ -376,8 +402,8 @@ fn alive(pid: u32) -> bool {
 }
 
 /// The service started: by name when it is loaded, else registered again.
-/// Whether its manager took it; one another command registered meanwhile,
-/// which refuses a second, is loaded all the same.
+/// Whether its manager took it: launchd refuses to register one another
+/// command registered meanwhile, which is loaded all the same.
 fn restart(ctx: &Ctx) -> bool {
     if loaded() {
         let started = super::host::ran(&service::start(service::Platform::here(), uid()));
@@ -385,7 +411,8 @@ fn restart(ctx: &Ctx) -> bool {
         return started;
     }
     let registered = register(ctx).is_ok();
-    note_loaded(ctx) || registered
+    let loaded = note_loaded(ctx);
+    registered || (loaded && service::Platform::here() == service::Platform::Launchd)
 }
 
 #[cfg(test)]
@@ -432,6 +459,15 @@ mod tests {
             let screen = format!("  {}\n    {}\n", edge.not_started(), edge.command());
             assert_eq!(crate::output::screen::lint(&screen), [], "{screen}");
         }
+    }
+
+    /// A live server's pid looks dead in a sandbox with pids of its own: only
+    /// its manager's stop, which it wrote itself, is said there.
+    #[test]
+    fn r_onb2_10_a_crash_is_not_said_where_pids_are_others() {
+        let stopped = ServerState { answering: false, manager_stopped: true, ..crashed(vec![]) };
+        assert!(surely_down(&crashed(vec![]), false) && !surely_down(&crashed(vec![]), true));
+        assert!(surely_down(&stopped, false) && surely_down(&stopped, true));
     }
 
     /// A refused restart's line, to a person and to an agent, within D18.
