@@ -704,9 +704,9 @@ fn limited(i: &AnnouncedInstance, model: &str, now: i64) -> Option<Option<i64>> 
 }
 
 /// How much of an account's most-used window is used, 0 to 100, where it
-/// says.
+/// says: 0 once every one it reported has reset.
 fn used(i: &AnnouncedInstance, model: &str, now: i64) -> Option<f64> {
-    windows(i, model, now).filter_map(|(_, used, _)| used).reduce(f64::max).or_else(|| (!i.windows.is_empty()).then_some(0.0))
+    windows(i, model, now).filter_map(|(_, used, _)| used).reduce(f64::max).or_else(|| (windows(i, model, now).next().is_none() && i.windows.iter().any(|w| counts(&w.window, model))).then_some(0.0))
 }
 
 /// `account`'s, when one is ready.
@@ -3387,7 +3387,8 @@ mod tests {
         opus.windows[0].window = "seven_day_opus".into();
         let sonnet = ModelRef { model: "claude-sonnet-5-5".into(), ..model.clone() };
         assert_eq!(account(&on(vec![opus.clone()]), &a), Account::Limited(Some(later)));
-        assert_eq!(picked(&on(vec![opus]), &ask(&sonnet, Some(&pin))), "claude");
+        assert_eq!(picked(&on(vec![opus.clone()]), &ask(&sonnet, Some(&pin))), "claude");
+        assert_eq!(picked(&on(vec![opus, claude("claude:work", 10.0, false, later)]), &ask(&sonnet, Some(&pin))), "claude:work", "what it has left for this model is not known, so last");
         // Both limited: until the first of them lifts.
         let shut = on(vec![claude("claude", 100.0, true, later + 60_000), claude("claude:work", 100.0, true, later)]);
         assert_eq!(account(&shut, &a), Account::Limited(Some(later)));

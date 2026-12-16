@@ -48,7 +48,9 @@ breaking changes may affect it without notice.
   task needs this release.
 - **`gruntas -p --daemon` over ssh on a Mac runs when the server has a ready
   account.** macOS closes the Keychain to an ssh shell, so it refused with
-  "no account is ready" while the server could run the turn.
+  "no account is ready" while the server could run the turn. With a bare
+  `--model opus` and several accounts, it uses the session's or your
+  default one, else name it: `--model <account>/opus`.
 - The server's log no longer says nothing ran in a session that finished and
   then sat idle.
 
