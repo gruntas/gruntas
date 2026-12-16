@@ -1189,6 +1189,10 @@ mod as15 {
                 ("GRUNTAS_TOKEN".into(), device_list::key(TOKEN, ["desk", "laptop", "gone"][i])),
                 ("GRUNTAS_RELAY_URL".into(), "ws://127.0.0.1:9".into()),
                 ("GRUNTAS_TAILSCALE_SOCKET".into(), h.run.join("no-tailscaled.sock").display().to_string()),
+                // The day the requests are counted in, the test's `today` too:
+                // a `TZ` of the runner's, which the cleared environment
+                // drops, would put the test and the machines on two days.
+                ("TZ".into(), "UTC".into()),
             ]
         }
 
@@ -1434,7 +1438,7 @@ fn as15_an_unattended_request_and_the_31st_in_a_day_are_refused() {
     let mut w = World::new("refused", "say nothing");
     w.serve(DESK);
     w.serve(LAPTOP);
-    let today = gruntas_harness::assistant::caps::day(jiff::Timestamp::now(), &jiff::tz::TimeZone::system());
+    let today = gruntas_harness::assistant::caps::day(jiff::Timestamp::now(), &jiff::tz::TimeZone::UTC);
     w.designate(DESK, Some(Notebook { caps: CapCounters { day: today, requests: 29, ..CapCounters::default() }, ..Notebook::default() }));
 
     // Not from a session at all (a script), nor from an unattended one.
