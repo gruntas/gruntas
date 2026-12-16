@@ -95,7 +95,7 @@ exit: 0
 
 $ @tty gruntas push missing.txt
 tty:
-\e[31m✗\e[0m Cannot read `missing.txt` — paths resolve from the current directory
+\e[31m✗\e[0m Cannot read missing.txt. Paths resolve from the current directory
 exit: 1
 
 $ @tty gruntas bogus

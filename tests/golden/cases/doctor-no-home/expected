@@ -17,7 +17,7 @@ stdout:
     "name": "store",
     "status": "fail",
     "message": "gruntas.db has nowhere to live",
-    "hint": "there is no home directory to keep gruntas's files in — set HOME, or GRUNTAS_HOME to an absolute path"
+    "hint": "there is no home directory to keep gruntas's files in. Set HOME, or GRUNTAS_HOME to an absolute path"
   },
   "pricing": {
     "name": "pricing",
@@ -77,8 +77,8 @@ stdout:
       "name": "store",
       "status": "fail",
       "message": "gruntas.db has nowhere to live",
-      "hint": "there is no home directory to keep gruntas's files in — set HOME, or GRUNTAS_HOME to an absolute path",
-      "fix": "there is no home directory to keep gruntas's files in — set HOME, or GRUNTAS_HOME to an absolute path"
+      "hint": "there is no home directory to keep gruntas's files in. Set HOME, or GRUNTAS_HOME to an absolute path",
+      "fix": "there is no home directory to keep gruntas's files in. Set HOME, or GRUNTAS_HOME to an absolute path"
     },
     {
       "name": "pricing",

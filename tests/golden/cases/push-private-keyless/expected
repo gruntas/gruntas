@@ -4,9 +4,9 @@ stderr:
   "ok": false,
   "error": {
     "error": "private_needs_key",
-    "fix": "a private upload needs an API key: a keyless upload lands in the shared anonymous workspace, which nobody is a member of, so there is nothing for it to be private to — run `gruntas login`, or push it public",
+    "fix": "a private upload needs an API key: a keyless upload lands in the shared anonymous workspace, which nobody is a member of, so there is nothing for it to be private to. Push it public, or sign in with: gruntas login",
     "fix_command": null,
-    "message": "A private upload needs an API key: a keyless upload lands in the shared anonymous workspace, which nobody is a member of, so there is nothing for it to be private to — run `gruntas login`, or push it public",
+    "message": "A private upload needs an API key: a keyless upload lands in the shared anonymous workspace, which nobody is a member of, so there is nothing for it to be private to. Push it public, or sign in with: gruntas login",
     "question": null,
     "retryable": false
   }
