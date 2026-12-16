@@ -273,6 +273,21 @@ last_seen() { python3 -c '
 import datetime, json, sys
 v = json.loads(sys.argv[1]).get("lastSeen")
 print(int(datetime.datetime.fromisoformat(v.rstrip("Z").split(".")[0] + "+00:00").timestamp()) if v else "")' "$1" 2>/dev/null || true; }
+# doctor_fix: B's agent calls the MCP tool gruntas_doctor {fix:true}, which
+# runs outside its sandbox, as Claude Code's MCP servers do; the reply.
+doctor_fix() {
+  printf '%s\n' \
+    '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"journey","version":"1"}}}' \
+    '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+    '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"gruntas_doctor","arguments":{"fix":true}}}' |
+    b_ssh 'perl -e "alarm 60; exec @ARGV" $HOME/.local/bin/gruntas-mcp' 2>&1 | grep '"id":2' || true
+}
+# tool_ok <reply>: yes when the tool answered and did not fail.
+tool_ok() {
+  printf %s "$1" | python3 -c 'import json,sys
+try: r=json.loads(sys.stdin.read()); print("yes" if "result" in r and not r["result"].get("isError") else "no")
+except Exception: print("no")'
+}
 b_offline() { local e; e=$(b_on_board || true); [ -z "$e" ] || [ "$(field "$e" online)" != True ]; }
 pid=$(srv_pid)
 if [ "${pid:-0}" != 0 ] && freeze_announcer "$pid"; then
@@ -301,15 +316,9 @@ if [ "${pid:-0}" != 0 ] && freeze_announcer "$pid"; then
   done
   b_offline || healed=1
   called=$(date +%s)
-  reply=$(printf '%s\n' \
-    '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"journey","version":"1"}}}' \
-    '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
-    '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"gruntas_doctor","arguments":{"fix":true}}}' |
-    b_ssh 'perl -e "alarm 60; exec @ARGV" $HOME/.local/bin/gruntas-mcp' 2>&1 | grep '"id":2' || true)
+  reply=$(doctor_fix)
   printf '%s\n' "$reply" >"$WORK/b-gruntas-doctor.json"
-  tool_ok=$(printf %s "$reply" | python3 -c 'import json,sys
-try: r=json.loads(sys.stdin.read()); print("yes" if "result" in r and not r["result"].get("isError") else "no")
-except Exception: print("no")')
+  tool_ok=$(tool_ok "$reply")
   back=""
   seen=""
   while [ "$(since "$called")" -lt 30 ]; do
@@ -335,8 +344,23 @@ else
   check doctor_fix A05 fail "gruntas_doctor {fix:true} has B announced within 30 s" "B's server has no announcer thread"
 fi
 
-# 6. The service manager's own stop, then bare gruntas has it back within 15 s.
+# 6. The service manager's own stop, then bare gruntas has it back within
+# 15 s. Where the platform's sandbox refuses the restart (REPAIR_LINE set:
+# macOS, whose Seatbelt denies `launchctl bootstrap`), bare gruntas must say
+# so instead, on stderr, in exactly that one line, with its stdout and exit
+# code as with the server up; and gruntas_doctor {fix:true} must then have
+# the server serving within 15 s of the call. Both, or it fails (PO decision
+# 1 on A16). Linux: bare gruntas alone; the fallback does not count there.
+RESTORE="after $STOP_WORDS, bare gruntas restores it within 15 s"
+[ -z "${REPAIR_LINE:-}" ] || RESTORE="after $STOP_WORDS, bare gruntas says the repair, and gruntas_doctor {fix:true} restores it within 15 s"
 if srv_installed; then
+  if [ -n "${REPAIR_LINE:-}" ]; then
+    # What bare gruntas says with the server up, to hold the down one's to.
+    set +e
+    agent_b "" >"$WORK/b-bare-up.out" 2>"$WORK/b-bare-up.err"
+    up_rc=$?
+    set -e
+  fi
   stopped=1
   srv_stop || stopped=""
   # Stopped, or a server that never went down would pass for one brought back.
@@ -347,31 +371,75 @@ if srv_installed; then
   on_b 'cat $HOME/.gruntas/server.json' >"$WORK/b-server-stopped.json" 2>&1 || true
   # Bare: no flag at all. `--format human` is the short greeting, which
   # returns before any command's restart-on-use.
-  agent_b "" >"$WORK/b-bare.txt" 2>&1 || true
-  back=""
-  while [ "$(since "$from")" -lt 15 ]; do
-    # The manager's word only: a gruntas command here could restart it itself.
-    if srv_active; then
-      back=1
-      break
+  set +e
+  agent_b "" >"$WORK/b-bare.out" 2>"$WORK/b-bare.err"
+  bare_rc=$?
+  set -e
+  cat "$WORK/b-bare.err" "$WORK/b-bare.out" >"$WORK/b-bare.txt"
+  bare_said=$(head -3 "$WORK/b-bare.txt" | tr '\n' ' ' | cut -c1-200)
+  if [ -z "${REPAIR_LINE:-}" ]; then
+    back=""
+    while [ "$(since "$from")" -lt 15 ]; do
+      # The manager's word only: a gruntas command here could restart it itself.
+      if srv_active; then
+        back=1
+        break
+      fi
+      sleep 1
+    done
+    if [ -z "$stopped" ]; then
+      check restore A02 fail "$RESTORE" "harness: the server was still running 10 s after the stop"
+    elif [ -n "$back" ]; then
+      check restore A02 pass "$RESTORE" "after $(since "$from") s"
+    else
+      check restore A02 fail "$RESTORE" "still stopped 15 s after bare gruntas; it said: $bare_said"
     fi
-    sleep 1
-  done
-  if [ -z "$stopped" ]; then
-    check restore A02 fail "after $STOP_WORDS, bare gruntas restores it within 15 s" "harness: the server was still running 10 s after the stop"
-  elif [ -n "$back" ]; then
-    check restore A02 pass "after $STOP_WORDS, bare gruntas restores it within 15 s" "after $(since "$from") s"
   else
-    check restore A02 fail "after $STOP_WORDS, bare gruntas restores it within 15 s" "still stopped 15 s after bare gruntas; it said: $(head -3 "$WORK/b-bare.txt" | tr '\n' ' ' | cut -c1-200)"
+    # The line, alone on stderr, behind the warning's mark (`! `, uncoloured
+    # off a terminal).
+    said_ok=""
+    if [ "$(wc -l <"$WORK/b-bare.err" | tr -d ' ')" = 1 ] && grep -qxF -e "$REPAIR_LINE" -e "! $REPAIR_LINE" "$WORK/b-bare.err"; then
+      said_ok=1
+    fi
+    same=""
+    if cmp -s "$WORK/b-bare-up.out" "$WORK/b-bare.out" && [ "$bare_rc" = "$up_rc" ]; then same=1; fi
+    itself=""
+    if srv_active; then itself=" (bare gruntas brought it back itself)"; fi
+    # The call in the background, the manager watched meanwhile: 15 s from
+    # the call, however long the tool takes to answer.
+    called=$(date +%s)
+    doctor_fix >"$WORK/b-gruntas-doctor-down.json" &
+    fixer=$!
+    back=""
+    while [ "$(since "$called")" -le 15 ]; do
+      if srv_active; then
+        back=$(since "$called")
+        break
+      fi
+      sleep 0.5
+    done
+    wait "$fixer" || true
+    reply=$(cat "$WORK/b-gruntas-doctor-down.json")
+    if [ -z "$stopped" ]; then
+      check restore A02 fail "$RESTORE" "harness: the server was still running 10 s after the stop"
+    elif [ -n "$said_ok" ] && [ -n "$same" ] && [ -n "$back" ]; then
+      check restore A02 pass "$RESTORE" "bare gruntas said the repair on stderr, exit $bare_rc as when up; serving $back s after the call"
+    else
+      why=""
+      [ -n "$said_ok" ] || why="stderr was not the one line: $(tr '\n' ' ' <"$WORK/b-bare.err" | cut -c1-160)${itself}; "
+      [ -n "$same" ] || why="${why}stdout or exit code not as with the server up (exit $bare_rc, up $up_rc); "
+      [ -n "$back" ] || why="${why}still stopped 15 s after gruntas_doctor {fix:true} (tool ok: $(tool_ok "$reply")): $(printf %s "$reply" | cut -c1-160)"
+      check restore A02 fail "$RESTORE" "${why%; }"
+    fi
   fi
 else
-  check restore A02 fail "after $STOP_WORDS, bare gruntas restores it within 15 s" "B has no $SERVICE: the join installed no server"
+  check restore A02 fail "$RESTORE" "B has no $SERVICE: the join installed no server"
 fi
 
 # 7. It survives a logout, where the platform can be logged out of.
 assert_logout
 
-# 8. The journey log: 0 pastes, widest line ≤72. Each user's log is 0600,
+# 8. The journey log: 0 pastes, the widest line shown ≤72. Each user's log is 0600,
 # so read as root. 0 must mean something: B's log must hold its setup's
 # service-manager commands, and A's agent's commands must carry the log's
 # variable (way A records nothing on A, so A's log may well not exist).
@@ -385,13 +453,15 @@ fi
   sudo cat "$SRV/log/journey-a.log" 2>/dev/null || true
 } >"$WORK/journey.log"
 pastes=$(grep -c -E $'^(code|link)\t' "$WORK/journey.log" || true)
-widest=$(cat "$WORK/journey.log" "$WORK/way-a.txt" | python3 -c 'import sys; print(max((len(l.rstrip("\n")) for l in sys.stdin), default=0))')
+# The log's `command` records are what gruntas ran on the person's behalf,
+# never shown, so not measured (PO decision 2 on A10): only what is shown is.
+widest=$({ grep -v $'^command\t' "$WORK/journey.log" || true; } | cat - "$WORK/way-a.txt" | python3 -c 'import sys; print(max((len(l.rstrip("\n")) for l in sys.stdin), default=0))')
 if [ -z "$logs_ok" ]; then
-  check journey A02 fail "the journey log has 0 pastes and a widest line ≤72" "no journey log to trust: B's must hold its setup's commands, and A's agent's commands must carry the log's variable"
+  check journey A02 fail "the journey log has 0 pastes and the widest line shown is ≤72" "no journey log to trust: B's must hold its setup's commands, and A's agent's commands must carry the log's variable"
 elif [ "$pastes" = 0 ] && [ "$widest" -le 72 ]; then
-  check journey A02 pass "the journey log has 0 pastes and a widest line ≤72" "$widest columns"
+  check journey A02 pass "the journey log has 0 pastes and the widest line shown is ≤72" "$widest columns"
 else
-  check journey A02 fail "the journey log has 0 pastes and a widest line ≤72" "$pastes paste(s); widest line $widest columns"
+  check journey A02 fail "the journey log has 0 pastes and the widest line shown is ≤72" "$pastes paste(s); widest line $widest columns"
 fi
 
 # ---------------------------------------------------------------------------

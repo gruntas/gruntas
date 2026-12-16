@@ -44,6 +44,9 @@ PLATFORM="macOS ($(uname -m))"
 OS=darwin
 SERVICE=com.gruntas.host
 STOP_WORDS="launchctl bootout"
+# Seatbelt refuses a sandboxed `launchctl bootstrap` (job-creation), so bare
+# gruntas there cannot restart the server: it says so, in this line (A16).
+REPAIR_LINE="The server is down. Call the MCP tool gruntas_doctor with fix: true"
 A_USER=journey-a
 B_USER=$(id -un)
 A_HOME=/Users/$A_USER
