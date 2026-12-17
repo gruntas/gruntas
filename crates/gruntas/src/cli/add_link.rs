@@ -693,7 +693,10 @@ pub(super) fn step(ctx: &mut Ctx, person: bool) -> Ended {
         }
         Said::Machines(_) => {}
         // The spec's screen (D12): the link alone, as the one thing to do.
-        Said::FirstMachine => out(ctx, &["Sign in or create your account in the browser that just opened:".into(), format!("    {link}")]),
+        Said::FirstMachine => {
+            let lead = if opened { "Sign in or create your account in the browser that just opened:" } else { "Sign in or create your account in a browser, with this link:" };
+            out(ctx, &[lead.into(), format!("    {link}")]);
+        }
     };
     match hold(ctx, held, &mut w, Duration::from_secs(20 * 60), true, &mut said) {
         Outcome::Joined { name, account, from } => {

@@ -121,14 +121,22 @@ impl Sandbox {
     /// `gruntas args…` on this home, signing in at the stand-in registry
     /// `api`; headless, so no real browser opens.
     fn command(&self, api: &str, args: &[&str]) -> Command {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_gruntas"));
         // `gruntas setup` on a machine not signed in adds it by link (the
-        // onboarding-link spec, B04); these are the sign-in's tests, which
-        // `--code` keeps as they were until B08 gives a first machine its
-        // own path.
+        // onboarding-link spec, B04), a first-ever machine signing in
+        // through it (B08, `by_link`). These are the sign-in's own tests,
+        // off a terminal, whose screens and waits are the code flow's:
+        // `--code` keeps them on it.
         let sign_in = args.first() == Some(&"setup") && !args.iter().any(|a| matches!(*a, "status" | "remove" | "--code-stdin"));
+        let mut c = self.by_link(api, args);
+        c.args(sign_in.then_some("--code"));
+        c
+    }
+
+    /// `gruntas args…` as `command`, a plain `gruntas setup` adding this
+    /// machine by link.
+    fn by_link(&self, api: &str, args: &[&str]) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_gruntas"));
         c.args(args)
-            .args(sign_in.then_some("--code"))
             .env_clear()
             .env("PATH", format!("{}:/usr/bin:/bin", self.root.join("bin").display()))
             .env("HOME", self.root.join("home"))
@@ -256,6 +264,69 @@ fn approves(r: &gruntas_devregistry::Running, code: &str) {
     let mut answer = String::new();
     s.read_to_string(&mut answer).unwrap();
     assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+}
+
+/// One request to the stand-in, as `bearer` (a key that speaks for no
+/// device: the stand-in's signed-in session): its status and body.
+fn session_call(r: &gruntas_devregistry::Running, method: &str, path: &str, bearer: &str) -> (u16, serde_json::Value) {
+    let mut s = TcpStream::connect(r.addr()).unwrap();
+    write!(s, "{method} {path} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {bearer}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+    let mut answer = String::new();
+    s.read_to_string(&mut answer).unwrap();
+    let status = answer.get(9..12).and_then(|c| c.parse().ok()).unwrap_or(0);
+    let body = answer.split_once("\r\n\r\n").map_or("", |(_, b)| b);
+    (status, serde_json::from_str(body).unwrap_or(serde_json::Value::Null))
+}
+
+/// The add link's route, as the terminal printed it.
+fn route_shown(t: &pty::Pty) -> String {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        if let Some(at) = t.text().find("/add#") {
+            let route: String = t.text()[at + 5..].chars().take(13).collect();
+            if route.len() == 13 {
+                return route;
+            }
+        }
+        assert!(Instant::now() < deadline, "no add link shown: {:?}", t.text());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// R-ONB2-16, D12: a first-ever machine's plain `gruntas setup` prints the
+/// add link, and the person, signed in at the registry with no machine yet
+/// (the stand-in's session, as the identity provider would leave them),
+/// claims it; B is told it is their first, says to sign in, and once the
+/// person approves its sign-in it registers as the first machine of the
+/// account that claimed it, and names that account.
+#[test]
+fn b08_a_first_ever_machine_signs_in_through_the_add_link() {
+    let (r, api) = registry(Default::default());
+    let b = Sandbox::new("b08-first");
+    b.claude_signed_in();
+    let mut t = wide(b.by_link(&api, &["setup"]));
+    says(&t, "Add this machine to your gruntas.");
+    let route = route_shown(&t);
+    let session = "krowk_sk_b08fresh#browser";
+    let (status, read) = session_call(&r, "GET", &format!("/v1/pairing_links/{route}"), session);
+    assert_eq!(status, 200, "{read}");
+    let (status, claimed) = session_call(&r, "POST", &format!("/v1/pairing_links/{route}/claim"), session);
+    assert_eq!((status, claimed["pairing_link"]["first_machine"].as_bool()), (200, Some(true)), "{claimed}");
+    // Headless here, so no browser opened: the link is to open in one.
+    says(&t, "Sign in or create your account in a browser, with this link:");
+    assert!(!t.text().contains("Signed in"), "✓ only once true: {:?}", t.text());
+    let code = claimed["pairing_link"]["sign_in"].as_str().unwrap().to_string();
+    let (status, _) = session_call(&r, "POST", &format!("/_approve/cli/authorizations/{code}/approval"), session);
+    assert_eq!(status, 200);
+    // The account is the claimer's, by the email the registry gives it.
+    let (_, key) = session_call(&r, "GET", "/v1/key", session);
+    let email = key["email"].as_str().unwrap().to_string();
+    says(&t, &format!("Signed in as {email}."));
+    ends(&mut t);
+    let list = b.keystore().device_list().unwrap().expect("registered");
+    assert_eq!(list.devices().len(), 1, "the first machine on a new list");
+    assert!(!b.root.join("home/.gruntas/add-link.json").exists(), "the wait is gone once signed in");
+    assert!(!t.text().contains("Nobody approved"), "{:?}", t.text());
 }
 
 /// Stops a run at a terminal as a person does: Ctrl-C.
