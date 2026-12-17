@@ -719,7 +719,7 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
             Some("on") => server::install(ctx),
             Some("off") => server::uninstall(ctx),
             _ => Err(Problem::new("missing_argument", "Say on or off")
-                .why("On keeps this machine serving while you're away, and off stops that")
+                .why("gruntas server install keeps this machine serving while you're away, and gruntas server uninstall stops that")
                 .into()),
         },
         #[cfg(all(feature = "harness", unix))]

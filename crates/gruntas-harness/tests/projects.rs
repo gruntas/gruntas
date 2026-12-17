@@ -303,7 +303,7 @@ mod pj02 {
         // It runs: registered, its status kept, under `unresolved`.
         d.status_project("s1", Some(project::UNRESOLVED));
         let why = d.list("s1", "work").unwrap_err();
-        assert!(why.contains("pick one: gruntas project remote <name>"), "{why}");
+        assert!(why.contains("Pick one with gruntas project remote <name>"), "{why}");
         // The session start shows the fix (the hook's warning).
         let warning = gruntas_harness::hook::unresolved_warning(PluginHarness::Claude, Some(repo.to_str().unwrap())).unwrap();
         assert!(warning.contains("gruntas project remote <name>"), "{warning}");

@@ -1046,7 +1046,7 @@ mod tests {
         git(&["remote", "add", "a", "https://github.com/o/a.git"]);
         git(&["remote", "add", "b", "https://github.com/o/b.git"]);
         let w = unresolved_warning(PluginHarness::Claude, Some(&cwd)).unwrap();
-        assert!(w.contains("systemMessage") && w.contains("pick one: gruntas project remote <name>"), "{w}");
+        assert!(w.contains("systemMessage") && w.contains("Pick one with gruntas project remote <name>"), "{w}");
         assert_eq!(unresolved_warning(PluginHarness::Codex, Some(&cwd)), None);
         let _ = std::fs::remove_dir_all(&root);
     }
