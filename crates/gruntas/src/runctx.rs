@@ -110,7 +110,7 @@ fn validate_link_line(at: &str, field: &str, value: &str, max: usize) -> Result<
     }
     if value.chars().any(display_hostile) {
         return Err(format!(
-            "{at} has a {field} that would repaint the row it is drawn on — a line break, a control character or a bidi override: it is what a reader sees instead of the URL, on one row"
+            "{at} has a {field} that would repaint the row it is drawn on: a line break, a control character or a bidi override. It is what a reader sees instead of the URL, on one row"
         ));
     }
     Ok(())
@@ -135,7 +135,7 @@ fn validate_link_url(at: &str, raw: &str) -> Result<(), String> {
     if n > MAX_LINK_URL {
         return Err(format!("{at} is {n} characters, past the {MAX_LINK_URL} a URL may be"));
     }
-    let not_url = || format!("{at} ({raw}) is not an absolute http(s) URL — a ticket key or an internal ID belongs in references, not in links");
+    let not_url = || format!("{at} ({raw}) is not an absolute http(s) URL. A ticket key or an internal ID belongs in references, not in links");
     let (scheme, rest) = raw.split_once("://").ok_or_else(not_url)?;
     if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
         return Err(not_url());

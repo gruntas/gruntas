@@ -102,13 +102,13 @@ impl LoginPoll {
                 if granted.token.is_empty() {
                     return Some(Err(fail(
                         "malformed_response",
-                        "the registry approved this login without handing over a key — run `gruntas login` again, and report it if it repeats",
+                        "gruntas approved this login without handing over a key. Run gruntas login again, and report it if it repeats",
                     )));
                 }
                 Some(Ok(granted))
             }
             Ok(granted) if granted.state == AUTHORIZATION_DENIED => {
-                Some(Err(fail("authorization_denied", "this login was denied in the browser — run `gruntas login` to ask again")))
+                Some(Err(fail("authorization_denied", "this login was denied in the browser. Ask again with gruntas login")))
             }
             // Pending, or a state this build has no word for: still inside the window.
             Ok(_) => {
@@ -121,7 +121,7 @@ impl LoginPoll {
 
 fn window_closed(unanswered: Option<Error>) -> Error {
     unanswered.unwrap_or_else(|| {
-        fail("authorization_expired", "nobody approved this login before it lapsed — run `gruntas login` to ask again")
+        fail("authorization_expired", "nobody approved this login before it lapsed. Ask again with gruntas login")
     })
 }
 
@@ -133,9 +133,9 @@ fn worth_another_poll(e: &Error) -> bool {
 /// nonsense to someone trying to log in.
 fn login_fix(mut e: Error) -> Error {
     let fix = match (e.code().as_str(), e.status) {
-        ("expired", _) => "this login lapsed before it was approved — run `gruntas login` to ask again",
-        ("spent", _) => "this login's key was already collected, and the registry keeps no second copy — run `gruntas login` for a new one",
-        (_, 404) => "the registry does not know this login — it may have lapsed and been swept; run `gruntas login` to ask again",
+        ("expired", _) => "this login lapsed before it was approved. Ask again with gruntas login",
+        ("spent", _) => "this login's key was already collected, and gruntas keeps no second copy. Get a new one with gruntas login",
+        (_, 404) => "gruntas does not know this login. It may have lapsed and been swept. Ask again with gruntas login",
         _ => return e,
     };
     e.body.insert("fix".into(), json!(fix));
@@ -169,7 +169,7 @@ pub fn browsable_url(raw: &str, api_insecure: bool) -> Result<String, Error> {
     let malformed = |what: &str| {
         fail(
             "malformed_response",
-            format!("the registry {what} — check GRUNTAS_API_URL points at the API host, not the website"),
+            format!("the gruntas API {what}. Check that GRUNTAS_API_URL points at the API, not the website"),
         )
     };
     if raw.is_empty() {
@@ -184,7 +184,7 @@ pub fn browsable_url(raw: &str, api_insecure: bool) -> Result<String, Error> {
         "http" => {
             return Err(fail(
                 "refused_verification_url",
-                "the registry named an http page for this login while the API itself is https — gruntas will not open it; check GRUNTAS_API_URL",
+                "the gruntas API named an http page for this login while the API itself is https, so gruntas will not open it. Check GRUNTAS_API_URL",
             ))
         }
         "" => return Err(malformed("named a page for this login with no scheme")),

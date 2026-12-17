@@ -586,7 +586,7 @@ mod pj03 {
             // (5) whole trailing path segments; several are an error.
             ("trip1/gruntas-cloud", "gruntas-cloud (github.com/trip1/gruntas-cloud)"),
             ("TRIP1/WEBSITE", "web (github.com/trip1/web)"),
-            ("api", "\"api\" matches two projects: acme-api (github.com/acme/api), payments-api (gitlab.com/acme/payments/api) — name one"),
+            ("api", "\"api\" matches two projects: acme-api (github.com/acme/api), payments-api (gitlab.com/acme/payments/api). Name one"),
             // (6) otherwise an error naming close matches, never a pick by
             // prefix or substring.
             ("grunt", "No project \"grunt\". Did you mean: gruntas (github.com/trip1/gruntas), gruntas-cloud (github.com/trip1/gruntas-cloud)? All: gruntas projects"),

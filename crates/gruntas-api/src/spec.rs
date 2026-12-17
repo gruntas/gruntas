@@ -60,7 +60,7 @@ pub fn revision_target(files: usize, revises: Option<&str>, note: &str, private:
         ));
     }
     if !keyed {
-        return Err(fail("revision_needs_key", "revising needs an API key of the workspace that owns the artifact: run `gruntas login`"));
+        return Err(fail("revision_needs_key", "revising needs an API key of the workspace that owns the artifact. Run gruntas login"));
     }
     if private {
         return Err(fail("revision_visibility", "a revision takes its chain's visibility, so leave --private out"));
@@ -91,7 +91,7 @@ pub fn go_os_error(op: &str, path: &str, err: &std::io::Error) -> String {
 /// signed into the upload URL, which is what lets storage refuse corrupted
 /// bytes at the edge.
 pub fn inspect(path: &str) -> Result<Spec, Error> {
-    let unreadable = || fail("file_unreadable", format!("cannot read `{path}` — paths resolve from the current directory"));
+    let unreadable = || fail("file_unreadable", format!("cannot read {path}. Paths resolve from the current directory"));
     let meta = std::fs::metadata(path).map_err(|_| unreadable())?;
     if !meta.is_file() {
         return Err(unreadable());
@@ -99,10 +99,10 @@ pub fn inspect(path: &str) -> Result<Spec, Error> {
     // The registry requires a size above zero, and saying so here beats a
     // signature error from storage.
     if meta.len() == 0 {
-        return Err(fail("empty_file", format!("`{path}` is empty — there is nothing to upload")));
+        return Err(fail("empty_file", format!("{path} is empty, so there is nothing to upload")));
     }
     let mut file = std::fs::File::open(path)
-        .map_err(|e| fail("file_unreadable", format!("cannot read `{path}`: {}", go_os_error("open", path, &e))))?;
+        .map_err(|e| fail("file_unreadable", format!("cannot read {path}: {}", go_os_error("open", path, &e))))?;
     let mut digest = Sha256::new();
     let mut buf = vec![0u8; 64 << 10];
     loop {
@@ -113,7 +113,7 @@ pub fn inspect(path: &str) -> Result<Spec, Error> {
             Err(e) => {
                 return Err(fail(
                     "file_unreadable",
-                    format!("could not read all of `{path}`: {}", go_os_error("read", path, &e)),
+                    format!("could not read all of {path}: {}", go_os_error("read", path, &e)),
                 ))
             }
         }

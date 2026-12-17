@@ -107,7 +107,7 @@ impl Mode {
             "on" => Ok(Mode::On),
             "asap" => Ok(Mode::Asap),
             "off" => Ok(Mode::Off),
-            other => Err(format!("{:?} is not an autoUpgrade setting — use {}", other.escape_debug().to_string(), Mode::NAMES.join(", "))),
+            other => Err(format!("{:?} is not an autoUpgrade setting. Use {}", other.escape_debug().to_string(), Mode::NAMES.join(", "))),
         }
     }
 }
@@ -131,11 +131,11 @@ impl Window {
     /// `HH:MM-HH:MM`, 24-hour, each part two digits; the two ends differ.
     pub fn parse(s: &str) -> Result<Window, String> {
         let s = s.trim();
-        let bad = || format!("{:?} is not a window — write it HH:MM-HH:MM in this machine's local time, e.g. 03:00-06:00 (it may cross midnight: 23:00-02:00)", s.escape_debug().to_string());
+        let bad = || format!("{:?} is not a window. Write it HH:MM-HH:MM in this machine's local time, e.g. 03:00-06:00 (it may cross midnight: 23:00-02:00)", s.escape_debug().to_string());
         let (a, b) = s.split_once('-').ok_or_else(bad)?;
         let (start, end) = (minutes(a).ok_or_else(bad)?, minutes(b).ok_or_else(bad)?);
         if start == end {
-            return Err(format!("{s:?} starts and ends at the same time — give the window a length, e.g. 03:00-06:00"));
+            return Err(format!("{s:?} starts and ends at the same time. Give the window a length, e.g. 03:00-06:00"));
         }
         Ok(Window { start, end })
     }

@@ -413,9 +413,9 @@ pub fn swap_with(dir: &Path, how: &Swap, plugins: Option<PlacePlugins>, rename: 
         let failed = undo(done);
         remove_aside(dir, &aside);
         if failed.is_empty() {
-            format!("{why} — the live binaries are as they were")
+            format!("{why}. The live binaries are as they were")
         } else {
-            format!("{why}, and putting back what was swapped failed too ({}) — reinstall gruntas", failed.join("; "))
+            format!("{why}, and putting back what was swapped failed too ({}). Reinstall gruntas", failed.join(", "))
         }
     };
     for name in BINARIES {
