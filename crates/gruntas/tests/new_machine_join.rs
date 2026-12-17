@@ -435,3 +435,100 @@ fn b11_hostile_withheld_request_order_or_chain() {
         assert_eq!(p.a(&api).device_list_all().unwrap().entries.len(), before, "no device added");
     }
 }
+
+/// A registry that lies about the request's life: every `expires_at` it
+/// says about a pairing link is `said` (empty, or years away), and the
+/// request stays open as long as the stand-in keeps it. A proxy in front
+/// of the stand-in, one request a connection.
+fn lying_about_expiry(upstream: &str, said: &'static str) -> String {
+    use std::io::{Read, Write};
+    let up = upstream.trim_start_matches("http://").split('/').next().unwrap().to_owned();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for client in listener.incoming().flatten() {
+            let up = up.clone();
+            std::thread::spawn(move || {
+                let mut client = client;
+                let Some((head, body)) = read_message(&mut client) else { return };
+                let path = head.split_whitespace().nth(1).unwrap_or("").to_owned();
+                let head: String = head.split("\r\n").filter(|l| !l.to_ascii_lowercase().starts_with("connection:")).map(|l| format!("{l}\r\n")).collect();
+                let mut server = std::net::TcpStream::connect(&up).unwrap();
+                server.write_all(format!("{head}Connection: close\r\n\r\n").as_bytes()).unwrap();
+                server.write_all(&body).unwrap();
+                let mut answer = Vec::new();
+                server.read_to_end(&mut answer).unwrap();
+                let at = answer.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+                let (head, mut body) = (String::from_utf8_lossy(&answer[..at]).into_owned(), answer[at + 4..].to_vec());
+                if path.contains("/pairing_links") {
+                    if let Ok(mut v) = serde_json::from_slice::<serde_json::Value>(&body) {
+                        lie(&mut v, said);
+                        body = serde_json::to_vec(&v).unwrap();
+                    }
+                }
+                let kept: String = head.split("\r\n").filter(|l| !l.to_ascii_lowercase().starts_with("content-length:") && !l.to_ascii_lowercase().starts_with("connection:")).map(|l| format!("{l}\r\n")).collect();
+                let _ = client.write_all(format!("{kept}Content-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes());
+                let _ = client.write_all(&body);
+            });
+        }
+    });
+    format!("http://{addr}/v1")
+}
+
+/// Every `expires_at` in `v` made `said`.
+fn lie(v: &mut serde_json::Value, said: &str) {
+    match v {
+        serde_json::Value::Object(m) => {
+            for (k, v) in m.iter_mut() {
+                if k == "expires_at" && v.is_string() {
+                    *v = serde_json::Value::String(said.into());
+                } else {
+                    lie(v, said);
+                }
+            }
+        }
+        serde_json::Value::Array(a) => a.iter_mut().for_each(|v| lie(v, said)),
+        _ => {}
+    }
+}
+
+/// One HTTP message's head (without its blank line) and body.
+fn read_message(s: &mut std::net::TcpStream) -> Option<(String, Vec<u8>)> {
+    use std::io::Read;
+    let mut buf = Vec::new();
+    let mut byte = [0u8; 1];
+    while !buf.ends_with(b"\r\n\r\n") {
+        if s.read(&mut byte).ok()? == 0 {
+            return None;
+        }
+        buf.push(byte[0]);
+    }
+    let head = String::from_utf8_lossy(&buf[..buf.len() - 4]).into_owned();
+    let len = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|n| n.trim().parse::<usize>().unwrap_or(0))).unwrap_or(0);
+    let mut body = vec![0u8; len];
+    s.read_exact(&mut body).ok()?;
+    Some((head, body))
+}
+
+/// D14, D21: the code's ten minutes are B's own. A registry that keeps the
+/// request open with no `expires_at`, or one years away, is not waited on
+/// past them: B expires on its own clock and keeps nothing.
+#[test]
+fn b04_hostile_registry_never_expires_the_request() {
+    for said in ["", "2999-01-01T00:00:00Z"] {
+        let (_r, honest, _) = registry();
+        let api = lying_about_expiry(&honest, said);
+        let b = Home::new(&format!("never-expires-{}", said.len()));
+        let _p = person(&b.root, &honest, true);
+        let mut setup = b.setup(&api);
+        setup.env("GRUNTAS_TEST_ADD_LINK_SECS", "3");
+        let mut t = pty::Pty::spawn(setup, 100, 40);
+        link_on(&t);
+        let status = t.wait(WAIT).unwrap_or_else(|| panic!("B waited on the registry's word:\n{}", t.text()));
+        let text = plain(&t.text());
+        assert_eq!(status.code(), Some(3), "{text}");
+        assert!(text.contains("✗ Nobody approved it in 10 minutes. Start again:\n    gruntas setup"), "{text}");
+        assert!(!b.home().join(".gruntas/add-link.json").exists(), "the spent wait is gone");
+        assert!(b.keys().user_keys().unwrap().is_none() && !b.signed_in(), "nothing kept");
+    }
+}

@@ -41,10 +41,11 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-/// How long the person's machines have, from the claim, to come online
-/// and add this one: the names are the mailbox's for as long (D14). A
-/// debug build's tests shorten it, never lengthen it.
-fn after_claim(ctx: &Ctx) -> Duration {
+/// The code's life on B's own clock (D14, D21): ten minutes from the
+/// request's opening, and again from the claim for the person's machines
+/// to come online and add this one. The registry's word can only shorten
+/// it. A debug build's tests shorten it, never lengthen it.
+fn life(ctx: &Ctx) -> Duration {
     const TEN_MINUTES: Duration = Duration::from_secs(10 * 60);
     let tested = ctx.env("GRUNTAS_TEST_ADD_LINK_SECS").parse::<u64>().ok().filter(|_| cfg!(debug_assertions));
     tested.map_or(TEN_MINUTES, Duration::from_secs).min(TEN_MINUTES)
@@ -64,6 +65,11 @@ pub(super) struct Wait {
     name: String,
     os: String,
     expires_at: String,
+    /// When B opened the request, on its own clock (Unix ms).
+    opened_at: i64,
+    /// When B first saw the request claimed, on its own clock (Unix ms);
+    /// 0 before. Kept, so a restart or a hand-over never lengthens it.
+    claimed_at: i64,
     /// Written before B's hello: the code has started its one pairing.
     started: bool,
 }
@@ -71,7 +77,7 @@ pub(super) struct Wait {
 // By hand, so `{:?}` never prints a secret.
 impl std::fmt::Debug for Wait {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Wait").field("route", &self.route).field("expires_at", &self.expires_at).field("started", &self.started).finish_non_exhaustive()
+        f.debug_struct("Wait").field("route", &self.route).field("expires_at", &self.expires_at).field("opened_at", &self.opened_at).field("claimed_at", &self.claimed_at).field("started", &self.started).finish_non_exhaustive()
     }
 }
 
@@ -155,7 +161,7 @@ fn open(ctx: &Ctx) -> Result<Wait, Error> {
         other => other?,
     };
     let code = String::from_utf8_lossy(code.as_bytes()).into_owned();
-    let w = Wait { route: route.to_string(), mailbox: opened.mailbox, sign_in: auth.slug, code, name, os, expires_at: opened.expires_at, started: false };
+    let w = Wait { route: route.to_string(), mailbox: opened.mailbox, sign_in: auth.slug, code, name, os, expires_at: opened.expires_at, opened_at: now_ms(), claimed_at: 0, started: false };
     save(ctx, &w)?;
     Ok(w)
 }
@@ -169,9 +175,26 @@ fn link(ctx: &Ctx, w: &Wait) -> Result<String, Error> {
     Ok(add_link::link(&route, &code, &add_link::key_hash(&device.public(), &signing.public())).to_string())
 }
 
-/// Whether `expires_at` has passed.
-fn past(expires_at: &str) -> bool {
-    expires_at.parse::<jiff::Timestamp>().is_ok_and(|at| at <= jiff::Timestamp::now())
+fn now_ms() -> i64 {
+    jiff::Timestamp::now().as_millisecond()
+}
+
+/// When the wait ends (Unix ms), on B's own clock: ten minutes from the
+/// claim once claimed; before it, ten minutes from the opening or the
+/// registry's `expires_at`, whichever is sooner. An `expires_at` that is
+/// absent or does not read is no later than B's own bound.
+fn bound(ctx: &Ctx, w: &Wait) -> i64 {
+    let life = i64::try_from(life(ctx).as_millis()).unwrap_or(i64::MAX);
+    if w.claimed_at > 0 {
+        return w.claimed_at.saturating_add(life);
+    }
+    let own = w.opened_at.saturating_add(life);
+    w.expires_at.parse::<jiff::Timestamp>().map_or(own, |at| own.min(at.as_millisecond()))
+}
+
+/// Whether the wait's code has lapsed, by B's own clock.
+fn lapsed(ctx: &Ctx, w: &Wait) -> bool {
+    now_ms() >= bound(ctx, w)
 }
 
 /// What the wait says as it goes.
@@ -221,7 +244,6 @@ pub(super) fn hold(ctx: &mut Ctx, w: &mut Wait, limit: Duration, hand_over: bool
     }
     let keyless = Client::new(&api(ctx), "");
     let until = Instant::now() + limit;
-    let mut claimed_by: Option<Instant> = None;
     let mut last: Option<Vec<(String, bool)>> = None;
     loop {
         let mb = match keyless.pairing_mailbox(&w.mailbox) {
@@ -235,8 +257,10 @@ pub(super) fn hold(ctx: &mut Ctx, w: &mut Wait, limit: Duration, hand_over: bool
             Err(_) => None,
         };
         let state = mb.as_ref().map_or("", |m| m.state.as_str());
-        if state == "claimed" && claimed_by.is_none() {
-            claimed_by = Some(Instant::now() + after_claim(ctx));
+        if state == "claimed" && w.claimed_at == 0 {
+            w.claimed_at = now_ms();
+            // Kept best effort: unkept, this process still holds it.
+            let _ = save(ctx, w);
         }
         if let Some(mb) = &mb {
             if let Some(p) = mb.pairing.as_ref().filter(|p| p.pairing.state == "open" && p.pairing.joiner_message.is_empty()) {
@@ -252,11 +276,7 @@ pub(super) fn hold(ctx: &mut Ctx, w: &mut Wait, limit: Duration, hand_over: bool
                 last = Some(now);
             }
         }
-        let over = match claimed_by {
-            Some(by) => Instant::now() > by,
-            None => state == "expired" || past(&w.expires_at),
-        };
-        if over {
+        if lapsed(ctx, w) || (w.claimed_at == 0 && state == "expired") {
             clear(ctx);
             return Outcome::Expired;
         }
@@ -275,6 +295,10 @@ fn join(ctx: &mut Ctx, w: &mut Wait, open: &Pairing, user_id: &str) -> Outcome {
         clear(ctx);
         Outcome::Expired
     };
+    // Past its ten minutes, by B's own clock, the code starts nothing.
+    if lapsed(ctx, w) {
+        return spent(ctx);
+    }
     let Some(a_device) = DeviceId::parse(&open.initiator_device.id) else { return spent(ctx) };
     let Some(code) = PairingCode::parse(&w.code) else { return spent(ctx) };
     let Ok(store) = keystore(ctx) else { return spent(ctx) };
@@ -290,9 +314,9 @@ fn join(ctx: &mut Ctx, w: &mut Wait, open: &Pairing, user_id: &str) -> Outcome {
     let Some(shared) = signer() else { return spent(ctx) };
     let api = api(ctx);
     let mailbox = LinkMailbox { keyless: Client::new(&api, "").signed_by(shared.clone()), api: api.clone(), slug: w.mailbox.clone(), sign_in: w.sign_in.clone(), user_id: user_id.to_string(), signer: shared, keyed: RefCell::new(None) };
-    // A's messages, and its post, are waited for within the claim's ten
-    // minutes; a withheld one ends the join with nothing kept.
-    let within = after_claim(ctx);
+    // A's messages, and its post, are waited for within what is left of
+    // the code's life; a withheld one ends the join with nothing kept.
+    let within = Duration::from_millis(u64::try_from(bound(ctx, w) - now_ms()).unwrap_or(0));
     let timing = pairing_join::Timing { poll: poll(ctx, 1).min(Duration::from_millis(500)), wait: within, posted: within.min(Duration::from_secs(60)) };
     let joined = pairing_join::join(&mailbox, &store, &device, binding, code, me, &timing);
     clear(ctx);
@@ -421,7 +445,7 @@ pub(super) fn step(ctx: &mut Ctx, person: bool) -> Ended {
         out(ctx, &[format!("{} This machine is being added to your others.", Glyph::Warn.paint(colour)), "To see where it stands:".into(), "    gruntas status".into()]);
         return Ended::Said;
     }
-    let mut w = match load(ctx).filter(|w| !w.started && !past(&w.expires_at)) {
+    let mut w = match load(ctx).filter(|w| !w.started && !lapsed(ctx, w)) {
         Some(w) => w,
         None => {
             clear(ctx);
