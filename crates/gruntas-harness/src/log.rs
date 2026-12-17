@@ -136,7 +136,7 @@ impl SessionLog {
         match events.try_lock() {
             Ok(()) => {}
             Err(std::fs::TryLockError::WouldBlock) => {
-                return Err(LogError::Busy(format!("session {session_id} is running in another gruntas — wait for its turn to finish")));
+                return Err(LogError::Busy(format!("session {session_id} is running in another gruntas. Wait for its turn to finish")));
             }
             Err(std::fs::TryLockError::Error(e)) => return Err(io(format_args!("lock {}", dir.join(EVENTS_FILE).display()), e)),
         }

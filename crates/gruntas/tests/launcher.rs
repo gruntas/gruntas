@@ -97,7 +97,7 @@ fn run_refuses_what_it_cannot_launch_and_names_the_fix() {
     failed(&b.gruntas(&["run", "gemini"]), 1, "claude, codex or pi");
     failed(&b.gruntas(&["run", "claude", "--account", "nope"]), 2, "gruntas connect anthropic --method subscription --name nope");
     failed(&b.gruntas(&["run", "codex", "--account", "claude:work"]), 1, "not a codex account");
-    failed(&b.gruntas(&["run", "claude", "--account", "work", "--unattended", "fix it", "--no-sandbox"]), 1, "drop --no-sandbox");
+    failed(&b.gruntas(&["run", "claude", "--account", "work", "--unattended", "fix it", "--no-sandbox"]), 1, "Drop --no-sandbox");
     failed(&b.gruntas(&["run", "claude", "--settings", "gone.json"]), 1, "--settings gone.json");
     // Before the harness, or anywhere else, gruntas's run flags are refused.
     failed(&b.gruntas(&["run", "--account", "work", "claude"]), 1, "right after `run`");
@@ -250,7 +250,7 @@ fn no_plugin_passes_claude_through_without_the_plugin() {
     assert_eq!(b.gruntas(&["run", "claude", "--account", "work", "--no-plugin", "--plugin-dir", "/nowhere"]).status.code(), Some(3));
     assert!(b.started("claude").0.ends_with(&["--plugin-dir".into(), "/nowhere".into()]));
     failed(&b.gruntas(&["run", "codex", "--account", "team", "--no-plugin"]), 1, "--no-plugin is for claude");
-    failed(&b.gruntas(&["run", "claude", "--no-plugin", "--unattended", "fix it"]), 1, "drop --no-plugin");
+    failed(&b.gruntas(&["run", "claude", "--no-plugin", "--unattended", "fix it"]), 1, "Drop --no-plugin");
 }
 
 /// R-RUN-3, against a daemon in this process: `--unattended` starts a
@@ -937,7 +937,7 @@ fn rl06_an_attended_session_is_told_and_continues_after_exit() {
     let err = String::from_utf8_lossy(&o.stderr);
     let inbox = std::fs::read_to_string(gruntas_harness::sync::god::inbox::path(&daemon, session)).unwrap_or_default();
     let _ = std::fs::remove_dir_all(&run);
-    assert!(inbox.contains(r#""type":"notice""#) && inbox.contains("This account has hit its usage limit. Next: claude:spare on opus (another subscription) — type /exit to continue this session there."), "the notice: {inbox}");
+    assert!(inbox.contains(r#""type":"notice""#) && inbox.contains("This account has hit its usage limit. Next: claude:spare on opus (another subscription). Type /exit to continue this session there."), "the notice: {inbox}");
     assert_eq!(o.status.code(), Some(3), "the resumed run's code; {err}");
     assert!(err.contains(&format!("continuing session {session} on claude:spare")), "{err}");
     let resumed = std::fs::read_to_string(&resumed).unwrap();

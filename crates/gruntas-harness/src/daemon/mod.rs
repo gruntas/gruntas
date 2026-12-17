@@ -96,7 +96,7 @@ const SOCKET_PATH_MAX: usize = 103;
 pub fn socket(env: &dyn Fn(&str) -> String) -> Result<PathBuf, String> {
     let path = dir(env)?.join(SOCKET);
     if path.as_os_str().len() > SOCKET_PATH_MAX {
-        return Err(format!("{} is too long for a unix socket ({} bytes, at most {SOCKET_PATH_MAX}) — set XDG_RUNTIME_DIR to a shorter directory", path.display(), path.as_os_str().len()));
+        return Err(format!("{} is too long for a unix socket ({} bytes, at most {SOCKET_PATH_MAX}). Set XDG_RUNTIME_DIR to a shorter directory", path.display(), path.as_os_str().len()));
     }
     Ok(path)
 }
@@ -149,9 +149,9 @@ pub fn idle_window(env: &dyn Fn(&str) -> String, config: Option<&serde_json::Val
             None => return Ok(Some(DEFAULT_IDLE)),
             // A window under a second would read as none, which is never:
             // refused rather than turned into the opposite of what it says.
-            Some(v) => v.as_f64().filter(|m| *m == 0.0 || *m * 60.0 >= 1.0).map(|m| (m * 60.0).round() as u64).ok_or_else(|| format!("host.idleMinutes in config.json is {v}, not a number of minutes of at least one second (0 never exits) — fix it, or remove it for {} minutes", DEFAULT_IDLE.as_secs() / 60))?,
+            Some(v) => v.as_f64().filter(|m| *m == 0.0 || *m * 60.0 >= 1.0).map(|m| (m * 60.0).round() as u64).ok_or_else(|| format!("host.idleMinutes in config.json is {v}, not a number of minutes of at least one second (0 never exits). Fix it, or remove it for {} minutes", DEFAULT_IDLE.as_secs() / 60))?,
         },
-        s => s.parse::<u64>().map_err(|_| format!("GRUNTAS_HOST_IDLE is {s:?}, not a number of seconds — set it to one (0 never exits), or unset it"))?,
+        s => s.parse::<u64>().map_err(|_| format!("GRUNTAS_HOST_IDLE is {s:?}, not a number of seconds. Set it to one (0 never exits), or unset it"))?,
     };
     Ok((secs > 0).then(|| Duration::from_secs(secs)))
 }
@@ -166,16 +166,16 @@ pub fn websocket_addr(env: &dyn Fn(&str) -> String, config: Option<&serde_json::
     let (value, from) = match env("GRUNTAS_HOST_WS").trim() {
         "" => match config.and_then(|c| c.pointer("/host/websocket")) {
             None | Some(serde_json::Value::Null) => return Ok(None),
-            Some(v) => (v.as_str().map(str::to_string).ok_or_else(|| format!("host.websocket in config.json is {v}, not an address — set it to \"127.0.0.1:<port>\" or \"off\""))?, "host.websocket in config.json"),
+            Some(v) => (v.as_str().map(str::to_string).ok_or_else(|| format!("host.websocket in config.json is {v}, not an address. Set it to \"127.0.0.1:<port>\" or \"off\""))?, "host.websocket in config.json"),
         },
         s => (s.to_string(), "GRUNTAS_HOST_WS"),
     };
     if value == "off" {
         return Ok(None);
     }
-    let addr: std::net::SocketAddr = value.parse().map_err(|_| format!("{from} is {value:?}, not an address — set it to 127.0.0.1:<port>, or off"))?;
+    let addr: std::net::SocketAddr = value.parse().map_err(|_| format!("{from} is {value:?}, not an address. Set it to 127.0.0.1:<port>, or off"))?;
     if !addr.ip().is_loopback() {
-        return Err(format!("{from} is {addr}, which is not loopback — the host daemon's WebSocket listens on this machine only (127.0.0.1:<port>); other devices reach it through the relay"));
+        return Err(format!("{from} is {addr}, which is not loopback. The gruntas server's WebSocket listens on this machine only (127.0.0.1:<port>), and other machines reach it through the relay"));
     }
     Ok(Some(addr))
 }
@@ -254,14 +254,14 @@ pub async fn ensure(env: &dyn Fn(&str) -> String, cwd: &Path, version: &str, ans
             Err(client::ConnectError::Absent) if tokio::time::Instant::now() >= deadline => {
                 return Err(EngineError::new(
                     "host_unavailable",
-                    format!("the host daemon did not open {} within {} s — its log says why: `gruntas server logs`", path.display(), SPAWN_WAIT.as_secs()),
+                    format!("the gruntas server did not open {} within {} s. Its log says why: gruntas server logs", path.display(), SPAWN_WAIT.as_secs()),
                 ));
             }
             Err(client::ConnectError::Absent) => {
                 // Gone before it listened: a config it refuses, say. Its
                 // log says why; there is nothing to wait for.
                 if let Some(Ok(Some(status))) = child.as_mut().map(|c| c.try_wait()) {
-                    return Err(EngineError::new("host_unavailable", format!("the host daemon exited as it started ({status}) — ~/.gruntas/host.log says why")));
+                    return Err(EngineError::new("host_unavailable", format!("the gruntas server exited as it started ({status}). ~/.gruntas/host.log says why")));
                 }
                 tokio::time::sleep(Duration::from_millis(2)).await
             }
@@ -454,7 +454,7 @@ pub fn stop(env: &dyn Fn(&str) -> String, version: &str, force: bool) -> Result<
         let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
         while std::os::unix::net::UnixStream::connect(&path).is_ok() {
             if tokio::time::Instant::now() >= deadline {
-                return Err(EngineError::new("host_busy", format!("the host daemon (pid {pid}) did not exit — `kill {pid}`, then try again")));
+                return Err(EngineError::new("host_busy", format!("the gruntas server (pid {pid}) did not exit. Stop it with kill {pid}, then try again")));
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
@@ -504,7 +504,7 @@ pub fn stay(env: &dyn Fn(&str) -> String, version: &str, spawn: &Spawn<'_>) -> R
 /// `mine`: one of an older release reads no `Stay`, and drops it
 /// unanswered — the usual state right after an upgrade.
 pub fn stay_refused(daemon: &str, mine: &str) -> Option<EngineError> {
-    older(daemon, mine).then(|| EngineError::new("stale_daemon", format!("the host daemon runs gruntas {daemon}, older than this {mine}, and cannot be told to stay — restart it on this one: gruntas doctor --fix")))
+    older(daemon, mine).then(|| EngineError::new("stale_daemon", format!("the gruntas server runs gruntas {daemon}, older than this {mine}, and cannot be told to stay. Restart it on this one: gruntas doctor --fix")))
 }
 
 /// `gruntas host attach`: every frame of `session` as stream-json — what its
@@ -518,7 +518,7 @@ pub fn attach(env: &dyn Fn(&str) -> String, version: &str, session: &str, out: &
     };
     runtime()?.block_on(async {
         let Some(c) = running(env, version).await? else {
-            return Err(EngineError::new("host_not_running", format!("no host daemon runs, so session {session} is not running there — `gruntas -p --resume {session} …` continues it")));
+            return Err(EngineError::new("host_not_running", format!("no gruntas server runs, so session {session} is not running there. Continue it with gruntas -p --resume {session} …")));
         };
         let (tx, mut rx) = tokio::sync::mpsc::channel::<StreamLine>(1024);
         let attach = c.attach(session, None, tx);
@@ -546,7 +546,7 @@ pub fn attach(env: &dyn Fn(&str) -> String, version: &str, session: &str, out: &
                     }
                     live = true;
                 }
-                else => return Err(EngineError::new("host_gone", "the host daemon closed the connection before the turn ended — `gruntas server status` says whether it is up")),
+                else => return Err(EngineError::new("host_gone", "the gruntas server closed the connection before the turn ended. gruntas server status says whether it is up")),
             }
         }
     })
@@ -737,7 +737,7 @@ mod tests {
     fn r_srv_7_start_refuses_a_daemon_of_an_older_release() {
         let e = stay_refused("2026.12.1", "2026.12.2").expect("refused");
         assert_eq!(e.code, "stale_daemon");
-        assert!(e.message.ends_with("restart it on this one: gruntas doctor --fix") && !e.message.contains("server stop"), "{}", e.message);
+        assert!(e.message.ends_with("Restart it on this one: gruntas doctor --fix") && !e.message.contains("server stop"), "{}", e.message);
         assert!(stay_refused("2026.12.2", "2026.12.2").is_none());
         assert!(stay_refused("2026.12.3", "2026.12.2").is_none(), "a newer daemon knows the frame");
     }

@@ -597,7 +597,7 @@ pub fn lists(socket: &Path, cwd: &str, version: &str, call: gruntas_client::list
             _ => {}
         }
     }
-    Err(("needs_updating".into(), "this machine's gruntas daemon closed without answering: it is older than lists and decisions: restart it on the updated gruntas with `gruntas doctor --fix`".into()))
+    Err(("needs_updating".into(), "this machine's gruntas server closed without answering, since it is older than lists and decisions. Restart it on the updated gruntas with gruntas doctor --fix".into()))
 }
 
 /// One hook's work, on the worker: what to print on stdout, if anything,
@@ -611,7 +611,7 @@ pub fn run(args: &[String], stdin: impl Read, env: &dyn Fn(&str) -> String, vers
 /// hook by `GIVE_UP`; `stop` (a SIGTERM) ends the wait.
 pub fn run_holding(args: &[String], stdin: impl Read, env: &dyn Fn(&str) -> String, version: &str, holding: &dyn Fn(), stop: &AtomicBool, hold: Duration) -> (Option<String>, Option<String>) {
     let (Some(h), Some(event)) = (args.first().and_then(|w| harness(w)), args.get(1)) else {
-        return (None, Some(format!("`gruntas hook {}`: say a harness (claude, codex, pi) and an event", args.join(" "))));
+        return (None, Some(format!("gruntas hook {}: say a harness (claude, codex, pi) and an event", args.join(" "))));
     };
     // The mod asks once where its steer inbox is (god agent D5), then reads
     // it with no process spawned.

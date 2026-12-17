@@ -364,7 +364,7 @@ pub fn unpack(packed: &[u8]) -> Result<BTreeMap<String, Line>, String> {
         }
         let l: Line = serde_json::from_str(&line).map_err(|e| format!("the vintage holds a line this gruntas does not read: {e}"))?;
         if l.v > LINE_V1 {
-            return Err(format!("the vintage holds session {} in format {}, newer than this gruntas reads — upgrade gruntas", l.id, l.v));
+            return Err(format!("the vintage holds session {} in format {}, newer than this gruntas reads. Upgrade gruntas", l.id, l.v));
         }
         if !log::valid_id(&l.id) {
             return Err(format!("the vintage names a session {:?} that is no gruntas session id", l.id));
@@ -677,7 +677,7 @@ pub fn restore_from(client: &Client, keys: &Keys, sessions: &Path, id: &str, slu
     let Some(_held) = hold(sessions, id, waiting)? else { return restored_meanwhile(sessions, id) };
     let stub = read_stub(sessions, id).ok_or_else(|| restore_failed(format!("session {id} is not archived on this machine")))?;
     let all = week_vintages(client, &stub.week)?;
-    let v = all.iter().find(|v| v.slug == slug).ok_or_else(|| restore_failed(format!("{slug} is no vintage of {} the registry keeps — `gruntas sessions vintage {id}` lists them", stub.week)))?;
+    let v = all.iter().find(|v| v.slug == slug).ok_or_else(|| restore_failed(format!("{slug} is no vintage of {} that gruntas keeps. gruntas sessions vintage {id} lists them", stub.week)))?;
     let mut tried = Vec::new();
     let line = holding(client, keys, v, id, &mut tried).ok_or_else(|| restore_failed(format!("vintage {slug} {}", tried.pop().map(|(_, why)| why).unwrap_or_default())))?;
     let warnings = older_than_stub(&stub, &line).map(|why| format!("session {id} was restored from vintage {slug}, which {why}")).into_iter().collect();
@@ -691,7 +691,7 @@ fn current_enough(client: &Client, keys: &Keys, stub: &Stub, v: &Vintage, id: &s
     let line = holding(client, keys, v, id, tried)?;
     match older_than_stub(stub, &line) {
         Some(why) => {
-            tried.push((v.slug.clone(), format!("{why} — `gruntas sessions restore {id} --from {}` restores it anyway", v.slug)));
+            tried.push((v.slug.clone(), format!("{why}. gruntas sessions restore {id} --from {} restores it anyway", v.slug)));
             None
         }
         None => Some(line),
@@ -827,7 +827,7 @@ mod tests {
         assert_eq!(again[theirs].rest["forks"], serde_json::json!([{"head": "x"}]), "kept through the merge");
         assert_eq!(again[ours].v, LINE_V1);
         let newer = unpack(&packed(&format!("{{\"v\":2,\"id\":\"{theirs}\",\"events\":\"\",\"context\":\"\"}}\n"))).unwrap_err();
-        assert!(newer.contains("upgrade gruntas"), "{newer}");
+        assert!(newer.contains("Upgrade gruntas"), "{newer}");
     }
 
     fn idle_session(sessions: &Path, days: i64) -> String {

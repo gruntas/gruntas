@@ -164,7 +164,7 @@ pub fn notice(next: &Next, limited: bool, cap_usd: f64) -> String {
         Rung::OtherHarness | Rung::ApiKey => "a subscription of the other harness, from a handoff",
     };
     let model = if next.model.is_empty() { String::new() } else { format!(" on {}", next.model) };
-    format!("{why}. Next: {}{model} ({rung}) — type /exit to continue this session there.", next.account)
+    format!("{why}. Next: {}{model} ({rung}). Type /exit to continue this session there.", next.account)
 }
 
 /// The usage windows a plugin reported, as a turn's limit reports.
@@ -258,7 +258,7 @@ mod tests {
         let told = due(&daemon, &data, &data, "a", &window(100.0), &sessions, &r, 1);
         let next = Next { session: "s1".into(), account: "claude:b".into(), model: "opus".into(), rung: Rung::SameHarness, transcript: Some("/h/a/projects/-r/s.jsonl".into()), picked: false };
         assert_eq!(told, vec![(11, next.clone(), true)]);
-        assert_eq!(notice(&next, true, 10.0), "This account has hit its usage limit. Next: claude:b on opus (another subscription) — type /exit to continue this session there.");
+        assert_eq!(notice(&next, true, 10.0), "This account has hit its usage limit. Next: claude:b on opus (another subscription). Type /exit to continue this session there.");
         let key = Next { account: "claude:key".into(), rung: Rung::ApiKey, ..next.clone() };
         assert_eq!(notice(&key, false, 10.0), "This account's usage is running out. Continuing on claude:key (opus): an API-key account, billed per use, up to $10.00 this session. Type /exit to continue this session there.");
         assert!(offer(&daemon, 11, &next).unwrap());

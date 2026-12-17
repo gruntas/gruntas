@@ -554,7 +554,7 @@ pub fn restart(opts: &Options, mode: RunMode, ended: &Ending) -> Result<Option<i
                     on_trial(opts, &v, mode, false, env);
                 }
                 Err(e) => {
-                    eprintln!("auto-upgrade: {} was not swapped in: {e} — restarting on {}", r.version, opts.seams.version);
+                    eprintln!("auto-upgrade: {} was not swapped in: {e}. Restarting on {}", r.version, opts.seams.version);
                     unstage(opts, &r.version);
                 }
             }

@@ -176,7 +176,7 @@ pub fn run_to_end(opts: Options, factory: Factory) -> Result<super::upgrade::End
     if let Some(addr) = opts.websocket
         && !addr.ip().is_loopback()
     {
-        return Err(format!("the WebSocket listener binds only to loopback, and {addr} is not — use 127.0.0.1:<port> (the relay reaches other devices)"));
+        return Err(format!("the WebSocket listener binds only to loopback, and {addr} is not. Use 127.0.0.1:<port>, since the relay reaches other machines"));
     }
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| format!("the async runtime could not start: {e}"))?;
     // Every session shares this thread: the logs' blocking work goes to the
@@ -226,8 +226,8 @@ impl Handover {
         eprintln!("handing over to the service: {said}");
         match super::service::output(&self.start, &|k| std::env::var(k).unwrap_or_default()) {
             Ok(o) if o.status.success() => {}
-            Ok(o) => return eprintln!("`{said}` failed ({}): the service starts at the next boot or login, or with `gruntas server install`", o.status),
-            Err(e) => return eprintln!("`{said}` could not run ({e}): the service starts at the next boot or login, or with `gruntas server install`"),
+            Ok(o) => return eprintln!("{said} failed ({}): the service starts at the next boot or login, or with gruntas server install", o.status),
+            Err(e) => return eprintln!("{said} could not run ({e}): the service starts at the next boot or login, or with gruntas server install"),
         }
         let deadline = Instant::now() + HANDOVER_WAIT;
         while std::os::unix::net::UnixStream::connect(&self.socket).is_err() {
@@ -897,7 +897,7 @@ async fn sweep(state: Shared) {
 }
 
 fn stopping_error() -> EngineError {
-    EngineError::new("host_stopping", "the host daemon is exiting — send it again, and the next daemon runs it")
+    EngineError::new("host_stopping", "the gruntas server is exiting. Send it again, and the next server runs it")
 }
 
 /// On SIGTERM or SIGINT: no new turn is taken, the running ones are
@@ -989,7 +989,7 @@ pub(super) fn welcome(state: &Shared, hello: Option<ClientFrame>, token: Option<
             _ => "",
         };
         if !same(given.as_bytes(), want.as_bytes()) {
-            return Err(refuse("unauthorized", "the hello carries no token, or not this daemon's".into(), "send the token in host.token, beside the daemon's socket, as `hello.token`".into()));
+            return Err(refuse("unauthorized", "the hello carries no token, or not this daemon's".into(), "send the token in host.token, beside the server's socket, as hello.token".into()));
         }
     }
     let (cwd, answers, background) = match hello {
@@ -999,7 +999,7 @@ pub(super) fn welcome(state: &Shared, hello: Option<ClientFrame>, token: Option<
             return Err(refuse(
                 "protocol_mismatch",
                 format!("this gruntas speaks protocol {protocol_version}, and the host daemon (pid {pid}, gruntas {}) speaks {PROTOCOL_VERSION}", state.borrow().opts.gruntas_version),
-                format!("stop the daemon with `kill {pid}` once its sessions are done — the next gruntas starts one of its own version"),
+                format!("stop the server with kill {pid} once its sessions are done, and the next gruntas starts one of its own version"),
             ));
         }
         _ => return Err(refuse("bad_hello", "the first frame was not a hello".into(), "send {\"type\":\"hello\",\"protocolVersion\":1,\"cwd\":\"…\"} first".into())),
@@ -1315,14 +1315,14 @@ pub(super) fn dispatch(state: &Shared, id: u64, frame: ClientFrame) {
             let error = if s.working > 0 {
                 Some(ErrorInfo {
                     code: "host_busy".into(),
-                    message: format!("the host daemon is running {} turn(s) — let them finish (`gruntas server status` lists them), then try again", s.working),
+                    message: format!("the gruntas server is running {} turn(s). Let them finish (gruntas server status lists them), then try again", s.working),
                     http_status: None,
                     resets_at_ms: None,
                 })
             } else if others > 0 && !force {
                 Some(ErrorInfo {
                     code: "host_in_use".into(),
-                    message: format!("{others} other client(s) are connected to the host daemon (an open gruntas, say) — close them, or `gruntas server stop --force`: each reconnects to the next daemon"),
+                    message: format!("{others} other client(s) are connected to the gruntas server (an open gruntas, say). Close them, or run gruntas server stop --force, and each reconnects to the next server"),
                     http_status: None,
                     resets_at_ms: None,
                 })
@@ -1837,7 +1837,7 @@ impl State {
     /// began — and every later one.
     fn settle_ref(&mut self, client_ref: Option<&str>, error: Option<ErrorInfo>) {
         let Some(x) = client_ref.and_then(|c| self.refs.get_mut(c)).filter(|x| x.session.is_none()) else { return };
-        let e = error.unwrap_or_else(|| error_info(&EngineError::new("not_started", "the prompt ended before a turn started — send it again")));
+        let e = error.unwrap_or_else(|| error_info(&EngineError::new("not_started", "the prompt ended before a turn started. Send it again")));
         x.failed = Some(e.clone());
         let waiting = std::mem::take(&mut x.waiting);
         for (c, a) in waiting {
@@ -2111,7 +2111,7 @@ impl State {
         for (id, launch) in due {
             tokio::task::spawn_blocking(move || match super::tasks::stop(&id, &launch) {
                 Ok(()) => eprintln!("stopped background session {id}: its task is done"),
-                Err(e) => eprintln!("background session {id} is done but was not stopped: {e} — stop it with `claude stop {id}` on its account ({})", launch.config_home.as_deref().unwrap_or("Claude Code's own")),
+                Err(e) => eprintln!("background session {id} is done but was not stopped: {e}. Stop it with claude stop {id} on its account ({})", launch.config_home.as_deref().unwrap_or("Claude Code's own")),
             });
         }
     }
@@ -2531,7 +2531,7 @@ pub(super) fn resync(state: &Shared, client: u64, session: String, cursor: outbo
 fn attach(state: &Shared, client: u64, id: u64, session: String, after: Option<String>, after_seq: u64) {
     let mut s = state.borrow_mut();
     if !log::valid_id(&session) {
-        let e = EngineError::new("bad_session", format!("{session:?} is not a session id — the sessionId a result names"));
+        let e = EngineError::new("bad_session", format!("{session:?} is not a session id. A result names it as sessionId"));
         return s.send(client, &session, control(&ServerFrame::Attached { id, session_id: session.clone(), running: false, error: Some(error_info(&e)) }));
     }
     if let Some(c) = s.clients.get(&client) {
@@ -2583,7 +2583,7 @@ async fn page(state: &Shared, client: u64, session: &str, cursor: outbox::Cursor
                 tokio::time::sleep(READ_GAP).await;
                 continue;
             }
-            _ => return Err(EngineError::new("no_session", format!("there is no session {session} — `gruntas sessions` lists them"))),
+            _ => return Err(EngineError::new("no_session", format!("there is no session {session}. gruntas sessions lists them"))),
         };
         if decide(state, client, session, &host, start, events, tries, &cursor) {
             return Ok(());

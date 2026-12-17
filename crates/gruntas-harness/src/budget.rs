@@ -291,7 +291,7 @@ impl Trip {
             Trip::Usd { spent, next: Some(n), limit } => {
                 format!("{} metered, and the next model call costs at least {}, over --max-usd {}", usd(*spent), usd(*n), usd(*limit))
             }
-            Trip::Unknown { known, unpriced } => format!("the cost is unknown — at least {}, with no price for {}", usd(*known), unpriced.join(", ")),
+            Trip::Unknown { known, unpriced } => format!("the cost is unknown: at least {}, with no price for {}", usd(*known), unpriced.join(", ")),
         }
     }
 
@@ -532,14 +532,14 @@ impl Budget {
     /// of `gruntas sessions budget`, its sentence, and the next action.
     fn refusal(&self, trip: &Trip, before_call: bool) -> EngineError {
         let id = &self.0.session_id;
-        let stopped = if before_call { "gruntas refused the turn before it started" } else { "gruntas interrupted the turn; what it produced is kept" };
+        let stopped = if before_call { "gruntas refused the turn before it started" } else { "gruntas interrupted the turn, and what it produced is kept" };
         let fix = match trip {
             Trip::Unknown { .. } => format!(
-                "refresh the prices with `gruntas pricing refresh`, or hold it to --max-tokens instead: `gruntas -p --resume {id} --max-tokens <count> \"…\"`"
+                "Refresh the prices with gruntas pricing refresh, or hold it to --max-tokens instead: gruntas -p --resume {id} --max-tokens <count> \"…\""
             ),
-            _ => format!("to go on, raise the limit: `gruntas -p --resume {id} {} <more> \"…\"`", trip.flag()),
+            _ => format!("To go on, raise the limit: gruntas -p --resume {id} {} <more> \"…\"", trip.flag()),
         };
-        EngineError::new(EXCEEDED, format!("session {id} is over budget: {} — {stopped}; {fix}", trip.sentence()))
+        EngineError::new(EXCEEDED, format!("session {id} is over budget: {}. {stopped}. {fix}", trip.sentence()))
     }
 }
 
