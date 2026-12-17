@@ -85,6 +85,10 @@ impl Api for Native {
     fn sign_telegram_binding(&mut self, user: &str, init_data: &str, now: i64) -> Result<Value, String> {
         v(self.0.sign_telegram_binding(user, init_data, now))
     }
+    fn sign_preferences(&mut self, user: &str, preferences: Value, now: i64) -> Result<Value, String> {
+        let preferences: gruntas_core::ring::Preferences = serde_json::from_value(preferences).map_err(|e| e.to_string())?;
+        v(self.0.sign_preferences(user, &preferences, now))
+    }
     fn seal_host_command(&mut self, user: &str, to: &str, command: Value, now: i64) -> Result<Value, String> {
         let command: CommandRequest = serde_json::from_value(command).map_err(|e| e.to_string())?;
         v(self.0.seal_host_command(user, to, &command, now))
@@ -161,6 +165,7 @@ scenarios!(
     b09_a_swapped_forged_or_withheld_blob_restores_nothing,
     b09_a_restore_after_a_rotation_takes_up_the_wrap_before_keeping_anything,
     b09_a_restore_and_a_pairing_do_not_interleave,
+    b09_a_restoring_browser_signs_nothing_but_its_two_reads,
     approves_as_the_shared_vectors_say,
     hashes_a_permission_input_as_the_shared_vectors_say,
     publishes_its_approval_key_signed_by_its_device,

@@ -823,7 +823,7 @@ impl Browser {
             if method != "GET" || !(page || target == own_key) {
                 return Err("a browser being restored signs only the reads of its device list and of its own key".into());
             }
-            return self.sign("GET", target.to_string(), None, now_ms);
+            return self.sign_restoring(target.to_string(), now_ms);
         }
         let me = self.ready()?.device.id().to_string();
         if !allowed(method, target, &me) {
@@ -940,7 +940,7 @@ impl Browser {
             return Err("that is not a user id".into());
         }
         let key = gruntas_core::approval::ApprovalKey::from_seed(&Zeroizing::new(seed.to_vec()))?;
-        let signing = self.keystore.signing_key()?;
+        let signing = self.paired_signing_key()?;
         let (sealed, replaces, unchanged) = {
             let l = self.ready()?;
             let me = l.device.id();
@@ -981,7 +981,7 @@ impl Browser {
             return Err("that is not a user id".into());
         }
         let key = seed.map(|s| gruntas_core::approval::ApprovalKey::from_seed(&Zeroizing::new(s.to_vec()))).transpose()?;
-        let signing = self.keystore.signing_key()?;
+        let signing = self.paired_signing_key()?;
         let put = {
             let l = self.ready()?;
             let me = l.device.id();
@@ -1115,7 +1115,7 @@ impl Browser {
     /// and signed as the PUT that writes it once.
     #[allow(clippy::too_many_arguments)]
     pub fn store_answer(&mut self, user_id: &str, list: &str, decision: &str, choice: &Choice, seed: Option<&[u8]>, via: Option<String>, now_ms: i64) -> Result<crate::store::AnswerPut, String> {
-        let signing = self.keystore.signing_key()?;
+        let signing = self.paired_signing_key()?;
         let (id, sealed, answer) = self.with_store(|state, l| {
             if state.person() != user_id {
                 return Err("the store is open for another person".into());
@@ -1228,29 +1228,62 @@ impl Browser {
         self.sign("PUT", format!("{API_PREFIX}/users/{user_id}/{TELEGRAM_BINDING}"), Some(body), now_ms)
     }
 
+    /// Signs as this paired browser. Refused while a restore is under way:
+    /// the blob's keys are not this browser's until `restore_finish` keeps
+    /// them, and they sign only that restore's two reads (`sign_restoring`).
     fn sign(&mut self, method: &'static str, target: String, body: Option<String>, now_ms: i64) -> Result<SignedRequest, String> {
+        if self.restoring.is_some() {
+            return Err("a browser being restored signs only the reads of its device list and of its own key".into());
+        }
+        let at = self.stamp(now_ms)?;
+        let origin = self.origin.clone();
+        let l = self.ready()?;
+        let signed = signed_as(&l.signer, &l.device.id().to_string(), &origin, method, target, body, at);
+        self.last_ms = at;
+        Ok(signed)
+    }
+
+    /// This paired browser's signing key, for what it signs beside a
+    /// request (an approval key's publication, a record, an answer). Asked
+    /// first whether the browser is paired and not restoring: the keystore
+    /// makes a signing key where it holds none, and one made in a browser
+    /// being restored would stand in the way of the keys it restores.
+    fn paired_signing_key(&mut self) -> Result<gruntas_core::e2e::SigningKey, String> {
+        if self.restoring.is_some() {
+            return Err("a browser being restored signs only the reads of its device list and of its own key".into());
+        }
+        self.ready()?;
+        self.keystore.signing_key()
+    }
+
+    /// A GET signed with the restoring blob's keys: called only from
+    /// `sign_request`, once it has held the target to the restore's two reads.
+    fn sign_restoring(&mut self, target: String, now_ms: i64) -> Result<SignedRequest, String> {
+        let at = self.stamp(now_ms)?;
+        let r = self.restoring.as_ref().ok_or("no restore is under way")?;
+        let signed = signed_as(&r.signer, &r.contents.device.id().to_string(), &self.origin, "GET", target, None, at);
+        self.last_ms = at;
+        Ok(signed)
+    }
+
+    /// The timestamp to sign at: one past the last signed, when the clock
+    /// has not moved (a signature is deterministic, and the registry refuses
+    /// a second request of one shape in one millisecond as a replay). More
+    /// than a second ahead means the clock stepped back, and it is taken again.
+    fn stamp(&self, now_ms: i64) -> Result<i64, String> {
         if now_ms <= 0 {
             return Err("the time is not a Unix time in milliseconds".into());
         }
-        // One past the last signed, when the clock has not moved: a
-        // signature is deterministic, and the registry refuses a second
-        // request of one shape in one millisecond as a replay. More than a
-        // second ahead means the clock stepped back, and it is taken again.
-        let at = if self.last_ms - now_ms > 1_000 { now_ms } else { now_ms.max(self.last_ms + 1) };
-        let device = match &self.restoring {
-            Some(r) => r.contents.device.id(),
-            None => self.ready()?.device.id(),
-        }
-        .to_string();
-        let input = signing_input(method, &target, &at.to_string(), body.as_deref().unwrap_or("").as_bytes(), &device, &self.origin);
-        let signature = match &self.restoring {
-            Some(r) => r.signer.sign(&input),
-            None => self.ready()?.signer.sign(&input),
-        };
-        self.last_ms = at;
-        let headers = BTreeMap::from([("X-Krowk-Device", device), ("X-Krowk-Timestamp", at.to_string()), ("X-Krowk-Signature", e2e::hex(&signature)), ("X-Krowk-Signature-Version", "2".to_string())]);
-        Ok(SignedRequest { method, target, body, headers })
+        Ok(if self.last_ms - now_ms > 1_000 { now_ms } else { now_ms.max(self.last_ms + 1) })
     }
+}
+
+/// A registry request signed by `signer` as `device` at `at`.
+fn signed_as(signer: &DeviceSigner, device: &str, origin: &str, method: &'static str, target: String, body: Option<String>, at: i64) -> SignedRequest {
+    let input = signing_input(method, &target, &at.to_string(), body.as_deref().unwrap_or("").as_bytes(), device, origin);
+    let signature = signer.sign(&input);
+    let headers = BTreeMap::from([("X-Krowk-Device", device.to_string()), ("X-Krowk-Timestamp", at.to_string()), ("X-Krowk-Signature", e2e::hex(&signature)), ("X-Krowk-Signature-Version", "2".to_string())]);
+    SignedRequest { method, target, body, headers }
 }
 
 // --------------------------------------------------------- the signing input

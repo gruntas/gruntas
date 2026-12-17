@@ -45,6 +45,7 @@ pub trait Api: Sized {
     fn open_answer_record(&mut self, command: &str, host: &str, sealed: &[u8]) -> Result<Value, String>;
     fn sign_request(&mut self, method: &str, target: &str, now: i64) -> Result<Value, String>;
     fn sign_telegram_binding(&mut self, user: &str, init_data: &str, now: i64) -> Result<Value, String>;
+    fn sign_preferences(&mut self, user: &str, preferences: Value, now: i64) -> Result<Value, String>;
     fn seal_host_command(&mut self, user: &str, to: &str, command: Value, now: i64) -> Result<Value, String>;
     fn approve(&mut self, seed: &[u8], act: Value, epoch: u64) -> Result<Value, String>;
     fn publish_approval_key(&mut self, user: &str, seed: &[u8]) -> Result<Value, String>;
@@ -1433,4 +1434,45 @@ pub fn b09_a_restore_and_a_pairing_do_not_interleave<A: Api>() {
     let a = gruntas_core::pairing::PairA::new(PeerKind::SamePersonDevice, USER, w.host.id()).unwrap();
     g.pair_start_with_approval("Firefox", "linux", USER, &w.host.id().to_string(), &a.code().to_string(), &seed).unwrap();
     assert!(g.restore_open(&seed, &sealed).is_err(), "a pairing under way");
+}
+
+/// The security review's Major 1: between `restore_open` and
+/// `restore_finish` the blob's keys sign the restore's two reads and
+/// nothing else. Every other signer refuses, however its own checks would
+/// have gone; finished, the same calls sign as the restored browser.
+pub fn b09_a_restoring_browser_signs_nothing_but_its_two_reads<A: Api>() {
+    let seed = [0x42u8; 32];
+    let mut w = World::new();
+    let (_, id, sealed) = paired_with_blob::<A>(&mut w, &seed);
+    let mut f = A::new(ORIGIN).unwrap();
+    f.restore_open(&seed, &sealed).unwrap();
+    let prefs = json!({"classes": {}, "timeZone": "Europe/Vilnius"});
+    let host = w.host.id().to_string();
+    let refused: Vec<(&str, Result<Value, String>)> = vec![
+        ("telegram binding, this person", f.sign_telegram_binding(USER, "query_id=1&user=2&hash=3", NOW)),
+        ("telegram binding, another person", f.sign_telegram_binding("u_someone_else", "query_id=1&user=2&hash=3", NOW)),
+        ("ring preferences", f.sign_preferences(USER, prefs.clone(), NOW)),
+        ("restore blob", f.sign_restore_blob(CREDENTIAL, NOW)),
+        ("host command", f.seal_host_command(USER, &host, json!({"type": "ping"}), NOW)),
+        ("approval key", f.approval_key_put(USER, &seed, None)),
+        ("record write", f.record_write(USER, None, 0, json!({"kind": "telegram", "enabled": true}), &seed, NOW)),
+        ("names write", f.names_write(USER, &host, json!({"rename": {"name": "x"}}), NOW)),
+        ("a list write", f.sign_request("POST", &format!("/v1/users/{USER}/devices"), NOW)),
+        ("an add link's read", f.sign_request("GET", "/v1/pairing_links/7k2m9x4hq3n8d", NOW)),
+    ];
+    for (what, r) in refused {
+        assert!(r.is_err(), "{what} signed while restoring: {r:?}");
+    }
+    for r in [f.sign_telegram_binding("u_someone_else", "query_id=1&user=2&hash=3", NOW), f.sign_preferences(USER, prefs.clone(), NOW)] {
+        let e = r.unwrap_err();
+        assert!(e.contains("being restored"), "refused because it is restoring, not for a shape: {e}");
+    }
+    assert!(f.take_writes().is_empty(), "no refused signer made a key that would stand in the restore's way");
+    // The two reads it is for still sign; finished, the browser signs as itself.
+    assert!(f.sign_request("GET", &format!("/v1/users/{USER}/devices"), NOW).is_ok());
+    assert!(f.sign_request("GET", &format!("/v1/users/{USER}/devices/{id}/key"), NOW).is_ok());
+    f.restore_finish(&w.entries, None).unwrap();
+    let put = f.sign_preferences(USER, prefs, NOW).unwrap();
+    assert_eq!(put["headers"]["X-Krowk-Device"], id.as_str());
+    assert!(f.sign_telegram_binding(USER, "query_id=1&user=2&hash=3", NOW).is_ok());
 }

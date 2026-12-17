@@ -105,6 +105,9 @@ impl Api for Wasm {
     fn sign_telegram_binding(&mut self, user: &str, init_data: &str, now: i64) -> Result<Value, String> {
         self.0.sign_telegram_binding(user, init_data, now as f64).map(json).map_err(words)
     }
+    fn sign_preferences(&mut self, user: &str, preferences: Value, now: i64) -> Result<Value, String> {
+        self.0.sign_preferences(user, to_js(&preferences), now as f64).map(json).map_err(words)
+    }
     fn seal_host_command(&mut self, user: &str, to: &str, command: Value, now: i64) -> Result<Value, String> {
         self.0.seal_host_command(user, to, to_js(&command), now as f64).map(json).map_err(words)
     }
@@ -192,6 +195,7 @@ scenarios!(
     b09_a_swapped_forged_or_withheld_blob_restores_nothing,
     b09_a_restore_after_a_rotation_takes_up_the_wrap_before_keeping_anything,
     b09_a_restore_and_a_pairing_do_not_interleave,
+    b09_a_restoring_browser_signs_nothing_but_its_two_reads,
     approves_as_the_shared_vectors_say,
     hashes_a_permission_input_as_the_shared_vectors_say,
     publishes_its_approval_key_signed_by_its_device,
