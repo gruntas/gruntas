@@ -365,13 +365,13 @@ fn b01_lock_mode_is_set_only_at_a_terminal() {
     assert!(!flipped.verifies(PERSON, &w.chain), "a registry can't flip it");
 
     let earlier_off = LockMode::set(PERSON, false, jiff::Timestamp::from_second(T as i64 - 60).unwrap(), &w.studio.0.id(), &w.studio.1, terminal).unwrap();
-    assert_eq!(LockMode::newest(PERSON, &w.chain, Some(&on), &[earlier_off.clone()]), Some(&on), "rolled back");
+    assert_eq!(LockMode::newest(PERSON, &w.chain, Some(&on), std::slice::from_ref(&earlier_off)), Some(&on), "rolled back");
     assert_eq!(LockMode::newest(PERSON, &w.chain, Some(&on), &[]), Some(&on), "withheld");
     assert_eq!(LockMode::newest(PERSON, &w.chain, None, &[by_browser.clone(), flipped]), None);
     let later_off = LockMode::set(PERSON, false, jiff::Timestamp::from_second(T as i64 + 60).unwrap(), &w.studio.0.id(), &w.studio.1, terminal).unwrap();
-    assert_eq!(LockMode::newest(PERSON, &w.chain, Some(&on), &[later_off.clone()]), Some(&later_off), "turned off at a terminal later");
+    assert_eq!(LockMode::newest(PERSON, &w.chain, Some(&on), std::slice::from_ref(&later_off)), Some(&later_off), "turned off at a terminal later");
     let same_time_off = LockMode::set(PERSON, false, now(), &w.studio.0.id(), &w.studio.1, terminal).unwrap();
-    assert_eq!(LockMode::newest(PERSON, &w.chain, Some(&same_time_off), &[on.clone()]), Some(&on), "a tie stays locked");
+    assert_eq!(LockMode::newest(PERSON, &w.chain, Some(&same_time_off), std::slice::from_ref(&on)), Some(&on), "a tie stays locked");
 }
 
 /// `Seen` forgets a request only once it could not pass again.
