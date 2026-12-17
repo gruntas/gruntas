@@ -303,7 +303,7 @@ pub(super) fn on(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         let name = w.name(&d.device);
         return Err(Problem::new(r.code(), format!("The assistant is on {name}"))
             .why("Renew it, or move it with gruntas assistant move <machine>")
-            .fix("Renew it", format!("gruntas assistant on --host {name}"))
+            .fix("Renew it", format!("gruntas assistant on --host {}", if name.contains(char::is_whitespace) { format!("{name:?}") } else { name.to_string() }))
             .into());
     }
     let last = record.designation.as_ref();

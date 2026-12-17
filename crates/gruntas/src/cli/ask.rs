@@ -77,7 +77,7 @@ pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         return Err(fail(&p.code(), format!("the assistant record could not be read: {p}")));
     }
     let Some(d) = keeper.assistant().and_then(|o| o.record.current().cloned()) else {
-        return Err(Problem::new("assistant_off", "The assistant is off").fix("Turn it on, on a terminal", "gruntas assistant on").into());
+        return Err(Problem::new("assistant_off", "The assistant is off").fix_elsewhere("Turn it on, on a terminal", "gruntas assistant on").into());
     };
     let device = gruntas_client::e2e::DeviceId::parse(&d.device).ok_or_else(|| fail("bad_record", "the assistant record names no device id"))?;
     let name = k.chain.devices().iter().find(|x| x.id() == device).map_or_else(|| format!("device {}", clean(&d.device.chars().take(8).collect::<String>())), |x| clean(&x.name));

@@ -141,7 +141,10 @@ pub(super) fn carry_out(ctx: &mut Ctx, me: &super::chain::Me, v: &super::chain::
     let changes = targets.iter().map(|d| Change::Remove(Subject::of(d))).collect();
     let (next, batch) = v.chain.batch(keys.newest(), changes, me.device.id(), &me.signing, now()).map_err(|e| fail("sync_setup_failed", e.0))?;
     me.sign(&client).append_device_list(&post_of(&batch)).map_err(|e| match e.code().as_str() {
-        "device_list_stale" => Problem::new("device_list_stale", "Your machine list changed while this ran, so nothing was removed").fix("Try again", "gruntas machines remove <name>").into(),
+        "device_list_stale" => Problem::new("device_list_stale", "Your machine list changed while this ran, so nothing was removed").fix("Try again", match targets {
+            [one] => match printable(&one.name) { n if n.contains(char::is_whitespace) => format!("gruntas machines remove {n:?}"), n => format!("gruntas machines remove {n}") },
+            _ => "gruntas machines remove <name>".to_string(),
+        }).into(),
         _ => e,
     })?;
     chain::keep(ctx, &v.entries, &next, &batch, me, chain::older_of(&keys))?;

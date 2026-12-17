@@ -930,7 +930,7 @@ fn claude_unattended(ctx: &mut Ctx, plan: Plan, cwd: Option<&std::path::Path>) -
         // `claude --bg` asks no questions: a workspace this account has not
         // trusted is trusted at its prompt, attended, on the same account.
         let trust = match said.contains("not trusted") {
-            true => ". On this account, that is gruntas run claude --account <name> there, since plain claude is your default account",
+            true => ". On this account, that is gruntas run claude --account <name> there. Plain claude runs your default account",
             false => "",
         };
         return Err(fail("launch_failed", format!("claude --bg did not start the session ({}): {}{trust}", out.status, said.trim())));

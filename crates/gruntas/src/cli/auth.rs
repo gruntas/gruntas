@@ -349,7 +349,7 @@ pub(crate) fn logout(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
                 p.why("Model providers are disconnected in the full build (a release, or --features harness), with its disconnect command")
             }
         } else {
-            Problem::new("unexpected_argument", format!("gruntas logout takes no arguments, and got {:?}. Nothing was removed", args[..args.len().min(2)].join(" ")))
+            Problem::new("unexpected_argument", format!("gruntas logout takes no arguments, and got {:?}", args[..args.len().min(2)].join(" "))).why("Nothing was removed")
         };
         return Err(p.into());
     }

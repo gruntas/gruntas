@@ -147,7 +147,8 @@ exit: 1
 
 $ gruntas logout extra --format human
 stderr:
-✗ gruntas logout takes no arguments, and got "extra". Nothing was removed
+✗ gruntas logout takes no arguments, and got "extra"
+  Nothing was removed
 exit: 1
 
 $ gruntas pussh --format human

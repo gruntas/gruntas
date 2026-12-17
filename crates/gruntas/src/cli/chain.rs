@@ -263,7 +263,7 @@ pub(super) fn verified(ctx: &Ctx, client: &Client, me: &Me) -> Result<Verified, 
     if !chain.devices().iter().any(|d| d.id() == me.device.id()) {
         return Err(Problem::new("device_removed", "This machine is no longer on your machine list. It was removed, and syncs nothing")
             .why("Add it again with a code from gruntas machines add on a machine on the list")
-            .fix("Add it again, here", "gruntas")
+            .fix_elsewhere("Add it again, here", "gruntas")
             .into());
     }
     adopt_user_key(ctx, client, me, &chain)?;
@@ -276,7 +276,7 @@ fn reset(at: Option<u64>) -> Error {
     let when = at.map(|t| format!(" at {}", utc(t))).unwrap_or_default();
     Problem::new("device_list_reset", format!("Your machine list was started over{when}, and this machine is not on the new one. It has stopped syncing"))
         .why("If you did not start it over, someone with your password did, so change it")
-        .fix("If you started over, add it again here", "gruntas")
+        .fix_elsewhere("If you started over, add it again here", "gruntas")
         .into()
 }
 
@@ -297,8 +297,8 @@ pub(super) fn links_of(wraps: &gruntas_api::sync::UserKeyWraps) -> Vec<Vec<u8>> 
 /// Generation `generation` as the registry wrapped it to the asking device.
 fn wrap_for(wraps: &gruntas_api::sync::UserKeyWraps, generation: u32) -> Result<Vec<u8>, Error> {
     wraps.wraps.iter().find(|w| w.generation == generation).and_then(|w| e2e::unhex(&w.wrapped_key)).ok_or_else(|| Error::from(Problem::new("user_key_missing", format!("The server holds no user key generation {generation} wrapped to this machine"))
-        .why("Ask again later, or add this machine again")
-        .fix("Add it again, here", "gruntas")))
+        .why("This can pass, so ask again later. If it does not, add this machine again")
+        .fix_elsewhere("Add it again, here", "gruntas")))
 }
 
 fn key_refused(e: gruntas_client::e2e::Error) -> Error {
