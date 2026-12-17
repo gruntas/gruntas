@@ -128,7 +128,7 @@ fn b01_the_act_matches_the_shared_vectors() {
     assert_eq!(serde_json::to_value(add_machine::pin(PERSON, &machine, &signing, &listed, terminal()).unwrap()).unwrap(), v["pin"]);
     let lock = Locks::default().lock(PERSON, "2026-12-17T09:00:00Z".parse().unwrap(), &machine, &signing, AtTerminal::confirm(true, true, false).unwrap()).unwrap();
     assert_eq!(serde_json::to_value(&lock).unwrap(), v["lock"]);
-    let held = Locks { machines: vec![Held { machine: machine.to_string(), locked: 1, lifted: 0, signed: 1 }] };
+    let held = Locks { machines: vec![Held { machine: machine.to_string(), locked: 1, lifted: 0, signed: 1, lock: lock.signature.clone() }] };
     let unlock = held.unlock(PERSON, "2026-12-17T09:05:00Z".parse().unwrap(), &machine, &signing, AtTerminal::confirm(true, true, false).unwrap()).unwrap().remove(0);
     assert_eq!(serde_json::to_value(&unlock).unwrap(), v["unlock"]);
 }
@@ -492,38 +492,46 @@ fn b01_lock_mode_outlives_its_signers_removal() {
 }
 
 /// D9: a machine on the list whose key is stolen cannot defeat lock mode
-/// for good: a lift past the lock taken lifts only what was taken, a name
-/// the list never held makes no entry, and its counters stay its own.
+/// for good: an unlock lifts only a lock it names by signature, so none
+/// lifts a lock signed after it, whatever the order records arrive in; a
+/// carry of a listed machine counts for nothing; a name the list never held
+/// makes no entry; and its counters stay its own.
 #[test]
 fn b01_a_hostile_listed_machine_cannot_defeat_lock_mode() {
     use add_machine::{LockMode, Named};
     let w = world();
     let t = || AtTerminal::confirm(true, true, false).unwrap();
+    let guess = "00".repeat(64);
     // studio's key, stolen: records it signs, as it likes.
     let forge = |on: bool, seq: u64, names: Vec<Named>| sign_lock(&LockMode { on, machine: w.studio.0.id().to_string(), seq, at: at(0), names, signature: String::new() }, &w.studio.1);
-    let every = |seq| vec![Named { machine: w.arch.0.id().to_string(), seq }, Named { machine: w.studio.0.id().to_string(), seq }];
-    // A pre-lift at the top: the next lock still locks.
+    let every = |seq| vec![Named { machine: w.arch.0.id().to_string(), seq, lock: guess.clone() }, Named { machine: w.studio.0.id().to_string(), seq, lock: guess.clone() }];
+    let carry_arch = || forge(true, 2, vec![Named { machine: w.arch.0.id().to_string(), seq: u64::MAX, lock: guess.clone() }]);
+    let pre_lifts = [forge(false, 1, every(u64::MAX)), carry_arch(), forge(false, 3, every(1)), forge(false, 4, every(2))];
+    // arch's real locks, delivered with the forgeries in one read and in
+    // separate ones: each stands.
     let mut arch = Locks::default();
-    arch.take(PERSON, &w.chain, &[forge(false, 1, every(u64::MAX))]);
     let on = arch.lock(PERSON, now(), &w.arch.0.id(), &w.arch.1, t()).unwrap();
+    assert_eq!(on.seq, 1);
+    let mut together = Locks::default();
+    together.take(PERSON, &w.chain, &[pre_lifts.as_slice(), std::slice::from_ref(&on)].concat());
+    assert!(together.on(), "delivered with the forged unlocks");
+    arch.take(PERSON, &w.chain, &pre_lifts);
     arch.take(PERSON, &w.chain, std::slice::from_ref(&on));
-    assert!(arch.on());
-    // A lock naming arch at the top, then its lift: arch can still number its next lock.
-    arch.take(PERSON, &w.chain, &[forge(true, 2, vec![Named { machine: w.arch.0.id().to_string(), seq: u64::MAX }]), forge(false, 3, every(u64::MAX))]);
+    assert!(arch.on(), "delivered after them");
+    // Its own unlock lifts it; its next lock numbers on from its own count.
+    let off = arch.unlock(PERSON, now(), &w.arch.0.id(), &w.arch.1, t()).unwrap();
+    arch.take(PERSON, &w.chain, &off);
+    assert!(!arch.on());
     let again = arch.lock(PERSON, now(), &w.arch.0.id(), &w.arch.1, t()).unwrap();
-    assert_eq!(again.seq, 2);
-    arch.take(PERSON, &w.chain, std::slice::from_ref(&again));
-    assert!(arch.on(), "a forged carry and lift of a listed machine leave its next lock standing");
+    assert_eq!(again.seq, 3);
     let mut third = Locks::default();
-    third.take(PERSON, &w.chain, &[forge(true, 2, vec![Named { machine: w.arch.0.id().to_string(), seq: u64::MAX }]), forge(false, 3, every(u64::MAX))]);
-    third.take(PERSON, &w.chain, std::slice::from_ref(&again));
-    assert!(third.on(), "on another machine, too");
+    third.take(PERSON, &w.chain, &[pre_lifts.as_slice(), &off, std::slice::from_ref(&on), std::slice::from_ref(&again)].concat());
+    assert!(third.on(), "the old unlock does not lift the next lock");
     // Names the list never held make no entry.
-    let junk: Vec<_> = (0..20u8).map(|i| forge(true, 4 + u64::from(i), vec![Named { machine: DeviceId([i; 16]).to_string(), seq: 1 }])).collect();
+    let junk: Vec<_> = (0..20u8).map(|i| forge(true, 5 + u64::from(i), vec![Named { machine: DeviceId([i; 16]).to_string(), seq: 1, lock: guess.clone() }])).collect();
     let mut fresh = Locks::default();
     fresh.take(PERSON, &w.chain, &junk);
     assert_eq!(fresh.machines.len(), 1, "only studio's own entry");
-    assert!(fresh.machines.iter().all(|h| w.chain.signer(DeviceId::parse(&h.machine).unwrap()).is_some()));
     assert_eq!(fresh.unlock(PERSON, now(), &w.arch.0.id(), &w.arch.1, t()).unwrap().len(), 1);
 }
 
@@ -534,12 +542,12 @@ fn sign_lock(l: &add_machine::LockMode, key: &SigningKey) -> add_machine::LockMo
     let machine = DeviceId::parse(&l.machine).unwrap();
     let t = AtTerminal::confirm(true, true, false).unwrap();
     let at: jiff::Timestamp = l.at.parse().unwrap();
-    let mut h = Locks { machines: vec![Held { machine: l.machine.clone(), locked: 0, lifted: 0, signed: l.seq - 1 }] };
+    let mut h = Locks { machines: vec![Held { machine: l.machine.clone(), signed: l.seq - 1, ..Held::default() }] };
     for n in &l.names {
-        h.machines.retain(|e| e.machine != n.machine || e.machine == l.machine);
+        let named = Held { machine: n.machine.clone(), locked: n.seq, lock: n.lock.clone(), ..Held::default() };
         match h.machines.iter_mut().find(|e| e.machine == n.machine) {
-            Some(e) => e.locked = n.seq,
-            None => h.machines.push(Held { machine: n.machine.clone(), locked: n.seq, lifted: 0, signed: 0 }),
+            Some(e) => (e.locked, e.lock) = (named.locked, named.lock),
+            None => h.machines.push(named),
         }
     }
     let signed = match (l.on, l.names.first()) {
@@ -608,7 +616,7 @@ fn print_new_vectors() {
     let signing = SigningKey::from_secret(&[7; 32]).unwrap();
     let listed = Listed { device: DeviceId([0xB2; 16]), name: "Chrome".into(), fingerprint: key.fingerprint() };
     let lock = Locks::default().lock(PERSON, "2026-12-17T09:00:00Z".parse().unwrap(), &machine, &signing, AtTerminal::confirm(true, true, false).unwrap()).unwrap();
-    let held = Locks { machines: vec![Held { machine: machine.to_string(), locked: 1, lifted: 0, signed: 1 }] };
+    let held = Locks { machines: vec![Held { machine: machine.to_string(), locked: 1, lifted: 0, signed: 1, lock: lock.signature.clone() }] };
     let unlock = held.unlock(PERSON, "2026-12-17T09:05:00Z".parse().unwrap(), &machine, &signing, AtTerminal::confirm(true, true, false).unwrap()).unwrap().remove(0);
     let v = serde_json::json!({
         "about": "B01: the AddMachine act's signature input (gruntas_core::add_machine::AddMachine::message), its hash and its Ed25519 signature under the approval key from `seed`; the hash of B's keys from X25519 seed 08…08 and Ed25519 seed 09…09; and a claim, a pin, a lock and the unlock naming it, signed by the machine a1…a1 with Ed25519 seed 07…07, for person u_42. Rust and the WebAssembly build are both held to these.",

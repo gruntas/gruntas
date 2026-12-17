@@ -72,9 +72,9 @@
 //! **Lock mode** (`LockMode`, `Locks`). A record a machine signs with its
 //! device key, only from a person at a terminal (`AtTerminal`), that turns
 //! link approvals and passkey restore off on every machine. Each machine
-//! numbers its locks, and an unlock lifts each machine's locks up to the
-//! number it names, so no clock decides it and a replayed record changes
-//! nothing. A machine counts a record signed by a machine on the list now,
+//! numbers its locks, and an unlock lifts the very locks it names, by
+//! number and signature, so no clock decides it, a replayed record changes
+//! nothing, and no unlock lifts a lock signed after it. A machine counts a record signed by a machine on the list now,
 //! and keeps, for each machine the list ever held, the highest lock and
 //! the highest lift it took (`Locks::take`), a lift never past the lock
 //! taken: bounded by the list's history, a lock it saw outlives its
@@ -616,12 +616,15 @@ pub struct LockMode {
     pub signature: String,
 }
 
-/// A machine's locks up to `seq`.
+/// A machine's lock: its number, and its signature (lowercase hex), which
+/// no one can know before the machine signs it, so an unlock names only a
+/// lock that existed when it was signed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Named {
     pub machine: String,
     pub seq: u64,
+    pub lock: String,
 }
 
 /// The most machines one record names.
@@ -633,7 +636,7 @@ fn id(hex: &str) -> Option<DeviceId> {
 
 impl LockMode {
     /// `LABEL_LOCK ‖ on (1) ‖ machine (16) ‖ seq (8) ‖ at ‖ count (4) ‖
-    /// (machine (16) ‖ seq (8))… ‖ person`, `at` length-prefixed. None for
+    /// (machine (16) ‖ seq (8) ‖ lock's signature (64))… ‖ person`, `at` length-prefixed. None for
     /// a record that is not well formed.
     fn message(&self, person: &str, machine: &DeviceId) -> Option<Vec<u8>> {
         if self.names.len() > MAX_NAMED || self.seq == 0 {
@@ -648,6 +651,8 @@ impl LockMode {
         for n in &self.names {
             m.extend_from_slice(&id(&n.machine)?.0);
             m.extend_from_slice(&n.seq.to_be_bytes());
+            let lock: [u8; 64] = e2e::unhex(&n.lock).filter(|b| e2e::hex(b) == n.lock)?.try_into().ok()?;
+            m.extend_from_slice(&lock);
         }
         m.extend_from_slice(person.as_bytes());
         Some(m)
@@ -685,6 +690,9 @@ pub struct Held {
     pub lifted: u64,
     /// The highest `seq` of a record it signed: the next is one more.
     pub signed: u64,
+    /// The signature of its lock numbered `locked`, which an unlock names.
+    #[serde(default)]
+    pub lock: String,
 }
 
 impl Locks {
@@ -700,24 +708,29 @@ impl Locks {
     }
 
     /// Takes every record in `read` that a machine on `chain` now signed
-    /// for `person`: locks first, then unlocks, each lift held to the lock
-    /// taken, so no record lifts a lock before it exists. Pass every record
-    /// read each time, not only new ones: an unlock read before its lock
-    /// lifts it only when both come together. What it took before stays,
+    /// for `person`: locks first, then unlocks, an unlock lifting only the
+    /// very lock it names, by number and signature, so no record lifts a
+    /// lock signed after it. Pass every record read each time, not only new
+    /// ones: an unlock read before its lock lifts it only when both come
+    /// together. What it took before stays,
     /// whoever is listed now.
     pub fn take(&mut self, person: &str, chain: &Chain, read: &[LockMode]) {
         let read: Vec<&LockMode> = read.iter().filter(|l| l.verifies(person, chain)).collect();
         for l in read.iter().filter(|l| l.on) {
             if let Some(own) = self.held(chain, &l.machine) {
                 own.signed = own.signed.max(l.seq);
-                own.locked = own.locked.max(l.seq);
+                if l.seq > own.locked {
+                    (own.locked, own.lock) = (l.seq, l.signature.clone());
+                }
             }
             // A carry counts only for a machine removed from the list: it
             // never signs again, so no listed key can set the number a
             // listed machine's next lock must pass.
             for n in l.names.iter().filter(|n| n.machine != l.machine && machine(chain, &n.machine).is_none()) {
-                if let Some(h) = self.held(chain, &n.machine) {
-                    h.locked = h.locked.max(n.seq);
+                if let Some(h) = self.held(chain, &n.machine)
+                    && n.seq > h.locked
+                {
+                    (h.locked, h.lock) = (n.seq, n.lock.clone());
                 }
             }
         }
@@ -726,8 +739,8 @@ impl Locks {
                 own.signed = own.signed.max(l.seq);
             }
             for n in &l.names {
-                if let Some(h) = self.machines.iter_mut().find(|h| h.machine == n.machine) {
-                    h.lifted = h.lifted.max(n.seq.min(h.locked));
+                if let Some(h) = self.machines.iter_mut().find(|h| h.machine == n.machine && h.locked == n.seq && h.lock == n.lock) {
+                    h.lifted = h.lifted.max(n.seq);
                 }
             }
         }
@@ -739,7 +752,7 @@ impl Locks {
     }
 
     fn open(&self) -> Vec<Named> {
-        self.machines.iter().filter(|h| h.locked > h.lifted).map(|h| Named { machine: h.machine.clone(), seq: h.locked }).collect()
+        self.machines.iter().filter(|h| h.locked > h.lifted).map(|h| Named { machine: h.machine.clone(), seq: h.locked, lock: h.lock.clone() }).collect()
     }
 
     /// The number this machine's next record takes: one past the highest
