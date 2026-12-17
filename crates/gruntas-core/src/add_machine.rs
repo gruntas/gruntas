@@ -9,7 +9,7 @@
 //! page shows the request, and one armed click plus a passkey or Face ID
 //! makes the person's approval key sign `AddMachine`: the person, the
 //! request, the kind (a machine), the hash of B's two public keys
-//! (`key_hash`; the link's `<key>` is a prefix of its hex), B's proposed
+//! (`key_hash`: the link's `<key>`, `add_link::key_hash`), B's proposed
 //! name and OS, and an expiry at most `MAX_LIFETIME` ahead. It signs under
 //! `LABEL_ACT`, never a step-up act's label, so neither stands for the
 //! other.
@@ -93,7 +93,7 @@ use crate::device_chain::{Chain, Kind};
 use crate::e2e::{self, DeviceId, Label, SigningKey, SigningPublic};
 use crate::host_command;
 use crate::pairing::{Expected, Paired, PairingCode};
-pub use crate::pairing::{key_hash, LABEL_KEYS};
+pub use crate::add_link::key_hash;
 use crate::remote::Remote;
 use crate::user_key::UserKeys;
 use schemars::JsonSchema;
@@ -158,7 +158,7 @@ pub struct AddMachine {
     /// The keyless pairing request's id, as the registry names it.
     pub request: String,
     pub kind: RequestKind,
-    /// `key_hash` of B's keys, 64 lowercase hex characters.
+    /// `key_hash` of B's keys: the link's 16 symbols (`add_link::KeyHash`).
     pub key_hash: String,
     /// B's proposed name, before the adding machine's suffix (D4).
     pub name: String,
@@ -189,7 +189,7 @@ impl AddMachine {
         if !host_command::slug_shaped(&self.request) {
             return Err("the request is 1 to 64 letters, digits, _ and -".into());
         }
-        let key = hash32("the key hash", &self.key_hash)?;
+        let key = crate::add_link::KeyHash::parse(&self.key_hash).ok_or("the key hash is the link's 16 symbols of lowercase base32")?;
         text("the name", &self.name, crate::pairing::MAX_NAME)?;
         text("the OS", &self.os, crate::pairing::MAX_OS)?;
         let expires = timestamp("the expiry", &self.expires)?;
@@ -197,7 +197,7 @@ impl AddMachine {
         m.push(self.kind.byte());
         framed(&mut m, self.person.as_bytes());
         framed(&mut m, self.request.as_bytes());
-        m.extend_from_slice(&key);
+        m.extend_from_slice(key.as_str().as_bytes());
         framed(&mut m, self.name.as_bytes());
         framed(&mut m, self.os.as_bytes());
         framed(&mut m, self.expires.as_bytes());
@@ -205,7 +205,7 @@ impl AddMachine {
     }
 
     /// What the approval key signs: `LABEL_ACT ‖ kind (1) ‖ person ‖
-    /// request ‖ key hash (32) ‖ name ‖ OS ‖ expiry`, each string
+    /// request ‖ key hash (16) ‖ name ‖ OS ‖ expiry`, each other string
     /// length-prefixed (4). Refused for an act that is not well formed, so
     /// a signer and a verifier never read one two ways.
     pub fn message(&self) -> Result<Vec<u8>, String> {

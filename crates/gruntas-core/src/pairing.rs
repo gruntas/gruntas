@@ -530,16 +530,9 @@ pub struct PairA {
     expect: Option<Expected>,
 }
 
-/// The hash of a new machine's keys an add's act names (`add_machine`):
-/// `SHA-256(LABEL_KEYS ‖ X25519 key ‖ Ed25519 key)`, lowercase hex.
-pub const LABEL_KEYS: &[u8] = b"gruntas/add-machine-keys/v1";
-
-pub fn key_hash(device: &DevicePublic, signing: &SigningPublic) -> String {
-    crate::e2e::hex(&crate::e2e::labelled_hash(LABEL_KEYS, &[device.0, signing.0].concat()))
-}
-
 /// The new machine an add's act approved (`add_machine::Taken`): the hash
-/// of its keys (`key_hash`), its name and its OS.
+/// of its keys as the link carries it (`add_link::key_hash`), its name and
+/// its OS.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Expected {
     pub key_hash: String,
@@ -650,7 +643,7 @@ impl AwaitConfirm {
             return Err(failed());
         }
         if let Some(e) = &self.expect
-            && (key_hash(&new.device, &new.signing) != e.key_hash || new.name != e.name || new.os != e.os)
+            && (crate::add_link::key_hash(&new.device, &new.signing).as_str() != e.key_hash || new.name != e.name || new.os != e.os)
         {
             return Err(failed());
         }
