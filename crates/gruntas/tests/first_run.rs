@@ -3251,7 +3251,8 @@ fn r_onb2_1_every_install_path_ends_answering() {
     listed_first(&b, &api);
     let out = add_over_ssh(&b, &api, "studio").output().unwrap();
     assert!(out.status.success(), "{}", said(&out));
-    assert!(said(&out).contains("    ✓ Running in the background"), "{}", said(&out));
+    // ✓ running only as B's own server said it (D13, B10).
+    assert!(said(&out).contains("✓ gruntas installed on studio · running"), "{}", said(&out));
     assert!(answers_within_30s(&b, &api, &b.home2), "{}", said(&out));
 }
 
