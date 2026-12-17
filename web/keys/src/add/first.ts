@@ -56,7 +56,7 @@
 
 import { readFragment, WARNING, type Fragment } from "./add.ts";
 import { appOrigin } from "../frame/origin.ts";
-import { normalizeCode } from "../pair/pair.ts";
+import { normalizeCode, type RestoreBlob } from "../pair/pair.ts";
 
 /** Where this tab keeps the fragment across the sign-in: its session storage on the key origin. */
 export const KEPT = "gruntas-add-first";
@@ -159,6 +159,20 @@ const SIGNED_OUT = "You're not signed in here. Open the link from the new machin
 const UNPAIRED = "This browser didn't become an approver. Its sign-in still counts. To pair it later, run gruntas machines add on the new machine.";
 // The machine opens its pairing only once it has signed in, so a pairing
 // never opened says nothing about a sign-in: most often it wasn't approved.
+const RESTORE_UNSAVED = "What your passkey restores this browser from wasn't saved yet: it is saved when you next add a machine from this browser.";
+
+/**
+ * What Done says of the restore blob (D11), from what the pairing did about
+ * it and how its PUT went (`publishRestoreBlob`): /pair's cases, said on
+ * /add; null when it was kept.
+ */
+export function restoreNote(restore: RestoreBlob | undefined, outcome: "kept" | "none" | "failed"): string | null {
+  if (restore === "lockMode") return "Lock mode is on, so your passkey won't restore this browser on a new computer.";
+  if (restore === "tooLarge") return "Your passkey can't restore this browser on a new computer: what it would keep is over the size the server holds.";
+  if (restore === "sealed" && outcome !== "kept") return RESTORE_UNSAVED;
+  return null;
+}
+
 const NOT_SIGNED_IN = "The new machine didn't finish signing in in time. On it, run gruntas setup again.";
 
 /** The person's session, on the registry's API: JSON, the cookie, the custom header, no referrer. */
@@ -248,6 +262,12 @@ export class SessionRelay {
   }
 }
 
+/** What the worker said once paired: the account the machine named, and what the pairing did about the restore blob (D11). */
+export interface Paired {
+  account: string | null;
+  restore: RestoreBlob | undefined;
+}
+
 /** The worker's pairing port, as the page holds it: requests, and the events it pushes. */
 export interface PairingPort {
   call(op: string, fields?: Record<string, unknown>, transfer?: Transferable[]): Promise<unknown>;
@@ -258,20 +278,21 @@ export interface PairingPort {
 /**
  * Carries the worker's pairing messages to the registry and the machine's
  * back, until the acknowledgement is out and the worker says it paired
- * (resolves, with the account the machine named), or the pairing ends
+ * (resolves, with the account the machine named and what the pairing did
+ * about the restore blob, D11), or the pairing ends
  * (rejects). The Mini App's `carry`, on the session's relay.
  */
-export function carry(relay: SessionRelay, port: PairingPort, deadline: number): Promise<string | null> {
+export function carry(relay: SessionRelay, port: PairingPort, deadline: number): Promise<Paired> {
   return new Promise((resolve, reject) => {
     const queue: Record<string, unknown>[] = [];
     let busy = false;
     let acked = false;
-    let paired: { account: string | null } | null = null;
+    let paired: Paired | null = null;
     const step = async (e: Record<string, unknown>) => {
       if (e.kind === "pairing" && e.state === "failed") throw new Error((e.error as { message?: string } | undefined)?.message ?? "the pairing failed");
       if (e.kind === "pairing" && e.state === "paired") {
-        paired = { account: typeof e.account === "string" ? e.account : null };
-        if (acked) resolve(paired.account);
+        paired = { account: typeof e.account === "string" ? e.account : null, restore: typeof e.restore === "string" ? (e.restore as RestoreBlob) : undefined };
+        if (acked) resolve(paired);
         return;
       }
       if (e.event !== "pairing") return;
@@ -285,7 +306,7 @@ export function carry(relay: SessionRelay, port: PairingPort, deadline: number):
       } else if (step === "acknowledgement") {
         await relay.put("acknowledgement", "joiner_ack", m);
         acked = true;
-        if (paired) resolve(paired.account);
+        if (paired) resolve(paired);
       }
     };
     const drain = async () => {
@@ -319,7 +340,8 @@ export type FirstView =
   | { kind: "working"; message: string }
   /** The new machine's sign-in, to approve in a new tab; `pairing` while this browser waits to pair. */
   | { kind: "sign-in"; name: string; href: string; pairing: boolean }
-  | { kind: "done"; name: string; approver: boolean }
+  /** `restore`: what the page says of a restore blob not kept (D11), null when it was. */
+  | { kind: "done"; name: string; approver: boolean; restore?: string | null }
   | { kind: "cancelled" }
   | { kind: "failed"; why: string };
 
@@ -338,7 +360,7 @@ export function firstCopy(v: FirstView): { title: string; detail: string | null;
     case "sign-in":
       return { title: `Sign in ${v.name}`, detail: null, message: v.pairing ? "Approve its sign-in in the tab that opens. Keep this tab open: it becomes your approver once the machine is signed in." : "Approve its sign-in in the tab that opens, then go back to your terminal.", action: `Approve ${v.name}'s sign-in` };
     case "done":
-      return plain(v.approver ? `Done. ${v.name} is signed in, and this browser approves your new machines.` : `Done. ${v.name} is signed in.`);
+      return plain((v.approver ? `Done. ${v.name} is signed in, and this browser approves your new machines.` : `Done. ${v.name} is signed in.`) + (v.restore ? ` ${v.restore}` : ""));
     case "cancelled":
       return plain("Cancelled. Nothing was added.");
     case "failed":
@@ -359,8 +381,13 @@ export interface FirstPage extends FirstDeps {
    * Throws when the person cancels it.
    */
   approver(name: string): Promise<Uint8Array>;
-  /** Kept once paired: whose browser this is, for /add and /inbox. */
-  paired(userId: string, account: string | null): void;
+  /**
+   * Kept once paired: whose browser this is, for /add and /inbox, and
+   * whether it keeps a restore blob; then the blob the pairing sealed is
+   * published, as /pair does (D11). Answers what the page says of a blob
+   * not kept, null when it was.
+   */
+  paired(userId: string, p: Paired): Promise<string | null>;
 }
 
 /** The first-machine flow on /add, from the return from the sign-in to Done. */
@@ -461,10 +488,10 @@ export class FirstMachine {
         // A transferred buffer is detached: nothing left here to wipe.
         if (approvalSeed.byteLength > 0) approvalSeed.fill(0);
       }
-      const account = await done;
-      this.p.paired(claimed.userId, account);
+      const paired = await done;
+      const restore = await this.p.paired(claimed.userId, paired).catch(() => RESTORE_UNSAVED);
       this.fragment = null;
-      this.p.show({ kind: "done", name: this.name, approver: true });
+      this.p.show({ kind: "done", name: this.name, approver: true, restore });
     } catch {
       this.p.show({ kind: "failed", why: UNPAIRED });
     } finally {

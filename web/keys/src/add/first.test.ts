@@ -13,7 +13,7 @@ import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { readFragment } from "./add.ts";
-import { begin, FirstMachine, firstCopy, KEPT, KEPT_MS, kept, machineSignInAddress, SESSION_HEADER, SESSION_HEADER_VALUE, signInAddress, waiting, type FirstDeps, type FirstPage, type FirstView, type PairingPort } from "./first.ts";
+import { begin, FirstMachine, firstCopy, KEPT, KEPT_MS, kept, machineSignInAddress, restoreNote, SESSION_HEADER, SESSION_HEADER_VALUE, signInAddress, waiting, type FirstDeps, type FirstPage, type FirstView, type Paired, type PairingPort } from "./first.ts";
 import { unpaired } from "./seam.ts";
 
 const API = "https://api.gruntas.localhost";
@@ -112,7 +112,7 @@ function worker() {
       if (op === "pairingMessage" && fields.step === "spake") emit({ kind: "event", event: "pairing", outgoing: { step: "confirmation", message: new Uint8Array([3]) } });
       if (op === "pairingMessage" && fields.step === "reply") {
         emit({ kind: "event", event: "pairing", outgoing: { step: "acknowledgement", message: new Uint8Array([4]) } });
-        emit({ kind: "pairing", state: "paired", account: "person@example.test", approval: true });
+        emit({ kind: "pairing", state: "paired", account: "person@example.test", approval: true, restore: "sealed" });
       }
       return null;
     },
@@ -123,18 +123,18 @@ function worker() {
 interface Run {
   r: ReturnType<typeof registry>;
   w: ReturnType<typeof worker>;
-  page: FirstPage & { storage: ReturnType<typeof storage>; views: FirstView[]; passkeys: string[]; kept: [string, string | null][] };
+  page: FirstPage & { storage: ReturnType<typeof storage>; views: FirstView[]; passkeys: string[]; kept: [string, string | null, string | undefined][] };
   flow: FirstMachine;
   clock: { t: number };
 }
 
-function run(o: Parameters<typeof registry>[0] & { cancelPasskey?: boolean } = {}): Run {
+function run(o: Parameters<typeof registry>[0] & { cancelPasskey?: boolean; restoreSaid?: string | null } = {}): Run {
   const r = registry(o);
   const w = worker();
   const clock = { t: T0 };
   const views: FirstView[] = [];
   const passkeys: string[] = [];
-  const keptPerson: [string, string | null][] = [];
+  const keptPerson: [string, string | null, string | undefined][] = [];
   const page = {
     storage: storage(),
     location: DEV,
@@ -156,7 +156,10 @@ function run(o: Parameters<typeof registry>[0] & { cancelPasskey?: boolean } = {
       await w.port.call("enroll", { credentialId: new Uint8Array([9]) });
       return new Uint8Array(32).fill(0x5a);
     },
-    paired: (userId: string, account: string | null) => void keptPerson.push([userId, account]),
+    async paired(userId: string, p: Paired) {
+      keptPerson.push([userId, p.account, p.restore]);
+      return o.restoreSaid ?? null;
+    },
     views,
     passkeys,
     kept: keptPerson,
@@ -207,7 +210,7 @@ test("B08: the browser that signed a first machine in is paired as its first, pi
   // The person approves the machine's sign-in there; the machine opens its pairing.
   x.r.signedIn = true;
   await pairing;
-  assert.deepEqual(x.page.views.at(-1), { kind: "done", name: "studio-mac", approver: true });
+  assert.deepEqual(x.page.views.at(-1), { kind: "done", name: "studio-mac", approver: true, restore: null });
   assert.deepEqual(x.page.passkeys, ["Chrome on Linux"], "one passkey, made for this browser");
   // The worker paired under the link's own code, with the machine that opened the pairing, carrying the approval key's seed.
   const begun = x.w.calls.find((c) => c.op === "pairBegin")!;
@@ -219,7 +222,7 @@ test("B08: the browser that signed a first machine in is paired as its first, pi
   // Every step relayed, in turn, on the person's own pairing.
   assert.equal(x.r.pairing.state, "done");
   assert.deepEqual([x.r.pairing.joiner_message, x.r.pairing.joiner_confirmation, x.r.pairing.joiner_ack], ["0102", "03", "04"]);
-  assert.deepEqual(x.page.kept, [[USER, "person@example.test"]], "whose browser this is, kept for /add and /inbox");
+  assert.deepEqual(x.page.kept, [[USER, "person@example.test", "sealed"]], "whose browser this is, kept for /add and /inbox, with the restore blob its pairing sealed (D11)");
   // The network rule: the session alone, its header on every call, and neither the code nor the key hash anywhere.
   for (const c of x.r.calls) {
     assert.equal(c.init.credentials, "include", c.url);
@@ -387,4 +390,23 @@ test("B08: the page's session header is the wire's, and the wire states it for e
     await x.flow.usePasskey();
     for (const c of x.r.calls) assert.match(new URL(c.url).pathname, /^\/v1\/(pairing_links\/[^/]+(\/claim)?|users\/[^/]+\/pairing(\/(join|confirmation|acknowledgement))?)$/, c.url);
   })();
+});
+
+test("B08 with B09: a first machine's browser keeps its restore blob as /pair does, and Done says when it wasn't kept", async () => {
+  assert.equal(restoreNote("sealed", "kept"), null);
+  assert.match(restoreNote("sealed", "failed")!, /wasn't saved yet: it is saved when you next add a machine/);
+  assert.match(restoreNote("lockMode", "none")!, /^Lock mode is on/);
+  assert.match(restoreNote("tooLarge", "none")!, /over the size the server holds/);
+  assert.equal(restoreNote("noApprovalKey", "none"), null);
+  const said = restoreNote("sealed", "failed");
+  const x = run({ restoreSaid: said });
+  await signedInAndBack(x);
+  x.flow.confirm();
+  const pairing = x.flow.usePasskey();
+  for (let i = 0; i < 100 && !x.page.views.some((v) => v.kind === "sign-in"); i++) await new Promise((res) => setImmediate(res));
+  x.r.signedIn = true;
+  await pairing;
+  const done = x.page.views.at(-1)!;
+  assert.deepEqual(done, { kind: "done", name: "studio-mac", approver: true, restore: said });
+  assert.equal(firstCopy(done).message, `Done. studio-mac is signed in, and this browser approves your new machines. ${said}`);
 });

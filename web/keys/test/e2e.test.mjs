@@ -580,8 +580,9 @@ test("B08: a first-ever machine's plain `gruntas setup` signs in through its lin
       const cors = { "access-control-allow-origin": keysOrigin, "access-control-allow-credentials": "true" };
       if (req.method() === "OPTIONS") return r.fulfill({ status: 204, headers: { ...cors, "access-control-allow-methods": "GET, POST, PUT, DELETE", "access-control-allow-headers": req.headers()["access-control-request-headers"] ?? "*", "access-control-max-age": "600" } });
       const headers = req.headers();
-      sent.push({ method: req.method(), url: req.url(), header: headers["x-gruntas-add"], body: req.postData() ?? "" });
-      const answer = await registry(info, req.method(), url.pathname + url.search, { body: req.postData() ?? undefined, token: session });
+      const signed = Object.fromEntries(Object.entries(headers).filter(([k]) => k.startsWith("x-krowk-")));
+      sent.push({ method: req.method(), url: req.url(), header: headers["x-gruntas-add"], signed, body: req.postData() ?? "" });
+      const answer = await registry(info, req.method(), url.pathname + url.search, { body: req.postData() ?? undefined, headers: signed, token: session });
       sent.at(-1).status = answer.status;
       await r.fulfill({ status: answer.status, contentType: "application/json", headers: cors, body: JSON.stringify(answer.json) });
     });
@@ -630,13 +631,18 @@ test("B08: a first-ever machine's plain `gruntas setup` signs in through its lin
     const pins = done.config.approverPins ?? [];
     assert.equal(pins.length, 1, JSON.stringify(done.config));
     assert.match(pins[0].fingerprint, /^[0-9a-f]{32}$/);
+    // D11 (B09): once paired, the blob its pairing sealed is kept, as /pair keeps it: signed as this browser, not on the session.
+    const blobs = sent.filter((x) => new URL(x.url).pathname.startsWith("/v1/browser_blobs/"));
+    assert.deepEqual(blobs.map((x) => `${x.method} ${x.status}`).slice(-1), ["PUT 200"], JSON.stringify(blobs.map((x) => `${x.method} ${x.status}`)));
+    assert.ok(blobs.every((x) => x.header === undefined && x.signed["x-krowk-device"] && x.signed["x-krowk-signature"]), "the blob's PUT is the browser's, with no session header");
     // The network: the session alone with its header; the claim said it pairs; neither the code nor the key hash anywhere.
-    assert.ok(sent.every((x) => x.header === "1"), JSON.stringify(sent.map((x) => x.url)));
+    assert.ok(sent.filter((x) => !blobs.includes(x)).every((x) => x.header === "1"), JSON.stringify(sent.map((x) => x.url)));
     const claim = sent.find((x) => x.url.endsWith("/claim"));
     assert.deepEqual(JSON.parse(claim.body), { claim: { approver: true } });
     for (const x of sent) for (const secret of [code, code.toUpperCase(), keyHash]) assert.ok(!`${x.url}\n${x.body}`.includes(secret), `${secret} in ${x.url}`);
     const person = JSON.parse(await keysTab.evaluate(() => localStorage.getItem("gruntas-browser-person")));
     assert.equal(person.approval, true);
+    assert.equal(person.restore, true, "it keeps a restore blob, which each add seals again");
     await evidence(keysTab, "first-done", [`message: ${await keysTab.textContent("#message")}`, `setup said: ${done.said.split("\n").filter((l) => /Signed in|approve/.test(l)).join(" | ")}`, `listed: ${JSON.stringify(done.listed)}`, `approverPins: ${JSON.stringify(pins.map((p) => ({ machine: p.machine, device: p.device, fingerprint: p.fingerprint })))}`, `requests: ${JSON.stringify(sent.map((x) => `${x.method} ${new URL(x.url).pathname} ${x.status}`))}`]);
     assert.deepEqual(s.errors, []);
   } finally {

@@ -14,13 +14,13 @@ import type { Reply } from "gruntas-protocol";
 import { connectWorker } from "../frame/worker.ts";
 import { restorePasskey, unlockKey, createPasskey } from "../passkey/passkey";
 import { approvalSeedFromPasskey, approvalSeedFromPrf } from "../approval/approval.ts";
-import { approvalSeedOf, deviceName } from "../pair/pair.ts";
+import { approvalSeedOf, deviceName, publishRestoreBlob } from "../pair/pair.ts";
 import { Store } from "../worker/store";
 import { registryOrigin } from "../worker/registry.ts";
 import { BROWSER_KEY, emailShaped, remember, remembered } from "../assistant/person.ts";
 import { AddPage, ARM_MS, copy, readFragment, type View } from "./add.ts";
 import { unpaired } from "./seam.ts";
-import { FirstMachine, firstCopy, forget, waiting as keptForSignIn, type FirstDeps, type FirstView, type PairingPort } from "./first.ts";
+import { FirstMachine, firstCopy, forget, restoreNote, waiting as keptForSignIn, type FirstDeps, type FirstView, type PairingPort } from "./first.ts";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const title = $("title");
@@ -255,9 +255,19 @@ if (location.hash === "" && keptForSignIn(first)) {
         if (prf && prf.byteLength > 0) prf.fill(0);
       }
     },
-    paired(userId, account) {
-      remember({ userId, fingerprint: null, account: emailShaped(account) ? account : null, approval: true }, localStorage, BROWSER_KEY);
+    async paired(userId, { account, restore }) {
+      // And whether it keeps a restore blob, which each add then seals again (D11).
+      remember({ userId, fingerprint: null, account: emailShaped(account) ? account : null, approval: true, restore: restore === "sealed" }, localStorage, BROWSER_KEY);
       void navigator.storage?.persist?.().catch(() => false);
+      if (restore !== "sealed") return restoreNote(restore, "none");
+      // The blob the pairing sealed, kept as /pair keeps it: the worker's signed PUT, on no cookie.
+      const api = registryOrigin();
+      const outcome = await publishRestoreBlob({
+        sign: () => relay.call("restorePublish") as never,
+        send: (r) => fetch(api + r.target, { method: r.method, headers: { ...r.headers, "content-type": "application/json" }, body: r.body ?? undefined, credentials: "omit", cache: "no-store", referrerPolicy: "no-referrer" }),
+        wait: (ms) => new Promise((done) => setTimeout(done, ms)),
+      }).catch(() => "failed" as const);
+      return restoreNote(restore, outcome);
     },
   }));
   passkeyButton.addEventListener("click", () => void flow.usePasskey());
