@@ -10,6 +10,11 @@
 
 #[path = "add_by_link/world.rs"]
 mod world;
+#[path = "common/plugins.rs"]
+mod plugins;
+#[path = "common/pty.rs"]
+#[allow(dead_code)]
+mod pty;
 
 use gruntas_api::sync::DeliveredCommand;
 use gruntas_client::add_machine::{AddMachine, Claim, Order};
@@ -114,6 +119,42 @@ fn b03_two_online_machines_add_b_once() {
     assert_eq!(both, ["added".to_string(), "elsewhere".to_string()]);
     joining.join().unwrap().unwrap();
     assert_eq!(w.listed().iter().filter(|(id, _)| *id == b.id()).count(), 1, "added once");
+    // The contract (add_link_wire.json, pairing_open_link): only the kept
+    // claim's machine opens the request's pairing, once.
+    let codes: Vec<String> = (0..2).map(|n| w.machines[n].client(&w.url).open_link_pairing(&b.route).unwrap_err().code()).collect();
+    let mut codes = codes;
+    codes.sort();
+    assert_eq!(codes, ["not_found", "pairing_session_taken"], "the other machine opens nothing");
+}
+
+/// B04 and B03 together, the one keyless channel end to end: the new
+/// machine's real `gruntas setup` prints the link and waits; the browser
+/// claims it and seals the order; the laptop's real add takes it, claims
+/// it, pairs through B's mailbox with the link's code and approves B's
+/// sign-in; and B says it joined, holding the user key and its own sign-in.
+#[test]
+fn b03_b04_bs_real_join_against_as_real_add() {
+    let w = world::World::new(world::Pinned::Yes);
+    let host = w.host(0);
+    let b = world::SetupHome::new("e2e");
+    let mut t = pty::Pty::spawn(b.setup(&w.url), 100, 40);
+    let link = b.link_on(&t);
+    let fragment = gruntas_client::add_link::Fragment::parse(link.split_once('#').unwrap().1).expect("the link's fragment reads");
+    // The laptop is online before the click, as B's wait reads it.
+    w.machines[0].client(&w.url).put_presence(b"host", 120).unwrap();
+    let act = w.approve_link(&fragment, "studio", world::os_name());
+    w.order(&act, &w.sign(&act), &fragment.code.to_string(), &[0]);
+    w.deliver(0, &host);
+    assert_eq!(world::outcome(&host), "added", "{}", t.text());
+    t.wait_for("joined", world::WAIT).unwrap_or_else(|| panic!("B never said it joined:\n{}", t.text()));
+    let status = t.wait(world::WAIT).expect("setup ends once it joined");
+    let text = t.text();
+    assert_eq!(status.code(), Some(0), "{text}");
+    assert!(text.contains("✓ Approved. 'laptop' is adding this machine…"), "{text}");
+    let b_id = b.keys().device().unwrap().unwrap().id();
+    assert!(w.listed().iter().any(|(id, name)| *id == b_id && name == "studio"), "B is listed: {:?}", w.listed());
+    assert!(b.keys().user_keys().unwrap().is_some(), "B holds the user key");
+    assert!(b.signed_in(), "B collected its own sign-in");
 }
 
 /// D9: a pin one machine signed at its terminal travels in the

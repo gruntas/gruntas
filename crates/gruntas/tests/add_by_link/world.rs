@@ -322,6 +322,15 @@ impl World {
         AddMachine { person: self.person.clone(), request: b.route.clone(), kind: RequestKind::Machine, key_hash: b.key_hash(), name: b.name.clone(), os: b.os.clone(), expires }
     }
 
+    /// The armed click on a link a real `gruntas setup` printed: the
+    /// browser claims its request, and the act names the link's key hash,
+    /// with the name and OS the page shows.
+    pub fn approve_link(&self, link: &gruntas_client::add_link::Fragment, name: &str, os: &str) -> AddMachine {
+        self.browser.client(&self.url).claim_pairing_link(link.route.as_str()).unwrap();
+        let expires = (jiff::Timestamp::now() + jiff::SignedDuration::from_mins(10)).to_string();
+        AddMachine { person: self.person.clone(), request: link.route.as_str().into(), kind: RequestKind::Machine, key_hash: link.key_hash.to_string(), name: name.into(), os: os.into(), expires }
+    }
+
     pub fn sign(&self, act: &AddMachine) -> Approval {
         act.approve(&self.approver).unwrap()
     }
@@ -360,6 +369,11 @@ impl Drop for World {
     }
 }
 
+/// An error the registry could have answered, as B reads its mailbox.
+fn refused(code: &str) -> Error {
+    Error { status: 404, body: [("error".to_string(), serde_json::Value::String(code.into()))].into_iter().collect() }
+}
+
 pub fn uuid() -> String {
     let h = hex(&gruntas_client::e2e::random::<16>());
     format!("{}-{}-4{}-8{}-{}", &h[..8], &h[8..12], &h[13..16], &h[17..20], &h[20..32])
@@ -385,13 +399,13 @@ struct LinkMail {
 
 impl Mailbox for LinkMail {
     fn step(&self, step: PairingStep, message: &[u8]) -> Result<(), Error> {
-        self.client.link_pairing_step(&self.mailbox, step, message).map(|_| ())
+        self.client.pairing_mailbox_step(&self.mailbox, step, message)
     }
     fn read(&self) -> Result<Pairing, Error> {
-        self.client.link_pairing(&self.mailbox)
+        self.client.pairing_mailbox(&self.mailbox)?.pairing.map(|p| p.pairing).ok_or_else(|| refused("pairing_gone"))
     }
     fn end(&self) {
-        let _ = self.client.end_link_pairing(&self.mailbox);
+        let _ = self.client.end_pairing_mailbox(&self.mailbox);
     }
     fn claim_device(&self) -> Result<(), Error> {
         Ok(())
@@ -415,9 +429,11 @@ impl NewMachine {
         add_machine::key_hash(&store.device_key().unwrap().public(), &store.signing_key().unwrap().public()).to_string()
     }
 
-    /// The pairing a machine opened for B's request, as B reads it.
+    /// The pairing a machine opened for B's request, as B reads it in its
+    /// mailbox: `no_pairing` before one, `pairing_gone` once it ended.
     pub fn pairing(&self, url: &str) -> Result<Pairing, Error> {
-        Client::new(url, "").link_pairing(&self.mailbox)
+        let p = Client::new(url, "").pairing_mailbox(&self.mailbox)?.pairing.ok_or_else(|| refused("no_pairing"))?.pairing;
+        if p.state == "dead" { Err(refused("pairing_gone")) } else { Ok(p) }
     }
 
     /// B waits for the pairing, then runs its side with its own code.
@@ -430,12 +446,12 @@ impl NewMachine {
         let (url, storage, mailbox, code, name, os) = (url.to_string(), self.storage.clone(), self.mailbox.clone(), code.to_string(), name.to_string(), self.os.clone());
         std::thread::spawn(move || {
             let client = Client::new(&url, "");
-            let p = until("a machine opened the pairing", || client.link_pairing(&mailbox).ok());
+            let p = until("a machine opened the pairing", || client.pairing_mailbox(&mailbox).ok().and_then(|m| m.pairing));
             let store = Keystore::with(storage);
             let device = store.device_key().unwrap();
             let signing = store.signing_key().unwrap();
             let me = NewDevice { kind: Kind::Device, device: device.public(), signing: signing.public(), name, os };
-            let binding = Binding { kind: PeerKind::SamePersonDevice, user_id: p.user_id.clone(), a_device: DeviceId::parse(&p.initiator_device.id).unwrap(), b_device: device.id(), b_kind: Kind::Device };
+            let binding = Binding { kind: PeerKind::SamePersonDevice, user_id: p.user_id.clone(), a_device: DeviceId::parse(&p.pairing.initiator_device.id).unwrap(), b_device: device.id(), b_kind: Kind::Device };
             let mail = LinkMail { client, mailbox };
             pairing_join::join(&mail, &store, &device, binding, PairingCode::parse(&code).unwrap(), me, &pairing_join::Timing { poll: Duration::from_millis(20), ..Default::default() })
         })
@@ -455,5 +471,86 @@ impl NewMachine {
     /// B's key if its sign-in is approved for it now.
     pub fn collect_now(&self, url: &str) -> Option<String> {
         self.signed(url).collect_cli_authorization(&self.slug).ok().filter(|a| a.state == "approved" && !a.token.is_empty()).map(|a| a.token)
+    }
+}
+
+pub const WAIT: Duration = Duration::from_secs(60);
+
+pub fn os_name() -> &'static str {
+    if cfg!(target_os = "macos") { "macOS" } else { "Linux" }
+}
+
+/// A new machine's home for B04's real `gruntas setup`: the fake `claude`
+/// signed in with the gruntas plugin current, the server declined, and a
+/// browser opener that only notes the page (as `new_machine_join.rs`).
+pub struct SetupHome {
+    root: PathBuf,
+}
+
+impl SetupHome {
+    pub fn new(name: &str) -> SetupHome {
+        let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("b03-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for d in ["home/.gruntas", "bin", "home/.claude"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        std::fs::write(root.join("home/.gruntas/config.json"), "{\"server\": {\"declined\": true}}\n").unwrap();
+        std::os::unix::fs::symlink(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../gruntas-harness/tests/fixtures/claude/fake-claude"), root.join("bin/claude")).unwrap();
+        std::fs::write(root.join("home/.claude/fake-login"), "").unwrap();
+        super::plugins::install_current(&root.join("home"));
+        for opener in ["open", "xdg-open"] {
+            let stub = root.join("bin").join(opener);
+            std::fs::write(&stub, format!("#!/bin/sh\necho \"$1\" >> {}\n", root.join("opened.log").display())).unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        SetupHome { root: root.canonicalize().unwrap() }
+    }
+
+    fn home(&self) -> PathBuf {
+        self.root.join("home")
+    }
+
+    pub fn setup(&self, api: &str) -> std::process::Command {
+        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_gruntas"));
+        c.args(["setup"])
+            .env_clear()
+            .env("PATH", format!("{}:/usr/bin:/bin", self.root.join("bin").display()))
+            .env("HOME", self.home())
+            .env("TERM", "xterm-256color")
+            .env("NO_COLOR", "1")
+            .env("DISPLAY", ":99")
+            .env("GRUNTAS_NO_UPDATE_CHECK", "1")
+            .env("GRUNTAS_API_URL", api)
+            .env("GRUNTAS_DEVICE_NAME", "studio")
+            .env("GRUNTAS_TAILSCALE_SOCKET", self.root.join("no-tailscale.sock"))
+            .env("GRUNTAS_TEST_ADD_LINK_POLL_MS", "100")
+            .env("GRUNTAS_TEST_ROOT", "0")
+            .env("GRUNTAS_TEST_CONTAINER", "0")
+            .current_dir(&self.root);
+        c
+    }
+
+    pub fn keys(&self) -> Keystore {
+        Keystore::new(&self.home().join(".gruntas"))
+    }
+
+    pub fn signed_in(&self) -> bool {
+        std::fs::read_to_string(self.home().join(".gruntas/credentials.json")).is_ok_and(|c| c.contains("token"))
+    }
+
+    /// The link the screen shows, once its line is whole.
+    pub fn link_on(&self, t: &super::pty::Pty) -> String {
+        t.wait_for("https://gruntas.com/add#", WAIT).expect("the link is printed");
+        std::thread::sleep(Duration::from_millis(300));
+        let text = t.text();
+        let at = text.find("https://gruntas.com/add#").unwrap();
+        text[at..].split_whitespace().next().unwrap().to_owned()
+    }
+}
+
+impl Drop for SetupHome {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
     }
 }

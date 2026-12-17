@@ -357,9 +357,17 @@ pub fn machine_claim(app: &App, req: &mut Req, route: &str) -> Resp {
     run().unwrap_or_else(|r| r)
 }
 
-/// The route of the request whose mailbox is `slug`, if there is one.
-pub(crate) fn route_of_mailbox(s: &SyncStore, slug: &str) -> Option<String> {
-    s.pairing_links.values().find(|l| !slug.is_empty() && l.mailbox == slug).map(|l| l.route.clone())
+/// The pairing opened for the request at `route`, whose mailbox is
+/// `slug`, by its slug. There is one, but a stand-in that splits claims
+/// opens one per claiming machine: then the one B joined unless it ended,
+/// else the oldest live one still waiting for a joiner, else the newest.
+fn opened_for(s: &SyncStore, route: &str, slug: &str) -> Option<String> {
+    let joiner = format!("link:{slug}");
+    let mut opened: Vec<&crate::pairings::Pairing> = s.pairings.values().filter(|p| p.link.as_deref() == Some(route)).collect();
+    opened.sort_by_key(|p| p.order);
+    let dead = |p: &&&crate::pairings::Pairing| p.state == crate::pairings::State::Dead;
+    let joined = opened.iter().find(|p| !dead(p) && p.joiner_key.as_deref() == Some(joiner.as_str()));
+    joined.or_else(|| opened.iter().find(|p| p.live() && p.joiner_message.is_none())).or(opened.last()).map(|p| p.slug.clone())
 }
 
 /// Whether the request at `route` is claimed by `person`, within ten
@@ -415,7 +423,7 @@ pub fn mailbox(app: &App, req: &Req, slug: &str) -> Resp {
     // The pairing a claimer's machine opened for this request (D7 step 5),
     // with the person it is for: B's SPAKE2 identities name them, so a
     // registry that lies here only fails the pairing.
-    if let Some(p) = s.sync.pairings.values().find(|p| p.link.as_deref() == Some(l.route.as_str())) {
+    if let Some(p) = opened_for(&s.sync, &l.route, slug).and_then(|id| s.sync.pairings.get(&id)) {
         let Json::Obj(mut fields) = crate::pairings::serialize(p) else { unreachable!("a pairing serializes to an object") };
         fields.push(("user_id".into(), Json::str(&p.person)));
         f.push(("pairing", Json::Obj(fields)));
@@ -453,7 +461,8 @@ pub fn mailbox_step(app: &App, req: &mut Req, slug: &str, step: &str) -> Resp {
         let now = s.now();
         let route = by_mailbox(&mut s.sync, req, slug, now)?;
         let joiner = format!("link:{slug}");
-        let p = s.sync.pairings.values_mut().find(|p| p.link.as_deref() == Some(route.as_str())).ok_or_else(not_found)?;
+        let id = opened_for(&s.sync, &route, slug).ok_or_else(not_found)?;
+        let p = s.sync.pairings.get_mut(&id).ok_or_else(not_found)?;
         let from_side = field == "joiner_message" || p.joiner_key.as_deref() == Some(joiner.as_str());
         crate::pairings::advance(p, now, from_side, field, bytes, &joiner)
     };
@@ -467,7 +476,8 @@ pub fn mailbox_end(app: &App, req: &Req, slug: &str) -> Resp {
         let mut s = app.lock();
         let now = s.now();
         let route = by_mailbox(&mut s.sync, req, slug, now)?;
-        let p = s.sync.pairings.values_mut().find(|p| p.link.as_deref() == Some(route.as_str())).ok_or_else(not_found)?;
+        let id = opened_for(&s.sync, &route, slug).ok_or_else(not_found)?;
+        let p = s.sync.pairings.get_mut(&id).ok_or_else(not_found)?;
         let over = p.gone(now) || p.state == crate::pairings::State::Done;
         p.state = crate::pairings::State::Dead;
         if over {
