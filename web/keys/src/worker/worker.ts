@@ -3,7 +3,7 @@
 // unlocked keys for all of them (`keys.ts`).
 //
 // Each port's first message says who is on it, `{ hello: "frame" | "popup" |
-// "pairing" }`, and the port answers only that one's messages:
+// "pairing" | "inbox" | "add" }`, and the port answers only that one's messages:
 //
 //  - **frame**: protocol.ts's `Request`s, answered with `Reply`s, and
 //    `FrameEvent`s pushed. `unlock` arrives with the key the frame derived
@@ -29,6 +29,11 @@
 //    passkey ceremony under the approval salt (wiped), put into the
 //    person's `approvalKeys` record for `gruntas remote full` to list. It hears
 //    `locked` and `unlocked` as the frames do.
+//  - **add**: the add page, `/add` (the onboarding-link spec, D7): `status`,
+//    `unlock` as the inbox's, and the add gate's ops (`add/gate.ts`): the
+//    add link's request read and claimed, the device list, and the
+//    `AddMachine` act approved with a passkey ceremony's seed (wiped) and
+//    sealed to each machine. It hears `locked` and `unlocked`.
 //
 // Only same-origin documents can reach a SharedWorker, so a port is always a
 // key-origin page's; what the dashboard sends arrives through the frame.
@@ -40,22 +45,24 @@ import { Store } from "./store";
 import { Pairing, PairingError } from "./pairing.ts";
 import { ConfirmationError, Confirmations } from "../popup/confirmations.ts";
 import { INBOX_OPS, InboxGate } from "../inbox/gate.ts";
+import { ADD_OPS, AddError, AddGate } from "../add/gate.ts";
 import { gruntasOp } from "../assistant/ops.ts";
 import { idbNames, namesConflict, namesOpen, namesWrite } from "./names.ts";
 
-type Role = "frame" | "popup" | "pairing" | "inbox";
+type Role = "frame" | "popup" | "pairing" | "inbox" | "add";
 type Incoming = { id?: unknown; op?: unknown; [field: string]: unknown };
 
 const frames = new Set<MessagePort>();
 const pairingPages = new Set<MessagePort>();
 const inboxes = new Set<MessagePort>();
+const addPages = new Set<MessagePort>();
 /** Each inbox port's gate: what that page opened, forgotten at every lock. */
 const inboxGates = new Set<InboxGate>();
 
 function broadcast(event: FrameEvent): void {
   for (const port of frames) port.postMessage(event);
   if (event.event === "locked") for (const g of inboxGates) g.lock();
-  if (event.event === "locked" || event.event === "unlocked") for (const port of inboxes) port.postMessage(event);
+  if (event.event === "locked" || event.event === "unlocked") for (const port of [...inboxes, ...addPages]) port.postMessage(event);
 }
 
 const gate = new Confirmations({
@@ -82,7 +89,7 @@ function codeOf(message: string): ErrorCode {
 }
 
 function failure(e: unknown): { code: ErrorCode; message: string } {
-  if (e instanceof KeyError || e instanceof PairingError) return { code: e.code, message: e.message };
+  if (e instanceof KeyError || e instanceof PairingError || e instanceof AddError) return { code: e.code, message: e.message };
   if (e instanceof ConfirmationError) return e.error;
   const message = e instanceof Error ? e.message : String(e);
   return { code: codeOf(message), message };
@@ -234,6 +241,22 @@ async function inbox(k: Keys, m: Incoming, gate: InboxGate): Promise<unknown> {
   }
 }
 
+/** The add page's request, answered. */
+async function add(k: Keys, m: Incoming, gate: AddGate): Promise<unknown> {
+  switch (m.op) {
+    case "status":
+      return k.status();
+    case "unlock": {
+      const status = await k.unlockWith(m.key);
+      broadcast({ kind: "event", event: "unlocked", status });
+      return status;
+    }
+    default:
+      if ((ADD_OPS as readonly unknown[]).includes(m.op)) return gate.answer(m);
+      throw new KeyError("refused", `${String(m.op)} is not an operation the add page has`);
+  }
+}
+
 function gateFor(k: Keys): InboxGate {
   const g = new InboxGate(k, null);
   inboxGates.add(g);
@@ -246,6 +269,10 @@ function serve(port: MessagePort, role: Role): void {
     port.addEventListener("close", () => frames.delete(port));
   }
   if (role === "pairing") pairingPages.add(port);
+  if (role === "add") {
+    addPages.add(port);
+    port.addEventListener("close", () => addPages.delete(port));
+  }
   let gate: InboxGate | null = null;
   if (role === "inbox") {
     inboxes.add(port);
@@ -263,7 +290,7 @@ function serve(port: MessagePort, role: Role): void {
         port.postMessage(await popup(k, m));
         return;
       }
-      const result = role === "frame" ? await frame(k, m) : role === "inbox" ? await inbox(k, m, (gate ??= gateFor(k))) : await pairing(k, m);
+      const result = role === "frame" ? await frame(k, m) : role === "inbox" ? await inbox(k, m, (gate ??= gateFor(k))) : role === "add" ? await add(k, m, new AddGate(k)) : await pairing(k, m);
       port.postMessage({ id, ok: true, op: m.op, result } as Reply);
     } catch (e) {
       port.postMessage({ id, ok: false, error: failure(e) });
@@ -276,7 +303,7 @@ function serve(port: MessagePort, role: Role): void {
   if (!port) return;
   port.onmessage = (first: MessageEvent) => {
     const hello = (first.data as { hello?: unknown } | null)?.hello;
-    if (hello === "frame" || hello === "popup" || hello === "pairing" || hello === "inbox") serve(port, hello);
+    if (hello === "frame" || hello === "popup" || hello === "pairing" || hello === "inbox" || hello === "add") serve(port, hello);
     else port.close();
   };
   port.start();
