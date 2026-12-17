@@ -22,9 +22,12 @@ test.todo("B06: the page refuses when the request's keys do not match the link's
 // hands it on and wipes it (src/worker/pairing.test.ts), and `devices add`
 // signs and keeps the pin (crates/gruntas/tests/sync_pairing.rs, b06_…).
 
-// B07: the Mini App's scan route.
-test.todo("B07: with the fake Telegram bridge, a scanned link shows the request, and Face ID signs and seals");
-test.todo("B07: a scan of anything else is refused, with one line");
+// B07: the Mini App's scan route. Its tests drive the Mini App with the fake
+// Telegram bridge, in make keys-e2e: test/e2e.test.mjs, "B07: with the fake
+// Telegram bridge, a scanned link shows the request, and Face ID signs and
+// seals" and "B07: a scan of anything else is refused, with one line"; and
+// on node's runner, src/add/add.test.ts (only an add link exactly as the new
+// machine prints it opens the approval).
 
 // B08: a first-ever machine.
 test.todo("B08: with a fake identity provider, a fresh account signs in through the link, B registers, and the browser is a pinned approver");
