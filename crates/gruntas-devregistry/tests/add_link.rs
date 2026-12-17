@@ -31,7 +31,7 @@ fn limit(name: &str) -> usize {
     wire()["limits"][name].as_u64().unwrap_or_else(|| panic!("limits.{name}")) as usize
 }
 
-fn mins(seconds: usize) -> SignedDuration {
+fn secs(seconds: usize) -> SignedDuration {
     SignedDuration::from_secs(seconds as i64)
 }
 
@@ -155,7 +155,11 @@ fn sign_in(s: &Server) -> String {
 }
 
 fn open_as(s: &Server, route: &str, name: &str, sign_in: &str) -> Response {
-    let body = json!({"pairing_link": {"route": route, "name": name, "os": "macOS", "sign_in": sign_in}}).to_string();
+    open_with(s, route, name, "macOS", sign_in)
+}
+
+fn open_with(s: &Server, route: &str, name: &str, os: &str, sign_in: &str) -> Response {
+    let body = json!({"pairing_link": {"route": route, "name": name, "os": os, "sign_in": sign_in}}).to_string();
     send("POST", &s.at("/v1/pairing_links"), &[("Content-Type", "application/json")], body.as_bytes())
 }
 
@@ -204,9 +208,9 @@ fn r_onb2_18_a_request_opens_is_read_claimed_and_tells_its_mailbox() {
     assert_eq!(r.json()["pairing_mailbox"]["machines"], json!([{"name": "laptop", "online": true}]), "the person's machines, by their list's names, with the browser left out");
     assert_eq!(r.json()["pairing_mailbox"]["first_machine"], false);
 
-    // Past its lifetime a claimed request still reads claimed to B, but the
-    // names stop: they were for the wait.
-    s.advance(mins(limit("lifetime_seconds")));
+    // Ten minutes from the claim a claimed request still reads claimed to
+    // B, but the names stop: they were for the wait.
+    s.advance(secs(limit("lifetime_seconds")));
     let m = mailbox(&s, &slug).json();
     assert_eq!((m["pairing_mailbox"]["state"].as_str(), &m["pairing_mailbox"]["machines"]), (Some("claimed"), &json!([])));
 }
@@ -236,14 +240,25 @@ fn r_onb2_18_a_request_lives_ten_minutes_and_its_route_an_hour_more() {
     let p = person(&s, "krowk_sk_b02d");
     let (route, slug, _) = open(&s);
     let path = format!("/v1/pairing_links/{route}");
-    s.advance(mins(limit("lifetime_seconds")));
+    s.advance(secs(limit("lifetime_seconds")));
     assert_refusal(&p.browser(&s, "GET", &path, ""), "expired");
     assert_refusal(&p.browser(&s, "POST", &format!("{path}/claim"), ""), "expired");
     assert_eq!(mailbox(&s, &slug).json()["pairing_mailbox"]["state"], "expired");
     assert_refusal(&open_as(&s, &route, "again", &sign_in(&s)), "route_taken");
-    s.advance(mins(limit("route_kept_seconds") - limit("lifetime_seconds")));
+    s.advance(secs(limit("route_kept_seconds") - limit("lifetime_seconds")));
     assert_refusal(&mailbox(&s, &slug), "not_found");
+
     assert_eq!(open_as(&s, &route, "again", &sign_in(&s)).status, 201, "an hour past its lifetime the route is free");
+
+    // A claim late in the request's life still gives B the names for the
+    // wait, ten minutes from the claim.
+    let (late, slug, _) = open(&s);
+    s.advance(SignedDuration::from_mins(9));
+    assert_eq!(p.browser(&s, "POST", &format!("/v1/pairing_links/{late}/claim"), "").status, 200);
+    s.advance(SignedDuration::from_mins(2));
+    assert_eq!(mailbox(&s, &slug).json()["pairing_mailbox"]["machines"], json!([{"name": "laptop", "online": false}]));
+    s.advance(SignedDuration::from_mins(8));
+    assert_eq!(mailbox(&s, &slug).json()["pairing_mailbox"]["machines"], json!([]));
 }
 
 #[test]
@@ -287,12 +302,12 @@ fn r_onb2_18_an_open_is_checked() {
         (long_name.as_str(), "macOS", code.as_str(), "name"),
         ("desk", long_os.as_str(), code.as_str(), "os"),
     ] {
-        let body = json!({"pairing_link": {"route": "7k2m9x4hq3n8d", "name": name, "os": os, "sign_in": sign_in}}).to_string();
-        let r = send("POST", &s.at("/v1/pairing_links"), &[("Content-Type", "application/json")], body.as_bytes());
+        let r = open_with(&s, "7k2m9x4hq3n8d", name, os, sign_in);
         assert_refusal(&r, "invalid");
         assert!(r.json()["error"]["details"].get(field).is_some(), "{field}: {}", r.text());
     }
     let r = open_as(&s, "7k2m9x4hq3n8", "desk", &code);
+    assert_refusal(&r, "invalid");
     assert!(r.json()["error"]["details"].get("route").is_some(), "{}", r.text());
     // A sign-in is checked for its form alone: an open says nothing of
     // whether one is waiting on a code. (Each open above was counted.)
@@ -331,11 +346,16 @@ fn r_onb2_18_opens_and_fetches_are_rate_limited() {
     }
     assert_refusal(&send("GET", &s.at(&path), &[("Authorization", "Bearer krowk_sk_b02j#another")], b""), "too_many_requests");
 
-    // The keyless reads are counted per IP.
-    for _ in 0..limit("keyless_reads_per_minute_per_ip") {
+    // A keyless miss is counted per IP; a poll that finds its mailbox never
+    // is, so machines behind one address don't starve each other.
+    for _ in 0..2 * limit("keyless_misses_per_minute_per_ip") {
         assert_eq!(mailbox(&s, &slug).status, 200);
     }
-    assert_refusal(&mailbox(&s, &slug), "too_many_requests");
+    for i in 0..limit("keyless_misses_per_minute_per_ip") {
+        assert_refusal(&mailbox(&s, &format!("nope{i}")), "not_found");
+    }
+    assert_refusal(&mailbox(&s, "nope"), "too_many_requests");
+    assert_eq!(mailbox(&s, &slug).status, 200, "a found mailbox answers past the misses' limit");
     assert_refusal(&send("GET", &s.at("/v1/browser_blobs/AbCdEfGhIjKlMnOpQrStUv-_0123"), &[], b""), "not_found");
 }
 
@@ -387,9 +407,9 @@ fn d11_a_browser_keeps_a_restore_blob_by_its_credential_id() {
     assert_shape(&p.browser(&s, "DELETE", &path, ""), "blob_delete");
     assert_refusal(&send("GET", &s.at(&path), &[], b""), "not_found");
 
-    // The keyless read is counted per IP.
+    // A keyless miss is counted per IP, apart from the mailbox's.
     let s = Server::new();
-    for _ in 0..limit("keyless_reads_per_minute_per_ip") {
+    for _ in 0..limit("keyless_misses_per_minute_per_ip") {
         assert_eq!(send("GET", &s.at(&path), &[], b"").status, 404);
     }
     assert_refusal(&send("GET", &s.at(&path), &[], b""), "too_many_requests");

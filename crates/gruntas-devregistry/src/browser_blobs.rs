@@ -12,7 +12,9 @@
 //! keys and the device list's head; the registry holds bytes it can't open,
 //! by the credential id, at most 4096 of them, one person's per id, at most
 //! eight a person. The registry takes only the id of a passkey registered to
-//! the caller; the stand-in has no passkeys, so it can't check that. Its
+//! the caller, and drops a blob when its passkey is unregistered or its
+//! browser is removed from the list, so the cap counts live browsers; the
+//! stand-in has no passkeys, so it does neither. Its
 //! "session" is a key that speaks for no device: the registry's is the
 //! person's signed-in web session, never an API key, and same-origin only.
 
@@ -110,8 +112,11 @@ pub fn route(app: &App, req: &mut Req, m: &str, id: &str) -> Option<Resp> {
         "GET" | "HEAD" => {
             let mut s = app.lock();
             let now = s.now();
-            crate::sync::burst_under(&mut s.sync, &format!("ip:{}", req.remote), "browser_blob_reads", now, crate::pairing_links::KEYLESS_READS_PER_MINUTE)
-                .and_then(|()| s.sync.browser_blobs.get(id).map(|b| Resp::json(200, &serialize(id, b))).ok_or_else(not_found))
+            // A miss alone is counted against the caller's IP.
+            match s.sync.browser_blobs.get(id) {
+                Some(b) => Ok(Resp::json(200, &serialize(id, b))),
+                None => crate::sync::burst_under(&mut s.sync, &format!("ip:{}", req.remote), "browser_blob_misses", now, crate::pairing_links::KEYLESS_MISSES_PER_MINUTE).and_then(|()| Err(not_found())),
+            }
         }
         "DELETE" => destroy(app, req, id),
         _ => return None,

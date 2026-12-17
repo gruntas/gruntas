@@ -55,7 +55,7 @@
     "poll_interval": 2,
     "opens_per_minute_per_ip": 10,
     "fetches_and_claims_per_minute_per_browser_device": 30,
-    "keyless_reads_per_minute_per_ip": 60,
+    "keyless_misses_per_minute_per_ip": 60,
     "max_sign_in_chars": 32,
     "max_blobs_per_person": 8,
     "max_name_chars": 64,
@@ -65,7 +65,7 @@
   },
   "endpoints": {
     "open": {
-      "rule": "The new machine, keyless, opens its request by the route it drew, with its proposed name and OS and the code of its keyless sign-in (POST /v1/cli/authorizations), checked for its form only: whether a sign-in is waiting on it is for the approval to say, so an open is no oracle for codes. It alone gets the mailbox slug: separate from the route, unguessable. A route names one request until an hour after it lapses. Counted per IP.",
+      "rule": "The new machine, keyless, opens its request by the route it drew, with its proposed name and OS and the code of its keyless sign-in (POST /v1/cli/authorizations), checked for its form only (1 to `max_sign_in_chars` ASCII letters, digits and `-`): whether a sign-in is waiting on it is for the OC01 approval to say, so an open is no oracle for codes. It alone gets the mailbox slug: separate from the route, unguessable. A route names one request until an hour after it lapses. Counted per IP.",
       "auth": "none",
       "request": {
         "method": "POST",
@@ -105,7 +105,7 @@
       }
     },
     "mailbox_open": {
-      "rule": "The new machine's poll, keyless, by the mailbox slug: open, claimed or expired. A claimed request reads claimed past its lifetime. Counted per IP.",
+      "rule": "The new machine's poll, keyless, by the mailbox slug: open, claimed or expired. A claimed request reads claimed past its lifetime. A poll that finds its mailbox is never counted; a miss is counted per IP (`keyless_misses_per_minute_per_ip`, apart from blob_get's count), so machines behind one address never starve each other.",
       "auth": "none",
       "request": { "method": "GET", "path": "/v1/pairing_mailboxes/<64 hex>" },
       "response": {
@@ -114,7 +114,7 @@
       }
     },
     "mailbox_claimed": {
-      "rule": "After the claim and until the request's lifetime ends, the mailbox names the person's machines (the names on their device list, untrusted text the new machine cleans before printing) and whether each is online, and whether the new machine is their first (D10, D12, D14). Past the lifetime `machines` is empty: a claim grants the names for the wait, not as a standing feed.",
+      "rule": "After the claim and for `lifetime_seconds` from it, the mailbox names the person's machines (the names on their device list, untrusted text the new machine cleans before printing) and whether each is online, and whether the new machine is their first (D10, D12, D14). Then `machines` is empty: a claim grants the names for the wait, not as a standing feed.",
       "auth": "none",
       "request": { "method": "GET", "path": "/v1/pairing_mailboxes/<64 hex>" },
       "response": {
@@ -123,7 +123,7 @@
       }
     },
     "blob_put": {
-      "rule": "A browser keeps its restore blob under its passkey's credential id (unpadded base64url): sealed under the passkey, over the browser's keys and the device list's head, so a rolled-back list is refused and a removed browser's blob opens nothing. The person's session or a browser device of theirs; a machine never. Only the credential id of a passkey registered to the caller (the stand-in has no passkeys, so it can't check this); one person's per credential id; a PUT replaces it; at most `max_blobs_per_person` a person. `sealed` is not empty.",
+      "rule": "A browser keeps its restore blob under its passkey's credential id (unpadded base64url): sealed under the passkey, over the browser's keys and the device list's head, so a rolled-back list is refused and a removed browser's blob opens nothing. The person's session or a browser device of theirs; a machine never. Only the credential id of a passkey registered to the caller (the stand-in has no passkeys, so it can't check this); one person's per credential id; a PUT replaces it; at most `max_blobs_per_person` a person, the registry dropping a blob when its passkey is unregistered or its browser is removed from the list, so the cap counts live browsers (the stand-in models neither). `sealed` is not empty.",
       "auth": "session_or_browser",
       "request": {
         "method": "PUT",
@@ -136,7 +136,7 @@
       }
     },
     "blob_get": {
-      "rule": "A fresh browser, keyless, reads the blob by the credential id its passkey prompt gave it (D11: one prompt). Counted per IP.",
+      "rule": "A fresh browser, keyless, reads the blob by the credential id its passkey prompt gave it (D11: one prompt). A miss is counted per IP (`keyless_misses_per_minute_per_ip`, apart from the mailbox's count).",
       "auth": "none",
       "request": { "method": "GET", "path": "/v1/browser_blobs/<credential id>" },
       "response": {
@@ -154,8 +154,8 @@
   "errors": [
     { "name": "invalid", "on": ["open", "blob_put"], "response": { "status": 422, "body": { "error": { "code": "invalid", "message": "Route must be 13 symbols of lowercase base32", "details": { "<field>": ["must be 13 symbols of lowercase base32"] } } } }, "rule": "`details` is keyed by the field refused: route, name, os, sign_in, credential_id or sealed." },
     { "name": "route_taken", "on": ["open"], "response": { "status": 409, "body": { "error": { "code": "route_taken", "message": "another add link already uses this route — draw a new one" } } } },
-    { "name": "too_many_requests", "on": ["open", "fetch", "claim", "mailbox_open", "blob_get"], "response": { "status": 429, "headers": { "Retry-After": "60" }, "body": { "error": { "code": "too_many_requests", "message": "Too many pairing links too quickly. Retry in 60 seconds." } } } },
-    { "name": "not_found", "on": ["fetch", "claim", "mailbox_open", "blob_get", "blob_delete"], "response": { "status": 404, "body": { "error": { "code": "not_found", "message": "No such record." } } } },
+    { "name": "too_many_requests", "on": ["open", "fetch", "claim", "mailbox_open", "mailbox_claimed", "blob_get"], "response": { "status": 429, "headers": { "Retry-After": "60" }, "body": { "error": { "code": "too_many_requests", "message": "Too many pairing links too quickly. Retry in 60 seconds." } } } },
+    { "name": "not_found", "on": ["fetch", "claim", "mailbox_open", "mailbox_claimed", "blob_get", "blob_delete"], "response": { "status": 404, "body": { "error": { "code": "not_found", "message": "No such record." } } } },
     { "name": "expired", "on": ["fetch", "claim"], "response": { "status": 410, "body": { "error": { "code": "expired", "message": "this add link has expired — on the new machine, run `gruntas` again for a new one" } } } },
     { "name": "already_claimed", "on": ["claim"], "response": { "status": 409, "body": { "error": { "code": "already_claimed", "message": "this add link was already approved" } } } },
     { "name": "not_a_browser", "on": ["fetch", "claim", "blob_put", "blob_delete"], "response": { "status": 403, "body": { "error": { "code": "not_a_browser", "message": "only a browser on your device list reads or claims a machine's add link" } } } },

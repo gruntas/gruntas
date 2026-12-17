@@ -37,12 +37,15 @@ const LIFETIME: SignedDuration = SignedDuration::from_mins(10);
 const GRACE: SignedDuration = SignedDuration::from_hours(1);
 const POLL_INTERVAL: i64 = 2;
 /// Opens a minute per IP, reads and claims a minute per browser device
-/// (R-ONB2-18), and keyless polls a minute per IP.
+/// (R-ONB2-18), and keyless misses a minute per IP: a poll that finds its
+/// mailbox is never counted, so machines behind one address don't starve
+/// each other, and guessing still is.
 const OPENS_PER_MINUTE: usize = 10;
 const FETCHES_PER_MINUTE: usize = 30;
-pub(crate) const KEYLESS_READS_PER_MINUTE: usize = 60;
-/// A sign-in's code, by form only: whether one is waiting is the claim's
-/// and the approval's to say, so a keyless open is no oracle for codes.
+pub(crate) const KEYLESS_MISSES_PER_MINUTE: usize = 60;
+/// A sign-in's code, by form only (1 to 32 ASCII letters, digits and `-`):
+/// whether one is waiting is the approval's to say, so a keyless open is
+/// no oracle for codes.
 const MAX_SIGN_IN_CHARS: usize = 32;
 const MAX_NAME_CHARS: usize = 64;
 const MAX_OS_CHARS: usize = 32;
@@ -67,6 +70,7 @@ pub struct PairingLink {
 #[derive(Clone)]
 pub struct Claim {
     pub person: String,
+    pub claimed_at: Timestamp,
     /// Whether the person had no machine on their list when it was claimed.
     pub first_machine: bool,
 }
@@ -111,8 +115,7 @@ fn viewer(s: &mut SyncStore, req: &Req, body: &[u8]) -> Result<Viewer, Resp> {
     let who = caller_of(s, req)?;
     let listed = s.people.get(&who.person).is_some_and(|p| !p.entries.is_empty());
     if !listed && req.header("X-Krowk-Device").is_none() {
-        // A key that speaks for a device is a machine's, never a session.
-        return if s.bindings.contains_key(&who.key) { Err(not_a_browser()) } else { Ok(Viewer::Session(who)) };
+        return Ok(Viewer::Session(who));
     }
     let device = signed_device(s, req, &who, body)?;
     let kind = s.people.get(&who.person).and_then(|p| p.device(&device)).map(|d| d.kind);
@@ -260,33 +263,32 @@ pub fn claim(app: &App, req: &mut Req, route: &str) -> Resp {
         if l.expires_at <= now {
             return Err(expired());
         }
-        l.claim = Some(Claim { person, first_machine });
+        l.claim = Some(Claim { person, claimed_at: now, first_machine });
         Ok(Resp::json(200, &serialize(l, now)))
     };
     run().unwrap_or_else(|r| r)
 }
 
 /// GET /v1/pairing_mailboxes/:mailbox: keyless, the slug is B's capability.
-/// After the claim, until the request's ten minutes are up, it carries the
-/// person's machines, by the names their list gives them and whether each
-/// is online (untrusted text: B cleans it before printing); and whether B
-/// is their first. Past the ten minutes the names stop: a claim grants them
-/// for the wait, not as a standing feed.
+/// After the claim, for ten minutes from it, it carries the person's
+/// machines, by the names their list gives them and whether each is online
+/// (untrusted text: B cleans it before printing); and whether B is their
+/// first. Then the names stop: a claim grants them for the wait, not as a
+/// standing feed. A miss is counted against the caller's IP.
 pub fn mailbox(app: &App, req: &Req, slug: &str) -> Resp {
     let mut s = app.lock();
     let now = s.now();
-    if let Err(r) = burst_under(&mut s.sync, &format!("ip:{}", req.remote), "pairing_mailbox_reads", now, KEYLESS_READS_PER_MINUTE) {
-        return r;
-    }
     sweep(&mut s.sync, now);
-    let Some(l) = s.sync.pairing_links.values().find(|l| !slug.is_empty() && l.mailbox == slug) else { return not_found() };
+    let Some(l) = s.sync.pairing_links.values().find(|l| !slug.is_empty() && l.mailbox == slug) else {
+        return burst_under(&mut s.sync, &format!("ip:{}", req.remote), "pairing_mailbox_misses", now, KEYLESS_MISSES_PER_MINUTE).err().unwrap_or_else(not_found);
+    };
     let mut f = vec![
         ("state", Json::str(l.state(now))),
         ("expires_at", Json::str(rfc3339_nano(l.expires_at))),
         ("poll_interval", Json::Int(POLL_INTERVAL)),
     ];
     if let Some(c) = &l.claim {
-        let live = l.expires_at > now;
+        let live = c.claimed_at + LIFETIME > now;
         let machines = s.sync.people.get(&c.person).filter(|_| live).map(|p| p.devices.iter().filter(|d| d.kind == "device" && d.active()).collect::<Vec<_>>()).unwrap_or_default();
         let machines = machines
             .into_iter()
