@@ -4,6 +4,7 @@
 //! `pairing`'s, and the device list's plumbing is `chain`'s.
 
 use super::Ctx;
+use crate::output::problem::Problem;
 use gruntas_api::{fail, Client, Error};
 use gruntas_client::keystore::Keystore;
 
@@ -37,7 +38,7 @@ pub(super) fn vintage_keys(ctx: &Ctx) -> Result<(Client, gruntas_harness::vintag
 pub(super) fn keyed_client(ctx: &Ctx, what: &str) -> Result<Client, Error> {
     let client = super::agent::new_client(ctx)?;
     if !client.authenticated() {
-        return Err(fail("not_authenticated", format!("{what} needs an API key to the workspace this machine syncs — run `gruntas login`, or set GRUNTAS_TOKEN")));
+        return Err(Problem::new("not_authenticated", format!("This machine has no API key to the workspace it syncs, and {what} needs one")).why("Sign in, or set GRUNTAS_TOKEN").fix("Sign in", "gruntas login").into());
     }
     Ok(client)
 }

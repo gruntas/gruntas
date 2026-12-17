@@ -8,6 +8,7 @@
 
 use super::Ctx;
 use crate::output::Format;
+use crate::output::problem::Problem;
 use gruntas_api::{fail, Error};
 use gruntas_client::presence::TeammateSpend;
 use gruntas_harness::spend::{self, Reader};
@@ -16,7 +17,7 @@ use std::io::Write;
 
 pub(super) fn budget(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     if let Some(a) = args.first() {
-        return Err(fail("bad_argument", format!("`gruntas budget` takes no argument, got {a:?} — for one session's spend: gruntas sessions budget {a}")));
+        return Err(Problem::new("bad_argument", format!("gruntas budget takes no argument, got {a:?}")).fix("For one session's spend", format!("gruntas sessions budget {a}")).into());
     }
     let home = gruntas_api::home::get()?;
     let turns = spend::read(&home).map_err(|e| fail("spend_unreadable", format!("could not read {}: {e}", spend::ledger(&home).display())))?;
@@ -41,7 +42,7 @@ pub(super) fn budget(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     for [name, instance, n, tokens, usd] in &cells {
         let _ = writeln!(out, "  {name:<a$}  {instance:<b$}  {n:<c$}  {tokens:>d$}  {usd}", a = w[0], b = w[1], c = w[2], d = w[3]);
     }
-    let total = if unpriced { format!("At least {} in all — some calls have no price", usd(total)) } else { format!("{} in all", usd(total)) };
+    let total = if unpriced { format!("At least {} in all, as some calls have no price", usd(total)) } else { format!("{} in all", usd(total)) };
     let _ = writeln!(out, "{total}. Who and how much, never what: their sessions are sealed to them.");
     Ok(())
 }

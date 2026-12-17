@@ -1315,7 +1315,7 @@ fn r_t3_5_t3_writes_a_launcher_per_account_once_and_removes_gone_ones() {
     // gruntas by its absolute path: this sandbox's PATH has none on it.
     let gruntas = std::fs::canonicalize(env!("CARGO_BIN_EXE_gruntas")).unwrap();
     for (script, harness, account) in [(&claude, "claude", "work"), (&codex, "codex", "team")] {
-        let want = format!("#!/bin/sh\n# Written by `gruntas t3` for T3 Code; rerun it to update. Edits are overwritten.\nexec {} run {harness} --account {account} --passthrough -- \"$@\"\n", gruntas.display());
+        let want = format!("#!/bin/sh\n# Written by gruntas t3 for T3 Code. Rerun it to update, as edits are overwritten.\nexec {} run {harness} --account {account} --passthrough -- \"$@\"\n", gruntas.display());
         assert_eq!(std::fs::read_to_string(script).unwrap(), want);
         assert_eq!(std::fs::metadata(script).unwrap().permissions().mode() & 0o7777, 0o700);
     }
@@ -1346,7 +1346,7 @@ fn r_t3_5_t3_writes_a_launcher_per_account_once_and_removes_gone_ones() {
     // None connected: said, with the command that connects one.
     std::fs::write(b.home().join("config.json"), "{}").unwrap();
     let o = b.gruntas(&["t3", "--format", "human"]);
-    assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("No Claude Code or Codex account is connected") && String::from_utf8_lossy(&o.stdout).contains("`gruntas connect`"), "{}", String::from_utf8_lossy(&o.stdout));
+    assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("No Claude Code or Codex account is connected") && String::from_utf8_lossy(&o.stdout).contains("Connect one with gruntas connect"), "{}", String::from_utf8_lossy(&o.stdout));
     assert!(!claude.exists() && dir.join("mine").exists());
     // A t3 that is a link is not written through.
     std::fs::remove_dir_all(&dir).unwrap();

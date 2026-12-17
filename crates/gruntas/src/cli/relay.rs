@@ -62,7 +62,7 @@ pub fn banner(bound: &SocketAddr, origin: Option<&str>) -> String {
     let mut lines = vec![format!("gruntas relay listening on {base}"), format!("  a session's channel: {base}{}<session id>", relay::PATH)];
     if !bound.ip().to_canonical().is_loopback() {
         let what = if bound.ip().is_unspecified() { "every interface".to_string() } else { bound.ip().to_string() };
-        lines.push(format!("  ! reachable from the network on {what} — anyone can connect; only a device with a ticket its keys verify can join, and it carries ciphertext only"));
+        lines.push(format!("  ! reachable from the network on {what}. Anyone can connect, but only a client with a ticket its keys verify can join, and it carries ciphertext only"));
     }
     lines.join("\n") + "\n"
 }

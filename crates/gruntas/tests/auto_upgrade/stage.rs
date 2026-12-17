@@ -99,7 +99,7 @@ fn r_aup_6_a_failed_stage_leaves_the_live_binaries_and_earlier_staging_untouched
 
     let refused = m.upgrade_with(&m.bin.join("gruntas"), &[("GRUNTAS_TEST_UPGRADE_VERIFIER", "refuse")]);
     assert_eq!(refused.status.code(), Some(4), "{}", said(&refused));
-    assert!(said(&refused).contains("unverified_release") && said(&refused).contains("nothing was installed"), "{}", said(&refused));
+    assert!(said(&refused).contains("unverified_release") && said(&refused).contains("Nothing was installed"), "{}", said(&refused));
     assert_eq!((m.live(), m.record()), (live.clone(), record.clone()), "a release that does not verify changes nothing");
 
     let archive = m.releases.release_dir("2099.1.3").join(fixture::archive_name("2099.1.3"));
