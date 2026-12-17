@@ -10,6 +10,15 @@
 //!                                          person, once
 //!   GET  /v1/pairing_mailboxes/:mailbox    keyless: B's poll, by the slug only
 //!                                          B was handed
+//!   POST /v1/pairing_links/:route/machine_claim
+//!                                          one of the claimer's machines
+//!                                          claims the add (B03); the first
+//!                                          claim is kept and answered to all
+//!   PUT  /v1/pairing_mailboxes/:mailbox/:step  keyless: B's steps of the
+//!                                          pairing a claimer's machine opened
+//!                                          for the route (join, confirmation,
+//!                                          acknowledgement)
+//!   DELETE /v1/pairing_mailboxes/:mailbox/pairing  B ends that pairing
 //!
 //! The registry never sees the code or B's key hash: they stay in the link's
 //! fragment. A request lives ten minutes; a route names one request for an
@@ -66,6 +75,28 @@ pub struct PairingLink {
     pub created_at: Timestamp,
     pub expires_at: Timestamp,
     pub claim: Option<Claim>,
+    /// The first machine's claim to act on the add (`add_machine::Claim`),
+    /// kept as it was sent: the registry never checks its signature, the
+    /// machines do.
+    pub machine_claim: Option<MachineClaim>,
+}
+
+#[derive(Clone)]
+pub struct MachineClaim {
+    pub machine: String,
+    pub act: String,
+    pub signature: String,
+}
+
+/// How the stand-in misbehaves for a test (`POST /_pairing_links/hostile`):
+/// each machine's claim answered as the kept one, and the sign-in shown to
+/// machines swapped for another.
+#[derive(Default)]
+pub struct Hostile {
+    pub split_claims: bool,
+    pub sign_in: Option<String>,
+    /// Every machine claim answered with none kept (`machine_claim: null`).
+    pub withhold_claim: bool,
 }
 
 #[derive(Clone)]
@@ -91,13 +122,13 @@ enum Viewer {
     Browser(Caller, String),
     /// A signed-in person with no device list: a first-ever machine's.
     Session(Caller),
-    Machine(Caller),
+    Machine(Caller, String),
 }
 
 impl Viewer {
     fn person(&self) -> &str {
         match self {
-            Viewer::Browser(c, _) | Viewer::Session(c) | Viewer::Machine(c) => &c.person,
+            Viewer::Browser(c, _) | Viewer::Session(c) | Viewer::Machine(c, _) => &c.person,
         }
     }
 
@@ -107,7 +138,7 @@ impl Viewer {
         match self {
             Viewer::Browser(_, d) => format!("device:{d}"),
             Viewer::Session(c) => format!("person:{}", c.person),
-            Viewer::Machine(c) => format!("key:{}", c.key),
+            Viewer::Machine(_, d) => format!("device:{d}"),
         }
     }
 }
@@ -122,7 +153,7 @@ fn viewer(s: &mut SyncStore, req: &Req, body: &[u8]) -> Result<Viewer, Resp> {
     let kind = s.people.get(&who.person).and_then(|p| p.device(&device)).map(|d| d.kind);
     match kind {
         Some("browser") => Ok(Viewer::Browser(who, device)),
-        Some("device") => Ok(Viewer::Machine(who)),
+        Some("device") => Ok(Viewer::Machine(who, device)),
         _ => Err(not_a_browser()),
     }
 }
@@ -140,6 +171,12 @@ fn sweep(s: &mut SyncStore, now: Timestamp) {
 }
 
 fn serialize(l: &PairingLink, now: Timestamp) -> Json {
+    serialize_for(l, now, None)
+}
+
+/// As a machine of the claimer reads it: with the kept machine claim, and
+/// the sign-in a hostile stand-in swaps.
+fn serialize_for(l: &PairingLink, now: Timestamp, machine: Option<(&Hostile, Option<&MachineClaim>)>) -> Json {
     let mut f = vec![
         ("route", Json::str(&l.route)),
         ("state", Json::str(l.state(now))),
@@ -150,7 +187,12 @@ fn serialize(l: &PairingLink, now: Timestamp) -> Json {
     ];
     if let Some(c) = &l.claim {
         f.push(("first_machine", Json::Raw(c.first_machine.to_string())));
-        f.push(("sign_in", Json::str(&l.sign_in)));
+        let sign_in = machine.and_then(|(h, _)| h.sign_in.as_deref()).unwrap_or(&l.sign_in);
+        f.push(("sign_in", Json::str(sign_in)));
+    }
+    if let Some((h, kept)) = machine {
+        let claim = kept.or(l.machine_claim.as_ref()).filter(|_| !h.withhold_claim).map_or(Json::Null, |m| Json::map([("machine", Json::str(&m.machine)), ("act", Json::str(&m.act)), ("signature", Json::str(&m.signature))]));
+        f.push(("machine_claim", claim));
     }
     Json::map([("pairing_link", Json::map_of(f.into_iter().map(|(k, v)| (k.to_owned(), v)).collect()))])
 }
@@ -199,6 +241,7 @@ pub fn open(app: &App, req: &mut Req) -> Resp {
             created_at: now,
             expires_at: now + LIFETIME,
             claim: None,
+            machine_claim: None,
         };
         let body = Json::map([(
             "pairing_link",
@@ -230,8 +273,9 @@ pub fn show(app: &App, req: &Req, route: &str) -> Resp {
         let l = s.sync.pairing_links.get(route).ok_or_else(not_found)?;
         match &l.claim {
             Some(c) if c.person != v.person() => Err(not_found()),
+            Some(_) if matches!(v, Viewer::Machine(..)) => Ok(Resp::json(200, &serialize_for(l, now, Some((&s.sync.pairing_links_hostile, None))))),
             Some(_) => Ok(Resp::json(200, &serialize(l, now))),
-            None if matches!(v, Viewer::Machine(_)) => Err(not_a_browser()),
+            None if matches!(v, Viewer::Machine(..)) => Err(not_a_browser()),
             None if l.expires_at <= now => Err(expired()),
             None => Ok(Resp::json(200, &serialize(l, now))),
         }
@@ -247,7 +291,7 @@ pub fn claim(app: &App, req: &mut Req, route: &str) -> Resp {
         let mut s = app.lock();
         let now = s.now();
         let v = viewer(&mut s.sync, req, &body)?;
-        if matches!(v, Viewer::Machine(_)) {
+        if matches!(v, Viewer::Machine(..)) {
             return Err(not_a_browser());
         }
         burst_under(&mut s.sync, &v.bucket(), "pairing_link_fetches", now, FETCHES_PER_MINUTE)?;
@@ -268,6 +312,83 @@ pub fn claim(app: &App, req: &mut Req, route: &str) -> Resp {
         Ok(Resp::json(200, &serialize(l, now)))
     };
     run().unwrap_or_else(|r| r)
+}
+
+/// One `machine_claim` field, lowercase hex of `len` bytes.
+fn claim_hex(given: &Value, field: &str, len: usize) -> Result<String, Resp> {
+    match given.get(field).map(|m| &m.value) {
+        Some(Value::Str(h)) if h.len() == 2 * len && h.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) => Ok(h.clone()),
+        _ => Err(invalid(field, &format!("must be {len} bytes of lowercase hex"))),
+    }
+}
+
+/// POST /v1/pairing_links/:route/machine_claim (B03): one of the claimer's
+/// machines, signing, claims the add it was ordered: the first claim a
+/// request is kept, and every claim is answered with the kept one, so each
+/// machine reads whether it is its own. Only once the request is claimed,
+/// by the caller's person; anyone else reads it as not there.
+pub fn machine_claim(app: &App, req: &mut Req, route: &str) -> Resp {
+    let mut run = || -> Result<Resp, Resp> {
+        let body = req.read_body(1 << 16).map_err(|_| crate::errors::bad_request())?;
+        let mut s = app.lock();
+        let now = s.now();
+        let v = viewer(&mut s.sync, req, &body)?;
+        let Viewer::Machine(_, device) = &v else { return Err(error(403, "not_a_machine", "only one of your machines claims an add", None)) };
+        let device = device.clone();
+        burst_under(&mut s.sync, &v.bucket(), "pairing_link_fetches", now, FETCHES_PER_MINUTE)?;
+        let parsed = crate::json::parse(&body).ok_or_else(crate::errors::bad_request)?;
+        let given = parsed.get("machine_claim").map(|m| m.value.clone()).filter(|v| matches!(v, Value::Obj(_))).unwrap_or(Value::Null);
+        let claim = MachineClaim { machine: claim_hex(&given, "machine", 16)?, act: claim_hex(&given, "act", 32)?, signature: claim_hex(&given, "signature", 64)? };
+        if claim.machine != device {
+            return Err(error(403, "device_mismatch", "a machine claims an add for itself", None));
+        }
+        sweep(&mut s.sync, now);
+        let person = v.person().to_owned();
+        let split = s.sync.pairing_links_hostile.split_claims;
+        let l = s.sync.pairing_links.get_mut(route).ok_or_else(not_found)?;
+        if l.claim.as_ref().is_none_or(|c| c.person != person) {
+            return Err(not_found());
+        }
+        if l.machine_claim.is_none() {
+            l.machine_claim = Some(claim.clone());
+        }
+        let l = l.clone();
+        let kept = split.then_some(&claim);
+        Ok(Resp::json(200, &serialize_for(&l, now, Some((&s.sync.pairing_links_hostile, kept)))))
+    };
+    run().unwrap_or_else(|r| r)
+}
+
+/// The pairing opened for the request at `route`, whose mailbox is
+/// `slug`, by its slug. There is one, but a stand-in that splits claims
+/// opens one per claiming machine: then the one B joined unless it ended,
+/// else the oldest live one still waiting for a joiner, else the newest.
+fn opened_for(s: &SyncStore, route: &str, slug: &str) -> Option<String> {
+    let joiner = format!("link:{slug}");
+    let mut opened: Vec<&crate::pairings::Pairing> = s.pairings.values().filter(|p| p.link.as_deref() == Some(route)).collect();
+    opened.sort_by_key(|p| p.order);
+    let dead = |p: &&&crate::pairings::Pairing| p.state == crate::pairings::State::Dead;
+    let joined = opened.iter().find(|p| !dead(p) && p.joiner_key.as_deref() == Some(joiner.as_str()));
+    joined.or_else(|| opened.iter().find(|p| p.live() && p.joiner_message.is_none())).or(opened.last()).map(|p| p.slug.clone())
+}
+
+/// Whether the request at `route` is claimed by `person`, within ten
+/// minutes of the claim, and `machine` holds its kept machine claim: what
+/// opens its pairing.
+pub(crate) fn claimed_by(s: &SyncStore, route: &str, person: &str, machine: &str, now: Timestamp) -> bool {
+    s.pairing_links.get(route).is_some_and(|l| {
+        l.claim.as_ref().is_some_and(|c| c.person == person && c.claimed_at + LIFETIME > now) && (s.pairing_links_hostile.split_claims || l.machine_claim.as_ref().is_some_and(|m| m.machine == machine))
+    })
+}
+
+/// POST /_pairing_links/hostile?split_claims=1&sign_in=<code>&withhold_claim=1: the
+/// stand-in misbehaves as a hostile registry would; no parameters, it
+/// behaves again.
+pub fn hostile(app: &App, req: &Req) -> Resp {
+    let mut s = app.lock();
+    let sign_in = req.query_get("sign_in");
+    s.sync.pairing_links_hostile = Hostile { split_claims: req.query_get("split_claims") == "1", sign_in: (!sign_in.is_empty()).then_some(sign_in), withhold_claim: req.query_get("withhold_claim") == "1" };
+    Resp::empty(204)
 }
 
 /// GET /v1/pairing_mailboxes/:mailbox: keyless, the slug is B's capability.
@@ -301,7 +422,72 @@ pub fn mailbox(app: &App, req: &Req, slug: &str) -> Resp {
         f.push(("first_machine", Json::Raw(c.first_machine.to_string())));
         f.push(("machines", Json::Arr(machines)));
     }
+    // The pairing a claimer's machine opened for this request (D7 step 5),
+    // with the person it is for: B's SPAKE2 identities name them, so a
+    // registry that lies here only fails the pairing.
+    if let Some(p) = opened_for(&s.sync, &l.route, slug).and_then(|id| s.sync.pairings.get(&id)) {
+        let Json::Obj(mut fields) = crate::pairings::serialize(p) else { unreachable!("a pairing serializes to an object") };
+        fields.push(("user_id".into(), Json::str(&p.person)));
+        f.push(("pairing", Json::Obj(fields)));
+    }
     Resp::json(200, &Json::map([("pairing_mailbox", Json::map_of(f.into_iter().map(|(k, v)| (k.to_owned(), v)).collect()))]))
+}
+
+/// The request a mailbox slug names, counted as a miss when none.
+fn by_mailbox(s: &mut SyncStore, req: &Req, slug: &str, now: Timestamp) -> Result<String, Resp> {
+    sweep(s, now);
+    match s.pairing_links.values().find(|l| !slug.is_empty() && l.mailbox == slug) {
+        Some(l) => Ok(l.route.clone()),
+        None => {
+            burst_under(s, &format!("ip:{}", req.remote), "pairing_mailbox_misses", now, KEYLESS_MISSES_PER_MINUTE)?;
+            Err(not_found())
+        }
+    }
+}
+
+/// PUT /v1/pairing_mailboxes/:mailbox/:step: B's steps, keyless, of the
+/// pairing opened for its request, in turn as any joiner's. The slug is
+/// B's only authority, and its later steps must come by it too.
+pub fn mailbox_step(app: &App, req: &mut Req, slug: &str, step: &str) -> Resp {
+    use crate::pairings::{MAX_ACK_BYTES, MAX_CONFIRMATION_BYTES, MAX_MESSAGE_BYTES};
+    let mut run = || -> Result<Resp, Resp> {
+        let (field, max) = match step {
+            "join" => ("joiner_message", MAX_MESSAGE_BYTES),
+            "confirmation" => ("joiner_confirmation", MAX_CONFIRMATION_BYTES),
+            "acknowledgement" => ("joiner_ack", MAX_ACK_BYTES),
+            _ => return Err(not_found()),
+        };
+        let body = crate::pairings::read_body(req)?;
+        let bytes = crate::pairings::blob(&body, field, max)?;
+        let mut s = app.lock();
+        let now = s.now();
+        let route = by_mailbox(&mut s.sync, req, slug, now)?;
+        let joiner = format!("link:{slug}");
+        let id = opened_for(&s.sync, &route, slug).ok_or_else(not_found)?;
+        let p = s.sync.pairings.get_mut(&id).ok_or_else(not_found)?;
+        let from_side = field == "joiner_message" || p.joiner_key.as_deref() == Some(joiner.as_str());
+        crate::pairings::advance(p, now, from_side, field, bytes, &joiner)
+    };
+    run().unwrap_or_else(|r| r)
+}
+
+/// DELETE /v1/pairing_mailboxes/:mailbox/pairing: B's failure report,
+/// ending the pairing at once and for good.
+pub fn mailbox_end(app: &App, req: &Req, slug: &str) -> Resp {
+    let run = || -> Result<Resp, Resp> {
+        let mut s = app.lock();
+        let now = s.now();
+        let route = by_mailbox(&mut s.sync, req, slug, now)?;
+        let id = opened_for(&s.sync, &route, slug).ok_or_else(not_found)?;
+        let p = s.sync.pairings.get_mut(&id).ok_or_else(not_found)?;
+        let over = p.gone(now) || p.state == crate::pairings::State::Done;
+        p.state = crate::pairings::State::Dead;
+        if over {
+            return Err(crate::pairings::gone(&p.slug));
+        }
+        Ok(Resp::empty(204))
+    };
+    run().unwrap_or_else(|r| r)
 }
 
 /// What the stand-in routes here, under `/v1`.
@@ -311,7 +497,10 @@ pub fn route(app: &App, req: &mut Req, m: &str, segs: &[&str]) -> Option<Resp> {
         ("POST", ["pairing_links"]) => open(app, req),
         (_, ["pairing_links", route]) if get => show(app, req, route),
         ("POST", ["pairing_links", route, "claim"]) => claim(app, req, route),
+        ("POST", ["pairing_links", route, "machine_claim"]) => machine_claim(app, req, route),
         (_, ["pairing_mailboxes", slug]) if get => mailbox(app, req, slug),
+        ("PUT", ["pairing_mailboxes", slug, step]) => mailbox_step(app, req, slug, step),
+        ("DELETE", ["pairing_mailboxes", slug, "pairing"]) => mailbox_end(app, req, slug),
         (_, ["browser_blobs", id]) => crate::browser_blobs::route(app, req, m, id)?,
         _ => return None,
     })

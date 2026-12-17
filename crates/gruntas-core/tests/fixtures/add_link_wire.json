@@ -1,5 +1,5 @@
 {
-  "about": "The add link's shapes (the onboarding-link spec, D7, D10, D11, D12, D14, D21, R-ONB2-18): the link's fragment and the hash of the new machine's keys, which gruntas_core::add_link reads and writes (native and wasm), and the registry's wire for the keyless pairing request, its claim, the new machine's mailbox and a browser's restore blob, which gruntas/cloud (C01, C03) and gruntas-devregistry (its tests/add_link.rs) serve. In `endpoints` and `errors`, values in <angle brackets>, ids, slugs and times are examples; keys, codes, statuses, types and nesting are the contract. `auth` says who may call: `none` is keyless; `browser` is a request signed by a browser device on the person's list (X-Krowk-Device, X-Krowk-Timestamp, X-Krowk-Signature, X-Krowk-Signature-Version: 2, under the person's session), or, for a person with no device list yet, their session alone; `session_or_browser` is the person's session alone or a browser device of theirs signing, whether or not they have a list; `claimer` is any device of the person who claimed, signing. A machine is never `browser` or `session_or_browser`. The session is the person's signed-in web session, never an API key (the stand-in, having no web session, takes a key that speaks for no device as one), and a call the session alone authorises is accepted same-origin only (a CSRF token or an Origin check), never from a cross-site request. Signed calls are refused as every signed registry call is (crypto.md, Signed registry requests: signature_required, signature_invalid, signature_stale, signature_replayed, device_revoked, device_mismatch, no_device_list), a missing or unknown key is `unauthorized`, and an unreadable body `bad_request`. The registry never sees the code or the key hash: they stay in the fragment. No request body is logged, and the paths of /v1/pairing_mailboxes/* and /v1/browser_blobs/* (whose last segment is the caller's only authority) are redacted from logs.",
+  "about": "The add link's shapes (the onboarding-link spec, D7, D10, D11, D12, D14, D21, R-ONB2-18): the link's fragment and the hash of the new machine's keys, which gruntas_core::add_link reads and writes (native and wasm), and the registry's wire for the keyless pairing request, its claim, the new machine's mailbox, its keyless steps of the pairing a machine of the person opens for it, and a browser's restore blob, which gruntas/cloud (C01, C03) and gruntas-devregistry (its tests/add_link.rs) serve. In `endpoints` and `errors`, values in <angle brackets>, ids, slugs and times are examples; keys, codes, statuses, types and nesting are the contract. `auth` says who may call: `none` is keyless; `browser` is a request signed by a browser device on the person's list (X-Krowk-Device, X-Krowk-Timestamp, X-Krowk-Signature, X-Krowk-Signature-Version: 2, under the person's session), or, for a person with no device list yet, their session alone; `session_or_browser` is the person's session alone or a browser device of theirs signing, whether or not they have a list; `claimer` is any device of the person who claimed, signing. A machine is never `browser` or `session_or_browser`. The session is the person's signed-in web session, never an API key (the stand-in, having no web session, takes a key that speaks for no device as one), and a call the session alone authorises is accepted same-origin only (a CSRF token or an Origin check), never from a cross-site request. Signed calls are refused as every signed registry call is (crypto.md, Signed registry requests: signature_required, signature_invalid, signature_stale, signature_replayed, device_revoked, device_mismatch, no_device_list), a missing or unknown key is `unauthorized`, and an unreadable body `bad_request`. The registry never sees the code or the key hash: they stay in the fragment. No request body is logged, and the paths of /v1/pairing_mailboxes/* and /v1/browser_blobs/* (whose last segment is the caller's only authority) are redacted from logs.",
   "fragment": {
     "rule": "`<route>-<code>-<key>`, after `https://gruntas.com/add#`. route: 13 symbols of `alphabet` (65 random bits, drawn by the new machine). code: the 8-symbol pairing code, lowercase, no dash. key: `key_hash` of the new machine's device and signing keys, 16 symbols. Every part is exact: length and lowercase alphabet; anything else is not a fragment.",
     "link_base": "https://gruntas.com/add",
@@ -61,7 +61,10 @@
     "max_name_chars": 64,
     "max_os_chars": 32,
     "max_sealed_bytes": 4096,
-    "credential_id_chars": [22, 1364]
+    "credential_id_chars": [22, 1364],
+    "max_joiner_message_bytes": 64,
+    "max_joiner_confirmation_bytes": 1024,
+    "max_joiner_ack_bytes": 256
   },
   "endpoints": {
     "open": {
@@ -87,12 +90,12 @@
       }
     },
     "fetch_claimed": {
-      "rule": "As `fetch`, once claimed, read by one of the claimer's devices.",
+      "rule": "As `fetch`, once claimed, read by one of the claimer's devices. Read by one of their machines it carries `machine_claim` too (B03): the machine claim the request keeps, null before one.",
       "auth": "claimer",
       "request": { "method": "GET", "path": "/v1/pairing_links/7k2m9x4hq3n8d" },
       "response": {
         "status": 200,
-        "body": { "pairing_link": { "route": "7k2m9x4hq3n8d", "state": "claimed", "name": "studio-mac", "os": "macOS", "created_at": "2026-12-16T10:00:00Z", "expires_at": "2026-12-16T10:10:00Z", "first_machine": false, "sign_in": "<the sign-in's code>" } }
+        "body": { "pairing_link": { "route": "7k2m9x4hq3n8d", "state": "claimed", "name": "studio-mac", "os": "macOS", "created_at": "2026-12-16T10:00:00Z", "expires_at": "2026-12-16T10:10:00Z", "first_machine": false, "sign_in": "<the sign-in's code>", "machine_claim": null } }
       }
     },
     "claim": {
@@ -102,6 +105,15 @@
       "response": {
         "status": 200,
         "body": { "pairing_link": { "route": "7k2m9x4hq3n8d", "state": "claimed", "name": "studio-mac", "os": "macOS", "created_at": "2026-12-16T10:00:00Z", "expires_at": "2026-12-16T10:10:00Z", "first_machine": false, "sign_in": "<the sign-in's code>" } }
+      }
+    },
+    "machine_claim": {
+      "rule": "D7 step 5's signed claim record (B03): one of the claimer's machines, signing, claims the add it was ordered (gruntas_core::add_machine::Claim: the machine's device id, the SHA-256 of the act's signed message, and its Ed25519 signature, in hex). The first claim a request is kept and every claim is answered with the kept one, so each machine reads whether it is its own, and acts only on its own. Only once the request is claimed, by the caller's person; anyone else reads not_found. `machine` must be the signing device (device_mismatch); a browser is refused (not_a_machine). Counted with fetches.",
+      "auth": "claimer's machine",
+      "request": { "method": "POST", "path": "/v1/pairing_links/7k2m9x4hq3n8d/machine_claim", "body": { "machine_claim": { "machine": "<32 hex>", "act": "<64 hex>", "signature": "<128 hex>" } } },
+      "response": {
+        "status": 200,
+        "body": { "pairing_link": { "route": "7k2m9x4hq3n8d", "state": "claimed", "name": "studio-mac", "os": "macOS", "created_at": "2026-12-16T10:00:00Z", "expires_at": "2026-12-16T10:10:00Z", "first_machine": false, "sign_in": "<the sign-in's code>", "machine_claim": { "machine": "<32 hex>", "act": "<64 hex>", "signature": "<128 hex>" } } }
       }
     },
     "mailbox_open": {
@@ -121,6 +133,39 @@
         "status": 200,
         "body": { "pairing_mailbox": { "state": "claimed", "expires_at": "2026-12-16T10:10:00Z", "poll_interval": 2, "first_machine": false, "machines": [ { "name": "laptop", "online": true } ] } }
       }
+    },
+    "pairing_open_link": {
+      "rule": "The machine whose claim the request keeps (`machine_claim`) opens today's pairing for it (D7 step 5): today's open (POST /v1/users/<user id>/pairing, signed by that machine, never the recovery kit or a browser), naming the request's route. Only within `lifetime_seconds` of the claim, by the claimer's person, by the kept claim's machine, and once a request: a second open for the route is pairing_session_taken; another person's route, one unclaimed, one with no machine claim kept or another machine's kept, or one past its time, is not_found. Counted as today's opens are. Its SPAKE2 runs with the new machine's own code, which the registry never sees. It is the person's one live pairing, as today's are (pairing_open). No key finds it (GET …/pairing/find skips it) and no key steps its joiner's side (not_found): the new machine joins it through its mailbox alone (mailbox_step). A's own steps (answer, reply) and DELETE are today's.",
+      "auth": "claimer",
+      "request": { "method": "POST", "path": "/v1/users/<user id>/pairing", "body": { "pairing": { "link": "7k2m9x4hq3n8d" } } },
+      "response": {
+        "status": 201,
+        "body": { "id": "<pairing id>", "state": "open", "initiator_device": { "id": "<device id>", "name": "laptop" }, "initiator_message": null, "joiner_message": null, "joiner_confirmation": null, "sealed_reply": null, "joiner_ack": null, "approval_key": null, "expires_at": "2026-12-16T10:12:00Z", "poll_interval": 2 }
+      }
+    },
+    "mailbox_paired": {
+      "rule": "Once a machine has opened the pairing for the request, the mailbox carries it as `pairing`: today's pairing as its parties read it (the step blobs hex, or null until sent), with `user_id`, the person it is for, whom the new machine's SPAKE2 identities bind (so a registry that lies about either only fails the pairing). It reads so while the pairing is kept (an hour past its end), with or without `machines`.",
+      "auth": "none",
+      "request": { "method": "GET", "path": "/v1/pairing_mailboxes/<64 hex>" },
+      "response": {
+        "status": 200,
+        "body": { "pairing_mailbox": { "state": "claimed", "expires_at": "2026-12-16T10:10:00Z", "poll_interval": 2, "first_machine": false, "machines": [ { "name": "laptop", "online": true } ], "pairing": { "id": "<pairing id>", "state": "open", "initiator_device": { "id": "<device id>", "name": "laptop" }, "initiator_message": null, "joiner_message": null, "joiner_confirmation": null, "sealed_reply": null, "joiner_ack": null, "approval_key": null, "expires_at": "2026-12-16T10:12:00Z", "poll_interval": 2, "user_id": "<user id>" } } }
+      }
+    },
+    "mailbox_step": {
+      "rule": "The new machine's steps of that pairing, keyless, by its mailbox slug: `join` (pairing.joiner_message, at most `max_joiner_message_bytes`), `confirmation` (pairing.joiner_confirmation, at most `max_joiner_confirmation_bytes`) and `acknowledgement` (pairing.joiner_ack, at most `max_joiner_ack_bytes`), hex, in turn as any joiner's (crates/gruntas-devregistry/src/pairings.rs). The slug is the only authority: after the join, the joiner's later steps come by the same slug or are out of turn. A step out of turn ends the pairing (pairing_out_of_turn); one after its end is pairing_gone; each step is sent once and never retried (a second of the same step is out of turn). Its bodies are never logged, nor its path (the slug). A slug that names no request is a miss, counted as the poll's are; a request with no pairing open is not_found, uncounted. Answers the pairing as it now reads.",
+      "auth": "none",
+      "request": { "method": "PUT", "path": "/v1/pairing_mailboxes/<64 hex>/join", "body": { "pairing": { "joiner_message": "<hex>" } } },
+      "response": {
+        "status": 200,
+        "body": { "id": "<pairing id>", "state": "open", "initiator_device": { "id": "<device id>", "name": "laptop" }, "initiator_message": null, "joiner_message": "<hex>", "joiner_confirmation": null, "sealed_reply": null, "joiner_ack": null, "approval_key": null, "expires_at": "2026-12-16T10:12:00Z", "poll_interval": 2 }
+      }
+    },
+    "mailbox_end": {
+      "rule": "The new machine's failure report: ends the pairing at once and for good, as either side's DELETE of today's pairing does. One already ended is pairing_gone. Misses are counted as mailbox_step's.",
+      "auth": "none",
+      "request": { "method": "DELETE", "path": "/v1/pairing_mailboxes/<64 hex>/pairing" },
+      "response": { "status": 204 }
     },
     "blob_put": {
       "rule": "A browser keeps its restore blob under its passkey's credential id (unpadded base64url): sealed under the passkey, over the browser's keys and the device list's head, so a rolled-back list is refused and a removed browser's blob opens nothing. The person's session or a browser device of theirs; a machine never. Only the credential id of a passkey registered to the caller (the stand-in has no passkeys, so it can't check this); one person's per credential id; a PUT replaces it; at most `max_blobs_per_person` a person, the registry dropping a blob when its passkey is unregistered or the browser device that signed its PUT is removed from the list (a blob the session alone wrote goes with its passkey only), so the cap counts live browsers (the stand-in models neither). `sealed` is not empty.",
@@ -151,19 +196,40 @@
       "response": { "status": 204 }
     }
   },
+  "adding_machine": {
+    "rule": "Every call the adding machine (A, B03: gruntas-harness's sync/add_link.rs) makes for an add, in order. Each names this fixture's endpoint, or the wire it already speaks (`today`), whose rules hold unchanged. The order reaches A sealed (gruntas_core::add_machine::Order) as a host command on A's presence refresh, which the registry delivers until it is answered; A answers it once it has ended it (added, elsewhere, failed, or refused as seen, expired or invalid), and not while another machine or a later refresh may still take it. Nothing A sends carries the code or the act in the clear.",
+    "calls": [
+      { "step": "the order, delivered", "today": "PUT /v1/key/device/presence (its `commands`): host command `addMachine`, sealed by the browser" },
+      { "step": "the approval keys and the approver pins, read on the presence refresh and when judging", "today": "GET /v1/users/<user id>/records/approvalKeys and …/records/approver_pins (person records, signed-record.schema.json)" },
+      { "step": "the claim", "endpoint": "machine_claim" },
+      { "step": "the request read, for B's sign-in", "endpoint": "fetch_claimed" },
+      { "step": "the pairing opened for the route", "endpoint": "pairing_open_link" },
+      { "step": "A's own steps (answer, reply), its reads and its end", "today": "PUT/GET/DELETE /v1/users/<user id>/pairing (pairing_step), B's steps coming by mailbox_step" },
+      { "step": "B signed on", "today": "POST /v1/users/<user id>/devices" },
+      { "step": "B's keyless sign-in approved for B's device alone", "today": "OC01: POST /v1/cli/authorizations/approval, naming B's device" },
+      { "step": "the order answered", "today": "PUT /v1/key/device/commands/<id>: its answer, sealed to the browser, `{\"type\": \"addEnded\", \"outcome\": \"added\"}` (or elsewhere, failed, seen, expired, approval_invalid, not_a_machine), host-answer.schema.json" },
+      { "step": "the pins and lock records it signs, published", "today": "PUT /v1/users/<user id>/records/approver_pins" }
+    ]
+  },
   "errors": [
-    { "name": "invalid", "on": ["open", "blob_put"], "response": { "status": 422, "body": { "error": { "code": "invalid", "message": "Route must be 13 symbols of lowercase base32", "details": { "<field>": ["must be 13 symbols of lowercase base32"] } } } }, "rule": "`details` is keyed by the field refused: route, name, os, sign_in, credential_id or sealed." },
+    { "name": "invalid", "on": ["open", "blob_put", "machine_claim", "pairing_open_link", "mailbox_step"], "response": { "status": 422, "body": { "error": { "code": "invalid", "message": "Route must be 13 symbols of lowercase base32", "details": { "<field>": ["must be 13 symbols of lowercase base32"] } } } }, "rule": "`details` is keyed by the field refused: route, name, os, sign_in, credential_id, sealed, link (pairing_open_link: 13 symbols of lowercase base32), or the step's blob (mailbox_step: hex, within its cap)." },
     { "name": "route_taken", "on": ["open"], "response": { "status": 409, "body": { "error": { "code": "route_taken", "message": "another add link already uses this route — draw a new one" } } } },
-    { "name": "too_many_requests", "on": ["open", "fetch", "claim", "mailbox_open", "mailbox_claimed", "blob_get"], "response": { "status": 429, "headers": { "Retry-After": "60" }, "body": { "error": { "code": "too_many_requests", "message": "Too many pairing links too quickly. Retry in 60 seconds." } } } },
-    { "name": "not_found", "on": ["fetch", "claim", "mailbox_open", "mailbox_claimed", "blob_get", "blob_delete"], "response": { "status": 404, "body": { "error": { "code": "not_found", "message": "No such record." } } } },
+    { "name": "too_many_requests", "on": ["open", "fetch", "claim", "machine_claim", "mailbox_open", "mailbox_claimed", "mailbox_paired", "mailbox_step", "mailbox_end", "blob_get"], "response": { "status": 429, "headers": { "Retry-After": "60" }, "body": { "error": { "code": "too_many_requests", "message": "Too many pairing links too quickly. Retry in 60 seconds." } } } },
+    { "name": "not_found", "on": ["fetch", "claim", "machine_claim", "mailbox_open", "mailbox_claimed", "mailbox_paired", "mailbox_step", "mailbox_end", "pairing_open_link", "blob_get", "blob_delete"], "response": { "status": 404, "body": { "error": { "code": "not_found", "message": "No such record." } } } },
     { "name": "expired", "on": ["fetch", "claim"], "response": { "status": 410, "body": { "error": { "code": "expired", "message": "this add link has expired — on the new machine, run `gruntas` again for a new one" } } } },
     { "name": "already_claimed", "on": ["claim"], "response": { "status": 409, "body": { "error": { "code": "already_claimed", "message": "this add link was already approved" } } } },
     { "name": "not_a_browser", "on": ["fetch", "claim", "blob_put", "blob_delete"], "response": { "status": 403, "body": { "error": { "code": "not_a_browser", "message": "only a browser on your device list reads or claims a machine's add link" } } } },
-    { "name": "signature_required", "on": ["fetch", "claim"], "response": { "status": 401, "body": { "error": { "code": "signature_required", "message": "this call acts as a device and must be signed by its signing key (X-Krowk-Device, X-Krowk-Timestamp, X-Krowk-Signature)" } } } },
-    { "name": "unauthorized", "on": ["fetch", "claim", "blob_put", "blob_delete"], "response": { "status": 401, "body": { "error": { "code": "unauthorized", "message": "Provide a valid API key as `Authorization: Bearer krowk_sk_...`." } } } },
+    { "name": "signature_required", "on": ["fetch", "claim", "pairing_open_link"], "response": { "status": 401, "body": { "error": { "code": "signature_required", "message": "this call acts as a device and must be signed by its signing key (X-Krowk-Device, X-Krowk-Timestamp, X-Krowk-Signature)" } } } },
+    { "name": "unauthorized", "on": ["fetch", "claim", "pairing_open_link", "blob_put", "blob_delete"], "response": { "status": 401, "body": { "error": { "code": "unauthorized", "message": "Provide a valid API key as `Authorization: Bearer krowk_sk_...`." } } } },
+    { "name": "pairing_session_taken", "on": ["pairing_open_link"], "rule": "The request has had its pairing: one a request, ever.", "response": { "status": 409, "body": { "error": { "code": "pairing_session_taken", "message": "that add link has had its pairing — on the new machine, run `gruntas setup` again" } } } },
+    { "name": "pairing_open", "on": ["pairing_open_link"], "rule": "Today's: the person already has a live pairing.", "response": { "status": 409, "body": { "error": { "code": "pairing_open", "message": "a pairing is already open for your account — finish it, or run `gruntas machines add` again after it lapses (10 minutes)" } } } },
+    { "name": "pairing_out_of_turn", "on": ["mailbox_step"], "rule": "Today's: the step came out of turn, and the pairing has ended.", "response": { "status": 409, "body": { "error": { "code": "pairing_out_of_turn", "message": "that step came out of turn, so <pairing id> has ended — run `gruntas machines add` again" } } } },
+    { "name": "pairing_gone", "on": ["mailbox_step", "mailbox_end"], "rule": "Today's: the pairing has ended (a failure, either side's end, or its ten minutes).", "response": { "status": 410, "body": { "error": { "code": "pairing_gone", "message": "<pairing id> has ended — run `gruntas machines add` again for a new code" } } } },
     { "name": "too_many_blobs", "on": ["blob_put"], "response": { "status": 409, "body": { "error": { "code": "too_many_blobs", "message": "an account keeps at most 8 restore blobs — remove a browser you no longer use first" } } } },
     { "name": "credential_taken", "on": ["blob_put"], "response": { "status": 409, "body": { "error": { "code": "credential_taken", "message": "another account keeps a restore blob under this credential id" } } } },
     { "name": "link_approvals_locked", "on": ["claim"], "stand_in": false, "rule": "The person's lock mode (D9) is on: the registry refuses the claim. Served once lock mode's record exists (B01, C01).", "response": { "status": 403, "body": { "error": { "code": "link_approvals_locked", "message": "link approvals are off for this account — add the machine with a code" } } } },
+    { "name": "not_a_machine", "on": ["machine_claim"], "response": { "status": 403, "body": { "error": { "code": "not_a_machine", "message": "only one of your machines claims an add" } } } },
+    { "name": "device_mismatch", "on": ["machine_claim"], "response": { "status": 403, "body": { "error": { "code": "device_mismatch", "message": "a machine claims an add for itself" } } } },
     { "name": "restore_locked", "on": ["blob_put"], "stand_in": false, "rule": "Lock mode (D9) is on: the registry keeps no restore blob. Served once lock mode's record exists (B01, C03).", "response": { "status": 403, "body": { "error": { "code": "restore_locked", "message": "restoring from a passkey is off for this account" } } } }
   ]
 }

@@ -40,6 +40,20 @@ export function readFragment(hash: string): Fragment | null {
   return ROUTE.test(route) && CODE.test(code) && KEY_HASH.test(keyHash) ? { route, code, keyHash } : null;
 }
 
+/** The one link the new machine prints and shows as its QR (`add_link::LINK_BASE`). */
+export const LINK_BASE = "https://gruntas.com/add";
+
+/**
+ * The fragment, `#<route>-<code>-<key>`, of what a scanner read (the Mini
+ * App's scan route, R-ONB2-14), when it is exactly an add link as the new
+ * machine prints it; null for anything else.
+ */
+export function addLinkFromScan(text: unknown): string | null {
+  if (typeof text !== "string" || !text.startsWith(`${LINK_BASE}#`)) return null;
+  const hash = text.slice(LINK_BASE.length);
+  return readFragment(hash) ? hash : null;
+}
+
 /** The registry's request, as `GET /v1/pairing_links/:route` gives it (add_link_wire.json, `fetch`). */
 export interface Request {
   name: string;
@@ -55,6 +69,7 @@ export type View =
   | { kind: "unpaired" }
   | { kind: "locked" }
   | { kind: "no-account" }
+  | { kind: "unpinned" }
   | { kind: "request"; name: string; os: string; askedSeconds: number; account: string | null }
   | { kind: "restoring" }
   | { kind: "working" }
@@ -69,6 +84,13 @@ export interface Copy {
   message: string;
   add: string | null;
 }
+
+/**
+ * A browser paired without its approval key that never published one: no
+ * machine can have pinned it (D9), so it asks for no passkey, and says the
+ * two ways to approve from it.
+ */
+export const UNPINNED = "This browser was paired without its approval key, so your machines won't take its approval yet. To approve from it, remove it in Settings and pair it again, or publish its key in Settings and pin it on one of your machines with gruntas remote full.";
 
 const WARNING = "It will read every session on your machines. Only continue if you just installed gruntas on it yourself. Nobody at Gruntas will send you this link.";
 
@@ -92,6 +114,8 @@ export function copy(v: View): Copy {
       return plain("Unlock this browser's keys with your passkey to add the machine.");
     case "no-account":
       return plain("This browser doesn't know your account yet. Open your inbox once, then the link again.");
+    case "unpinned":
+      return plain(UNPINNED);
     case "request":
       return { title: `Add a machine to ${v.account ?? "your account"}?`, detail: `${v.name} · ${v.os} · asked ${v.askedSeconds} seconds ago`, message: WARNING, add: `Add ${v.name}` };
     case "restoring":
@@ -126,6 +150,18 @@ export interface Deps {
   userId: string | null;
   /** The account this browser's pairing named (`Person.account`); null for a browser paired before it was kept. */
   account?: string | null;
+  /**
+   * Whether this browser's pairing carried its approval key for the machine
+   * to pin (`Person.approval`). Absent: taken as carried.
+   */
+  approval?: boolean;
+  /**
+   * The approval key's fingerprint this browser published (`Person.fingerprint`),
+   * null when it never did. A published key may be pinned at a terminal
+   * (`approvalPins`, which the machines count), so only a browser with
+   * neither a carried key nor a published one is told it can't approve.
+   */
+  fingerprint?: string | null;
   /** The approval ceremony: a passkey asked with user verification, and the seed it derives. */
   stepUp(): Promise<Uint8Array>;
   /** A restore's one prompt (D11, `passkey.ts`'s `restorePasskey`): the credential id, the passkey's key, and the approval seed. */
@@ -177,6 +213,8 @@ function restoreRefusal(e: unknown): Refused {
 
 const HEX = /^(?:[0-9a-f]{2}){1,4096}$/;
 const unhex = (h: string): Uint8Array => Uint8Array.from(h.match(/../g)!, (x) => parseInt(x, 16));
+/** The approval ceremony didn't finish (the Mini App says it with Face ID's name). */
+export const PASSKEY_DIDNT_FINISH = "The passkey didn't finish, so nothing was added. Try the link again.";
 
 /** The registry's refusals of a read or a claim, in the page's words: never its status or its text. */
 function refusal(status: number, code: string): Refused {
@@ -210,6 +248,8 @@ export class AddPage {
   private readonly claimed: NonNullable<Deps["claimed"]>;
   private userId: string | null;
   private account: string | null;
+  /** Whether this browser's pairing carried its approval key (`Deps.approval`); a restored browser's did, its blob being sealed under that key's seed. */
+  private approval: boolean | undefined;
   /** The approval seed a restore's one prompt gave, for the armed click (D11); wiped when the page forgets the link. */
   private held: Uint8Array | null = null;
   private wipeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -219,6 +259,7 @@ export class AddPage {
     this.claimed = d.claimed ?? claimedHere();
     this.userId = d.userId;
     this.account = d.account ?? null;
+    this.approval = d.approval;
   }
 
   private now(): number {
@@ -275,6 +316,7 @@ export class AddPage {
     if (!status.paired) return this.d.show({ kind: "unpaired" });
     if (status.locked) return this.d.show({ kind: "locked" });
     if (!this.userId) return this.d.show({ kind: "no-account" });
+    if (this.approval === false && !this.d.fingerprint) return this.d.show({ kind: "unpinned" });
     try {
       const r = await this.signed("GET", `/v1/pairing_links/${this.fragment.route}`);
       if (!r.ok) await this.refused(r);
@@ -325,7 +367,7 @@ export class AddPage {
       try {
         seed ??= await this.d.stepUp();
       } catch {
-        throw new Refused("The passkey didn't finish, so nothing was added. Try the link again.", false);
+        throw new Refused(PASSKEY_DIDNT_FINISH, false);
       }
       this.d.show({ kind: "working" });
       await this.machines(userId);
@@ -411,6 +453,7 @@ export class AddPage {
       token = null;
       this.userId = opened.userId;
       this.account = opened.account;
+      this.approval = true;
       this.d.remember?.({ userId: opened.userId, account: opened.account });
       this.held = seed;
       seed = null;

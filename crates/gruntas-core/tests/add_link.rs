@@ -86,3 +86,21 @@ fn a_generated_link_reads_back() {
     assert_eq!(back.code.as_bytes(), code.as_bytes());
     assert_eq!((back.route, back.key_hash), (route, key_hash));
 }
+
+/// Every call the adding machine makes is the contract's: each names an
+/// endpoint the fixture holds, or the wire it already speaks.
+#[test]
+fn the_adding_machines_calls_are_in_the_contract() {
+    let w = wire();
+    let calls = w["adding_machine"]["calls"].as_array().unwrap();
+    for c in calls {
+        match (c.get("endpoint"), c.get("today")) {
+            (Some(e), None) => assert!(w["endpoints"].get(e.as_str().unwrap()).is_some(), "{c}: no such endpoint"),
+            (None, Some(t)) => assert!(!t.as_str().unwrap().is_empty(), "{c}"),
+            _ => panic!("{c}: names an endpoint or today's wire, one of them"),
+        }
+    }
+    for e in ["machine_claim", "fetch_claimed", "pairing_open_link"] {
+        assert!(calls.iter().any(|c| c["endpoint"] == e), "{e} is one of the adding machine's calls");
+    }
+}

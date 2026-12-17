@@ -96,6 +96,10 @@ pub struct Pairing {
     /// The Mini App's approval key, as it published it, signed by its new
     /// device key: written once, after the acknowledgement, for A to pin.
     pub approval_key: Option<Vec<u8>>,
+    /// The add link's route a claimer's machine opened it for (the
+    /// onboarding-link spec, D7): the new machine joins it keyless, through
+    /// the mailbox only it holds (`pairing_links`), and no key finds it.
+    pub link: Option<String>,
     pub expires_at: Timestamp,
     /// When it was opened among the registry's records, so the person's
     /// latest is the one a later open made, whatever the clock says.
@@ -165,6 +169,7 @@ pub fn open(app: &App, req: &mut Req) -> Resp {
     let mut run = || -> Result<Resp, Resp> {
         let body = read_body(req)?;
         let (telegram_session, telegram_names) = session_of(&body)?;
+        let link = link_of(&body)?;
         let mut s = app.lock();
         let now = s.now();
         let who = caller_of(&s.sync, req)?;
@@ -183,7 +188,20 @@ pub fn open(app: &App, req: &mut Req) -> Resp {
         if telegram_session.is_some() && s.sync.pairings.values().any(|p| p.telegram_session == telegram_session) {
             return Err(error(409, "pairing_session_taken", "that pairing session's id is taken — run `gruntas telegram` again", None));
         }
-        if s.sync.pairings.values().any(|p| p.person == who.person && p.live()) {
+        // An add link's pairing: for a request this person claimed, within
+        // its ten minutes from the claim, by the machine whose claim the
+        // request keeps (B03), once. A stand-in that splits claims opens
+        // one per claiming machine, as a hostile registry would.
+        let split = link.is_some() && s.sync.pairing_links_hostile.split_claims;
+        if let Some(route) = &link {
+            if listed.kind != "device" || !crate::pairing_links::claimed_by(&s.sync, route, &who.person, &device, now) {
+                return Err(not_found());
+            }
+            if s.sync.pairings.values().any(|p| p.link.as_ref() == Some(route) && (!split || p.initiator == device)) {
+                return Err(error(409, "pairing_session_taken", "that add link has had its pairing — on the new machine, run `gruntas setup` again", None));
+            }
+        }
+        if !split && s.sync.pairings.values().any(|p| p.person == who.person && p.live()) {
             return Err(error(409, "pairing_open", "a pairing is already open for your account — finish it, or run `gruntas machines add` again after it lapses (10 minutes)", None));
         }
         let p = Pairing {
@@ -201,6 +219,7 @@ pub fn open(app: &App, req: &mut Req) -> Resp {
             telegram_session,
             telegram_names,
             approval_key: None,
+            link,
             expires_at: now + LIFETIME,
             order: s.sync.seq + 1,
         };
@@ -215,10 +234,16 @@ pub fn open(app: &App, req: &mut Req) -> Resp {
 
 /// The person's one pairing — the latest they opened — by slug; empty when
 /// they have none. Every call under `/v1/users/:user_id/pairing` is about it.
+///
+/// A stand-in that splits an add link's claims lets each claiming machine
+/// open one; a key whose device opened one is answered about its own.
 pub fn latest(app: &App, req: &Req) -> String {
-    let person = crate::store::person_for(&crate::auth::token(req).unwrap_or_default());
+    let token = crate::auth::token(req).unwrap_or_default();
+    let person = crate::store::person_for(&token);
     let s = app.lock();
-    s.sync.pairings.values().filter(|p| p.person == person).max_by_key(|p| p.order).map(|p| p.slug.clone()).unwrap_or_default()
+    let mine = s.sync.bindings.get(&crate::store::sha256_hex(token.as_bytes()));
+    let of = |own: bool| s.sync.pairings.values().filter(|p| p.person == person && (!own || Some(&p.initiator) == mine)).max_by_key(|p| p.order).map(|p| p.slug.clone());
+    of(s.sync.pairing_links_hostile.split_claims).or_else(|| of(false)).unwrap_or_default()
 }
 
 /// GET /v1/users/:user_id/pairing: to either party, their pairing as
@@ -242,7 +267,7 @@ fn find_open(app: &App, req: &Req) -> Resp {
         let s = app.lock();
         let now = s.now();
         let who = caller_of(&s.sync, req)?;
-        let found = s.sync.pairings.values().find(|p| p.person == who.person && p.state == State::Open && p.joiner_message.is_none() && p.expires_at > now);
+        let found = s.sync.pairings.values().find(|p| p.person == who.person && p.link.is_none() && p.state == State::Open && p.joiner_message.is_none() && p.expires_at > now);
         found.map(|p| Resp::json(200, &serialize(p))).ok_or_else(|| {
             error(404, "no_pairing", "none of your devices has a pairing open — run `gruntas machines add` on one of them first", None)
         })
@@ -340,6 +365,10 @@ pub fn step(app: &App, req: &mut Req, slug: &str, side: Side, field: &'static st
         };
         let bytes = blob(&body, field, max)?;
         let p = if field == "joiner_message" { find(&mut s.sync, &who, slug)? } else { find_as_party(&mut s.sync, &who, slug)? };
+        // An add link's pairing is joined through its mailbox alone.
+        if side == Side::Joiner && p.link.is_some() {
+            return Err(not_found());
+        }
         let from_side = match side {
             Side::Initiator => signer.as_deref() == Some(p.initiator.as_str()),
             Side::Joiner => field == "joiner_message" || p.joiner_key.as_deref() == Some(who.key.as_str()),
@@ -421,6 +450,16 @@ fn session_of(body: &[u8]) -> Result<(Option<String>, Vec<String>), Resp> {
         Some(_) => return Err(crate::errors::invalid("telegram_names", "must be at most 16 names")),
     };
     Ok((session, names))
+}
+
+/// `pairing[link]` from A's open, when there is one: an add link's route.
+fn link_of(body: &[u8]) -> Result<Option<String>, Resp> {
+    let v = crate::json::parse(body).ok_or_else(crate::errors::bad_request)?;
+    match v.get("pairing").and_then(|p| p.value.get("link")).map(|m| &m.value) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Str(r)) if gruntas_client::add_link::Route::parse(r).is_some() => Ok(Some(r.clone())),
+        Some(_) => Err(crate::errors::invalid("link", "must be 13 symbols of lowercase base32")),
+    }
 }
 
 fn session_shaped(s: &str) -> bool {

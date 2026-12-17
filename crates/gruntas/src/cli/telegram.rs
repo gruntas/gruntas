@@ -198,7 +198,7 @@ fn pin_of(published: PublishedKey, person: &str, chain: &Chain, device: &str) ->
 
 /// `text` as a QR for a terminal: two modules a character, with half
 /// blocks, dark on light and a quiet zone of four.
-pub(super) fn qr(text: &str) -> String {
+pub fn qr(text: &str) -> String {
     use qrcodegen::{QrCode, QrCodeEcc};
     let Ok(code) = QrCode::encode_text(text, QrCodeEcc::Low) else { return String::new() };
     let (size, quiet) = (code.size(), 4);

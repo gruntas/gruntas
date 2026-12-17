@@ -141,6 +141,9 @@ pub(super) fn serve(ctx: &mut Ctx) -> Result<(), Error> {
     // host opens the invite pairing and notifies its code.
     let joins_flags = ctx.f.clone();
     let joins = gruntas_harness::sync::join_requests::Joins::new(Box::new(move || own_ctx(&joins_flags, |ctx| super::people::answering_admin(ctx)).map_err(|e| gruntas_harness::sync::announce::words(&e))));
+    // A new machine's wait to be added by link (the onboarding-link spec,
+    // D14), held here while setup returns.
+    super::add_link::serve(ctx.f.clone());
     // When this machine was last announced, shared by the announcement's
     // thread and the daemon's status (R-SRV-1).
     let announced = Arc::new(std::sync::atomic::AtomicI64::new(0));

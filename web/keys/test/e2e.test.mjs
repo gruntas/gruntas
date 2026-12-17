@@ -1289,6 +1289,189 @@ test("TC07: the tabs are gone: Confirm, Settings and Pairing are the three scree
   }
 });
 
+// ------------------------------------- the Mini App's scan route (B07)
+
+/** A new machine's keyless add request at the stand-in registry, and the link its QR shows. */
+async function addRequest(info, name = "studio-mac") {
+  const symbols = "0123456789abcdefghjkmnpqrstvwxyz";
+  const draw = (n, from = symbols) => Array.from(crypto.getRandomValues(new Uint8Array(n)), (b) => from[b % from.length]).join("");
+  const route = draw(13);
+  const code = draw(8, "23456789abcdefghjkmnpqrstvwxyz");
+  const keyHash = draw(16);
+  const opened = await keyless(info, "POST", "/v1/pairing_links", JSON.stringify({ pairing_link: { route, name, os: "macOS", sign_in: "ABCD-1234" } }));
+  assert.equal(opened.status, 201, JSON.stringify(opened.json));
+  return { route, code, keyHash, link: `https://gruntas.com/add#${route}-${code}-${keyHash}` };
+}
+
+/** Whether `selector` lies wholly within the viewport. */
+function onScreen(page, selector) {
+  return page.evaluate((sel) => {
+    const r = document.querySelector(sel)?.getBoundingClientRect();
+    return !!r && r.height > 0 && r.top >= 0 && r.bottom <= window.innerHeight && r.left >= 0 && r.right <= window.innerWidth;
+  }, selector);
+}
+
+/** Every request the Mini App sends the registry, with its answer's status once it comes. */
+function capture(s) {
+  const sent = [];
+  s.context.on("request", (r) => {
+    if (r.url().startsWith("https://api.gruntas.localhost/") && r.method() !== "OPTIONS") sent.push({ r, method: r.method(), url: r.url(), headers: r.headers(), body: r.postData() ?? "" });
+  });
+  s.context.on("response", (a) => {
+    const x = sent.find((y) => y.r === a.request());
+    if (x) x.status = a.status();
+  });
+  return sent;
+}
+
+test("B07: with the fake Telegram bridge, a scanned link shows the request, and Face ID signs and seals", async () => {
+  const info = await startWorld();
+  let s;
+  try {
+    s = await telegramScenario(info, { asPerson: true });
+    await pairedPhone(info, s);
+    const { route, code, keyHash, link } = await addRequest(info);
+    const sent = capture(s);
+
+    // Settings scans: Telegram's scanner reads the new machine's QR, and the Mini App shows its request.
+    const page = await s.open(IOS);
+    await page.waitForSelector('[data-screen="settings"]', { timeout: 60000 });
+    // Settings pings each machine as it opens (its row's level): that command is Settings', not the scan's.
+    await page.waitForFunction((id) => document.querySelector(`[data-machine="${id}"]`)?.dataset.level === "full", info.host, { timeout: 30000 });
+    const before = sent.length;
+    s.tg.native.qr = link;
+    const auths = s.tg.native.auths;
+    const posted = s.tg.native.posted.length;
+    await page.click("#scan-add");
+    await page.waitForSelector('[data-screen="add"] #add', { timeout: 30000 });
+    assert.deepEqual(s.tg.native.posted.slice(posted, posted + 2), ["web_app_open_scan_qr_popup", "web_app_close_scan_qr_popup"]);
+    const title = await page.textContent("#title");
+    const detail = await page.textContent("#detail");
+    // R-ONB2-13: the account the pairing machine named, which the phone kept at its pairing.
+    const person = JSON.parse(await page.evaluate(() => localStorage.getItem("gruntas-telegram-person")));
+    assert.ok(typeof person.account === "string" && person.account.includes("@"), JSON.stringify(person));
+    assert.equal(title, `Add a machine to ${person.account}?`);
+    assert.match(detail, /^studio-mac · macOS · asked \d+ seconds ago$/);
+    assert.equal(await page.textContent("#message"), "It will read every session on your machines. Only continue if you just installed gruntas on it yourself. Nobody at Gruntas will send you this link.");
+    assert.equal((await page.textContent("#add")).trim(), "Add studio-mac");
+    assert.equal(await page.isDisabled("#add"), true, "inert as it shows");
+    await evidence(page, "b07-scan-request", [`scanned: https://gruntas.com/add#<route>-<code>-<key>`, `title: ${title}`, `detail: ${detail}`, `add: ${(await page.textContent("#add")).trim()} (disabled: true)`]);
+    assert.equal(s.tg.native.auths, auths, "no Face ID until the tap");
+
+    // One armed tap, one Face ID: the act signed and sealed to the machine, the request claimed.
+    await armed(page);
+    await page.click("#add");
+    await page.waitForSelector('[data-screen="done"]', { timeout: 30000 });
+    assert.equal(await page.textContent("#title"), "Approved");
+    assert.equal(await page.textContent(".done .body"), "studio-mac is joining.");
+    assert.equal(s.tg.native.auths, auths + 1, "one Face ID");
+    for (let i = 0; i < 50 && !s.tg.native.posted.slice(posted).includes("web_app_close"); i++) await sleep(100);
+    assert.ok(s.tg.native.posted.slice(posted).includes("web_app_close"), "the Mini App closes itself");
+
+    // Network capture: the route in paths only; the code, the key hash and the act nowhere in the clear.
+    const writes = sent.slice(before).filter((x) => x.method !== "GET" && !x.url.endsWith("/ring_preferences") && !x.url.endsWith("/telegram_binding"));
+    assert.deepEqual(writes.map((x) => `${x.method} ${new URL(x.url).pathname} ${x.status}`), [`POST /v1/pairing_links/${route}/claim 200`, `POST /v1/users/${info.user}/devices/${info.host}/commands 201`]);
+    for (const x of [...sent, ...s.urls.map((url) => ({ url, headers: {}, body: "" }))]) {
+      const all = [x.url, JSON.stringify(x.headers), x.body].join("\n");
+      for (const secret of [code, code.toUpperCase(), keyHash, "addMachine"]) assert.ok(!all.includes(secret), `${secret} in ${x.url}`);
+    }
+    const order = JSON.parse(writes[1].body);
+    assert.deepEqual(Object.keys(order.command).sort(), ["id", "sealed"]);
+    await evidence(page, "b07-scan-done", [`title: ${await page.textContent("#title")}`, `body: ${await page.textContent(".done .body")}`, `Face IDs for the add: 1`, `writes: ${JSON.stringify(writes.map((x) => `${x.method} ${new URL(x.url).pathname} ${x.status}`))}`, `code or key hash in any request: false`]);
+    assert.deepEqual(s.errors, []);
+  } finally {
+    info.quit();
+    await s?.close();
+  }
+});
+
+test("B07: a Face ID that doesn't finish adds nothing, says so with Face ID's name, and the person can scan again", async () => {
+  const info = await startWorld();
+  let s;
+  try {
+    s = await telegramScenario(info, { asPerson: true });
+    await pairedPhone(info, s);
+    const { link } = await addRequest(info);
+    const sent = capture(s);
+    const page = await s.open(IOS);
+    await page.waitForSelector('[data-screen="settings"]', { timeout: 60000 });
+    await page.waitForFunction((id) => document.querySelector(`[data-machine="${id}"]`)?.dataset.level === "full", info.host, { timeout: 30000 });
+    const before = sent.length;
+    s.tg.native.qr = link;
+    await page.click("#scan-add");
+    await page.waitForSelector('[data-screen="add"] #add', { timeout: 30000 });
+
+    // Face ID refused at the act: nothing signed, claimed or sent.
+    await armed(page);
+    const auths = s.tg.native.auths;
+    s.tg.native.granted = false;
+    await page.click("#add");
+    await page.waitForSelector("#scan-again", { timeout: 30000 });
+    s.tg.native.granted = true;
+    assert.equal(s.tg.native.auths, auths + 1, "one Face ID asked");
+    const message = await page.textContent("#message");
+    assert.equal(message, "Face ID didn't finish, so nothing was added. Scan the QR again.");
+    assert.ok(await page.isVisible("#back"), "and Back to the chat");
+    const writes = sent.slice(before).filter((x) => x.method !== "GET" && !x.url.endsWith("/ring_preferences") && !x.url.endsWith("/telegram_binding"));
+    assert.deepEqual(writes.map((x) => `${x.method} ${new URL(x.url).pathname}`), [], "no claim, no command");
+    await evidence(page, "b07-scan-faceid-failed", [`message: ${message}`, `buttons: ${(await page.$$eval("button", (bs) => bs.map((b) => b.textContent.trim()))).join(" | ")}`, `writes: []`]);
+
+    // Scan again: anything else is refused on this screen; the link opens its request again.
+    s.tg.native.qr = "hello";
+    await page.click("#scan-again");
+    await page.waitForFunction((line) => document.getElementById("message")?.textContent === line, "That QR isn't a new machine's add link, so nothing was opened.", { timeout: 10000 });
+    s.tg.native.qr = link;
+    await page.click("#scan-again");
+    await page.waitForSelector('[data-screen="add"] #add', { timeout: 30000 });
+    assert.match(await page.textContent("#detail"), /^studio-mac · macOS · asked \d+ seconds ago$/);
+    assert.deepEqual(s.errors, []);
+  } finally {
+    info.quit();
+    await s?.close();
+  }
+});
+
+test("B07: a scan of anything else is refused, with one line", async () => {
+  const info = await startWorld();
+  let s;
+  try {
+    s = await telegramScenario(info, { asPerson: true });
+    await pairedPhone(info, s);
+    const { route, code, keyHash } = await addRequest(info);
+    const sent = capture(s);
+    const page = await s.open(IOS);
+    await page.waitForSelector('[data-screen="settings"]', { timeout: 60000 });
+    const scans = [
+      `https://t.me/gruntas_bot?startapp=${"0".repeat(32)}`,
+      `https://gruntas.com.evil.example/add#${route}-${code}-${keyHash}`,
+      `https://keys.gruntas.com/add#${route}-${code}-${keyHash}`,
+      `https://gruntas.com/add#${route}-${code}`,
+      "hello",
+    ];
+    for (const qr of scans) {
+      s.tg.native.qr = qr;
+      const posted = s.tg.native.posted.length;
+      await page.click("#scan-add");
+      await page.waitForFunction(() => document.getElementById("scan-said")?.textContent !== "", null, { timeout: 10000 });
+      assert.equal(await page.textContent("#scan-said"), "That QR isn't a new machine's add link, so nothing was opened.", qr);
+      // Seen where the person tapped: under the button, on screen, not at the top of the scroll.
+      assert.ok(await page.isVisible("#scan-said"), "the line shows");
+      assert.ok(await onScreen(page, "#scan-said"), "the line is in view");
+      assert.ok(await onScreen(page, "#scan-add"), "beside the button tapped");
+      assert.equal(await page.textContent("#settings-said"), "", "nothing said at the top");
+      assert.equal(await page.locator('[data-screen="settings"]').count(), 1, "Settings stays");
+      assert.deepEqual(s.tg.native.posted.slice(posted), ["web_app_open_scan_qr_popup", "web_app_close_scan_qr_popup"]);
+    }
+    await evidence(page, "b07-scan-refused", [`scanned: ${scans.join(" | ")}`, `said (under the scan button, in view): ${await page.textContent("#scan-said")}`]);
+    assert.ok(!sent.some((x) => x.url.includes("/pairing_links")), "nothing was fetched for a refused scan");
+    assert.equal(await page.evaluate(() => window.pwned), undefined);
+    assert.deepEqual(s.errors, []);
+  } finally {
+    info.quit();
+    await s?.close();
+  }
+});
+
 test("Telegram Desktop and Web are not devices: the Mini App says so and pairs nothing", async () => {
   const s = await telegramScenario(null);
   try {

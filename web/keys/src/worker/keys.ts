@@ -370,8 +370,8 @@ export class Keys {
    * reply fails, the keys it brought are removed from storage and memory, so
    * the browser is not left holding keys A never added it for.
    */
-  /** Resolves with the account the pairing machine named (null when none). */
-  completePairing(reply: Uint8Array, deliver: (acknowledgement: Uint8Array) => void): Promise<string | null> {
+  /** Resolves with the account the pairing machine named (null when none), and whether the pairing carried the approval key. */
+  completePairing(reply: Uint8Array, deliver: (acknowledgement: Uint8Array) => void): Promise<{ account: string | null; approval: boolean }> {
     return this.serial(async () => {
       await this.expire();
       const held = this.held;
@@ -380,7 +380,7 @@ export class Keys {
         const paired = held.device.pairReceiveReply(reply);
         await this.keep(held);
         deliver(held.device.pairAcknowledge());
-        return typeof paired?.account === "string" ? paired.account : null;
+        return { account: typeof paired?.account === "string" ? paired.account : null, approval: paired?.approval === true };
       } catch (e) {
         this.forget();
         await this.store

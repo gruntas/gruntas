@@ -123,10 +123,12 @@ const page = new AddPage({
   api: registryOrigin(),
   userId: person?.userId ?? null,
   account: person?.account ?? null,
+  approval: person?.approval === true,
+  fingerprint: person?.fingerprint ?? null,
   claimed,
   stepUp,
   restorePasskey,
-  remember: (p) => remember({ userId: p.userId, fingerprint: null, account: p.account }, localStorage, BROWSER_KEY),
+  remember: (p) => remember({ userId: p.userId, fingerprint: null, account: p.account, approval: true }, localStorage, BROWSER_KEY),
   show,
   clearFragment: () => history.replaceState(null, "", location.pathname + location.search),
 });

@@ -785,6 +785,11 @@ pub enum HostAnswer {
     /// A `wake`'s magic packet was sent, on `subnet`. Nothing says the
     /// machine woke: its own announcement does.
     Woke { subnet: String },
+    /// How an add's order (`addMachine`, `add_machine::Order`) ended on
+    /// the machine it was sealed to, once it ended there for good: `added`,
+    /// `elsewhere`, `failed`, or the refusal's code. Sent so the registry
+    /// stops delivering it; nothing here is the browser's to act on.
+    AddEnded { outcome: String },
 }
 
 impl HostAnswer {

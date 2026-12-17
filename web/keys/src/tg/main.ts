@@ -14,7 +14,8 @@
 // parameter is the pairing session's id), asks for the code, and pairs as
 // its eighth character is typed; opened otherwise, Telegram's scanner reads
 // the QR for the session. The code goes to the worker alone, never into a
-// URL. Agent-written text is drawn with textContent only.
+// URL. Agent-written text is drawn with textContent only. Paired, Settings
+// scans a new machine's add link and approves it with Face ID (`add.ts`).
 //
 // Paired, it puts its approval key into the person's `approvalKeys` record
 // (D1, D10), as the desktop inbox does (TG10), so `gruntas remote full` on
@@ -35,11 +36,12 @@ import { registryOrigin } from "../worker/registry.ts";
 import { PAIRING_MS } from "../worker/pairing.ts";
 import { ringOf } from "../inbox/model.ts";
 import type { Link } from "../inbox/inbox.ts";
-import { remember, remembered } from "../assistant/person.ts";
+import { emailShaped, remember, remembered } from "../assistant/person.ts";
 import { Gruntas, Registry, RegistryError, unhex } from "../assistant/gruntas.ts";
 import type { ApprovalRecordPut, SignedRequest } from "gruntas-wasm";
 import { openConfirm } from "./confirm.ts";
 import { openSettings } from "./settings.ts";
+import { scanToAdd } from "./add.ts";
 import { button, closeApp, el, head, lockIcon, mono, qrIcon, screen } from "./ui.ts";
 import { CODE_LEN, codeOf, schemeOf, sessionFromScan } from "./words.ts";
 
@@ -167,7 +169,11 @@ async function route(userId: string, fingerprint: string | null, pairedAt: strin
   const gruntas = new Gruntas(vault, new Registry(registryOrigin()), userId, stepUp);
   try {
     if (ring) await openConfirm({ root, bridge, link, gruntas, stepUp, alive }, ring);
-    else await openSettings({ root, bridge, link, gruntas, alive, phone: { name: device?.name ?? "This phone", pairedAt, fingerprint } });
+    else {
+      // The scan route (onboarding spec R-ONB2-14): a new machine's QR, approved here with Face ID.
+      const addMachine = (said: (line: string) => void) => scanToAdd({ root, bridge, call: (op, fields, transfer) => vault.call(op, fields, transfer), userId, account: remembered()?.account ?? null, fingerprint: remembered()?.fingerprint ?? fingerprint, stepUp, alive, said });
+      await openSettings({ root, bridge, link, gruntas, alive, addMachine, phone: { name: device?.name ?? "This phone", pairedAt, fingerprint } });
+    }
   } catch (e) {
     if (alive()) say("Gruntas", `It didn't open: ${e instanceof Error ? e.message : String(e)}`, [button("secondary", "Back to the chat", () => closeApp(bridge), { id: "back", arm: false })]);
   }
@@ -271,7 +277,7 @@ function publishToRecord(userId: string, until: number, pairedAt: string): Promi
     try {
       const fingerprint = await putApprovalKey(userId, until);
       localStorage.removeItem(UNPUBLISHED);
-      remember({ userId, fingerprint, pairedAt });
+      remember({ userId, fingerprint, pairedAt, account: remembered()?.account ?? null });
     } catch {
       // Said on the paired screen, and again after an unlock if a lock covered it.
       const add = (t: string) => (t.includes(NOT_LISTED) ? t : `${t} ${NOT_LISTED}`);
@@ -297,7 +303,7 @@ function republish(userId: string, stepUp: (reason: string) => Promise<Uint8Arra
         await vault.call("approvalSeedHold", { seed }, [seed.buffer as ArrayBuffer]);
       });
       if (unpublished(userId) !== null) localStorage.removeItem(UNPUBLISHED);
-      remember({ userId, fingerprint, pairedAt: remembered()?.pairedAt ?? null });
+      remember({ userId, fingerprint, pairedAt: remembered()?.pairedAt ?? null, account: remembered()?.account ?? null });
     } catch {
       // Kept for the next unlock.
     }
@@ -409,17 +415,17 @@ async function pairWith(session: string, typed: string, working: (text: string) 
     done.catch(() => {});
     await vault.call("pairBegin", { name, os: device.os, userId: served.user_id, aDevice: served.initiator_device.id, code: typed });
     working("Waiting for your terminal to confirm this phone…");
-    await done;
+    const account = await done;
     acknowledged = true;
     const pairedAt = new Date().toISOString();
-    // Whose phone it is (its fingerprint once published).
-    remember({ userId: served.user_id, fingerprint: null, pairedAt });
+    // Whose phone it is (its fingerprint once published), and the account the machine named, which an add's request says.
+    remember({ userId: served.user_id, fingerprint: null, pairedAt, account });
     paired = true;
     say("This phone is paired", `${name} · one of your devices`, [button("secondary", "Back to the chat", () => closeApp(bridge), { id: "back", arm: false })]);
     // The approval key, signed by the new device key, for the terminal's second yes to pin.
     try {
       const out = await vault.call<{ published: unknown; fingerprint: string }>("publishApprovalKey", { userId: served.user_id });
-      remember({ userId: served.user_id, fingerprint: out.fingerprint, pairedAt });
+      remember({ userId: served.user_id, fingerprint: out.fingerprint, pairedAt, account });
       await relay.put("approval_key", "approval_key", new TextEncoder().encode(JSON.stringify(out.published)));
     } catch {
       sayAgain(`${name} · one of your devices. Its approval key didn't reach your terminal: run gruntas remote full there to pin it.`);
@@ -454,14 +460,23 @@ function sayAgain(text: string): void {
 
 /**
  * Carries the worker's pairing messages to the registry and A's back,
- * until the acknowledgement is out (resolves) or the pairing ends (rejects).
+ * until the acknowledgement is out and the worker says it paired (resolves,
+ * with the account the machine named, held to an email's shape), or the
+ * pairing ends (rejects).
  */
-function carry(relay: Relay, deadline: number): Promise<void> {
+function carry(relay: Relay, deadline: number): Promise<string | null> {
   return new Promise((resolve, reject) => {
     const queue: Record<string, unknown>[] = [];
     let busy = false;
+    let acked = false;
+    let paired: { account: string | null } | null = null;
     const step = async (e: Record<string, unknown>) => {
       if (e.kind === "pairing" && e.state === "failed") throw new Error((e.error as { message?: string })?.message ?? "the pairing failed");
+      if (e.kind === "pairing" && e.state === "paired") {
+        paired = { account: emailShaped(e.account) ? e.account : null };
+        if (acked) resolve(paired.account);
+        return;
+      }
       if (e.event !== "pairing") return;
       const { step, message: m } = e.outgoing as { step: string; message: Uint8Array };
       if (step === "hello") {
@@ -472,7 +487,8 @@ function carry(relay: Relay, deadline: number): Promise<void> {
         await vault.call("pairingMessage", { step: "reply", message: await relay.await("sealed_reply", deadline) });
       } else if (step === "acknowledgement") {
         await relay.put("acknowledgement", "joiner_ack", m);
-        resolve();
+        acked = true;
+        if (paired) resolve(paired.account);
       }
     };
     const drain = async () => {

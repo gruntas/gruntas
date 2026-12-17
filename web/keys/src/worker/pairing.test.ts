@@ -10,7 +10,7 @@ const A = "0123456789abcdef0123456789abcdef";
 const begin = { id: "1", op: "pairBegin" as const, name: "Chrome on Linux", os: "linux", userId: "u_1", aDevice: A, code: "ABCD-EFGH" };
 const bytes = (...b: number[]) => new Uint8Array(b);
 
-function setup(options: { frames?: boolean; reply?: "ok" | "refuse"; kept?: () => void } = {}) {
+function setup(options: { frames?: boolean; reply?: "ok" | "refuse"; kept?: () => void; approval?: boolean } = {}) {
   const log: string[] = [];
   const seeds: unknown[] = [];
   const out: PairingOutgoing[] = [];
@@ -40,7 +40,7 @@ function setup(options: { frames?: boolean; reply?: "ok" | "refuse"; kept?: () =
         device.pairReceiveReply(reply);
         log.push("kept");
         deliver(device.pairAcknowledge());
-        return "ada@example.com";
+        return { account: "ada@example.com", approval: options.approval ?? true };
       },
     } as never,
     outgoing: (m) => (out.push(m), options.frames !== false),
@@ -64,8 +64,16 @@ test("a pairing runs hello, confirmation, then keeps the keys and only then ackn
   assert.deepEqual(t.out[2], { step: "acknowledgement", message: bytes(3) });
   // The writes were kept (`use` resolved) before the acknowledgement was asked for.
   assert.ok(t.log.indexOf("kept", t.log.indexOf("reply")) < t.log.indexOf("ack"), t.log.join());
-  assert.deepEqual(t.page, [{ kind: "pairing", state: "waiting" }, { kind: "pairing", state: "paired", account: "ada@example.com" }]);
+  assert.deepEqual(t.page, [{ kind: "pairing", state: "waiting" }, { kind: "pairing", state: "paired", account: "ada@example.com", approval: true }]);
   assert.equal(t.paired(), 1);
+});
+
+test("B06: a pairing that carried no approval key tells the page so", async () => {
+  const t = setup({ approval: false });
+  await t.pairing.begin(begin);
+  await t.pairing.incoming({ id: "2", op: "pairingMessage", step: "spake", message: bytes(9) });
+  await t.pairing.incoming({ id: "3", op: "pairingMessage", step: "reply", message: bytes(8) });
+  assert.deepEqual(t.page.at(-1), { kind: "pairing", state: "paired", account: "ada@example.com", approval: false });
 });
 
 test("a reply that does not open ends the pairing with no acknowledgement", async () => {

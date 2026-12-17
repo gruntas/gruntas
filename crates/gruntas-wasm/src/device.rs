@@ -336,6 +336,11 @@ pub struct Paired {
     /// what the /add page names (R-ONB2-13). None from a machine that sent
     /// none.
     pub account: Option<String>,
+    /// Whether the pairing carried this browser's approval key for the
+    /// machine to pin (D9): false when the browser had none, or the machine
+    /// didn't say it reads one (an older CLI, or the byte stripped). Every
+    /// machine then refuses its approvals, so /add says so.
+    pub approval: bool,
     /// A restore blob was sealed, for `sign_restore_blob` to publish: none
     /// under lock mode (the pairing machine's word) or without an approval key.
     pub restore: bool,
@@ -595,6 +600,7 @@ impl Browser {
         if device.public() != me.device || !self.keystore.holds(Slot::Signing)? || self.keystore.signing_key()?.public() != me.signing {
             return Err("this browser's keys changed since the pairing started, so it is ended".into());
         }
+        let approval = r.carries_approval();
         let received = r.receive_reply(reply).map_err(|e| e.0)?;
         let checked = pairing_payload::check(received.payload(), a, &me, &device)?;
         self.loaded = None;
@@ -610,7 +616,7 @@ impl Browser {
         // is on. One that doesn't seal (over the registry's size) is none:
         // the pairing stands, and this browser is restored by pairing again.
         let me = device.id();
-        let paired = Paired { seq: checked.chain.head().seq, generation: checked.chain.generation(), devices: summaries(&checked.chain, &me), account: checked.account.clone(), restore: false };
+        let paired = Paired { seq: checked.chain.head().seq, generation: checked.chain.generation(), devices: summaries(&checked.chain, &me), account: checked.account.clone(), approval, restore: false };
         self.restore_blob = match restore {
             Some(r) if !checked.restore_off => {
                 let contents = restore_blob::Contents { person: r.person, account: checked.account, signing: self.keystore.signing_key()?, device, keys: checked.keys, root: checked.chain.root(), head: checked.chain.head() };

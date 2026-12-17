@@ -125,9 +125,12 @@ fn follow(c: &Arc<Config>, stop: &AtomicBool, live: &AtomicBool, commands: &Arc<
                 {
                     r.wake();
                 }
-                if !feed.commands.is_empty() {
+                // An add's order is the presence refresh's to carry to
+                // `add_link`, never a host command's.
+                let taken: Vec<_> = feed.commands.into_iter().filter(|d| !super::add_link::is_order(d, &a.device, &a.keys, &a.chain)).collect();
+                if !taken.is_empty() {
                     let host = a.chain.devices().iter().find(|d| d.id() == a.device).map(|d| d.name.clone()).unwrap_or_default();
-                    Commands::take(commands, c, a, &host, feed.commands);
+                    Commands::take(commands, c, a, &host, taken);
                 }
                 // Something came: asked again at once. Nothing came, at
                 // once: no sooner than the least time after the last.
