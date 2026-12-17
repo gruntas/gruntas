@@ -164,6 +164,32 @@ fn b03_seen_is_durable_before_the_pairing() {
     assert!(!w.listed().iter().any(|(id, _)| *id == b.id()));
 }
 
+/// D9 judged again before the user key goes out: what changed while the
+/// machine waited on B (`remote` turned off, lock mode taken, the
+/// approving browser removed) stops the add after B's confirmation
+/// checks, and nothing is added.
+#[test]
+fn b03_the_rule_is_judged_again_before_the_key_goes_out() {
+    type Change = fn(&world::World);
+    let changes: [(&str, Change); 3] = [("remote off", |w| w.set_remote(0, "off")), ("lock mode", |w| w.lock(1)), ("browser removed", |w| w.remove(w.browser.id()))];
+    for (what, change) in changes {
+        let w = world::World::new(world::Pinned::Yes);
+        let host = w.host(0);
+        let b = w.new_machine("studio", "macOS");
+        let act = w.approve(&b);
+        w.order(&act, &w.sign(&act), &b.code, &[0]);
+        w.deliver(0, &host);
+        // Taken and claimed: the pairing is open, waiting on B.
+        world::until("the pairing opened", || b.pairing(&w.url).ok());
+        change(&w);
+        let joined = b.join(&w.url).join().unwrap();
+        assert_eq!(world::outcome(&host), "failed", "{what}: stopped before the key went out");
+        assert!(joined.is_err(), "{what}: B got no reply");
+        assert!(!w.listed().iter().any(|(id, _)| *id == b.id()), "{what}: B is not listed");
+        assert!(b.collect_now(&w.url).is_none(), "{what}: no sign-in approved");
+    }
+}
+
 /// OC01: A approves the sign-in for B's device alone; a sign-in the
 /// registry swapped in is collected by nobody but B, so its maker gets no
 /// key.
@@ -377,6 +403,11 @@ fn b11_hostile_withheld_records() {
     let ids = w.order(&act, &w.sign(&act), &b.code, &[0]);
     w.deliver(0, &host);
     assert_eq!(world::outcome_of(&host, &ids[0]), "locked", "lock mode outlives the record's rollback");
+    // The old record served under revision 9 does not open there, so the
+    // registry's number alone raises no floor, which would refuse every
+    // genuine record after it.
+    let floor = add_link::Kept::read(&w.adding(0).home).unwrap().record_revision;
+    assert!(floor > 0 && floor < 9, "the floor is the revision a record opened at, not the row's: {floor}");
 }
 
 /// R-ONB2-19 (built by B03): each machine handed its own claim gives two
@@ -386,7 +417,10 @@ fn b11_hostile_withheld_records() {
 fn b11_hostile_a_forged_or_split_claim() {
     let w = world::World::new(world::Pinned::Yes);
     w.stand_in("POST", "/_pairing_links/hostile?split_claims=1");
-    let (a, c) = (w.host(0), w.host(1));
+    // Each machine opens a pairing of its own; B answers one, and the
+    // other waits for a hello that never comes.
+    let wait = std::time::Duration::from_secs(4);
+    let (a, c) = (w.host_waiting(0, wait), w.host_waiting(1, wait));
     let b = w.new_machine("studio", "macOS");
     let joining = b.join(&w.url);
     let act = w.approve(&b);
@@ -664,25 +698,29 @@ fn b11_hostile_a_forged_chain() {
 #[test]
 fn b11_hostile_one_guess_per_machine() {
     let w = world::World::new(world::Pinned::Yes);
+    // Each machine handed its own claim, and so a pairing of its own.
     w.stand_in("POST", "/_pairing_links/hostile?split_claims=1");
-    let host = w.host(0);
+    let wait = std::time::Duration::from_secs(4);
     let b = w.new_machine("studio", "macOS");
-    // The impostor answers with a guess.
-    let guess = if b.code.starts_with('K') { "7777-7777" } else { "KKKK-KKKK" };
-    let impostor = b.join_with(&w.url, guess, "studio");
     let act = w.approve(&b);
     w.order(&act, &w.sign(&act), &b.code, &[0, 1]);
-    w.deliver(0, &host);
-    assert_eq!(world::outcome(&host), "failed");
-    assert!(impostor.join().unwrap().is_err());
-    // Delivered again, to the laptop restarted: no second guess.
-    let restarted = w.host(0);
-    w.deliver(0, &restarted);
-    assert_eq!(world::outcome(&restarted), "seen");
-    // The server, told its claim is kept, gets no pairing of its own for
-    // the request: one per request at the registry, and one guess here.
-    let server = w.host(1);
-    w.deliver(1, &server);
-    assert_eq!(world::outcome(&server), "failed");
+    // The impostor answers each machine's pairing with a guess.
+    let guess = if b.code.starts_with('K') { "7777-7777" } else { "KKKK-KKKK" };
+    for n in 0..2 {
+        let host = w.host_waiting(n, wait);
+        w.deliver(n, &host);
+        world::until("this machine's pairing opened", || b.pairing(&w.url).ok().filter(|p| p.joiner_message.is_empty()));
+        let impostor = b.join_with(&w.url, guess, "studio");
+        assert_eq!(world::outcome(&host), "failed", "machine {n}: the guess is wrong");
+        assert!(impostor.join().unwrap().is_err());
+        assert!(b.pairing(&w.url).is_err(), "machine {n}: its pairing ended after the one guess");
+    }
+    // Delivered again, to each machine restarted: no second guess at either.
+    for n in 0..2 {
+        let restarted = w.host(n);
+        w.deliver(n, &restarted);
+        assert_eq!(world::outcome(&restarted), "seen");
+        assert!(b.pairing(&w.url).is_err(), "no pairing opened again");
+    }
     assert!(!w.listed().iter().any(|(id, _)| *id == b.id()));
 }

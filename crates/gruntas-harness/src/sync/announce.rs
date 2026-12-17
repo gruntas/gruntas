@@ -1051,8 +1051,10 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
         // An add's order (the onboarding-link spec, D7) is its own seal,
         // judged and run by `add_link`; the rest are host commands.
         let (orders, rest): (Vec<_>, Vec<_>) = put.commands.iter().cloned().partition(|d| super::add_link::is_order(d, &a.device, &a.keys, &a.chain));
-        if let (Some(i), Some(home), false) = (&o.introductions, &c.gruntas_home, orders.is_empty()) {
-            i.deliver_orders(orders, super::add_link::Adding { sessions: c.sessions.clone(), home: home.clone() });
+        match (&o.introductions, &c.gruntas_home) {
+            _ if orders.is_empty() => {}
+            (Some(i), Some(home)) => i.deliver_orders(orders, super::add_link::Adding { sessions: c.sessions.clone(), home: home.clone() }),
+            _ => eprintln!("gruntas: an add by link you approved reached this machine, which does not add machines; another of yours will"),
         }
         if !rest.is_empty() {
             Commands::take(commands, c, &a, &record.name, rest);
