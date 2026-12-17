@@ -477,7 +477,8 @@ test("B09: pairing publishes the restore blob; a browser with the synced passkey
     const me = puts.at(-1).headers["x-krowk-device"];
     const kept = await keyless(info, "GET", `/v1/browser_blobs/${credential}`);
     assert.match(kept.json.browser_blob.sealed, /^01[0-9a-f]+$/, "sealed, its format byte first");
-    for (const word of [info.user, "@"]) assert.ok(!kept.json.browser_blob.sealed.includes(Buffer.from(word).toString("hex")), "nothing in the clear");
+    const person = JSON.parse(await keysTab.evaluate(() => localStorage.getItem("gruntas-browser-person")));
+    for (const word of [info.user, person.account]) assert.ok(!kept.json.browser_blob.sealed.includes(Buffer.from(word).toString("hex")), `nothing in the clear: ${word}`);
     await evidence(keysTab, "restore-1-paired", [`message: ${await keysTab.textContent("#message")}`, `blob PUTs: ${JSON.stringify(puts.map((x) => `${x.method} ${new URL(x.url).pathname} ${x.status}`))}`, `kept: ${kept.json.browser_blob.sealed.length / 2} sealed bytes under ${credential}`]);
 
     // A fresh browser: the key origin's storage gone and its worker with it; the passkey, synced, stays.
