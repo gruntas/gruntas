@@ -410,6 +410,10 @@ The recipients are every `Kind::Device` on the opener's verified chain but itsel
 
 No API key, user key or vendor credential crosses the channel: B's key comes from the registry to B's signed read, and the user key only wrapped to B. A drop before step 4's post leaves B unlisted holding nothing; after it, listed holding nothing; a re-run completes it. The registry sees the entry, the wrap, a keyless sign-in approved by A's device and collected by B's, and no pairing rows. Way A trusts ssh: a host key accepted for a man in the middle adds the attacker's machine (threat-model.md).
 
+### Adding a machine by a link: the wire
+
+The onboarding-link spec's add link (D7, D21; `gruntas_core::add_link`, shapes and vectors in `crates/gruntas-core/tests/fixtures/add_link_wire.json`). B prints `https://gruntas.com/add#<route>-<code>-<key>`: `route` is 13 symbols of lowercase Crockford base32 (`0123456789abcdefghjkmnpqrstvwxyz`, 65 random bits B draws), `code` is B's pairing code above, lowercase, and `key` is SHA-256 over `"gruntas/add-link-key/v1" ‖ B's X25519 key (32) ‖ B's Ed25519 key (32)`, its first 10 bytes as 16 symbols of the same alphabet (80 bits), which the `AddMachine` act carries. A fragment is never sent to a server. The registry sees the route (B opens a keyless request by it, with its proposed name and OS and its keyless sign-in's code; a browser device fetches and claims it by it), B's mailbox slug (256 random bits, separate from the route, handed to B alone), and, after one browser device's claim routes the request to its person, which of the person's machines B is told about. It never sees the code or the key hash, so it can't run the pairing or pass another key off as B's. A browser's restore blob is opaque to it: kept by passkey credential id, sealed by the browser.
+
 ## Signed registry requests
 
 An API key says only which workspace, and which person, is asking; a CI job and every device hold the same kind of key. So every registry call that acts as a device is also signed by that device's Ed25519 signing key (`relay.md` → Why a signing key), which never leaves the machine. That turns the API key from a credential that can stand in for any device into one that says only who is asking. The calls are:
@@ -550,6 +554,7 @@ Every secret type in `krowk-client` — the account key, every user key generati
 
 ## Change log
 
+- **2026-12-17** — Onboarding B02 (D7, D11, D21, R-ONB2-18): adding a machine by a link — the fragment's route, code and key hash, and what the registry sees of the keyless request, its claim, the new machine's mailbox and the restore blob. No new construction.
 - **2026-12-15** — Onboarding A12 (D22, R-ONB2-22): a browser whose name reads like a listed device's is added with a number, `Chrome on macOS (2)`, rather than refused; the question shows that name, and the browser accepts its entry only under its own name or that name with a number. No change to a construction or a format.
 - **2026-12-14** — Fleet: reach FL25: host commands — `exec`, a single command a supervisor hands one of the person's machines, a machine's only like `run`, its `requestedBy` held to the sending device and its job named as a stored job; a browser can't send it at any `remote` level.
 - **2026-12-14** — Fleet reach FL23: a host's announcement may carry the hardware addresses that can wake it and its LAN subnets (sealed, never in a teammate's copy), and the `wake` command asks a machine on the same subnet to send the magic packet; no new construction.

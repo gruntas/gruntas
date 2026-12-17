@@ -35,6 +35,8 @@ mod moves;
 mod page;
 mod pairing_codes;
 mod pairing_requests;
+mod pairing_links;
+mod browser_blobs;
 mod pairings;
 mod invites;
 mod projects;
@@ -304,6 +306,9 @@ fn route(app: &Arc<App>, req: &mut Req) -> Resp {
         // for any key. Its device listing has no route left at all.
         ("POST", ["v1", "devices"]) | (_, ["v1", "device_approvals", ..]) => auth::require_key(req).map_or_else(|r| r, |_| sync::sync_reset()),
         (_, ["v1", "users", user, rest @ ..]) => users_route(a, req, &m, user, rest),
+        // The add link's keyless request, its claim, B's mailbox and the
+        // browser's restore blob (`pairing_links.rs`, `browser_blobs.rs`).
+        (_, ["v1", "pairing_links" | "pairing_mailboxes" | "browser_blobs", ..]) => pairing_links::route(a, req, &m, &segs[1..]).unwrap_or_else(no_such_endpoint),
         // A workspace's people list and cluster records (the clusters
         // spec, R-CLU-26), signed by a device: `clusters.rs`.
         (_, ["v1", "workspaces", ws, rest @ ..]) => projects::route(a, req, &m, ws, rest).unwrap_or_else(|| clusters::route(a, req, &m, ws, rest)),
