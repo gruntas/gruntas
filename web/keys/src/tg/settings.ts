@@ -129,7 +129,20 @@ export async function openSettings(d: SettingsDeps): Promise<void> {
   const sub = paired ? [`Paired ${paired}`, ...(key.length ? [" · ", ...key] : [])] : key.length ? ["Approval key ", mono(grouped(phone.fingerprint!))] : [];
 
   // ------------------------------------------------------- add a machine
-  const scanAdd = button("plain", [qrIcon(), "Scan a new machine's QR"], () => d.addMachine((line) => (said.textContent = line)), { id: "scan-add", arm: false });
+  // Its refusal said right under the button the person just tapped, at the foot of a long scroll, and brought into view.
+  const scanSaid = el("p", { cls: "problem", id: "scan-said" });
+  const scanAdd = button(
+    "plain",
+    [qrIcon(), "Scan a new machine's QR"],
+    () => {
+      scanSaid.textContent = "";
+      d.addMachine((line) => {
+        scanSaid.textContent = line;
+        scanSaid.scrollIntoView({ block: "nearest" });
+      });
+    },
+    { id: "scan-add", arm: false },
+  );
   scanAdd.classList.add("scan");
 
   d.root.replaceChildren(
@@ -150,6 +163,7 @@ export async function openSettings(d: SettingsDeps): Promise<void> {
         el("p", { cls: "footnote" }, "Your phone can only lower these. To raise one, run ", mono("gruntas remote"), " on that machine."),
         el("div", { cls: "device", id: "device" }, el("p", { cls: "text" }, phone.name), sub.length ? el("p", { cls: "detail", id: "fingerprint" }, ...sub) : null),
         scanAdd,
+        scanSaid,
       ),
     ),
   );

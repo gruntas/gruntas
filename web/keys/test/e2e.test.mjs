@@ -1221,6 +1221,14 @@ async function addRequest(info, name = "studio-mac") {
   return { route, code, keyHash, link: `https://gruntas.com/add#${route}-${code}-${keyHash}` };
 }
 
+/** Whether `selector` lies wholly within the viewport. */
+function onScreen(page, selector) {
+  return page.evaluate((sel) => {
+    const r = document.querySelector(sel)?.getBoundingClientRect();
+    return !!r && r.height > 0 && r.top >= 0 && r.bottom <= window.innerHeight && r.left >= 0 && r.right <= window.innerWidth;
+  }, selector);
+}
+
 /** Every request the Mini App sends the registry, with its answer's status once it comes. */
 function capture(s) {
   const sent = [];
@@ -1311,15 +1319,19 @@ test("B07: a scan of anything else is refused, with one line", async () => {
     ];
     for (const qr of scans) {
       s.tg.native.qr = qr;
-      await page.evaluate(() => (document.getElementById("settings-said").textContent = ""));
       const posted = s.tg.native.posted.length;
       await page.click("#scan-add");
-      await page.waitForFunction(() => document.getElementById("settings-said")?.textContent !== "", null, { timeout: 10000 });
-      assert.equal(await page.textContent("#settings-said"), "That QR isn't a new machine's add link, so nothing was opened.", qr);
+      await page.waitForFunction(() => document.getElementById("scan-said")?.textContent !== "", null, { timeout: 10000 });
+      assert.equal(await page.textContent("#scan-said"), "That QR isn't a new machine's add link, so nothing was opened.", qr);
+      // Seen where the person tapped: under the button, on screen, not at the top of the scroll.
+      assert.ok(await page.isVisible("#scan-said"), "the line shows");
+      assert.ok(await onScreen(page, "#scan-said"), "the line is in view");
+      assert.ok(await onScreen(page, "#scan-add"), "beside the button tapped");
+      assert.equal(await page.textContent("#settings-said"), "", "nothing said at the top");
       assert.equal(await page.locator('[data-screen="settings"]').count(), 1, "Settings stays");
       assert.deepEqual(s.tg.native.posted.slice(posted), ["web_app_open_scan_qr_popup", "web_app_close_scan_qr_popup"]);
     }
-    await evidence(page, "b07-scan-refused", [`scanned: ${scans.join(" | ")}`, `said: ${await page.textContent("#settings-said")}`]);
+    await evidence(page, "b07-scan-refused", [`scanned: ${scans.join(" | ")}`, `said (under the scan button, in view): ${await page.textContent("#scan-said")}`]);
     assert.ok(!sent.some((x) => x.url.includes("/pairing_links")), "nothing was fetched for a refused scan");
     assert.equal(await page.evaluate(() => window.pwned), undefined);
     assert.deepEqual(s.errors, []);
