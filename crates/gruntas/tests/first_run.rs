@@ -341,7 +341,7 @@ fn a_fresh_home_sets_up_locally_first_and_signs_in_last() {
     // D2: no question; the line says what is true (no sudo, no crontab here).
     says(&t, SERVER_ON);
     connects_claude(&mut t);
-    says(&t, "→ Sign in to see these from every machine:");
+    says(&t, "Sign in to see these from every machine:");
     signs_in(&r, &t);
     says(&t, "Signed in. 'first' is set up to sync.");
     assert!(b.keystore().device_list().unwrap().is_some_and(|c| c.devices().len() == 1), "registered on a list of one");
@@ -623,9 +623,9 @@ fn a_failed_sign_in_is_offered_again_and_nothing_after_it_is() {
     b.begun("{\"always_on_asked\": true}\n");
     b.claude_signed_in();
     let mut t = wide(b.command(&api, &[]));
-    says(&t, "→ Sign in to see these from every machine:");
+    says(&t, "Sign in to see these from every machine:");
     decides(&r, &t, "denial");
-    says(&t, "run gruntas setup again to retry");
+    says(&t, "To try again:");
     says(&t, "gruntas help --all");
     ends(&mut t);
     assert!(!t.text().contains("12 words"), "{:?}", t.text());
@@ -636,7 +636,7 @@ fn a_failed_sign_in_is_offered_again_and_nothing_after_it_is() {
     ends(&mut t);
     assert!(!t.text().contains("Sign in to see"), "{:?}", t.text());
     let mut t = wide(b.command(&api, &["setup"]));
-    says(&t, "→ Sign in to see these from every machine:");
+    says(&t, "Sign in to see these from every machine:");
     interrupts(&mut t);
 }
 
@@ -2703,8 +2703,8 @@ fn journey_ctrl_c_records_nothing() {
     b.claude_signed_in();
     let before = b.state();
     let mut t = wide(b.command(&api, &[]));
-    says(&t, "→ Sign in to see these from every machine:");
-    says(&t, "Waiting… (Ctrl-C to stop)");
+    says(&t, "Sign in to see these from every machine:");
+    says(&t, "Ctrl-C to stop");
     interrupts(&mut t);
     assert_eq!(b.state(), before, "nothing recorded");
     let shown = link_of(&t.text().replace("\r\n", "\n"));
@@ -2725,7 +2725,7 @@ fn journey_local_only_works() {
     // D2: no question; the server is installed, and the line says what is true.
     says(&t, SERVER_ON);
     connects_claude(&mut t);
-    says(&t, "→ Sign in to see these from every machine:");
+    says(&t, "Sign in to see these from every machine:");
     interrupts(&mut t);
     assert!(service_file(&b.root.join("home")).exists(), "the server is installed");
     assert_eq!(b.state()["always_on_asked"], true);
@@ -2733,7 +2733,7 @@ fn journey_local_only_works() {
 
     let mut t = wide(b.command(&api, &[]));
     says(&t, "Found on this machine");
-    says(&t, "→ Sign in to see these from every machine:");
+    says(&t, "Sign in to see these from every machine:");
     interrupts(&mut t);
     assert!(!t.text().contains("Keep this machine") && !t.text().contains("Connect which provider?"), "{:?}", t.text());
 }
@@ -2748,7 +2748,7 @@ fn a_home_begun_under_the_old_flow_resumes_where_it_was() {
     b.begun("{\"always_on_asked\": true, \"server_asked\": true, \"kit_offered\": false}\n");
     b.claude_signed_in();
     let mut t = wide(b.command(&api, &[]));
-    says(&t, "→ Sign in to see these from every machine:");
+    says(&t, "Sign in to see these from every machine:");
     interrupts(&mut t);
     assert!(!t.text().contains("Keep this machine") && !t.text().contains("Connect which provider?"), "{:?}", t.text());
 }
@@ -4213,7 +4213,7 @@ fn a15_a_join_with_a_code_says_whether_it_is_ready() {
     assert!(out.status.success(), "{}", said(&out));
     assert!(add.wait().unwrap().success(), "{:?}", drained.join());
     let text = String::from_utf8_lossy(&out.stdout).to_string();
-    assert_eq!(lines_from(&text, "Joined as", 3), ["✓ Joined as 'first'. It syncs in every workspace you're in.", "✓ Ready for work · Claude Code signed in", "! first can't fetch acme/app yet"]);
+    assert_eq!(lines_from(&text, "✓ Joined as", 3), ["✓ Joined as 'first'. It syncs in every workspace you're in.", "✓ Ready for work · Claude Code signed in", "! first can't fetch acme/app yet"]);
     // Nothing after the verdict to act on.
     assert!(!text.split("Ready for work").nth(1).unwrap_or_default().contains('→'), "{text}");
 }
