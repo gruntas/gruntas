@@ -31,8 +31,6 @@ fn owes(name: &str, rule: &str) -> bool {
 /// onboarding screens list (B12–B14) rewrites these screens in the
 /// language, and takes its lines out.
 const OWED_CLI: &[(&str, &str, &str)] = &[
-    ("budget-copy-prompt", "arrow", "onboarding B12–B14"),
-    ("budget-ssh", "arrow", "onboarding B12–B14"),
     ("not-visible-status", "word", "onboarding B12–B14"),
 ];
 

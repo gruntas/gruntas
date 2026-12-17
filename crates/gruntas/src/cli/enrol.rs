@@ -65,7 +65,7 @@ pub(super) fn run(ctx: &mut Ctx) -> Result<(), Error> {
     #[cfg(unix)]
     let ready = {
         let from = enrol::repositories(&mut stdin.lock());
-        let (_, mut server) = super::server_on::setup_lines(ctx, false);
+        let (_, mut server) = super::server_on::setup_lines(ctx, false).expect("unattended, it asks nothing to cancel");
         let ready = super::ready::here(ctx, from, began);
         // How to start it is the adding machine's to say, run from there.
         if ready.reason == "not_running" {
