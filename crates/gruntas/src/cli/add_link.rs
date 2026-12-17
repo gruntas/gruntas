@@ -229,6 +229,12 @@ pub(super) enum Outcome {
     /// Nobody added it in its ten minutes, or a step was withheld or
     /// failed: nothing is kept, and the code is spent.
     Expired,
+    /// A's reply was checked (the person approved), and this machine was
+    /// never added: nothing is kept, and the code is spent.
+    NotAdded,
+    /// The key was bound to this device, and its sign-in could not be kept
+    /// on this machine's disk: the user key is forgotten.
+    Unkept,
     /// Still waiting, now for the server: `limit` passed, or none of the
     /// person's machines is online.
     Waiting,
@@ -363,7 +369,7 @@ fn join(ctx: &mut Ctx, w: &mut Wait, open: &Pairing, user_id: &str, said: &mut d
     let until = Instant::now() + within;
     let timing = pairing_join::Timing { poll: poll(ctx, 1).min(Duration::from_millis(500)), wait: within, posted: within.min(Duration::from_secs(60)) };
     let from = clean(&open.initiator_device.name, 24);
-    let (joined, keyed) = {
+    let (joined, keyed, approved, bound) = {
         // "Approved" only once A's reply proves it holds the code (D18).
         let mut approved = || said(&mut *ctx, Said::Adding(from.clone()));
         let mailbox = LinkMailbox { keyless: Client::new(&api, "").signed_by(shared.clone()), api: api.clone(), slug: w.mailbox.clone(), sign_in: w.sign_in.clone(), user_id: user_id.to_string(), signer: shared, until, approved: RefCell::new(Some(&mut approved)), granted: RefCell::new(None), keyed: RefCell::new(None), claimed: Cell::new(false), kept: Cell::new(false) };
@@ -371,7 +377,9 @@ fn join(ctx: &mut Ctx, w: &mut Wait, open: &Pairing, user_id: &str, said: &mut d
         // Signed in only once this device is claimed on the list and its
         // credentials kept: a join that fails before that wrote nothing.
         let kept = mailbox.kept.get();
-        (joined, mailbox.keyed.into_inner().filter(|_| kept))
+        // Approved: told, A's reply checked. Bound: the key is this device's.
+        let (approved, bound) = (mailbox.approved.borrow().is_none(), mailbox.claimed.get());
+        (joined, mailbox.keyed.into_inner().filter(|_| kept), approved, bound)
     };
     clear(ctx);
     match (joined, keyed) {
@@ -381,6 +389,9 @@ fn join(ctx: &mut Ctx, w: &mut Wait, open: &Pairing, user_id: &str, said: &mut d
             let name = clean(&j.name, 24);
             Outcome::Joined { account: account(&key.email, &key.workspace_name, &name), name, from: a_device }
         }
+        // Bound and not kept: the disk, not the person, said no.
+        _ if bound => Outcome::Unkept,
+        _ if approved => Outcome::NotAdded,
         (Err(JoinFailed::NotAdded), _) | (Err(JoinFailed::CodeUsedUp), _) | (Ok(_), None) => Outcome::Expired,
     }
 }
@@ -648,6 +659,14 @@ pub(super) fn step(ctx: &mut Ctx, person: bool) -> Ended {
         }
         Outcome::Expired => {
             out(ctx, &[format!("{} Nobody approved it in 10 minutes. Start again:", Glyph::Fail.paint(colour)), "    gruntas setup".into()]);
+            Ended::Said
+        }
+        Outcome::NotAdded => {
+            out(ctx, &[format!("{} Approved, but this machine was not added. Start again:", Glyph::Fail.paint(colour)), "    gruntas setup".into()]);
+            Ended::Said
+        }
+        Outcome::Unkept => {
+            out(ctx, &[format!("{} Added, but this machine could not keep its sign-in. Start again:", Glyph::Fail.paint(colour)), "    gruntas setup".into()]);
             Ended::Said
         }
         Outcome::Waiting => Ended::Said,

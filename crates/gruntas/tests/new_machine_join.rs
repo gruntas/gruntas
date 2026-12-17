@@ -444,11 +444,16 @@ fn b11_hostile_withheld_request_order_or_chain() {
         shift.store(0, Ordering::SeqCst);
         let text = plain(&t.text());
         assert_eq!(status.code(), Some(3), "{text}");
-        assert!(text.contains("✗ Nobody approved it in 10 minutes. Start again:\n    gruntas setup"), "{text}");
         assert!(!text.contains("joined"), "{text}");
         // D18: ✓ only once true. Before A's reply is authenticated, B says
-        // nobody approved anything.
-        if how != Some(A::NoChain) {
+        // nobody approved anything; after it, that it was approved and not
+        // added, never that nobody approved it.
+        if how == Some(A::NoChain) {
+            assert!(text.contains("✓ Approved. 'laptop' is adding this machine…"), "{text}");
+            assert!(text.contains("✗ Approved, but this machine was not added. Start again:\n    gruntas setup"), "{text}");
+            assert!(!text.contains("Nobody approved"), "{text}");
+        } else {
+            assert!(text.contains("✗ Nobody approved it in 10 minutes. Start again:\n    gruntas setup"), "{text}");
             assert!(!text.contains("Approved"), "{text}");
         }
         assert!(b.keys().user_keys().unwrap().is_none(), "nothing kept");
@@ -568,8 +573,8 @@ fn b11_hostile_sign_in_approved_entry_never_listed() {
     let status = t.wait(WAIT).unwrap_or_else(|| panic!("B never gave up:\n{}", t.text()));
     let text = plain(&t.text());
     assert_eq!(status.code(), Some(3), "{text}");
-    assert!(text.contains("✗ Nobody approved it in 10 minutes. Start again:\n    gruntas setup"), "{text}");
-    assert!(!text.contains("joined"), "{text}");
+    assert!(text.contains("✗ Approved, but this machine was not added. Start again:\n    gruntas setup"), "{text}");
+    assert!(!text.contains("joined") && !text.contains("Nobody approved"), "{text}");
     assert!(!b.signed_in(), "no credentials kept for a key never bound to B");
     assert!(b.keys().user_keys().unwrap().is_none(), "the user key forgotten");
 }
@@ -597,6 +602,30 @@ fn b04_a_stalling_join_ends_with_the_codes_life() {
     assert!(took < Duration::from_millis(5500), "B waited {took:?} past the code's life:\n{text}");
     assert!(text.contains("✗ Nobody approved it in 10 minutes. Start again:\n    gruntas setup"), "{text}");
     assert!(b.keys().user_keys().unwrap().is_none() && !b.signed_in(), "nothing kept");
+}
+
+/// The key bound to B, and its sign-in not kept on B's disk (the
+/// credentials file can't be written): B says so, not that nobody approved
+/// it, and keeps no user key.
+#[test]
+fn b04_a_sign_in_that_cannot_be_kept_is_said() {
+    let (_r, api, _) = registry();
+    let b = Home::new("unkept");
+    let p = person(&b.root, &api, true);
+    let mut setup = b.setup(&api);
+    setup.env("GRUNTAS_TEST_ADD_LINK_SECS", "5");
+    let mut t = pty::Pty::spawn(setup, 100, 40);
+    let link = link_on(&t);
+    // A directory where the credentials go: every write of them fails.
+    std::fs::create_dir_all(b.home().join(".gruntas/credentials.json/x")).unwrap();
+    adds(&p, &api, &link, &b.home(), A::Adds);
+    let status = t.wait(WAIT).unwrap_or_else(|| panic!("B never gave up:\n{}", t.text()));
+    let text = plain(&t.text());
+    assert_eq!(status.code(), Some(3), "{text}");
+    assert!(text.contains("✗ Added, but this machine could not keep its sign-in. Start again:\n    gruntas setup"), "{text}");
+    assert!(!text.contains("joined") && !text.contains("Nobody approved"), "{text}");
+    assert!(b.keys().user_keys().unwrap().is_none(), "the user key forgotten");
+    assert!(!b.home().join(".gruntas/add-link.json").exists(), "the spent wait is gone");
 }
 
 /// D14, D21, R-ONB2-19: a claim first seen after B's own ten minutes (the
