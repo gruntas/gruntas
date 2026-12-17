@@ -223,14 +223,31 @@ impl World {
         self.publish(n, &Record { pins: Vec::new(), locks: vec![lock] }, &chain, &keys);
     }
 
-    /// `gruntas config set join code` (`on`) or `link` at machine `n`'s
-    /// terminal, as it keeps what it took under `home`: whether lock mode
-    /// is on there after.
-    pub fn set_join(&self, n: usize, home: &std::path::Path, on: bool) -> bool {
-        let (chain, keys) = self.list();
-        let api = self.machines[n].client(&self.url);
-        let w = add_link::Writer { api: &api, person: &self.person, keys: &keys, chain: &chain, device: self.machines[n].id(), signing: &self.machines[n].sk() };
-        add_link::set_lock_mode(&w, home, on, AtTerminal::confirm(true, true, false).unwrap()).unwrap()
+    /// A real `gruntas <args>` run as machine `n`: its home, its key, and
+    /// the list and the person's keys as the machines hold them now, with
+    /// nothing else of this machine's (no harness marker, no `CI`). Run on
+    /// a pty, it is a person at that machine's terminal.
+    pub fn gruntas_on(&self, n: usize, args: &[&str]) -> std::process::Command {
+        let store = Keystore::new(&self.homes[n]);
+        {
+            let l = self.list.lock().unwrap();
+            store.save_user_keys(&UserKeys::new(l.2.clone(), self.links.lock().unwrap().clone()).unwrap()).unwrap();
+            store.save_device_list(&l.1).unwrap();
+        }
+        let home = self.homes[n].parent().unwrap();
+        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_gruntas"));
+        c.args(args)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", home)
+            .env("TERM", "xterm-256color")
+            .env("NO_COLOR", "1")
+            .env("GRUNTAS_NO_UPDATE_CHECK", "1")
+            .env("GRUNTAS_API_URL", &self.url)
+            .env("GRUNTAS_TOKEN", &self.machines[n].key)
+            .env("GRUNTAS_DEVICE_NAME", ["laptop", "server"][n])
+            .current_dir(home);
+        c
     }
 
     /// Machine `n` carries `removed`'s open locks, as `gruntas machines

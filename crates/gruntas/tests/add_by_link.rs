@@ -593,6 +593,66 @@ fn b10_an_unattended_agent_gets_the_link() {
     assert!(b.signed_in(), "B collected its own sign-in");
 }
 
+/// `gruntas config set join <args>` at machine `n`'s terminal, a pty, as
+/// the person (or with `agent`, a harness's process on it): whether it
+/// succeeded, and the screen as the person reads it.
+fn b10_join_at_terminal(w: &world::World, n: usize, args: &[&str], agent: bool) -> (bool, String) {
+    let mut c = w.gruntas_on(n, &[&["config", "set", "join"][..], args].concat());
+    if agent {
+        c.env("CLAUDECODE", "1");
+    }
+    let mut t = pty::Pty::spawn(c, 100, 40);
+    let status = t.wait(world::WAIT).unwrap_or_else(|| panic!("`config set join` never ended:\n{}", t.text()));
+    (status.success(), t.text().replace("\r\n", "\n"))
+}
+
+/// D9, D13 through the command: `gruntas config set join code` at a
+/// person's terminal turns lock mode on, kept on that machine's disk, and
+/// `link` lifts it, each in its own screen; an agent holding the terminal
+/// is refused and nothing is signed; `--json` answers in its schema.
+#[test]
+fn b10_lock_mode_is_set_and_lifted_at_a_terminal_through_the_command() {
+    let w = world::World::new(world::Pinned::Yes);
+    let kept = || add_link::Kept::read(&w.adding(1).home).unwrap().locks.on();
+    // An agent with a terminal: refused, nothing kept or published.
+    let (ok, refused) = b10_join_at_terminal(&w, 1, &["code"], true);
+    assert!(!ok && refused.contains("How machines join is set at a terminal only"), "{refused}");
+    assert!(!kept() && !w.locked_afresh(), "nothing signed");
+    world::golden("config-join-refused", &refused);
+    // The person: on, kept here and published.
+    let (ok, locked) = b10_join_at_terminal(&w, 1, &["code"], false);
+    assert!(ok, "{locked}");
+    assert!(kept() && w.locked_afresh(), "kept here, and read afresh: {locked}");
+    world::golden("config-join-locked", &locked);
+    // And off.
+    let (ok, lifted) = b10_join_at_terminal(&w, 1, &["link"], false);
+    assert!(ok, "{lifted}");
+    assert!(!kept() && !w.locked_afresh(), "{lifted}");
+    world::golden("config-join-lifted", &lifted);
+    // --json: every field and no other, for each value.
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    #[allow(dead_code)]
+    struct Envelope {
+        ok: bool,
+        data: JoinMode,
+        summary: String,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct JoinMode {
+        join: String,
+        locked: bool,
+    }
+    for (value, locked) in [("code", true), ("link", false)] {
+        let (ok, said) = b10_join_at_terminal(&w, 1, &[value, "--json"], false);
+        assert!(ok, "{said}");
+        let e: Envelope = serde_json::from_str(said.trim()).unwrap_or_else(|err| panic!("{err}: {said}"));
+        assert_eq!((e.data.join.as_str(), e.data.locked), (value, locked), "{said}");
+        assert_eq!(kept(), locked);
+    }
+}
+
 /// D9, D13: `gruntas config set join code` is refused off a terminal; at
 /// one it turns lock mode on (`Locks::lock`), kept on the machine's disk
 /// before it is published, and back off (`Locks::unlock`); under it an
@@ -612,7 +672,7 @@ fn b10_lock_mode_is_set_at_a_terminal_and_refuses_approvals() {
         assert!(said.contains(&format!("gruntas config set join {value}")), "{said}");
     }
     // At the server's terminal: on, kept, and every machine refuses.
-    assert!(w.set_join(1, &w.adding(1).home, true));
+    assert!(b10_join_at_terminal(&w, 1, &["code"], false).0);
     assert!(add_link::Kept::read(&w.adding(1).home).unwrap().locks.on(), "kept on the machine that set it");
     let host = w.host(0);
     let b = w.new_machine("studio", "macOS");
@@ -624,7 +684,7 @@ fn b10_lock_mode_is_set_at_a_terminal_and_refuses_approvals() {
     assert!(!line.contains('\n') && line.contains("code"), "one line, naming the way in: {line}");
     assert!(!w.listed().iter().any(|(id, _)| *id == b.id()), "nothing added");
     // Off again, at the same terminal: the next approval adds.
-    assert!(!w.set_join(1, &w.adding(1).home, false));
+    assert!(b10_join_at_terminal(&w, 1, &["link"], false).0);
     let b = w.new_machine("studio", "macOS");
     let joining = b.join(&w.url);
     let act = w.approve(&b);
@@ -633,7 +693,7 @@ fn b10_lock_mode_is_set_at_a_terminal_and_refuses_approvals() {
     assert_eq!(world::outcome_of(&host, &ids[0]), "added");
     joining.join().unwrap().unwrap();
     // On again; the laptop, which never read it, removes the server.
-    assert!(w.set_join(1, &w.adding(1).home, true));
+    assert!(b10_join_at_terminal(&w, 1, &["code"], false).0);
     let fresh = std::env::temp_dir().join(format!("b10-remover-{}-{}", std::process::id(), world::uuid()));
     std::fs::create_dir_all(&fresh).unwrap();
     w.carry(0, &fresh, w.machines[1].id());
