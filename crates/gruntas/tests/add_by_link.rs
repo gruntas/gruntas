@@ -653,6 +653,37 @@ fn b10_lock_mode_is_set_and_lifted_at_a_terminal_through_the_command() {
     }
 }
 
+/// The security review of B10: `config set join` rewrites the kept file
+/// under the lock the server's `judge` and `learn` hold, so the two never
+/// interleave. While the lock is held (here, as the server holds it), the
+/// command waits; a write the holder makes meanwhile (a floor raised) is
+/// still there after the command's own, and so is the command's lock.
+#[test]
+fn b10_config_set_join_waits_for_the_servers_write_of_the_kept_file() {
+    let w = world::World::new(world::Pinned::Yes);
+    let home = w.adding(1).home;
+    let held = add_link::Kept::hold(&home).unwrap();
+    let c = w.gruntas_on(1, &["config", "set", "join", "code"]);
+    let command = std::thread::spawn(move || {
+        let mut t = pty::Pty::spawn(c, 100, 40);
+        let status = t.wait(world::WAIT);
+        (status.is_some_and(|s| s.success()), t.text())
+    });
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    assert!(!command.is_finished(), "the command waits for the lock");
+    assert!(!add_link::Kept::read(&home).unwrap().locks.on(), "and has written nothing");
+    // The server's write, made under the lock.
+    let mut kept = add_link::Kept::read(&home).unwrap();
+    kept.approval_keys = 99;
+    kept.write(&home).unwrap();
+    drop(held);
+    let (ok, said) = command.join().unwrap();
+    assert!(ok, "{said}");
+    let kept = add_link::Kept::read(&home).unwrap();
+    assert!(kept.locks.on(), "the command's lock is kept");
+    assert_eq!(kept.approval_keys, 99, "the server's write is not undone");
+}
+
 /// D9, D13: `gruntas config set join code` is refused off a terminal; at
 /// one it turns lock mode on (`Locks::lock`), kept on the machine's disk
 /// before it is published, and back off (`Locks::unlock`); under it an

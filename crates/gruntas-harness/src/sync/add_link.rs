@@ -75,6 +75,13 @@ pub const FILE: &str = "add-machine.json";
 /// nothing taken and no lock.
 pub const WRITTEN: &str = "add-machine.written";
 
+/// Beside `FILE`: the lock every read, change and write of it holds, the
+/// server's (`judge`, `learn`) and the CLI's (`gruntas config set join`,
+/// `gruntas machines remove`) alike, so neither writes back a copy it read
+/// before the other's write: a lock taken, a request taken or a floor
+/// raised is never undone on disk.
+pub const LOCK: &str = "add-machine.lock";
+
 /// How many order ids taken up are remembered in memory; the requests
 /// taken are remembered on disk (`Seen`).
 const KEEP: usize = 256;
@@ -125,6 +132,20 @@ impl Kept {
         }
     }
 
+    /// `LOCK`, held until the guard drops (or the process ends): taken
+    /// before `read`, kept past `write`. One process takes it once at a
+    /// time; a second taker, in this process or another, waits.
+    pub fn hold(home: &Path) -> Result<Held, String> {
+        let path = home.join(LOCK);
+        let mut open = std::fs::OpenOptions::new();
+        open.create(true).truncate(false).write(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
+        let f = open.open(&path).map_err(|e| format!("{} could not be opened: {e}", path.display()))?;
+        f.lock().map_err(|e| format!("{} could not be locked: {e}", path.display()))?;
+        Ok(Held(f))
+    }
+
     /// Written and synced to disk; `WRITTEN` first, the first time.
     pub fn write(&self, home: &Path) -> Result<(), String> {
         if !home.join(WRITTEN).exists() {
@@ -134,6 +155,9 @@ impl Kept {
         crate::daemon::registry::write_private_synced(home, FILE, &bytes).map_err(|e| format!("{FILE} could not be written: {e}"))
     }
 }
+
+/// `Kept::hold`'s guard: `LOCK` is let go when it drops.
+pub struct Held(#[allow(dead_code)] std::fs::File);
 
 /// The adds by link this host took up, in memory.
 #[derive(Default)]
@@ -490,6 +514,7 @@ impl Introductions {
 /// written whatever `f` decided, and how that went is returned with it.
 /// An error is an add that cannot be judged yet.
 fn judge<R>(i: &Introducer, person: &str, at: &Adding, f: impl FnOnce(&Machine<'_>, &mut Seen) -> R) -> Result<(R, Result<(), String>), String> {
+    let _held = Kept::hold(&at.home)?;
     let mut kept = Kept::read(&at.home)?;
     let keys = match take(i, person, &mut kept) {
         Ok(k) => k,
@@ -516,6 +541,7 @@ fn judge<R>(i: &Introducer, person: &str, at: &Adding, f: impl FnOnce(&Machine<'
 /// raised, lock records taken into lock mode, and kept on disk. A lock set
 /// is so held before any add the registry could push past it.
 pub fn learn(i: &Introducer, person: &str, at: &Adding) -> Result<(), String> {
+    let _held = Kept::hold(&at.home)?;
     let mut kept = Kept::read(&at.home)?;
     let read = take(i, person, &mut kept);
     // This machine's pins from a browser's pairing the record lacks, so
@@ -667,7 +693,8 @@ pub struct Writer<'a> {
 
 /// The person's lock records as this machine holds them under `home`:
 /// the record the registry serves merged into what it kept, and taken into
-/// lock mode. A record that can't be read takes nothing away.
+/// lock mode. A record that can't be read takes nothing away. The caller
+/// holds `LOCK` from here to the write.
 fn held_locks(w: &Writer<'_>, home: &Path) -> Result<Kept, String> {
     let mut kept = Kept::read(home)?;
     let served = read_record(w.api, w.person, w.keys)?;
@@ -695,6 +722,7 @@ fn keep_and_publish(w: &Writer<'_>, home: &Path, mut kept: Kept, add: Record) ->
 /// lock held open, then signed, kept and published. Whether lock mode is on
 /// here after.
 pub fn set_lock_mode(w: &Writer<'_>, home: &Path, on: bool, person_at: AtTerminal) -> Result<bool, String> {
+    let _held = Kept::hold(home)?;
     let kept = held_locks(w, home)?;
     let now = jiff::Timestamp::now();
     let signed = if on { vec![kept.locks.lock(w.person, now, &w.device, w.signing, person_at)?] } else { kept.locks.unlock(w.person, now, &w.device, w.signing, person_at)? };
@@ -707,6 +735,7 @@ pub fn set_lock_mode(w: &Writer<'_>, home: &Path, on: bool, person_at: AtTermina
 /// first, so a lock this machine never saw is carried too, and machines
 /// that never read it hold it once `removed` is off the list.
 pub fn carry_locks(w: &Writer<'_>, home: &Path, removed: &DeviceId) -> Result<(), String> {
+    let _held = Kept::hold(home)?;
     let kept = held_locks(w, home)?;
     let Some(carried) = kept.locks.carry(w.person, removed, jiff::Timestamp::now(), &w.device, w.signing)? else { return Ok(()) };
     keep_and_publish(w, home, kept, Record { pins: Vec::new(), locks: vec![carried] }).map(|_| ())
