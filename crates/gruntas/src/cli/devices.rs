@@ -171,7 +171,11 @@ fn carry_locks(ctx: &mut Ctx, me: &super::chain::Me, v: &super::chain::Verified,
         targets.iter().try_for_each(|t| gruntas_harness::sync::add_link::carry_locks(&w, &home, &t.id()))
     })();
     if let Err(e) = carried {
-        let _ = writeln!(ctx.io.stderr, "! Lock mode the removed machine set may not hold on your other machines: {}", printable(&e));
+        // Lock mode may have lapsed with the removed machine: its one way
+        // back, from a terminal here.
+        let mut lines = vec![format!("{} Lock mode the removed machine set may not hold on your other machines: {}", crate::output::ui::Glyph::Warn.paint(ctx.colour), printable(&e))];
+        lines.extend(crate::output::ui::hint_lines(ctx.colour, "To turn it on again, in a terminal here", "gruntas config set join code"));
+        let _ = writeln!(ctx.io.stderr, "{}", lines.join("\n"));
     }
 }
 

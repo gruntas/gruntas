@@ -200,8 +200,12 @@ fn interrupted() -> bool {
 /// window closes. B's wait, which ends at any failure, is
 /// `gruntas_client::pairing_join`'s.
 fn wait_for(client: &Client, id: &str, field: Field, failed: &dyn Fn(Option<Error>) -> Error) -> Result<Vec<u8>, Error> {
+    wait_until(client, id, field, failed, Instant::now() + WAIT)
+}
+
+/// `wait_for`, until `deadline`.
+fn wait_until(client: &Client, id: &str, field: Field, failed: &dyn Fn(Option<Error>) -> Error, deadline: Instant) -> Result<Vec<u8>, Error> {
     let _waited = super::journey::waiting();
-    let deadline = Instant::now() + WAIT;
     loop {
         let p = match client.show_pairing(id) {
             Ok(p) => p,
@@ -234,15 +238,19 @@ const ADD_OFF_TERMINAL: (&str, &str) = ("gruntas machines add", "It hands your k
 /// the pairing and fails `pairing_unconfirmed`, the machine listed. A
 /// pairing that ends before the reply posts nothing.
 pub(super) fn add(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
+    let mut typed = None;
     match args {
         [] => {}
+        // The code a new machine shows, as it shows it (D13, D21): A's side
+        // of the pairing with it, from a terminal here.
+        [code] if shown_code(code) => typed = PairingCode::parse(code),
         #[cfg(unix)]
         [host] => return super::way_a::add(ctx, host),
         #[cfg(not(unix))]
         [_] => return Err(Problem::new("unsupported_os", "gruntas machines add <host> runs on Linux and macOS").why("On Windows, run it in WSL").into()),
         _ => return Err(Problem::new("bad_argument", "gruntas machines add takes one host at most").why("With a host it adds the machine there over ssh, with none it shows a code").into()),
     }
-    let Added { name, os, next, .. } = add_with(ctx, None)?;
+    let Added { name, os, next, .. } = add_by(ctx, None, typed)?;
     let seq = next.head().seq;
     let summary = format!("Added. '{name}' ({os}) syncs in every workspace you're a member of.");
     if ctx.format == Format::Human {
@@ -278,9 +286,30 @@ pub(super) struct Added {
     pub next: Chain,
 }
 
+/// A code as a new machine shows it, `K7QF-9M3X`: upper case, its dash in
+/// the middle. Anything else is an address, so a host of eight letters is
+/// never read as a code.
+pub(super) fn shown_code(s: &str) -> bool {
+    s.len() == 9 && s.as_bytes()[4] == b'-' && s.bytes().all(|b| b == b'-' || b.is_ascii_uppercase() || b.is_ascii_digit()) && PairingCode::parse(s).is_some()
+}
+
 /// `devices add`, or with `tg` `gruntas telegram`'s pairing: see `add`.
 pub(super) fn add_with(ctx: &mut Ctx, tg: Option<&Telegram>) -> Result<Added, Error> {
+    add_by(ctx, tg, None)
+}
+
+/// `add_with`, or with `typed` A's side run with the code the new machine
+/// shows (`gruntas machines add <code>`): typed by the person at this
+/// terminal, never an agent's (D21), so an agent holding a terminal is
+/// refused too.
+fn add_by(ctx: &mut Ctx, tg: Option<&Telegram>, typed: Option<PairingCode>) -> Result<Added, Error> {
     let (what, why) = if tg.is_some() { TELEGRAM_OFF_TERMINAL } else { ADD_OFF_TERMINAL };
+    if typed.is_some() {
+        let person = unattended(ctx) || super::origin::of(ctx) == super::origin::Origin::Person;
+        if !person {
+            return Err(Problem::new("needs_a_person", "A code is typed by you, at a terminal").why("The new machine shows it for you alone").fix("In a terminal here, run", "gruntas machines add <code>").into());
+        }
+    }
     need_person(ctx, off_terminal(what, why))?;
     // ^C from here on ends the pairing rather than leaving it open.
     let interrupts = Interrupts::catch();
@@ -302,7 +331,12 @@ pub(super) fn add_with(ctx: &mut Ctx, tg: Option<&Telegram>) -> Result<Added, Er
 
     let verified = client.verify_key()?;
     let (user, account) = (verified.user_id, verified.email);
-    let a = PairA::new(PeerKind::SamePersonDevice, user.clone(), device.id()).map_err(|e| fail("pairing_failed", e.0))?;
+    let is_typed = typed.is_some();
+    let a = match typed {
+        Some(code) => PairA::typed(user.clone(), device.id(), code),
+        None => PairA::new(PeerKind::SamePersonDevice, user.clone(), device.id()),
+    }
+    .map_err(|e| fail("pairing_failed", e.0))?;
     let opened = match tg {
         Some(t) => client.open_telegram_pairing(&t.session, &t.taken)?,
         None => client.open_pairing()?,
@@ -310,7 +344,7 @@ pub(super) fn add_with(ctx: &mut Ctx, tg: Option<&Telegram>) -> Result<Added, Er
     let id = opened.id.clone();
     // Up to the reply, anything that goes wrong ends the pairing on the
     // registry too, so the new machine hears it at once, and adds nothing.
-    let sealed = match seal_reply(ctx, &client, &id, a, (&chain, served_entries), (&keys, &account), (&device, &signing), tg) {
+    let sealed = match seal_reply(ctx, &client, &id, a, (&chain, served_entries), (&keys, &account), (&device, &signing), tg, is_typed) {
         Ok(sealed) => sealed,
         Err(e) => {
             let _ = client.end_pairing();
@@ -345,7 +379,7 @@ pub(super) fn add_with(ctx: &mut Ctx, tg: Option<&Telegram>) -> Result<Added, Er
     }
     store.save_device_list(&sealed.entries).map_err(|e| fail("sync_setup_failed", e))?;
     if let Ok(paired) = &acked {
-        keep_approver_pin(ctx, &user, &device, &signing, paired, &name);
+        let _ = keep_approver_pin(ctx, &user, &device, &signing, paired, &name);
         // The pin travels to the person's other machines now (D9); one
         // that can't be published yet is published by this machine's host
         // at its next refresh (`add_link::learn`), and counts here meanwhile.
@@ -358,7 +392,58 @@ pub(super) fn add_with(ctx: &mut Ctx, tg: Option<&Telegram>) -> Result<Added, Er
     Ok(Added { client, pairing: id, user, device: sealed.device, name, os, next: sealed.next })
 }
 
-/// A browser this machine paired, that carried its approval key in the
+/// A first-ever machine's pairing of the browser that signed it in (the
+/// onboarding-link spec, D12): registered as the first machine, it opens
+/// today's pairing on its key and runs A's side under its own add link's
+/// code, which only the browser that read the link's fragment holds, so the
+/// code is the consent and nothing is asked. Only a browser is added
+/// (`PairA::first_browser`), and the approval key its pairing carries is
+/// pinned here at once, with the pairing as its witness (D9: the first
+/// browser is pinned automatically). The browser's messages are waited for
+/// until `until`, the end of the code's life. Answers the client's name as
+/// the list shows it, and whether its approval key was kept.
+pub(super) fn first_browser(ctx: &mut Ctx, token: &str, code: &str, until: Instant) -> Result<(String, bool), Error> {
+    let code = PairingCode::parse(code).ok_or_else(|| fail("pairing_failed", "the kept code does not read"))?;
+    let store = keystore(ctx)?;
+    let device = store.device().map_err(|e| fail("sync_setup_failed", e))?.ok_or_else(set_up_first)?;
+    let (signing, shared) = signer(&store, &device)?;
+    let client = Client::new(&gruntas_api::base_url_for(ctx.f.dev, ctx.io.env), token).signed_by(shared);
+    let (served_entries, chain, keys) = current_list(&store, &client, &device)?;
+    // Only a first machine: a list with any other device on it was not
+    // started here, and its browsers are added at a terminal.
+    if chain.devices().iter().any(|d| d.id() != device.id() && d.kind != Kind::Recovery) {
+        return Err(fail("pairing_failed", "this machine is not the only one on the list"));
+    }
+    let verified = client.verify_key()?;
+    let (user, account) = (verified.user_id, verified.email);
+    let a = PairA::first_browser(user.clone(), device.id(), code).map_err(|e| fail("pairing_failed", e.0))?;
+    let opened = client.open_pairing()?;
+    let id = opened.id.clone();
+    let sealed = match exchange(ctx, &client, &id, a, (&chain, served_entries), (&keys, &account), (&device, &signing), until, false, &mut |_, _, _, _| Ok(())) {
+        Ok(sealed) => sealed,
+        Err(e) => {
+            let _ = client.end_pairing();
+            return Err(e);
+        }
+    };
+    let acked = wait_until(&client, &id, Field::JoinerAck, &a_failed, until.max(Instant::now() + Duration::from_secs(60))).and_then(|ack| sealed.await_ack.receive_ack(&ack).map_err(|_| a_failed(None)));
+    if acked.is_err() {
+        let _ = client.end_pairing();
+    }
+    // Listed whether or not it acknowledged: the reply carried the user key.
+    post_add(&client, &sealed.batch)?;
+    store.save_device_list(&sealed.entries).map_err(|e| fail("sync_setup_failed", e))?;
+    let paired = acked?;
+    let name = sealed.name.clone();
+    let kept = keep_approver_pin(ctx, &user, &device, &signing, &paired, &name);
+    #[cfg(all(feature = "harness", unix))]
+    if let Ok(home) = gruntas_api::home::get() {
+        let w = gruntas_harness::sync::add_link::Writer { api: &client, person: &user, keys: &keys, chain: &sealed.next, device: device.id(), signing: &signing };
+        let _ = gruntas_harness::sync::add_link::publish_own(&w, &home);
+    }
+    Ok((name, kept))
+}
+
 /// pairing (onboarding spec D9): the key pinned, signed by this machine
 /// with the pairing as its witness, and kept in the global config
 /// (`add_machine::SIGNED_PINS_KEY`) beside the pins kept, replacing an
@@ -367,9 +452,9 @@ pub(super) fn add_with(ctx: &mut Ctx, tg: Option<&Telegram>) -> Result<Added, Er
 /// a pin that can't be kept is said, and the pairing stands. Pins kept that
 /// don't read are left as they are, never written over. `name` is the
 /// client's, as the list now shows it.
-fn keep_approver_pin(ctx: &mut Ctx, user: &str, device: &DeviceKey, signing: &SigningKey, paired: &pairing::Paired, name: &str) {
+fn keep_approver_pin(ctx: &mut Ctx, user: &str, device: &DeviceKey, signing: &SigningKey, paired: &pairing::Paired, name: &str) -> bool {
     use gruntas_client::add_machine::{self, Pin, PinWitness, SIGNED_PINS_KEY};
-    let (Some(fingerprint), Kind::Browser) = (paired.approval(), paired.device().kind) else { return };
+    let (Some(fingerprint), Kind::Browser) = (paired.approval(), paired.device().kind) else { return false };
     let listed = gruntas_client::approval::Listed { device: paired.device().id(), name: paired.device().name.clone(), fingerprint };
     let kept = add_machine::pin(user, &device.id(), signing, &listed, PinWitness::Paired(paired)).and_then(|pin| {
         let path = crate::config::global_path().map_err(|e| e.to_string())?;
@@ -387,6 +472,7 @@ fn keep_approver_pin(ctx: &mut Ctx, user: &str, device: &DeviceKey, signing: &Si
     if kept.is_err() {
         let _ = writeln!(ctx.io.stderr, "{}", approver_unkept(ctx.colour, name).join("\n"));
     }
+    kept.is_ok()
 }
 
 /// What `devices add` says when the client it added can't be made an
@@ -551,8 +637,13 @@ struct Sealed {
 /// else, a browser's added only once the person says yes (a machine's with
 /// no question: the code was the consent), then the reply sealed and sent.
 #[allow(clippy::too_many_arguments)]
-fn seal_reply(ctx: &mut Ctx, client: &Client, id: &str, a: PairA, (chain, mut all): Verified<'_>, (keys, account): (&UserKeys, &str), (device, signing): (&DeviceKey, &SigningKey), tg: Option<&Telegram>) -> Result<Sealed, Error> {
+fn seal_reply(ctx: &mut Ctx, client: &Client, id: &str, a: PairA, (chain, all): Verified<'_>, (keys, account): (&UserKeys, &str), (device, signing): (&DeviceKey, &SigningKey), tg: Option<&Telegram>, typed: bool) -> Result<Sealed, Error> {
     match tg {
+        // The code is the new machine's: nothing to show but the wait.
+        None if typed => {
+            let line = crate::output::ui::facts(ctx.colour, &["Waiting for the machine showing that code", "Ctrl-C to stop"]);
+            let _ = writeln!(ctx.io.stderr, "{line}");
+        }
         // The link carries the session's id alone: the code is typed.
         Some(t) => {
             let _ = writeln!(ctx.io.stderr, "Pair your phone from Telegram\n{}\nScan this with your phone's camera, or open {}\nThen type this code in the Gruntas Mini App:\n  Code: {}          valid 10 minutes, once\nWaiting…", t.qr, t.link, a.code());
@@ -570,16 +661,70 @@ fn seal_reply(ctx: &mut Ctx, client: &Client, id: &str, a: PairA, (chain, mut al
         }
     }
     let _ = ctx.io.stderr.flush();
-    let hello = wait_for(client, id, Field::JoinerMessage, &a_failed)?;
+    let me = device.id();
+    let mut consent = |ctx: &mut Ctx, new: &NewDevice, name: &str, os: &str| -> Result<(), Error> {
+        if tg.is_some() && new.kind != Kind::Browser {
+            return Err(Problem::new("pairing_failed", "A machine answered, not the Mini App, nothing was added").fix("For a new code", "gruntas telegram").into());
+        }
+        // The one question before a client gets the key (D6): only a yes adds
+        // it. Enter alone asks again; no, Esc and Ctrl-C add nothing. The name
+        // is never clipped here, so a suffix it was given is seen; the OS is.
+        let (shown, os_shown) = (gruntas_client::board::sanitise(name, pairing::MAX_NAME), gruntas_client::board::sanitise(os, 16));
+        if tg.is_some() {
+            if !ask(ctx, &format!("Add the client \"{shown}\" ({os_shown})?"))? {
+                return Err(Problem::new("selection_cancelled", "Not added, nothing changed").why("The client got no key").into());
+            }
+        } else if new.kind == Kind::Browser {
+            let _ = writeln!(ctx.io.stderr, "{}", browser_warning(ctx.colour, chain, me).join("\n"));
+            if !ask(ctx, &format!("Add the client '{shown}' ({os_shown})?"))? {
+                return Err(Problem::new("selection_cancelled", "Not added, nothing changed").why("The client got no key").into());
+            }
+        }
+        // A machine is asked nothing (the onboarding spec, D5): the code this
+        // terminal showed, typed on it, was the person's consent.
+        Ok(())
+    };
+    exchange(ctx, client, id, a, (chain, all), (keys, account), (device, signing), Instant::now() + WAIT, typed, &mut consent)
+}
+
+/// What a pairing asks before B gets the key: B as its MAC covered it,
+/// and the name and OS it will be listed under; an error adds nothing.
+type Consent<'a> = dyn FnMut(&mut Ctx, &NewDevice, &str, &str) -> Result<(), Error> + 'a;
+
+/// From B's hello to the reply, for any A: B's confirmation checked before
+/// anything else, then `consent` asked with what B's MAC covered and the
+/// name and OS it will be listed under, then the reply sealed and sent.
+/// B's messages are waited for until `deadline`. When the code was
+/// `typed` here, it is the new machine's: a wrong one's fix points there,
+/// and only a machine may answer it.
+#[allow(clippy::too_many_arguments)]
+fn exchange(
+    ctx: &mut Ctx,
+    client: &Client,
+    id: &str,
+    a: PairA,
+    (chain, mut all): Verified<'_>,
+    (keys, account): (&UserKeys, &str),
+    (device, signing): (&DeviceKey, &SigningKey),
+    deadline: Instant,
+    typed: bool,
+    consent: &mut Consent<'_>,
+) -> Result<Sealed, Error> {
+    let hello = wait_until(client, id, Field::JoinerMessage, &a_failed, deadline)?;
     let (await_confirm, spake) = a.receive_hello(&hello).map_err(|_| a_failed(None))?;
     a_step(client, id, PairingStep::Answer, Field::InitiatorMessage, &spake)?;
-    let confirmation = wait_for(client, id, Field::JoinerConfirmation, &a_failed)?;
+    let confirmation = wait_until(client, id, Field::JoinerConfirmation, &a_failed, deadline)?;
     // A wrong code fails here: the pairing ends, and the person is asked
     // nothing.
     let confirmed = await_confirm.receive_confirm(&confirmation).map_err(|_| {
-        Error::from(Problem::new("pairing_failed", "The code did not check, nothing was added").why("It was mistyped, or someone else tried it").fix("For a new code", "gruntas machines add"))
+        let p = Problem::new("pairing_failed", "The code did not check, nothing was added").why("It was mistyped, or someone else tried it");
+        Error::from(if typed { p.fix_elsewhere("For a new code, on the new machine", "gruntas") } else { p.fix("For a new code", "gruntas machines add") })
     })?;
     let new = confirmed.device().clone();
+    // A code typed here is a machine's: a client shows none.
+    if typed && new.kind != Kind::Device {
+        return Err(Problem::new("pairing_failed", "A client answered, not a machine, nothing was added").fix_elsewhere("For a new code, on the new machine", "gruntas").into());
+    }
     // A device whose name reads like a listed one's is signed on with a
     // suffix: a machine's `-2`, `-3`… (Onboarding A's D4), a browser's
     // ` (2)`, ` (3)`… (D22), as a browser can't be renamed. The question
@@ -594,25 +739,7 @@ fn seal_reply(ctx: &mut Ctx, client: &Client, id: &str, a: PairA, (chain, mut al
             )
         })?;
     let (name, os) = (printable(&listed_as), printable(&new.os));
-    if tg.is_some() && new.kind != Kind::Browser {
-        return Err(Problem::new("pairing_failed", "A machine answered, not the Mini App, nothing was added").fix("For a new code", "gruntas telegram").into());
-    }
-    // The one question before a client gets the key (D6): only a yes adds
-    // it. Enter alone asks again; no, Esc and Ctrl-C add nothing. The name
-    // is never clipped here, so a suffix it was given is seen; the OS is.
-    let (shown, os_shown) = (gruntas_client::board::sanitise(&name, pairing::MAX_NAME), gruntas_client::board::sanitise(&os, 16));
-    if tg.is_some() {
-        if !ask(ctx, &format!("Add the client \"{shown}\" ({os_shown})?"))? {
-            return Err(Problem::new("selection_cancelled", "Not added, nothing changed").why("The client got no key").into());
-        }
-    } else if new.kind == Kind::Browser {
-        let _ = writeln!(ctx.io.stderr, "{}", browser_warning(ctx.colour, chain, device.id()).join("\n"));
-        if !ask(ctx, &format!("Add the client '{shown}' ({os_shown})?"))? {
-            return Err(Problem::new("selection_cancelled", "Not added, nothing changed").why("The client got no key").into());
-        }
-    }
-    // A machine is asked nothing (the onboarding spec, D5): the code this
-    // terminal showed, typed on it, was the person's consent.
+    consent(ctx, &new, &name, &os)?;
     if interrupted() {
         return Err(a_failed(None));
     }
@@ -1006,6 +1133,11 @@ fn open_now(client: &Client, spent: Option<&str>) -> Result<Option<Pairing>, Err
 /// new machine asks the person's hosts for one and waits for it, then asks
 /// for the code the host shows. Whether the hosts were asked.
 fn open_pairing_and_code(ctx: &mut Ctx, client: &Client, spent: Option<&str>) -> Result<(Pairing, PairingCode, bool), Error> {
+    // Asked to show its own (`--show-code`): the person types it on one of
+    // theirs (D13's fallback).
+    if ctx.f.show_code {
+        return own_code(ctx, client, spent);
+    }
     let (open, asked) = match open_now(client, spent)? {
         Some(open) => (open, false),
         None => (ask_hosts(ctx, client, spent)?, true),
@@ -1013,6 +1145,39 @@ fn open_pairing_and_code(ctx: &mut Ctx, client: &Client, spent: Option<&str>) ->
     let _ = writeln!(ctx.io.stderr, "{}", showing(ctx.colour, &printable(&open.initiator_device.name)).join("\n"));
     let code = typed_code(ctx)?;
     Ok((open, code, asked))
+}
+
+/// `--show-code`: this machine draws its own code, shows it with the
+/// command that types it on one of the person's (`gruntas machines add
+/// <code>`, D13, D21), and waits the code's ten minutes for the pairing
+/// that command opens. A pairing open before it was shown is another
+/// machine's code, never joined with this one. The code is joined once,
+/// as a typed one is.
+fn own_code(ctx: &mut Ctx, client: &Client, spent: Option<&str>) -> Result<(Pairing, PairingCode, bool), Error> {
+    use crate::output::ui::{facts, hint_lines};
+    let before = open_now(client, spent)?.map(|p| p.id);
+    let code = PairingCode::generate();
+    let c = ctx.colour;
+    let mut lines = vec![format!("Code: {code}")];
+    lines.extend(hint_lines(c, "On one of your machines, run", &format!("gruntas machines add {code}")));
+    lines.push(format!("  {}", facts(c, &["Waiting for it", "once, within 10 minutes", "Ctrl-C to stop"])));
+    let _ = writeln!(ctx.io.stderr, "{}", lines.join("\n"));
+    let _ = ctx.io.stderr.flush();
+    let _waited = super::journey::waiting();
+    let poll = if unattended(ctx) { Duration::from_millis(100) } else { POLL };
+    let deadline = Instant::now() + WAIT;
+    loop {
+        match open_now(client, spent) {
+            Ok(Some(open)) if Some(&open.id) != before.as_ref() => return Ok((open, code, false)),
+            Ok(_) => {}
+            Err(e) if e.status == 0 => {}
+            Err(e) => return Err(e),
+        }
+        if Instant::now() > deadline {
+            return Err(Problem::new("pairing_expired", "No machine typed the code in 10 minutes, nothing was kept").fix("For a new one", "gruntas").into());
+        }
+        std::thread::sleep(poll);
+    }
 }
 
 /// How long the new machine waits for a host to open a pairing before it

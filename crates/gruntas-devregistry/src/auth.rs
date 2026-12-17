@@ -274,8 +274,12 @@ pub fn cli_authorization_page(app: &App, req: &Req) -> Resp {
 
 /// What the two buttons post to. Approving mints the key, derived from its own
 /// token exactly as `/v1/key` derives one — and nothing here carries it: it
-/// goes to whoever holds the slug.
-pub fn decide_cli_authorization(app: &App, code: &str, approve: bool) -> Resp {
+/// goes to whoever holds the slug. Approved by a person signed in (the
+/// stand-in's session is a key that speaks for no device, sent along), the
+/// key is that person's, in their workspace: a first-ever machine signs in
+/// to the account that claimed its add link (the onboarding-link spec, D12).
+pub fn decide_cli_authorization(app: &App, req: &Req, code: &str, approve: bool) -> Resp {
+    let session = token(req);
     let mut s = app.lock();
     let Some(slug) = s.authorizations.values().find(|a| !code.is_empty() && a.code == code).map(|a| a.slug.clone())
     else {
@@ -292,7 +296,10 @@ pub fn decide_cli_authorization(app: &App, code: &str, approve: bool) -> Resp {
     let decision = if approve {
         a.state = APPROVED;
         let random = &random_token()[..32];
-        a.token = format!("krowk_sk_{random}");
+        a.token = match &session {
+            Some(t) => format!("{}#{random}", token_base(t)),
+            None => format!("krowk_sk_{random}"),
+        };
         a.key_id = format!("key_{}", &sha256_hex(a.token.as_bytes())[..8]);
         a.workspace = workspace_for(&a.token);
         APPROVED
