@@ -9,7 +9,9 @@
 //! a run prints the one human step and returns — at once the first time
 //! under an agent marker, otherwise after at most 90 seconds.
 //!
-//! Exit codes (D14): 0 ready, 3 waiting on a person, 1 failed.
+//! Exit codes (D14): 0 ready, 3 waiting on a person, 1 failed; an input
+//! cancelled is 1 for Esc and 130 for Ctrl-C (CLI language D3), which the
+//! installer reads as failed, as it does any code but 0 and 3.
 
 // The step events, the attention items and the pairing states are the contract
 // the later tickets (OB05..) fill in; until they do, the tests are what use them.
@@ -244,7 +246,15 @@ fn say(state: State) -> Words {
         State::Ready => Words::new(None, "This machine is set up", "", ""),
         State::NeedsSignIn => Words::new(None, "Sign in to see these from every machine", "gruntas setup", DONE),
         State::NeedsCode => Words::new(Some("This machine is not added to your others yet".into()), "To finish it", "gruntas setup", DONE),
-        State::NeedsMachineOnline => Words::new(Some("None of your other machines is online".into()), "Bring one online, then", "gruntas setup", DONE),
+        // Two ways on, in 12 lines with what was found: what is wrong is
+        // said in the label, and the other way in place of the agent's line.
+        State::NeedsMachineOnline => {
+            let host = gruntas_client::board::sanitise(&super::machine::host_name(), 40);
+            Words {
+                also: Some(("Or, on a machine that can reach this one".into(), format!("gruntas machines add {host}"))),
+                ..Words::new(None, "None of your machines is online. Wake one, then", "gruntas setup", "")
+            }
+        }
         State::Failed => Words::new(Some("Setup did not finish".into()), "To see why", "gruntas doctor", DONE),
     }
 }
@@ -280,28 +290,30 @@ fn join_off_terminal(ctx: &mut Ctx) -> (State, Option<Words>) {
             first_run::joined(ctx);
             (State::Ready, None)
         }
+        // Where the code is goes in the `→` line, the one an agent shows.
         Ok(OffTerminal::Showing(from)) => {
             let from = gruntas_client::board::sanitise(&from, 20);
-            let note = format!("The code is in {from}'s notification, or gruntas machines there");
-            let words = Words::new(Some(note), "Pipe it in, as one line", "gruntas setup --code-stdin", "ask the person for the code, then pipe it to the command above");
+            let label = format!("Pipe in the code {from} shows in its notification");
+            let words = Words::new(None, &label, "gruntas setup --code-stdin", "ask the person for the code, then pipe it to the command above");
             (State::NeedsCode, Some(words))
         }
         Err(e) if e.code() == "already_joined" => {
             first_run::joined(ctx);
             (State::Ready, None)
         }
-        // Two ways on, in 12 lines with what was found: the `!` line is
-        // said in the label, and the other way in place of the agent's line.
-        Err(e) if e.code() == "no_host_online" => {
-            let host = gruntas_client::board::sanitise(&super::machine::host_name(), 40);
-            let words = Words {
-                also: Some(("Or, on a machine that can reach this one".into(), format!("gruntas machines add {host}"))),
-                ..Words::new(None, "None of your machines is online. Wake one, then", "gruntas setup", "")
+        Err(e) if e.code() == "no_host_online" => (State::NeedsMachineOnline, None),
+        // A code spent or lapsed waits on the person for a new one: said in
+        // setup's words, with no next action of its own, so the screen's
+        // one `→` is setup's.
+        Err(e) if matches!(e.code().as_str(), "pairing_failed" | "no_pairing" | "pairing_gone" | "pairing_busy" | "bad_pairing_code") => {
+            let p = match e.code().as_str() {
+                "pairing_failed" => Problem::new("pairing_failed", "That code did not work, nothing was kept").why("A code works once, so the next one is new"),
+                "pairing_busy" => Problem::new("pairing_busy", "A join for your account is already under way").why("It ends within 10 minutes"),
+                "bad_pairing_code" => Problem::new("bad_pairing_code", "That is not a code, nothing was sent"),
+                code => Problem::new(code, "That code was used, or it lapsed").why("A code works once, for 10 minutes"),
             };
-            (State::NeedsMachineOnline, Some(words))
+            failed(ctx, State::NeedsCode, p.into())
         }
-        // A code spent or lapsed waits on the person for a new one.
-        Err(e) if matches!(e.code().as_str(), "pairing_failed" | "no_pairing" | "pairing_gone" | "pairing_busy" | "bad_pairing_code") => failed(ctx, State::NeedsCode, e),
         Err(e) => failed(ctx, State::Failed, e),
     }
 }
@@ -697,8 +709,8 @@ fn show(ctx: &mut Ctx, auth: &CliAuthorization, person: bool, expired: bool) {
     if expired {
         text.push_str(&format!("{} That link expired. This one is new:\n", Glyph::Warn.paint(colour)));
     }
-    let [arrow, _] = <[String; 2]>::try_from(crate::output::ui::hint_lines(colour, "Sign in to see these from every machine", "")).expect("a hint is two lines");
-    text.push_str(&format!("{arrow}\n    {}     (the page shows {})\n", link.url, link.code));
+    let arrow = crate::output::paint(colour, crate::output::BOLD, "→");
+    text.push_str(&format!("{arrow} Sign in to see these from every machine:\n    {}     (the page shows {})\n", link.url, link.code));
     if person {
         let dot = crate::output::ui::dot(colour);
         text.push_str(&if opened {
@@ -747,7 +759,8 @@ fn vendor_attention(ctx: &mut Ctx) {
 #[cfg(unix)]
 pub(super) fn server_event(ctx: &mut Ctx, outcome: super::server_on::Outcome, lines: &[String]) {
     use super::server_on::Outcome;
-    let said = lines.iter().map(|l| l.trim()).collect::<Vec<_>>().join(" ");
+    // The words without their glyphs: JSON carries no screen.
+    let said = lines.iter().map(|l| l.trim().trim_start_matches(['✓', '✗', '!']).trim_start()).collect::<Vec<_>>().join(" ");
     let step = |result, fix| Event::Step { v: 1, item: "server".into(), result, fix };
     let e = match outcome {
         Outcome::Started => step(StepResult::Created, None),
@@ -829,7 +842,7 @@ pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> i32 {
         let e: Error = problem.into();
         let colour = crate::output::colour_for(ctx.io.err_tty, ctx.io.env);
         // Printed as any failure is, but answered with setup's own code:
-        // the installer branches on 0, 3 and 1 only.
+        // the installer reads 0 and 3, and fails on anything else.
         super::report(ctx.io, &e, ctx.format, ctx.f.quiet, colour, None);
         return EXIT_FAILED;
     }

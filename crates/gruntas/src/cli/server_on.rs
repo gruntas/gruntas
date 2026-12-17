@@ -498,8 +498,9 @@ mod tests {
     #[test]
     fn r_onb2_1_the_edge_lines_pass_d18() {
         for edge in [Edge::Root, Edge::Container, Edge::NoServiceManager] {
-            let screen = format!("  {}\n    {}\n", edge.not_started(), edge.command());
-            assert_eq!(crate::output::screen::lint(&screen), [], "{screen}");
+            // As setup's server step prints it: the glyph in column 0.
+            let screen = format!("{}\n    {}\n", edge.not_started(), edge.command());
+            assert_eq!(crate::output::screen::lint_kind(&screen, crate::output::screen::Kind::OneThing), [], "{screen}");
         }
     }
 

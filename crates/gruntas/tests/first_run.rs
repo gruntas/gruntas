@@ -490,7 +490,7 @@ fn signed_in_owing(name: &str, api: &str) -> Sandbox {
 /// What the new machine says while the laptop shows its code (R-ONB-12).
 const SHOWING: &str = "→ laptop is showing a code for this machine. Look for its notification, or run gruntas machines there.";
 /// The same, as setup says it off a terminal.
-const SHOWING_OFF: &str = "! The code is in laptop's notification, or gruntas machines there";
+const SHOWING_OFF: &str = "→ Pipe in the code laptop shows in its notification:";
 
 /// An account that already has machines is not given a device list of its
 /// own: this machine asks the others for a pairing (R-EASE-5, D6), the
@@ -2339,7 +2339,7 @@ fn way_b_one_code() {
     let said = String::from_utf8_lossy(&out.stdout);
     assert_eq!(out.status.code(), Some(3), "{said}{}", String::from_utf8_lossy(&out.stderr));
     assert!(said.contains(SHOWING_OFF), "{said}");
-    assert!(said.contains("→ Pipe it in, as one line:\n    gruntas setup --code-stdin\nAgent: ask the person for the code, then pipe it to the command above"), "{said}");
+    assert!(said.contains("→ Pipe in the code laptop shows in its notification:\n    gruntas setup --code-stdin\nAgent: ask the person for the code, then pipe it to the command above"), "{said}");
     let mut stages = Vec::new();
     let (_, code) = laptop.code(None, &mut stages);
     assert!(!said.contains(&code) && !String::from_utf8_lossy(&out.stderr).contains(&code), "the new machine never shows the code");
@@ -2405,6 +2405,10 @@ fn a_wrong_piped_code_is_spent_and_the_next_run_asks_again() {
     let (pairing, code) = laptop.code(None, &mut stages);
     let (status, said) = run(Some(&wrong(&code)));
     assert_eq!(status, Some(3), "a spent code waits on the person: {said}");
+    // In setup's words, with setup's one next action.
+    assert!(said.contains("✗ That code did not work, nothing was kept"), "{said}");
+    assert_eq!(said.matches('→').count(), 1, "{said}");
+    assert!(said.lines().all(|l| l.chars().count() <= 72), "{said}");
     let (status, said) = run(None);
     assert!(status == Some(3) && said.contains(SHOWING_OFF), "the next run asks again: {said}");
     let (_, again) = laptop.code(Some(&pairing), &mut stages);
@@ -3244,7 +3248,10 @@ fn r_onb2_1_every_install_path_ends_answering() {
 /// The screen at a terminal, as it stands: its lines, trimmed, without the
 /// blank ones.
 fn asked(t: &pty::Pty) -> String {
-    t.screen().lines().map(str::trim_end).filter(|l| !l.is_empty()).map(|l| format!("{l}\n")).collect()
+    let screen = t.screen();
+    let lines: Vec<&str> = screen.lines().map(str::trim_end).collect();
+    let end = lines.iter().rposition(|l| !l.is_empty()).map_or(0, |i| i + 1);
+    lines[..end].iter().map(|l| format!("{l}\n")).collect()
 }
 
 /// R-ONB2-1, D2: root, a container or no service manager ask the one
@@ -3402,6 +3409,20 @@ fn b12_esc_at_the_server_question_changes_nothing() {
     assert_eq!(b.server_state().and_then(|s| s.off), Some(Off::Stopped), "{:?}", t.text());
     assert!(!told_to_start(&b.service_log()), "{}", b.service_log());
     assert!(!b.root.join("home/.gruntas/first-run.json").exists() || b.state()["completed"] != true, "{:?}", t.text());
+}
+
+/// B12, CLI language D3: Esc at the model step's first picker cancels
+/// setup in D3's words, exit 1, and setup is not marked as run.
+#[test]
+fn b12_esc_at_the_model_step_cancels_in_d3s_words() {
+    let (_r, api) = registry(Default::default());
+    let b = Sandbox::new("b12-esc-model");
+    let mut t = wide(b.command(&api, &[]));
+    says(&t, "Connect which provider?");
+    types(&mut t, b"\x1b");
+    says(&t, "Cancelled, nothing changed");
+    assert_eq!(t.wait(WAIT).expect("setup ended").code(), Some(1), "{:?}", t.text());
+    assert_ne!(b.state()["completed"], true, "{:?}", t.text());
 }
 
 /// R-ONB2-2, D3: a bootstrap that fails is tried again until the server

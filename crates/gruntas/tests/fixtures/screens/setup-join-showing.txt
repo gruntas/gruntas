@@ -7,7 +7,6 @@ Found on this machine · 0 sessions in 0 projects
   Codex         plugin added · approve once: type /hooks in Codex
   pi            plugin added · new sessions pick it up
 ✓ Running in the background, until you log out
-! The code is in <name>'s notification, or gruntas machines there
-→ Pipe it in, as one line:
+→ Pipe in the code <name> shows in its notification:
     gruntas setup --code-stdin
 Agent: ask the person for the code, then pipe it to the command above

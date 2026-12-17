@@ -114,7 +114,12 @@ pub(super) fn model_step(ctx: &mut Ctx) -> Result<bool, Error> {
     let _ = writeln!(ctx.io.stderr, "\nConnect a model");
     match super::providers::connect(ctx, &[]) {
         Ok(()) => Ok(true),
-        Err(e) if cancelled(&e) => Err(e),
+        // Said in D3's words, whatever the picker said.
+        Err(e) if cancelled(&e) => Err(if e.code() == "input_interrupted" {
+            crate::output::problem::Problem::new("input_interrupted", "Cancelled, nothing changed").into()
+        } else {
+            crate::output::errors::cancelled()
+        }),
         Err(e) => {
             warn_then(ctx, &format!("No model is connected: {}", e.fix()), "To connect one", "gruntas setup");
             Ok(false)
