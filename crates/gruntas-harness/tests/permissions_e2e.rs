@@ -144,7 +144,7 @@ fn r_perm_2_an_asked_call_is_an_approval_request_a_client_answers_over_the_proto
             lines
         });
         let req = lines.iter().find_map(|l| if let StreamLine::Live(LiveEvent::ApprovalRequested(r)) = l { Some(r.clone()) } else { None }).expect("an approval.requested frame");
-        assert_eq!((req.tool.as_str(), req.summary.as_str()), ("Bash", "Bash `touch approved.txt`"));
+        assert_eq!((req.tool.as_str(), req.summary.as_str()), ("Bash", "Bash touch approved.txt"));
         assert!(req.reason.contains("runs a command") && req.remember == ["Bash(touch approved.txt)"], "{req:?}");
         assert!(lines.iter().any(|l| matches!(l, StreamLine::Live(LiveEvent::ApprovalResolved { decision: d, .. }) if *d == decision)), "every client hears it was answered");
         assert_eq!(h.repo().join("approved.txt").exists(), runs, "{decision:?}");
@@ -173,6 +173,6 @@ fn r_perm_2_headless_never_waits_on_an_ask_and_says_what_would_allow_it() {
     assert_eq!(r.result, "Done.");
     assert!(!lines.iter().any(|l| matches!(l, StreamLine::Live(LiveEvent::ApprovalRequested(_)))), "nobody is sent a request nobody can answer");
     let sent = tool_result_sent(&lines);
-    assert!(sent.contains("nobody is here to give it") && sent.contains("`Bash(npm test)`") && sent.contains("--permission-mode bypassPermissions"), "{sent}");
+    assert!(sent.contains("nobody is here to give it") && sent.contains("such as Bash(npm test) in") && sent.contains("--permission-mode bypassPermissions"), "{sent}");
     assert!(!h.repo().join("tested").exists(), "the command was refused");
 }

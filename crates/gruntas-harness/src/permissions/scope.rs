@@ -208,7 +208,7 @@ impl Scope {
                 true => Ok(real),
                 false => match self.reach(&real, false) {
                     Reach::Inside | Reach::Fenced(_) => Ok(real),
-                    Reach::Outside(why) => Err(format!("{why}: the file tools reach only inside the working directory and the directories the settings add, unless a person allows it, an allow rule covers it, or gruntas runs with `--permission-mode bypassPermissions`")),
+                    Reach::Outside(why) => Err(format!("{why}: the file tools reach only inside the working directory and the directories the settings add, unless a person allows it, an allow rule covers it, or gruntas runs with --permission-mode bypassPermissions")),
                 },
             };
         }
@@ -217,7 +217,7 @@ impl Scope {
         }
         match self.reach(&p, false) {
             Reach::Inside | Reach::Fenced(_) => Ok(p),
-            Reach::Outside(why) => Err(format!("{why}: the file tools reach only inside the working directory and the directories the settings add, unless a person allows it, an allow rule covers it, or gruntas runs with `--permission-mode bypassPermissions`")),
+            Reach::Outside(why) => Err(format!("{why}: the file tools reach only inside the working directory and the directories the settings add, unless a person allows it, an allow rule covers it, or gruntas runs with --permission-mode bypassPermissions")),
         }
     }
 
@@ -242,14 +242,14 @@ impl Scope {
                 Reach::Inside => return Ok(real),
                 Reach::Fenced(why) | Reach::Outside(why) => why,
             };
-            return Err(format!("{why} — gruntas runs in the {} sandbox, which no rule, person or mode opens (R-PERM-3)", plan.profile.name()));
+            return Err(format!("{why}. gruntas runs in the {} sandbox, which no rule, person or mode opens (R-PERM-3)", plan.profile.name()));
         }
         match self.reach(&p, true) {
             Reach::Inside => Ok(p),
             Reach::Fenced(_) if self.open => Ok(p),
             Reach::Outside(_) if self.outside => Ok(p),
-            Reach::Fenced(why) => Err(format!("{why} — ask the person, or rerun with `--permission-mode bypassPermissions`")),
-            Reach::Outside(why) => Err(format!("{why}: the file tools reach only inside the working directory and the directories the settings add, unless a person allows it, an allow rule covers it, or gruntas runs with `--permission-mode bypassPermissions`")),
+            Reach::Fenced(why) => Err(format!("{why}. Ask the person, or rerun with --permission-mode bypassPermissions")),
+            Reach::Outside(why) => Err(format!("{why}: the file tools reach only inside the working directory and the directories the settings add, unless a person allows it, an allow rule covers it, or gruntas runs with --permission-mode bypassPermissions")),
         }
     }
 }

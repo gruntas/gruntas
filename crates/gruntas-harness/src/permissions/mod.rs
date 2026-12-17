@@ -198,7 +198,7 @@ pub fn summary(call: &Call) -> String {
         Access::Read(ps) => format!("{} {}", call.tool, paths(ps)),
         Access::Edit(ps) => format!("{} {}", call.tool, paths(ps)),
         Access::Publish(ps) => format!("publish {} to a public link", paths(ps)),
-        Access::Bash(c) => format!("Bash `{}`", c.trim()),
+        Access::Bash(c) => format!("Bash {}", c.trim()),
         Access::Fetch(u) => format!("WebFetch {u}"),
         Access::Mcp { server, tool } => format!("the MCP tool {tool} of {server}"),
         Access::Skill(_) => format!("the skill {}", call.subject.as_deref().unwrap_or("?")),
@@ -306,7 +306,7 @@ impl Approvals {
         let mut map = self.lock();
         match map.get(id) {
             Some(w) if w.session_id == session_id => {}
-            _ => return Err(format!("session {session_id} has no approval request {id} waiting — it was answered, or its turn is over")),
+            _ => return Err(format!("session {session_id} has no approval request {id} waiting. It was answered, or its turn is over")),
         }
         let w = map.remove(id).expect("checked above");
         w.answer.send((decision, answers)).map_err(|_| format!("the request {id} is no longer waiting"))
@@ -467,7 +467,7 @@ impl Gate {
         let at = p.places();
         let what = summary(call);
         if let Some((_, r)) = p.loaded.rules.iter().find(|(k, r)| *k == Kind::Deny && rules::matches(r, call, &at, false)) {
-            return Verdict::Deny(format!("{what} is denied by the rule `{}` in {}. Do not look for another way to do it; say what you needed it for instead.", r.text, r.source));
+            return Verdict::Deny(format!("{what} is denied by the rule {} in {}. Do not look for another way to do it; say what you needed it for instead.", r.text, r.source));
         }
         if call.access == Access::Free {
             return Verdict::Allow(Opens::default());
@@ -476,7 +476,7 @@ impl Gate {
         // but an ask rule does — in bypassPermissions too, as for any call.
         if call.access == Access::Session {
             if let Some((_, r)) = p.loaded.rules.iter().find(|(k, r)| *k == Kind::Ask && rules::matches(r, call, &at, false)) {
-                return Verdict::Ask { reason: format!("the rule `{}` in {} asks first", r.text, r.source), remember: remember(call) };
+                return Verdict::Ask { reason: format!("the rule {} in {} asks first", r.text, r.source), remember: remember(call) };
             }
             return Verdict::Allow(Opens::default());
         }
@@ -490,7 +490,7 @@ impl Gate {
             return Verdict::Ask { reason: why, remember: Vec::new() };
         }
         if let Some((_, r)) = p.loaded.rules.iter().find(|(k, r)| *k == Kind::Ask && rules::matches(r, call, &at, false)) {
-            return Verdict::Ask { reason: format!("the rule `{}` in {} asks first", r.text, r.source), remember: remember(call) };
+            return Verdict::Ask { reason: format!("the rule {} in {} asks first", r.text, r.source), remember: remember(call) };
         }
         // A command line whose program the shell computes, or that gruntas
         // cannot follow, cannot be held to a deny rule: where one applies,
@@ -583,7 +583,7 @@ impl Gate {
                     let _ = settings::remember(file, &self.0.policy.loaded.root, &remember);
                 }
             }
-            ApprovalDecision::Deny if *cancel.borrow() => return Err(format!("{what} was not run: it was stopped while it waited for approval — its turn interrupted, or the agent asking stopped")),
+            ApprovalDecision::Deny if *cancel.borrow() => return Err(format!("{what} was not run: it was stopped while it waited for approval, because its turn was interrupted or the agent asking stopped")),
             ApprovalDecision::Deny => return Err(format!("the person declined {what}. Do not try another way around it; ask what they would like instead.")),
         }
         Ok(Opens { outside: true, fences: true })
@@ -629,7 +629,7 @@ impl Gate {
         let decision = reply.as_ref().map_or(ApprovalDecision::Deny, |(d, _)| *d);
         let _ = events.send(EngineEvent::ApprovalResolved { request_id, decision }).await;
         match reply {
-            _ if *cancel.borrow() => Err("it was stopped before the person answered — its turn interrupted, or the agent asking stopped".into()),
+            _ if *cancel.borrow() => Err("it was stopped before the person answered, because its turn was interrupted or the agent asking stopped".into()),
             None => Err(NOBODY_TO_ASK.into()),
             Some((ApprovalDecision::Deny, _)) => Err(DECLINED.into()),
             Some((_, answers)) => Ok(answers),
@@ -642,7 +642,7 @@ impl Gate {
         // A session tool is asked about only by an ask rule, which no allow
         // rule and no mode but unhinged gets past.
         if call.access == Access::Session {
-            return format!("{what} needs approval — {reason} — and nobody is here to give it: this session cannot ask. Run it where someone can answer (bare `gruntas`), remove what asks, or rerun with `--permission-mode unhinged`.");
+            return format!("{what} needs approval ({reason}), and nobody is here to give it: this session cannot ask. Run it where someone can answer (bare gruntas), remove what asks, or rerun with --permission-mode unhinged.");
         }
         // What bypassPermissions would still ask about — an ask rule, a line
         // a deny rule could not see into — only unhinged runs.
@@ -656,12 +656,12 @@ impl Gate {
             _ => "bypassPermissions",
         };
         // No allow rule gets past what only unhinged runs.
-        let rule = remember.first().filter(|_| !past_bypass).map(|r| format!("an allow rule such as `{r}` in `permissions.allow` of .claude/settings.json or gruntas's config.json, or ")).unwrap_or_default();
+        let rule = remember.first().filter(|_| !past_bypass).map(|r| format!("an allow rule such as {r} in permissions.allow of .claude/settings.json or gruntas's config.json, or ")).unwrap_or_default();
         let hint = match untrusted.filter(|_| !past_bypass) {
-            Some(r) => format!(" ({} allows it with `{}`, but a repository's own allow rules apply only once it is trusted — run `gruntas trust` in that repository, or pass --trust.)", r.source, r.text),
+            Some(r) => format!(" ({} allows it with {}, but a repository's own allow rules apply only once it is trusted. Run gruntas trust in that repository, or pass --trust.)", r.source, r.text),
             None => String::new(),
         };
-        format!("{what} needs approval — {reason} — and nobody is here to give it: this session cannot ask. It is allowed by {rule}rerunning with `--permission-mode {mode}`.{hint}")
+        format!("{what} needs approval ({reason}), and nobody is here to give it: this session cannot ask. It is allowed by {rule}rerunning with --permission-mode {mode}.{hint}")
     }
 }
 
