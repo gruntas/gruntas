@@ -1246,6 +1246,9 @@ test("B07: with the fake Telegram bridge, a scanned link shows the request, and 
     // Settings scans: Telegram's scanner reads the new machine's QR, and the Mini App shows its request.
     const page = await s.open(IOS);
     await page.waitForSelector('[data-screen="settings"]', { timeout: 60000 });
+    // Settings pings each machine as it opens (its row's level): that command is Settings', not the scan's.
+    await page.waitForFunction((id) => document.querySelector(`[data-machine="${id}"]`)?.dataset.level === "full", info.host, { timeout: 30000 });
+    const before = sent.length;
     s.tg.native.qr = link;
     const auths = s.tg.native.auths;
     const posted = s.tg.native.posted.length;
@@ -1273,7 +1276,7 @@ test("B07: with the fake Telegram bridge, a scanned link shows the request, and 
     assert.ok(s.tg.native.posted.slice(posted).includes("web_app_close"), "the Mini App closes itself");
 
     // Network capture: the route in paths only; the code, the key hash and the act nowhere in the clear.
-    const writes = sent.filter((x) => x.method !== "GET" && !x.url.endsWith("/ring_preferences") && !x.url.endsWith("/telegram_binding"));
+    const writes = sent.slice(before).filter((x) => x.method !== "GET" && !x.url.endsWith("/ring_preferences") && !x.url.endsWith("/telegram_binding"));
     assert.deepEqual(writes.map((x) => `${x.method} ${new URL(x.url).pathname} ${x.status}`), [`POST /v1/pairing_links/${route}/claim 200`, `POST /v1/users/${info.user}/devices/${info.host}/commands 201`]);
     for (const x of [...sent, ...s.urls.map((url) => ({ url, headers: {}, body: "" }))]) {
       const all = [x.url, JSON.stringify(x.headers), x.body].join("\n");
