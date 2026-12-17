@@ -1265,7 +1265,10 @@ test("B07: with the fake Telegram bridge, a scanned link shows the request, and 
     assert.deepEqual(s.tg.native.posted.slice(posted, posted + 2), ["web_app_open_scan_qr_popup", "web_app_close_scan_qr_popup"]);
     const title = await page.textContent("#title");
     const detail = await page.textContent("#detail");
-    assert.equal(title, "Add a machine to your account?");
+    // R-ONB2-13: the account the pairing machine named, which the phone kept at its pairing.
+    const person = JSON.parse(await page.evaluate(() => localStorage.getItem("gruntas-telegram-person")));
+    assert.ok(typeof person.account === "string" && person.account.includes("@"), JSON.stringify(person));
+    assert.equal(title, `Add a machine to ${person.account}?`);
     assert.match(detail, /^studio-mac · macOS · asked \d+ seconds ago$/);
     assert.equal(await page.textContent("#message"), "It will read every session on your machines. Only continue if you just installed gruntas on it yourself. Nobody at Gruntas will send you this link.");
     assert.equal((await page.textContent("#add")).trim(), "Add studio-mac");
