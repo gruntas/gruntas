@@ -1,0 +1,69 @@
+{
+  "about": "B01: the AddMachine act's signature input (gruntas_core::add_machine::AddMachine::message), its hash and its Ed25519 signature under the approval key from `seed`; the hash of B's keys from X25519 seed 08…08 and Ed25519 seed 09…09; and a claim, a pin, a lock and the unlock naming it, signed by the machine a1…a1 with Ed25519 seed 07…07, for person u_42. Rust and the WebAssembly build are both held to these.",
+  "seed": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+  "key": "79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad049664",
+  "keyHash": "6bfc2d4420fbe02900e15982d647826ccdb6246da31b9b5fb09cc181f7aeab5b",
+  "acts": [
+    {
+      "act": {
+        "person": "u_42",
+        "request": "rq_7f3a9c2e1b4d6f80",
+        "kind": "machine",
+        "keyHash": "6bfc2d4420fbe02900e15982d647826ccdb6246da31b9b5fb09cc181f7aeab5b",
+        "name": "ada-mbp",
+        "os": "macOS",
+        "expires": "2026-12-17T09:10:00Z"
+      },
+      "message": "6772756e7461732f6164642d6d616368696e652f76310100000004755f34320000001372715f376633613963326531623464366638306bfc2d4420fbe02900e15982d647826ccdb6246da31b9b5fb09cc181f7aeab5b000000076164612d6d6270000000056d61634f5300000014323032362d31322d31375430393a31303a30305a",
+      "hash": "9e39b6c02bcccc467197abb53ff6fa87a4f396971a7c68f2c70d00f2eb67aef1",
+      "signature": "e21798ab4039abe0183952578c56e0cfcff655a7559c1e2756229d4d77a4f407c47c2934d06312b3fb54a04daa5f22b69d950f824f3fbf891954a90be2fa5705"
+    },
+    {
+      "act": {
+        "person": "7d1f0a52-6a7b-4c0e-9d4b-1f0a526a7b4c",
+        "request": "rq-0000000000000001",
+        "kind": "machine",
+        "keyHash": "6bfc2d4420fbe02900e15982d647826ccdb6246da31b9b5fb09cc181f7aeab5b",
+        "name": "vps-3",
+        "os": "Linux",
+        "expires": "2026-12-17T23:59:59Z"
+      },
+      "message": "6772756e7461732f6164642d6d616368696e652f7631010000002437643166306135322d366137622d346330652d396434622d3166306135323661376234630000001372712d303030303030303030303030303030316bfc2d4420fbe02900e15982d647826ccdb6246da31b9b5fb09cc181f7aeab5b000000057670732d33000000054c696e757800000014323032362d31322d31375432333a35393a35395a",
+      "hash": "035c4a20cafc44a927d3433336894088a249e526ed1aceb4ce951b581b09788b",
+      "signature": "58a0ef6164b146078add381565add7015be689ee8cec3a9e2c2b54037cf7232a4c09f592135fe25ffd28040bc923db48926c87374d269d10700af023a001aa01"
+    }
+  ],
+  "claim": {
+    "machine": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "act": "9e39b6c02bcccc467197abb53ff6fa87a4f396971a7c68f2c70d00f2eb67aef1",
+    "signature": "a0e27593658179b1c10b4c315d96aef74e70cdf51295abb756ba1ece5347a8f0f94b682dfb8f9fe3b15fc196428d08c28f8a6934aec1d72c03fb4b08b6685f08"
+  },
+  "pin": {
+    "machine": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "device": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+    "fingerprint": "5259e4fc852aa986655111c73217e57c",
+    "signature": "0eeb434e6bb6248a1d0a30c6c79044dd8176f877b5b0bc485342f2e93b75a57ae5108346a413108a570b8cdda1de14092468befc6fb9c16a428aef05d74b4408"
+  },
+  "lock": {
+    "on": true,
+    "machine": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "seq": 1,
+    "at": "2026-12-17T09:00:00Z",
+    "names": [],
+    "signature": "38495563ddb074d393204cc0607ad0969401348a9808b0f5d08ac0bdd4234965e98fc891f873f2563437430e4bc526b8413b4206341d24af5fab30a95f9e9e01"
+  },
+  "unlock": {
+    "on": false,
+    "machine": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "seq": 2,
+    "at": "2026-12-17T09:05:00Z",
+    "names": [
+      {
+        "machine": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "seq": 1,
+        "lock": "38495563ddb074d393204cc0607ad0969401348a9808b0f5d08ac0bdd4234965e98fc891f873f2563437430e4bc526b8413b4206341d24af5fab30a95f9e9e01"
+      }
+    ],
+    "signature": "ed641c8c4acff2b6604b6625349e5bda526f9351005977f3d99745eb586395aae2f5163a95f3a6a3702731d97177e2d3a5e1a6c7386a104997c254a044ead702"
+  }
+}

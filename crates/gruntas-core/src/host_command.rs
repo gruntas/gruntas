@@ -1141,7 +1141,7 @@ pub fn open_answer(sealed: &[u8], id: &str, from: &DeviceId, me: &DeviceId, keys
 /// recovery kit, the bytes within `most`, the generation the list's
 /// current one, then the seal.
 #[allow(clippy::too_many_arguments)]
-fn open(sealed: &[u8], most: usize, label: Label, binding: &[u8], from: &DeviceId, keys: &UserKeys, chain: &Chain, what: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn open(sealed: &[u8], most: usize, label: Label, binding: &[u8], from: &DeviceId, keys: &UserKeys, chain: &Chain, what: &str) -> Result<Vec<u8>, String> {
     let listed = chain.devices().iter().find(|d| d.id() == *from).ok_or_else(|| format!("the {what} is from device {from}, which is not on your device list"))?;
     if listed.kind == Kind::Recovery {
         return Err(format!("the {what} is from your recovery kit, which sends nothing"));
