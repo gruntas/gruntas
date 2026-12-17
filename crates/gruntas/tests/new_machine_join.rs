@@ -672,9 +672,10 @@ fn from_warning(text: &str) -> String {
     text[text.find("! ").expect("a warning line")..].to_owned()
 }
 
-/// D14: the server holds the wait (its lock taken). Setup neither reads,
-/// opens nor reprints it: it says the server is waiting, or, once a
-/// pairing is under way, that this machine is being added.
+/// D14: another process holds the wait (its lock taken). Setup neither
+/// reads, opens nor reprints it: it says another setup is adding this
+/// machine (nothing kept yet), that this machine is waiting to be added
+/// (a wait kept), or, once a pairing is under way, that it is being added.
 #[test]
 fn b04_setup_leaves_the_servers_wait_to_it() {
     let (_r, api, _) = registry();
@@ -689,7 +690,7 @@ fn b04_setup_leaves_the_servers_wait_to_it() {
     assert_eq!(status.code(), Some(3), "{text}");
     assert!(!text.contains("https://gruntas.com/add#"), "{text}");
     assert!(!b.home().join(".gruntas/add-link.json").exists(), "setup opened no wait of its own");
-    golden("setup-link-server-waiting", "gruntas setup", &from_warning(&text));
+    golden("setup-link-another-setup", "gruntas setup", &from_warning(&text));
 
     // A wait the server holds, not yet started: setup leaves it as it is.
     let kept = b.home().join(".gruntas/add-link.json");
@@ -699,7 +700,7 @@ fn b04_setup_leaves_the_servers_wait_to_it() {
     let status = t.wait(WAIT).expect("setup returns");
     let text = t.text();
     assert_eq!(status.code(), Some(3), "{text}");
-    assert!(plain(&text).contains("! Your server is waiting for it.\n→ To see where it stands:\n    gruntas status"), "{text}");
+    golden("setup-link-server-waiting", "gruntas setup", &from_warning(&text));
     assert_eq!(std::fs::read(&kept).unwrap(), before, "the server's wait is left as it was");
 
     // Its pairing under way: the link is spent, this machine is being added.

@@ -478,7 +478,12 @@ pub(super) fn serve(flags: super::flags::Flags) {
     std::thread::spawn(move || {
         loop {
             super::host::own_ctx(&flags, |ctx| {
-                // The lock first: a wait read before it may be another's.
+                // Only a kept wait is looked at, so the lock is never held
+                // with nothing to wait for; then the lock, and the wait read
+                // again under it: one read before it may be another's.
+                if load(ctx).is_none() {
+                    return;
+                }
                 let Some(held) = take(ctx) else { return };
                 if let Some(mut w) = load(ctx) {
                     hold(ctx, held, &mut w, Duration::from_secs(20 * 60), false, &mut |_, _| {});
@@ -548,10 +553,24 @@ pub(super) fn step(ctx: &mut Ctx, person: bool) -> Ended {
     // looks for a kept wait every 2 seconds, never takes this one from
     // setup. Held by another process (the server's), the wait is that
     // process's to finish: a pairing under way has spent the link.
-    let Some(held) = take(ctx) else {
+    // With nothing kept, the holder is opening a wait or only looking:
+    // asked again for a moment before setup says another has it.
+    let mut held = take(ctx);
+    for _ in 0..20 {
+        if held.is_some() || load(ctx).is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        held = take(ctx);
+    }
+    let Some(held) = held else {
         let colour = ctx.colour;
         let arrow = crate::output::paint(colour, crate::output::BOLD, "→");
-        let first = if load(ctx).is_some_and(|w| w.started) { "This machine is being added to your others." } else { "Your server is waiting for it." };
+        let first = match load(ctx) {
+            Some(w) if w.started => "This machine is being added to your others.",
+            Some(_) => "This machine is waiting for one of your others to add it.",
+            None => "Another gruntas setup is adding this machine.",
+        };
         out(ctx, &[format!("{} {first}", Glyph::Warn.paint(colour)), format!("{arrow} To see where it stands:"), "    gruntas status".into()]);
         return Ended::Said;
     };
