@@ -27,7 +27,7 @@ fn main() {
         #[cfg(not(all(feature = "harness", unix)))]
         {
             if args.get(2).map(String::as_str) == Some("WorktreeCreate") {
-                eprintln!("WorktreeCreate: this gruntas build makes no worktrees — install the full build on Linux or macOS: curl -fsSL https://gruntas.com/install | bash -s -- --full");
+                eprintln!("WorktreeCreate: this gruntas build makes no worktrees. Install the full build on Linux or macOS: curl -fsSL https://gruntas.com/install | bash -s -- --full");
                 std::process::exit(1);
             }
             std::process::exit(0);

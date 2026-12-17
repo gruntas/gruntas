@@ -175,7 +175,7 @@ impl Catalog {
                 [] => {}
                 many => {
                     let listed: Vec<String> = many.iter().map(|k| k.shown()).collect();
-                    return Err(format!("\"{}\" matches {} projects: {} — name one", crate::lists::clean(typed), count(many.len()), listed.join(", ")));
+                    return Err(format!("\"{}\" matches {} projects: {}. Name one", crate::lists::clean(typed), count(many.len()), listed.join(", ")));
                 }
             }
         }

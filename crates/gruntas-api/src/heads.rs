@@ -35,7 +35,7 @@ fn path(home: &Path) -> PathBuf {
 }
 
 fn broken(m: String) -> Error {
-    fail("heads_unreadable", format!("{m} — it holds the revision heads this machine has verified, so verify refuses to go on without it; fix or remove it, knowing that removing it forgets them"))
+    fail("heads_unreadable", format!("{m}. It holds the revision heads this machine has verified, so verify refuses to go on without it. Fix or remove it, knowing that removing it forgets them"))
 }
 
 /// The head remembered for `chain`, if any.

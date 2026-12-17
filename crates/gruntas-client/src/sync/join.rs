@@ -138,7 +138,7 @@ pub fn read_control(bytes: &[u8]) -> Option<Value> {
 /// What a relay's `error` (or anything else where it was not expected)
 /// says, as the person reads it.
 pub fn refusal(v: &Value) -> String {
-    format!("the relay refused: {} — {}", v["code"].as_str().unwrap_or("?"), v["message"].as_str().unwrap_or(""))
+    format!("the relay refused ({}): {}", v["code"].as_str().unwrap_or("?"), v["message"].as_str().unwrap_or(""))
 }
 
 #[cfg(test)]
@@ -220,14 +220,14 @@ mod tests {
         let error = control(&json!({"type": "error", "code": "unauthorized", "message": "the ticket has expired"}));
         assert_eq!(new().message(&signing(), &control(&json!({"type": "challenge"}))), Err("the relay's challenge has no nonce".into()));
         assert_eq!(new().message(&signing(), &control(&json!({"type": "challenge", "nonce": "09".repeat(31)}))), Err("the relay's challenge has no nonce".into()));
-        assert_eq!(new().message(&signing(), &error), Err("the relay refused: unauthorized — the ticket has expired".into()));
+        assert_eq!(new().message(&signing(), &error), Err("the relay refused (unauthorized): the ticket has expired".into()));
         let mut j = new();
         assert!(matches!(j.message(&signing(), &challenge()), Ok(Step::Send(_))));
-        assert_eq!(j.message(&signing(), &error), Err("the relay refused: unauthorized — the ticket has expired".into()));
-        assert_eq!(refusal(&json!({"type": "nope"})), "the relay refused: ? — ");
+        assert_eq!(j.message(&signing(), &error), Err("the relay refused (unauthorized): the ticket has expired".into()));
+        assert_eq!(refusal(&json!({"type": "nope"})), "the relay refused (?): ");
         let mut j = new();
         assert!(matches!(j.message(&signing(), &challenge()), Ok(Step::Send(_))));
-        assert_eq!(j.message(&signing(), &challenge()), Err("the relay refused: ? — ".into()), "a second challenge is not signed");
+        assert_eq!(j.message(&signing(), &challenge()), Err("the relay refused (?): ".into()), "a second challenge is not signed");
         let mut j = new();
         let mut garbled = control(&json!({}));
         garbled.truncate(HEADER);
