@@ -17,7 +17,9 @@
 // passkey's PRF under the approval salt, at its creation where the
 // authenticator gives it, else in a prompt of its own, becomes the seed the
 // worker hands the module, whose fingerprint the machine pairing this
-// browser pins. Only that key ever approves a new machine from here.
+// browser pins. Only that key ever approves a new machine from here. The
+// module carries it only to a machine that says it reads one (its SPAKE2
+// message); a machine on an older CLI pairs this browser without it.
 
 import type { PairingPageEvent, Reply } from "gruntas-protocol";
 import { createPasskey } from "../passkey/passkey";

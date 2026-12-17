@@ -497,7 +497,9 @@ impl Browser {
     /// `approval_seed`, when given, is this browser's approval key's seed
     /// (the passkey's PRF under the approval salt): its fingerprint rides
     /// in the confirmation, under B's MAC, for the machine pairing this
-    /// browser to pin (onboarding spec D9). The seed is wiped here, and the
+    /// browser to pin (onboarding spec D9), when that machine's SPAKE2
+    /// message says it reads one; a machine on an older CLI gets none, and
+    /// the browser pairs as before. The seed is wiped here, and the
     /// key is not published: that stays `approval_key_put`'s.
     pub fn pair_start(&mut self, name: &str, os: &str, user_id: &str, a_device: &str, code: &str, approval_seed: Option<&[u8]>) -> Result<Vec<u8>, String> {
         if self.pairing.is_some() {

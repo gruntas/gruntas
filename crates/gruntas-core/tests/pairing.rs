@@ -553,7 +553,9 @@ fn bc02_a_kind_changed_in_transit_fails_pairing() {
     // so B's confirmation does not check at A.
     let a = PairA::new(PeerKind::SamePersonDevice, USER, m.a_device).unwrap();
     let (b, hello) = PairB::start(binding(&m), typed(&a), m.b.clone()).unwrap();
-    let (a, mut spake) = a.receive_hello(&[&[2u8, 1, 3][..], &hello[2..]].concat()).unwrap();
+    let (a, spake) = a.receive_hello(&[&[2u8, 1, 3][..], &hello[2..]].concat()).unwrap();
+    // A machine's SPAKE2 message: v1, and without a browser's last byte.
+    let mut spake = spake[..spake.len() - 1].to_vec();
     spake[0] = 1;
     let (_, mut confirm) = b.receive_spake(&spake).unwrap();
     confirm[0] = 2;
@@ -584,7 +586,9 @@ fn bc02_b_starts_only_as_the_kind_it_binds() {
 /// B06 (onboarding spec D9): a browser's pairing carries its approval key's
 /// fingerprint under B's MAC, and A reads it only from a pairing that
 /// completed; one added, stripped or changed in transit fails at A, a
-/// machine carries none, and a pairing without one reads as before.
+/// machine carries none, and a pairing without one reads as before. B
+/// carries it only to an A whose SPAKE2 message says it reads one: an
+/// older A pairs the browser without it.
 #[test]
 fn b06_a_browsers_pairing_carries_its_approval_key() {
     let fp = [0x5Au8; 16];
@@ -608,6 +612,30 @@ fn b06_a_browsers_pairing_carries_its_approval_key() {
     let (_, ack) = b.receive_reply(&reply).unwrap().acknowledge();
     assert_eq!(a.receive_ack(&ack).unwrap().approval(), None);
     assert_eq!(confirm.len(), plain.len() + 16);
+
+    // A machine on a CLI from before B06 ends its SPAKE2 message without the
+    // byte that says it reads a key: B carries none, and they pair as before.
+    let a = PairA::new(PeerKind::SamePersonDevice, USER, s.a_device).unwrap();
+    let (b, hello) = start(&a);
+    let (a, spake) = a.receive_hello(&hello).unwrap();
+    assert_eq!(spake.len(), 2 + 33 + 1, "A says it reads a key");
+    let older = &spake[..spake.len() - 1];
+    let (b, unpinned) = b.receive_spake(older).unwrap();
+    assert_eq!(unpinned.len(), plain.len(), "no key for an A that reads none");
+    let (a, reply) = a.receive_confirm(&unpinned).unwrap().approve(PAYLOAD).unwrap();
+    let (_, ack) = b.receive_reply(&reply).unwrap().acknowledge();
+    assert_eq!(a.receive_ack(&ack).unwrap().approval(), None, "paired, nothing to pin");
+    // Any other trailing byte is refused, and a machine's SPAKE2 message has none.
+    let a = PairA::new(PeerKind::SamePersonDevice, USER, s.a_device).unwrap();
+    let (b, hello) = start(&a);
+    let (_, spake) = a.receive_hello(&hello).unwrap();
+    assert!(b.receive_spake(&[&spake[..spake.len() - 1], &[2u8][..]].concat()).is_err());
+    let m = sides();
+    let a = PairA::new(PeerKind::SamePersonDevice, USER, m.a_device).unwrap();
+    let (b, hello) = PairB::start(binding(&m), typed(&a), m.b.clone()).unwrap();
+    let (_, spake) = a.receive_hello(&hello).unwrap();
+    assert_eq!(spake.len(), 2 + 33, "a machine's SPAKE2 message is unchanged");
+    assert!(b.receive_spake(&[&spake[..], &[1u8][..]].concat()).is_err(), "v1 takes no marker");
 
     // Changed, stripped or added by the registry: B's MAC fails at A.
     let at = confirm.len() - 32 - 16;

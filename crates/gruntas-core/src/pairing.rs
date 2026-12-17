@@ -57,6 +57,14 @@
 //! confirmation without it encodes exactly as before; a registry that adds,
 //! strips or changes it makes B's MAC fail at A.
 //!
+//! B carries it only when A says it reads one: A's SPAKE2 message to a
+//! browser ends in one more byte, `READS_APPROVAL`. A machine on a CLI from
+//! before it sends none, and the browser pairs with it as before, carrying
+//! no key, so it still pairs (and approves nothing until a machine pins it).
+//! The byte is not in the transcript: a registry that strips it only gets a
+//! browser paired without a pinned key, which fails closed; one that adds it
+//! for an older A gets a pairing that fails, which it could cause anyway.
+//!
 //! **What is not wiped.** The code, the derived keys, the payload and the
 //! states' own secrets are zeroized on drop. What the `spake2` crate holds
 //! is not: its `Password` copy of the code and its two scalars have no
@@ -115,6 +123,9 @@ const SPAKE_MSG: usize = 33;
 const MAC: usize = 32;
 /// An approval key's fingerprint, a browser's pairing may carry.
 pub const APPROVAL: usize = 16;
+/// The byte after A's SPAKE2 message to a browser: A reads an approval
+/// key's fingerprint in the confirmation, so B may carry one.
+const READS_APPROVAL: u8 = 1;
 const NONCE: usize = 24;
 const TAG: usize = 16;
 
@@ -627,7 +638,10 @@ impl PairA {
         let (state, msg_a) =
             Spake2::<Ed25519Group>::start_a_with_rng(&Password::new(self.code.as_bytes()), &id_a, &id_b, OsRng);
         let shared = spake_key(state, &msg_b)?;
-        let out = [&[version_of(b_kind)?, SPAKE_A][..], &msg_a].concat();
+        let mut out = [&[version_of(b_kind)?, SPAKE_A][..], &msg_a].concat();
+        if b_kind == Kind::Browser {
+            out.push(READS_APPROVAL);
+        }
         Ok((AwaitConfirm { binding, member, identities, msg_a, msg_b: msg_b.to_vec(), shared, expect: self.expect }, out))
     }
 }
@@ -835,15 +849,22 @@ impl PairB {
         let version = version_of(self.binding.b_kind)?;
         let mut r = Reader::header(msg, version, SPAKE_A)?;
         let msg_a = r.array::<SPAKE_MSG>()?;
+        // A browser's A that reads an approval key says so; one on an older
+        // CLI doesn't, and gets a confirmation as it knows it, with no key.
+        let reads = version == V2 && r.0 == [READS_APPROVAL];
+        if reads {
+            r.0 = &[];
+        }
         r.end()?;
+        let approval = if reads { self.approval } else { None };
         let shared = spake_key(self.state, &msg_a)?;
-        let keys = Keys::derive(version, &shared, transcript(&self.identities, &msg_a, &self.msg_b, &self.me, self.approval.as_ref())?);
+        let keys = Keys::derive(version, &shared, transcript(&self.identities, &msg_a, &self.msg_b, &self.me, approval.as_ref())?);
         let mut out = vec![version, CONFIRM];
         out.extend_from_slice(&self.me.device.0);
         out.extend_from_slice(&self.me.signing.0);
         put_str(&mut out, &self.me.name, MAX_NAME)?;
         put_str(&mut out, &self.me.os, MAX_OS)?;
-        if let Some(fp) = &self.approval {
+        if let Some(fp) = &approval {
             out.extend_from_slice(fp);
         }
         out.extend_from_slice(&keys.mac(MAC_B_CONFIRM, &[]));

@@ -85,6 +85,9 @@ pub struct World {
     pub chain: Chain,
     pub entries: Vec<SignedEntry>,
     pub keys: UserKeys,
+    /// The host runs a CLI from before B06: its SPAKE2 message to a browser
+    /// doesn't say it reads an approval key.
+    pub older_host: bool,
 }
 
 impl World {
@@ -101,7 +104,7 @@ impl World {
         let adds = std::iter::once(&second).chain(&more).map(|d| Change::Add(d.subject())).collect();
         let (chain, added) = chain.batch(&first.newest, adds, host.id(), &host.signing, T).unwrap();
         let entries = [first.entries, added.entries].concat();
-        (World { host, second, kit, chain, entries, keys: UserKeys::new(added.newest, added.links).unwrap() }, more)
+        (World { host, second, kit, chain, entries, keys: UserKeys::new(added.newest, added.links).unwrap(), older_host: false }, more)
     }
 
     /// Pairs `browser` (a fresh `Api`) as device B against this world's host:
@@ -122,7 +125,8 @@ impl World {
             None => b.pair_start("Firefox", "linux", USER, &host, &typed)?,
         };
         let (await_confirm, spake) = a.receive_hello(&hello).map_err(|e| e.0)?;
-        let confirm = b.pair_receive_spake(&spake)?;
+        let spake = if self.older_host { &spake[..spake.len() - 1] } else { &spake[..] };
+        let confirm = b.pair_receive_spake(spake)?;
         let confirmed = await_confirm.receive_confirm(&confirm).map_err(|e| e.0)?;
         let new = confirmed.device().clone();
         let browser = Subject { kind: Kind::Browser, name: new.name.clone(), os: new.os.clone(), device: new.device, signing: new.signing };
@@ -1211,6 +1215,12 @@ pub fn b06_a_browsers_pairing_carries_its_approval_key_for_the_machine_to_pin<A:
     assert_eq!(bare.approval(), None);
     let listed = Listed { device: DeviceId::parse(&id).unwrap(), ..listed };
     assert!(add_machine::pin(USER, &w.host.id(), &w.host.signing, &listed, PinWitness::Paired(&bare)).is_err(), "nothing carried, nothing pinned");
+    // A host on a CLI from before B06 reads no key: the browser carries
+    // none, and pairs as before.
+    let mut w = World { older_host: true, ..World::new() };
+    let mut b = A::new(ORIGIN).unwrap();
+    let (_, older) = w.pair_carrying(&mut b, None, &mut Kept::default(), Some(&seed)).unwrap();
+    assert_eq!(older.approval(), None, "an older host pairs the browser, with nothing to pin");
     // A seed that makes no key is refused before anything goes out.
     let mut b = A::new(ORIGIN).unwrap();
     assert!(b.pair_start_with_approval("Firefox", "linux", USER, &w.host.id().to_string(), "ABCD-EFGH", &[1; 31]).is_err());
