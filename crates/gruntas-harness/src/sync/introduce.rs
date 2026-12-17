@@ -464,7 +464,7 @@ impl Introductions {
     /// reply sealed and sent. Nothing is asked: the code was the consent.
     fn seal_reply(&self, i: &Introducer, id: &str, a: PairA, (shown_name, shown_os): (&str, &str)) -> Result<Sealed, Stopped> {
         let quiet = |why: String| Stopped::Quiet(why);
-        let ended = |e: Option<Error>| format!("the pairing ended before the new machine was added{} — nothing was added", e.map(|e| format!(" ({})", e.code())).unwrap_or_default());
+        let ended = |e: Option<Error>| format!("the pairing ended before the new machine was added{}; nothing was added", e.map(|e| format!(" ({})", e.code())).unwrap_or_default());
         let hello = self.wait_for(&i.api, id, Field::JoinerMessage).map_err(quiet)?;
         let (await_confirm, spake) = a.receive_hello(&hello).map_err(|_| quiet(ended(None)))?;
         a_step(&i.api, id, PairingStep::Answer, Field::InitiatorMessage, &spake).map_err(|e| quiet(ended(Some(e))))?;
@@ -487,7 +487,7 @@ impl Introductions {
 /// to it, and sent. Nothing is posted yet.
 pub(super) fn sign_on(i: &Introducer, id: &str, confirmed: gruntas_client::pairing::Confirmed) -> Result<Sealed, Stopped> {
     let quiet = |why: String| Stopped::Quiet(why);
-    let ended = |e: Option<Error>| format!("the pairing ended before the new machine was added{} — nothing was added", e.map(|e| format!(" ({})", e.code())).unwrap_or_default());
+    let ended = |e: Option<Error>| format!("the pairing ended before the new machine was added{}; nothing was added", e.map(|e| format!(" ({})", e.code())).unwrap_or_default());
     let new = confirmed.device().clone();
     // The daemon's offer is to a machine that signed in, which pairs by
     // v1; a browser is added by a person at a terminal (`machines add`).
@@ -522,7 +522,7 @@ impl Introductions {
     /// read the network lost is only a read, asked again.
     pub(super) fn wait_for(&self, api: &Client, id: &str, field: Field) -> Result<Vec<u8>, String> {
         let deadline = Instant::now() + self.timing.wait;
-        let ended = |e: Option<Error>| format!("the pairing ended before the new machine was added{} — nothing was added", e.map(|e| format!(" ({})", e.code())).unwrap_or_default());
+        let ended = |e: Option<Error>| format!("the pairing ended before the new machine was added{}; nothing was added", e.map(|e| format!(" ({})", e.code())).unwrap_or_default());
         loop {
             let p = match api.show_pairing(id) {
                 Ok(p) => p,
