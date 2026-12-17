@@ -11,6 +11,7 @@
 //! `--no-plugin` and `--passthrough` are gruntas's, anywhere before a `--`, and everything else
 //! (everything after a `--`, too) passes through as typed.
 
+use crate::output::problem::Problem;
 use super::{flags::Flags, report, Ctx, Io};
 use crate::output::{self, Format};
 use gruntas_api::{fail, Error};
@@ -74,7 +75,7 @@ fn parse(words: &[String]) -> Result<Asked, String> {
         return Err("--unattended needs the task the session starts on".into());
     }
     if a.passthrough && a.unattended.is_some() {
-        return Err("--passthrough is for an app that drives the harness itself, not a background session — drop --unattended".into());
+        return Err("--passthrough is for an app that drives the harness itself, not a background session. Drop --unattended".into());
     }
     Ok(a)
 }
@@ -101,7 +102,7 @@ pub(super) fn run(io: &mut Io, words: &[String]) -> i32 {
 
 /// Its exit code: an attended harness's own, else OK.
 fn launch_from(ctx: &mut Ctx, words: &[String]) -> Result<i32, Error> {
-    let bad = |why: String| fail("bad_flag", format!("{why}; run `gruntas help run`"));
+    let bad = |why: String| -> Error { Problem::new("bad_flag", crate::output::fix::capitalised(&why)).fix("See its flags", "gruntas help run").into() };
     let asked = parse(words).map_err(bad)?;
     if asked.harness == "pi" {
         return pi(ctx, asked);
@@ -236,7 +237,7 @@ fn passthrough(ctx: &mut Ctx, req: &launch::Request, mut plan: Plan, bin: std::i
     let _ = ctx.io.stdout.flush();
     let _ = ctx.io.stderr.flush();
     let e = std::os::unix::process::CommandExt::exec(&mut child::command(&plan));
-    Err(fail("no_binary", format!("{} could not be started: {e}. Is it installed? `gruntas providers list --check` checks", plan.program.display())))
+    Err(fail("no_binary", format!("{} could not be started: {e}. Is it installed? gruntas providers list --check checks", plan.program.display())))
 }
 
 /// The PATH a passthrough harness runs with: `dir`, if any, first, then
@@ -261,7 +262,7 @@ fn gruntas_bin(daemon: &std::path::Path, gruntas: &std::path::Path) -> std::io::
     let bin = daemon.join("bin");
     let dir = bin.join(gruntas_harness::daemon::home_key(gruntas));
     if dir.to_string_lossy().contains(':') {
-        return Err(std::io::Error::other(format!("{} has a `:`, which a PATH cannot hold", dir.display())));
+        return Err(std::io::Error::other(format!("{} has a colon, which a PATH cannot hold", dir.display())));
     }
     for d in [&bin, &dir] {
         gruntas_api::home::make(d).map_err(std::io::Error::other)?;
@@ -284,7 +285,7 @@ fn gruntas_bin(daemon: &std::path::Path, gruntas: &std::path::Path) -> std::io::
 /// `--no-sandbox` changes nothing; pi rolls a session over inside the
 /// extension, so gruntas has nothing to do after it starts.
 fn pi(ctx: &mut Ctx, asked: Asked) -> Result<i32, Error> {
-    let bad = |why: String| fail("bad_flag", format!("{why}; run `gruntas help run`"));
+    let bad = |why: String| -> Error { Problem::new("bad_flag", crate::output::fix::capitalised(&why)).fix("See its flags", "gruntas help run").into() };
     if let Some(why) = pi_refused(&asked) {
         return Err(bad(why.into()));
     }
@@ -320,13 +321,13 @@ fn pi(ctx: &mut Ctx, asked: Asked) -> Result<i32, Error> {
 /// Why `gruntas run pi` refuses what it was asked, if it does.
 fn pi_refused(asked: &Asked) -> Option<&'static str> {
     if asked.unattended.is_some() {
-        return Some("pi runs attended only: --unattended starts a background worker, which gruntas runs in Claude Code or Codex — `gruntas run claude --unattended \"<task>\"`");
+        return Some("pi runs attended only. --unattended starts a background worker, which gruntas runs in Claude Code or Codex: gruntas run claude --unattended \"<task>\"");
     }
     if asked.passthrough {
-        return Some("--passthrough is for claude and codex, which an app such as T3 Code drives; pi is run with `gruntas run pi`");
+        return Some("--passthrough is for claude and codex, which an app such as T3 Code drives. pi is run with gruntas run pi");
     }
     if asked.no_plugin {
-        return Some("--no-plugin is for claude: `gruntas run pi` is pi with the gruntas extension; for pi without it, run `pi` itself");
+        return Some("--no-plugin is for claude. gruntas run pi is pi with the gruntas extension, and for pi without it, run pi itself");
     }
     None
 }
@@ -337,11 +338,16 @@ fn pi_refused(asked: &Asked) -> Option<&'static str> {
 /// not have.
 fn pi_account<'r>(ctx: &mut Ctx, registry: &'r Registry, value: &str) -> Result<&'r Resolved, Error> {
     let codex = Account::parse(Harness::Codex, value).ok().and_then(|a| a.instance(Harness::Codex)).is_some_and(|n| launch::account(registry, Harness::Codex, &n).is_ok());
-    let not_claude = || fail("bad_flag", format!("{:?} is a Codex account, and pi's turns run on a Claude Code account — pick one `gruntas providers list` shows as Claude Code; run `gruntas help run`", value.trim()));
+    let not_claude = || -> Error {
+        Problem::new("bad_flag", format!("{:?} is a Codex account, and pi's turns run on a Claude Code account", value.trim()))
+            .why("Pick one gruntas providers list shows as Claude Code")
+            .fix("See its flags", "gruntas help run")
+            .into()
+    };
     let account = match Account::parse(Harness::Claude, value) {
         Ok(a) => a,
         Err(_) if codex => return Err(not_claude()),
-        Err(e) => return Err(fail("bad_flag", format!("{e}; run `gruntas help run`"))),
+        Err(e) => return Err(Problem::new("bad_flag", crate::output::fix::capitalised(&e.to_string())).fix("See its flags", "gruntas help run").into()),
     };
     let name = match account.instance(Harness::Claude) {
         Some(name) => name,
@@ -463,7 +469,7 @@ fn attended(ctx: &mut Ctx, req: &launch::Request, mut plan: Plan, mut model: Str
         let _ = ctx.io.stdout.flush();
         let _ = ctx.io.stderr.flush();
         let e = std::os::unix::process::CommandExt::exec(&mut child::command(&plan));
-        return Err(fail("no_binary", format!("{} could not be started: {e}. Is it installed? `gruntas providers list --check` checks", plan.program.display())));
+        return Err(fail("no_binary", format!("{} could not be started: {e}. Is it installed? gruntas providers list --check checks", plan.program.display())));
     }
     let daemon = gruntas_harness::daemon::dir(ctx.io.env).ok();
     if let Some(d) = &daemon {
@@ -486,7 +492,7 @@ fn attended(ctx: &mut Ctx, req: &launch::Request, mut plan: Plan, mut model: Str
                 let _ = attended::mark(d, pid, &launched);
             }
         };
-        let Some(code) = child::run(&plan, mark).map_err(|e| fail("no_binary", format!("{} could not be started: {e}. Is it installed? `gruntas providers list --check` checks", plan.program.display())))? else {
+        let Some(code) = child::run(&plan, mark).map_err(|e| fail("no_binary", format!("{} could not be started: {e}. Is it installed? gruntas providers list --check checks", plan.program.display())))? else {
             let _ = writeln!(ctx.io.stderr, "gruntas: stopped before {account} started");
             return Ok(last);
         };
@@ -505,7 +511,7 @@ fn attended(ctx: &mut Ctx, req: &launch::Request, mut plan: Plan, mut model: Str
         // Claude Code reads Ctrl-C as a key, never a signal: gruntas, which
         // has the terminal back, gives the person a moment to stop here.
         if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
-            let _ = writeln!(ctx.io.stderr, "gruntas: session {} continues on {} in {}s — press Ctrl-C to stop here", next.session, next.account, STOP.as_secs());
+            let _ = writeln!(ctx.io.stderr, "gruntas: session {} continues on {} in {}s. Press Ctrl-C to stop here", next.session, next.account, STOP.as_secs());
             if child::stopped_within(STOP) {
                 let _ = writeln!(ctx.io.stderr, "gruntas: stopped; session {} is not continued on {}", next.session, next.account);
                 return Ok(code.code);
@@ -617,7 +623,7 @@ fn find_transcript(home: &std::path::Path, session: &str) -> Option<std::path::P
 fn other_harness(ctx: &mut Ctx, next: &gruntas_harness::attended::Next, code: i32) -> Result<i32, Error> {
     let step = gruntas_harness::ladder::Step { rung: next.rung, to: gruntas_harness::protocol::ModelRef { instance: next.account.clone(), model: next.model.clone() } };
     let id = continue_on(ctx, &step, &next.session)?;
-    let _ = writeln!(ctx.io.stderr, "gruntas: session {} continues on {} as session {id}, in the background — follow it with `gruntas status`", next.session, next.account);
+    let _ = writeln!(ctx.io.stderr, "gruntas: session {} continues on {} as session {id}, in the background. Follow it with gruntas status", next.session, next.account);
     Ok(code)
 }
 
@@ -675,7 +681,7 @@ fn pick_auto(ctx: &mut Ctx, registry: &Registry, harness: Harness) -> Result<Str
     let (credentials, probe) = (super::providers::credentials_path()?, super::status::neutral_probe(ctx)?);
     let signed_in = |name: &str| launch::account(registry, harness, name).is_ok_and(|i| readiness::check(i, &credentials, &probe).refusal(i).is_none());
     let Some(top) = data.rank(data.login_of(own), &candidates, gruntas_store::now_ms()).into_iter().find(|r| signed_in(&r.model.instance)) else {
-        let _ = writeln!(ctx.io.stderr, "--account auto: {own}, your own account — no other signed-in {own} account has room to spare");
+        let _ = writeln!(ctx.io.stderr, "--account auto: {own}, your own account. No other signed-in {own} account has room to spare");
         return Ok(own.into());
     };
     let why = match top.standing {
@@ -924,12 +930,12 @@ fn claude_unattended(ctx: &mut Ctx, plan: Plan, cwd: Option<&std::path::Path>) -
         // `claude --bg` asks no questions: a workspace this account has not
         // trusted is trusted at its prompt, attended, on the same account.
         let trust = match said.contains("not trusted") {
-            true => " — on this account, that is `gruntas run claude --account <name>` there; plain `claude` is your default account",
+            true => ". On this account, that is gruntas run claude --account <name> there, since plain claude is your default account",
             false => "",
         };
-        return Err(fail("launch_failed", format!("`claude --bg` did not start the session ({}): {}{trust}", out.status, said.trim())));
+        return Err(fail("launch_failed", format!("claude --bg did not start the session ({}): {}{trust}", out.status, said.trim())));
     }
-    let id = bg_id(&said).ok_or_else(|| fail("launch_failed", format!("`claude --bg` started, but did not say its session's id: {}", said.trim())))?;
+    let id = bg_id(&said).ok_or_else(|| fail("launch_failed", format!("claude --bg started, but did not say its session's id: {}", said.trim())))?;
     let config_home = plan.config_home.as_ref().map(|h| h.display().to_string());
     let stop = match &config_home {
         Some(h) => format!("CLAUDE_CONFIG_DIR={} claude stop {id}", gruntas_harness::worktree::manage::quote(std::path::Path::new(h))),
@@ -943,9 +949,9 @@ fn claude_unattended(ctx: &mut Ctx, plan: Plan, cwd: Option<&std::path::Path>) -
     let args = plan.args[..plan.args.len().saturating_sub(1)].to_vec();
     let launched = gruntas_harness::protocol::Activity::Launched { id: id.clone(), program: plan.program.display().to_string(), config_home, args };
     let cwd = cwd.map(std::path::Path::to_path_buf).or_else(|| std::env::current_dir().ok()).map_or_else(|| "/".into(), |d| d.display().to_string());
-    gruntas_harness::hook::tell(ctx.io.env, &cwd, super::VERSION, launched).map_err(|e| fail("no_daemon", format!("session {id} started, but the gruntas daemon could not be told to stop it when it is done ({e}); stop it yourself with `{stop}`")))?;
+    gruntas_harness::hook::tell(ctx.io.env, &cwd, super::VERSION, launched).map_err(|e| Error::from(Problem::new("no_daemon", format!("Session {id} started, but gruntas could not be told to stop it when it is done")).why(e.to_string()).fix("Stop it yourself", stop.clone())))?;
     let _ = writeln!(ctx.io.stdout, "{id}");
-    let _ = writeln!(ctx.io.stderr, "Started {id} in the background, unattended and sandboxed; the gruntas daemon stops it once its task is done. Stop it sooner with `{stop}`.");
+    let _ = writeln!(ctx.io.stderr, "Started {id} in the background, unattended and sandboxed. gruntas stops it once its task is done. Stop it sooner with {stop}.");
     Ok(id)
 }
 
@@ -972,7 +978,7 @@ fn claude_sandbox_runs(env: &dyn Fn(&str) -> String) -> Result<(), String> {
     gruntas_harness::sandbox::enforcer().map_err(|e| e.split(", or run without --sandbox").next().unwrap_or_default().to_string())?;
     match gruntas_harness::instances::find_binary("socat", &env("PATH")) {
         Some(_) => Ok(()),
-        None => Err("it needs socat, which is not installed — install it (`apt install socat`, `dnf install socat`, `pacman -S socat`)".into()),
+        None => Err("it needs socat, which is not installed. Install it with apt install socat, dnf install socat or pacman -S socat".into()),
     }
 }
 
@@ -1000,7 +1006,7 @@ fn codex_start(ctx: &mut Ctx, task: &str, plan: &Plan, instance: &Resolved, regi
     let id = gruntas_harness::headless::start_on_daemon(ctx.io.env, cwd, super::VERSION, &spawn, prompt).map_err(|e| super::prompt::engine_error(&e.code, &e.message, e.status))?;
     let rendered = match ctx.format {
         Format::Json => output::encode(&serde_json::json!({ "ok": true, "data": { "sessionId": id, "account": instance.name }, "summary": format!("Started {} on the task as session {id}", instance.name) })),
-        _ => format!("Started {} on the task, unattended, as session {id} — follow it with `gruntas sessions attach {id}`", instance.name),
+        _ => format!("Started {} on the task, unattended, as session {id}. Follow it with gruntas sessions attach {id}", instance.name),
     };
     ctx.emit(&rendered)?;
     Ok(id)
@@ -1034,7 +1040,7 @@ fn plugin_hint(ctx: &mut Ctx, instance: &Resolved) -> Result<(), Error> {
     // From this release's copy where gruntas keeps one (R-AUP-16).
     let codex = &super::plugins::HARNESSES[1];
     let install = super::plugins::add_by_hand(ctx, codex, &on);
-    ctx.warn(&format!("the gruntas plugin is not installed in {}, and Codex loads a plugin only once it is — install it once with `{install}`", instance.name));
+    ctx.warn(&format!("the gruntas plugin is not installed in {}, and Codex loads a plugin only once it is. Install it once with {install}", instance.name));
     // Said, or not remembered: a hint is no reason not to start.
     if let Some(dir) = told.parent() {
         let _ = std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&told, format!("{said}{}\n", instance.name)));

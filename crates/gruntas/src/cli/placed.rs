@@ -7,6 +7,7 @@
 //! `-d` returns at once, and Ctrl-C while it waits detaches, the task still
 //! running there. A full cluster runs here and says so; `--strict` refuses.
 
+use crate::output::problem::Problem;
 use super::Ctx;
 use gruntas_api::{fail, Error};
 use gruntas_harness::protocol::{BudgetLimits, PermissionMode};
@@ -71,7 +72,7 @@ pub(super) fn run(ctx: &mut Ctx, prompt: &str, budget: Option<BudgetLimits>, mod
     if !matches!(ctx.f.output_format.as_str(), "" | "text") {
         return Err(fail("bad_flag", "--on prints the task's answer as text: --output-format text"));
     }
-    let placer = super::delegate::placer().ok_or_else(|| fail("no_machines", "gruntas is not set up to sync on this machine, so --on has nowhere else to run it: `gruntas` on this machine, then on each of your others"))?;
+    let placer = super::delegate::placer().ok_or_else(|| Error::from(Problem::new("no_machines", "gruntas is not set up to sync on this machine, so --on has nowhere else to run it").why("Set it up here, then on each of your others").fix("Set it up here", "gruntas")))?;
     let cwd = std::env::current_dir().map_err(|e| fail("no_directory", format!("the working directory cannot be read: {e}")))?;
     let changes = uncommitted(&cwd);
     let model = gruntas_client::host_command::ModelChoice { instance: None, model: Some(ctx.f.model.trim().to_string()).filter(|m| !m.is_empty()) };
@@ -122,7 +123,7 @@ pub(super) fn run(ctx: &mut Ctx, prompt: &str, budget: Option<BudgetLimits>, mod
             let _ = writeln!(ctx.io.stdout, "{}", told(&o));
             return Ok(());
         }
-        Progress::Placing | Progress::Waiting { .. } => return Err(fail("no_answer", "no machine took the task in time — try again, or pin a machine: gruntas machines")),
+        Progress::Placing | Progress::Waiting { .. } => return Err(Problem::new("no_answer", "No machine took the task in time").why("Try again, or pin a machine").fix("See your machines", "gruntas machines").into()),
     };
     if ctx.f.detach && machine.is_some() {
         return Ok(());

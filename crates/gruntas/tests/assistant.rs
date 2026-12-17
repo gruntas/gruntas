@@ -277,7 +277,7 @@ fn as08_nothing_renews_the_lease_without_a_yes_and_renewal_and_resume_keep_the_e
     assert_eq!(w.record().unwrap().1, revision, "nothing renewed without a yes");
     // On another machine, `on` is no renewal: it points at the designated one.
     let other = w.gruntas("desktop", &["assistant", "on"]).env("GRUNTAS_TEST_UNATTENDED_DEVICE_APPROVAL", "1").env("GRUNTAS_TEST_ANSWERS", "y").output().unwrap();
-    assert!(!other.status.success() && String::from_utf8_lossy(&other.stderr).contains("the assistant is on laptop"), "{other:?}");
+    assert!(!other.status.success() && String::from_utf8_lossy(&other.stderr).contains("The assistant is on laptop"), "{other:?}");
 
     let (said, ok) = w.on_terminal("laptop", &["assistant", "on"], "Keep it on for 30 more days? [y/N]", "y");
     assert!(ok && said.contains("The epoch is unchanged (1)"), "{said}");
@@ -1477,5 +1477,5 @@ fn as15_an_unattended_request_and_the_31st_in_a_day_are_refused() {
     let mut t = pty::Pty::spawn(w.command(LAPTOP, &["assistant", "off"]), 120, 40);
     assert!(t.wait(std::time::Duration::from_secs(30)).is_some_and(|s| s.success()), "{:?}", t.text());
     let (code, _, err) = w.run(LAPTOP, &["assistant", "ask", "brief", "me"]);
-    assert!(code != 0 && err.contains("assistant_off") && err.contains("the assistant is off"), "{err}");
+    assert!(code != 0 && err.contains("assistant_off") && err.contains("The assistant is off"), "{err}");
 }

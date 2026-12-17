@@ -129,7 +129,7 @@ impl Row {
         } else if states.contains(&State::Outdated) {
             origin.by_hand(h, Act::Switch, &on)
         } else if states.contains(&State::Untrusted) {
-            format!("run `{on}codex`, type /hooks and trust the gruntas hooks")
+            format!("run {on}codex, type /hooks and trust the gruntas hooks")
         } else {
             return None;
         })
@@ -528,7 +528,7 @@ mod tests {
         let home = codex_home(&s, &Agent::Codex.ours(), false);
         let row = Row::read(Agent::Codex, &home, vec![]);
         assert_eq!(parts(&row), ["current", "current", "untrusted"]);
-        assert_eq!(row.fix("/u", &no_env, &SOURCE).unwrap(), format!("run `CODEX_HOME={} codex`, type /hooks and trust the gruntas hooks", home.display()));
+        assert_eq!(row.fix("/u", &no_env, &SOURCE).unwrap(), format!("run CODEX_HOME={} codex, type /hooks and trust the gruntas hooks", home.display()));
         // One hook left untrusted is still untrusted.
         let config = std::fs::read_to_string(codex_home(&s, &Agent::Codex.ours(), true).join("config.toml")).unwrap();
         s.put("codex/config.toml", &config.replace(&format!("[hooks.state.\"{ID}:hooks/codex.json:stop:0:0\"]"), "[elsewhere]"));

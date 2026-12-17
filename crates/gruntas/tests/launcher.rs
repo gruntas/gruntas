@@ -349,7 +349,7 @@ fn claude_unattended_starts_in_the_background_and_prints_the_session() {
     // runs there, so the daemon, started without it, stops it there.
     let elsewhere = b.root.join("accounts/elsewhere").display().to_string();
     let o = b.command(&["run", "claude", "--unattended", "fix it"]).env("XDG_RUNTIME_DIR", run).env("CLAUDE_CONFIG_DIR", &elsewhere).output().unwrap();
-    assert!(String::from_utf8_lossy(&o.stderr).contains("Stop it sooner with `claude stop 1234abcd`"), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("Stop it sooner with claude stop 1234abcd."), "{}", String::from_utf8_lossy(&o.stderr));
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while std::fs::read_to_string(&stopped).unwrap().lines().count() < 2 {
         assert!(std::time::Instant::now() < deadline, "the finished session, launched again, was never stopped");

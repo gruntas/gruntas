@@ -706,7 +706,7 @@ fn sync_host_refuses_when_the_registry_cannot_give_it_the_device_list() {
     let out = a.command(&["sync", "host", id]).env("GRUNTAS_API_URL", &dead_api).stdin(Stdio::null()).output().unwrap();
     assert!(started.elapsed() < Duration::from_secs(60), "it did not wait: {:?}", started.elapsed());
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(!out.status.success() && err.contains("device list"), "refused, and says why: {err}");
+    assert!(!out.status.success() && err.contains("machine list"), "refused, and says why: {err}");
     assert_eq!(a.api.show_sync_session(id).unwrap_err().status, 404, "nothing was sealed or made in the registry");
 }
 
@@ -736,7 +736,7 @@ fn sync_host_takes_the_id_an_older_store_listed_a_session_under() {
     let out = a.command(&["sync", "host", &store_id]).env("GRUNTAS_API_URL", &dead_api).stdin(Stdio::null()).output().unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(!err.contains("no session"), "the store's id names the log: {err}");
-    assert!(!out.status.success() && err.contains("device list"), "it got as far as the registry: {err}");
+    assert!(!out.status.success() && err.contains("machine list"), "it got as far as the registry: {err}");
 }
 
 /// A tailscaled on a unix socket in `dir` answering `status` with `status`.

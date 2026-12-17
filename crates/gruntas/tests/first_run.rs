@@ -1592,7 +1592,7 @@ fn teammate_join_line() {
         .output()
         .unwrap();
     assert!(!refused.status.success());
-    assert!(said(&refused).contains("a code is never an argument — run gruntas workspace join and type it when asked, or pipe it in: echo <code> | gruntas workspace join"), "{}", said(&refused));
+    assert!(said(&refused).contains("a code is never an argument. Run gruntas workspace join and type it when asked, or pipe it in: echo <code> | gruntas workspace join"), "{}", said(&refused));
 
     // The admin's running server: it answers each refresh's requests.
     let shown = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));

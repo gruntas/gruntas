@@ -26,6 +26,7 @@
 
 use super::sessions::{self, Priced, Refresh};
 use super::Ctx;
+use crate::output::problem::Problem;
 use crate::output::Format;
 use crate::pricing;
 use gruntas_api::{fail, Error};
@@ -115,7 +116,7 @@ impl Trip {
                 format!("{} metered, over --max-usd {}", sessions::format_cost_precise(*cost), sessions::format_cost_precise(*limit))
             }
             Trip::UsdUnknown { unpriced, known } => {
-                format!("the cost is unknown — at least {}, with no price for {}", sessions::format_cost_precise(*known), unpriced.join(", "))
+                format!("the cost is unknown: at least {}, with no price for {}", sessions::format_cost_precise(*known), unpriced.join(", "))
             }
         }
     }
@@ -180,7 +181,10 @@ fn current_session(ctx: &Ctx, args: &[String]) -> Result<(String, Refresh), Erro
 fn limits(ctx: &Ctx) -> Result<Limits, Error> {
     let l = given_limits(ctx)?;
     if l.usd.is_none() && l.tokens.is_none() {
-        return Err(fail("bad_flag", "`gruntas sessions budget` needs a limit: --max-usd <dollars>, --max-tokens <count>, or both"));
+        return Err(Problem::new("bad_flag", "gruntas sessions budget needs a limit")
+            .why("Pass --max-usd <dollars>, --max-tokens <count>, or both")
+            .fix("Like this", "gruntas sessions budget <id> --max-usd <dollars>")
+            .into());
     }
     Ok(l)
 }
@@ -193,19 +197,19 @@ pub(super) fn given_limits(ctx: &Ctx) -> Result<Limits, Error> {
     // a check to switch off.
     for (name, v) in [("max-usd", &ctx.f.max_usd), ("max-tokens", &ctx.f.max_tokens)] {
         if ctx.f.given.contains(name) && v.trim().is_empty() {
-            return Err(fail("bad_flag", format!("--{name} was given with no value — pass the limit, or leave the flag out")));
+            return Err(fail("bad_flag", format!("--{name} was given with no value. Pass the limit, or leave the flag out")));
         }
     }
     let usd = match ctx.f.max_usd.trim() {
         "" => None,
         v => Some(v.parse::<f64>().ok().filter(|x| x.is_finite() && *x >= 0.0).ok_or_else(|| {
-            fail("bad_flag", format!("--max-usd {v:?} is not an amount of dollars — pass a number like 0.50"))
+            fail("bad_flag", format!("--max-usd {v:?} is not an amount of dollars. Pass a number like 0.50"))
         })?),
     };
     let tokens = match ctx.f.max_tokens.trim() {
         "" => None,
         v => Some(v.parse::<i64>().ok().filter(|x| *x >= 0).ok_or_else(|| {
-            fail("bad_flag", format!("--max-tokens {v:?} is not a count of tokens — pass a whole number like 200000"))
+            fail("bad_flag", format!("--max-tokens {v:?} is not a count of tokens. Pass a whole number like 200000"))
         })?),
     };
     Ok(Limits { usd, tokens })
@@ -234,7 +238,9 @@ pub fn budget(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         "subagents": children,
         "metered": metered,
         "cost_usd": cost.total(),
-        "cost_display": cost.total().map_or("—".to_string(), sessions::format_cost_precise),
+        // The mark gruntas sessions shows for a missing price, as data: not a
+        // sentence's dash.
+        "cost_display": cost.total().map_or("\u{2014}".to_string(), sessions::format_cost_precise),
         "limits": { "max_usd": l.usd, "max_tokens": l.tokens },
         "within": trips.is_empty(),
         // Now, when the transcripts were just checked; else the last import.
@@ -254,16 +260,16 @@ pub fn budget(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         let mut err = fail(
             "budget_exceeded",
             format!(
-                "session {} is over budget: {} — stop the run; gruntas cancels nothing, and the provider keeps billing whatever is still running",
+                "session {} is over budget: {}. Stop the run. gruntas cancels nothing, and the provider keeps billing whatever is still running",
                 s.id,
-                why.join("; ")
+                why.join(", and ")
             ),
         );
         err.body.insert("details".into(), report);
         return Err(err);
     }
     if ctx.format != Format::Human {
-        let summary = format!("{} — within budget", sessions::display_title(&sessions::cell(&s.title)));
+        let summary = format!("{}: within budget", sessions::display_title(&sessions::cell(&s.title)));
         return sessions::emit_data(ctx, report, summary);
     }
     let mut line = format!("within budget  {} tokens generated", metered.generated);

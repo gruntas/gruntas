@@ -286,7 +286,7 @@ pub fn parse(args: &[String]) -> (Flags, Vec<String>, Result<(), String>) {
                 continue;
             };
             if body.starts_with('-') || body.starts_with('=') {
-                return Err(format!("`{arg}` is not a flag gruntas can read"));
+                return Err(format!("{arg:?} is not a flag gruntas can read"));
             }
             let (name, inline) = match body.split_once('=') {
                 Some((n, v)) => (n, Some(v.to_string())),
@@ -589,12 +589,12 @@ impl Flags {
     fn describe_link(&mut self, name: &str, v: &str) -> Result<(), String> {
         let Some(at) = self.links.len().checked_sub(1) else {
             return Err(format!(
-                "--{name} describes the --link before it, and none was given yet — write --link <url> --{name} {v:?}"
+                "--{name} describes the --link before it, and none was given yet. Write --link <url> --{name} {v:?}"
             ));
         };
         if !self.described.insert((name.to_string(), at)) {
             return Err(format!(
-                "--{name} was given twice for the same --link ({}) — each link takes one, after the --link it belongs to",
+                "--{name} was given twice for the same --link ({}). Each link takes one, after the --link it belongs to",
                 self.links[at].url
             ));
         }

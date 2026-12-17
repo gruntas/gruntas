@@ -35,7 +35,7 @@ fn a_runaway_reasoning_run_trips_the_guard_on_metered_tokens() {
     let m = &details["metered"];
     assert_eq!((m["output"].as_i64(), m["reasoning"].as_i64(), m["generated"].as_i64()), (Some(17), Some(3405), Some(3422)), "{err}");
     assert_eq!(details["tripped"][0], json!({ "limit": "max_tokens", "generated": 3422, "max": 2000 }));
-    assert!(err["error"]["fix"].as_str().unwrap().contains("stop the run"), "{err}");
+    assert!(err["error"]["fix"].as_str().unwrap().contains("Stop the run"), "{err}");
 
     // Priced from the embedded snapshot: 84 × $3/M + 3,422 × $15/M.
     let (code, out) = run(h, &["sessions", "budget", SID, "--max-usd", "0.06", "--max-tokens", "4000", "--json"]);

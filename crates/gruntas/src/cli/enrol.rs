@@ -7,6 +7,7 @@
 //! gruntas-client's `enrol::join`.
 
 use super::Ctx;
+use crate::output::problem::Problem;
 use gruntas_api::creds::{self, Identity};
 use gruntas_api::{fail, Error};
 use gruntas_client::enrol;
@@ -15,7 +16,9 @@ use std::io::Write;
 
 pub(super) fn run(ctx: &mut Ctx) -> Result<(), Error> {
     if !ctx.f.stdio {
-        return Err(fail("bad_usage", "`gruntas enrol` is run by `gruntas machines add <host>` on the machine it adds, as `gruntas enrol --stdio`"));
+        return Err(Problem::new("bad_usage", "gruntas enrol is run by gruntas machines add <host> on the machine it adds, as gruntas enrol --stdio")
+            .fix_elsewhere("Add this machine from another one", "gruntas machines add <host>")
+            .into());
     }
     #[cfg(unix)]
     let began = jiff::Timestamp::now().as_millisecond();
@@ -42,7 +45,7 @@ pub(super) fn run(ctx: &mut Ctx) -> Result<(), Error> {
     let mut save = |granted: &gruntas_api::CliAuthorization| {
         // Again at the save: a sign-in made here while this run waited stays.
         if !creds::stored_workspaces().is_empty() {
-            return Err("this machine was signed in while it waited — it is set up already".to_string());
+            return Err("this machine was signed in while it waited, so it is set up already".to_string());
         }
         let id = Identity { key_id: granted.key_id.clone(), workspace: granted.workspace.clone(), workspace_name: granted.workspace_name.clone() };
         creds::save_credentials(&granted.token, &id).map(|_| ()).map_err(|e| e.to_string())?;
@@ -53,7 +56,7 @@ pub(super) fn run(ctx: &mut Ctx) -> Result<(), Error> {
     };
     let (stdin, stdout) = (std::io::stdin(), std::io::stdout());
     let mut out = DropAt { inner: stdout.lock(), at: dropped_at(ctx) };
-    enrol::join(&side, &mut stdin.lock(), &mut out, &mut save).map_err(|e| fail("enrol_failed", format!("{} — run `gruntas machines add` again on the other machine to finish", enrol::printable(&e.0))))?;
+    enrol::join(&side, &mut stdin.lock(), &mut out, &mut save).map_err(|e| Error::from(Problem::new("enrol_failed", enrol::printable(&e.0)).fix_elsewhere("To finish, on the other machine, run again", "gruntas machines add")))?;
     // Then this machine's setup, its lines streamed back for A to print
     // under this machine's name (R-ONB-28). It is signed in now, so setup
     // asks for no sign-in; its server is started, unattended (D2), and
