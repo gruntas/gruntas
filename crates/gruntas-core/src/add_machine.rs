@@ -74,11 +74,14 @@
 //! link approvals and passkey restore off on every machine. Each machine
 //! numbers its locks, and an unlock lifts the very locks it names, by
 //! number and signature, so no clock decides it, a replayed record changes
-//! nothing, and no unlock lifts a lock signed after it. A machine counts a record signed by a machine on the list now,
-//! and keeps, for each machine the list ever held, the highest lock and
-//! the highest lift it took (`Locks::take`), a lift never past the lock
-//! taken: bounded by the list's history, a lock it saw outlives its
-//! signer's removal, and a removed machine's later word never counts. A
+//! nothing, and no unlock lifts a lock signed after it. A machine counts
+//! a record signed by a machine on the list now, and keeps, for each
+//! machine the list ever held, its highest lock taken and whether an
+//! unlock naming that very lock was taken (`Locks::take`): bounded by the
+//! list's history, a lock it saw outlives its signer's removal, and a
+//! removed machine's later word never counts. An unlock lifts a lock only
+//! where that same lock was taken: a stolen key that signs two locks at one
+//! number can leave machines needing an unlock each, which fails closed. A
 //! machine that removes another signs again its open locks (`Locks::carry`)
 //! for the machines that never saw them. So a registry that withholds or
 //! replays records cannot turn a lock off on a machine that has seen it; a
@@ -597,9 +600,9 @@ impl AtTerminal {
 }
 
 /// Lock mode as a machine set it, signed by its device key. A lock (`on`)
-/// is the machine's `seq`th, and names the locks it carries for a machine
-/// being removed; an unlock lifts, for each machine it names, its locks up
-/// to that number.
+/// is the machine's `seq`th, and names the lock it carries for a machine
+/// being removed; an unlock lifts exactly the locks it names, by number and
+/// signature.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct LockMode {
@@ -660,7 +663,7 @@ impl LockMode {
 
     fn sign(person: &str, on: bool, seq: u64, at: jiff::Timestamp, names: Vec<Named>, machine: &DeviceId, signing: &SigningKey) -> Result<LockMode, String> {
         let mut l = LockMode { on, machine: machine.to_string(), seq, at: at.to_string(), names, signature: String::new() };
-        let m = l.message(person, machine).ok_or_else(|| format!("a lock record names at most {MAX_NAMED} machines"))?;
+        let m = l.message(person, machine).ok_or_else(|| format!("a lock record is numbered from 1 and names at most {MAX_NAMED} locks, each with its signature"))?;
         l.signature = e2e::hex(&signing.sign_add_machine(&m).map_err(|e| e.0)?);
         Ok(l)
     }
@@ -672,9 +675,10 @@ impl LockMode {
 }
 
 /// What a machine took of lock mode, kept across restarts: per machine,
-/// the highest lock (`locked`) and the highest lift (`lifted`) it saw, and
+/// its highest lock taken (`locked`, with its signature `lock`), the
+/// number of the highest lock an unlock naming it lifted (`lifted`), and
 /// the highest record it signed itself. Lock mode is on while some
-/// machine's highest lock is above its lift.
+/// machine's highest lock is not lifted.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Locks {
     #[serde(default)]
@@ -691,7 +695,6 @@ pub struct Held {
     /// The highest `seq` of a record it signed: the next is one more.
     pub signed: u64,
     /// The signature of its lock numbered `locked`, which an unlock names.
-    #[serde(default)]
     pub lock: String,
 }
 
