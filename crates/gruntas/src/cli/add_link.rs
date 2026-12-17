@@ -182,17 +182,20 @@ fn now_ms() -> i64 {
     jiff::Timestamp::now().as_millisecond()
 }
 
-/// When the wait ends (Unix ms), on B's own clock: ten minutes from the
-/// claim once claimed; before it, ten minutes from the opening or the
-/// registry's `expires_at`, whichever is sooner. An `expires_at` that is
-/// absent or does not read is no later than B's own bound.
+/// When the wait ends (Unix ms), on B's own clock. Before the claim: ten
+/// minutes from the opening or the registry's `expires_at`, whichever is
+/// sooner (an `expires_at` that is absent or does not read is no later
+/// than B's own bound). Once claimed: ten minutes from the claim, the
+/// claim counted no later than that first bound, so however late it is
+/// stamped it never lengthens the code's life past what the opening allowed.
 fn bound(ctx: &Ctx, w: &Wait) -> i64 {
     let life = i64::try_from(life(ctx).as_millis()).unwrap_or(i64::MAX);
-    if w.claimed_at > 0 {
-        return w.claimed_at.saturating_add(life);
-    }
     let own = w.opened_at.saturating_add(life);
-    w.expires_at.parse::<jiff::Timestamp>().map_or(own, |at| own.min(at.as_millisecond()))
+    let opening = w.expires_at.parse::<jiff::Timestamp>().map_or(own, |at| own.min(at.as_millisecond()));
+    if w.claimed_at > 0 {
+        return w.claimed_at.min(opening).saturating_add(life);
+    }
+    opening
 }
 
 /// Whether the wait's code has lapsed, by B's own clock.
@@ -260,7 +263,9 @@ fn machines(list: &[MailboxMachine]) -> Vec<(String, bool)> {
 /// wait's lock, taken before `w` was read or opened, and kept to the end.
 pub(super) fn hold(ctx: &mut Ctx, _held: Held, w: &mut Wait, limit: Duration, hand_over: bool, said: &mut dyn FnMut(&mut Ctx, Said)) -> Outcome {
     // A pairing started and never finished here spent the code.
-    if w.started {
+    // Past its ten minutes (B asleep, or no process holding the wait as
+    // they passed): lapsed, whatever the registry says now.
+    if w.started || lapsed(ctx, w) {
         clear(ctx);
         return Outcome::Expired;
     }
@@ -281,6 +286,13 @@ pub(super) fn hold(ctx: &mut Ctx, _held: Held, w: &mut Wait, limit: Duration, ha
         let state = mb.as_ref().map_or("", |m| m.state.as_str());
         // B08: `first_machine` (a brand-new account, nothing to approve the link) is read here and not yet acted on.
         if state == "claimed" && w.claimed_at == 0 {
+            // A claim counts only within the opening's ten minutes: first
+            // seen past them, the code has lapsed, and its clock never
+            // starts again.
+            if lapsed(ctx, w) {
+                clear(ctx);
+                return Outcome::Expired;
+            }
             w.claimed_at = now_ms();
             // Kept best effort: unkept, this process still holds it.
             let _ = save(ctx, w);

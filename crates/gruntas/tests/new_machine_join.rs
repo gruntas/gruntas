@@ -566,6 +566,40 @@ fn b11_hostile_sign_in_approved_entry_never_listed() {
     assert!(b.keys().user_keys().unwrap().is_none(), "the user key forgotten");
 }
 
+/// D14, D21, R-ONB2-19: a claim first seen after B's own ten minutes (the
+/// machine asleep as they passed) never starts the clock again. B, stopped
+/// while its wait is open, wakes past them to a registry that says
+/// `claimed` with a pairing open for its route: it expires, keeps nothing,
+/// and never says hello with the lapsed code.
+#[test]
+fn b04_hostile_late_claim_never_restarts_the_clock() {
+    let (_r, api, _) = registry();
+    let b = Home::new("late-claim");
+    let p = person(&b.root, &api, true);
+    let mut setup = b.setup(&api);
+    setup.env("GRUNTAS_TEST_ADD_LINK_SECS", "2");
+    let mut t = pty::Pty::spawn(setup, 100, 40);
+    let link = link_on(&t);
+    let pid = t.child.id() as i32;
+    // SAFETY: signals to our own child.
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGSTOP) }, 0);
+    std::thread::sleep(Duration::from_secs(3));
+    let fragment = Fragment::parse(link.split_once('#').unwrap().1).unwrap();
+    p.claims(&api, fragment.route.as_str());
+    let a = p.a(&api);
+    let opened = a.open_link_pairing(fragment.route.as_str()).unwrap();
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGCONT) }, 0);
+    let status = t.wait(WAIT).unwrap_or_else(|| panic!("B never gave up:\n{}", t.text()));
+    let text = plain(&t.text());
+    assert_eq!(status.code(), Some(3), "{text}");
+    assert!(text.contains("✗ Nobody approved it in 10 minutes. Start again:\n    gruntas setup"), "{text}");
+    assert!(!b.home().join(".gruntas/add-link.json").exists(), "the lapsed wait is gone");
+    // Joined, B would have said hello and, unanswered, ended the pairing.
+    let pairing: Pairing = a.show_pairing(&opened.id).unwrap_or_else(|e| panic!("B joined with a lapsed code and ended the pairing: {e:?}"));
+    assert!(pairing.joiner_message.is_empty(), "B said hello with a lapsed code");
+    assert!(b.keys().user_keys().unwrap().is_none() && !b.signed_in(), "nothing kept");
+}
+
 /// D14, D21: the code's ten minutes are B's own. A registry that keeps the
 /// request open with no `expires_at`, or one years away, is not waited on
 /// past them: B expires on its own clock and keeps nothing.
