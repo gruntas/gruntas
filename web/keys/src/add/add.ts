@@ -311,7 +311,8 @@ export class AddPage {
       this.busy = false;
       this.failed(e, "It wasn't added. Try the link again.");
     } finally {
-      seed?.fill(0);
+      // Handed to the worker it is detached (empty) here, and filling that would throw.
+      if (seed && seed.byteLength > 0) seed.fill(0);
     }
   }
 
@@ -351,7 +352,8 @@ export class AddPage {
     } catch {
       throw unpublished;
     } finally {
-      seed.fill(0);
+      // Handed to the worker, it is detached here, and filling it would throw.
+      if (seed.byteLength > 0) seed.fill(0);
     }
   }
 

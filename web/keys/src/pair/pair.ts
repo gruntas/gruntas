@@ -128,6 +128,6 @@ export async function approvalSeedOf(prf: Uint8Array<ArrayBuffer> | undefined, d
   } catch {
     throw new ApprovalUnfinished();
   } finally {
-    prf?.fill(0);
+    if (prf && prf.byteLength > 0) prf.fill(0);
   }
 }

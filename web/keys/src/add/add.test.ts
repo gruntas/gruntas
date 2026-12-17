@@ -75,6 +75,9 @@ class Module {
   }
 }
 
+/** Wiped: zeros, or handed to the worker (transferred, so detached and empty here). */
+const wiped = (s: Uint8Array): boolean => s.byteLength === 0 || s.every((b) => b === 0);
+
 interface Sent {
   url: string;
   method: string;
@@ -124,10 +127,10 @@ function world(o: { status?: Partial<Status>; link?: Record<string, unknown> | n
     if (/\/commands$/.test(path)) return o.commands ? respond(o.commands, { error: { code: "internal", message: "boom 503" } }) : respond(201, { command: { id: "x" } });
     return respond(404, {});
   }) as unknown as typeof fetch;
-  const call = async <T>(op: string, fields: Record<string, unknown> = {}): Promise<T> => {
+  const call = async <T>(op: string, fields: Record<string, unknown> = {}, transfer: Transferable[] = []): Promise<T> => {
     if (op === "status") return status as T;
-    // What crosses to the worker is cloned, as postMessage clones it.
-    return (await gate.answer({ ...fields, op })) as T;
+    // What crosses to the worker is cloned, as postMessage clones it, and what is transferred is detached here.
+    return (await gate.answer(structuredClone({ ...fields, op }, { transfer }))) as T;
   };
   const page = new AddPage({
     call,
@@ -162,7 +165,7 @@ test("B06: with a fake passkey, /add shows the request, signs and seals the act,
   const { act, seed } = w.module.approved[0]!;
   assert.deepEqual({ ...act, expires: undefined }, { person: USER, request: ROUTE, kind: "machine", keyHash: KEY, name: "studio-mac", os: "macOS", expires: undefined });
   assert.deepEqual(seed, new Array(32).fill(9), "approved with the passkey's seed");
-  assert.ok(w.seeds.every((s) => s.every((b) => b === 0)), "and the seed is wiped");
+  assert.ok(w.seeds.every(wiped), "and the seed is wiped");
   // Sealed to each machine on the list, and to no browser or kit.
   assert.deepEqual(w.module.sealed.map((s) => s.to), [HOST, LAPTOP]);
   assert.ok(w.module.sealed.every((s) => s.code === CODE && s.approval.signature === SIGNATURE && s.userId === USER));
@@ -519,7 +522,7 @@ test("B06 (D9): the first add publishes this browser's approval key, from the sa
   const order = w.sent.map((r) => `${r.method} ${r.url.slice(API.length)}`);
   const put = order.indexOf(`PUT /v1/users/${USER}/records/approvalKeys`);
   assert.ok(put > order.indexOf(`GET /v1/users/${USER}/records/approvalKeys`) && put < order.indexOf(`POST /v1/pairing_links/${ROUTE}/claim`), order.join("\n"));
-  assert.ok(w.seeds.every((s) => s.every((b) => b === 0)), "every seed wiped");
+  assert.ok(w.seeds.every(wiped), "every seed wiped");
 
   // A record held: put into it at its revision.
   const held = world({ keys: { sealed: "abcd", revision: 4 } });
@@ -546,6 +549,6 @@ test("B06 (D9): the first add publishes this browser's approval key, from the sa
     assert.deepEqual(x.last(), { kind: "failed", why: "This browser's approval key couldn't be published, so nothing was added. Try the link again." }, JSON.stringify(o));
     assert.equal(x.module.approved.length, 0, "nothing signed");
     assert.ok(!x.sent.some((r) => r.url.endsWith("/claim") || r.url.endsWith("/commands")), "nothing claimed or sent");
-    assert.ok(x.seeds.every((s) => s.every((b) => b === 0)), "the seed wiped");
+    assert.ok(x.seeds.every(wiped), "the seed wiped");
   }
 });

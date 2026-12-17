@@ -171,7 +171,7 @@ form.addEventListener("submit", async (event) => {
     message.textContent = e instanceof ApprovalUnfinished ? e.message : `It didn't pair: ${e instanceof Error ? e.message : String(e)}`;
     idle();
   } finally {
-    approvalPrf?.fill(0);
+    if (approvalPrf && approvalPrf.byteLength > 0) approvalPrf.fill(0);
   }
 });
 
