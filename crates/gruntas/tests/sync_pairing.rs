@@ -568,6 +568,10 @@ fn b06_the_machine_pairing_a_browser_pins_the_approval_key_its_pairing_carried()
     set_up(&laptop, &api);
     let (_, said, bare, account) = pair_browser_carrying(&laptop, &api, "Firefox on Linux", "Linux", None);
     assert!(approver_pins(&laptop).is_empty(), "a pairing that carried no key pins none: {said}");
+    // B11 (advisor M1): the yes witnesses the pin, so the question says
+    // what it grants: nothing more for a browser that carried no key.
+    let flat = said.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(!flat.contains("approve new machines") && !flat.contains("never adds"), "{said}");
     // R-ONB2-13: the reply names the account the laptop is signed in as, for /add's title.
     let email = gruntas_api::Client::new(&api, LAPTOP).verify_key().unwrap().email;
     assert!(!email.is_empty());
@@ -575,6 +579,8 @@ fn b06_the_machine_pairing_a_browser_pins_the_approval_key_its_pairing_carried()
     let fp = [0x5Au8; 16];
     let (_, said, browser, _) = pair_browser_carrying(&laptop, &api, "Chrome on Linux", "Linux", Some(fp));
     assert!(!said.contains("can't approve"), "{said}");
+    let flat = said.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(flat.contains("This one can also approve new machines you add by a link."), "the question says what the yes grants: {said}");
     let pins = approver_pins(&laptop);
     assert_eq!(pins.len(), 1, "{pins:?}");
     let me = keys(&laptop).device().unwrap().unwrap().id().to_string();

@@ -419,7 +419,7 @@ pub(super) fn first_browser(ctx: &mut Ctx, token: &str, code: &str, until: Insta
     let a = PairA::first_browser(user.clone(), device.id(), code).map_err(|e| fail("pairing_failed", e.0))?;
     let opened = client.open_pairing()?;
     let id = opened.id.clone();
-    let sealed = match exchange(ctx, &client, &id, a, (&chain, served_entries), (&keys, &account), (&device, &signing), until, false, &mut |_, _, _, _| Ok(())) {
+    let sealed = match exchange(ctx, &client, &id, a, (&chain, served_entries), (&keys, &account), (&device, &signing), until, false, &mut |_, _, _, _, _| Ok(())) {
         Ok(sealed) => sealed,
         Err(e) => {
             let _ = client.end_pairing();
@@ -662,7 +662,7 @@ fn seal_reply(ctx: &mut Ctx, client: &Client, id: &str, a: PairA, (chain, all): 
     }
     let _ = ctx.io.stderr.flush();
     let me = device.id();
-    let mut consent = |ctx: &mut Ctx, new: &NewDevice, name: &str, os: &str| -> Result<(), Error> {
+    let mut consent = |ctx: &mut Ctx, new: &NewDevice, name: &str, os: &str, approver: bool| -> Result<(), Error> {
         if tg.is_some() && new.kind != Kind::Browser {
             return Err(Problem::new("pairing_failed", "A machine answered, not the Mini App, nothing was added").fix("For a new code", "gruntas telegram").into());
         }
@@ -675,7 +675,7 @@ fn seal_reply(ctx: &mut Ctx, client: &Client, id: &str, a: PairA, (chain, all): 
                 return Err(Problem::new("selection_cancelled", "Not added, nothing changed").why("The client got no key").into());
             }
         } else if new.kind == Kind::Browser {
-            let _ = writeln!(ctx.io.stderr, "{}", browser_warning(ctx.colour, chain, me).join("\n"));
+            let _ = writeln!(ctx.io.stderr, "{}", browser_warning(ctx.colour, chain, me, approver).join("\n"));
             if !ask(ctx, &format!("Add the client '{shown}' ({os_shown})?"))? {
                 return Err(Problem::new("selection_cancelled", "Not added, nothing changed").why("The client got no key").into());
             }
@@ -688,8 +688,10 @@ fn seal_reply(ctx: &mut Ctx, client: &Client, id: &str, a: PairA, (chain, all): 
 }
 
 /// What a pairing asks before B gets the key: B as its MAC covered it,
-/// and the name and OS it will be listed under; an error adds nothing.
-type Consent<'a> = dyn FnMut(&mut Ctx, &NewDevice, &str, &str) -> Result<(), Error> + 'a;
+/// the name and OS it will be listed under, and whether its pairing
+/// carried an approval key this machine will pin (D9); an error adds
+/// nothing.
+type Consent<'a> = dyn FnMut(&mut Ctx, &NewDevice, &str, &str, bool) -> Result<(), Error> + 'a;
 
 /// From B's hello to the reply, for any A: B's confirmation checked before
 /// anything else, then `consent` asked with what B's MAC covered and the
@@ -739,7 +741,7 @@ fn exchange(
             )
         })?;
     let (name, os) = (printable(&listed_as), printable(&new.os));
-    consent(ctx, &new, &name, &os)?;
+    consent(ctx, &new, &name, &os, confirmed.carries_approval())?;
     if interrupted() {
         return Err(a_failed(None));
     }
@@ -778,18 +780,27 @@ fn lock_mode(ctx: &Ctx) -> bool {
     }
 }
 
-/// What the person is told before a browser is added: no client records
-/// its version, and one older than the `browser` kind refuses the list it
-/// finds one on and stops syncing it, so every other one is named. Lines
-/// of at most 72 columns.
-fn browser_warning(colour: bool, chain: &Chain, me: DeviceId) -> Vec<String> {
+/// What the person is told before a browser is added: what a client can
+/// do, and, when its pairing carried an approval key this machine will
+/// pin, that it can approve new machines added by a link (D9), since the
+/// yes is that pin's only witness. No client records its version, and one
+/// older than the `browser` kind refuses the list it finds one on and
+/// stops syncing it, so every other one is named. Lines of at most 72
+/// columns.
+fn browser_warning(colour: bool, chain: &Chain, me: DeviceId, approver: bool) -> Vec<String> {
     use crate::output::ui::wrap;
+    let can = if approver {
+        "A client reads what your machines share and signs commands. This one can also approve new machines you add by a link."
+    } else {
+        "A client reads what your machines share and signs commands."
+    };
+    let mut lines = wrap(can, 72, "  ", "  ");
     let others: Vec<String> = chain.devices().iter().filter(|d| d.kind != Kind::Recovery && d.id() != me).map(|d| format!("'{}'", printable(&d.name))).collect();
-    if others.is_empty() {
-        return wrap("A client reads what your machines share and signs commands. It never adds or removes one.", 72, "  ", "  ");
+    if !others.is_empty() {
+        let said = format!("Older gruntas releases stop syncing once a client is added. These must run this release or later: {}", others.join(", "));
+        lines.extend(wrap(&said, 72, &format!("{} ", Glyph::Warn.paint(colour)), "  "));
     }
-    let said = format!("Older gruntas releases stop syncing once a client is added. These must run this release or later: {}", others.join(", "));
-    wrap(&said, 72, &format!("{} ", Glyph::Warn.paint(colour)), "  ")
+    lines
 }
 
 /// Posts the new device's entry and wrap, once. When the answer is lost the
@@ -1428,13 +1439,37 @@ mod tests {
         let (chain, start) = Chain::start(laptop.clone(), &lk, Some((kit, &kk)), 1_000).unwrap();
         let (desk, tablet) = (subject(Kind::Device, "desk").0, subject(Kind::Device, "tablet").0);
         let (chain, _) = chain.batch(&start.newest, vec![Change::Add(desk), Change::Add(tablet)], laptop.id(), &lk, 1_001).unwrap();
-        let said = browser_warning(false, &chain, laptop.id()).join("\n");
+        let said = browser_warning(false, &chain, laptop.id(), false).join("\n");
         assert!(said.contains("'desk', 'tablet'") && said.contains("this release or later") && said.contains("stop syncing"), "{said}");
         assert!(!said.contains("laptop") && !said.contains("recovery"), "{said}");
         assert!(said.lines().all(|l| l.chars().count() <= 72), "{said}");
         // Alone on the list, nothing needs upgrading.
         let (alone, _) = Chain::start(laptop.clone(), &lk, None, 1_000).unwrap();
-        assert!(!browser_warning(false, &alone, laptop.id()).join("\n").contains("must run"));
+        assert!(!browser_warning(false, &alone, laptop.id(), false).join("\n").contains("must run"));
+    }
+
+    /// B11 (advisor M1): the yes is the only witness of a pairing's pin, so
+    /// a browser carrying an approval key is said to approve new machines,
+    /// with other devices on the list or alone; none is said never to add
+    /// one.
+    #[test]
+    fn b11_the_browser_question_says_it_can_approve_new_machines() {
+        let laptop_key = SigningKey::generate();
+        let laptop = Subject { kind: Kind::Device, name: "laptop".into(), os: "linux".into(), device: DeviceKey::generate().public(), signing: laptop_key.public() };
+        let (alone, start) = Chain::start(laptop.clone(), &laptop_key, None, 1_000).unwrap();
+        let desk = Subject { kind: Kind::Device, name: "desk".into(), os: "linux".into(), device: DeviceKey::generate().public(), signing: SigningKey::generate().public() };
+        let (two, _) = alone.batch(&start.newest, vec![Change::Add(desk)], laptop.id(), &laptop_key, 1_001).unwrap();
+        for chain in [&alone, &two] {
+            let with = browser_warning(false, chain, laptop.id(), true).join("\n");
+            assert!(with.contains("approve new machines you add by a link"), "{with}");
+            let without = browser_warning(false, chain, laptop.id(), false).join("\n");
+            assert!(!without.contains("approve"), "{without}");
+            for said in [&with, &without] {
+                assert!(!said.contains("never adds"), "{said}");
+                assert!(said.lines().all(|l| l.chars().count() <= 72), "{said}");
+            }
+        }
+        assert!(browser_warning(false, &two, laptop.id(), true).join("\n").contains("'desk'"));
     }
 
     /// B06: a client that can't be made an approver here is said in the
