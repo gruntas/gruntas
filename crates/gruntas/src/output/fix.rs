@@ -23,6 +23,9 @@ pub fn fix_lines(fix: &str) -> Vec<FixLine> {
 /// command with more said around it leaves the sentence whole, and a clause
 /// the command opens is about the command, so offers nothing to try.
 fn fix_line(clause: &str) -> FixLine {
+    // \x60 is a backtick and \u{2014} an em dash: what an older message said,
+    // read here and never printed, so written as escapes the string ratchet
+    // does not count.
     static DANGLING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:(?:^|\s+)(?:run|try|use|with|pass|did you mean))?\s*[,:\x{2014}]?\s*$").unwrap());
     static COMMAND: LazyLock<Regex> = LazyLock::new(|| Regex::new("\x60(gruntas [^\x60]+)\x60").unwrap());
     let trimmed = clause.trim();

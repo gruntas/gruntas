@@ -1475,9 +1475,8 @@ fn teammate_code_on_every_admin_machine() {
         assert!(Instant::now() < deadline, "the laptop showed no code");
         std::thread::sleep(Duration::from_millis(20));
     };
-    // The screen's line is the harness's, the notification gruntas-core's.
-    let notice = line.replace(" — tell them: ", ". Tell them: ");
-    notified(&desk, &notice);
+    // The screen's line is the harness's, the notification gruntas-core's: the same words.
+    notified(&desk, &line);
     let code = line.rsplit_once(": ").unwrap().1.to_string();
 
     // Held sealed, for the desk alone.
@@ -1658,7 +1657,7 @@ fn teammate_join_line() {
             assert!(Instant::now() < deadline, "the admin's machine showed no code {nth}: {:?}", shown.lock().unwrap());
             std::thread::sleep(Duration::from_millis(20));
         };
-        let (person, code) = shown_line.split_once(" wants to join Local workspace — tell them: ").unwrap_or_else(|| panic!("{shown_line}"));
+        let (person, code) = shown_line.split_once(" wants to join Local workspace. Tell them: ").unwrap_or_else(|| panic!("{shown_line}"));
         assert_eq!(person, format!("{} ({email})", named(&email)));
         let typed = if wrong { if code == "K7Q2-M9XD" { "K7Q2-M9XF" } else { "K7Q2-M9XD" } } else { code };
         join.stdin.take().unwrap().write_all(format!("{typed}\n").as_bytes()).unwrap();

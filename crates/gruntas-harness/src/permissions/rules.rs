@@ -616,6 +616,7 @@ fn lex(cmd: &str, out: &mut Parsed, depth: usize) {
                     out.opaque = true;
                 }
                 lex(&inner, out, depth + 1);
+                // A command substitution, shown as the shell writes it: `…`.
                 w.text.extend(['`', '…', '`']);
                 w.started = true;
                 w.dynamic = true;
@@ -745,6 +746,7 @@ fn double_quoted(chars: &[char], mut i: usize, w: &mut Word, out: &mut Parsed, d
                 let end = chars[i + 1..].iter().position(|x| *x == '`').map(|e| i + 1 + e);
                 let inner: String = chars[i + 1..end.unwrap_or(chars.len())].iter().collect();
                 lex(&inner, out, depth + 1);
+                // A command substitution, shown as the shell writes it: `…`.
                 w.text.extend(['`', '…', '`']);
                 w.dynamic = true;
                 i = end.map_or(chars.len(), |e| e + 1);

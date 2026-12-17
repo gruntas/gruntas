@@ -395,10 +395,10 @@ impl Unreached {
 pub fn unreached_line(session: &str, device: &DeviceId, candidates: &[Candidate], same_user: bool) -> String {
     let at = candidates.iter().map(|c| c.url.trim_start_matches("ws://")).collect::<Vec<_>>().join(", ");
     let short: String = device.to_string().chars().take(8).collect();
-    let why = if candidates.iter().any(|c| !c.on_lan()) { "if it is on this tailnet, a firewall here or the tailnet's access policy may be refusing the port" } else { "a firewall here may be refusing the port" };
+    let why = if candidates.iter().any(|c| !c.on_lan()) { "If it is on your Tailscale network, a firewall here or its access policy may be refusing the port" } else { "A firewall here may be refusing the port" };
     let check = if same_user { ", or the same-user check (GRUNTAS_TAILSCALE_SAME_USER) turned it away" } else { "" };
     let mac = if cfg!(target_os = "macos") { ". On macOS, allow incoming connections for gruntas under System Settings → Network → Firewall → Options" } else { "" };
-    format!("gruntas: session {session}: client {short} stays on the relay. Nothing it sent reached this machine's direct addresses ({at}), so {why}{check}{mac}")
+    format!("gruntas: session {session}: client {short} stays on the relay. Nothing it sent reached this machine's direct addresses ({at}). {why}{check}{mac}")
 }
 
 #[cfg(test)]
@@ -477,11 +477,11 @@ mod tests {
     fn r_net_2_the_unreached_line_names_the_addresses_and_the_checks() {
         let c = [Candidate { url: "ws://100.64.0.1:51915".into(), via: "tailscale".into() }, Candidate { url: "ws://a.tail1.ts.net:51915".into(), via: "magicdns".into() }];
         let line = unreached_line("s1", &device(0xab), &c, false);
-        assert!(line.contains("client abababab ") && line.contains("100.64.0.1:51915, a.tail1.ts.net:51915") && line.contains("tailnet's access policy"), "{line}");
+        assert!(line.contains("client abababab ") && line.contains("100.64.0.1:51915, a.tail1.ts.net:51915") && line.contains("its access policy"), "{line}");
         assert!(!line.contains("same-user"));
         assert!(unreached_line("s1", &device(1), &c, true).contains("GRUNTAS_TAILSCALE_SAME_USER"));
         let lan = [Candidate { url: "ws://192.168.1.2:51915".into(), via: "lan".into() }];
-        assert!(!unreached_line("s1", &device(1), &lan, false).contains("tailnet"));
+        assert!(!unreached_line("s1", &device(1), &lan, false).contains("Tailscale"));
     }
 
     /// R-NET-3: the same-user check holds a far end to this node's person,

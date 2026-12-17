@@ -326,6 +326,7 @@ fn bare_link(text: &str) -> Option<String> {
     let mut fenced = false;
     for line in text.lines() {
         let t = line.trim_start();
+        // A markdown code fence, read from the pasted text.
         if t.as_bytes().starts_with(&[b'`'; 3]) || t.starts_with("~~~") {
             fenced = !fenced;
         } else if !fenced

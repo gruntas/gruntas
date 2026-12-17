@@ -10,7 +10,7 @@ stderr:
     "message": "This build came from source (version 0.0.0-golden)",
     "question": null,
     "retryable": false,
-    "why": "Or install it from git with cargo install --locked --git https://github.com/gruntas/gruntas --features harness gruntas"
+    "why": "cargo install --locked --git https://github.com/gruntas/gruntas --features harness gruntas also installs it from git"
   }
 }
 exit: 1

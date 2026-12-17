@@ -4,6 +4,7 @@
 //! refresh prices.
 
 use super::{interactive, Ctx};
+#[cfg(all(feature = "harness", unix))]
 use crate::output::problem::Problem;
 use crate::output::{self, Envelope, Format};
 use crate::pricing;

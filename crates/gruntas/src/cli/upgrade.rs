@@ -136,7 +136,7 @@ pub(crate) fn upgrade(ctx: &mut Ctx) -> Result<(), Error> {
     let current = seams.version.clone();
     if !is_release(&current) {
         return Err(Problem::new("not_upgradable", format!("This build came from source (version {current})"))
-            .why("Or install it from git with cargo install --locked --git https://github.com/gruntas/gruntas --features harness gruntas")
+            .why("cargo install --locked --git https://github.com/gruntas/gruntas --features harness gruntas also installs it from git")
             .fix("Upgrade it in its checkout", "git pull && make install")
             .into());
     }
@@ -183,7 +183,7 @@ pub(crate) fn upgrade(ctx: &mut Ctx) -> Result<(), Error> {
         return Err(Problem::new("not_upgradable", "This gruntas was installed by npm, which owns its files").fix("Upgrade it with npm", "npm install -g @gruntas/cli@latest").into());
     }
     if cfg!(windows) {
-        return Err(Problem::new("not_upgradable", "gruntas does not replace itself on Windows").why(format!("Or unpack the release archive over this binary: {RELEASE_DOWNLOAD}/v{latest}")).fix("Upgrade it with npm", "npm install -g @gruntas/cli@latest").into());
+        return Err(Problem::new("not_upgradable", "gruntas does not replace itself on Windows").why(format!("The release archive can also be unpacked over this binary: {RELEASE_DOWNLOAD}/v{latest}")).fix("Upgrade it with npm", "npm install -g @gruntas/cli@latest").into());
     }
     let replaced = self_upgrade(ctx.io.env, &seams, &exe, running, &current, &latest)?;
     let auto = settle(ctx, &seams, &exe);

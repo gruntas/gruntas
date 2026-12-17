@@ -23,7 +23,7 @@ use serde_json::{json, Value};
 /// `gruntas machines rename <machine> <name> | --clear <machine> | --undo
 /// <machine>`.
 pub(super) fn rename(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
-    let (machine, change) = rename_args(ctx.f.clear, ctx.f.undo, args).ok_or_else(|| Error::from(Problem::new("missing_argument", "Name the machine and its new name").why("Or name one machine with --clear or --undo").fix("Like this", "gruntas machines rename <machine> <name>")))?;
+    let (machine, change) = rename_args(ctx.f.clear, ctx.f.undo, args).ok_or_else(|| Error::from(Problem::new("missing_argument", "Name the machine and its new name").why("--clear or --undo takes one machine instead").fix("Like this", "gruntas machines rename <machine> <name>")))?;
     emit(ctx, &machine, &change)
 }
 
