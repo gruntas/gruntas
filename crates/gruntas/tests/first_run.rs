@@ -2111,6 +2111,49 @@ fn way_a_add() {
     );
 }
 
+/// D13, B10: `machines add <address> --json` once B joined, in its schema:
+/// every field and no other.
+#[test]
+fn b10_way_a_answers_json_in_its_schema() {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    #[allow(dead_code)]
+    struct Envelope {
+        ok: bool,
+        data: Added,
+        summary: String,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields, rename_all = "camelCase")]
+    #[allow(dead_code)]
+    struct Added {
+        name: String,
+        os: String,
+        host: String,
+        address: String,
+        version: String,
+        running: bool,
+        seq: u64,
+        relisted: bool,
+        lines: Vec<String>,
+        ready: Option<bool>,
+        #[serde(default)]
+        ready_reason: Option<String>,
+        cant_fetch: Vec<String>,
+    }
+    let (_r, api) = registry(Default::default());
+    let b = Sandbox::new("way-a-json");
+    listed_first(&b, &api);
+    let out = way_a(&b, &api, &["machines", "add", "ssh://studio", "--json"]).output().unwrap();
+    assert!(out.status.success(), "{}", said(&out));
+    let e: Envelope = serde_json::from_slice(&out.stdout).unwrap_or_else(|err| panic!("{err}: {}", said(&out)));
+    let d = e.data;
+    assert_eq!((d.name.as_str(), d.host.as_str(), d.address.as_str(), d.version.as_str()), ("studio", "studio", "studio", "2026.12.14"), "{}", said(&out));
+    assert!(d.running && !d.relisted && d.seq > 0, "{}", said(&out));
+    assert!(d.ready.is_some(), "B said whether it can take work: {}", said(&out));
+    assert!(!d.os.is_empty() && d.cant_fetch.is_empty(), "{}", said(&out));
+}
+
 /// R-ONB-27: way A broken at each step, then run again, completes; a break
 /// before B is listed takes back what was pushed.
 #[test]
