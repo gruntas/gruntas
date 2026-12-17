@@ -1134,7 +1134,7 @@ fn machines_subcommands() -> Vec<Command> {
             args: vec![arg("machine", "Its name, a handle or an alias, as gruntas machines shows it", true)],
             ..cmd("show", "gruntas machines show <machine>", "One machine: its state, capacity, accounts and reach")
         },
-        Command { args: vec![arg("host", "Add the machine at this ssh host (an alias or user@host), over your ssh, with no code", false)], ..cmd("add", "gruntas machines add [<host>]", "Add a machine over ssh, or show a code that adds one") },
+        Command { args: vec![arg("host", "Add the machine at this address over your ssh, with no code: ssh://user@host:port, user@host, an ssh alias or a Tailscale name. An agent no one watches gets a link for you to approve", false)], ..cmd("add", "gruntas machines add [<host>]", "Add a machine over ssh, or show a code that adds one") },
         Command { args: vec![arg("name", "The machine's name, as gruntas machines lists it", true)], ..cmd("remove", "gruntas machines remove NAME", "Take a machine off your list and rotate your key") },
         Command {
             args: vec![arg("machine", "The machine: its handle, an alias, the name it joined with or its Tailscale name", true), arg("name", "The name to show it by: free text, up to 64 characters", false)],
