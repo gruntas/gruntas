@@ -10,8 +10,9 @@
 //! is now, and judged by D9's rule (`add_machine::accept`): the approval
 //! keys the person published (held to the highest revision this machine
 //! took, so a rolled-back record is refused), the pins every machine signed
-//! (the `approver_pins` record, `add_machine::Record`) and this machine's
-//! own terminal pins, its `remote` setting, and lock mode as this machine
+//! (the `approver_pins` record, `add_machine::Record`), the pins this
+//! machine signed at a browser's pairing (`own_pins`, counted here before
+//! they travel) and its own terminal pins, its `remote` setting, and lock mode as this machine
 //! holds it (`add_machine::Locks`, kept on disk). A machine whose `remote`
 //! is off, or under lock mode, refuses, and another takes it. The request
 //! it took is written to disk (`FILE`) before anything is sent, and a file
@@ -35,7 +36,9 @@
 //! that approved it), and every other machine toasts it (`joins`).
 //!
 //! **Pins travel.** A pin a machine signs (`add_machine::pin`) is published
-//! into the `approver_pins` record (`publish`) and read by every machine,
+//! into the `approver_pins` record (`publish`; a pin from a browser's
+//! pairing by `gruntas machines add`, and again by the presence refresh,
+//! `learn`, while the record lacks it) and read by every machine,
 //! which keeps what verifies on its own list: a registry that withholds or
 //! rolls the record back takes away nothing a machine has read.
 //!
@@ -413,17 +416,22 @@ impl Introductions {
             eprintln!("gruntas: the list could not be kept after adding a machine: {e}");
         }
         let (b, _) = sealed.added;
-        // B's keyless sign-in, approved for B's device alone (OC01).
-        if acked.is_ok()
-            && let Err(e) = approve_sign_in(&i, &link.sign_in, b)
-        {
-            eprintln!("gruntas: '{}' was added, and its sign-in could not be approved: {e}", sealed.name);
-        }
+        // B's keyless sign-in, approved for B's device alone (OC01). One
+        // that fails leaves B listed and never signed in, which B says it
+        // was not added: so it is a failure here too, never `Added`, and
+        // says how to remove what is listed.
+        let signed_in = match &acked {
+            Ok(_) => approve_sign_in(&i, &link.sign_in, b).map_err(|e| format!("'{0}' is listed, and its sign-in could not be approved ({e}). To remove it: gruntas machines remove '{0}'", sealed.name)),
+            Err(_) => Ok(()),
+        };
         if let Err(e) = super::joins::announce(&i.api, &i.keys, &i.chain, i.device, &i.signing, sealed.added, How::Link, By::Browser { device: taken.approver.device.to_string() }) {
             eprintln!("gruntas: the new machine's announcement could not be written; your machines say it joined, how unknown: {e}");
         }
         match acked {
-            Ok(_) => Outcome::Added(sealed.name),
+            Ok(_) => match signed_in {
+                Ok(()) => Outcome::Added(sealed.name),
+                Err(why) => Outcome::Failed(why),
+            },
             Err(why) => Outcome::Failed(format!("'{}' was sent your key but never confirmed it: {why}", sealed.name)),
         }
     }
@@ -493,7 +501,10 @@ fn judge<R>(i: &Introducer, person: &str, at: &Adding, f: impl FnOnce(&Machine<'
             return Err(e);
         }
     };
-    let record = kept.record.verified(person, &i.chain);
+    let mut record = kept.record.verified(person, &i.chain);
+    // This machine's own pins from a browser's pairing count here as soon
+    // as they are kept, published or not (they approve adds only).
+    record.merge(&Record { pins: own_pins(&at.home, person, &i.device, &i.chain), locks: Vec::new() });
     let terminal = super::remote::pins(&at.sessions);
     let m = Machine { person, chain: &i.chain, keys: &keys, pins: Pins { signed: &record.pins, terminal: &terminal }, remote: super::remote::level(&at.sessions), locked: kept.locks.on(), now: jiff::Timestamp::now() };
     let decided = f(&m, &mut kept.seen);
@@ -507,8 +518,49 @@ fn judge<R>(i: &Introducer, person: &str, at: &Adding, f: impl FnOnce(&Machine<'
 pub fn learn(i: &Introducer, person: &str, at: &Adding) -> Result<(), String> {
     let mut kept = Kept::read(&at.home)?;
     let read = take(i, person, &mut kept);
+    // This machine's pins from a browser's pairing the record lacks, so
+    // they travel to every machine (D9). Only once the record was read, so
+    // a read that failed is never taken as a record without them.
+    let published = match &read {
+        Ok(_) => {
+            let own: Vec<_> = own_pins(&at.home, person, &i.device, &i.chain).into_iter().filter(|p| !kept.record.pins.contains(p)).collect();
+            if own.is_empty() {
+                Ok(())
+            } else {
+                let w = Writer { api: &i.api, person, keys: &i.keys, chain: &i.chain, device: i.device, signing: &i.signing };
+                let add = Record { pins: own, locks: Vec::new() };
+                publish(&w, &add).map(|()| {
+                    kept.record.merge(&add);
+                })
+            }
+        }
+        Err(_) => Ok(()),
+    };
     kept.write(&at.home)?;
-    read.map(|_| ())
+    read.map(|_| ())?;
+    published
+}
+
+/// The pins this machine signed at a browser's pairing, kept in the global
+/// config in gruntas's `home` (`add_machine::SIGNED_PINS_KEY`, written by
+/// `gruntas machines add`): only its own (`me`'s), and only those that
+/// verify on `chain` for `person`. None when the config does not read.
+pub fn own_pins(home: &Path, person: &str, me: &DeviceId, chain: &Chain) -> Vec<gruntas_client::add_machine::Pin> {
+    let raw = crate::connect::read_config(&home.join(gruntas_api::home::CONFIG)).unwrap_or_default();
+    let me = me.to_string();
+    gruntas_client::add_machine::Pin::read(raw.get(gruntas_client::add_machine::SIGNED_PINS_KEY)).into_iter().filter(|p| p.machine == me && p.verifies(person, chain)).collect()
+}
+
+/// This machine's own pins from a browser's pairing (`own_pins`, read from
+/// the config in gruntas's `home`) published into the `approver_pins`
+/// record, as `gruntas machines add` does once it kept one. Nothing is
+/// written when the record holds them all.
+pub fn publish_own(w: &Writer<'_>, home: &Path) -> Result<(), String> {
+    let pins = own_pins(home, w.person, &w.device, w.chain);
+    if pins.is_empty() {
+        return Ok(());
+    }
+    publish(w, &Record { pins, locks: Vec::new() })
 }
 
 /// The approval keys and the approver pins read into `kept`: the floors

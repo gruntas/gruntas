@@ -238,6 +238,88 @@ fn b03_pins_travel_to_every_machine() {
     joining.join().unwrap().unwrap();
 }
 
+/// D9 (the batch 6 seam): a pin this machine signed at a browser's pairing,
+/// kept in its config (`approverPins`) and not yet in the record, counts
+/// here at once; the presence refresh publishes it, and the other machine
+/// then adds on it too. A pin another machine signed, kept here, does not
+/// count, and is never published by this one.
+#[test]
+fn b03_b06_a_pin_kept_from_a_pairing_counts_here_and_the_refresh_publishes_it() {
+    use gruntas_client::add_machine::{self, AtTerminal, PinWitness, SIGNED_PINS_KEY};
+    let w = world::World::new(world::Pinned::No);
+    let (chain, keys) = w.list();
+    let published = gruntas_client::approval::publish(&w.person, &w.browser.id(), &w.browser.sk(), &w.approver).unwrap();
+    let listed = gruntas_client::approval::ApprovalKeys::default().with(published, &chain).listed(&w.person, &chain).remove(0);
+    // The signature a pairing's pin carries is the terminal's: one message.
+    let pin = |n: usize| add_machine::pin(&w.person, &w.machines[n].id(), &w.machines[n].sk(), &listed, PinWitness::Terminal(AtTerminal::confirm(true, true, false).unwrap())).unwrap();
+    let keep = |n: usize, pins: Vec<add_machine::Pin>| {
+        let config = w.adding(n).home.join(gruntas_api::home::CONFIG);
+        let mut raw: serde_json::Value = serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
+        raw[SIGNED_PINS_KEY] = serde_json::to_value(pins).unwrap();
+        std::fs::write(&config, raw.to_string()).unwrap();
+    };
+    // The server keeps the laptop's pin: not its own, so it neither counts
+    // there nor is published by it.
+    keep(1, vec![pin(0)]);
+    let server = w.host(1);
+    server.learn_now(&w.adding(1)).unwrap();
+    assert!(add_link::read_record(&w.machines[1].client(&w.url), &w.person, &keys).unwrap().pins.is_empty(), "the server published no pin of another's");
+    let refused = w.new_machine("early", "macOS");
+    let act = w.approve(&refused);
+    let early = w.order(&act, &w.sign(&act), &refused.code, &[1]).remove(0);
+    w.deliver(1, &server);
+    assert_eq!(world::outcome_of(&server, &early), "approval_not_pinned", "another machine's pin kept here counts only once it travels");
+    // The laptop keeps its own: it counts there, unpublished.
+    keep(0, vec![pin(0)]);
+    let laptop = w.host(0);
+    let b = w.new_machine("studio", "macOS");
+    let joining = b.join(&w.url);
+    let act = w.approve(&b);
+    w.order(&act, &w.sign(&act), &b.code, &[0]);
+    w.deliver(0, &laptop);
+    assert_eq!(world::outcome(&laptop), "added");
+    joining.join().unwrap().unwrap();
+    // The refresh publishes it; the server, which pinned nothing, adds on it.
+    laptop.learn_now(&w.adding(0)).unwrap();
+    let (chain, keys) = w.list();
+    let record = add_link::read_record(&w.machines[1].client(&w.url), &w.person, &keys).unwrap().verified(&w.person, &chain);
+    assert_eq!(record.pins, vec![pin(0)], "the laptop's pin travelled");
+    // The order it refused, delivered again, is judged again and taken.
+    let server = w.host(1);
+    let joining = refused.join(&w.url);
+    w.deliver(1, &server);
+    assert_eq!(world::outcome_of(&server, &early), "added");
+    joining.join().unwrap().unwrap();
+}
+
+/// D9's main path, end to end (the batch 6 seam): a browser paired by a
+/// real `gruntas machines add`, its pairing carrying its approval key,
+/// approves an add with that key, and the machine that paired it adds B;
+/// so does the person's other machine, which the pin travelled to.
+#[test]
+fn b03_b06_a_browser_paired_by_machines_add_approves_an_add_on_every_machine() {
+    let w = world::World::new(world::Pinned::No);
+    let approver = ApprovalKey::from_seed(&[9; 32]).unwrap();
+    let (firefox, said) = w.pair_browser(0, "firefox", "Firefox", &approver);
+    assert!(!said.contains("can't approve"), "{said}");
+    w.publish_approval_keys(&firefox, &[(&w.browser, &w.approver), (&firefox, &approver)], 2);
+    let (chain, keys) = w.list();
+    let record = add_link::read_record(&w.machines[1].client(&w.url), &w.person, &keys).unwrap().verified(&w.person, &chain);
+    assert_eq!(record.pins.len(), 1, "`machines add` published the pin: {record:?}");
+    assert_eq!((record.pins[0].machine.clone(), record.pins[0].device.clone()), (w.machines[0].id().to_string(), firefox.id().to_string()));
+    for n in [0, 1] {
+        let host = w.host(n);
+        let b = w.new_machine(["studio", "desk"][n], "macOS");
+        let joining = b.join(&w.url);
+        let act = w.approve_by(&firefox, &b);
+        w.order_by(&firefox, &act, &act.approve(&approver).unwrap(), &b.code, &[n]);
+        w.deliver(n, &host);
+        assert_eq!(world::outcome(&host), "added", "machine {n}");
+        joining.join().unwrap().unwrap();
+        assert!(!b.collect(&w.url).is_empty(), "B collects its key");
+    }
+}
+
 /// D9: the request is written to disk before B's hello is answered, so an
 /// order delivered again after a failed pairing, or to the machine
 /// restarted, opens no second pairing.
@@ -315,6 +397,25 @@ fn b03_a_swapped_sign_in_is_not_approved() {
     assert_eq!(e.code(), "device_mismatch", "{e:?}");
     assert!(format!("{e:?}").contains(&format!("approved for device {}", b.id())), "{e:?}");
     assert!(b.collect_now(&w.url).is_none(), "and B's own was not approved for anyone else either");
+}
+
+/// The batch 6 seam: B listed and its sign-in not approved (here the
+/// registry shows a sign-in that is no one's) is a failed add, never
+/// `added`, as B says it was not added.
+#[test]
+fn b03_a_sign_in_not_approved_is_a_failed_add() {
+    let w = world::World::new(world::Pinned::Yes);
+    w.stand_in("POST", "/_pairing_links/hostile?sign_in=ABCD-EFGH");
+    let host = w.host(0);
+    let b = w.new_machine("studio", "macOS");
+    let joining = b.join(&w.url);
+    let act = w.approve(&b);
+    w.order(&act, &w.sign(&act), &b.code, &[0]);
+    w.deliver(0, &host);
+    assert_eq!(world::outcome(&host), "failed");
+    let _ = joining.join().unwrap();
+    assert!(w.listed().iter().any(|(id, _)| *id == b.id()), "B is listed, so it can be removed");
+    assert!(b.collect_now(&w.url).is_none(), "B's sign-in was never approved");
 }
 
 /// D10, CLI language D12: every other machine toasts the add, naming the
