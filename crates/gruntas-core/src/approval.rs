@@ -202,6 +202,14 @@ impl ApprovalKey {
         fingerprint(&self.public())
     }
 
+    /// The key's signature over `m`, for `add_machine::AddMachine::approve`,
+    /// whose message starts with its own label.
+    pub(crate) fn sign(&self, m: &[u8]) -> [u8; 64] {
+        use ed25519_dalek::Signer as _;
+        debug_assert!(m.starts_with(crate::add_machine::LABEL_ACT));
+        self.0.sign(m).to_bytes()
+    }
+
     /// `act` approved under `epoch`: the key and its signature over
     /// `message`.
     pub fn approve(&self, act: &Act, epoch: u64) -> Result<Approval, String> {

@@ -398,6 +398,18 @@ The recipients are every `Kind::Device` on the opener's verified chain but itsel
 
 **Revocation binds.** A revoked or removed device is refused on every call that acts as it: every such call is signed by the device's own key (below), so naming a device is not a way to act as it.
 
+### Adding a machine by link (Onboarding 2, D7, D9)
+
+The new machine B prints `gruntas.com/add#<route>-<code>-<key>`; the person approves it once in a browser, and one of their machines pairs with B by today's SPAKE2 using B's own code (`gruntas_core::add_machine`). The contract, landed by B01:
+
+- **The act.** A browser's approval key, unlocked by a fresh passkey or Face ID ceremony, signs `"gruntas/add-machine/v1" ‖ kind (1: 1 a machine) ‖ person ‖ request ‖ key hash (32) ‖ name ‖ OS ‖ expiry`, each string u32-length-prefixed, the expiry RFC 3339 in UTC. The key hash is `SHA-256("gruntas/add-machine-keys/v1" ‖ B's X25519 key ‖ B's Ed25519 key)`; the link's `<key>` is a prefix of its hex. Shared vectors: `crates/gruntas-core/tests/fixtures/add_machine_vectors.json`, native and in WebAssembly.
+- **The order.** The act, its approval and the code are sealed to the person's user key (label `"gruntas/add-machine-order/v1"`, bound to the command id, the browser and the machine as a host command is), only to a machine on the list and only from a browser on it. The registry never reads the code.
+- **The rule** (D9), apart from the step-up acts' rule: `remote` not off; lock mode off; a machine-kind request; the act's person; a key published by a browser on the verified list under that device's signature and pinned by at least one of the person's machines; a valid strict signature; not expired, and expiring at most 10 minutes ahead, each with 2 minutes of skew; an unseen request.
+- **Pins.** A machine pins a browser's approval key by signing `"gruntas/approver-pin/v1" ‖ machine (16) ‖ browser (16) ‖ fingerprint (16) ‖ person` with its device key: the machine that pairs the person's first browser, or adds a later one. A machine's own terminal pins (`approvalPins`) count as its pin. A pin signed by anything but a machine on the list counts for nothing.
+- **The claim.** Each machine that opens an order signs `"gruntas/add-machine-claim/v1" ‖ machine (16) ‖ SHA-256 of the act's message`; the registry keeps one per request, and a machine acts only on its own valid claim. A registry handing each machine its own claim gets two pairings against one code; B answers one, so one add.
+- **The pairing.** `PairA::with_code` runs A's side with B's code, for a machine only (v1), and fails at B's confirmation unless the key hash, name and OS B's MAC covers are the act's.
+- **Lock mode.** A machine signs `"gruntas/lock-mode/v1" ‖ on (1) ‖ machine (16) ‖ time ‖ person`, only with a person at a terminal (stdin and stderr terminals, not CI). Each machine keeps the newest it saw that verifies, a tie going to on, so a registry that withholds or rolls it back does not turn it off. On, it refuses link approvals and passkey restore.
+
 ### Enrolment over a trusted channel (way A)
 
 `gruntas machines add <host>` (D15, R-ONB-26) adds a machine B from a listed machine A over the person's own ssh, which authenticates both ends, so there is no code (`gruntas_core::enrol`, run by gruntas-client's `enrol`; B's side is the hidden `gruntas enrol --stdio`). The messages are JSON lines with their type in `t`, byte strings as lower-case hex; `crates/gruntas-core/tests/enrol.rs` holds them, both signed messages and a sealed challenge byte for byte, natively and in WebAssembly.

@@ -1,0 +1,132 @@
+//! Adding a machine by link (Onboarding 2 spec, list B): the slice tests
+//! and the hostile-registry cases (R-ONB2-19) that list B's tickets make
+//! pass, landed pending by B01 against its contract
+//! (`gruntas_core::add_machine`). Each ticket un-skips its own and fills in
+//! the body; B11 leaves none pending. The browser's slices (B06–B09) are
+//! pending in `web/keys/test/add.test.mjs`.
+
+#![allow(clippy::panic)]
+
+fn pending(ticket: &str) -> ! {
+    panic!("pending {ticket}: see the ignore reason")
+}
+
+// ------------------------------------------------- B03: the adding machine
+
+#[test]
+#[ignore = "pending B03: on the stand-in, an approved request adds B under its final name, and B's keyless sign-in is approved (OC01)"]
+fn b03_an_approved_request_adds_b_and_approves_its_sign_in() {
+    pending("B03")
+}
+
+#[test]
+#[ignore = "pending B03: a forged, expired or unpinned approval, or one at remote off or under lock mode, adds nothing and opens no sign-in"]
+fn b03_a_forged_expired_or_unpinned_approval_does_nothing() {
+    pending("B03")
+}
+
+#[test]
+#[ignore = "pending B03: two online machines open the order, both claim, and B is added once"]
+fn b03_two_online_machines_add_b_once() {
+    pending("B03")
+}
+
+#[test]
+#[ignore = "pending B03: every other machine toasts '<name> joined · approved in <browser> on <machine>  [r] remove', and r removes B and rotates the user key"]
+fn b03_the_toast_shows_and_r_removes_b_and_rotates_the_key() {
+    pending("B03")
+}
+
+// ---------------------------------------------------- B04: the new machine
+
+#[test]
+#[ignore = "pending B04: on the stand-in, B prints the link, a scripted approval through B03 joins it, and B prints the account and its name"]
+fn b04_b_prints_the_link_joins_and_names_the_account() {
+    pending("B04")
+}
+
+#[test]
+#[ignore = "pending B04: headless prints the link and QR; with nothing online the machines are named; at expiry, the one line"]
+fn b04_headless_nothing_online_and_expiry_screens() {
+    pending("B04")
+}
+
+#[test]
+#[ignore = "pending B04: a closed stdin is never read"]
+fn b04_closed_stdin_is_never_read() {
+    pending("B04")
+}
+
+// ------------------------------------------------------ B10: the agent path
+
+#[test]
+#[ignore = "pending B10: ssh://user@host[:port], user@host, an ssh alias and a Tailscale name are each parsed"]
+fn b10_each_address_form_is_parsed() {
+    pending("B10")
+}
+
+#[test]
+#[ignore = "pending B10: an unattended agent gets the add link, and an approval through it adds the host"]
+fn b10_an_unattended_agent_gets_the_link() {
+    pending("B10")
+}
+
+#[test]
+#[ignore = "pending B10: gruntas config set join code at a terminal turns lock mode on; off a terminal it is refused; under it an approval is refused in one line"]
+fn b10_lock_mode_is_set_at_a_terminal_and_refuses_approvals() {
+    pending("B10")
+}
+
+// ------------------------------------- B11: hostile registry (R-ONB2-19)
+//
+// Each through the devregistry stand-in misbehaving on purpose: no device
+// is added, nothing sealed opens, and each machine gives at most one guess
+// at the code.
+
+#[test]
+#[ignore = "pending B11: a forged or swapped request (another key hash, name or OS than B's MAC covers) adds no device"]
+fn b11_hostile_a_forged_or_swapped_request() {
+    pending("B11")
+}
+
+#[test]
+#[ignore = "pending B11: a replayed approval or order (same request, again or to another machine) adds no second device"]
+fn b11_hostile_a_replayed_approval() {
+    pending("B11")
+}
+
+#[test]
+#[ignore = "pending B11: a withheld approval, claim or lock-mode record adds nothing and never turns lock mode off"]
+fn b11_hostile_withheld_records() {
+    pending("B11")
+}
+
+#[test]
+#[ignore = "pending B11: a forged claim, or each machine handed its own claim, adds B once"]
+fn b11_hostile_a_forged_or_split_claim() {
+    pending("B11")
+}
+
+#[test]
+#[ignore = "pending B11: a sealed order moved to another id, machine or person does not open"]
+fn b11_hostile_a_moved_sealed_order() {
+    pending("B11")
+}
+
+#[test]
+#[ignore = "pending B11: a restore blob swapped, or sealing a rolled-back list head, restores nothing"]
+fn b11_hostile_a_swapped_or_rolled_back_blob() {
+    pending("B11")
+}
+
+#[test]
+#[ignore = "pending B11: a forged or rolled-back device list adds no device and pins no approver"]
+fn b11_hostile_a_forged_chain() {
+    pending("B11")
+}
+
+#[test]
+#[ignore = "pending B11: a registry posing as B or as A gets at most one guess at the code per machine"]
+fn b11_hostile_one_guess_per_machine() {
+    pending("B11")
+}

@@ -114,6 +114,10 @@ pub const LABEL_PEOPLE_PINS_V1_KEY: &[u8] = b"gruntas/people-pins/v1-key";
 /// names spec D1): a person record of its own kind.
 pub const LABEL_MACHINE_NAMES_V1: &[u8] = b"gruntas/machine-names/v1";
 pub const LABEL_MACHINE_NAMES_V1_KEY: &[u8] = b"gruntas/machine-names/v1-key";
+/// An add's order — the act, its approval and the new machine's code —
+/// sealed by a browser to one of the person's machines (`add_machine`).
+pub const LABEL_ADD_MACHINE_V1: &[u8] = b"gruntas/add-machine-order/v1";
+pub const LABEL_ADD_MACHINE_V1_KEY: &[u8] = b"gruntas/add-machine-order/v1-key";
 /// A shared machine's announcement to its teammates (the clusters spec,
 /// R-CLU-10): sealed to each teammate device and signed by the machine
 /// (`seal_to_devices`). The `-key` label wraps the content key to each.
@@ -686,6 +690,8 @@ pub enum Label {
     PeoplePins,
     /// The names the person gave their machines (`machine_names`).
     MachineNames,
+    /// An add's order (`add_machine::Order`).
+    AddMachine,
 }
 
 impl Label {
@@ -704,6 +710,7 @@ impl Label {
             Label::AssistantRecordV2 => LABEL_ASSISTANT_RECORD_V2,
             Label::PeoplePins => LABEL_PEOPLE_PINS_V1,
             Label::MachineNames => LABEL_MACHINE_NAMES_V1,
+            Label::AddMachine => LABEL_ADD_MACHINE_V1,
         }
     }
 
@@ -722,6 +729,7 @@ impl Label {
             Label::AssistantRecordV2 => LABEL_ASSISTANT_RECORD_V2_KEY,
             Label::PeoplePins => LABEL_PEOPLE_PINS_V1_KEY,
             Label::MachineNames => LABEL_MACHINE_NAMES_V1_KEY,
+            Label::AddMachine => LABEL_ADD_MACHINE_V1_KEY,
         }
     }
 }
@@ -1605,6 +1613,18 @@ impl SigningKey {
         use ed25519_dalek::Signer as _;
         if !message.starts_with(crate::enrol::LABEL) && !message.starts_with(crate::enrol::APPROVE_LABEL) {
             return Err(err("an enrolment signature signs its own messages"));
+        }
+        Ok(self.0.sign(message).to_bytes())
+    }
+
+    /// Signs a machine's word on an add (`add_machine`): a claim, a pin or
+    /// lock mode, each under its own label, so none is ever another
+    /// signature here.
+    pub(crate) fn sign_add_machine(&self, message: &[u8]) -> Result<[u8; 64], Error> {
+        use crate::add_machine::{LABEL_CLAIM, LABEL_LOCK, LABEL_PIN};
+        use ed25519_dalek::Signer as _;
+        if ![LABEL_CLAIM, LABEL_PIN, LABEL_LOCK].iter().any(|l| message.starts_with(l)) {
+            return Err(err("a machine's word on an add signs its own messages"));
         }
         Ok(self.0.sign(message).to_bytes())
     }
