@@ -3,9 +3,9 @@ stdout:
 gruntas  github.com/trip1/gruntas  only you
 Activity   ▁▁▁▁▁▁▁  last 7 days · no activity recorded
   no agents working on it now
-Lists      docs            1/2 · 1 blocked: D2 — waiting on the shared key's review
-           release-train   2/5 · 1 blocked: PJ04 — waiting on PJ03
-Decisions  1 open: "Merge order for the train?" on release-train — gruntas decide <uuid_1> <option>
+Lists      docs            1/2 · 1 blocked: D2 (waiting on the shared key's review)
+           release-train   2/5 · 1 blocked: PJ04 (waiting on PJ03)
+Decisions  1 open: "Merge order for the train?" on release-train. Answer it with gruntas decide <uuid_1> <option>
 Only this machine was read: sync isn't set up here. Run gruntas to set it up
 exit: 0
 

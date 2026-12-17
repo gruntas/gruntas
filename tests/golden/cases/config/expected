@@ -6,12 +6,12 @@ stdout:
     "global_path": "<scratch>/home/.gruntas/config.json",
     "repo_path": "<scratch>/work/.gruntas/config.json"
   },
-  "summary": "no configuration set — uploads use the stored default key",
+  "summary": "no configuration set, so uploads use the stored default key",
   "breadcrumbs": [
     {
       "action": "set the workspace",
       "cmd": "gruntas config set workspace <workspace>",
-      "description": "pins which workspace commands in this repository use — --global sets the machine-wide fallback instead"
+      "description": "pins which workspace commands in this repository use. --global sets the machine-wide fallback instead"
     }
   ]
 }
@@ -49,12 +49,12 @@ stdout:
     "global_path": "<scratch>/home/.gruntas/config.json",
     "repo_path": "<scratch>/work/.gruntas/config.json"
   },
-  "summary": "workspace ws_local — repo config",
+  "summary": "workspace ws_local (repo config)",
   "breadcrumbs": [
     {
       "action": "set the workspace",
       "cmd": "gruntas config set workspace <workspace>",
-      "description": "pins which workspace commands in this repository use — --global sets the machine-wide fallback instead"
+      "description": "pins which workspace commands in this repository use. --global sets the machine-wide fallback instead"
     }
   ]
 }
@@ -102,12 +102,12 @@ stdout:
     "global_path": "<scratch>/home/.gruntas/config.json",
     "repo_path": "<scratch>/work/.gruntas/config.json"
   },
-  "summary": "workspace ws_local — repo config",
+  "summary": "workspace ws_local (repo config)",
   "breadcrumbs": [
     {
       "action": "set the workspace",
       "cmd": "gruntas config set workspace <workspace>",
-      "description": "pins which workspace commands in this repository use — --global sets the machine-wide fallback instead"
+      "description": "pins which workspace commands in this repository use. --global sets the machine-wide fallback instead"
     }
   ]
 }
@@ -149,12 +149,12 @@ stdout:
     "global_path": "<scratch>/home/.gruntas/config.json",
     "repo_path": "<scratch>/work/.gruntas/config.json"
   },
-  "summary": "workspace ws_global — global config",
+  "summary": "workspace ws_global (global config)",
   "breadcrumbs": [
     {
       "action": "set the workspace",
       "cmd": "gruntas config set workspace <workspace>",
-      "description": "pins which workspace commands in this repository use — --global sets the machine-wide fallback instead"
+      "description": "pins which workspace commands in this repository use. --global sets the machine-wide fallback instead"
     }
   ]
 }
@@ -181,7 +181,7 @@ exit: 0
 
 $ gruntas config show --format human
 stdout:
-Nothing set — uploads use the stored default key.
+Nothing set. Uploads use the stored default key.
   Global    <scratch>/home/.gruntas/config.json
   Repo      <scratch>/work/.gruntas/config.json
 exit: 0
@@ -213,12 +213,12 @@ stdout:
     "global_path": "<scratch>/home/.gruntas/config.json",
     "repo_path": "<scratch>/work/.gruntas/config.json"
   },
-  "summary": "workspace ws_env — GRUNTAS_WORKSPACE",
+  "summary": "workspace ws_env (GRUNTAS_WORKSPACE)",
   "breadcrumbs": [
     {
       "action": "set the workspace",
       "cmd": "gruntas config set workspace <workspace>",
-      "description": "pins which workspace commands in this repository use — --global sets the machine-wide fallback instead"
+      "description": "pins which workspace commands in this repository use. --global sets the machine-wide fallback instead"
     }
   ]
 }

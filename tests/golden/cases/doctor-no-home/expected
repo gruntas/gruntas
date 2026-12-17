@@ -17,12 +17,12 @@ stdout:
     "name": "store",
     "status": "fail",
     "message": "gruntas.db has nowhere to live",
-    "hint": "there is no home directory to keep gruntas's files in — set HOME, or GRUNTAS_HOME to an absolute path"
+    "hint": "there is no home directory to keep gruntas's files in. Set HOME, or GRUNTAS_HOME to an absolute path"
   },
   "pricing": {
     "name": "pricing",
     "status": "warn",
-    "message": "no price cache — prices come from the models.dev snapshot 2026-09-10 embedded in this build",
+    "message": "no price cache, so prices come from the models.dev snapshot 2026-09-10 embedded in this build",
     "hint": "run gruntas pricing refresh, or gruntas sessions sync, which refreshes prices once a day"
   },
   "providers": {
@@ -77,13 +77,13 @@ stdout:
       "name": "store",
       "status": "fail",
       "message": "gruntas.db has nowhere to live",
-      "hint": "there is no home directory to keep gruntas's files in — set HOME, or GRUNTAS_HOME to an absolute path",
-      "fix": "there is no home directory to keep gruntas's files in — set HOME, or GRUNTAS_HOME to an absolute path"
+      "hint": "there is no home directory to keep gruntas's files in. Set HOME, or GRUNTAS_HOME to an absolute path",
+      "fix": "there is no home directory to keep gruntas's files in. Set HOME, or GRUNTAS_HOME to an absolute path"
     },
     {
       "name": "pricing",
       "status": "warn",
-      "message": "no price cache — prices come from the models.dev snapshot 2026-09-10 embedded in this build",
+      "message": "no price cache, so prices come from the models.dev snapshot 2026-09-10 embedded in this build",
       "hint": "run gruntas pricing refresh, or gruntas sessions sync, which refreshes prices once a day",
       "fix": "run gruntas pricing refresh, or gruntas sessions sync, which refreshes prices once a day"
     },

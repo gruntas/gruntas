@@ -101,7 +101,7 @@ stdout:
     {
       "action": "share",
       "cmd": "http://<registry>/a/<art_1>",
-      "description": "hand this link on — it is public and needs no key to read"
+      "description": "hand this link on. It is public and needs no key to read"
     }
   ]
 }
@@ -172,7 +172,7 @@ stdout:
     {
       "action": "share",
       "cmd": "http://<registry>/a/<art_1>",
-      "description": "hand this link on — it is public and needs no key to read"
+      "description": "hand this link on. It is public and needs no key to read"
     }
   ]
 }
@@ -256,7 +256,7 @@ stdout:
     {
       "action": "share",
       "cmd": "http://<registry>/a/<art_1>",
-      "description": "hand this link on — it is public and needs no key to read"
+      "description": "hand this link on. It is public and needs no key to read"
     }
   ]
 }
@@ -328,7 +328,7 @@ stdout:
     {
       "action": "share",
       "cmd": "http://<registry>/a/<art_1>",
-      "description": "hand this link on — it is public and needs no key to read"
+      "description": "hand this link on. It is public and needs no key to read"
     }
   ]
 }
@@ -437,7 +437,7 @@ stdout:
     {
       "action": "share",
       "cmd": "http://<registry>/a/<art_2>",
-      "description": "hand this link on — it is public and needs no key to read"
+      "description": "hand this link on. It is public and needs no key to read"
     }
   ]
 }
@@ -509,7 +509,7 @@ stdout:
     {
       "action": "share",
       "cmd": "http://<registry>/a/<art_3>",
-      "description": "hand this link on — it is public and needs no key to read"
+      "description": "hand this link on. It is public and needs no key to read"
     }
   ]
 }
@@ -909,7 +909,7 @@ stderr:
   "ok": false,
   "error": {
     "error": "taken_down",
-    "fix": "this artifact was taken down and its bytes are gone for good — upload it again if the link is still needed",
+    "fix": "this artifact was taken down and its bytes are gone for good. Upload it again if the link is still needed",
     "fix_command": null,
     "message": "<art_1> was taken down",
     "question": null,

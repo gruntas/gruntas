@@ -73,7 +73,7 @@ stdout:
     {
       "action": "share",
       "cmd": "http://<registry>/a/<art_1>",
-      "description": "hand this link on — it is public and needs no key to read"
+      "description": "hand this link on. It is public and needs no key to read"
     }
   ]
 }

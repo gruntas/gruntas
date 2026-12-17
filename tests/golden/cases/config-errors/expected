@@ -56,12 +56,12 @@ stdout:
   "data": {
     "global_path": "<scratch>/home/.gruntas/config.json"
   },
-  "summary": "no configuration set — uploads use the stored default key",
+  "summary": "no configuration set, so uploads use the stored default key",
   "breadcrumbs": [
     {
       "action": "set the workspace",
       "cmd": "gruntas config set workspace <workspace>",
-      "description": "pins which workspace commands in this repository use — --global sets the machine-wide fallback instead"
+      "description": "pins which workspace commands in this repository use. --global sets the machine-wide fallback instead"
     }
   ]
 }

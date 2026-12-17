@@ -56,12 +56,12 @@ stdout:
     {
       "action": "keep past expiry",
       "cmd": "gruntas claim <art_1> <claim_1>",
-      "description": "this upload is anonymous and expires within the day; claiming it with a key moves it into that key's workspace — a Pro workspace keeps it, a free one gives it another 24 hours. The token is shown once and spent once"
+      "description": "this upload is anonymous and expires within the day. Claiming it with a key moves it into that key's workspace. A Pro workspace keeps it, a free one gives it another 24 hours. The token is shown once and spent once"
     },
     {
       "action": "share",
       "cmd": "http://<registry>/a/<art_1>",
-      "description": "hand this link on — it is public and needs no key to read"
+      "description": "hand this link on. It is public and needs no key to read"
     }
   ]
 }
@@ -125,12 +125,12 @@ stdout:
     {
       "action": "keep past expiry",
       "cmd": "gruntas claim <art_2> <claim_2>",
-      "description": "this upload is anonymous and expires within the day; claiming it with a key moves it into that key's workspace — a Pro workspace keeps it, a free one gives it another 24 hours. The token is shown once and spent once"
+      "description": "this upload is anonymous and expires within the day. Claiming it with a key moves it into that key's workspace. A Pro workspace keeps it, a free one gives it another 24 hours. The token is shown once and spent once"
     },
     {
       "action": "share",
       "cmd": "http://<registry>/a/<art_2>",
-      "description": "hand this link on — it is public and needs no key to read"
+      "description": "hand this link on. It is public and needs no key to read"
     }
   ]
 }

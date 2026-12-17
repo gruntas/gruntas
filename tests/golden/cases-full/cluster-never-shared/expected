@@ -4,9 +4,9 @@ stderr:
   "ok": false,
   "error": {
     "error": "never_shared",
-    "fix": "claude is a subscription and is never shared: Anthropic's and OpenAI's terms forbid making a personal account available to others — share an API key instead: gruntas connect anthropic --method api-key --shareable",
+    "fix": "claude is a subscription and is never shared: Anthropic's and OpenAI's terms forbid making a personal account available to others. Share an API key instead: gruntas connect anthropic --method api-key --shareable",
     "fix_command": null,
-    "message": "Claude is a subscription and is never shared: Anthropic's and OpenAI's terms forbid making a personal account available to others — share an API key instead: gruntas connect anthropic --method api-key --shareable",
+    "message": "Claude is a subscription and is never shared: Anthropic's and OpenAI's terms forbid making a personal account available to others. Share an API key instead: gruntas connect anthropic --method api-key --shareable",
     "question": null,
     "retryable": false
   }
@@ -15,7 +15,7 @@ exit: 1
 
 $ gruntas instance share codex on --format human
 stderr:
-✗ Codex is a subscription and is never shared: Anthropic's and OpenAI's terms forbid making a personal account available to others — share an API key instead: gruntas connect openai --method api-key --shareable
+✗ Codex is a subscription and is never shared: Anthropic's and OpenAI's terms forbid making a personal account available to others. Share an API key instead: gruntas connect openai --method api-key --shareable
 exit: 1
 
 $ gruntas connect anthropic --method subscription --shareable
@@ -39,9 +39,9 @@ stderr:
   "ok": false,
   "error": {
     "error": "never_shared",
-    "fix": "claude is a subscription and is never shared: Anthropic's and OpenAI's terms forbid making a personal account available to others — share an API key instead: gruntas connect anthropic --method api-key --shareable",
+    "fix": "claude is a subscription and is never shared: Anthropic's and OpenAI's terms forbid making a personal account available to others. Share an API key instead: gruntas connect anthropic --method api-key --shareable",
     "fix_command": null,
-    "message": "Claude is a subscription and is never shared: Anthropic's and OpenAI's terms forbid making a personal account available to others — share an API key instead: gruntas connect anthropic --method api-key --shareable",
+    "message": "Claude is a subscription and is never shared: Anthropic's and OpenAI's terms forbid making a personal account available to others. Share an API key instead: gruntas connect anthropic --method api-key --shareable",
     "question": null,
     "retryable": false
   }
