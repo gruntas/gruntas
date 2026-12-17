@@ -117,7 +117,6 @@ fn take(ctx: &Ctx) -> Option<Held> {
 /// user key, with nothing in the environment that speaks for it, and not
 /// asked for today's code flow (`--code`, `--code-stdin`).
 pub(super) fn applies(ctx: &Ctx) -> bool {
-    // B10: under lock mode setup uses the code flow; B learns it keyless only once the mailbox reports the refusal.
     if ctx.f.code || ctx.f.code_stdin || !ctx.env("GRUNTAS_TOKEN").is_empty() || super::first_run::chose_local(ctx) {
         return false;
     }

@@ -154,9 +154,10 @@ fn check_host(host: &str) -> Result<Address, Error> {
             .why("Give ssh://user@host:port, user@host, an ssh alias or a Tailscale name")
             .into());
     }
-    // A code as `gruntas machines add` shows it (K7QF-9M3X), not a host.
-    if host.len() == 9 && host.as_bytes()[4] == b'-' && host.bytes().all(|b| b == b'-' || b.is_ascii_uppercase() || b.is_ascii_digit()) && gruntas_client::pairing::PairingCode::parse(host).is_some() {
-        return Err(Problem::new("bad_argument", "That is the code a new machine types, not a host").why("It goes in at the new machine's prompt, never as an argument").fix("Get a new one", "gruntas machines add").into());
+    // A code as a machine shows it (K7QF-9M3X) is never a host: `machines
+    // add` runs the pairing with it before an address is read.
+    if super::pairing::shown_code(host) {
+        return Err(Problem::new("bad_argument", "That is a code, not a host").fix("To add the machine showing it, in a terminal", "gruntas machines add <code>").into());
     }
     Address::parse(host).ok_or_else(|| {
         Problem::new("bad_argument", format!("'{}' is not an address gruntas can reach", gruntas_client::board::sanitise(host, 40)))
@@ -946,6 +947,8 @@ mod tests {
         assert!(check_host("-p").is_err());
         assert!(check_host("box name").is_err());
         assert!(check_host("K7QF-9M3X").is_err(), "a pairing code is not a host");
+        assert!(super::super::pairing::shown_code("K7QF-9M3X"), "a code as shown is read as a code");
+        assert!(!super::super::pairing::shown_code("nas2-back") && !super::super::pairing::shown_code("buildbox"), "a host of a code's length is a host");
         assert!(check_host("nas2-back").is_ok(), "a lower-case host of a code's shape is a host");
         assert!(check_host("ada@studio").is_ok());
         assert!(check_host("studio").is_ok());

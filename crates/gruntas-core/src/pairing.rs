@@ -595,6 +595,16 @@ impl PairA {
         Ok(a)
     }
 
+    /// A pairing with the code the new machine shows, typed on this one
+    /// (`gruntas machines add <code>`, the onboarding-link spec, D13, D21):
+    /// the same SPAKE2 pairing of a machine, run with B's code instead of
+    /// one A drew.
+    pub fn typed(user_id: impl Into<String>, a_device: DeviceId, code: PairingCode) -> Result<PairA, Error> {
+        let mut a = PairA::new(PeerKind::SamePersonDevice, user_id, a_device)?;
+        a.code = code;
+        Ok(a)
+    }
+
     /// A workspace invite (kind 2): the admin `inviter`'s device `a_device`
     /// lets `invitee` onto `workspace`'s people list. Refused for an id
     /// that is empty or longer than `MAX_USER_ID`.
