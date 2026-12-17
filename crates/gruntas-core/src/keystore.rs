@@ -348,6 +348,18 @@ impl Keystore {
         Ok((d, true))
     }
 
+    /// A browser device's own keys put back into an empty keystore, from its
+    /// restore blob (onboarding-link spec D11, `restore_blob`): refused where
+    /// a device or signing key is held already, so no key is ever replaced.
+    pub fn restore_identity(&self, device: &DeviceKey, signing: &SigningKey) -> Result<(), String> {
+        let _lock = self.storage.lock(Slot::Account)?;
+        if self.holds(Slot::Device)? || self.holds(Slot::Signing)? {
+            return Err("this device holds keys already, so none are restored over them".into());
+        }
+        self.store(Slot::Device, &DeviceFile { version: 1, secret: e2e::hex(&device.secret_bytes()[..]) })?;
+        self.store(Slot::Signing, &DeviceFile { version: 1, secret: e2e::hex(&signing.secret_bytes()[..]) })
+    }
+
     /// This device's relay signing key, made and stored now when it has
     /// none, under the account slot's lock as the device key is. Its own
     /// slot rather than a field of the device key's, so a device made before

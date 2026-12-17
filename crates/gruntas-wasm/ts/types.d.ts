@@ -49,6 +49,14 @@ export interface Paired {
   devices: DeviceSummary[];
   /** The account the pairing machine is signed in as, as the pairing authenticated it; null when it sent none. */
   account: string | null;
+  /** A restore blob was sealed (onboarding-link spec D11), for `signRestoreBlob` to publish; false under lock mode. */
+  restore: boolean;
+}
+
+/** Who a restore blob says this browser is (`restoreOpen`): the person, whose device list to read next, and the account its pairing named. */
+export interface Restored {
+  userId: string;
+  account: string | null;
 }
 
 /** One entry of the registry's device list, as it serves it (hex). */

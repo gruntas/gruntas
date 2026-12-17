@@ -7,7 +7,7 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 /// BRD-2's operations, as methods of the one exported class.
-const OPERATIONS: [&str; 38] = [
+const OPERATIONS: [&str; 41] = [
     "new",             // a device signing for a fixed registry origin
     "load_slot",       // adopt keys through a provided storage…
     "take_writes",     // …and keep them
@@ -17,6 +17,9 @@ const OPERATIONS: [&str; 38] = [
     "pair_receive_reply",
     "pair_acknowledge",
     "pair_cancel",
+    "sign_restore_blob", // the restore blob a pairing sealed, published (onboarding-link D11)…
+    "restore_open",    // …and a fresh browser restored from it
+    "restore_finish",
     "adopt_device_list",
     "adopt_key_generation",
     "open_presence",
