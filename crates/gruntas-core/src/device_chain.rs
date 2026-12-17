@@ -743,6 +743,12 @@ impl Chain {
         self.root
     }
 
+    /// Whether this list held `device` and has removed it: its word, from
+    /// then on, never counts again.
+    pub fn removed(&self, device: DeviceId) -> bool {
+        self.held.iter().any(|(d, r)| d.id() == device && r.is_some())
+    }
+
     /// The signing key of `device` if this list has ever held it, removed
     /// or not: whose signature a session record may carry.
     pub fn signer(&self, device: DeviceId) -> Option<SigningPublic> {

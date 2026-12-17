@@ -275,6 +275,8 @@ pub struct SyncStore {
     pub pairing_requests: HashMap<String, crate::pairing_requests::PairingRequest>,
     /// Route → the add link's keyless pairing request (`pairing_links`).
     pub pairing_links: HashMap<String, crate::pairing_links::PairingLink>,
+    /// How the add link's stand-in misbehaves for a test.
+    pub pairing_links_hostile: crate::pairing_links::Hostile,
     /// Passkey credential id → a browser's sealed restore blob
     /// (`browser_blobs`).
     pub browser_blobs: HashMap<String, crate::browser_blobs::BrowserBlob>,

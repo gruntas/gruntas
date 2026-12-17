@@ -237,6 +237,33 @@ fn r_onb2_18_one_open_request_per_route_and_one_claim_per_request() {
     assert_refusal(&mailbox(&s, "nope"), "not_found");
 }
 
+/// B03: one of the claimer's machines claims the add; the first claim is
+/// kept, and every claim is answered with it.
+#[test]
+fn b03_a_machine_claim_is_kept_once_and_answered_to_every_claimer() {
+    let s = Server::new();
+    let (p, other) = (person(&s, "krowk_sk_b03a"), person(&s, "krowk_sk_b03b"));
+    let (route, _, _) = open(&s);
+    let path = format!("/v1/pairing_links/{route}/machine_claim");
+    let me = p.machine.device.id().to_string();
+    let claim = |machine: &str, act: char| json!({ "machine_claim": { "machine": machine, "act": act.to_string().repeat(64), "signature": "c".repeat(128) } }).to_string();
+    let as_machine = |who: &Person, body: &str| signed(&s, "POST", &path, &format!("{}#laptop", who.base), &who.machine, body);
+    // Not yet routed to the person: not there.
+    assert_refusal(&as_machine(&p, &claim(&me, 'a')), "not_found");
+    assert_eq!(p.browser(&s, "POST", &format!("/v1/pairing_links/{route}/claim"), "").status, 200);
+    assert_refusal(&p.browser(&s, "POST", &path, &claim(&p.browser.device.id().to_string(), 'a')), "not_a_machine");
+    assert_refusal(&as_machine(&p, &claim(&"0".repeat(32), 'a')), "device_mismatch");
+    assert_refusal(&as_machine(&p, &claim("nothex", 'a')), "invalid");
+    assert_refusal(&as_machine(&other, &claim(&other.machine.device.id().to_string(), 'a')), "not_found");
+    let r = as_machine(&p, &claim(&me, 'a'));
+    assert_shape(&r, "machine_claim");
+    assert_eq!(r.json()["pairing_link"]["machine_claim"]["act"], "a".repeat(64));
+    // A second claim is answered with the first, which a fetch reads too.
+    let r = as_machine(&p, &claim(&me, 'b'));
+    assert_eq!(r.json()["pairing_link"]["machine_claim"]["act"], "a".repeat(64), "the first claim is kept");
+    assert_eq!(p.machine(&s, "GET", &format!("/v1/pairing_links/{route}")).json()["pairing_link"]["machine_claim"]["act"], "a".repeat(64));
+}
+
 #[test]
 fn r_onb2_18_a_request_lives_ten_minutes_and_its_route_an_hour_more() {
     let s = Server::new();
@@ -437,6 +464,12 @@ fn d7_a_claimers_machine_opens_the_pairing_and_b_steps_it_by_its_mailbox() {
         let user = p.machine_client(&s).user_id().unwrap();
         p.machine_with(&s, "POST", &format!("/v1/users/{user}/pairing"), &json!({"pairing": {"link": route}}).to_string())
     };
+    // B03: only the machine whose claim the request keeps opens.
+    let machine_claims = |p: &Person, route: &str| {
+        let me = p.machine.device.id().to_string();
+        let claim = json!({ "machine_claim": { "machine": me, "act": "a".repeat(64), "signature": "c".repeat(128) } }).to_string();
+        assert_eq!(p.machine_with(&s, "POST", &format!("/v1/pairing_links/{route}/machine_claim"), &claim).status, 200);
+    };
     let (route, slug, _) = open(&s);
 
     // Unclaimed, or claimed by another person: no such request to open for.
@@ -452,6 +485,9 @@ fn d7_a_claimers_machine_opens_the_pairing_and_b_steps_it_by_its_mailbox() {
     assert!(mailbox(&s, &slug).json()["pairing_mailbox"].get("pairing").is_none());
     assert_refusal(&mailbox_step(&s, &slug, "join", "joiner_message", "00"), "not_found");
 
+    // Claimed, and no machine's claim kept yet: not this machine's to open.
+    assert_refusal(&open_for(&p, &route), "not_found");
+    machine_claims(&p, &route);
     let r = open_for(&p, &route);
     assert_shape(&r, "pairing_open_link");
     let id = r.json()["id"].as_str().unwrap().to_owned();
@@ -459,6 +495,7 @@ fn d7_a_claimers_machine_opens_the_pairing_and_b_steps_it_by_its_mailbox() {
     // It is the person's one live pairing, as today's are.
     let (second, second_slug, _) = open(&s);
     assert_eq!(p.browser(&s, "POST", &format!("/v1/pairing_links/{second}/claim"), "").status, 200);
+    machine_claims(&p, &second);
     assert_refusal(&open_for(&p, &second), "pairing_open");
 
     let r = mailbox(&s, &slug);
@@ -491,6 +528,7 @@ fn d7_a_claimers_machine_opens_the_pairing_and_b_steps_it_by_its_mailbox() {
     assert_refusal(&send("DELETE", &s.at(&format!("/v1/pairing_mailboxes/{slug}/pairing")), &[], b""), "pairing_gone");
     let (route, _, _) = open(&s);
     assert_eq!(p.browser(&s, "POST", &format!("/v1/pairing_links/{route}/claim"), "").status, 200);
+    machine_claims(&p, &route);
     s.advance(secs(limit("lifetime_seconds")));
     assert_refusal(&open_for(&p, &route), "not_found");
 

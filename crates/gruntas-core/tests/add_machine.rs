@@ -668,3 +668,81 @@ fn b06_pins_kept_that_dont_read_are_an_error_to_a_writer() {
         assert!(Pin::read(Some(&bad)).is_empty(), "a reader counts none of them");
     }
 }
+
+/// The security review: a writer drops from the shared record only what
+/// its list settles no longer counts. A pin and a lock by a machine its
+/// list has not caught up with yet stay for the readers who can verify
+/// them; once that machine is removed, its pin and lock go.
+#[test]
+fn b03_a_lagging_writer_keeps_what_it_cannot_verify_yet() {
+    let w = world();
+    let t = || AtTerminal::confirm(true, true, false).unwrap();
+    let lagging = w.chain.clone();
+    let new = (DeviceKey::generate(), SigningKey::generate());
+    let (newer, _) = w.chain.batch(&w.first, vec![Change::Add(subject(Kind::Device, "new", &new))], w.arch.0.id(), &w.arch.1, T + 5).unwrap();
+    let pin = add_machine::pin(PERSON, &new.0.id(), &new.1, &w.listed(), terminal()).unwrap();
+    let lock = Locks::default().lock(PERSON, now(), &new.0.id(), &new.1, t()).unwrap();
+    let record = add_machine::Record { pins: vec![pin.clone()], locks: vec![lock.clone()] };
+    assert!(record.verified(PERSON, &lagging).pins.is_empty(), "the lagging list can't verify it");
+    assert_eq!(record.published(PERSON, &lagging), record, "and keeps it");
+    assert_eq!(record.published(PERSON, &newer), record, "the newer list verifies it");
+    let (removed, _) = newer.batch(&w.first, vec![Change::Remove(Subject::of(newer.devices().iter().find(|d| d.id() == new.0.id()).unwrap()))], w.arch.0.id(), &w.arch.1, T + 10).unwrap();
+    assert_eq!(record.published(PERSON, &removed), add_machine::Record::default(), "a removed machine's word goes");
+    // A forged entry by a listed machine does not verify, and goes.
+    let forged = add_machine::Pin { signature: "00".repeat(64), ..pin };
+    assert!(add_machine::Record { pins: vec![forged], locks: Vec::new() }.published(PERSON, &newer).pins.is_empty());
+}
+
+/// The security review: lock records are compacted to what lock mode is
+/// read from, so a person who locks and unlocks often never fills the
+/// record for good, and a reader of the compacted record holds lock mode
+/// as a reader of every record would.
+#[test]
+fn b03_lock_records_are_compacted_and_read_the_same() {
+    let w = world();
+    let t = || AtTerminal::confirm(true, true, false).unwrap();
+    let mut arch = Locks::default();
+    let mut all: Vec<add_machine::LockMode> = Vec::new();
+    for _ in 0..200 {
+        let on = arch.lock(PERSON, now(), &w.arch.0.id(), &w.arch.1, t()).unwrap();
+        arch.take(PERSON, &w.chain, std::slice::from_ref(&on));
+        all.push(on);
+        let off = arch.unlock(PERSON, now(), &w.arch.0.id(), &w.arch.1, t()).unwrap();
+        arch.take(PERSON, &w.chain, &off);
+        all.extend(off);
+    }
+    // studio locks once and keeps it.
+    let studio = Locks::default().lock(PERSON, now(), &w.studio.0.id(), &w.studio.1, t()).unwrap();
+    all.push(studio.clone());
+    let full = add_machine::Record { pins: Vec::new(), locks: all.clone() };
+    let compact = full.published(PERSON, &w.chain);
+    assert!(compact.locks.len() <= 4, "{} records", compact.locks.len());
+    let read = |r: &add_machine::Record| {
+        let mut l = Locks::default();
+        l.take(PERSON, &w.chain, &r.locks);
+        l
+    };
+    assert_eq!(read(&compact).on(), read(&full).on());
+    assert!(read(&compact).on(), "studio's lock stands");
+    // studio's unlock, after: off, read from the compacted record too.
+    let off = read(&full).unlock(PERSON, now(), &w.studio.0.id(), &w.studio.1, t()).unwrap();
+    let mut next = compact.clone();
+    next.merge(&add_machine::Record { pins: Vec::new(), locks: off });
+    let next = next.published(PERSON, &w.chain);
+    assert!(!read(&next).on(), "unlocked");
+    // arch's next lock is numbered past every record it signed.
+    let on = read(&next).lock(PERSON, now(), &w.arch.0.id(), &w.arch.1, t()).unwrap();
+    assert_eq!(on.seq, arch.lock(PERSON, now(), &w.arch.0.id(), &w.arch.1, t()).unwrap().seq);
+}
+
+/// The security review: a name a removal command would read as a flag, or
+/// one that names another machine once trimmed, is not an act's.
+#[test]
+fn b03_an_act_names_no_flag_and_no_padded_name() {
+    for name in ["-rf", "--all", " studio", "studio ", "-"] {
+        let a = AddMachine { name: name.into(), ..act() };
+        assert!(a.message().is_err(), "{name:?}");
+        assert!(a.approve(&approver()).is_err(), "{name:?} is never signed");
+    }
+    assert!(AddMachine { name: "studio-2".into(), ..act() }.message().is_ok());
+}

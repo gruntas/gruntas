@@ -489,6 +489,35 @@ pub struct Pairing {
     pub poll_interval: u64,
 }
 
+/// The add link's request as one of the claimer's machines reads it
+/// (B02's `fetch_claimed`), with the kept machine claim (B03).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct PairingLink {
+    #[serde(default, deserialize_with = "nullable")]
+    pub route: String,
+    #[serde(default, deserialize_with = "nullable")]
+    pub state: String,
+    #[serde(default, deserialize_with = "nullable")]
+    pub name: String,
+    #[serde(default, deserialize_with = "nullable")]
+    pub os: String,
+    #[serde(default, deserialize_with = "nullable")]
+    pub expires_at: String,
+    /// The new machine's keyless sign-in, which the adding machine
+    /// approves (OC01): to the claimer's devices.
+    #[serde(default, deserialize_with = "nullable")]
+    pub sign_in: String,
+    /// The kept machine claim (`add_machine::Claim`), to the claimer's
+    /// machines: the registry's word, which each machine checks.
+    #[serde(default)]
+    pub machine_claim: Option<Value>,
+}
+
+#[derive(Deserialize)]
+struct ClaimedLinkAnswer {
+    pairing_link: PairingLink,
+}
+
 /// An add link's request as its new machine opened it: the mailbox slug
 /// is its only way back to it, and a secret.
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
@@ -1322,6 +1351,20 @@ impl Client {
     /// keyless, through its mailbox, by the request's `route`.
     pub fn open_link_pairing(&self, route: &str) -> Result<Pairing, Error> {
         Ok(self.call_as_device("POST", &format!("{}/pairing", self.user_path()?), Some(json!({ "pairing": { "link": route } })), 1, None)?.0)
+    }
+
+    /// This machine's claim to act on the add at `route` (B03,
+    /// `add_machine::Claim` as JSON), signed: answered with the request as
+    /// the claimer's machines read it, the kept claim in it.
+    pub fn claim_add_link(&self, route: &str, claim: &Value) -> Result<PairingLink, Error> {
+        let (answer, _): (ClaimedLinkAnswer, u16) = self.call_as_device("POST", &format!("/pairing_links/{}/machine_claim", slug_path(route)), Some(json!({ "machine_claim": claim })), 1, None)?;
+        Ok(answer.pairing_link)
+    }
+
+    /// The add link's request at `route`, as one of the claimer's machines
+    /// reads it, signed (B03).
+    pub fn pairing_link(&self, route: &str) -> Result<PairingLink, Error> {
+        Ok(self.get_as_device::<ClaimedLinkAnswer>(&format!("/pairing_links/{}", slug_path(route)))?.pairing_link)
     }
 
     /// A browser device's claim of an add link by its route (D7): the key

@@ -328,6 +328,16 @@ pub(crate) fn config_set_remote(ctx: &mut Ctx, value: Option<&str>) -> Result<()
         return Err(crate::output::errors::cancelled());
     }
     let path = set_remote(level, &pins)?;
+    // Each new pin signed by this machine and sent to the person's other
+    // machines (the onboarding-link spec, D9), which add a machine by link
+    // only on an approval key one of them pinned. Said, never fatal: the
+    // pins hold here either way.
+    #[cfg(unix)]
+    if !pins.is_empty()
+        && let Err(e) = publish_pins(ctx, &pins)
+    {
+        let _ = writeln!(ctx.io.stderr, "The pins hold here, and your other machines could not be told of them yet: {e}");
+    }
     let rendered = render::config_wrote(KEY, level.name(), &path.display().to_string(), ctx.format, ctx.f.quiet, ctx.colour);
     ctx.emit(&rendered)
 }
@@ -350,6 +360,37 @@ pub(crate) fn set_remote(level: gruntas_client::remote::Remote, pins: &[gruntas_
     })
     .map_err(|e| fail("config_unwritable", format!("could not write {}: {e}", path.display())))?;
     Ok(path)
+}
+
+/// `pins`, just chosen by a person at this terminal, signed by this
+/// machine (`add_machine::pin`) and published into the `approver_pins`
+/// record every machine reads (`add_link::publish`).
+#[cfg(all(feature = "harness", unix))]
+fn publish_pins(ctx: &Ctx, pins: &[gruntas_client::approval::Pin]) -> Result<(), String> {
+    use gruntas_client::add_machine::{self, AtTerminal, PinWitness, Record};
+    use gruntas_client::approval::ApprovalKeys;
+    use gruntas_client::assistant::{open_record, Fetched, OpenRecord, RecordKind, RecordStore};
+    use std::io::IsTerminal;
+    let at = AtTerminal::confirm(std::io::stdin().is_terminal(), std::io::stderr().is_terminal(), super::in_ci(ctx)).ok_or("they are pinned only from a terminal")?;
+    let k = super::synced::keys(ctx).map_err(|e| e.code())?;
+    let api = super::synced::signed(ctx, &k, "remote").map_err(|e| e.code())?;
+    let person = api.user_id().map_err(|e| e.code())?;
+    let signing = k.signing().map_err(|e| e.code())?;
+    let listed = match gruntas_harness::sync::records::Registry(&api).get(RecordKind::ApprovalKeys, 0) {
+        Ok(Fetched::Record(row)) => {
+            let at = OpenRecord { person: &person, keys: &k.user, chain: &k.chain, seen: None, pins: &[], epoch: 0, attributed: false, floors: gruntas_client::assistant::attributed::Floors::NONE };
+            open_record::<ApprovalKeys>(&row.sealed, &at).map_err(|e| e.to_string())?.record.listed(&person, &k.chain)
+        }
+        Ok(_) => Vec::new(),
+        Err(e) => return Err(e.message),
+    };
+    let signed = pins
+        .iter()
+        .filter_map(|p| listed.iter().find(|l| l.device.to_string() == p.device && l.fingerprint == p.fingerprint))
+        .map(|l| add_machine::pin(&person, &k.device, &signing, l, PinWitness::Terminal(at)))
+        .collect::<Result<Vec<_>, String>>()?;
+    let w = gruntas_harness::sync::add_link::Writer { api: &api, person: &person, keys: &k.user, chain: &k.chain, device: k.device, signing: &signing };
+    gruntas_harness::sync::add_link::publish(&w, &Record { pins: signed, locks: Vec::new() })
 }
 
 /// The person's browser devices with the approval keys they published

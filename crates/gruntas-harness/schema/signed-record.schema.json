@@ -64,6 +64,11 @@
           "description": "The names the person gave their machines (`machine_names`, the\nmachine names spec D1). Not the assistant's either; its wire name is\n`machine_names`.",
           "type": "string",
           "const": "machine_names"
+        },
+        {
+          "description": "The machines' signed approver pins and lock-mode records\n(`add_machine::Record`, the onboarding-link spec D9). Its wire name\nis `approver_pins`.",
+          "type": "string",
+          "const": "approver_pins"
         }
       ]
     }

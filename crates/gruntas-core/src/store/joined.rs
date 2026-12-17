@@ -27,6 +27,9 @@ pub enum How {
     Ssh,
     /// A code shown on one of the person's machines (way B).
     Code,
+    /// An add link approved in one of the person's browsers (the
+    /// onboarding-link spec, D7, D10).
+    Link,
 }
 
 impl How {
@@ -34,6 +37,7 @@ impl How {
         match self {
             How::Ssh => "ssh",
             How::Code => "code",
+            How::Link => "link",
         }
     }
 }
@@ -48,6 +52,9 @@ pub enum By {
     Agent { harness: String, session: String },
     /// The adding machine cannot tell: a code typed on the new machine.
     Unknown,
+    /// The person, in the browser `device` (hex), whose approval the adding
+    /// machine judged (`add_machine::accept`).
+    Browser { device: String },
 }
 
 /// The announcement's body, as signed.
@@ -74,6 +81,12 @@ pub fn seal_machine_added(added: &MachineAdded, ids: &IdKey, by: &Writer<'_>) ->
 /// opened and held to it: at its id, naming it and the entry that added it,
 /// signed by another machine on the list.
 pub fn open_machine_added(stored: &Stored, ids: &IdKey, r: &Reader<'_>, device: &Device) -> Result<MachineAdded, Refusal> {
+    open_machine_added_by(stored, ids, r, device).map(|(added, _)| added)
+}
+
+/// `open_machine_added`, and the machine that signed it: the one that
+/// added `device`.
+pub fn open_machine_added_by(stored: &Stored, ids: &IdKey, r: &Reader<'_>, device: &Device) -> Result<(MachineAdded, DeviceId), Refusal> {
     let opened = super::open(stored, None, r)?;
     if opened.kind != Kind::MachineAdded || opened.id != ids.machine_added(&device.id()) {
         return Err(Refusal::Unreadable("it is not this machine's announcement".into()));
@@ -86,5 +99,5 @@ pub fn open_machine_added(stored: &Stored, ids: &IdKey, r: &Reader<'_>, device: 
     if opened.signer == device.id() || !by_a_machine {
         return Err(Refusal::Unreadable("it is not signed by another of your machines".into()));
     }
-    Ok(added)
+    Ok((added, opened.signer))
 }
