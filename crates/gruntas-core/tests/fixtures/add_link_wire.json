@@ -207,7 +207,7 @@
       { "step": "A's own steps (answer, reply), its reads and its end", "today": "PUT/GET/DELETE /v1/users/<user id>/pairing (pairing_step), B's steps coming by mailbox_step" },
       { "step": "B signed on", "today": "POST /v1/users/<user id>/devices" },
       { "step": "B's keyless sign-in approved for B's device alone", "today": "OC01: POST /v1/cli/authorizations/approval, naming B's device" },
-      { "step": "the order answered", "today": "PUT /v1/key/device/commands/<id> (its answer, sealed to the browser)" },
+      { "step": "the order answered", "today": "PUT /v1/key/device/commands/<id>: its answer, sealed to the browser, `{\"type\": \"addEnded\", \"outcome\": \"added\"}` (or elsewhere, failed, seen, expired, approval_invalid, not_a_machine), host-answer.schema.json" },
       { "step": "the pins and lock records it signs, published", "today": "PUT /v1/users/<user id>/records/approver_pins" }
     ]
   },

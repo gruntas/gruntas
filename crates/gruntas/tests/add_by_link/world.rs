@@ -122,6 +122,9 @@ pub struct World {
     /// that was listed through a rotation holds them.
     links: Arc<Mutex<Vec<Vec<u8>>>>,
     homes: Vec<PathBuf>,
+    /// Every command each machine was delivered, as a hostile registry
+    /// keeps them to deliver again.
+    delivered: Mutex<Vec<Vec<gruntas_api::sync::DeliveredCommand>>>,
 }
 
 fn post_of(b: &Batch) -> ListPost {
@@ -165,7 +168,7 @@ impl World {
                 home
             })
             .collect();
-        let w = World { registry, url, machines, browser, approver, person, list: Arc::new(Mutex::new((chain, entries, user))), links: Arc::default(), homes };
+        let w = World { registry, url, machines, browser, approver, person, list: Arc::new(Mutex::new((chain, entries, user))), links: Arc::default(), homes, delivered: Mutex::new(vec![Vec::new(), Vec::new()]) };
         if pinned == Pinned::Yes {
             // Pinned at the laptop's terminal, and published to every machine.
             let (chain, keys) = w.list();
@@ -292,13 +295,27 @@ impl World {
         Introductions::with_timing(Box::new(build), Timing { poll: Duration::from_millis(20), wait })
     }
 
-    /// Machine `n`'s presence refresh: the orders it carries handed to its
-    /// server, as the daemon's publisher hands them.
-    pub fn deliver(&self, n: usize, host: &Arc<Introductions>) {
+    /// Machine `n`'s presence refresh: what it carries handed out as the
+    /// daemon's refresh hands it (`add_link::route`), the orders to its
+    /// server; the rest, the host's commands, returned.
+    pub fn deliver(&self, n: usize, host: &Arc<Introductions>) -> Vec<gruntas_api::sync::DeliveredCommand> {
         let put = self.machines[n].client(&self.url).put_presence(b"host", 30).unwrap();
+        self.delivered.lock().unwrap()[n].extend(put.commands.iter().cloned());
         let (chain, keys) = self.list();
-        let orders: Vec<_> = put.commands.into_iter().filter(|d| add_link::is_order(d, &self.machines[n].id(), &keys, &chain)).collect();
-        host.deliver_orders(orders, self.adding(n));
+        add_link::route(put.commands, &self.machines[n].id(), &keys, &chain, Some(host), Some(self.adding(n)))
+    }
+
+    /// A hostile registry's replay: every order machine `n` was ever
+    /// delivered, delivered to `host` again, though answered.
+    pub fn replay(&self, n: usize, host: &Arc<Introductions>) {
+        let again = self.delivered.lock().unwrap()[n].clone();
+        let (chain, keys) = self.list();
+        add_link::route(again, &self.machines[n].id(), &keys, &chain, Some(host), Some(self.adding(n)));
+    }
+
+    /// The ids of the commands waiting for machine `n` now.
+    pub fn waiting(&self, n: usize) -> Vec<String> {
+        self.machines[n].client(&self.url).put_presence(b"host", 30).unwrap().commands.into_iter().map(|d| d.id.to_ascii_lowercase()).collect()
     }
 
     /// A machine that runs `gruntas` with no keys: its sign-in and its

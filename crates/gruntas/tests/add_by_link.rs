@@ -124,6 +124,42 @@ fn b03_an_order_refused_before_its_pin_arrived_is_judged_again() {
     assert_eq!(host.add_outcomes().len(), 2);
 }
 
+/// The production delivery path (`add_link::route`, which the presence
+/// refresh calls): of what a refresh carries, the order reaches the add
+/// and never the host's commands, which get the rest; once the order
+/// ended it is answered, so it is not delivered again, while one refused
+/// for what this machine had read so far still is.
+#[test]
+fn b03_a_refresh_hands_the_order_to_the_add_and_answers_it() {
+    let w = world::World::new(world::Pinned::Yes);
+    let host = w.host(0);
+    let b = w.new_machine("studio", "macOS");
+    let joining = b.join(&w.url);
+    let act = w.approve(&b);
+    let ids = w.order(&act, &w.sign(&act), &b.code, &[0]);
+    // A host command beside it, from the browser: a ping.
+    let (chain, keys) = w.list();
+    let ping = world::uuid();
+    let sealed = gruntas_client::host_command::seal_command(&gruntas_client::host_command::HostCommand::Ping { session: None }, &ping, &w.browser.id(), &w.machines[0].id(), &keys, chain.generation()).unwrap();
+    w.browser.client(&w.url).send_host_command(&w.machines[0].id().to_string(), &ping, &sealed).unwrap();
+    let rest = w.deliver(0, &host);
+    assert_eq!(rest.iter().map(|d| d.id.to_ascii_lowercase()).collect::<Vec<_>>(), [ping.clone()], "the host's commands get the ping alone");
+    assert_eq!(world::outcome_of(&host, &ids[0]), "added");
+    joining.join().unwrap().unwrap();
+    world::until("the order answered", || (!w.waiting(0).contains(&ids[0])).then_some(()));
+    assert!(w.waiting(0).contains(&ping), "the ping, unanswered, is delivered still");
+    // Refused for a pin not yet read: left unanswered, delivered again.
+    let w = world::World::new(world::Pinned::No);
+    let host = w.host(0);
+    let b = w.new_machine("studio", "macOS");
+    let act = w.approve(&b);
+    let ids = w.order(&act, &w.sign(&act), &b.code, &[0]);
+    w.deliver(0, &host);
+    assert_eq!(world::outcome_of(&host, &ids[0]), "approval_not_pinned");
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert!(w.waiting(0).contains(&ids[0]), "judged again at the next refresh");
+}
+
 /// D7: both machines online open the order and claim it; the registry
 /// keeps one claim, and B is added once.
 #[test]
@@ -221,9 +257,9 @@ fn b03_seen_is_durable_before_the_pairing() {
     assert!(gruntas_harness::sync::add_link::Kept::read(&w.adding(0).home).unwrap().seen.contains(&act.request), "seen before the hello");
     // B never answers: the pairing fails.
     assert_eq!(world::outcome(&host), "failed");
-    // Delivered again, to this run and to the machine restarted.
+    // Replayed, as a hostile registry would (the order is answered), to the machine restarted.
     let restarted = w.host(0);
-    w.deliver(0, &restarted);
+    w.replay(0, &restarted);
     assert_eq!(world::outcome(&restarted), "seen");
     assert!(b.pairing(&w.url).is_err_and(|e| e.code() == "pairing_gone"), "the one pairing ended, and no other opened");
     assert!(!w.listed().iter().any(|(id, _)| *id == b.id()));
@@ -421,7 +457,7 @@ fn b11_hostile_a_replayed_approval() {
     joining.join().unwrap().unwrap();
     // The same order replayed to the machine, restarted.
     let again = w.host(0);
-    w.deliver(0, &again);
+    w.replay(0, &again);
     assert_eq!(world::outcome(&again), "seen");
     // The same approval to the other machine, which a hostile registry
     // tells its claim is the one kept: its pairing is never opened.
@@ -827,7 +863,7 @@ fn b11_hostile_one_guess_per_machine() {
     // Delivered again, to each machine restarted: no second guess at either.
     for n in 0..2 {
         let restarted = w.host(n);
-        w.deliver(n, &restarted);
+        w.replay(n, &restarted);
         assert_eq!(world::outcome(&restarted), "seen");
         assert!(b.pairing(&w.url).is_err(), "no pairing opened again");
     }

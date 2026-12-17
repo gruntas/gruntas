@@ -196,6 +196,22 @@ pub fn is_order(d: &DeliveredCommand, me: &DeviceId, keys: &UserKeys, chain: &Ch
     d.workspace.is_empty() && chain.devices().iter().any(|x| x.id() == from && x.kind == Kind::Browser) && Order::open(&d.sealed, &d.id.to_ascii_lowercase(), &from, me, keys, chain).is_ok()
 }
 
+/// The commands a presence refresh carried, split as the refresh hands
+/// them out (`announce`): the add's orders to `introductions` with where
+/// it keeps what it took (`at`), and the rest returned, for the host's
+/// commands (`Commands::take`). An order never reaches the host's
+/// commands; a host that does not add machines (no introductions or no
+/// home) says it dropped one.
+pub fn route(commands: Vec<DeliveredCommand>, me: &DeviceId, keys: &UserKeys, chain: &Chain, introductions: Option<&Arc<Introductions>>, at: Option<Adding>) -> Vec<DeliveredCommand> {
+    let (orders, rest): (Vec<_>, Vec<_>) = commands.into_iter().partition(|d| is_order(d, me, keys, chain));
+    match (introductions, at) {
+        _ if orders.is_empty() => {}
+        (Some(i), Some(at)) => i.deliver_orders(orders, at),
+        _ => eprintln!("gruntas: an add by link you approved reached this machine, which does not add machines; another of yours will"),
+    }
+    rest
+}
+
 impl Introductions {
     /// The orders a presence refresh carried, each judged and, when taken
     /// and claimed here, run on a thread of their own, one at a time.
@@ -223,6 +239,11 @@ impl Introductions {
                     Outcome::Elsewhere => {}
                     Outcome::Failed(why) | Outcome::Retry(why) => eprintln!("gruntas: an add by link did not complete here: {why}"),
                 }
+                // Ended here for good: answered, so the registry stops
+                // delivering it (its slot is this machine's), and said how.
+                if outcome.ended() {
+                    this.answer_order(d, &outcome);
+                }
                 let mut a = this.adds_lock();
                 if outcome.ended() {
                     a.handled.push_back(id.clone());
@@ -246,6 +267,23 @@ impl Introductions {
     /// `elsewhere`, `failed`, `retry`, or the refusal's code.
     pub fn add_outcomes(&self) -> Vec<(String, String)> {
         self.adds_lock().outcomes.iter().cloned().collect()
+    }
+
+    /// The order `d` answered with how it ended (`HostAnswer::AddEnded`),
+    /// sealed to its sender. An answer that does not land is said, and
+    /// the registry drops the order at its ten minutes.
+    fn answer_order(&self, d: &DeliveredCommand, outcome: &Outcome) {
+        let sent = (|| -> Result<(), String> {
+            let i = (self.build)().map_err(|(code, message)| format!("{message} ({code})"))?;
+            let from = DeviceId::parse(&d.from).ok_or("the order names no sender")?;
+            let id = d.id.to_ascii_lowercase();
+            let answer = gruntas_client::host_command::HostAnswer::AddEnded { outcome: outcome.code() };
+            let sealed = gruntas_client::host_command::seal_answer(&answer, &id, &i.device, &from, &i.keys, i.chain.generation())?;
+            i.api.answer_host_command(&id, &sealed).map_err(|e| super::announce::words(&e))
+        })();
+        if let Err(e) = sent {
+            eprintln!("gruntas: an add by link's order could not be answered: {e}");
+        }
     }
 
     /// The presence refresh's word that it went out (and the host's start,
