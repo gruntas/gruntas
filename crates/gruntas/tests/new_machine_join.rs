@@ -84,6 +84,17 @@ impl Person {
         let claimed = browser.claim_pairing_link(route).unwrap();
         claimed["pairing_link"]["sign_in"].as_str().unwrap().to_owned()
     }
+
+    /// The adding machine's open, as B03's registry allows it: the machine
+    /// claim the request keeps (B03's, here unsigned: the stand-in keeps it
+    /// as sent), then the pairing only that machine opens. Every test opens
+    /// a link pairing through this, so none opens without a claim.
+    fn claims_and_opens(&self, api: &str, route: &str) -> Pairing {
+        let a = self.a(api);
+        let me = self.laptop.device().unwrap().unwrap().id().to_string();
+        a.claim_add_link(route, &serde_json::json!({ "machine": me, "act": "a".repeat(64), "signature": "c".repeat(128) })).unwrap();
+        a.open_link_pairing(route).unwrap()
+    }
 }
 
 /// How far the adding machine goes: all the way, or stopping short.
@@ -123,11 +134,7 @@ fn adds(p: &Person, api: &str, link: &str, b_home: &Path, how: A) {
         return;
     }
     let a = p.a(api);
-    // The machine claim the request keeps (B03's, here unsigned: the
-    // stand-in keeps it as sent), then the pairing only its machine opens.
-    let me = p.laptop.device().unwrap().unwrap().id().to_string();
-    a.claim_add_link(fragment.route.as_str(), &serde_json::json!({ "machine": me, "act": "a".repeat(64), "signature": "c".repeat(128) })).unwrap();
-    let opened = a.open_link_pairing(fragment.route.as_str()).unwrap();
+    let opened = p.claims_and_opens(api, fragment.route.as_str());
     // B's keys, name and OS, as the approved act names them.
     let b = Keystore::new(&b_home.join(".gruntas"));
     let (b_device, b_signing) = (b.device().unwrap().unwrap(), b.signing_key().unwrap());
@@ -667,7 +674,7 @@ fn b04_hostile_late_claim_never_restarts_the_clock() {
     let fragment = Fragment::parse(link.split_once('#').unwrap().1).unwrap();
     p.claims(&api, fragment.route.as_str());
     let a = p.a(&api);
-    let opened = a.open_link_pairing(fragment.route.as_str()).unwrap();
+    let opened = p.claims_and_opens(&api, fragment.route.as_str());
     assert_eq!(unsafe { libc::kill(pid, libc::SIGCONT) }, 0);
     let status = t.wait(WAIT).unwrap_or_else(|| panic!("B never gave up:\n{}", t.text()));
     let text = plain(&t.text());
