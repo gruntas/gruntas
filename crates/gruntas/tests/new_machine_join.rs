@@ -21,11 +21,11 @@ mod pty;
 use device_list::People;
 use gruntas_api::sync::{ListPost, Pairing, PairingStep};
 use gruntas_api::Client;
-use gruntas_client::add_link::Fragment;
+use gruntas_client::add_link::{self, Fragment};
 use gruntas_client::device_chain::{Change, Chain, Kind, Subject};
 use gruntas_client::e2e::{self, DeviceKey, DeviceSigner, SigningKey};
 use gruntas_client::keystore::Keystore;
-use gruntas_client::pairing::{self, Expected, PairA};
+use gruntas_client::pairing::{Expected, PairA};
 use gruntas_client::pairing_join::Field;
 use gruntas_client::user_key::UserKeys;
 use std::net::TcpListener;
@@ -122,7 +122,7 @@ fn adds(p: &Person, api: &str, link: &str, b_home: &Path, how: A) {
     // B's keys, name and OS, as the approved act names them.
     let b = Keystore::new(&b_home.join(".gruntas"));
     let (b_device, b_signing) = (b.device().unwrap().unwrap(), b.signing_key().unwrap());
-    let expect = Expected { key_hash: pairing::key_hash(&b_device.public(), &b_signing.public()), name: "studio".into(), os: os_name().into() };
+    let expect = Expected { key_hash: add_link::key_hash(&b_device.public(), &b_signing.public()).as_str().to_owned(), name: "studio".into(), os: os_name().into() };
     let a_device = p.laptop.device().unwrap().unwrap();
     let a_signing = p.laptop.signing_key().unwrap();
     let user = a.verify_key().unwrap();
@@ -138,7 +138,7 @@ fn adds(p: &Person, api: &str, link: &str, b_home: &Path, how: A) {
     let subject = Subject { kind: Kind::Device, name: new.name.clone(), os: new.os.clone(), device: new.device, signing: new.signing };
     let (next, batch) = chain.batch(keys.newest(), vec![Change::Add(subject)], a_device.id(), &a_signing, jiff::Timestamp::now().as_second() as u64).unwrap();
     let wrapped = batch.wraps.iter().find(|(d, _)| *d == new.id()).map(|(_, w)| w.clone()).unwrap();
-    let mut all = p.laptop.device_list().unwrap().unwrap();
+    let mut all = p.people.entries().to_vec();
     all.extend(batch.entries.iter().cloned());
     let payload = gruntas_client::pairing_payload::seal(&all, &keys, next.generation(), &wrapped, &a_signing.public());
     let (await_ack, reply) = confirmed.approve(&payload).unwrap();
@@ -206,6 +206,8 @@ impl Home {
             .env("HOME", self.home())
             .env("TERM", "xterm-256color")
             .env("NO_COLOR", "1")
+            // A display (Linux's word for one): the laptop's screen.
+            .env("DISPLAY", ":99")
             .env("GRUNTAS_NO_UPDATE_CHECK", "1")
             .env("GRUNTAS_API_URL", api)
             .env("GRUNTAS_DEVICE_NAME", "studio")
@@ -290,7 +292,12 @@ fn b04_b_prints_the_link_joins_and_names_the_account() {
     let p = person(&b.root, &api, true);
     let mut t = pty::Pty::spawn(b.setup(&api), 100, 40);
     let link = link_on(&t);
-    assert!(std::fs::read_to_string(b.root.join("opened.log")).unwrap_or_default().contains(&link), "the browser opens on the link");
+    // The opener is started, not waited on.
+    let until = Instant::now() + WAIT;
+    while !std::fs::read_to_string(b.root.join("opened.log")).unwrap_or_default().contains(&link) {
+        assert!(Instant::now() < until, "the browser opens on the link");
+        std::thread::sleep(Duration::from_millis(50));
+    }
     adds(&p, &api, &link, &b.home(), A::Adds);
     t.wait_for("joined", WAIT).unwrap_or_else(|| panic!("B never said it joined:\n{}", t.text()));
     let status = t.wait(WAIT).expect("setup ends once it joined");
@@ -312,7 +319,8 @@ fn b04_b_prints_the_link_joins_and_names_the_account() {
 
 #[test]
 fn b04_headless_nothing_online_and_expiry_screens() {
-    let (_r, api, shift) = registry();
+    // A registry each: one person's list a registry.
+    let (_r, api, _) = registry();
 
     // Headless, on a terminal wide and tall enough: the link, then a QR.
     let b = Home::new("headless");
@@ -328,6 +336,7 @@ fn b04_headless_nothing_online_and_expiry_screens() {
     drop(t);
     assert!(link.starts_with("https://gruntas.com/add#"));
     // Where the QR doesn't fit, the link alone: the screen as held.
+    let (_r, api, _) = registry();
     let b = Home::new("headless-small");
     let _p = person(&b.root, &api, true);
     let mut t = pty::Pty::spawn(b.headless(&api), 80, 24);
@@ -341,6 +350,7 @@ fn b04_headless_nothing_online_and_expiry_screens() {
 
     // Claimed with none of the person's machines online: B names them,
     // says where to look, and leaves the wait to its server.
+    let (_r, api, _) = registry();
     let b = Home::new("offline");
     let p = person(&b.root, &api, false);
     let mut t = pty::Pty::spawn(b.setup(&api), 100, 40);
@@ -355,6 +365,7 @@ fn b04_headless_nothing_online_and_expiry_screens() {
 
     // Nobody approves it in its ten minutes: the one line, and how to start
     // again. (The stand-in's clock is moved past them.)
+    let (_r, api, shift) = registry();
     let b = Home::new("expired");
     let _p = person(&b.root, &api, true);
     let mut t = pty::Pty::spawn(b.setup(&api), 100, 40);
@@ -399,8 +410,8 @@ fn b04_closed_stdin_is_never_read() {
 /// nothing, and B says so at expiry.
 #[test]
 fn b11_hostile_withheld_request_order_or_chain() {
-    let (_r, api, shift) = registry();
     for how in [None, Some(A::NoPairing), Some(A::NoChain)] {
+        let (_r, api, shift) = registry();
         let b = Home::new(&format!("withheld-{}", how.map_or(0, |h| h as u8 + 1)));
         let p = person(&b.root, &api, true);
         let mut setup = b.setup(&api);

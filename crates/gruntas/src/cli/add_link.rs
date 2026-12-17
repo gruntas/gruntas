@@ -27,7 +27,7 @@ use super::sync::{device_name, keystore};
 use super::Ctx;
 use crate::output::ui::Glyph;
 use gruntas_api::creds::{self, Identity};
-use gruntas_api::sync::{MailboxMachine, Pairing, PairingMailbox, PairingStep};
+use gruntas_api::sync::{MailboxMachine, Pairing, PairingStep};
 use gruntas_api::{fail, Client, Error, LoginAction};
 use gruntas_client::add_link::{self, Route};
 use gruntas_client::board::sanitise;
@@ -484,7 +484,12 @@ pub(super) fn step(ctx: &mut Ctx, person: bool) -> Ended {
             out(ctx, &[format!("{} '{name}' joined {account}'s machines.", Glyph::Ok.paint(colour))]);
             let repositories = super::ready::offered_by(ctx, &from);
             let ready = super::ready::lines(&super::ready::here(ctx, repositories, began), &name, None);
-            out(ctx, &ready.iter().map(|l| sanitise(l, 72)).collect::<Vec<_>>());
+            // Cleaned as a line, its command's indent kept.
+            let kept = |l: &String| {
+                let body = l.trim_start_matches(' ');
+                format!("{}{}", &l[..l.len() - body.len()], sanitise(body, 72 - (l.len() - body.len())))
+            };
+            out(ctx, &ready.iter().map(kept).collect::<Vec<_>>());
             Ended::Joined
         }
         Outcome::Expired => {
