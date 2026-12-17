@@ -75,7 +75,7 @@ interface Sent {
 }
 
 /** A page with the real gate in front of the module double, a fake passkey, a registry that answers, and every request captured. */
-function world(o: { status?: Partial<Status>; link?: Record<string, unknown> | number; claim?: number | string; userId?: string | null; account?: string | null } = {}) {
+function world(o: { status?: Partial<Status>; link?: Record<string, unknown> | number; claim?: number | string; userId?: string | null; account?: string | null; devices?: number[]; commands?: number; claimed?: Set<string> } = {}) {
   const module = new Module();
   let now = NOW;
   const gate = new AddGate({ use: async <T>(f: (d: BrowserDevice) => T) => f(module as unknown as BrowserDevice) }, () => now);
@@ -91,15 +91,21 @@ function world(o: { status?: Partial<Status>; link?: Record<string, unknown> | n
     sent.push(s);
     const path = url.slice(API.length);
     if (path === `/v1/pairing_links/${ROUTE}`) {
-      if (typeof o.link === "number") return respond(o.link, { error: { code: o.link === 410 ? "expired" : "not_found" } });
+      if (typeof o.link === "number") return respond(o.link, { error: { code: o.link === 410 ? "expired" : o.link === 404 ? "not_found" : "internal" } });
       return respond(200, { pairing_link: { route: ROUTE, state: "open", name: "studio-mac", os: "macOS", created_at: "2026-12-16T10:00:00Z", expires_at: "2026-12-16T10:10:00Z", ...o.link } });
     }
     if (path === `/v1/pairing_links/${ROUTE}/claim`) {
       if (o.claim !== undefined) return respond(typeof o.claim === "number" ? o.claim : 409, { error: { code: typeof o.claim === "string" ? o.claim : "x" } });
       return respond(200, { pairing_link: { route: ROUTE, state: "claimed" } });
     }
-    if (path.startsWith(`/v1/users/${USER}/devices`) && !path.includes("commands")) return respond(200, { entries: [{ entry: "00", signatures: "00" }], next: null });
-    if (/\/commands$/.test(path)) return respond(201, { command: { id: "x" } });
+    if (path.startsWith(`/v1/users/${USER}/devices`) && !path.includes("commands")) {
+      // `devices`: each page's status, in order; the last page says no next.
+      const pages = o.devices ?? [200];
+      const at = path.includes("?after=") ? Number(path.split("?after=")[1]) : 0;
+      const status = pages[at] ?? 200;
+      return status === 200 ? respond(200, { entries: [{ entry: "00", signatures: "00" }], next: at + 1 < pages.length ? at + 1 : null }) : respond(status, { error: { code: "internal" } });
+    }
+    if (/\/commands$/.test(path)) return o.commands ? respond(o.commands, { error: { code: "internal", message: "boom 503" } }) : respond(201, { command: { id: "x" } });
     return respond(404, {});
   }) as unknown as typeof fetch;
   const call = async <T>(op: string, fields: Record<string, unknown> = {}): Promise<T> => {
@@ -112,6 +118,7 @@ function world(o: { status?: Partial<Status>; link?: Record<string, unknown> | n
     api: API,
     userId: o.userId === undefined ? USER : o.userId,
     account: o.account === undefined ? "ada@example.com" : o.account,
+    ...(o.claimed ? { claimed: o.claimed } : {}),
     stepUp: async () => {
       passkeys++;
       const s = new Uint8Array(32).fill(9);
@@ -216,7 +223,7 @@ test("B06: the Add button is inert for 800 ms", async () => {
   assert.equal(w.passkeys(), 1);
   assert.equal(w.module.approved.length, 1);
   // The DOM's own arming (main.ts) is held to the same 800 ms.
-  assert.match(readFileSync(new URL("./main.ts", import.meta.url), "utf8"), /setTimeout\(\(\) => \(addButton\.disabled = !page\.armed\(\)\), ARM_MS\)/);
+  assert.match(readFileSync(new URL("./main.ts", import.meta.url), "utf8"), /armTimer = setTimeout\(wait, ARM_MS\)/);
   assert.match(readFileSync(new URL("./add.html", import.meta.url), "utf8"), /<button id="add" type="button" hidden disabled>/);
 });
 
@@ -269,12 +276,13 @@ test("B06: what the page refuses, and says in one line", async () => {
     await w.page.open(hash);
     assert.deepEqual(w.last(), { kind: "bad-link" }, hash);
     assert.equal(w.sent.length, 0, "nothing is fetched for a link that doesn't read");
+    assert.equal(w.cleared(), 1, "and it leaves history");
   }
   assert.deepEqual(readFragment(HASH), { route: ROUTE, code: CODE, keyHash: KEY });
   const lines: [Parameters<typeof world>[0], RegExp][] = [
     [{ link: 410 }, /expired/],
     [{ link: 404 }, /No machine is asking/],
-    [{ link: { state: "claimed" } }, /already approved/],
+    [{ link: { state: "claimed" } }, /already used/],
     [{ link: { name: "\u202e" } }, /didn't read/],
   ];
   for (const [o, line] of lines) {
@@ -282,9 +290,10 @@ test("B06: what the page refuses, and says in one line", async () => {
     await w.page.open(HASH);
     const v = w.last();
     assert.ok(v.kind === "failed" && line.test(v.why) && !v.why.includes("\n"), JSON.stringify(v));
+    assert.equal(w.cleared(), /didn't read/.test(v.why) ? 0 : 1, `${v.why}: cleared when final`);
   }
-  // A claim the registry refuses sends no order.
-  for (const [claim, line] of [["already_claimed", /already approved/], ["link_approvals_locked", /Link approvals are off/], [410, /expired/]] as const) {
+  // A claim the registry refuses sends no order, and the link is done with.
+  for (const [claim, line] of [["link_approvals_locked", /Link approvals are off/], [410, /expired/], ["not_found", /No machine is asking/]] as const) {
     const w = world({ claim });
     await w.page.open(HASH);
     w.tick(ARM_MS);
@@ -292,7 +301,7 @@ test("B06: what the page refuses, and says in one line", async () => {
     const v = w.last();
     assert.ok(v.kind === "failed" && line.test(v.why), JSON.stringify(v));
     assert.equal(w.sent.filter((s) => /\/commands$/.test(s.url)).length, 0);
-    assert.equal(w.cleared(), 0);
+    assert.equal(w.cleared(), 1, "the fragment leaves history on a failure the link can't come back from");
   }
   // A name the registry gives is drawn as text, with controls taken out.
   const w = world({ link: { name: "evil\u0007-mac" } });
@@ -332,4 +341,147 @@ test("an unpaired browser reaches the seam, and both stubs say so in one line", 
     assert.equal(x.last().kind, kind);
     assert.equal(x.sent.length, 0);
   }
+});
+
+test("B06 (review): a retry after a successful claim sends again, never says the machine was approved", async () => {
+  // Every order fails: the claim stands, the link stays, and the page says to open it again.
+  const claimed = new Set<string>();
+  const w = world({ commands: 503, claimed });
+  await w.page.open(HASH);
+  w.tick(ARM_MS);
+  await w.page.add();
+  let v = w.last();
+  assert.ok(v.kind === "failed" && /Open the link again/.test(v.why) && !/approved|503|boom/.test(v.why), JSON.stringify(v));
+  assert.equal(w.cleared(), 0, "kept, to retry");
+  assert.deepEqual([...claimed], [ROUTE]);
+  // Opened again in this tab: the request reads claimed, and is this tab's own.
+  const again = world({ link: { state: "claimed" }, claimed });
+  await again.page.open(HASH);
+  assert.equal(again.last().kind, "request");
+  again.tick(ARM_MS);
+  await again.page.add();
+  assert.deepEqual(again.last(), { kind: "done", name: "studio-mac" });
+  assert.deepEqual(again.sent.filter((s) => s.method === "POST").map((s) => s.url.slice(API.length)), [`/v1/users/${USER}/devices/${HOST}/commands`, `/v1/users/${USER}/devices/${LAPTOP}/commands`], "no second claim");
+  // A claim that reads already_claimed (its answer lost) is taken as made, and the orders go out.
+  const lost = world({ claim: "already_claimed" });
+  await lost.page.open(HASH);
+  lost.tick(ARM_MS);
+  await lost.page.add();
+  assert.deepEqual(lost.last(), { kind: "done", name: "studio-mac" });
+  assert.equal(lost.sent.filter((s) => /\/commands$/.test(s.url)).length, 2);
+  // Claimed by someone else, read on opening: used, not "approved".
+  v = (await (async () => { const x = world({ link: { state: "claimed" } }); await x.page.open(HASH); return x.last(); })());
+  assert.ok(v.kind === "failed" && /already used/.test(v.why) && !/approved/.test(v.why), JSON.stringify(v));
+});
+
+test("B06 (review): a lock re-opens only a page waiting on the person", async () => {
+  // Done: the lock changes nothing.
+  const w = world();
+  await w.page.open(HASH);
+  w.tick(ARM_MS);
+  await w.page.add();
+  const n = w.views.length;
+  await w.page.locked("");
+  assert.equal(w.views.length, n);
+  assert.deepEqual(w.last(), { kind: "done", name: "studio-mac" });
+  // Cancelled: nor here.
+  const c = world();
+  await c.page.open(HASH);
+  c.page.cancel();
+  await c.page.locked(HASH);
+  assert.deepEqual(c.last(), { kind: "cancelled" });
+  // Mid-add: not drawn over "Adding…".
+  let release!: () => void;
+  const b = world();
+  await b.page.open(HASH);
+  b.tick(ARM_MS);
+  const slow = new AddPage({ ...(b.page as unknown as { d: ConstructorParameters<typeof AddPage>[0] }).d, stepUp: () => new Promise<Uint8Array>((r) => (release = () => r(new Uint8Array(32).fill(9)))) });
+  await slow.open(HASH);
+  b.tick(ARM_MS);
+  const adding = slow.add();
+  const before = b.views.length;
+  await slow.locked(HASH);
+  assert.equal(b.views.length, before, "nothing redrawn mid-add");
+  release();
+  await adding;
+  assert.equal(b.last().kind, "done");
+  // A request on screen: the lock asks for the passkey.
+  const r = world();
+  await r.page.open(HASH);
+  await r.page.locked(HASH);
+  assert.equal(r.last().kind, "request", "a request on screen is read again");
+});
+
+test("B06 (review): the Add button arms after the rest of 800 ms when its timer fires early", async () => {
+  const w = world();
+  await w.page.open(HASH);
+  assert.equal(w.page.armsIn(), ARM_MS);
+  w.tick(ARM_MS - 1);
+  assert.equal(w.page.armsIn(), 1, "a timer that fired at 799 ms waits 1 ms more");
+  w.tick(1);
+  assert.ok(w.page.armsIn()! <= 0 && w.page.armed());
+  w.page.cancel();
+  assert.equal(w.page.armsIn(), null, "nothing to arm once the request is gone");
+});
+
+test("B06 (review): a device list that doesn't load fails the add, and seals nothing", async () => {
+  for (const devices of [[500], [200, 503]]) {
+    const w = world({ devices });
+    await w.page.open(HASH);
+    w.tick(ARM_MS);
+    await w.page.add();
+    const v = w.last();
+    assert.ok(v.kind === "failed" && /list didn't load/.test(v.why) && !/500|503/.test(v.why), JSON.stringify(v));
+    assert.equal(w.module.sealed.length, 0, `${devices}: nothing sealed`);
+    assert.equal(w.sent.filter((s) => s.method === "POST").length, 0, `${devices}: nothing claimed or sent`);
+    assert.equal(w.cleared(), 0, "the link is kept, to try again");
+  }
+  // Two pages read whole are both adopted.
+  const two = world({ devices: [200, 200] });
+  await two.page.open(HASH);
+  two.tick(ARM_MS);
+  await two.page.add();
+  assert.equal(two.last().kind, "done");
+});
+
+test("B06 (review): no status or internal error reaches the screen", async () => {
+  const w = world({ link: 500 });
+  await w.page.open(HASH);
+  assert.deepEqual(w.last(), { kind: "failed", why: "The request didn't go through. Try the link again." });
+  const c = world({ claim: 502 });
+  await c.page.open(HASH);
+  c.tick(ARM_MS);
+  await c.page.add();
+  assert.deepEqual(c.last(), { kind: "failed", why: "The request didn't go through. Try the link again." });
+  // The keys refusing (the gate's or the module's own sentence) reads as one fixed line.
+  const k = world();
+  await k.page.open(HASH);
+  (k.module as unknown as { approveAddMachine: () => never }).approveAddMachine = () => {
+    throw new Error("the key origin signs no POST /v1/whatever: it signs only …");
+  };
+  k.tick(ARM_MS);
+  await k.page.add();
+  assert.deepEqual(k.last(), { kind: "failed", why: "It wasn't added. Try the link again." });
+  // A passkey that didn't finish.
+  const p = new AddPage({ ...(k.page as unknown as { d: ConstructorParameters<typeof AddPage>[0] }).d, stepUp: () => Promise.reject(new Error("NotAllowedError: the operation timed out")) });
+  await p.open(HASH);
+  k.tick(ARM_MS);
+  await p.add();
+  assert.deepEqual(k.last(), { kind: "failed", why: "The passkey didn't finish, so nothing was added. Try the link again." });
+  // main.ts puts no error's own text on screen.
+  const main = readFileSync(new URL("./main.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(main, /e\.message|String\(e\)/);
+});
+
+test("B06 (review): the page reads every fragment of the shared wire vectors as the core does", () => {
+  const wire = JSON.parse(readFileSync(new URL("../../../../crates/gruntas-core/tests/fixtures/add_link_wire.json", import.meta.url), "utf8")) as {
+    fragment: { valid: { name: string; fragment: string; route: string; code: string; key_hash: string }[]; invalid: { name: string; fragment: string }[] };
+  };
+  assert.ok(wire.fragment.valid.length >= 2 && wire.fragment.invalid.length >= 10);
+  for (const v of wire.fragment.valid) {
+    const f = readFragment(v.fragment);
+    assert.ok(f, v.name);
+    assert.deepEqual({ route: f.route, code: f.code.toUpperCase(), keyHash: f.keyHash }, { route: v.route, code: v.code, keyHash: v.key_hash }, v.name);
+  }
+  for (const v of wire.fragment.invalid) assert.equal(readFragment(v.fragment), null, v.name);
 });

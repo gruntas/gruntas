@@ -120,19 +120,51 @@ export interface Deps {
   clearFragment(): void;
   /** Draws a view. */
   show(v: View): void;
+  /**
+   * The routes this tab claimed (the key origin's session storage): a
+   * claimed request it reads again is its own, to send again, not someone
+   * else's approval. Kept in memory when not given.
+   */
+  claimed?: { has(route: string): boolean; add(route: string): void };
   fetch?: typeof fetch;
   now?: () => number;
 }
 
-class Refused extends Error {}
+/**
+ * A failure the page says in fixed words. `final`: the link can't be used
+ * again, so the fragment leaves the address bar and history.
+ */
+class Refused extends Error {
+  readonly final: boolean;
+  constructor(message: string, final: boolean) {
+    super(message);
+    this.final = final;
+  }
+}
 
-/** The registry's refusals of a read or a claim, in the page's words. */
-function refusal(status: number, code: string): string {
-  if (code === "expired" || status === 410) return "This link has expired. On the new machine, run gruntas again for a new one.";
-  if (code === "already_claimed") return "This machine was already approved.";
-  if (code === "link_approvals_locked") return "Link approvals are off for your account. Add the machine with a code.";
-  if (code === "not_found" || status === 404) return "No machine is asking with this link. It may have been approved elsewhere, or it has lapsed.";
-  return `The request didn't go through (${status}). Try the link again.`;
+const EXPIRED = "This link has expired. On the new machine, run gruntas again for a new one.";
+const USED = "This link was already used. If the new machine isn't joining, run gruntas on it again for a new link.";
+const TRY_AGAIN = "The request didn't go through. Try the link again.";
+
+/** The registry's refusals of a read or a claim, in the page's words: never its status or its text. */
+function refusal(status: number, code: string): Refused {
+  if (code === "expired" || status === 410) return new Refused(EXPIRED, true);
+  if (code === "already_claimed") return new Refused(USED, true);
+  if (code === "link_approvals_locked") return new Refused("Link approvals are off for your account. Add the machine with a code.", true);
+  if (code === "not_found" || status === 404) return new Refused("No machine is asking with this link. It may have been approved elsewhere, or it has lapsed.", true);
+  return new Refused(TRY_AGAIN, false);
+}
+
+/** The registry's error code in a refusal's body, or "". */
+async function errorCode(r: Response): Promise<string> {
+  const body = (await r.json().catch(() => ({}))) as { error?: { code?: unknown } };
+  return typeof body.error?.code === "string" ? body.error.code : "";
+}
+
+/** In-memory `Deps.claimed`. */
+function claimedHere(): NonNullable<Deps["claimed"]> {
+  const routes = new Set<string>();
+  return { has: (r) => routes.has(r), add: (r) => void routes.add(r) };
 }
 
 export class AddPage {
@@ -141,9 +173,13 @@ export class AddPage {
   private request: Request | null = null;
   private shownAt = 0;
   private busy = false;
+  /** Done, cancelled, or failed for good: nothing re-opens it. */
+  private ended = false;
+  private readonly claimed: NonNullable<Deps["claimed"]>;
 
   constructor(d: Deps) {
     this.d = d;
+    this.claimed = d.claimed ?? claimedHere();
   }
 
   private now(): number {
@@ -161,16 +197,39 @@ export class AddPage {
   }
 
   private async refused(r: Response): Promise<never> {
-    const body = (await r.json().catch(() => ({}))) as { error?: { code?: unknown } };
-    const code = typeof body.error?.code === "string" ? body.error.code : "";
-    throw new Refused(refusal(r.status, code));
+    throw refusal(r.status, await errorCode(r));
+  }
+
+  /** Says `e` in fixed words; one the link can't come back from also takes the fragment out of history. */
+  private failed(e: unknown, otherwise: string): void {
+    const final = e instanceof Refused && e.final;
+    if (final) {
+      this.ended = true;
+      this.forget();
+    }
+    this.d.show({ kind: "failed", why: e instanceof Refused ? e.message : otherwise });
+  }
+
+  /**
+   * The keys locked (the worker's `locked` event): the page asks again only
+   * while it waits on the person (a request or the unlock on screen), never
+   * over an add under way or one that ended.
+   */
+  async locked(hash: string): Promise<void> {
+    if (this.busy || this.ended) return;
+    await this.open(hash);
   }
 
   /** The page opened with `hash`: the link read, the keys' state asked, the request fetched and shown. */
   async open(hash: string): Promise<void> {
     this.d.show({ kind: "opening" });
+    this.request = null;
     this.fragment = readFragment(hash);
-    if (!this.fragment) return this.d.show({ kind: "bad-link" });
+    if (!this.fragment) {
+      this.ended = true;
+      this.d.clearFragment();
+      return this.d.show({ kind: "bad-link" });
+    }
     const status = await this.d.call<Status>("status");
     if (!status.paired) return this.d.show({ kind: "unpaired" });
     if (status.locked) return this.d.show({ kind: "locked" });
@@ -183,19 +242,27 @@ export class AddPage {
       const os = clean(l.os, 32);
       const createdAt = typeof l.created_at === "string" ? l.created_at : "";
       const expiresAt = typeof l.expires_at === "string" ? l.expires_at : "";
-      if (l.state !== "open") throw new Refused(l.state === "claimed" ? "This machine was already approved." : "This link has expired. On the new machine, run gruntas again for a new one.");
-      if (!name || !os || !Number.isFinite(Date.parse(createdAt)) || !Number.isFinite(Date.parse(expiresAt))) throw new Refused("The request didn't read. Try the link again.");
+      // Claimed by this tab, whose orders didn't all go out: its to send again.
+      const ours = l.state === "claimed" && this.claimed.has(this.fragment.route);
+      if (l.state !== "open" && !ours) throw new Refused(l.state === "claimed" ? USED : EXPIRED, true);
+      if (!name || !os || !Number.isFinite(Date.parse(createdAt)) || !Number.isFinite(Date.parse(expiresAt))) throw new Refused("The request didn't read. Try the link again.", false);
       this.request = { name, os, createdAt, expiresAt };
       this.shownAt = this.now();
       this.d.show({ kind: "request", name, os, askedSeconds: Math.max(0, Math.round((this.now() - Date.parse(createdAt)) / 1000)), account: this.d.account ?? null });
     } catch (e) {
-      this.d.show({ kind: "failed", why: e instanceof Refused ? e.message : "The request didn't load. Try the link again." });
+      this.failed(e, "The request didn't load. Try the link again.");
     }
   }
 
   /** Whether the Add button is armed: shown `ARM_MS` ago, a request on screen, nothing under way. */
   armed(): boolean {
     return this.request !== null && !this.busy && this.now() - this.shownAt >= ARM_MS;
+  }
+
+  /** How long until the Add button arms, in ms (0 or less: armed); null while it can't (no request on screen, or an add under way). */
+  armsIn(): number | null {
+    if (this.request === null || this.busy) return null;
+    return ARM_MS - (this.now() - this.shownAt);
   }
 
   /** The page came back into view: the Add button waits `ARM_MS` again. */
@@ -212,21 +279,35 @@ export class AddPage {
     const userId = this.d.userId;
     let seed: Uint8Array | null = null;
     try {
-      seed = await this.d.stepUp();
+      try {
+        seed = await this.d.stepUp();
+      } catch {
+        throw new Refused("The passkey didn't finish, so nothing was added. Try the link again.", false);
+      }
       this.d.show({ kind: "working" });
       await this.machines(userId);
       const posts = await this.d.call<CommandPost[]>("addApprove", { userId, route, code, keyHash, name, os, expires: expiresAt, seed }, [seed.buffer as ArrayBuffer]);
       seed = null;
-      const claim = await this.signed("POST", `/v1/pairing_links/${route}/claim`);
-      if (!claim.ok) await this.refused(claim);
+      // Claimed once. A claim that reads `already_claimed` is taken as made
+      // (its answer may have been lost) and the orders go out: each machine
+      // takes a request once, and only the claim's machine pairs, so a
+      // second order adds nothing.
+      if (!this.claimed.has(route)) {
+        const claim = await this.signed("POST", `/v1/pairing_links/${route}/claim`);
+        const refused = claim.ok ? "" : await errorCode(claim);
+        if (!claim.ok && refused !== "already_claimed") throw refusal(claim.status, refused);
+        this.claimed.add(route);
+      }
       let sent = 0;
       for (const post of posts) if ((await this.send(post.request).catch(() => null))?.ok) sent++;
-      if (sent === 0) throw new Refused("None of your machines could be reached. Try the link again.");
+      if (sent === 0) throw new Refused("None of your machines could be reached. Open the link again to retry.", false);
+      this.ended = true;
+      this.busy = false;
       this.forget();
       this.d.show({ kind: "done", name });
     } catch (e) {
       this.busy = false;
-      this.d.show({ kind: "failed", why: e instanceof Refused ? e.message : `It wasn't added: ${e instanceof Error ? e.message : String(e)}` });
+      this.failed(e, "It wasn't added. Try the link again.");
     } finally {
       seed?.fill(0);
     }
@@ -234,6 +315,8 @@ export class AddPage {
 
   /** Cancel: nothing is signed, and the link is forgotten. */
   cancel(): void {
+    if (this.busy) return;
+    this.ended = true;
     this.forget();
     this.d.show({ kind: "cancelled" });
   }
@@ -248,14 +331,20 @@ export class AddPage {
   private async machines(userId: string): Promise<State> {
     const entries: ListEntry[] = [];
     let after: number | null = null;
-    for (let i = 0; i < 64; i++) {
+    // Every page read, or the add fails: an order sealed to a list known to
+    // be stale could miss a machine added since.
+    const unread = new Refused("Your machines' list didn't load, so nothing was added. Try the link again.", false);
+    for (let i = 0; ; i++) {
+      if (i === 64) throw unread;
       const r = await this.signed("GET", `/v1/users/${userId}/devices${after === null ? "" : `?after=${after}`}`);
-      if (!r.ok) break;
-      const page = (await r.json()) as { entries?: ListEntry[]; next?: number | null };
-      entries.push(...(page.entries ?? []).map((e) => ({ entry: e.entry, signatures: e.signatures })));
+      if (!r.ok) throw unread;
+      const page = (await r.json().catch(() => null)) as { entries?: ListEntry[]; next?: number | null } | null;
+      if (!page || !Array.isArray(page.entries)) throw unread;
+      entries.push(...page.entries.map((e) => ({ entry: e.entry, signatures: e.signatures })));
       if (typeof page.next !== "number") break;
       after = page.next;
     }
-    return entries.length ? this.d.call<State>("addAdoptDeviceList", { entries }) : this.d.call<State>("addState");
+    if (entries.length === 0) throw unread;
+    return this.d.call<State>("addAdoptDeviceList", { entries });
   }
 }

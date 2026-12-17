@@ -35,7 +35,7 @@ let n = 0;
 port.onmessage = ({ data }) => {
   const m = data as Reply & { kind?: string; event?: string };
   if (m.kind === "event") {
-    if (m.event === "locked") void page.open(location.hash);
+    if (m.event === "locked") void page.locked(location.hash);
     return;
   }
   if (m.id) waiting.get(m.id)?.(m);
@@ -67,12 +67,22 @@ async function stepUp(): Promise<Uint8Array> {
 
 let armTimer: ReturnType<typeof setTimeout> | undefined;
 
-/** The Add button, disabled until `ARM_MS` after it shows, and again whenever the page comes back into view. */
+/**
+ * The Add button, disabled until `ARM_MS` after it shows, and again whenever
+ * the page comes back into view. A timer that fires early (its clock isn't
+ * `Date.now`'s) waits out the rest, so the button never stays dead.
+ */
 function arm(): void {
   clearTimeout(armTimer);
   addButton.disabled = true;
   if (addButton.hidden || document.visibilityState !== "visible") return;
-  armTimer = setTimeout(() => (addButton.disabled = !page.armed()), ARM_MS);
+  const wait = (): void => {
+    const left = page.armsIn();
+    if (left === null) return;
+    if (left <= 0) addButton.disabled = false;
+    else armTimer = setTimeout(wait, left);
+  };
+  armTimer = setTimeout(wait, ARM_MS);
 }
 document.addEventListener("visibilitychange", () => {
   page.rearm();
@@ -96,7 +106,18 @@ function show(v: View): void {
 }
 
 const person = remembered(localStorage, BROWSER_KEY);
-const page = new AddPage({ call, api: registryOrigin(), userId: person?.userId ?? null, account: person?.account ?? null, stepUp, show, clearFragment: () => history.replaceState(null, "", location.pathname + location.search) });
+/** The routes this tab claimed, so a retry after its orders failed sends again (`Deps.claimed`). */
+const CLAIMED = "gruntas-add-claimed";
+const claimedRoutes = (): string[] => {
+  try {
+    const r = JSON.parse(sessionStorage.getItem(CLAIMED) ?? "[]") as unknown;
+    return Array.isArray(r) ? r.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+};
+const claimed = { has: (route: string) => claimedRoutes().includes(route), add: (route: string) => sessionStorage.setItem(CLAIMED, JSON.stringify([...claimedRoutes(), route].slice(-8))) };
+const page = new AddPage({ call, api: registryOrigin(), userId: person?.userId ?? null, account: person?.account ?? null, claimed, stepUp, show, clearFragment: () => history.replaceState(null, "", location.pathname + location.search) });
 
 addButton.addEventListener("click", () => void page.add());
 cancelButton.addEventListener("click", () => page.cancel());
@@ -106,7 +127,7 @@ unlockButton.addEventListener("click", async () => {
     await call("unlock", { key: await unlockKey() });
     await page.open(location.hash);
   } catch (e) {
-    message.textContent = `It didn't unlock: ${e instanceof Error ? e.message : String(e)}`;
+    message.textContent = "It didn't unlock. Try your passkey again.";
   } finally {
     unlockButton.disabled = false;
   }
@@ -118,4 +139,4 @@ for (const [button, way] of [[firstButton, "firstMachine"], [restoreButton, "res
   });
 }
 
-void page.open(location.hash).catch((e) => show({ kind: "failed", why: `Something went wrong: ${e instanceof Error ? e.message : String(e)}` }));
+void page.open(location.hash).catch(() => show({ kind: "failed", why: "Something went wrong. Open the link again." }));
