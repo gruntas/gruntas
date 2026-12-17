@@ -381,6 +381,64 @@ impl Record {
         Ok(record)
     }
 
+    /// The record as a writer on `chain` publishes it (the security
+    /// review): an entry is dropped only when `chain` settles that it no
+    /// longer counts (its signer, or a pin's browser, removed; or both
+    /// listed and its signature failing), so a writer whose list lags
+    /// keeps what it can't verify yet for the readers who can. Lock
+    /// records are compacted to what lock mode is read from: each
+    /// machine's highest record and highest lock, the highest carry of
+    /// each machine named, and the unlocks naming one of those locks, so
+    /// their number is bounded by the machines, never by their history.
+    pub fn published(&self, person: &str, chain: &Chain) -> Record {
+        let state = |hex: &str| match DeviceId::parse(hex) {
+            Some(d) if chain.removed(d) => Some(false),
+            Some(d) if chain.devices().iter().any(|x| x.id() == d) => Some(true),
+            _ => None,
+        };
+        let pins = self.pins.iter().filter(|p| match (state(&p.machine), state(&p.device)) {
+            (Some(false), _) | (_, Some(false)) => false,
+            (Some(true), Some(true)) => p.verifies(person, chain),
+            _ => true,
+        });
+        let sure: Vec<&LockMode> = self.locks.iter().filter(|l| l.verifies(person, chain)).collect();
+        let mut keep: Vec<&LockMode> = Vec::new();
+        // The locks an unlock may lift: each machine's highest own lock,
+        // and the highest carry of each machine named.
+        let mut highest: Vec<(&str, u64, &str)> = Vec::new();
+        let mut signers: Vec<&str> = sure.iter().map(|l| l.machine.as_str()).collect();
+        signers.sort_unstable();
+        signers.dedup();
+        for m in &signers {
+            keep.extend(sure.iter().copied().filter(|l| l.machine == *m).max_by_key(|l| l.seq));
+            if let Some(l) = sure.iter().copied().filter(|l| l.machine == *m && l.on).max_by_key(|l| l.seq) {
+                keep.push(l);
+                highest.push((l.machine.as_str(), l.seq, l.signature.as_str()));
+            }
+        }
+        let mut named: Vec<&str> = sure.iter().filter(|l| l.on).flat_map(|l| l.names.iter().map(|n| n.machine.as_str())).collect();
+        named.sort_unstable();
+        named.dedup();
+        for x in named {
+            let carried = sure.iter().copied().filter(|l| l.on).filter_map(|l| l.names.iter().find(|n| n.machine == x).map(|n| (l, n))).max_by_key(|(_, n)| n.seq);
+            if let Some((l, n)) = carried {
+                keep.push(l);
+                highest.push((x, n.seq, n.lock.as_str()));
+            }
+        }
+        keep.extend(sure.iter().copied().filter(|l| !l.on && l.names.iter().any(|n| highest.iter().any(|h| h.0 == n.machine && h.1 == n.seq && h.2 == n.lock))));
+        // Not verified: kept only while its signer is one this list never
+        // held (it may be newer than the list).
+        let kept = |l: &LockMode| keep.iter().any(|k| std::ptr::eq(*k, l)) || (!sure.iter().any(|k| std::ptr::eq(*k, l)) && state(&l.machine).is_none());
+        let mut locks: Vec<LockMode> = Vec::new();
+        for l in self.locks.iter().filter(|l| kept(l)) {
+            if !locks.contains(l) {
+                locks.push(l.clone());
+            }
+        }
+        Record { pins: pins.cloned().collect(), locks }
+    }
+
     /// `other`'s entries this lacks, added. Whether any was.
     pub fn merge(&mut self, other: &Record) -> bool {
         let before = (self.pins.len(), self.locks.len());

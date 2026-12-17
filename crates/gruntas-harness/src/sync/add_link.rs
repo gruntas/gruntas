@@ -572,14 +572,17 @@ pub struct Writer<'a> {
 }
 
 /// `add`'s pins and lock records published into the `approver_pins`
-/// record: merged into what it holds (less what no longer verifies on the
-/// list) and written at the next revision; read again and written once
-/// more when another write landed first.
+/// record: merged into what it holds, less only what the list settles no
+/// longer counts, lock records compacted (`Record::published`), and
+/// written at the next revision; read again and written once more when
+/// another write landed first.
 pub fn publish(w: &Writer<'_>, add: &Record) -> Result<(), String> {
     for _ in 0..2 {
         let Stored { record: stored, row: revision, .. } = read_stored(w.api, w.person, w.keys)?;
-        let mut record = stored.verified(w.person, w.chain);
-        if !record.merge(add) && record == stored {
+        let mut merged = stored.clone();
+        merged.merge(add);
+        let record = merged.published(w.person, w.chain);
+        if record == stored {
             return Ok(());
         }
         let next = revision.checked_add(1).ok_or("the approver pins are at a revision that cannot be raised")?;
