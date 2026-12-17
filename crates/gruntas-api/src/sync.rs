@@ -552,6 +552,11 @@ pub struct PairingMailbox {
     pub poll_interval: u64,
     #[serde(default, deserialize_with = "nullable")]
     pub first_machine: bool,
+    /// A first-ever machine's claim (D12): the browser that claimed it
+    /// will pair as the person's first approver once this one signs in;
+    /// false when it skipped its passkey.
+    #[serde(default, deserialize_with = "nullable")]
+    pub approver: bool,
     #[serde(default, deserialize_with = "nullable")]
     pub machines: Vec<MailboxMachine>,
     #[serde(default)]
