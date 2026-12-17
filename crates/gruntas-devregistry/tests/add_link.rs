@@ -116,7 +116,10 @@ impl Person {
         signed(s, method, path, &format!("{}#browser", self.base), &self.browser, body)
     }
     fn machine(&self, s: &Server, method: &str, path: &str) -> Response {
-        signed(s, method, path, &format!("{}#laptop", self.base), &self.machine, "")
+        self.machine_with(s, method, path, "")
+    }
+    fn machine_with(&self, s: &Server, method: &str, path: &str, body: &str) -> Response {
+        signed(s, method, path, &format!("{}#laptop", self.base), &self.machine, body)
     }
 }
 
@@ -440,4 +443,90 @@ fn d11_a_browser_keeps_a_restore_blob_by_its_credential_id() {
         assert_eq!(send("GET", &s.at(&path), &[], b"").status, 404);
     }
     assert_refusal(&send("GET", &s.at(&path), &[], b""), "too_many_requests");
+}
+
+/// One of the new machine's keyless steps through its mailbox.
+fn mailbox_step(s: &Server, slug: &str, step: &str, field: &str, hex: &str) -> Response {
+    let body = json!({"pairing": {field: hex}}).to_string();
+    send("PUT", &s.at(&format!("/v1/pairing_mailboxes/{slug}/{step}")), &[("Content-Type", "application/json")], body.as_bytes())
+}
+
+/// B04 (D7 step 5): a machine of the claimer opens today's pairing for the
+/// request, and the new machine, keyless, reads it in its mailbox and steps
+/// it by its slug alone; no key finds it or steps its joiner's side.
+#[test]
+fn d7_a_claimers_machine_opens_the_pairing_and_b_steps_it_by_its_mailbox() {
+    let s = Server::new();
+    let (p, other) = (person(&s, "krowk_sk_b04a"), person(&s, "krowk_sk_b04b"));
+    let user = p.machine_client(&s).user_id().unwrap();
+    let pairing = format!("/v1/users/{user}/pairing");
+    let open_for = |p: &Person, route: &str| {
+        let user = p.machine_client(&s).user_id().unwrap();
+        p.machine_with(&s, "POST", &format!("/v1/users/{user}/pairing"), &json!({"pairing": {"link": route}}).to_string())
+    };
+    let (route, slug, _) = open(&s);
+
+    // Unclaimed, or claimed by another person: no such request to open for.
+    assert_refusal(&open_for(&p, &route), "not_found");
+    assert_eq!(p.browser(&s, "POST", &format!("/v1/pairing_links/{route}/claim"), "").status, 200);
+    assert_refusal(&open_for(&other, &route), "not_found");
+    let r = p.machine_with(&s, "POST", &pairing, r#"{"pairing": {"link": "nope"}}"#);
+    assert_refusal(&r, "invalid");
+    assert!(r.json()["error"]["details"].get("link").is_some(), "{}", r.text());
+    assert_refusal(&send("POST", &s.at(&pairing), &[("Content-Type", "application/json")], br#"{"pairing": {"link": "7k2m9x4hq3n8d"}}"#), "unauthorized");
+
+    // Before the open, the mailbox has no pairing, and a step finds none.
+    assert!(mailbox(&s, &slug).json()["pairing_mailbox"].get("pairing").is_none());
+    assert_refusal(&mailbox_step(&s, &slug, "join", "joiner_message", "00"), "not_found");
+
+    let r = open_for(&p, &route);
+    assert_shape(&r, "pairing_open_link");
+    let id = r.json()["id"].as_str().unwrap().to_owned();
+    assert_refusal(&open_for(&p, &route), "pairing_session_taken");
+    // It is the person's one live pairing, as today's are.
+    let (second, second_slug, _) = open(&s);
+    assert_eq!(p.browser(&s, "POST", &format!("/v1/pairing_links/{second}/claim"), "").status, 200);
+    assert_refusal(&open_for(&p, &second), "pairing_open");
+
+    let r = mailbox(&s, &slug);
+    assert_shape(&r, "mailbox_paired");
+    let read = &r.json()["pairing_mailbox"]["pairing"];
+    assert_eq!((read["id"].as_str(), read["user_id"].as_str()), (Some(id.as_str()), Some(user.as_str())));
+
+    // No key finds it, nor joins it: the mailbox alone.
+    assert_ne!(p.machine(&s, "GET", &format!("{pairing}/find")).status, 200);
+    assert_refusal(&p.machine_with(&s, "PUT", &format!("{pairing}/join"), r#"{"pairing": {"joiner_message": "00"}}"#), "not_found");
+
+    // Its caps, then its steps in turn.
+    let most = limit("max_joiner_message_bytes");
+    assert_refusal(&mailbox_step(&s, &slug, "join", "joiner_message", &"00".repeat(most + 1)), "invalid");
+    let r = mailbox_step(&s, &slug, "join", "joiner_message", &"00".repeat(most));
+    assert_shape(&r, "mailbox_step");
+    assert_eq!(r.json()["joiner_message"], "00".repeat(most));
+    // Out of turn (confirmation before A's answer) ends it, and it is gone.
+    assert_refusal(&mailbox_step(&s, &slug, "confirmation", "joiner_confirmation", "00"), "pairing_out_of_turn");
+    assert_refusal(&mailbox_step(&s, &slug, "acknowledgement", "joiner_ack", "00"), "pairing_gone");
+    assert_refusal(&send("DELETE", &s.at(&format!("/v1/pairing_mailboxes/{slug}/pairing")), &[], b""), "pairing_gone");
+    // One pairing a request, ever.
+    assert_refusal(&open_for(&p, &route), "pairing_session_taken");
+
+    // B ends one: 204, then gone. A pairing opened for a request is held to
+    // the claim's ten minutes.
+    let (route, slug) = (second, second_slug);
+    assert_eq!(open_for(&p, &route).status, 201);
+    assert_shape(&send("DELETE", &s.at(&format!("/v1/pairing_mailboxes/{slug}/pairing")), &[], b""), "mailbox_end");
+    assert_refusal(&send("DELETE", &s.at(&format!("/v1/pairing_mailboxes/{slug}/pairing")), &[], b""), "pairing_gone");
+    let (route, _, _) = open(&s);
+    assert_eq!(p.browser(&s, "POST", &format!("/v1/pairing_links/{route}/claim"), "").status, 200);
+    s.advance(secs(limit("lifetime_seconds")));
+    assert_refusal(&open_for(&p, &route), "not_found");
+
+    // A slug that names no request is a miss, counted as the poll's.
+    let s = Server::new();
+    let nope = "0".repeat(64);
+    for _ in 0..limit("keyless_misses_per_minute_per_ip") {
+        assert_eq!(mailbox_step(&s, &nope, "join", "joiner_message", "00").status, 404);
+    }
+    assert_refusal(&mailbox_step(&s, &nope, "join", "joiner_message", "00"), "too_many_requests");
+    assert_refusal(&send("DELETE", &s.at(&format!("/v1/pairing_mailboxes/{nope}/pairing")), &[], b""), "too_many_requests");
 }

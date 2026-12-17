@@ -264,24 +264,9 @@ fn b05_the_wasm_module_seals_the_order_to_a_machine_only() {
 }
 
 // ---------------------------------------------------- B04: the new machine
-
-#[test]
-#[ignore = "pending B04: on the stand-in, B prints the link, a scripted approval through B03 joins it, and B prints the account and its name"]
-fn b04_b_prints_the_link_joins_and_names_the_account() {
-    pending("B04")
-}
-
-#[test]
-#[ignore = "pending B04: headless prints the link and QR; with nothing online the machines are named; at expiry, the one line"]
-fn b04_headless_nothing_online_and_expiry_screens() {
-    pending("B04")
-}
-
-#[test]
-#[ignore = "pending B04: a closed stdin is never read"]
-fn b04_closed_stdin_is_never_read() {
-    pending("B04")
-}
+//
+// B04's slice tests, and the hostile case B01 parked for it (a withheld
+// request, order or chain), are in `new_machine_join.rs`.
 
 // ------------------------------------------------------ B10: the agent path
 
@@ -307,7 +292,7 @@ fn b10_lock_mode_is_set_at_a_terminal_and_refuses_approvals() {
 //
 // Each through the devregistry stand-in misbehaving on purpose: no device
 // is added, nothing sealed opens, and each machine gives at most one guess
-// at the code.
+// at the code. A withheld request, order or chain is `new_machine_join.rs`'s.
 
 /// R-ONB2-19 (built by B03): a request the registry swapped (the browser
 /// approved another key hash, name or OS than B's MAC covers) fails at B's
@@ -471,12 +456,6 @@ fn b11_hostile_a_moved_sealed_order() {
 #[test]
 #[ignore = "pending B11: a restore blob swapped, or sealing a rolled-back list head, restores nothing"]
 fn b11_hostile_a_swapped_or_rolled_back_blob() {
-    pending("B11")
-}
-
-#[test]
-#[ignore = "pending B11: a withheld request, order or chain adds nothing, and B says so at expiry"]
-fn b11_hostile_withheld_request_order_or_chain() {
     pending("B11")
 }
 

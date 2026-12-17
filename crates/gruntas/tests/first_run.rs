@@ -122,7 +122,13 @@ impl Sandbox {
     /// `api`; headless, so no real browser opens.
     fn command(&self, api: &str, args: &[&str]) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_gruntas"));
+        // `gruntas setup` on a machine not signed in adds it by link (the
+        // onboarding-link spec, B04); these are the sign-in's tests, which
+        // `--code` keeps as they were until B08 gives a first machine its
+        // own path.
+        let sign_in = args.first() == Some(&"setup") && !args.iter().any(|a| matches!(*a, "status" | "remove" | "--code-stdin"));
         c.args(args)
+            .args(sign_in.then_some("--code"))
             .env_clear()
             .env("PATH", format!("{}:/usr/bin:/bin", self.root.join("bin").display()))
             .env("HOME", self.root.join("home"))

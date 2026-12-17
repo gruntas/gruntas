@@ -1,0 +1,10 @@
+$ gruntas setup
+Add this machine to your gruntas.
+Approve in the browser that just opened:
+    https://gruntas.com/add#<route>-<code>-<key>
+Waiting… works once, for 10 minutes.
+✓ Approved. 'laptop' is adding this machine…
+✓ 'studio' joined Local workspace's machines.
+! Not ready for work yet: its server isn't running
+→ Start it:
+    gruntas server install
