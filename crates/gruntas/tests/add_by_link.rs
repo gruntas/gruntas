@@ -411,7 +411,7 @@ fn b10_each_address_form_is_parsed() {
         ("studio.tail1a2b.ts.net", "studio.tail1a2b.ts.net", None),
     ] {
         b.forget_ssh();
-        let mut c = b.from_agent(&w.url, &["machines", "add", typed]);
+        let mut c = b.agent_on_a(&w.url, &["machines", "add", typed]);
         c.env("FAKE_SSH_UNKNOWN_HOST", "1");
         let out = c.output().unwrap();
         let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
@@ -427,7 +427,7 @@ fn b10_each_address_form_is_parsed() {
     }
     for typed in ["vps;touch pwned", "ada@vps$(touch pwned)", "`touch pwned`", "vps|sh", "ssh://ada@vps:22;id", "vps'x", "ssh://-oProxyCommand=touch@vps", "ada@vps:22", "-oProxyCommand=touch pwned"] {
         b.forget_ssh();
-        let out = b.from_agent(&w.url, &["machines", "add", "--", typed]).output().unwrap();
+        let out = b.agent_on_a(&w.url, &["machines", "add", "--", typed]).output().unwrap();
         assert!(!out.status.success(), "{typed}");
         assert!(b.ssh_log().is_empty(), "{typed}: ssh ran: {}", b.ssh_log());
     }
@@ -443,7 +443,7 @@ fn b10_an_unattended_agent_gets_the_link() {
     let host = w.host(0);
     let b = world::SetupHome::new("b10-link");
     // --json first: its schema, every field and no other.
-    let out = b.from_agent(&w.url, &["machines", "add", "ssh://ada@studio", "--json"]).output().unwrap();
+    let out = b.agent_on_a(&w.url, &["machines", "add", "ssh://ada@studio", "--json"]).output().unwrap();
     let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     assert!(out.status.success(), "{said}");
     #[derive(serde::Deserialize)]
@@ -473,7 +473,7 @@ fn b10_an_unattended_agent_gets_the_link() {
     assert!(b.ssh_log().contains("option -o BatchMode=yes"), "unattended, ssh asks nothing: {}", b.ssh_log());
     // In words: the approval line and the link alone, the same link while
     // B's wait holds.
-    let out = b.from_agent(&w.url, &["machines", "add", "ssh://ada@studio", "--format", "human"]).output().unwrap();
+    let out = b.agent_on_a(&w.url, &["machines", "add", "ssh://ada@studio", "--format", "human"]).output().unwrap();
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     assert!(out.status.success(), "{text}{}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(text, format!("Approve adding studio on a phone or browser:\n\n    {link}\n"));
@@ -504,7 +504,7 @@ fn b10_lock_mode_is_set_at_a_terminal_and_refuses_approvals() {
     // Off a terminal, by an agent: refused before anything is read or signed.
     let b = world::SetupHome::new("b10-lock");
     for value in ["code", "link"] {
-        let out = b.from_agent(&w.url, &["config", "set", "join", value]).output().unwrap();
+        let out = b.agent_on_a(&w.url, &["config", "set", "join", value]).output().unwrap();
         let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         assert!(!out.status.success(), "{said}");
         assert!(said.contains("set at a terminal only"), "{said}");

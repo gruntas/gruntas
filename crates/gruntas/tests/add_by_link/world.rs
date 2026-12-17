@@ -587,7 +587,7 @@ impl SetupHome {
     /// terminal, no session registered): a home of its own with no keys,
     /// and `ssh` the fake one, which reaches this home (B) as a login there
     /// and logs what it was given to `ssh.log`.
-    pub fn from_agent(&self, api: &str, args: &[&str]) -> std::process::Command {
+    pub fn agent_on_a(&self, api: &str, args: &[&str]) -> std::process::Command {
         let a = self.root.join("a");
         let bin = a.join("bin");
         std::fs::create_dir_all(a.join("home/.gruntas")).unwrap();
