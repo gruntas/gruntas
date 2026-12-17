@@ -1749,10 +1749,12 @@ fn headless_vendor_not_signed_in_is_attention() {
     assert!(said.contains("\"event\":\"attention\"") && said.contains("login:claude"), "{said}");
 }
 
-/// R-ONB-31, D17 (2): an agent in a session nobody watches, an agent known
-/// only by its marker, and a script are each refused with the line, before
-/// ssh runs or anything is installed. The same command from an attended
-/// session goes ahead (`way_a_add`).
+/// R-ONB-31, D17 (2), D13: a script is refused with the line, before ssh
+/// runs or anything is installed. An agent in a session nobody watches, or
+/// known only by its marker, is no longer refused: it goes on to the add
+/// link (`add_by_link.rs`, `b10_an_unattended_agent_gets_the_link`), here
+/// stopped at a host key never seen. The same command from an attended
+/// session adds the machine itself (`way_a_add`).
 #[test]
 fn breaker_unattended_refused() {
     use gruntas_harness::protocol::Attendance;
@@ -1771,14 +1773,12 @@ fn breaker_unattended_refused() {
             }
             _ => {}
         }
+        c.env("FAKE_SSH_UNKNOWN_HOST", "1");
         let out = c.output().unwrap();
         assert!(!out.status.success(), "{who}: {}", said(&out));
-        assert!(
-            said(&out).contains("Adding a machine needs you: run gruntas machines add studio in a terminal, or from a session you're watching."),
-            "{who}: {}",
-            said(&out)
-        );
-        assert!(!b.root.join("ssh.log").exists(), "{who}: ssh ran");
+        let refused = said(&out).contains("Adding a machine needs you: run gruntas machines add studio in a terminal, or from a session you're watching.");
+        assert_eq!(refused, who == "script", "{who}: {}", said(&out));
+        assert_eq!(b.root.join("ssh.log").exists(), who != "script", "{who}: ssh ran only for an agent");
         assert!(!b.home2.join(".local").exists(), "{who}");
     }
 }
@@ -2445,15 +2445,10 @@ fn way_a_add() {
     let out = c.output().unwrap();
     assert!(out.status.success(), "{}", said(&out));
     let text = said(&out);
-    assert!(text.contains("✓ gruntas 2026.12.14 installed"), "{text}");
-    assert!(
-        text.contains("Joined as 'studio'. No code needed: it came through ssh."),
-        "{text}"
-    );
-    assert!(
-        text.contains("Remove: gruntas machines remove studio"),
-        "{text}"
-    );
+    // D13, B10: installed and running, joined through ssh, and whether it
+    // takes work (A15) last; no list, no remove line.
+    assert!(text.starts_with("✓ gruntas installed on studio · running\n✓ 'studio' joined your machines. It came through your ssh.\n"), "{text}");
+    assert!(!text.contains("Remove:"), "{text}");
     let journey = std::fs::read_to_string(&log).unwrap_or_default();
     for kind in ["link", "code", "question"] {
         assert_eq!(
@@ -2505,6 +2500,49 @@ fn way_a_add() {
     );
 }
 
+/// D13, B10: `machines add <address> --json` once B joined, in its schema:
+/// every field and no other.
+#[test]
+fn b10_way_a_answers_json_in_its_schema() {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    #[allow(dead_code)]
+    struct Envelope {
+        ok: bool,
+        data: Added,
+        summary: String,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields, rename_all = "camelCase")]
+    #[allow(dead_code)]
+    struct Added {
+        name: String,
+        os: String,
+        host: String,
+        address: String,
+        version: String,
+        running: bool,
+        seq: u64,
+        relisted: bool,
+        lines: Vec<String>,
+        ready: Option<bool>,
+        #[serde(default)]
+        ready_reason: Option<String>,
+        cant_fetch: Vec<String>,
+    }
+    let (_r, api) = registry(Default::default());
+    let b = Sandbox::new("way-a-json");
+    listed_first(&b, &api);
+    let out = way_a(&b, &api, &["machines", "add", "ssh://studio", "--json"]).output().unwrap();
+    assert!(out.status.success(), "{}", said(&out));
+    let e: Envelope = serde_json::from_slice(&out.stdout).unwrap_or_else(|err| panic!("{err}: {}", said(&out)));
+    let d = e.data;
+    assert_eq!((d.name.as_str(), d.host.as_str(), d.address.as_str(), d.version.as_str()), ("studio", "studio", "studio", "2026.12.14"), "{}", said(&out));
+    assert!(d.running && !d.relisted && d.seq > 0, "{}", said(&out));
+    assert!(d.ready.is_some(), "B said whether it can take work: {}", said(&out));
+    assert!(!d.os.is_empty() && d.cant_fetch.is_empty(), "{}", said(&out));
+}
+
 /// R-ONB-27: way A broken at each step, then run again, completes; a break
 /// before B is listed takes back what was pushed.
 #[test]
@@ -2519,7 +2557,7 @@ fn way_a_rerun_idempotent() {
         assert!(!out.status.success(), "{drop}: {}", said(&out));
         if drop == "hello" {
             assert!(
-                said(&out).contains("Nothing was added; gruntas was removed from studio."),
+                said(&out).contains("studio could not be added, and gruntas was removed from it"),
                 "{drop}: {}",
                 said(&out)
             );
@@ -2529,7 +2567,7 @@ fn way_a_rerun_idempotent() {
             );
         } else {
             assert!(
-                said(&out).contains("Run gruntas machines add studio again to finish it."),
+                said(&out).contains("studio is on your machines, but its setup did not finish") && said(&out).contains("\"fix_command\": \"gruntas machines add studio\""),
                 "{drop}: {}",
                 said(&out)
             );
@@ -3645,7 +3683,8 @@ fn r_onb2_1_every_install_path_ends_answering() {
     listed_first(&b, &api);
     let out = add_over_ssh(&b, &api, "studio").output().unwrap();
     assert!(out.status.success(), "{}", said(&out));
-    assert!(said(&out).contains("    ✓ Running in the background"), "{}", said(&out));
+    // ✓ running only as B's own server said it (D13, B10).
+    assert!(said(&out).contains("✓ gruntas installed on studio · running"), "{}", said(&out));
     assert!(answers_within_30s(&b, &api, &b.home2), "{}", said(&out));
 }
 
@@ -4558,7 +4597,7 @@ fn a15_a_signed_in_join_is_ready_and_says_what_it_cant_fetch() {
     let out = add_over_ssh(&b, &api, "studio").output().unwrap();
     let text = said(&out);
     assert!(out.status.success(), "the join still succeeds: {text}");
-    assert_eq!(lines_from(&text, "✓ Joined", 3), ["✓ Joined as 'studio'. No code needed: it came through ssh.", "✓ Ready for work · Claude Code signed in", "! studio can't fetch acme/app yet"]);
+    assert_eq!(lines_from(&text, "✓ 'studio' joined", 3), ["✓ 'studio' joined your machines. It came through your ssh.", "✓ Ready for work · Claude Code signed in", "! studio can't fetch acme/app yet"]);
     assert!(!text.contains("secret"), "{text}");
     golden(&b, "way-a-cant-fetch", &text);
     let asked = std::fs::read_to_string(b.home2.join(".gruntas/fetchable.json")).unwrap();
@@ -4583,7 +4622,7 @@ fn a15_a_join_with_no_account_says_the_one_fix() {
     let out = add_over_ssh(&b, &api, "studio").output().unwrap();
     let text = said(&out);
     assert!(out.status.success(), "{text}");
-    assert_eq!(lines_from(&text, "✓ Joined", 4)[1..], ["! Not ready for work yet: no account is signed in", "→ Sign one in:", "ssh -t studio .local/bin/gruntas connect"]);
+    assert_eq!(lines_from(&text, "✓ 'studio' joined", 4)[1..], ["! No account is signed in on studio", "→ Sign one in:", "ssh -t studio .local/bin/gruntas connect"]);
     assert!(!text.contains("Ready for work") && !text.contains("can't fetch"), "{text}");
     let row = machine_row(&b, &api, "studio", |m| m["announced"] == true);
     assert_eq!((&row["ready"], &row["readyReason"]), (&serde_json::json!(false), &serde_json::json!("no_account")), "{row}");
@@ -4591,7 +4630,7 @@ fn a15_a_join_with_no_account_says_the_one_fix() {
     std::fs::create_dir_all(b.home2.join(".claude")).unwrap();
     std::fs::write(b.home2.join(".claude/fake-login"), "").unwrap();
     let again = add_over_ssh(&b, &api, "studio").output().unwrap();
-    assert!(again.status.success() && said(&again).contains("  ✓ Ready for work · Claude Code signed in"), "{}", said(&again));
+    assert!(again.status.success() && said(&again).contains("✓ Ready for work · Claude Code signed in"), "{}", said(&again));
 }
 
 /// An account at its usage limit takes no work; nor does a machine whose

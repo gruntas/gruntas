@@ -598,6 +598,16 @@ impl PairA {
         Ok(a)
     }
 
+    /// A pairing with the code the new machine shows, typed on this one
+    /// (`gruntas machines add <code>`, the onboarding-link spec, D13, D21):
+    /// the same SPAKE2 pairing of a machine, run with B's code instead of
+    /// one A drew.
+    pub fn typed(user_id: impl Into<String>, a_device: DeviceId, code: PairingCode) -> Result<PairA, Error> {
+        let mut a = PairA::new(PeerKind::SamePersonDevice, user_id, a_device)?;
+        a.code = code;
+        Ok(a)
+    }
+
     /// A first-ever machine's pairing of the browser that signed it in
     /// (the onboarding-link spec, D12): the same SPAKE2 pairing, under the
     /// code the machine's own add link carried, which only that browser

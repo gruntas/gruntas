@@ -257,6 +257,9 @@ const CONFIG_ABOUT: &str = concat!(
     "which agents' changes to your machines' names go through without asking you:\n",
     "children only a session you started, attended (the default) also one you\n",
     "attend, any every agent; any other change becomes a decision you answer.\n",
+    "config set join code|link sets how new machines join: code turns lock mode\n",
+    "on, so only a code or your ssh adds one, and link lets an approved link add\n",
+    "one again. It is set at a terminal only.\n",
     "config set assistant on|off sets whether this machine takes the\n",
     "assistant's answers and plan steps. config set permissions off|deny|allow\n",
     "sets whether a Claude Code permission prompt here waits up to 9 minutes for\n",
@@ -275,7 +278,7 @@ const CONFIG_GET_KEYS: &str = "workspace, defaultMode, rollover, steer, decide, 
 #[cfg(not(feature = "harness"))]
 const CONFIG_GET_KEYS: &str = "workspace";
 #[cfg(feature = "harness")]
-const CONFIG_SET_KEYS: &str = "A configuration key: workspace, or defaultMode, rollover, steer, decide, rename, assistant, remote, permissions, autoUpgrade and autoUpgradeWindow, which always write the global config";
+const CONFIG_SET_KEYS: &str = "A configuration key: workspace, or defaultMode, rollover, steer, decide, rename, assistant, remote, permissions, autoUpgrade and autoUpgradeWindow, which always write the global config; or join, code or link, at a terminal only";
 #[cfg(not(feature = "harness"))]
 const CONFIG_SET_KEYS: &str = "A configuration key, e.g. workspace";
 
@@ -349,6 +352,8 @@ Managing them:
   gruntas machines add               a code for a machine that can't sign in,
                                      valid 10 minutes and once; the code typed
                                      on the new machine is the yes
+  gruntas machines add CODE          add the machine showing CODE, typed at a
+                                     terminal here
   gruntas machines remove NAME       take one off and rotate your key
   gruntas machines rename M NAME     show it by a name of yours, and say the
                                      handle it answers to; --clear M or
@@ -591,6 +596,7 @@ pub fn catalog(version: &str) -> Catalog {
                 flags: vec![
                     flag("code", BOOL, "Join your other machines with a code one of them shows, not by a link"),
                     flag("code-stdin", BOOL, "Join your other machines with the code one of them shows, read as one line on stdin: never an argument. An agent asks the person for it"),
+                    flag("show-code", BOOL, "Join your other machines with a code this machine shows, typed on one of them: gruntas machines add <code>"),
                     flag("no-plugins", BOOL, "Leave the harnesses' plugins as they are: no gruntas plugin is added"),
                     flag("dry-run", BOOL, "Show what setup would change, as gruntas setup status does, and change nothing"),
                 ],
@@ -894,7 +900,10 @@ fn sync_command() -> Command {
                 ..cmd("recovery", "gruntas sync recovery new|check|discard-old", "Your recovery kit: make a new one, or test its words")
             },
             Command {
-                flags: vec![flag("name", STRING, "What the workspace's device list calls this machine; its host name when absent (also GRUNTAS_DEVICE_NAME)")],
+                flags: vec![
+                    flag("name", STRING, "What the workspace's device list calls this machine; its host name when absent (also GRUNTAS_DEVICE_NAME)"),
+                    flag("show-code", BOOL, "Show a code of this machine's instead, typed on one of yours: gruntas machines add <code>"),
+                ],
                 ..cmd("join", "gruntas sync join", "Add this machine by the code gruntas machines add shows")
             },
             #[cfg(unix)]
@@ -1134,7 +1143,7 @@ fn machines_subcommands() -> Vec<Command> {
             args: vec![arg("machine", "Its name, a handle or an alias, as gruntas machines shows it", true)],
             ..cmd("show", "gruntas machines show <machine>", "One machine: its state, capacity, accounts and reach")
         },
-        Command { args: vec![arg("host", "Add the machine at this ssh host (an alias or user@host), over your ssh, with no code", false)], ..cmd("add", "gruntas machines add [<host>]", "Add a machine over ssh, or show a code that adds one") },
+        Command { args: vec![arg("host", "Add the machine at this address over your ssh, with no code: ssh://user@host:port, user@host, an ssh alias or a Tailscale name. An agent no one watches gets a link for you to approve. Or the code a new machine shows (K7QF-9M3X), typed at a terminal here", false)], ..cmd("add", "gruntas machines add [<host>]", "Add a machine over ssh, or show a code that adds one") },
         Command { args: vec![arg("name", "The machine's name, as gruntas machines lists it", true)], ..cmd("remove", "gruntas machines remove NAME", "Take a machine off your list and rotate your key") },
         Command {
             args: vec![arg("machine", "The machine: its handle, an alias, the name it joined with or its Tailscale name", true), arg("name", "The name to show it by: free text, up to 64 characters", false)],

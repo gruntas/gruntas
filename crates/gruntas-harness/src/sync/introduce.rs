@@ -397,7 +397,7 @@ impl Introductions {
         // A request whose name or OS cannot be shown safely is never shown,
         // and nothing is opened for it.
         let Some((name, os)) = shown(request) else {
-            return failed("a new machine asked to join under a name or OS that cannot be shown safely — nothing was opened".into());
+            return failed("A new machine asked to join under a name or OS that cannot be shown safely, so nothing was opened.".into());
         };
         let a = match PairA::new(PeerKind::SamePersonDevice, user, i.device) {
             Ok(a) => a,
@@ -415,7 +415,7 @@ impl Introductions {
         // Up to the reply, anything that goes wrong ends the pairing on the
         // registry too, so the new machine hears it at once, and adds nothing.
         // A panic in it is a failure like any other, so the pairing is ended.
-        let sealed = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.seal_reply(&i, &opened.id, a, (&name, &os)))).unwrap_or_else(|_| Err(Stopped::Quiet("the pairing code panicked — nothing was added".into()))) {
+        let sealed = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.seal_reply(&i, &opened.id, a, (&name, &os)))).unwrap_or_else(|_| Err(Stopped::Quiet("Something went wrong, so nothing was added.".into()))) {
             Ok(s) => s,
             Err(stopped) => {
                 let _ = i.api.end_pairing();
@@ -455,7 +455,7 @@ impl Introductions {
         match (acked, posted) {
             (Ok(_), Ok(())) => Over::Added(name, os),
             (Err(_), Ok(())) => failed(format!("'{name}' was sent your key but never confirmed it. It is on your devices so you can take it off and rotate your key away from it: gruntas machines remove '{name}'")),
-            (_, Err(e)) => failed(format!("'{name}' was sent your key, but it could not be added to your devices ({}) — it may hold your key without being listed. Check gruntas machines; rotate your key with the next gruntas machines remove", e.code())),
+            (_, Err(e)) => failed(format!("'{name}' was sent your key, but it could not be added to your list ({}). It may hold your key without being listed. Run gruntas machines to check, then remove it to change your key.", e.code())),
         }
     }
 
@@ -470,7 +470,7 @@ impl Introductions {
         a_step(&i.api, id, PairingStep::Answer, Field::InitiatorMessage, &spake).map_err(|e| quiet(ended(Some(e))))?;
         let confirmation = self.wait_for(&i.api, id, Field::JoinerConfirmation).map_err(quiet)?;
         // A wrong code fails here: the pairing ends, and nothing is added.
-        let confirmed = await_confirm.receive_confirm(&confirmation).map_err(|_| quiet("the new machine's confirmation did not check — the code was wrong, or someone else tried it; nothing was added".to_string()))?;
+        let confirmed = await_confirm.receive_confirm(&confirmation).map_err(|_| quiet("The new machine's confirmation did not check, so nothing was added. The code was wrong, or someone else tried it.".to_string()))?;
         let new = confirmed.device();
         // The name and OS the confirmation's MAC covers are the new
         // machine's own: anything but the ones shown beside the code means
@@ -492,11 +492,11 @@ pub(super) fn sign_on(i: &Introducer, id: &str, confirmed: gruntas_client::pairi
     // The daemon's offer is to a machine that signed in, which pairs by
     // v1; a browser is added by a person at a terminal (`machines add`).
     if new.kind != Kind::Device {
-        return Err(quiet("the new device is not a machine — nothing was added; a browser is added with gruntas machines add".into()));
+        return Err(quiet("That is not a machine, so nothing was added. Add a client with gruntas machines add.".into()));
     }
     // Checked on the request already, and again on what the MAC covers.
     if new.name.chars().chain(new.os.chars()).any(refused_in_name) {
-        return Err(quiet("the new machine's name or OS has characters that cannot be shown safely — nothing was added; rename the new machine, then run `gruntas` on it again".into()));
+        return Err(quiet("The new machine's name or OS cannot be shown safely, so nothing was added. Rename it, then run gruntas on it again.".into()));
     }
     // A name a removal command would read as a flag, or that names another
     // machine once trimmed, is never listed.
@@ -506,7 +506,7 @@ pub(super) fn sign_on(i: &Introducer, id: &str, confirmed: gruntas_client::pairi
     // A name that reads like a listed one's is signed on with a suffix
     // (D4), which the new machine's own check takes.
     let listed: Vec<(DeviceId, String)> = i.chain.devices().iter().map(|d| (d.id(), d.name.clone())).collect();
-    let listed_as = enrol::final_name(new.kind, &new.name, new.id(), &listed).ok_or_else(|| quiet("the new machine's name reads like a hundred on your list already — nothing was added".into()))?;
+    let listed_as = enrol::final_name(new.kind, &new.name, new.id(), &listed).ok_or_else(|| quiet("The new machine's name is too like a hundred on your list, so nothing was added.".into()))?;
     let (name, os) = (printable(&listed_as), printable(&new.os));
     let subject = Subject { kind: new.kind, name: listed_as, os: new.os.clone(), device: new.device, signing: new.signing };
     let (next, batch) = i.chain.batch(i.keys.newest(), vec![Change::Add(subject)], i.device, &i.signing, now()).map_err(|e| quiet(e.0))?;
