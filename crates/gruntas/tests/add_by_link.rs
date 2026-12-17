@@ -352,7 +352,9 @@ fn b11_hostile_withheld_records() {
     let act = AddMachine { key_hash: b.key_hash(), ..act };
     let ids = w.order(&act, &w.sign(&act), &b.code, &[0]);
     w.deliver(0, &host);
-    assert_eq!(world::outcome_of(&host, &ids[0]), "elsewhere", "no claim kept: nothing acts");
+    // No claim answered is not taken for another machine's: it fails here,
+    // and the request, seen, is not taken again.
+    assert_eq!(world::outcome_of(&host, &ids[0]), "failed", "no claim kept: nothing acts");
     assert!(b.pairing(&w.url).is_err());
     // The approval withheld: no order, nothing happens.
     let b = w.new_machine("desk", "macOS");
