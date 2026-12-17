@@ -37,6 +37,9 @@ struct Payload {
     /// The account A is signed in as (its email), for a browser to name on
     /// its approval page (onboarding spec R-ONB2-13). Optional, so a reader
     /// from before it reads a payload that carries it, and the reverse.
+    /// A takes it from the registry (`verify_key`'s email): the pairing
+    /// authenticates that A sent it, not that it is true, so it is held to
+    /// an email's shape and nothing more is drawn from it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     account: Option<String>,
 }
@@ -53,9 +56,9 @@ pub struct Checked {
     pub keys: UserKeys,
     pub entries: Vec<SignedEntry>,
     pub chain: Chain,
-    /// The account A named, as the pairing authenticated it; none when A
-    /// sent none, or one that isn't one printable line of `MAX_ACCOUNT`
-    /// bytes at most.
+    /// The account A named, as the pairing authenticated it (A's word,
+    /// which A had from the registry); none when A sent none, or one that
+    /// isn't email-shaped (`readable_account`).
     pub account: Option<String>,
 }
 
@@ -142,8 +145,16 @@ fn check_as(payload: &[u8], a_device: DeviceId, me: &NewDevice, device: &DeviceK
     Ok(Checked { keys, entries, chain, account })
 }
 
-/// One line a page can print as it stands: not empty, `MAX_ACCOUNT` bytes
-/// at most, none of the characters a device name refuses.
+/// An email a page can print as it stands: `MAX_ACCOUNT` bytes at most,
+/// one `@` between a local part and a domain, no space, and none of the
+/// characters a device name refuses. The label is the registry's word, so
+/// a sentence or anything else that would read as the page's own copy is
+/// refused.
 fn readable_account(a: &str) -> bool {
-    !a.is_empty() && a.len() <= MAX_ACCOUNT && !a.chars().any(crate::device_chain::refused_in_name)
+    let Some((local, domain)) = a.split_once('@') else { return false };
+    a.len() <= MAX_ACCOUNT
+        && !local.is_empty()
+        && !domain.is_empty()
+        && !domain.contains('@')
+        && !a.chars().any(|c| c.is_whitespace() || crate::device_chain::refused_in_name(c))
 }

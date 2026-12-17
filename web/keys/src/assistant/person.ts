@@ -17,9 +17,18 @@ export interface Person {
   /**
    * The account this browser joined, as the machine pairing it named it
    * inside the pairing (onboarding spec R-ONB2-13): what /add's title says.
-   * Never taken from a registry answer. Absent from an older pairing.
+   * The machine had it from the registry (its signed-in email), and the
+   * pairing authenticates only that the machine sent it, so it is held to
+   * an email's shape (`emailShaped`). Absent from an older pairing.
    */
   account?: string | null;
+}
+
+/** One `@` between a local part and a domain, no space or control or format character, 254 characters at most: the module's rule (`pairing_payload::readable_account`). */
+export function emailShaped(a: unknown): a is string {
+  if (typeof a !== "string" || a.length > 254 || /[\s\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(a)) return false;
+  const at = a.indexOf("@");
+  return at > 0 && at < a.length - 1 && a.indexOf("@", at + 1) === -1;
 }
 
 export function remember(p: Person, storage: Storage = localStorage, key: string = PHONE_KEY): void {
@@ -30,7 +39,7 @@ export function remembered(storage: Storage = localStorage, key: string = PHONE_
   try {
     const p = JSON.parse(storage.getItem(key) ?? "null") as Partial<Person> | null;
     if (typeof p?.userId !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(p.userId)) return null;
-    const account = typeof p.account === "string" && p.account.length > 0 && p.account.length <= 254 && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(p.account) ? p.account : null;
+    const account = emailShaped(p.account) ? p.account : null;
     return { userId: p.userId, fingerprint: typeof p.fingerprint === "string" ? p.fingerprint : null, pairedAt: typeof p.pairedAt === "string" ? p.pairedAt : null, account };
   } catch {
     return null;

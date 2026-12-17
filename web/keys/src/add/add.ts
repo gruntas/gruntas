@@ -65,9 +65,10 @@ const WARNING = "It will read every session on your machines. Only continue if y
 
 /**
  * The page's words for `v` (the spec's approved copy, R-ONB2-13). The
- * account is the one this browser's pairing named (`Person.account`), never
- * the registry's answer; a browser paired before it was kept says "your
- * account".
+ * account is the one this browser's pairing named (`Person.account`): the
+ * pairing machine's word, which it had from the registry at pairing, held
+ * to an email's shape; never an answer the registry gives this page. A
+ * browser paired before it was kept says "your account".
  */
 export function copy(v: View): Copy {
   const plain = (message: string, title = "Gruntas"): Copy => ({ title, detail: null, message, add: null });

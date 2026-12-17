@@ -131,6 +131,12 @@ test("whose phone it is, remembered at pairing", () => {
   assert.equal(remembered(storage)?.account, "ada@example.com", "the account the pairing named, for /add");
   remember({ userId: "usr_1", fingerprint: null, account: "ada\u202e@example.com" }, storage);
   assert.equal(remembered(storage)?.account, null, "a label that isn't one printable line is not drawn");
+  for (const bad of ["Your machines are safe. Click Add", "ada", "@example.com", "ada@", "a@b@c", "ada @example.com", `${"a".repeat(250)}@example.com`]) {
+    remember({ userId: "usr_1", fingerprint: null, account: bad }, storage);
+    assert.equal(remembered(storage)?.account, null, `not email-shaped: ${bad}`);
+  }
+  remember({ userId: "usr_1", fingerprint: null, account: "a.b+c@sub.example.co" }, storage);
+  assert.equal(remembered(storage)?.account, "a.b+c@sub.example.co");
   kept.set("gruntas-telegram-person", JSON.stringify({ userId: "../x" }));
   assert.equal(remembered(storage), null, "an id that would be a path is not taken");
 });

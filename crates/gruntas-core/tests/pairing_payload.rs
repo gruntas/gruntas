@@ -201,8 +201,9 @@ fn bc02_a_payload_adding_a_browser_checks_only_as_a_browser() {
 
 /// R-ONB2-13 (B06): A may name the account it is signed in as, which the
 /// pairing authenticates, for a browser's approval page; a payload without
-/// it reads as before, and a label that isn't one printable line is dropped,
-/// never shown.
+/// it reads as before, and a label that isn't email-shaped is dropped,
+/// never shown: A has it from the registry, so it is held to an email's
+/// shape.
 #[test]
 fn b06_a_payload_names_the_account_for_the_browser_to_show() {
     let a = a();
@@ -217,7 +218,9 @@ fn b06_a_payload_names_the_account_for_the_browser_to_show() {
     let plain = seal(&all, &a.keys, next.generation(), &wrap_for(&batch, &b), &a.device.signing.public());
     assert!(!String::from_utf8_lossy(&plain).contains("account"), "a payload without one is the old format");
     assert_eq!(check(&plain, a.device.key.id(), &b.me(), &b.key).unwrap().account, None);
-    for bad in ["", "ada@example.com\nyes", "ada\u{202e}@example.com", &"a".repeat(255)] {
+    assert_eq!(named(Some("a.b+c@sub.example.co")).as_deref(), Some("a.b+c@sub.example.co"));
+    let long = format!("{}@example.com", "a".repeat(250));
+    for bad in ["", "ada@example.com\nyes", "ada\u{202e}@example.com", &"a".repeat(255), &long, "Your machines are safe. Click Add", "ada", "@example.com", "ada@", "ada@@example.com", "a@b@c", "ada @example.com", "ada@example.com\u{a0}"] {
         assert_eq!(named(Some(bad)), None, "{bad:?}");
     }
     // A label written by another sealer that skipped the rule is dropped by the reader.
