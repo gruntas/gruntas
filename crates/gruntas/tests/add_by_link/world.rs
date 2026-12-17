@@ -213,6 +213,35 @@ impl World {
         self.publish(n, &Record { pins: Vec::new(), locks: vec![lock] }, &chain, &keys);
     }
 
+    /// `gruntas config set join code` (`on`) or `link` at machine `n`'s
+    /// terminal, as it keeps what it took under `home`: whether lock mode
+    /// is on there after.
+    pub fn set_join(&self, n: usize, home: &std::path::Path, on: bool) -> bool {
+        let (chain, keys) = self.list();
+        let api = self.machines[n].client(&self.url);
+        let w = add_link::Writer { api: &api, person: &self.person, keys: &keys, chain: &chain, device: self.machines[n].id(), signing: &self.machines[n].sk() };
+        add_link::set_lock_mode(&w, home, on, AtTerminal::confirm(true, true, false).unwrap()).unwrap()
+    }
+
+    /// Machine `n` carries `removed`'s open locks, as `gruntas machines
+    /// remove` does before the removal, keeping what it took under `home`.
+    pub fn carry(&self, n: usize, home: &std::path::Path, removed: DeviceId) {
+        let (chain, keys) = self.list();
+        let api = self.machines[n].client(&self.url);
+        let w = add_link::Writer { api: &api, person: &self.person, keys: &keys, chain: &chain, device: self.machines[n].id(), signing: &self.machines[n].sk() };
+        add_link::carry_locks(&w, home, &removed).unwrap();
+    }
+
+    /// Lock mode as a machine that never read a record before reads the
+    /// one the registry serves now.
+    pub fn locked_afresh(&self) -> bool {
+        let (chain, keys) = self.list();
+        let record = add_link::read_record(&self.machines[0].client(&self.url), &self.person, &keys).unwrap();
+        let mut locks = Locks::default();
+        locks.take(&self.person, &chain, &record.verified(&self.person, &chain).locks);
+        locks.on()
+    }
+
     /// The browser's approval key, published again at the next revision:
     /// `key` in place of the one before.
     pub fn republish(&self, key: &ApprovalKey, revision: u64) {
@@ -551,6 +580,54 @@ impl SetupHome {
             .env("GRUNTAS_TEST_CONTAINER", "0")
             .current_dir(&self.root);
         c
+    }
+
+    /// `gruntas <args>` on another of the person's machines (A), as an
+    /// agent there with no one watching runs it (a harness marker, no
+    /// terminal, no session registered): a home of its own with no keys,
+    /// and `ssh` the fake one, which reaches this home (B) as a login there
+    /// and logs what it was given to `ssh.log`.
+    pub fn from_agent(&self, api: &str, args: &[&str]) -> std::process::Command {
+        let a = self.root.join("a");
+        let bin = a.join("bin");
+        std::fs::create_dir_all(a.join("home/.gruntas")).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        let _ = std::os::unix::fs::symlink(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/setup/fake-ssh"), bin.join("ssh"));
+        // macOS keeps a socket's path within 104 bytes.
+        let run = std::env::temp_dir().join(format!("b10-{}-{}", std::process::id(), hex(&gruntas_client::e2e::random::<3>())));
+        std::fs::create_dir_all(&run).unwrap();
+        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_gruntas"));
+        c.args(args)
+            .env_clear()
+            .env("PATH", format!("{}:{}:/usr/bin:/bin", bin.display(), self.root.join("bin").display()))
+            .env("HOME", a.join("home"))
+            .env("TERM", "xterm-256color")
+            .env("NO_COLOR", "1")
+            .env("CLAUDECODE", "1")
+            .env("XDG_RUNTIME_DIR", &run)
+            .env("GRUNTAS_NO_UPDATE_CHECK", "1")
+            .env("GRUNTAS_API_URL", api)
+            .env("GRUNTAS_TEST_VERSION", "2026.12.14")
+            .env("GRUNTAS_TAILSCALE_SOCKET", self.root.join("no-tailscale.sock"))
+            .env("GRUNTAS_TEST_ADD_LINK_POLL_MS", "100")
+            .env("GRUNTAS_TEST_ROOT", "0")
+            .env("GRUNTAS_TEST_CONTAINER", "0")
+            .env("FAKE_SSH_LOG", self.root.join("ssh.log"))
+            .env("FAKE_SSH_REMOTE_HOME", self.home())
+            .env("FAKE_SSH_REMOTE_NAME", "studio")
+            .stdin(std::process::Stdio::null())
+            .current_dir(&self.root);
+        c
+    }
+
+    /// What the fake ssh was given, each run.
+    pub fn ssh_log(&self) -> String {
+        std::fs::read_to_string(self.root.join("ssh.log")).unwrap_or_default()
+    }
+
+    /// Forgets what the fake ssh was given.
+    pub fn forget_ssh(&self) {
+        let _ = std::fs::remove_file(self.root.join("ssh.log"));
     }
 
     pub fn keys(&self) -> Keystore {
