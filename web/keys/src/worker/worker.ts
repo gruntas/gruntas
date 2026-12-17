@@ -15,7 +15,14 @@
 //    waiting (`pairing.ts`); once paired, `restorePublish`, the signed PUT
 //    of the restore blob the pairing sealed (D11), or null under lock mode. The frames carry
 //    the pairing's messages to the dashboard and A's back (`pairingMessage`);
-//    the page hears `PairingPageEvent`s.
+//    the page hears `PairingPageEvent`s. A key-origin page that relays a
+//    pairing itself says `pairRelay` first: /add, pairing a first-ever
+//    machine's browser on the person's session (the onboarding-link spec,
+//    D12), where no dashboard is. Its port then gets the messages for the
+//    machine, and hands the machine's back with `pairingMessage`, as a key
+//    frame does; only a port that said `pairRelay` may. It says it just
+//    before `pairBegin` and `pairUnrelay` once that pairing ends, so it
+//    never takes a dashboard's frames while it isn't pairing.
 //  - **popup**: the confirmation's, which the confirmation gate answers
 //    (`popup/confirmations.ts`). The gate also takes every `hostCommand`:
 //    a steer or a decision answer is signed only on a popup port's
@@ -61,6 +68,8 @@ const frames = new Set<MessagePort>();
 const pairingPages = new Set<MessagePort>();
 const inboxes = new Set<MessagePort>();
 const addPages = new Set<MessagePort>();
+/** Pairing ports that relay a pairing themselves (`pairRelay`): /add's, for a first machine's browser. */
+const relays = new Set<MessagePort>();
 /** Each inbox port's gate: what that page opened, forgotten at every lock. */
 const inboxGates = new Set<InboxGate>();
 
@@ -104,8 +113,9 @@ const pairingOf = (k: Keys) =>
   (pairings ??= new Pairing({
     keys: k,
     outgoing(outgoing) {
-      // One dashboard relays a pairing, so the registry never sees a step twice.
-      const relay = frames.values().next().value;
+      // One relay carries a pairing, so the registry never sees a step
+      // twice: a page relaying its own first, else one dashboard.
+      const relay = relays.values().next().value ?? frames.values().next().value;
       relay?.postMessage({ kind: "event", event: "pairing", outgoing } satisfies FrameEvent);
       return relay !== undefined;
     },
@@ -207,7 +217,21 @@ async function popup(k: Keys, m: Incoming): Promise<PopupReply> {
   }
 }
 
-async function pairing(k: Keys, m: Incoming): Promise<unknown> {
+async function pairing(k: Keys, m: Incoming, port: MessagePort): Promise<unknown> {
+  if (m.op === "pairRelay") {
+    relays.add(port);
+    port.addEventListener("close", () => relays.delete(port));
+    return null;
+  }
+  // The page's pairing has ended: a dashboard relays the next one.
+  if (m.op === "pairUnrelay") {
+    relays.delete(port);
+    return null;
+  }
+  if (m.op === "pairingMessage") {
+    if (!relays.has(port)) throw new KeyError("refused", "only a page that relays the pairing hands it the machine's messages");
+    return pairingOf(k).incoming(m as never);
+  }
   if (m.op === "enroll") {
     if (!bytes(m.credentialId)) bad("enroll takes the passkey's credential id");
     return k.enroll(m.credentialId, m.key);
@@ -336,7 +360,7 @@ function serve(port: MessagePort, role: Role): void {
         port.postMessage(await popup(k, m));
         return;
       }
-      const result = role === "frame" ? await frame(k, m) : role === "inbox" ? await inbox(k, m, (gate ??= gateFor(k))) : role === "add" ? await add(k, m, new AddGate(k), port) : await pairing(k, m);
+      const result = role === "frame" ? await frame(k, m) : role === "inbox" ? await inbox(k, m, (gate ??= gateFor(k))) : role === "add" ? await add(k, m, new AddGate(k), port) : await pairing(k, m, port);
       port.postMessage({ id, ok: true, op: m.op, result } as Reply);
     } catch (e) {
       port.postMessage({ id, ok: false, error: failure(e) });

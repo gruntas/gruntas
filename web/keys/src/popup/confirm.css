@@ -5,3 +5,5 @@ h1 { font-size: 1.1rem; overflow-wrap: anywhere; unicode-bidi: plaintext; }
 .actions { display: flex; gap: .5rem; justify-content: flex-end; }
 button { font: inherit; padding: .4rem 1rem; }
 .hint { font-size: .85rem; opacity: .7; }
+a.button { display: inline-block; padding: .4rem 1rem; border: 1px solid currentColor; border-radius: 3px; color: inherit; text-decoration: none; }
+a.button[hidden] { display: none; }

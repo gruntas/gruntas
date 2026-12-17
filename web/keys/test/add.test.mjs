@@ -31,10 +31,26 @@ import { test } from "node:test";
 // on node's runner, src/add/add.test.ts (only an add link exactly as the new
 // machine prints it opens the approval).
 
-// B08: a first-ever machine.
-test.todo("B08: with a fake identity provider, a fresh account signs in through the link, B registers, and the browser is a pinned approver");
-test.todo("B08: the return address can't be changed");
-test.todo("B08: skipping the passkey still completes");
+// B08: a first-ever machine. Its tests run on node's runner, in make check:
+// src/add/first.test.ts, with a fake identity provider, a fake registry on
+// the person's session and a fake new machine on it: a fresh account signs
+// in through the link, is shown the machine (name, OS, how long ago, the
+// warning) and claims nothing before an armed click; "the browser that
+// signed a first machine in is paired as its first, pinned approver" (its
+// passkey made, the pairing relayed on the session under the link's own
+// code, the approval key's seed handed to the worker and wiped); "skipping
+// the passkey still completes" (the claim tells the machine not to wait, and
+// no passkey or pairing follows); the return address can't be changed; a
+// person with machines is told before any claim; the kept fragment lives ten
+// minutes and is forgotten at every end. The machine's side, with the real
+// crypto, is crates/gruntas/tests/first_run.rs's:
+// b08_a_first_ever_machine_signs_in_through_the_add_link_and_pairs_its_browser
+// (registered, the browser listed, its approval key pinned with the pairing
+// as witness), b08_skipping_the_passkey_still_completes,
+// b08_the_server_finishes_a_first_machines_sign_in_and_pairs_its_browser and
+// b08_a_cancelled_first_sign_in_says_so; the pairing under the link's code,
+// a browser's only, is crates/gruntas-core/tests/pairing.rs's
+// b08_a_first_browser_pairs_under_the_links_code_and_only_a_browser_does.
 
 // B09: restore from a synced passkey. Its tests run on node's runner, in
 // make check: src/add/add.test.ts (restore and approve with exactly one

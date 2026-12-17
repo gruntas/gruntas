@@ -1,0 +1,8 @@
+$ gruntas setup
+Add this machine to your gruntas.
+Open on a phone or browser you use gruntas on:
+    https://gruntas.com/add#<route>-<code>-<key>
+Waiting… works once, for 10 minutes.
+Sign in or create your account in that browser to finish.
+✗ This link's sign-in was used or has lapsed. Start again:
+    gruntas setup

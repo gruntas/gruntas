@@ -92,7 +92,7 @@ export interface Copy {
  */
 export const UNPINNED = "This browser was paired without its approval key, so your machines won't take its approval yet. To approve from it, remove it in Settings and pair it again, or publish its key in Settings and pin it on one of your machines with gruntas remote full.";
 
-const WARNING = "It will read every session on your machines. Only continue if you just installed gruntas on it yourself. Nobody at Gruntas will send you this link.";
+export const WARNING = "It will read every session on your machines. Only continue if you just installed gruntas on it yourself. Nobody at Gruntas will send you this link.";
 
 /**
  * The page's words for `v` (the spec's approved copy, R-ONB2-13). The

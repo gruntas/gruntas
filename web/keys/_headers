@@ -11,9 +11,12 @@
 # spec, D7, D8): the same CSP with connect-src the registry's API alone,
 # for the pairing's messages under the pairing session's id, the inbox's
 # device-signed reads and commands, and the add page's device-signed read
-# and claim of a machine's request and its sealed orders; and the pairing
-# page, /pair, for its one request: once paired, the device-signed PUT of
-# the restore blob the pairing sealed (the onboarding-link spec, D11). Their
+# and claim of a machine's request and its sealed orders (a first-ever
+# machine's browser, no device yet, reads, claims and pairs on the person's
+# session instead, each call with the X-Gruntas-Add header: crypto.md, The
+# add page's session calls); and the pairing page, /pair, for its one
+# request: once paired, the device-signed PUT of the restore blob the
+# pairing sealed (the onboarding-link spec, D11). Their
 # workers, /tg-worker.js and /worker.js, keep connect-src 'none'. The Mini
 # App alone also takes font-src 'self': its design's fonts, under /fonts/.
 

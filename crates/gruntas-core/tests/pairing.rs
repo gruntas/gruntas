@@ -735,3 +735,34 @@ fn cl02_a_device_pairing_and_a_workspace_invite_never_cross() {
     assert!(a.receive_hello(&hello).is_err());
     assert!(PairA::new(PeerKind::WorkspaceMember, ADMIN, s.a_device).is_err(), "kind 2 opens by PairA::invite");
 }
+
+/// B08 (the onboarding-link spec, D12): a first-ever machine pairs the
+/// browser that signed it in under its own link's code. That browser's
+/// pairing carries its approval key as any browser's does; a machine's
+/// hello is refused, and a wrong code fails at the confirmation.
+#[test]
+fn b08_a_first_browser_pairs_under_the_links_code_and_only_a_browser_does() {
+    let fp = [0x3Cu8; 16];
+    let s = browser_sides();
+    let link_code = PairingCode::generate().to_string();
+    let a = PairA::first_browser(USER, s.a_device, PairingCode::parse(&link_code).unwrap()).unwrap();
+    let (b, hello) = PairB::start_with_approval(browser_binding(&s), PairingCode::parse(&link_code).unwrap(), s.b.clone(), fp).unwrap();
+    let (a, spake) = a.receive_hello(&hello).unwrap();
+    let (b, confirm) = b.receive_spake(&spake).unwrap();
+    let (a, reply) = a.receive_confirm(&confirm).unwrap().approve(PAYLOAD).unwrap();
+    let (_, ack) = b.receive_reply(&reply).unwrap().acknowledge();
+    assert_eq!(a.receive_ack(&ack).unwrap().approval().as_deref(), Some("3c".repeat(16).as_str()));
+
+    // A machine's hello, under the right code: refused.
+    let m = sides();
+    let a = PairA::first_browser(USER, m.a_device, PairingCode::parse(&link_code).unwrap()).unwrap();
+    let (_, hello) = PairB::start(binding(&m), PairingCode::parse(&link_code).unwrap(), m.b.clone()).unwrap();
+    assert!(a.receive_hello(&hello).is_err(), "a machine is never added by a first browser's pairing");
+
+    // Another code (a browser that never read the link): fails at A.
+    let a = PairA::first_browser(USER, s.a_device, PairingCode::parse(&link_code).unwrap()).unwrap();
+    let (b, hello) = PairB::start_with_approval(browser_binding(&s), PairingCode::generate(), s.b.clone(), fp).unwrap();
+    let (a, spake) = a.receive_hello(&hello).unwrap();
+    let (_, confirm) = b.receive_spake(&spake).unwrap();
+    assert!(a.receive_confirm(&confirm).is_err());
+}

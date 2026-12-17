@@ -27,6 +27,11 @@
 //!   ← {"cmd":"rotate"}   a spare machine added and removed by the studio,
 //!                        rotating the user key, which the studio takes up:
 //!                        {"generation"}
+//!   ← {"cmd":"first"}    a first-ever machine (the onboarding-link spec, D12):
+//!                        a fresh home's plain `gruntas setup`, on a
+//!                        terminal, prints its add link: {"link"}
+//!   ← {"cmd":"first-done"}  waits for that setup to end: {"ok", "said",
+//!                        "listed": [[name, kind]…], "config"} of its home
 //!   ← {"cmd":"quit"}
 //!
 //! The host publishes a presence and a status board, and answers what a
@@ -58,6 +63,11 @@
 //! (the session-held pairing relay is the registry's to build): the browser
 //! test relays the pairing itself, as the browser's own key, which is how
 //! `gruntas sync join` talks to it too.
+
+#[path = "../tests/common/pty.rs"]
+mod pty;
+#[path = "../tests/common/plugins.rs"]
+mod plugins;
 
 use gruntas_client::approval::{Pin, PINS_KEY};
 use gruntas_client::assistant::attributed::{self, Floors};
@@ -104,6 +114,39 @@ fn gruntas(bin: &PathBuf, home: &PathBuf, api: &str, args: &[&str], answers: &st
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    c
+}
+
+/// A fresh machine's plain `gruntas setup` in `root`: no account, the
+/// server declined (so setup at a terminal asks nothing), a signed-in fake
+/// `claude` and the current plugin, over ssh (no browser to open), as
+/// crates/gruntas/tests/new_machine_join.rs runs it.
+fn first_setup(bin: &PathBuf, root: &std::path::Path, api: &str) -> Command {
+    let _ = std::fs::remove_dir_all(root);
+    let home = root.join("home");
+    for d in [home.join(".gruntas"), root.join("bin"), home.join(".claude")] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    std::fs::write(home.join(".gruntas/config.json"), "{\"server\": {\"declined\": true}}\n").unwrap();
+    std::os::unix::fs::symlink(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../gruntas-harness/tests/fixtures/claude/fake-claude"), root.join("bin/claude")).unwrap();
+    std::fs::write(home.join(".claude/fake-login"), "").unwrap();
+    plugins::install_current(&home);
+    let mut c = Command::new(bin);
+    c.args(["setup"])
+        .env_clear()
+        .env("PATH", format!("{}:/usr/bin:/bin", root.join("bin").display()))
+        .env("HOME", &home)
+        .env("TERM", "xterm-256color")
+        .env("NO_COLOR", "1")
+        .env("SSH_CONNECTION", "x 1 y 2")
+        .env("GRUNTAS_NO_UPDATE_CHECK", "1")
+        .env("GRUNTAS_API_URL", api)
+        .env("GRUNTAS_DEVICE_NAME", "studio-first")
+        .env("GRUNTAS_TAILSCALE_SOCKET", root.join("no-tailscale.sock"))
+        .env("GRUNTAS_TEST_ADD_LINK_POLL_MS", "100")
+        .env("GRUNTAS_TEST_ROOT", "0")
+        .env("GRUNTAS_TEST_CONTAINER", "0")
+        .current_dir(root);
     c
 }
 
@@ -249,6 +292,7 @@ fn main() {
     out(serde_json::json!({ "api": api, "user": user, "token": BROWSER, "reader": LAPTOP, "host": host.to_string() }));
 
     let mut adding: Option<(Child, Receiver<String>)> = None;
+    let mut first: Option<(pty::Pty, PathBuf)> = None;
     for line in std::io::stdin().lock().lines().map_while(Result::ok) {
         let cmd: serde_json::Value = serde_json::from_str(&line).unwrap();
         match cmd["cmd"].as_str() {
@@ -276,6 +320,28 @@ fn main() {
                 raw.insert("remote".into(), level.name().into());
                 std::fs::write(&config, serde_json::to_vec_pretty(&raw).unwrap()).unwrap();
                 out(serde_json::json!({ "remote": level.name() }));
+            }
+            Some("first") => {
+                let root = std::env::temp_dir().join(format!("gruntas-browser-first-{}", std::process::id()));
+                let t = pty::Pty::spawn(first_setup(&bin, &root, &api), 100, 40);
+                let link = t.wait_for("https://gruntas.com/add#", Duration::from_secs(30)).map(|_| {
+                    std::thread::sleep(Duration::from_millis(300));
+                    let text = t.text();
+                    let at = text.find("https://gruntas.com/add#").unwrap();
+                    text[at..].split_whitespace().next().unwrap().to_owned()
+                });
+                out(serde_json::json!({ "link": link, "said": link.is_none().then(|| t.text()) }));
+                first = Some((t, root));
+            }
+            Some("first-done") => {
+                let (mut t, root) = first.take().expect("first first");
+                let status = t.wait(Duration::from_secs(60));
+                let said = t.text();
+                let home = root.join("home");
+                let listed: Vec<_> = Keystore::new(&home.join(".gruntas")).device_list().ok().flatten().map(|c| c.devices().iter().map(|d| serde_json::json!([d.name, format!("{:?}", d.kind).to_lowercase()])).collect()).unwrap_or_default();
+                let config: serde_json::Value = std::fs::read(home.join(".gruntas/config.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+                out(serde_json::json!({ "ok": status.is_some_and(|s| s.success()), "said": said, "listed": listed, "config": config }));
+                let _ = std::fs::remove_dir_all(&root);
             }
             Some("heard") => out(serde_json::json!({ "heard": world.lock().unwrap().heard })),
             Some("assistant") => out(follows.lock().unwrap().clone()),

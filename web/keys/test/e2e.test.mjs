@@ -562,6 +562,88 @@ test("B09 (review): under lock mode at the machine, a real devices add pairs the
   }
 });
 
+test("B08: a first-ever machine's plain `gruntas setup` signs in through its link in a fresh browser, which pairs as the person's first approver, pinned, with its passkey", async () => {
+  const s = await scenario();
+  try {
+    const { info, keysTab } = s;
+    const started = await info.ask("first");
+    assert.ok(started.link, started.said);
+    const fragment = started.link.split("#")[1];
+    const [, code, keyHash] = fragment.split("-");
+    // The person, signed in by the fake identity provider: a session that speaks for no device, with no machine yet.
+    const session = "krowk_sk_e2efirst#browser";
+    const context = keysTab.context();
+    const sent = [];
+    await context.route("https://api.gruntas.localhost/**", async (r) => {
+      const req = r.request();
+      const url = new URL(req.url());
+      const cors = { "access-control-allow-origin": keysOrigin, "access-control-allow-credentials": "true" };
+      if (req.method() === "OPTIONS") return r.fulfill({ status: 204, headers: { ...cors, "access-control-allow-methods": "GET, POST, PUT, DELETE", "access-control-allow-headers": req.headers()["access-control-request-headers"] ?? "*", "access-control-max-age": "600" } });
+      const headers = req.headers();
+      sent.push({ method: req.method(), url: req.url(), header: headers["x-gruntas-add"], body: req.postData() ?? "" });
+      const answer = await registry(info, req.method(), url.pathname + url.search, { body: req.postData() ?? undefined, token: session });
+      sent.at(-1).status = answer.status;
+      await r.fulfill({ status: answer.status, contentType: "application/json", headers: cors, body: JSON.stringify(answer.json) });
+    });
+    // The registry's fixed sign-in for /add signs the person in and comes back to /add; the new machine's sign-in page approves it.
+    const visited = [];
+    await context.route(`${appOrigin}/sign_in/add`, (r) => (visited.push(r.request().url()), r.fulfill({ status: 200, contentType: "text/html", body: `<meta http-equiv="refresh" content="0;url=${keysOrigin}/add">` })));
+    await context.route(`${appOrigin}/cli/**`, async (r) => {
+      const signIn = new URL(r.request().url()).pathname.split("/").pop();
+      visited.push(r.request().url());
+      const approved = await registry(info, "POST", `/_approve/cli/authorizations/${signIn}/approval`, { token: session });
+      await r.fulfill({ status: 200, contentType: "text/html", body: approved.status === 200 ? "Done. Go back to your terminal." : "No." });
+    });
+    const ceremonies = await s.ceremonies();
+    await keysTab.goto(`${keysOrigin}/add#${fragment}`);
+    await keysTab.waitForSelector("#first:not([hidden])", { timeout: 15000 });
+    await keysTab.click("#first");
+    // Back from the sign-in: the machine shown, nothing claimed before the armed click.
+    await keysTab.waitForFunction(() => document.getElementById("title")?.textContent === "Add your first machine?", null, { timeout: 15000 });
+    assert.equal(new URL(keysTab.url()).hash, "", "the fragment never left in an address");
+    assert.deepEqual(visited, [`${appOrigin}/sign_in/add`]);
+    assert.match(await keysTab.textContent("#detail"), /^studio-first · Linux · asked \d+ seconds ago$/);
+    assert.equal(await keysTab.isDisabled("#add"), true, "inert as it shows");
+    assert.ok(!sent.some((x) => x.method === "POST"), "no claim yet");
+    await evidence(keysTab, "first-consent", [`title: ${await keysTab.textContent("#title")}`, `detail: ${await keysTab.textContent("#detail")}`, `message: ${await keysTab.textContent("#message")}`]);
+    await keysTab.waitForFunction(() => document.getElementById("add")?.disabled === false, null, { timeout: 5000 });
+    await keysTab.click("#add");
+    await keysTab.waitForSelector("#passkey:not([hidden])");
+    await keysTab.click("#passkey");
+    // Claimed, saying this browser will pair; the machine's own sign-in offered in a new tab.
+    await keysTab.waitForSelector("#signin:not([hidden])", { timeout: 15000 });
+    const [signInTab] = await Promise.all([context.waitForEvent("page"), keysTab.click("#signin")]);
+    await signInTab.waitForLoadState();
+    assert.match(await signInTab.textContent("body"), /Done\. Go back to your terminal\./);
+    await keysTab.waitForFunction(() => /^Done\./.test(document.getElementById("message")?.textContent ?? ""), null, { timeout: 60000 }).catch(async (e) => {
+      const said = (await info.ask("first-done")).said;
+      throw new Error(`${e.message}\npage: ${await keysTab.textContent("#message")}\nrequests: ${sent.map((x) => `${x.method} ${new URL(x.url).pathname} ${x.status}`).join(", ")}\nsetup: ${said}\nerrors: ${s.errors}`);
+    });
+    assert.equal(await keysTab.textContent("#message"), "Done. studio-first is signed in, and this browser approves your new machines.");
+    assert.ok((await s.ceremonies()) > ceremonies, "the passkey was made");
+    const done = await info.ask("first-done");
+    assert.ok(done.ok, done.said);
+    assert.match(done.said, /Signed in as /);
+    assert.match(done.said, /can approve your new machines\./);
+    assert.deepEqual(done.listed.map(([, kind]) => kind).sort(), ["browser", "device"], JSON.stringify(done.listed));
+    // D9: the first browser pinned automatically, with its pairing as witness.
+    const pins = done.config.approverPins ?? [];
+    assert.equal(pins.length, 1, JSON.stringify(done.config));
+    assert.match(pins[0].fingerprint, /^[0-9a-f]{32}$/);
+    // The network: the session alone with its header; the claim said it pairs; neither the code nor the key hash anywhere.
+    assert.ok(sent.every((x) => x.header === "1"), JSON.stringify(sent.map((x) => x.url)));
+    const claim = sent.find((x) => x.url.endsWith("/claim"));
+    assert.deepEqual(JSON.parse(claim.body), { claim: { approver: true } });
+    for (const x of sent) for (const secret of [code, code.toUpperCase(), keyHash]) assert.ok(!`${x.url}\n${x.body}`.includes(secret), `${secret} in ${x.url}`);
+    const person = JSON.parse(await keysTab.evaluate(() => localStorage.getItem("gruntas-browser-person")));
+    assert.equal(person.approval, true);
+    await evidence(keysTab, "first-done", [`message: ${await keysTab.textContent("#message")}`, `setup said: ${done.said.split("\n").filter((l) => /Signed in|approve/.test(l)).join(" | ")}`, `listed: ${JSON.stringify(done.listed)}`, `approverPins: ${JSON.stringify(pins.map((p) => ({ machine: p.machine, device: p.device, fingerprint: p.fingerprint })))}`, `requests: ${JSON.stringify(sent.map((x) => `${x.method} ${new URL(x.url).pathname} ${x.status}`))}`]);
+    assert.deepEqual(s.errors, []);
+  } finally {
+    await s.close();
+  }
+});
+
 test("the desktop inbox, /inbox: unpaired it points at pairing; the passkey unlocks it; a ring's link opens its item; a decision is answered; a plan is approved in a second ceremony, which the machine checks", async () => {
   const s = await scenario();
   try {

@@ -1,5 +1,6 @@
 {
-  "about": "The add link's shapes (the onboarding-link spec, D7, D10, D11, D12, D14, D21, R-ONB2-18): the link's fragment and the hash of the new machine's keys, which gruntas_core::add_link reads and writes (native and wasm), and the registry's wire for the keyless pairing request, its claim, the new machine's mailbox, its keyless steps of the pairing a machine of the person opens for it, and a browser's restore blob, which gruntas/cloud (C01, C03) and gruntas-devregistry (its tests/add_link.rs) serve. In `endpoints` and `errors`, values in <angle brackets>, ids, slugs and times are examples; keys, codes, statuses, types and nesting are the contract. `auth` says who may call: `none` is keyless; `browser` is a request signed by a browser device on the person's list (X-Krowk-Device, X-Krowk-Timestamp, X-Krowk-Signature, X-Krowk-Signature-Version: 2, under the person's session), or, for a person with no device list yet, their session alone; `session_or_browser` is the person's session alone or a browser device of theirs signing, whether or not they have a list; `claimer` is any device of the person who claimed, signing. A machine is never `browser` or `session_or_browser`. The session is the person's signed-in web session, never an API key (the stand-in, having no web session, takes a key that speaks for no device as one), and a call the session alone authorises is accepted same-origin only (a CSRF token or an Origin check), never from a cross-site request. Signed calls are refused as every signed registry call is (crypto.md, Signed registry requests: signature_required, signature_invalid, signature_stale, signature_replayed, device_revoked, device_mismatch, no_device_list), a missing or unknown key is `unauthorized`, and an unreadable body `bad_request`. The registry never sees the code or the key hash: they stay in the fragment. No request body is logged, and the paths of /v1/pairing_mailboxes/* and /v1/browser_blobs/* (whose last segment is the caller's only authority) are redacted from logs.",
+  "about": "The add link's shapes (the onboarding-link spec, D7, D10, D11, D12, D14, D21, R-ONB2-18): the link's fragment and the hash of the new machine's keys, which gruntas_core::add_link reads and writes (native and wasm), and the registry's wire for the keyless pairing request, its claim, the new machine's mailbox, its keyless steps of the pairing a machine of the person opens for it, and a browser's restore blob, which gruntas/cloud (C01, C03) and gruntas-devregistry (its tests/add_link.rs) serve. In `endpoints` and `errors`, values in <angle brackets>, ids, slugs and times are examples; keys, codes, statuses, types and nesting are the contract. `auth` says who may call: `none` is keyless; `browser` is a request signed by a browser device on the person's list (X-Krowk-Device, X-Krowk-Timestamp, X-Krowk-Signature, X-Krowk-Signature-Version: 2, under the person's session), or, for a person with no device list yet, their session alone; `session_or_browser` is the person's session alone or a browser device of theirs signing, whether or not they have a list; `claimer` is any device of the person who claimed, signing. A machine is never `browser` or `session_or_browser`. The session is the person's signed-in web session, never an API key (the stand-in, having no web session, takes a key that speaks for no device as one), and a call the session alone authorises is accepted same-origin only (a CSRF token or an Origin check), never from a cross-site request. The /add page's calls on the session (`session_header.on`) come from the key origin, cross-origin to the registry: each carries the custom header `session_header` names, with its value, and is accepted only with that header and the key origin's Origin, which a form or a simple request can't carry, so a same-site page can't make them on the person's cookie. Signed calls are refused as every signed registry call is (crypto.md, Signed registry requests: signature_required, signature_invalid, signature_stale, signature_replayed, device_revoked, device_mismatch, no_device_list), a missing or unknown key is `unauthorized`, and an unreadable body `bad_request`. The registry never sees the code or the key hash: they stay in the fragment. No request body is logged, and the paths of /v1/pairing_mailboxes/* and /v1/browser_blobs/* (whose last segment is the caller's only authority) are redacted from logs.",
+  "session_header": { "name": "X-Gruntas-Add", "value": "1", "on": ["fetch_first", "claim_first", "first_browser_pairing"], "rule": "Sent by the /add page on every call it makes on the person's session, and required on each with the key origin's Origin; the registry checks the name and that it is present, the page always sends this value." },
   "fragment": {
     "rule": "`<route>-<code>-<key>`, after `https://gruntas.com/add#`. route: 13 symbols of `alphabet` (65 random bits, drawn by the new machine). code: the 8-symbol pairing code, lowercase, no dash. key: `key_hash` of the new machine's device and signing keys, 16 symbols. Every part is exact: length and lowercase alphabet; anything else is not a fragment.",
     "link_base": "https://gruntas.com/add",
@@ -107,6 +108,30 @@
         "body": { "pairing_link": { "route": "7k2m9x4hq3n8d", "state": "claimed", "name": "studio-mac", "os": "macOS", "created_at": "2026-12-16T10:00:00Z", "expires_at": "2026-12-16T10:10:00Z", "first_machine": false, "sign_in": "<the sign-in's code>" } }
       }
     },
+    "fetch_first": {
+      "rule": "`fetch` by a listless session (D12): as `fetch`, with `first_machine`, whether claiming it would add the person's first machine, so the page says so before the claim and a person with machines never spends a link by reading it (their session alone is refused as `fetch` refuses it: signature_required). Only with `session_header` and the key origin's Origin.",
+      "auth": "browser",
+      "request": { "method": "GET", "path": "/v1/pairing_links/7k2m9x4hq3n8d", "headers": { "Origin": "https://keys.gruntas.com", "X-Gruntas-Add": "1" } },
+      "response": {
+        "status": 200,
+        "body": { "pairing_link": { "route": "7k2m9x4hq3n8d", "state": "open", "name": "studio-mac", "os": "macOS", "created_at": "2026-12-16T10:00:00Z", "expires_at": "2026-12-16T10:10:00Z", "first_machine": true } }
+      }
+    },
+    "claim_first": {
+      "rule": "`claim` by a listless session (D12), with a body: `claim.approver`, whether this browser will pair as the person's first approver once the new machine is signed in (false, or no body, when the person skipped the passkey); the new machine reads it in its mailbox, and waits for the browser's pairing only when it is true. Answered with `user_id`, the person's own id, which the browser's pairing with the new machine names (its path, and its SPAKE2 identities), and `approver` as claimed. Only with `session_header` and the key origin's Origin: a same-site page can't claim on the person's cookie.",
+      "auth": "browser",
+      "request": { "method": "POST", "path": "/v1/pairing_links/7k2m9x4hq3n8d/claim", "headers": { "Origin": "https://keys.gruntas.com", "X-Gruntas-Add": "1" }, "body": { "claim": { "approver": true } } },
+      "response": {
+        "status": 200,
+        "body": { "pairing_link": { "route": "7k2m9x4hq3n8d", "state": "claimed", "name": "studio-mac", "os": "macOS", "created_at": "2026-12-16T10:00:00Z", "expires_at": "2026-12-16T10:10:00Z", "first_machine": true, "user_id": "<user id>", "approver": true, "sign_in": "<the sign-in's code>" } }
+      }
+    },
+    "first_browser_pairing": {
+      "rule": "The first machine's browser's side of the pairing that machine opened (D12), on the person's session, as the dashboard relays /pair's: `GET /v1/users/<user id>/pairing` finds it, and is read again for the machine's messages; `PUT /v1/users/<user id>/pairing/<step>` (join, confirmation, acknowledgement) sends the browser's, each as `{\"pairing\": {<field>: <hex>}}`. Today's pairing steps, by a listless session of the person whose pairing it is. Only with `session_header` and the key origin's Origin, on every one of them, reads included.",
+      "auth": "browser",
+      "request": { "method": "PUT", "path": "/v1/users/<user id>/pairing/join", "headers": { "Origin": "https://keys.gruntas.com", "X-Gruntas-Add": "1" }, "body": { "pairing": { "joiner_message": "<hex>" } } },
+      "response": { "status": 200, "body": { "pairing": "<the person's pairing, as today's>" } }
+    },
     "machine_claim": {
       "rule": "D7 step 5's signed claim record (B03): one of the claimer's machines, signing, claims the add it was ordered (gruntas_core::add_machine::Claim: the machine's device id, the SHA-256 of the act's signed message, and its Ed25519 signature, in hex). The first claim a request is kept and every claim is answered with the kept one, so each machine reads whether it is its own, and acts only on its own. Only once the request is claimed, by the caller's person; anyone else reads not_found. `machine` must be the signing device (device_mismatch); a browser is refused (not_a_machine). Counted with fetches.",
       "auth": "claimer's machine",
@@ -126,12 +151,12 @@
       }
     },
     "mailbox_claimed": {
-      "rule": "After the claim and for `lifetime_seconds` from it, the mailbox names the person's machines (the names on their device list, untrusted text the new machine cleans before printing) and whether each is online, and whether the new machine is their first (D10, D12, D14). Then `machines` is empty: a claim grants the names for the wait, not as a standing feed.",
+      "rule": "After the claim and for `lifetime_seconds` from it, the mailbox names the person's machines (the names on their device list, untrusted text the new machine cleans before printing) and whether each is online, and whether the new machine is their first (D10, D12, D14), and for a first, `approver`: whether the browser that claimed it will pair as the person's first approver once the new machine is signed in (D12; false for any other claim). Then `machines` is empty: a claim grants the names for the wait, not as a standing feed.",
       "auth": "none",
       "request": { "method": "GET", "path": "/v1/pairing_mailboxes/<64 hex>" },
       "response": {
         "status": 200,
-        "body": { "pairing_mailbox": { "state": "claimed", "expires_at": "2026-12-16T10:10:00Z", "poll_interval": 2, "first_machine": false, "machines": [ { "name": "laptop", "online": true } ] } }
+        "body": { "pairing_mailbox": { "state": "claimed", "expires_at": "2026-12-16T10:10:00Z", "poll_interval": 2, "first_machine": false, "approver": false, "machines": [ { "name": "laptop", "online": true } ] } }
       }
     },
     "pairing_open_link": {
@@ -149,7 +174,7 @@
       "request": { "method": "GET", "path": "/v1/pairing_mailboxes/<64 hex>" },
       "response": {
         "status": 200,
-        "body": { "pairing_mailbox": { "state": "claimed", "expires_at": "2026-12-16T10:10:00Z", "poll_interval": 2, "first_machine": false, "machines": [ { "name": "laptop", "online": true } ], "pairing": { "id": "<pairing id>", "state": "open", "initiator_device": { "id": "<device id>", "name": "laptop" }, "initiator_message": null, "joiner_message": null, "joiner_confirmation": null, "sealed_reply": null, "joiner_ack": null, "approval_key": null, "expires_at": "2026-12-16T10:12:00Z", "poll_interval": 2, "user_id": "<user id>" } } }
+        "body": { "pairing_mailbox": { "state": "claimed", "expires_at": "2026-12-16T10:10:00Z", "poll_interval": 2, "first_machine": false, "approver": false, "machines": [ { "name": "laptop", "online": true } ], "pairing": { "id": "<pairing id>", "state": "open", "initiator_device": { "id": "<device id>", "name": "laptop" }, "initiator_message": null, "joiner_message": null, "joiner_confirmation": null, "sealed_reply": null, "joiner_ack": null, "approval_key": null, "expires_at": "2026-12-16T10:12:00Z", "poll_interval": 2, "user_id": "<user id>" } } }
       }
     },
     "mailbox_step": {
