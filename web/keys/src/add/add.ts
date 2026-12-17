@@ -61,6 +61,7 @@ export type View =
   | { kind: "unpaired" }
   | { kind: "locked" }
   | { kind: "no-account" }
+  | { kind: "unpinned" }
   | { kind: "request"; name: string; os: string; askedSeconds: number; account: string | null }
   | { kind: "working" }
   | { kind: "done"; name: string }
@@ -74,6 +75,13 @@ export interface Copy {
   message: string;
   add: string | null;
 }
+
+/**
+ * A browser paired without its approval key that never published one: no
+ * machine can have pinned it (D9), so it asks for no passkey, and says the
+ * two ways to approve from it.
+ */
+export const UNPINNED = "This browser was paired without its approval key, so your machines won't take its approval yet. To approve from it, remove it in Settings and pair it again, or publish its key in Settings and pin it on one of your machines with gruntas remote full.";
 
 const WARNING = "It will read every session on your machines. Only continue if you just installed gruntas on it yourself. Nobody at Gruntas will send you this link.";
 
@@ -97,6 +105,8 @@ export function copy(v: View): Copy {
       return plain("Unlock this browser's keys with your passkey to add the machine.");
     case "no-account":
       return plain("This browser doesn't know your account yet. Open your inbox once, then the link again.");
+    case "unpinned":
+      return plain(UNPINNED);
     case "request":
       return { title: `Add a machine to ${v.account ?? "your account"}?`, detail: `${v.name} · ${v.os} · asked ${v.askedSeconds} seconds ago`, message: WARNING, add: `Add ${v.name}` };
     case "working":
@@ -129,6 +139,18 @@ export interface Deps {
   userId: string | null;
   /** The account this browser's pairing named (`Person.account`); null for a browser paired before it was kept. */
   account?: string | null;
+  /**
+   * Whether this browser's pairing carried its approval key for the machine
+   * to pin (`Person.approval`). Absent: taken as carried.
+   */
+  approval?: boolean;
+  /**
+   * The approval key's fingerprint this browser published (`Person.fingerprint`),
+   * null when it never did. A published key may be pinned at a terminal
+   * (`approvalPins`, which the machines count), so only a browser with
+   * neither a carried key nor a published one is told it can't approve.
+   */
+  fingerprint?: string | null;
   /** The approval ceremony: a passkey asked with user verification, and the seed it derives. */
   stepUp(): Promise<Uint8Array>;
   /** Takes the fragment out of the address bar and the history entry. */
@@ -249,6 +271,7 @@ export class AddPage {
     if (!status.paired) return this.d.show({ kind: "unpaired" });
     if (status.locked) return this.d.show({ kind: "locked" });
     if (!this.d.userId) return this.d.show({ kind: "no-account" });
+    if (this.d.approval === false && !this.d.fingerprint) return this.d.show({ kind: "unpinned" });
     try {
       const r = await this.signed("GET", `/v1/pairing_links/${this.fragment.route}`);
       if (!r.ok) await this.refused(r);

@@ -335,6 +335,11 @@ pub struct Paired {
     /// what the /add page names (R-ONB2-13). None from a machine that sent
     /// none.
     pub account: Option<String>,
+    /// Whether the pairing carried this browser's approval key for the
+    /// machine to pin (D9): false when the browser had none, or the machine
+    /// didn't say it reads one (an older CLI, or the byte stripped). Every
+    /// machine then refuses its approvals, so /add says so.
+    pub approval: bool,
 }
 
 /// Everything the operations need once the browser is paired, loaded and
@@ -560,6 +565,7 @@ impl Browser {
         if device.public() != me.device || !self.keystore.holds(Slot::Signing)? || self.keystore.signing_key()?.public() != me.signing {
             return Err("this browser's keys changed since the pairing started, so it is ended".into());
         }
+        let approval = r.carries_approval();
         let received = r.receive_reply(reply).map_err(|e| e.0)?;
         let checked = pairing_payload::check(received.payload(), a, &me, &device)?;
         self.loaded = None;
@@ -571,7 +577,7 @@ impl Browser {
         }
         let (_, ack) = received.acknowledge();
         self.ack = Some(ack);
-        Ok(Paired { seq: checked.chain.head().seq, generation: checked.chain.generation(), devices: summaries(&checked.chain, &device.id()), account: checked.account.clone() })
+        Ok(Paired { seq: checked.chain.head().seq, generation: checked.chain.generation(), devices: summaries(&checked.chain, &device.id()), account: checked.account.clone(), approval })
     }
 
     /// B's acknowledgement of the reply it kept, once: refused while the

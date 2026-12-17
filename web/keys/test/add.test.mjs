@@ -8,11 +8,13 @@ import { test } from "node:test";
 // and cleared after; the 800 ms arming; the act and code only inside the
 // seal; no expiry past 10 minutes; the unpaired seam), src/headers.test.ts
 // (/add's CSP is /inbox's), and the module's own in crates/gruntas-wasm.
-// One stays pending, with the person: the registry's request carries no keys
-// (add_link_wire.json, `fetch`), so the page has none to hold to the link's
-// key hash; the page signs the link's key hash unchanged into the act, and
-// the adding machine's pairing refuses a mismatch (PairA::with_code, B03).
-test.todo("B06: the page refuses when the request's keys do not match the link's key hash prefix");
+// The criterion as amended (the person's call, option a): the page signs the
+// link's key hash unchanged into the act, and the adding machine refuses a
+// mismatch. The page's half is src/add/add.test.ts ("the signed act's key
+// hash is the fragment's, unchanged, for any key"); the machine's is B03's
+// hostile case, PairA::with_code
+// (crates/gruntas-core/tests/add_machine.rs,
+// b01_pair_a_with_code_aborts_on_a_key_name_or_os_mismatch).
 // The approval key pinned only inside its pairing (D9) is tested where it is
 // built: the core's pairing carries the key's fingerprint under B's MAC
 // (crates/gruntas-core/tests/pairing.rs, b06_a_browsers_pairing_carries_its_approval_key),

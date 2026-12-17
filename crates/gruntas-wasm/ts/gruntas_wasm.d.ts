@@ -51,6 +51,8 @@ export interface Paired {
     devices: DeviceSummary[];
     /** The account the pairing machine is signed in as, as the pairing authenticated it; null when it sent none. */
     account: string | null;
+    /** Whether the pairing carried this browser's approval key for the machine to pin: false from an older CLI, or the byte stripped. */
+    approval: boolean;
 }
 
 /** One entry of the registry's device list, as it serves it (hex). */
