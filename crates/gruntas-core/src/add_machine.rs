@@ -93,7 +93,7 @@ use crate::approval::{self, framed, hash32, Approval, ApprovalKey, ApprovalKeys,
 use crate::device_chain::{Chain, Kind};
 use crate::e2e::{self, DeviceId, Label, SigningKey, SigningPublic};
 use crate::host_command;
-use crate::pairing::{Expected, Paired, PairingCode};
+use crate::pairing::{Expected, Paired, PairingCode, PeerKind};
 pub use crate::add_link::key_hash;
 use crate::remote::Remote;
 use crate::user_key::UserKeys;
@@ -278,12 +278,19 @@ pub enum PinWitness<'a> {
 
 /// Pins the approval key `listed` for its browser device, signed by
 /// `machine` with its device key. With a pairing as its witness, only the
-/// browser that pairing added by this machine, for this person, and only
-/// the key that pairing carried, so a key read off the record alone is
-/// never pinned unasked.
+/// browser that pairing added by this machine, for this person, in a
+/// pairing of the person's own devices (never a workspace invite, whose
+/// binding names the inviting admin), and only the key that pairing
+/// carried, so a key read off the record alone is never pinned unasked.
 pub fn pin(person: &str, machine: &DeviceId, signing: &SigningKey, listed: &Listed, witness: PinWitness<'_>) -> Result<Pin, String> {
     if let PinWitness::Paired(p) = witness
-        && (p.binding().a_device != *machine || p.binding().user_id != person || p.device().kind != Kind::Browser || p.device().id() != listed.device || p.approval().as_deref() != Some(listed.fingerprint.as_str()))
+        && (p.binding().kind != PeerKind::SamePersonDevice
+            || p.member().is_some()
+            || p.binding().a_device != *machine
+            || p.binding().user_id != person
+            || p.device().kind != Kind::Browser
+            || p.device().id() != listed.device
+            || p.approval().as_deref() != Some(listed.fingerprint.as_str()))
     {
         return Err("a machine pins only a browser it paired itself".into());
     }
@@ -824,5 +831,35 @@ impl Locks {
             return Ok(None);
         }
         LockMode::sign(person, true, self.next(machine)?, now, carried, machine, signing).map(Some)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::e2e::DeviceKey;
+    use crate::pairing::{Binding, Member, NewDevice};
+
+    /// B06 hardening: a pairing witnesses a pin only when it paired the
+    /// person's own browser. A workspace invite's pairing (kind 2, whose
+    /// binding names the inviting admin, with a member) never does, even
+    /// were it a browser carrying a key, which no exchange makes today.
+    #[test]
+    fn b06_only_a_same_person_pairing_witnesses_a_pin() {
+        let (machine, signing) = (DeviceKey::generate().id(), SigningKey::generate());
+        let browser = NewDevice { kind: Kind::Browser, device: DeviceKey::generate().public(), signing: SigningKey::generate().public(), name: "Chrome on Linux".into(), os: "Linux".into() };
+        let fp = [0x5A; 16];
+        let listed = Listed { device: browser.id(), name: browser.name.clone(), fingerprint: e2e::hex(&fp) };
+        let binding = |kind| Binding { kind, user_id: "usr_1".into(), a_device: machine, b_device: browser.id(), b_kind: Kind::Browser };
+        let member = Member { workspace: "ws_1".into(), invitee: "usr_2".into(), root: [7; 32] };
+        let own = Paired::forged(binding(PeerKind::SamePersonDevice), None, browser.clone(), Some(fp));
+        assert!(pin("usr_1", &machine, &signing, &listed, PinWitness::Paired(&own)).is_ok());
+        for (what, p) in [
+            ("a workspace invite", Paired::forged(binding(PeerKind::WorkspaceMember), Some(member.clone()), browser.clone(), Some(fp))),
+            ("an invite's kind alone", Paired::forged(binding(PeerKind::WorkspaceMember), None, browser.clone(), Some(fp))),
+            ("a member alone", Paired::forged(binding(PeerKind::SamePersonDevice), Some(member.clone()), browser.clone(), Some(fp))),
+        ] {
+            assert!(pin("usr_1", &machine, &signing, &listed, PinWitness::Paired(&p)).is_err(), "{what}");
+        }
     }
 }

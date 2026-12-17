@@ -772,6 +772,13 @@ impl Paired {
         self.member.as_ref()
     }
 
+    /// A `Paired` as no exchange makes one today (a workspace invite of a
+    /// browser carrying a key), for the witness rule's own test.
+    #[cfg(test)]
+    pub(crate) fn forged(binding: Binding, member: Option<Member>, device: NewDevice, approval: Option<[u8; APPROVAL]>) -> Paired {
+        Paired { binding, member, device, approval }
+    }
+
     /// The fingerprint of the approval key a browser's pairing carried, in
     /// lowercase hex, as B's MAC covered it: the only key this pairing
     /// lets A pin (`add_machine::pin`). None for a machine, or a browser
