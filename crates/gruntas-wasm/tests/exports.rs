@@ -7,7 +7,7 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 /// BRD-2's operations, as methods of the one exported class.
-const OPERATIONS: [&str; 36] = [
+const OPERATIONS: [&str; 38] = [
     "new",             // a device signing for a fixed registry origin
     "load_slot",       // adopt keys through a provided storage…
     "take_writes",     // …and keep them
@@ -26,6 +26,8 @@ const OPERATIONS: [&str; 36] = [
     "sign_request",
     "seal_host_command",
     "approve",         // a step-up act, with the approval key (Telegram D10)…
+    "approve_add_machine", // the AddMachine act (onboarding-link D7)…
+    "seal_add_machine", // …sealed to a machine as the addMachine command
     "publish_approval_key", // …and that key, signed by this device
     "approval_key_put", // …or put into the person's approvalKeys record (the desktop's, TG10)
     "record_write",    // the assistant record, attributed (Telegram D14)

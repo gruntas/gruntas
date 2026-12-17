@@ -15,7 +15,7 @@ use wasm_bindgen_test::wasm_bindgen_test as test;
 use gruntas_core::device_chain::{Batch, Change, Chain, Kind, SignedEntry, Subject};
 use gruntas_core::e2e::{DeviceKey, SigningKey};
 use gruntas_core::pairing::NewDevice;
-use gruntas_core::pairing_payload::{check, seal};
+use gruntas_core::pairing_payload::{check, seal, seal_naming};
 use gruntas_core::user_key::UserKeys;
 
 const TIME: u64 = 1_790_000_000;
@@ -197,4 +197,34 @@ fn bc02_a_payload_adding_a_browser_checks_only_as_a_browser() {
     assert_eq!(checked.chain.devices().iter().find(|d| d.id() == b.key.id()).unwrap().kind, Kind::Browser);
     // The same reply, for a device that bound itself as a machine.
     assert!(check(&payload, a.device.key.id(), &NewDevice { kind: Kind::Device, os: "Linux".into(), ..b.me() }, &b.key).is_err());
+}
+
+/// R-ONB2-13 (B06): A may name the account it is signed in as, which the
+/// pairing authenticates, for a browser's approval page; a payload without
+/// it reads as before, and a label that isn't email-shaped is dropped,
+/// never shown: A has it from the registry, so it is held to an email's
+/// shape.
+#[test]
+fn b06_a_payload_names_the_account_for_the_browser_to_show() {
+    let a = a();
+    let b = Device::new("b-macbook");
+    let (next, all, batch) = a.add(&b, &a.device);
+    let named = |account: Option<&str>| {
+        let payload = seal_naming(&all, &a.keys, next.generation(), &wrap_for(&batch, &b), &a.device.signing.public(), account);
+        check(&payload, a.device.key.id(), &b.me(), &b.key).unwrap().account
+    };
+    assert_eq!(named(Some("ada@example.com")).as_deref(), Some("ada@example.com"));
+    assert_eq!(named(None), None);
+    let plain = seal(&all, &a.keys, next.generation(), &wrap_for(&batch, &b), &a.device.signing.public());
+    assert!(!String::from_utf8_lossy(&plain).contains("account"), "a payload without one is the old format");
+    assert_eq!(check(&plain, a.device.key.id(), &b.me(), &b.key).unwrap().account, None);
+    assert_eq!(named(Some("a.b+c@sub.example.co")).as_deref(), Some("a.b+c@sub.example.co"));
+    let long = format!("{}@example.com", "a".repeat(250));
+    for bad in ["", "ada@example.com\nyes", "ada\u{202e}@example.com", &"a".repeat(255), &long, "Your machines are safe. Click Add", "ada", "@example.com", "ada@", "ada@@example.com", "a@b@c", "ada @example.com", "ada@example.com\u{a0}"] {
+        assert_eq!(named(Some(bad)), None, "{bad:?}");
+    }
+    // A label written by another sealer that skipped the rule is dropped by the reader.
+    let mut v: serde_json::Value = serde_json::from_slice(&plain).unwrap();
+    v["account"] = "ada\u{0007}@example.com".into();
+    assert_eq!(check(&serde_json::to_vec(&v).unwrap(), a.device.key.id(), &b.me(), &b.key).unwrap().account, None);
 }

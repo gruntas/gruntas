@@ -504,6 +504,13 @@ fn a_new_device_that_never_acknowledges_is_listed_so_it_can_be_removed() {
 /// A browser calling itself `name`, paired by the code of a `devices add`
 /// on `laptop`: the name it is listed under, and what the laptop said.
 fn pair_browser(laptop: &Path, api: &str, name: &str, os: &str) -> (String, String) {
+    let (listed, said, _, _) = pair_browser_carrying(laptop, api, name, os, None);
+    (listed, said)
+}
+
+/// `pair_browser`, the browser carrying the approval key fingerprint
+/// `approval` in its pairing when given; also its device id.
+fn pair_browser_carrying(laptop: &Path, api: &str, name: &str, os: &str, approval: Option<[u8; 16]>) -> (String, String, e2e::DeviceId, Option<String>) {
     // The person's yes, typed (CLI language D4: only a person answers it).
     let mut a = gruntas(laptop, api, LAPTOP, &["devices", "add"]).env("GRUNTAS_TEST_ANSWERS", "y").spawn().unwrap();
     let a_err = lines(&mut a);
@@ -515,7 +522,10 @@ fn pair_browser(laptop: &Path, api: &str, name: &str, os: &str) -> (String, Stri
     let me = gruntas_client::pairing::NewDevice { kind: Kind::Browser, device: key.public(), signing: signing.public(), name: name.into(), os: os.into() };
     let a_id = e2e::DeviceId::parse(&open.initiator_device.id).unwrap();
     let binding = gruntas_client::pairing::Binding { kind: gruntas_client::pairing::PeerKind::SamePersonDevice, user_id: user, a_device: a_id, b_device: key.id(), b_kind: Kind::Browser };
-    let (pb, hello) = gruntas_client::pairing::PairB::start(binding, code, me.clone()).unwrap();
+    let (pb, hello) = match approval {
+        Some(fp) => gruntas_client::pairing::PairB::start_with_approval(binding, code, me.clone(), fp).unwrap(),
+        None => gruntas_client::pairing::PairB::start(binding, code, me.clone()).unwrap(),
+    };
     b.pairing_step(gruntas_api::sync::PairingStep::Join, &hello).unwrap();
     let field = |f: fn(&gruntas_api::sync::Pairing) -> &String| loop {
         let p = b.show_pairing(&open.id).unwrap();
@@ -536,7 +546,73 @@ fn pair_browser(laptop: &Path, api: &str, name: &str, os: &str) -> (String, Stri
     let said = rest(&a_err);
     assert!(a.status.success(), "{said}");
     let listed = checked.chain.devices().iter().find(|d| d.id() == key.id()).unwrap().name.clone();
-    (listed, said)
+    (listed, said, key.id(), checked.account)
+}
+
+/// The signed approver pins `home`'s global config keeps.
+fn approver_pins(home: &Path) -> Vec<gruntas_client::add_machine::Pin> {
+    let raw: serde_json::Value = std::fs::read(home.join(".gruntas").join("config.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    gruntas_client::add_machine::Pin::read(raw.get(gruntas_client::add_machine::SIGNED_PINS_KEY))
+}
+
+/// B06 (onboarding spec D9): the machine pairing a browser pins the approval
+/// key that browser's pairing carried, signed with its device key, and keeps
+/// the pin apart from the terminal's step-up pins; a browser that carried
+/// none is pinned by nothing.
+#[test]
+fn b06_the_machine_pairing_a_browser_pins_the_approval_key_its_pairing_carried() {
+    let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), gruntas_devregistry::Config::default()).unwrap();
+    let api = format!("{}/v1", registry.url());
+    let r = root("approver-pin");
+    let laptop = r.join("laptop");
+    set_up(&laptop, &api);
+    let (_, said, bare, account) = pair_browser_carrying(&laptop, &api, "Firefox on Linux", "Linux", None);
+    assert!(approver_pins(&laptop).is_empty(), "a pairing that carried no key pins none: {said}");
+    // R-ONB2-13: the reply names the account the laptop is signed in as, for /add's title.
+    let email = gruntas_api::Client::new(&api, LAPTOP).verify_key().unwrap().email;
+    assert!(!email.is_empty());
+    assert_eq!(account.as_deref(), Some(email.as_str()));
+    let fp = [0x5Au8; 16];
+    let (_, said, browser, _) = pair_browser_carrying(&laptop, &api, "Chrome on Linux", "Linux", Some(fp));
+    assert!(!said.contains("can't approve"), "{said}");
+    let pins = approver_pins(&laptop);
+    assert_eq!(pins.len(), 1, "{pins:?}");
+    let me = keys(&laptop).device().unwrap().unwrap().id().to_string();
+    assert_eq!((pins[0].machine.as_str(), pins[0].device.as_str(), pins[0].fingerprint.as_str()), (me.as_str(), browser.to_string().as_str(), "5a".repeat(16).as_str()));
+    assert!(pins.iter().all(|p| p.device != bare.to_string()));
+    let raw: serde_json::Value = serde_json::from_slice(&std::fs::read(laptop.join(".gruntas").join("config.json")).unwrap()).unwrap();
+    assert!(raw.get(gruntas_client::approval::PINS_KEY).is_none(), "no step-up pin: {raw}");
+    let _ = std::fs::remove_dir_all(&r);
+}
+
+/// B06: a pin this machine can't keep is said in the CLI language (`!`,
+/// the client's name, why, one next action), and the pairing stands; pins
+/// kept that don't read are never written over.
+#[test]
+fn b06_a_pin_that_cant_be_kept_is_said_and_the_pairing_stands() {
+    let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), gruntas_devregistry::Config::default()).unwrap();
+    let api = format!("{}/v1", registry.url());
+    let r = root("approver-pin-unkept");
+    let laptop = r.join("laptop");
+    set_up(&laptop, &api);
+    let config = laptop.join(".gruntas").join("config.json");
+    let fp = [0x5Au8; 16];
+    // Unwritable: the config is a directory holding a file, which neither
+    // reads as a config nor is replaced by one.
+    let _ = std::fs::remove_file(&config);
+    std::fs::create_dir_all(config.join("held")).unwrap();
+    let (_, said, browser, _) = pair_browser_carrying(&laptop, &api, "Chrome on Linux", "Linux", Some(fp));
+    let warned = "! 'Chrome on Linux' can't approve new machines yet\n  This machine couldn't save its approval key.\n→ To add it again, remove it first:\n    gruntas machines remove 'Chrome on Linux'";
+    assert!(said.contains(warned), "{said}");
+    assert!(served(&api).devices().iter().any(|d| d.id() == browser && d.kind == Kind::Browser), "the pairing stands: {said}");
+    std::fs::remove_dir_all(&config).unwrap();
+    // Pins kept that don't read: said the same, and left as they are.
+    std::fs::write(&config, r#"{"approverPins": "not pins"}"#).unwrap();
+    let (_, said, _, _) = pair_browser_carrying(&laptop, &api, "Firefox on Linux", "Linux", Some(fp));
+    assert!(said.contains("! 'Firefox on Linux' can't approve new machines yet"), "{said}");
+    let raw: serde_json::Value = serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
+    assert_eq!(raw["approverPins"], "not pins", "not written over: {raw}");
+    let _ = std::fs::remove_dir_all(&r);
 }
 
 /// BC02: a browser pairs by v2 against `devices add`, which asks about "the

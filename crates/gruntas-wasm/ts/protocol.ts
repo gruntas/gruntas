@@ -352,14 +352,22 @@ export type PairingIncoming = Extract<Request, { op: "pairingMessage" }>;
 export type PairingPageRequest = { id: string } & (
   /** The new passkey's credential id and the key its PRF output derives: the first message, before the worker keeps anything. */
   | { op: "enroll"; credentialId: Uint8Array; key: CryptoKey }
-  | { op: "pairBegin"; name: string; os: string; userId: string; aDevice: string; code: string }
+  /**
+   * `approvalSeed`: this browser's approval key's seed (the passkey's PRF
+   * under the approval salt), whose fingerprint rides in the pairing for the
+   * machine to pin (onboarding spec D9). Wiped once the hello is made.
+   */
+  | { op: "pairBegin"; name: string; os: string; userId: string; aDevice: string; code: string; approvalSeed?: Uint8Array }
   | { op: "pairCancel" }
   /** D24: after `none`, asks the dashboard whether a pairing has opened (`PairingOutgoing` `check`). */
   | { op: "pairCheck" }
 );
 
 export type PairingPageEvent =
-  | { kind: "pairing"; state: "waiting" | "paired" }
+  | { kind: "pairing"; state: "waiting" }
+  /** Paired: `account` is the one the pairing machine named, as the pairing authenticated it (R-ONB2-13); null when it named none. */
+  /** `approval`: whether the pairing carried this browser's approval key for the machine to pin (D9). */
+  | { kind: "pairing"; state: "paired"; account?: string | null; approval?: boolean }
   /**
    * D24: the pairing ended before A answered the hello: no pairing was open,
    * or the one the dashboard joined had ended. No code is waiting; the code

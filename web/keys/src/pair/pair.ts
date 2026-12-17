@@ -95,3 +95,39 @@ export function watch(check: () => void, gaveUp: () => void, clock: Clock = brow
   }, CHECK_MS);
   return () => clock.stop(timer);
 }
+
+/**
+ * What /pair says when the passkey's prompt for the approval key fails or is
+ * cancelled. That comes before the hello, so the code was never sent and
+ * still holds: the person types it again.
+ */
+export const APPROVAL_UNFINISHED = "Your passkey didn't finish, so nothing was paired. Type the code again.";
+
+/** The approval key's prompt didn't finish: said as `APPROVAL_UNFINISHED`, never the passkey's own error. */
+export class ApprovalUnfinished extends Error {
+  constructor() {
+    super(APPROVAL_UNFINISHED);
+  }
+}
+
+/**
+ * The approval seed this pairing carries (onboarding spec D9): from the PRF
+ * output the passkey gave at its creation (`prf`, wiped whatever happens),
+ * else from a prompt of its own. All or nothing: a browser whose passkey
+ * can't give it pairs not at all, rather than without an approval key. Such
+ * a passkey can't unlock this browser either (`unlockKey` asks it the same
+ * way), and the code still holds, so the person loses nothing by trying
+ * again; a browser paired without a key could only be made an approver at a
+ * terminal later, which D9 keeps for the fallback.
+ */
+export async function approvalSeedOf(prf: Uint8Array<ArrayBuffer> | undefined, derive: { fromPrf(prf: Uint8Array<ArrayBuffer>): Promise<Uint8Array>; fromPasskey(): Promise<Uint8Array> }): Promise<Uint8Array> {
+  try {
+    const seed = prf ? await derive.fromPrf(prf) : await derive.fromPasskey();
+    if (!(seed instanceof Uint8Array) || seed.length !== 32) throw new ApprovalUnfinished();
+    return seed;
+  } catch {
+    throw new ApprovalUnfinished();
+  } finally {
+    if (prf && prf.byteLength > 0) prf.fill(0);
+  }
+}

@@ -303,8 +303,9 @@ fn b01_the_act_travels_only_sealed_to_machines() {
     let again = Order::open(&sealed, "cmd-1", &browser, &arch, &w.keys, &w.chain).unwrap();
     assert_eq!(again.accept(&w.machine(&pins, Remote::Steer, false), &mut seen).unwrap_err().code(), "seen", "replayed");
     // Another act under the same request, approved by nobody: no code.
-    let junk = Order::new(AddMachine { key_hash: "ab".repeat(32), ..act() }, act().approve(&approver()).unwrap(), PairingCode::parse("K7QF9M3X").unwrap());
+    let junk = Order::new(AddMachine { key_hash: "abcdefghjkmnpqrs".into(), ..act() }, act().approve(&approver()).unwrap(), PairingCode::parse("K7QF9M3X").unwrap());
     let junk = Order::open(&junk.seal("cmd-1", &browser, &arch, &w.chain, &w.keys).unwrap(), "cmd-1", &browser, &arch, &w.keys, &w.chain).unwrap();
+    assert!(junk.act().message().is_ok(), "a well-formed act, so it is refused for its approval, not its form");
     assert_eq!(junk.accept(&w.machine(&pins, Remote::Steer, false), &mut Seen::default()).unwrap_err().code(), "approval_invalid");
     assert!(order().seal("cmd-1", &browser, &browser, &w.chain, &w.keys).is_err(), "never to a browser");
     assert!(order().seal("cmd-1", &w.studio.0.id(), &arch, &w.chain, &w.keys).is_err(), "never from a machine");
@@ -568,14 +569,16 @@ fn sign_lock(l: &add_machine::LockMode, key: &SigningKey) -> add_machine::LockMo
 }
 
 /// D9: a pin with a pairing as its witness is made only by the machine
-/// that paired that browser, for that browser.
+/// that paired that browser, for that browser, and only for the approval
+/// key that pairing carried under B's MAC.
 #[test]
 fn b01_a_machine_pins_only_a_browser_it_paired() {
     let w = world();
-    let paired = pair_browser(&w.arch, &w.browser);
-    let listed = w.listed();
     let fp = approver().fingerprint();
-    let witness = || PinWitness::Paired { paired: &paired, fingerprint: &fp };
+    let paired = pair_browser(&w.arch, &w.browser, Some(&fp));
+    assert_eq!(paired.approval().as_deref(), Some(fp.as_str()), "the pairing carried the browser's approval key");
+    let listed = w.listed();
+    let witness = || PinWitness::Paired(&paired);
     let pin = add_machine::pin(PERSON, &w.arch.0.id(), &w.arch.1, &listed, witness()).unwrap();
     let pins = [pin];
     assert_eq!(Pins { signed: &pins, terminal: &[] }.approvers(PERSON, &w.chain, &w.record).len(), 1);
@@ -588,13 +591,34 @@ fn b01_a_machine_pins_only_a_browser_it_paired() {
     assert!(add_machine::pin(PERSON, &w.arch.0.id(), &w.arch.1, &republished, witness()).is_err(), "a key the pairing did not carry");
 }
 
-/// The machine `a` pairs the browser `b` by today's v2 pairing.
-fn pair_browser(a: &(DeviceKey, SigningKey), b: &(DeviceKey, SigningKey)) -> Paired {
+/// D9 (B06): a key the browser publishes after its pairing, outside it, is
+/// never pinned by that pairing: not when the pairing carried none, and not
+/// when it carried another; and such a key approves no add.
+#[test]
+fn b06_a_key_published_after_the_pairing_is_not_pinned() {
+    let w = world();
+    let listed = w.listed();
+    let bare = pair_browser(&w.arch, &w.browser, None);
+    assert_eq!(bare.approval(), None, "a pairing that carried no key");
+    assert!(add_machine::pin(PERSON, &w.arch.0.id(), &w.arch.1, &listed, PinWitness::Paired(&bare)).is_err(), "a key published after a pairing that carried none");
+    let earlier = ApprovalKey::from_seed(&[5; 32]).unwrap().fingerprint();
+    let carried = pair_browser(&w.arch, &w.browser, Some(&earlier));
+    assert!(add_machine::pin(PERSON, &w.arch.0.id(), &w.arch.1, &listed, PinWitness::Paired(&carried)).is_err(), "a key published later in place of the one carried");
+    let a = act().approve(&approver()).unwrap();
+    assert_eq!(w.accept(&w.machine(&[], Remote::Steer, false), &act(), &a).unwrap_err().code(), "approval_not_pinned", "the later key approves no add");
+}
+
+/// The machine `a` pairs the browser `b` by today's v2 pairing, carrying
+/// the approval key `approval` when given.
+fn pair_browser(a: &(DeviceKey, SigningKey), b: &(DeviceKey, SigningKey), approval: Option<&str>) -> Paired {
     let pa = PairA::new(PeerKind::SamePersonDevice, PERSON, a.0.id()).unwrap();
     let code = PairingCode::parse(&pa.code().to_string()).unwrap();
     let me = NewDevice { kind: Kind::Browser, device: b.0.public(), signing: b.1.public(), name: "Chrome on arch".into(), os: "linux".into() };
     let binding = Binding { kind: PeerKind::SamePersonDevice, user_id: PERSON.into(), a_device: a.0.id(), b_device: me.id(), b_kind: Kind::Browser };
-    let (pb, hello) = PairB::start(binding, code, me).unwrap();
+    let (pb, hello) = match approval {
+        Some(fp) => PairB::start_with_approval(binding, code, me, e2e::unhex(fp).unwrap().try_into().unwrap()).unwrap(),
+        None => PairB::start(binding, code, me).unwrap(),
+    };
     let (pa, spake) = pa.receive_hello(&hello).unwrap();
     let (pb, confirm) = pb.receive_spake(&spake).unwrap();
     let (pa, reply) = pa.receive_confirm(&confirm).unwrap().approve(b"payload").unwrap();
@@ -630,4 +654,17 @@ fn print_new_vectors() {
         "unlock": unlock,
     });
     println!("{}", serde_json::to_string_pretty(&v).unwrap());
+}
+
+/// B06: a writer adds to the pins kept only when they read: absent is none,
+/// and a value that doesn't read is an error, never "none" to write over.
+#[test]
+fn b06_pins_kept_that_dont_read_are_an_error_to_a_writer() {
+    use gruntas_core::add_machine::Pin;
+    assert_eq!(Pin::read_kept(None).unwrap().len(), 0);
+    assert_eq!(Pin::read_kept(Some(&serde_json::json!([]))).unwrap().len(), 0);
+    for bad in [serde_json::json!("not pins"), serde_json::json!([{ "machine": 1 }]), serde_json::json!({})] {
+        assert!(Pin::read_kept(Some(&bad)).is_err(), "{bad}");
+        assert!(Pin::read(Some(&bad)).is_empty(), "a reader counts none of them");
+    }
 }

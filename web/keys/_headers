@@ -6,10 +6,12 @@
 # policy). Every top-level page (the confirmation popup, the pairing page)
 # keeps frame-ancestors 'none' and COOP same-origin. connect-src 'none': the
 # key origin makes no network request; the module arrives as a script. The
-# one exception is the Telegram Mini App, /tg/, and the desktop inbox,
-# /inbox (the Telegram spec, D5, D9): the same CSP with connect-src the
-# registry's API alone, for the pairing's messages under the pairing
-# session's id and the inbox's device-signed reads and commands. Their
+# exceptions are the Telegram Mini App, /tg/, the desktop inbox, /inbox
+# (the Telegram spec, D5, D9), and the add page, /add (the onboarding-link
+# spec, D7, D8): the same CSP with connect-src the registry's API alone,
+# for the pairing's messages under the pairing session's id, the inbox's
+# device-signed reads and commands, and the add page's device-signed read
+# and claim of a machine's request and its sealed orders. Their
 # workers, /tg-worker.js and /worker.js, keep connect-src 'none'. The Mini
 # App alone also takes font-src 'self': its design's fonts, under /fonts/.
 
@@ -40,5 +42,13 @@
   Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; worker-src 'self'; connect-src https://api.gruntas.com; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types keys-worker; frame-ancestors 'none'
 
 /inbox.html
+  ! Content-Security-Policy
+  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; worker-src 'self'; connect-src https://api.gruntas.com; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types keys-worker; frame-ancestors 'none'
+
+/add
+  ! Content-Security-Policy
+  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; worker-src 'self'; connect-src https://api.gruntas.com; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types keys-worker; frame-ancestors 'none'
+
+/add.html
   ! Content-Security-Policy
   Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; worker-src 'self'; connect-src https://api.gruntas.com; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types keys-worker; frame-ancestors 'none'

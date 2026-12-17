@@ -3,7 +3,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { CHECK_MS, WATCH_MS, browserName, cannotPair, deviceName, fromFragment, normalizeCode, watch } from "./pair.ts";
+import { APPROVAL_UNFINISHED, ApprovalUnfinished, CHECK_MS, WATCH_MS, approvalSeedOf, browserName, cannotPair, deviceName, fromFragment, normalizeCode, watch } from "./pair.ts";
 
 const chromeLinux = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
 const chromeMac = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
@@ -63,4 +63,27 @@ test("D24: while no code is waiting, it checks every 3 s for 10 minutes, then gi
   const stop = watch(() => void checks++, () => void gaveUp++, clock);
   stop();
   assert.equal(tick, null);
+});
+
+test("D9: the approval key's seed, or one fixed sentence when its prompt fails or is cancelled; the PRF output is wiped either way", async () => {
+  const seed = new Uint8Array(32).fill(7);
+  // Given at creation: derived from it, with no prompt, and it is wiped.
+  let prompts = 0;
+  const prf = new Uint8Array(32).fill(1);
+  const fromPrf = async (p: Uint8Array) => (assert.ok(p.some((b) => b === 1)), seed);
+  assert.equal(await approvalSeedOf(prf, { fromPrf, fromPasskey: async () => (prompts++, seed) }), seed);
+  assert.equal(prompts, 0);
+  assert.ok(prf.every((b) => b === 0), "wiped");
+  // Not given: a prompt of its own.
+  assert.equal(await approvalSeedOf(undefined, { fromPrf, fromPasskey: async () => (prompts++, seed) }), seed);
+  assert.equal(prompts, 1);
+  // Cancelled, no PRF output, or a failure deriving it: one fixed sentence, never the passkey's own words.
+  for (const fail of [new DOMException("The operation either timed out or was not allowed.", "NotAllowedError"), new Error("The passkey gave no PRF output for the approval key.")]) {
+    await assert.rejects(approvalSeedOf(undefined, { fromPrf, fromPasskey: async () => Promise.reject(fail) }), (e) => e instanceof ApprovalUnfinished && (e as Error).message === APPROVAL_UNFINISHED);
+  }
+  const failing = new Uint8Array(32).fill(1);
+  await assert.rejects(approvalSeedOf(failing, { fromPrf: async () => Promise.reject(new Error("hkdf")), fromPasskey: async () => seed }), ApprovalUnfinished);
+  assert.ok(failing.every((b) => b === 0), "wiped when it fails too");
+  await assert.rejects(approvalSeedOf(undefined, { fromPrf, fromPasskey: async () => new Uint8Array(31) }), ApprovalUnfinished, "a seed of the wrong size");
+  assert.match(APPROVAL_UNFINISHED, /^[^\n]{1,100}$/);
 });

@@ -2,15 +2,27 @@
 // slices, landed pending by B01. Each ticket turns its own into a test.
 import { test } from "node:test";
 
-// B06: the /add page.
-test.todo("B06: with a fake passkey, /add shows the request, signs and seals the act, and shows Done");
-test.todo("B06: the fragment never appears in a request, and is cleared from history afterwards");
-test.todo("B06: the Add button is inert for 800 ms");
-test.todo("B06: the CSP test passes for /add");
-test.todo("B06: the act and the code leave the page only inside the order's seal (network capture)");
-test.todo("B06: the page refuses when the request's keys do not match the link's key hash prefix");
-test.todo("B06: the page never signs an expiry more than 10 minutes ahead");
-test.todo("B06: a browser's approval key reaches the machine pairing it inside that pairing, which pins it; a key published later by the daily device key is not auto-pinned");
+// B06: the /add page. Its tests run on node's runner, in make check:
+// src/add/add.test.ts (the page and the worker's gate: the request shown,
+// signed, sealed and Done with a fake passkey; the fragment in no request
+// and cleared after; the 800 ms arming; the act and code only inside the
+// seal; no expiry past 10 minutes; the unpaired seam), src/headers.test.ts
+// (/add's CSP is /inbox's), and the module's own in crates/gruntas-wasm.
+// The criterion as amended (the person's call, option a): the page signs the
+// link's key hash unchanged into the act, and the adding machine refuses a
+// mismatch. The page's half is src/add/add.test.ts ("the signed act's key
+// hash is the fragment's, unchanged, for any key"); the machine's is B03's
+// hostile case, PairA::with_code
+// (crates/gruntas-core/tests/add_machine.rs,
+// b01_pair_a_with_code_aborts_on_a_key_name_or_os_mismatch).
+// The approval key pinned only inside its pairing (D9) is tested where it is
+// built: the core's pairing carries the key's fingerprint under B's MAC
+// (crates/gruntas-core/tests/pairing.rs, b06_a_browsers_pairing_carries_its_approval_key),
+// a key published later is never pinned by it
+// (tests/add_machine.rs, b06_a_key_published_after_the_pairing_is_not_pinned),
+// the module carries it from the seed (crates/gruntas-wasm, b06_…), the worker
+// hands it on and wipes it (src/worker/pairing.test.ts), and `devices add`
+// signs and keeps the pin (crates/gruntas/tests/sync_pairing.rs, b06_…).
 
 // B07: the Mini App's scan route.
 test.todo("B07: with the fake Telegram bridge, a scanned link shows the request, and Face ID signs and seals");

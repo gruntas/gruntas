@@ -23,6 +23,7 @@
 //!   plaintext go out.
 
 use gruntas_core::Zeroizing;
+use gruntas_core::add_machine::{self, AddMachine, Order};
 use gruntas_core::assistant::attributed;
 use gruntas_core::assistant::{RecordKind, StoredRecommendation};
 pub use gruntas_core::assistant::attributed::BrowserWrite;
@@ -329,6 +330,16 @@ pub struct Paired {
     pub seq: u64,
     pub generation: u32,
     pub devices: Vec<DeviceSummary>,
+    /// The account the machine that paired this browser is signed in as,
+    /// as the pairing authenticated it (`pairing_payload::Checked::account`):
+    /// what the /add page names (R-ONB2-13). None from a machine that sent
+    /// none.
+    pub account: Option<String>,
+    /// Whether the pairing carried this browser's approval key for the
+    /// machine to pin (D9): false when the browser had none, or the machine
+    /// didn't say it reads one (an older CLI, or the byte stripped). Every
+    /// machine then refuses its approvals, so /add says so.
+    pub approval: bool,
 }
 
 /// Everything the operations need once the browser is paired, loaded and
@@ -357,6 +368,9 @@ pub struct ApprovalRecordPut {
     pub revision: u64,
     pub replaces: u64,
     pub request: SignedRequest,
+    /// The record already holds this key as this device published it: the
+    /// PUT changes nothing, and needn't be sent (the /add page's check).
+    pub unchanged: bool,
 }
 
 /// An approval key published (`Browser::publish_approval_key`).
@@ -487,7 +501,15 @@ impl Browser {
     ///
     /// `a_device` is the machine showing the code, as the registry routes
     /// it; a registry that lies makes the pairing fail at A.
-    pub fn pair_start(&mut self, name: &str, os: &str, user_id: &str, a_device: &str, code: &str) -> Result<Vec<u8>, String> {
+    ///
+    /// `approval_seed`, when given, is this browser's approval key's seed
+    /// (the passkey's PRF under the approval salt): its fingerprint rides
+    /// in the confirmation, under B's MAC, for the machine pairing this
+    /// browser to pin (onboarding spec D9), when that machine's SPAKE2
+    /// message says it reads one; a machine on an older CLI gets none, and
+    /// the browser pairs as before. The seed is wiped here, and the
+    /// key is not published: that stays `approval_key_put`'s.
+    pub fn pair_start(&mut self, name: &str, os: &str, user_id: &str, a_device: &str, code: &str, approval_seed: Option<&[u8]>) -> Result<Vec<u8>, String> {
         if self.pairing.is_some() {
             self.pairing = None;
             return Err("a pairing was already open — it is ended, and its code is used up; ask for a new one".into());
@@ -497,11 +519,23 @@ impl Browser {
         }
         let a = DeviceId::parse(a_device).ok_or("that is not a device id")?;
         let code = PairingCode::parse(code).ok_or("that is not a pairing code")?;
+        let approval = match approval_seed {
+            Some(seed) => {
+                let key = gruntas_core::approval::ApprovalKey::from_seed(&Zeroizing::new(seed.to_vec()))?;
+                let fp: [u8; gruntas_core::pairing::APPROVAL] = gruntas_core::e2e::unhex(&key.fingerprint()).and_then(|f| f.try_into().ok()).ok_or("the approval key's fingerprint is not 16 bytes")?;
+                Some(fp)
+            }
+            None => None,
+        };
         let device = self.keystore.device_key()?;
         let signing = self.keystore.signing_key()?;
         let me = NewDevice { kind: Kind::Browser, device: device.public(), signing: signing.public(), name: name.into(), os: os.into() };
         let binding = Binding { kind: PeerKind::SamePersonDevice, user_id: user_id.into(), a_device: a, b_device: device.id(), b_kind: Kind::Browser };
-        let (b, hello) = PairB::start(binding, code, me.clone()).map_err(|e| e.0)?;
+        let (b, hello) = match approval {
+            Some(fp) => PairB::start_with_approval(binding, code, me.clone(), fp),
+            None => PairB::start(binding, code, me.clone()),
+        }
+        .map_err(|e| e.0)?;
         self.pairing = Some(Pairing::Started { b: Box::new(b), me, a });
         Ok(hello)
     }
@@ -531,6 +565,7 @@ impl Browser {
         if device.public() != me.device || !self.keystore.holds(Slot::Signing)? || self.keystore.signing_key()?.public() != me.signing {
             return Err("this browser's keys changed since the pairing started, so it is ended".into());
         }
+        let approval = r.carries_approval();
         let received = r.receive_reply(reply).map_err(|e| e.0)?;
         let checked = pairing_payload::check(received.payload(), a, &me, &device)?;
         self.loaded = None;
@@ -542,7 +577,7 @@ impl Browser {
         }
         let (_, ack) = received.acknowledge();
         self.ack = Some(ack);
-        Ok(Paired { seq: checked.chain.head().seq, generation: checked.chain.generation(), devices: summaries(&checked.chain, &device.id()) })
+        Ok(Paired { seq: checked.chain.head().seq, generation: checked.chain.generation(), devices: summaries(&checked.chain, &device.id()), account: checked.account.clone(), approval })
     }
 
     /// B's acknowledgement of the reply it kept, once: refused while the
@@ -649,15 +684,16 @@ impl Browser {
 
     // ------------------------------------------------------------- signing
 
-    /// Signs a GET of one of the routes `allowed` names, as this browser. A
-    /// request outside them is refused; a POST is made only by
-    /// `seal_host_command`.
+    /// Signs a GET of one of the routes `allowed` names, as this browser, or
+    /// the bodiless POST that claims an add link's request. A request
+    /// outside them is refused; any other POST is made only by
+    /// `seal_host_command` and `seal_add_machine`.
     pub fn sign_request(&mut self, method: &str, target: &str, now_ms: i64) -> Result<SignedRequest, String> {
         let me = self.ready()?.device.id().to_string();
-        if method != "GET" || !allowed(method, target, &me) {
-            return Err(format!("the key origin signs no {method} {target}: it signs only a GET of the device list, this browser's own wrapped key, a machine's status board, a command's answer and its answer record, the assistant's records, the approval keys and the ring preferences"));
+        if !allowed(method, target, &me) {
+            return Err(format!("the key origin signs no {method} {target}: it signs only a GET of the device list, this browser's own wrapped key, a machine's status board, a command's answer and its answer record, the assistant's records, the approval keys, the ring preferences and an add link's request, and the POST that claims that request"));
         }
-        self.sign("GET", target.to_string(), None, now_ms)
+        self.sign(if method == "GET" { "GET" } else { "POST" }, target.to_string(), None, now_ms)
     }
 
     /// A command to host `to`, built from typed fields with the person as its
@@ -701,6 +737,43 @@ impl Browser {
         gruntas_core::approval::ApprovalKey::from_seed(&Zeroizing::new(seed.to_vec()))?.approve(act, epoch)
     }
 
+    /// The `AddMachine` act approved by the approval key from `seed` (the
+    /// onboarding-link spec, D7 step 3): a seed only an unlock of its own
+    /// derived, held here only for the call. Only a machine's request, and
+    /// only one that lapses after `now_ms` and at most
+    /// `add_machine::MAX_LIFETIME` past it, whatever the page asked.
+    pub fn approve_add_machine(&self, seed: &[u8], act: &AddMachine, now_ms: i64) -> Result<gruntas_core::approval::Approval, String> {
+        let expires: jiff::Timestamp = act.expires.parse().map_err(|_| "the act's expiry is not a time")?;
+        let (now, at) = (now_ms.div_euclid(1000), expires.as_second());
+        if at <= now {
+            return Err("the request has expired: on the new machine, run gruntas again for a new link".into());
+        }
+        if at > now + add_machine::MAX_LIFETIME {
+            return Err("an add is approved for at most 10 minutes".into());
+        }
+        act.approve(&gruntas_core::approval::ApprovalKey::from_seed(&Zeroizing::new(seed.to_vec()))?)
+    }
+
+    /// An add's order, the act, its approval and B's `code`, sealed to the
+    /// machine `to` and signed as the POST that carries it, as
+    /// `seal_host_command` carries a command (D7 step 4): only from this
+    /// browser, only to a machine on the verified list, only for the act's
+    /// own person. The registry reads neither the act nor the code.
+    pub fn seal_add_machine(&mut self, user_id: &str, to: &str, act: &AddMachine, approval: &gruntas_core::approval::Approval, code: &str, now_ms: i64) -> Result<CommandPost, String> {
+        if !user_shaped(user_id) || act.person != user_id {
+            return Err("an add is sealed for the person its act names".into());
+        }
+        let to = device_id(to)?;
+        let code = PairingCode::parse(code).ok_or("that is not the new machine's pairing code")?;
+        let id = uuid();
+        let l = self.ready()?;
+        let sealed = Order::new(act.clone(), approval.clone(), code).seal(&id, &l.device.id(), &to, &l.chain, &l.keys)?;
+        let body = serde_json::json!({ "command": { "id": id, "sealed": e2e::hex(&sealed) } }).to_string();
+        let target = format!("{API_PREFIX}/users/{user_id}/devices/{to}/commands");
+        let request = self.sign("POST", target, Some(body), now_ms)?;
+        Ok(CommandPost { command_id: id, to: to.to_string(), request })
+    }
+
     /// The approval key from `seed`, its public half signed by this
     /// browser's own device key for the person `user_id` (D10): the entry
     /// it writes into the person's `approvalKeys` record, and the
@@ -732,7 +805,7 @@ impl Browser {
         }
         let key = gruntas_core::approval::ApprovalKey::from_seed(&Zeroizing::new(seed.to_vec()))?;
         let signing = self.keystore.signing_key()?;
-        let (sealed, replaces) = {
+        let (sealed, replaces, unchanged) = {
             let l = self.ready()?;
             let me = l.device.id();
             let published = gruntas_core::approval::publish(user_id, &me, &signing, &key)?;
@@ -749,14 +822,15 @@ impl Browser {
             };
             // Every other device's key kept, even one this browser's device list
             // doesn't hold yet: a machine lists only keys its own list vouches for.
+            let unchanged = current.keys.iter().filter(|k| k.device == published.device).eq([&published]);
             let mut keys: Vec<_> = current.keys.into_iter().filter(|k| k.device != published.device).collect();
             keys.push(published);
             let next = ApprovalKeys { keys };
-            (seal_record(&next, user_id, replaces + 1, &me, &signing, &l.keys, l.chain.generation()).map_err(|e| e.to_string())?, replaces)
+            (seal_record(&next, user_id, replaces + 1, &me, &signing, &l.keys, l.chain.generation()).map_err(|e| e.to_string())?, replaces, unchanged)
         };
         let body = serde_json::json!({ "record": { "sealed": e2e::hex(&sealed), "revision": replaces + 1, "replaces": replaces } }).to_string();
         let request = self.sign("PUT", format!("{API_PREFIX}/users/{user_id}/records/{}", RecordKind::ApprovalKeys.wire()), Some(body), now_ms)?;
-        Ok(ApprovalRecordPut { fingerprint: key.fingerprint(), revision: replaces + 1, replaces, request })
+        Ok(ApprovalRecordPut { fingerprint: key.fingerprint(), revision: replaces + 1, replaces, request, unchanged })
     }
 
     /// The assistant record (`sealed`, as the registry holds it at
@@ -1053,15 +1127,24 @@ pub fn signing_input(method: &str, target: &str, timestamp: &str, body: &[u8], d
 /// device list (a page of it, by `after`), this browser's own wrapped key,
 /// the answer and answer record of a command sent to a device, the
 /// person's assistant record and notebook, their machine names record, and
-/// their ring preferences. Every
+/// their ring preferences; and an add link's request by its route, which a
+/// POST of no body also claims. Every
 /// other target, any other method and any other query is refused; the
 /// person's id is a slug, never a path of its own.
 pub fn allowed(method: &str, target: &str, me: &str) -> bool {
+    let (path, query) = target.split_once('?').map_or((target, None), |(p, q)| (p, Some(q)));
+    let segs: Vec<&str> = path.split('/').collect();
+    // An add link's request, by its route (the onboarding-link spec, D7):
+    // read, and claimed for the person with a POST of no body.
+    if let (["", prefix, "pairing_links", route, rest @ ..], None) = (&segs[..], query)
+        && *prefix == API_PREFIX.trim_start_matches('/')
+        && gruntas_core::add_link::Route::parse(route).is_some()
+    {
+        return matches!((method, rest), ("GET", []) | ("POST", ["claim"]));
+    }
     if method != "GET" {
         return false;
     }
-    let (path, query) = target.split_once('?').map_or((target, None), |(p, q)| (p, Some(q)));
-    let segs: Vec<&str> = path.split('/').collect();
     if segs.len() < 5 || segs[..3] != ["", API_PREFIX.trim_start_matches('/'), "users"] || !user_shaped(segs[3]) {
         return false;
     }

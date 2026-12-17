@@ -67,14 +67,23 @@ export class Pairing {
 
   /** The pairing page's `pairBegin`: the module makes the hello, and it goes out to A. */
   async begin(m: Extract<PairingPageRequest, { op: "pairBegin" }>): Promise<null> {
-    const { name, os, userId, aDevice, code } = m;
-    if (!text(name, 100) || !text(os, 64) || !text(userId, 64) || !/^[0-9a-f]{32}$/.test(String(aDevice)) || !text(code, 32)) throw new PairingError("bad_request", "pairing takes a name, an os, a user, the machine showing the code and the code");
+    const { name, os, userId, aDevice, code, approvalSeed } = m;
+    const seed = approvalSeed instanceof Uint8Array && approvalSeed.length === 32 ? approvalSeed : undefined;
+    if (!text(name, 100) || !text(os, 64) || !text(userId, 64) || !/^[0-9a-f]{32}$/.test(String(aDevice)) || !text(code, 32) || (approvalSeed !== undefined && !seed)) {
+      if (approvalSeed instanceof Uint8Array) approvalSeed.fill(0);
+      throw new PairingError("bad_request", "pairing takes a name, an os, a user, the machine showing the code and the code, and may take a 32-byte approval seed");
+    }
     this.end();
     this.open = true;
     this.answered = false;
     return this.run(async () => {
       const generation = this.generation;
-      const hello = await this.d.keys.use((dev) => dev.pairStart(name, os, userId, aDevice, code));
+      let hello: Uint8Array;
+      try {
+        hello = await this.d.keys.use((dev) => dev.pairStart(name, os, userId, aDevice, code, seed));
+      } finally {
+        seed?.fill(0);
+      }
       if (generation !== this.generation) throw new PairingError("refused", "the pairing was cancelled");
       this.send({ step: "hello", message: hello });
       this.timer = (this.d.timeout ?? setTimeout)(() => void this.fail(new PairingError("expired", "the pairing took too long: its code is used up, so ask for a new one")), PAIRING_MS);
@@ -121,12 +130,12 @@ export class Pairing {
       }
       // One step: the reply kept (sealed and committed), and only then the acknowledgement handed on.
       const generation = this.generation;
-      await this.d.keys.completePairing(m.message, (ack) => {
+      const { account, approval } = await this.d.keys.completePairing(m.message, (ack) => {
         if (generation !== this.generation) throw new PairingError("refused", "the pairing was cancelled");
         this.send({ step: "acknowledgement", message: ack });
       });
       this.end();
-      this.d.page({ kind: "pairing", state: "paired" });
+      this.d.page({ kind: "pairing", state: "paired", account: account ?? null, approval });
       this.d.paired();
       return null;
     });

@@ -10,13 +10,14 @@ const A = "0123456789abcdef0123456789abcdef";
 const begin = { id: "1", op: "pairBegin" as const, name: "Chrome on Linux", os: "linux", userId: "u_1", aDevice: A, code: "ABCD-EFGH" };
 const bytes = (...b: number[]) => new Uint8Array(b);
 
-function setup(options: { frames?: boolean; reply?: "ok" | "refuse"; kept?: () => void } = {}) {
+function setup(options: { frames?: boolean; reply?: "ok" | "refuse"; kept?: () => void; approval?: boolean } = {}) {
   const log: string[] = [];
+  const seeds: unknown[] = [];
   const out: PairingOutgoing[] = [];
   const page: PairingPageEvent[] = [];
   let paired = 0;
   const device = {
-    pairStart: (...a: unknown[]) => (log.push(`start ${a.slice(0, 5).join("|")}`), bytes(1)),
+    pairStart: (...a: unknown[]) => (log.push(`start ${a.slice(0, 5).join("|")}`), seeds.push(a[5] instanceof Uint8Array ? [...a[5]] : a[5]), bytes(1)),
     pairReceiveSpake: () => (log.push("spake"), bytes(2)),
     pairReceiveReply: () => {
       log.push("reply");
@@ -39,6 +40,7 @@ function setup(options: { frames?: boolean; reply?: "ok" | "refuse"; kept?: () =
         device.pairReceiveReply(reply);
         log.push("kept");
         deliver(device.pairAcknowledge());
+        return { account: "ada@example.com", approval: options.approval ?? true };
       },
     } as never,
     outgoing: (m) => (out.push(m), options.frames !== false),
@@ -48,7 +50,7 @@ function setup(options: { frames?: boolean; reply?: "ok" | "refuse"; kept?: () =
     timeout: (f) => timers.push(f),
     clear: () => {},
   });
-  return { pairing, log, out, page, timers, paired: () => paired };
+  return { pairing, log, out, page, timers, seeds, paired: () => paired };
 }
 
 test("a pairing runs hello, confirmation, then keeps the keys and only then acknowledges", async () => {
@@ -62,8 +64,16 @@ test("a pairing runs hello, confirmation, then keeps the keys and only then ackn
   assert.deepEqual(t.out[2], { step: "acknowledgement", message: bytes(3) });
   // The writes were kept (`use` resolved) before the acknowledgement was asked for.
   assert.ok(t.log.indexOf("kept", t.log.indexOf("reply")) < t.log.indexOf("ack"), t.log.join());
-  assert.deepEqual(t.page, [{ kind: "pairing", state: "waiting" }, { kind: "pairing", state: "paired" }]);
+  assert.deepEqual(t.page, [{ kind: "pairing", state: "waiting" }, { kind: "pairing", state: "paired", account: "ada@example.com", approval: true }]);
   assert.equal(t.paired(), 1);
+});
+
+test("B06: a pairing that carried no approval key tells the page so", async () => {
+  const t = setup({ approval: false });
+  await t.pairing.begin(begin);
+  await t.pairing.incoming({ id: "2", op: "pairingMessage", step: "spake", message: bytes(9) });
+  await t.pairing.incoming({ id: "3", op: "pairingMessage", step: "reply", message: bytes(8) });
+  assert.deepEqual(t.page.at(-1), { kind: "pairing", state: "paired", account: "ada@example.com", approval: false });
 });
 
 test("a reply that does not open ends the pairing with no acknowledgement", async () => {
@@ -130,4 +140,18 @@ test("D24: an end before A answered is no code waiting, not a failure; a check a
   await t.pairing.incoming({ id: "5", op: "pairingMessage", step: "spake", message: bytes(9) });
   await t.pairing.incoming({ id: "6", op: "pairingMessage", step: "ended" });
   assert.equal(t.page.at(-1)?.state, "failed");
+});
+
+test("D9: the approval seed goes to the module with the hello, and is wiped; a seed that is not 32 bytes is refused, and wiped", async () => {
+  const t = setup();
+  const seed = new Uint8Array(32).fill(7);
+  await t.pairing.begin({ ...begin, approvalSeed: seed });
+  assert.deepEqual(t.seeds, [Array(32).fill(7)], "the module got the seed");
+  assert.ok(seed.every((b) => b === 0), "and the worker's copy is wiped");
+  const short = new Uint8Array(31).fill(7);
+  await assert.rejects(t.pairing.begin({ ...begin, approvalSeed: short }), /approval seed/);
+  assert.ok(short.every((b) => b === 0));
+  const plain = setup();
+  await plain.pairing.begin(begin);
+  assert.deepEqual(plain.seeds, [undefined], "a pairing without one carries none");
 });

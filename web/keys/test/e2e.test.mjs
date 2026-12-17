@@ -328,6 +328,118 @@ async function carryRegistry(context, world) {
   });
 }
 
+/** A keyless call to the stand-in registry, as the new machine (B) makes it. */
+function keyless(info, method, path, body) {
+  const url = new URL(info.api.replace(/\/v1$/, "") + path);
+  return new Promise((resolve, reject) => {
+    const req = request(url, { method, headers: { host: "api.gruntas.localhost", "x-forwarded-proto": "https", "content-type": "application/json" } }, (res) => {
+      const chunks = [];
+      res.on("data", (c) => chunks.push(c));
+      res.on("end", () => resolve({ status: res.statusCode, json: JSON.parse(Buffer.concat(chunks).toString() || "null") }));
+    });
+    req.on("error", reject);
+    req.end(body);
+  });
+}
+
+/** Writes a screenshot and a line of the transcript into $EVIDENCE, when it is set. */
+async function evidence(page, name, lines) {
+  const dir = process.env.EVIDENCE;
+  if (!dir) return;
+  const { appendFileSync, mkdirSync } = await import("node:fs");
+  mkdirSync(dir, { recursive: true });
+  await page.screenshot({ path: join(dir, `${name}.png`) });
+  appendFileSync(join(dir, "add-page-e2e.txt"), `== ${name}\n${lines.join("\n")}\n`);
+}
+
+test("B06: a browser paired by `devices add` is pinned inside its pairing, and approves an add link on /add: the request names its account, one armed click and the passkey seal the act to the machine, Done, and the fragment is gone", async () => {
+  const s = await scenario();
+  try {
+    const { info, keysTab, ask } = s;
+    const added = await info.ask("add", { answers: "y" });
+    info.machine = added.machine;
+    await pair(s, added.code);
+    assert.equal(await relay(s), "acknowledged");
+    await keysTab.waitForFunction(() => document.getElementById("message")?.textContent?.includes("This browser is paired"), null, { timeout: 15000 });
+    const done = await info.ask("added");
+    assert.ok(done.ok, done.said);
+    // D9: the machine pinned the approval key this pairing carried, signed, apart from step-up pins.
+    const pins = done.config.approverPins ?? [];
+    assert.equal(pins.length, 1, JSON.stringify(done.config));
+    assert.equal(pins[0].machine, info.host);
+    assert.match(pins[0].fingerprint, /^[0-9a-f]{32}$/);
+    assert.equal(done.config.approvalPins, undefined, "no step-up pin from a pairing");
+    // R-ONB2-13: the browser kept the account the pairing named.
+    const person = JSON.parse(await keysTab.evaluate(() => localStorage.getItem("gruntas-browser-person")));
+    assert.ok(typeof person.account === "string" && person.account.includes("@"), JSON.stringify(person));
+
+    // B opens its keyless request by a route it drew; the link carries the route, the code and the key hash.
+    const symbols = "0123456789abcdefghjkmnpqrstvwxyz";
+    const draw = (n, from = symbols) => Array.from(crypto.getRandomValues(new Uint8Array(n)), (b) => from[b % from.length]).join("");
+    const route = draw(13);
+    const code = draw(8, "23456789abcdefghjkmnpqrstvwxyz");
+    const keyHash = draw(16);
+    const opened = await keyless(info, "POST", "/v1/pairing_links", JSON.stringify({ pairing_link: { route, name: "studio-mac", os: "macOS", sign_in: "ABCD-1234" } }));
+    assert.equal(opened.status, 201, JSON.stringify(opened.json));
+
+    // The page's calls go to the registry's API, as the stand-in serves it on the browser's key; every one captured.
+    const sent = [];
+    await keysTab.context().route("https://api.gruntas.localhost/**", async (r) => {
+      const req = r.request();
+      const url = new URL(req.url());
+      const cors = { "access-control-allow-origin": keysOrigin };
+      if (req.method() === "OPTIONS") return r.fulfill({ status: 204, headers: { ...cors, "access-control-allow-methods": "GET, POST, PUT", "access-control-allow-headers": req.headers()["access-control-request-headers"] ?? "*", "access-control-max-age": "600" } });
+      const headers = Object.fromEntries(Object.entries(req.headers()).filter(([k]) => k.startsWith("x-krowk-")));
+      sent.push({ method: req.method(), url: req.url(), headers, body: req.postData() ?? "" });
+      const answer = await registry(info, req.method(), url.pathname + url.search, { body: req.postData() ?? undefined, headers });
+      sent.at(-1).status = answer.status;
+      await r.fulfill({ status: answer.status, contentType: "application/json", headers: cors, body: JSON.stringify(answer.json) });
+    });
+    const pageUrls = [];
+    keysTab.on("request", (r) => pageUrls.push(r.url()));
+    const ceremonies = await s.ceremonies();
+    await keysTab.goto(`${keysOrigin}/add#${route}-${code}-${keyHash}`);
+    await keysTab.waitForFunction(() => document.getElementById("detail")?.hidden === false, null, { timeout: 15000 });
+    const title = await keysTab.textContent("#title");
+    const detail = await keysTab.textContent("#detail");
+    assert.equal(title, `Add a machine to ${person.account}?`);
+    assert.match(detail, /^studio-mac · macOS · asked \d+ seconds ago$/);
+    assert.equal(await keysTab.textContent("#add"), "Add studio-mac");
+    assert.equal(await keysTab.isDisabled("#add"), true, "inert as it shows");
+    await evidence(keysTab, "add-request", [`title: ${title}`, `detail: ${detail}`, `message: ${await keysTab.textContent("#message")}`, `add: ${await keysTab.textContent("#add")} (disabled: true)`]);
+    await keysTab.waitForFunction(() => document.getElementById("add")?.disabled === false, null, { timeout: 5000 });
+    await keysTab.click("#add");
+    await keysTab.waitForFunction(() => /^Done\./.test(document.getElementById("message")?.textContent ?? ""), null, { timeout: 20000 });
+    assert.equal(await keysTab.textContent("#message"), "Done. studio-mac is joining.");
+    assert.equal(new URL(keysTab.url()).hash, "", "the fragment is gone from the address bar");
+    assert.ok((await s.ceremonies()) > ceremonies, "the passkey was asked");
+
+    // Network capture: the route in paths only; the code, the key hash and the act nowhere in the clear.
+    const posts = sent.filter((x) => x.method === "POST").map((x) => new URL(x.url).pathname);
+    assert.deepEqual(posts, [`/v1/pairing_links/${route}/claim`, `/v1/users/${info.user}/devices/${info.host}/commands`]);
+    for (const x of [...sent, ...pageUrls.map((url) => ({ url, headers: {}, body: "" }))]) {
+      const all = [x.url, JSON.stringify(x.headers), x.body].join("\n");
+      for (const secret of [code, code.toUpperCase(), keyHash, "studio-mac\",\"os", "addMachine"]) assert.ok(!all.includes(secret), `${secret} in ${x.url}`);
+    }
+    const order = JSON.parse(sent.find((x) => x.url.endsWith("/commands")).body);
+    assert.deepEqual(Object.keys(order.command).sort(), ["id", "sealed"]);
+    // The registry took the claim and the order. (The dashboard's frame can't
+    // read the link: only /add's gate signs it.)
+    assert.deepEqual(sent.filter((x) => x.method === "POST").map((x) => x.status), [200, 201]);
+    // D9: the first add published this browser's approval key, the one its pairing pinned, before the claim.
+    const writes = sent.filter((x) => x.method !== "GET").map((x) => `${x.method} ${new URL(x.url).pathname} ${x.status}`);
+    assert.deepEqual(writes, [`PUT /v1/users/${info.user}/records/approvalKeys 200`, `POST /v1/pairing_links/${route}/claim 200`, `POST /v1/users/${info.user}/devices/${info.host}/commands 201`]);
+    const browser = done.listed.find(([, kind]) => kind === "browser")?.[0];
+    const published = await info.ask("pin", { name: browser });
+    assert.equal(published.fingerprint, pins[0].fingerprint, "the key published is the key pinned at pairing");
+    assert.equal((await ask({ op: "signRequest", method: "GET", target: `/v1/pairing_links/${route}` })).ok, false);
+    await evidence(keysTab, "add-done", [`message: ${await keysTab.textContent("#message")}`, `url: ${keysTab.url()}`, `requests: ${JSON.stringify(sent.map((x) => `${x.method} ${new URL(x.url).pathname}`))}`, `code or key hash in any request: false`, `approverPins: ${JSON.stringify(pins.map((p) => ({ machine: p.machine, device: p.device, fingerprint: p.fingerprint })))}`]);
+    assert.deepEqual(s.errors, []);
+  } finally {
+    await s.close();
+  }
+});
+
 test("the desktop inbox, /inbox: unpaired it points at pairing; the passkey unlocks it; a ring's link opens its item; a decision is answered; a plan is approved in a second ceremony, which the machine checks", async () => {
   const s = await scenario();
   try {

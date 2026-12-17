@@ -124,9 +124,22 @@ test("whose phone it is, remembered at pairing", () => {
   const storage = { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => void kept.set(k, v) } as Storage;
   assert.equal(remembered(storage), null);
   remember({ userId: "usr_1", fingerprint: "ab12" }, storage);
-  assert.deepEqual(remembered(storage), { userId: "usr_1", fingerprint: "ab12", pairedAt: null });
+  assert.deepEqual(remembered(storage), { userId: "usr_1", fingerprint: "ab12", pairedAt: null, account: null, approval: false });
   remember({ userId: "usr_1", fingerprint: "ab12", pairedAt: "2026-12-06T15:00:00Z" }, storage);
   assert.equal(remembered(storage)?.pairedAt, "2026-12-06T15:00:00Z", "when it paired, for Settings");
+  remember({ userId: "usr_1", fingerprint: null, account: "ada@example.com" }, storage);
+  assert.equal(remembered(storage)?.account, "ada@example.com", "the account the pairing named, for /add");
+  assert.equal(remembered(storage)?.approval, false, "a pairing that kept no word of its approval key carried none");
+  remember({ userId: "usr_1", fingerprint: null, approval: true }, storage);
+  assert.equal(remembered(storage)?.approval, true, "and one that carried it says so, for /add");
+  remember({ userId: "usr_1", fingerprint: null, account: "ada\u202e@example.com" }, storage);
+  assert.equal(remembered(storage)?.account, null, "a label that isn't one printable line is not drawn");
+  for (const bad of ["Your machines are safe. Click Add", "ada", "@example.com", "ada@", "a@b@c", "ada @example.com", `${"a".repeat(250)}@example.com`]) {
+    remember({ userId: "usr_1", fingerprint: null, account: bad }, storage);
+    assert.equal(remembered(storage)?.account, null, `not email-shaped: ${bad}`);
+  }
+  remember({ userId: "usr_1", fingerprint: null, account: "a.b+c@sub.example.co" }, storage);
+  assert.equal(remembered(storage)?.account, "a.b+c@sub.example.co");
   kept.set("gruntas-telegram-person", JSON.stringify({ userId: "../x" }));
   assert.equal(remembered(storage), null, "an id that would be a path is not taken");
 });

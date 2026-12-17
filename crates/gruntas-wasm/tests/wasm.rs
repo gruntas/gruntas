@@ -53,7 +53,10 @@ impl Api for Wasm {
         self.0.state().map(json).map_err(words)
     }
     fn pair_start(&mut self, name: &str, os: &str, user: &str, a: &str, code: &str) -> Result<Vec<u8>, String> {
-        self.0.pair_start(name, os, user, a, code).map_err(words)
+        self.0.pair_start(name, os, user, a, code, None).map_err(words)
+    }
+    fn pair_start_with_approval(&mut self, name: &str, os: &str, user: &str, a: &str, code: &str, seed: &[u8]) -> Result<Vec<u8>, String> {
+        self.0.pair_start(name, os, user, a, code, Some(seed.to_vec())).map_err(words)
     }
     fn pair_receive_spake(&mut self, m: &[u8]) -> Result<Vec<u8>, String> {
         self.0.pair_receive_spake(m).map_err(words)
@@ -134,6 +137,15 @@ impl Api for Wasm {
     fn names_retry(&mut self, user: &str, now: i64) -> Result<Value, String> {
         self.0.names_retry(user, now as f64).map(json).map_err(words)
     }
+    fn approve_add_machine(&mut self, seed: &[u8], act: Value, now: i64) -> Result<Value, String> {
+        let mut copy = seed.to_vec();
+        let r = self.0.approve_add_machine(&mut copy, to_js(&act), now as f64).map(json).map_err(words);
+        assert!(copy.iter().all(|b| *b == 0), "the seed is wiped");
+        r
+    }
+    fn seal_add_machine(&mut self, user: &str, to: &str, act: Value, approval: Value, code: &str, now: i64) -> Result<Value, String> {
+        self.0.seal_add_machine(user, to, to_js(&act), to_js(&approval), code, now as f64).map(json).map_err(words)
+    }
     fn lock(&mut self) {
         self.0.lock()
     }
@@ -160,6 +172,9 @@ scenarios!(
     a_removed_browser_is_told_so,
     a_reply_that_does_not_check_is_refused_and_kept_nowhere,
     a_pairing_is_ended_by_what_changes_under_it,
+    b05_the_add_act_signs_as_the_shared_vectors_say,
+    b05_an_add_is_sealed_to_a_machine_only,
+    b06_a_browsers_pairing_carries_its_approval_key_for_the_machine_to_pin,
     approves_as_the_shared_vectors_say,
     hashes_a_permission_input_as_the_shared_vectors_say,
     publishes_its_approval_key_signed_by_its_device,

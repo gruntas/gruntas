@@ -1,0 +1,142 @@
+// The add page, `keys.gruntas.com/add` (the onboarding-link spec, D7 steps
+// 3–4, D8): a top-level key-origin tab, never the dashboard's, since a
+// hostile registry could change a dashboard page and add a machine of its
+// own. Its CSP and network rules are /inbox's: connect-src the registry's
+// API alone, and every request signed by the worker as this browser.
+//
+// The logic is `add.ts`; this file draws it. An unpaired browser goes to
+// the one seam (`seam.ts`).
+
+import type { Reply } from "gruntas-protocol";
+import { connectWorker } from "../frame/worker.ts";
+import { unlockKey } from "../passkey/passkey";
+import { approvalSeedFromPasskey } from "../approval/approval.ts";
+import { Store } from "../worker/store";
+import { registryOrigin } from "../worker/registry.ts";
+import { BROWSER_KEY, remembered } from "../assistant/person.ts";
+import { AddPage, ARM_MS, copy, readFragment, type View } from "./add.ts";
+import { unpaired } from "./seam.ts";
+
+const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+const title = $("title");
+const detail = $("detail");
+const message = $("message");
+const addButton = $<HTMLButtonElement>("add");
+const cancelButton = $<HTMLButtonElement>("cancel");
+const unlockButton = $<HTMLButtonElement>("unlock");
+const firstButton = $<HTMLButtonElement>("first");
+const restoreButton = $<HTMLButtonElement>("restore");
+
+// ------------------------------------------------------------------ worker
+
+const port = connectWorker() as unknown as { postMessage(m: unknown, transfer?: Transferable[]): void; onmessage: ((e: { data: unknown }) => void) | null };
+const waiting = new Map<string, (r: Reply) => void>();
+let n = 0;
+port.onmessage = ({ data }) => {
+  const m = data as Reply & { kind?: string; event?: string };
+  if (m.kind === "event") {
+    if (m.event === "locked") void page.locked(location.hash);
+    return;
+  }
+  if (m.id) waiting.get(m.id)?.(m);
+  if (m.id) waiting.delete(m.id);
+};
+port.postMessage({ hello: "add" });
+
+function call<T>(op: string, fields: Record<string, unknown> = {}, transfer: Transferable[] = []): Promise<T> {
+  const id = `a${++n}`;
+  return new Promise<T>((resolve, reject) => {
+    waiting.set(id, (r) => (r.ok ? resolve(r.result as T) : reject(new Error(r.error?.message ?? "the keys refused it"))));
+    port.postMessage({ ...fields, op, id }, transfer);
+  });
+}
+
+/** The approval ceremony (D10): the passkey asked again, with user verification, under the approval salt. */
+async function stepUp(): Promise<Uint8Array> {
+  const store = await Store.open();
+  try {
+    const enrollment = await store.enrollment();
+    if (!enrollment) throw new Error("This browser isn't paired, so it has no approval key.");
+    return await approvalSeedFromPasskey(new Uint8Array(enrollment.credentialId));
+  } finally {
+    store.close();
+  }
+}
+
+// ------------------------------------------------------------------ drawing
+
+let armTimer: ReturnType<typeof setTimeout> | undefined;
+
+/**
+ * The Add button, disabled until `ARM_MS` after it shows, and again whenever
+ * the page comes back into view. A timer that fires early (its clock isn't
+ * `Date.now`'s) waits out the rest, so the button never stays dead.
+ */
+function arm(): void {
+  clearTimeout(armTimer);
+  addButton.disabled = true;
+  if (addButton.hidden || document.visibilityState !== "visible") return;
+  const wait = (): void => {
+    const left = page.armsIn();
+    if (left === null) return;
+    if (left <= 0) addButton.disabled = false;
+    else armTimer = setTimeout(wait, left);
+  };
+  armTimer = setTimeout(wait, ARM_MS);
+}
+document.addEventListener("visibilitychange", () => {
+  page.rearm();
+  arm();
+});
+
+function show(v: View): void {
+  for (const b of [addButton, cancelButton, unlockButton, firstButton, restoreButton]) b.hidden = true;
+  const c = copy(v);
+  title.textContent = c.title;
+  detail.textContent = c.detail ?? "";
+  detail.hidden = c.detail === null;
+  message.textContent = c.message;
+  if (c.add !== null) {
+    addButton.textContent = c.add;
+    addButton.hidden = cancelButton.hidden = false;
+  }
+  if (v.kind === "unpaired") firstButton.hidden = restoreButton.hidden = false;
+  if (v.kind === "locked") unlockButton.hidden = false;
+  arm();
+}
+
+const person = remembered(localStorage, BROWSER_KEY);
+/** The routes this tab claimed, so a retry after its orders failed sends again (`Deps.claimed`). */
+const CLAIMED = "gruntas-add-claimed";
+const claimedRoutes = (): string[] => {
+  try {
+    const r = JSON.parse(sessionStorage.getItem(CLAIMED) ?? "[]") as unknown;
+    return Array.isArray(r) ? r.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+};
+const claimed = { has: (route: string) => claimedRoutes().includes(route), add: (route: string) => sessionStorage.setItem(CLAIMED, JSON.stringify([...claimedRoutes(), route].slice(-8))) };
+const page = new AddPage({ call, api: registryOrigin(), userId: person?.userId ?? null, account: person?.account ?? null, approval: person?.approval === true, fingerprint: person?.fingerprint ?? null, claimed, stepUp, show, clearFragment: () => history.replaceState(null, "", location.pathname + location.search) });
+
+addButton.addEventListener("click", () => void page.add());
+cancelButton.addEventListener("click", () => page.cancel());
+unlockButton.addEventListener("click", async () => {
+  unlockButton.disabled = true;
+  try {
+    await call("unlock", { key: await unlockKey() });
+    await page.open(location.hash);
+  } catch (e) {
+    message.textContent = "It didn't unlock. Try your passkey again.";
+  } finally {
+    unlockButton.disabled = false;
+  }
+});
+for (const [button, way] of [[firstButton, "firstMachine"], [restoreButton, "restore"]] as const) {
+  button.addEventListener("click", async () => {
+    const fragment = readFragment(location.hash);
+    if (fragment) message.textContent = await unpaired[way]({ fragment });
+  });
+}
+
+void page.open(location.hash).catch(() => show({ kind: "failed", why: "Something went wrong. Open the link again." }));

@@ -12,12 +12,21 @@
 // whether one has opened; when one does, it asks for that pairing's code, on
 // the machine the dashboard names, with no reload. Once paired, and here
 // where a browser may ask the person, it asks to keep its storage (D23).
+//
+// The pairing carries this browser's approval key (onboarding spec D9): the
+// passkey's PRF under the approval salt, at its creation where the
+// authenticator gives it, else in a prompt of its own, becomes the seed the
+// worker hands the module, whose fingerprint the machine pairing this
+// browser pins. Only that key ever approves a new machine from here. The
+// module carries it only to a machine that says it reads one (its SPAKE2
+// message); a machine on an older CLI pairs this browser without it.
 
 import type { PairingPageEvent, Reply } from "gruntas-protocol";
 import { createPasskey } from "../passkey/passkey";
 import { connectWorker } from "../frame/worker.ts";
-import { cannotPair, watch, deviceName, fromFragment, normalizeCode } from "./pair.ts";
+import { ApprovalUnfinished, approvalSeedOf, cannotPair, watch, deviceName, fromFragment, normalizeCode } from "./pair.ts";
 import { BROWSER_KEY, remember } from "../assistant/person.ts";
+import { approvalSeedFromPasskey, approvalSeedFromPrf } from "../approval/approval.ts";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const message = $("message");
@@ -51,11 +60,11 @@ let cancelled = false;
 /** Stops the `pairCheck`s while no code is waiting; undefined when none run. */
 let watching: (() => void) | undefined;
 
-function ask(request: Record<string, unknown>): Promise<Reply> {
+function ask(request: Record<string, unknown>, transfer: Transferable[] = []): Promise<Reply> {
   const id = String(++n);
   return new Promise((resolve) => {
     waiting.set(id, resolve);
-    port!.postMessage({ ...request, id });
+    port!.postMessage({ ...request, id }, transfer);
   });
 }
 
@@ -113,7 +122,9 @@ function heard(e: PairingPageEvent): void {
   } else if (e.state === "waiting") message.textContent = "Waiting for the machine to confirm this browser's name and finish…";
   else if (e.state === "paired") {
     // Whose browser it is, for the inbox at /inbox (TG10): not a secret.
-    if (link) remember({ userId: link.userId, fingerprint: null }, localStorage, BROWSER_KEY);
+    // And the account it joined, as the machine named it inside the pairing:
+    // what /add asks to add a machine to (R-ONB2-13).
+    if (link) remember({ userId: link.userId, fingerprint: null, account: typeof e.account === "string" ? e.account : null, approval: e.approval === true }, localStorage, BROWSER_KEY);
     message.textContent = "This browser is paired. You can close this tab.";
     form.hidden = true;
     void navigator.storage?.persist?.().catch(() => false);
@@ -135,20 +146,32 @@ form.addEventListener("submit", async (event) => {
   pair.disabled = code.disabled = true;
   cancel.hidden = false;
   cancelled = false;
+  // The approval key's PRF output, when the passkey gave it at creation:
+  // wiped on every way out, the early ones included.
+  let approvalPrf: Uint8Array<ArrayBuffer> | undefined;
   try {
     message.textContent = "Creating this browser's passkey…";
     const passkey = await createPasskey(me.name);
+    approvalPrf = passkey.approvalPrf;
     if (cancelled) return;
     connect();
     // The passkey first: the worker keeps nothing of the pairing until it has it.
     const enrolled = await ask({ op: "enroll", credentialId: passkey.credentialId, key: passkey.key });
     if (!enrolled.ok) throw new Error(enrolled.error.message);
     if (cancelled) return;
-    const begun = await ask({ op: "pairBegin", name: me.name, os: me.os, userId: link.userId, aDevice: link.aDevice, code: typed });
+    if (!passkey.approvalPrf) message.textContent = "Use your passkey once more, for the key that approves new machines…";
+    const approvalSeed = await approvalSeedOf(approvalPrf, { fromPrf: approvalSeedFromPrf, fromPasskey: () => approvalSeedFromPasskey(new Uint8Array(passkey.credentialId)) });
+    if (cancelled) {
+      approvalSeed.fill(0);
+      return;
+    }
+    const begun = await ask({ op: "pairBegin", name: me.name, os: me.os, userId: link.userId, aDevice: link.aDevice, code: typed, approvalSeed }, [approvalSeed.buffer as ArrayBuffer]);
     if (!begun.ok) throw new Error(begun.error.message);
   } catch (e) {
-    message.textContent = `It didn't pair: ${e instanceof Error ? e.message : String(e)}`;
+    message.textContent = e instanceof ApprovalUnfinished ? e.message : `It didn't pair: ${e instanceof Error ? e.message : String(e)}`;
     idle();
+  } finally {
+    if (approvalPrf && approvalPrf.byteLength > 0) approvalPrf.fill(0);
   }
 });
 

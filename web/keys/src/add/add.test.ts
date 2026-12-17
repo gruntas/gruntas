@@ -1,0 +1,620 @@
+// B06 (the onboarding-link spec, D7 steps 3–4, D8): the /add page's logic
+// and the worker's add gate, on node's runner, with a fake passkey and a
+// module double behind the real gate, and every request the page makes
+// captured. That the sealed bytes carry the act and the code nowhere in
+// the clear is the module's own test (crates/gruntas-wasm,
+// `b05_an_add_is_sealed_to_a_machine_only`, natively and in WebAssembly);
+// the headers' is src/headers.test.ts's.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import type { AddMachine, Approval, ApprovalRecordPut, BrowserDevice, CommandPost, SignedRequest, State } from "gruntas-wasm";
+import type { Status } from "gruntas-protocol";
+import { AddPage, ARM_MS, copy, readFragment, UNPINNED, type View } from "./add.ts";
+import { AddGate, addTarget, lapse, MAX_LIFETIME_MS } from "./gate.ts";
+import { unpaired } from "./seam.ts";
+import { remember, remembered } from "../assistant/person.ts";
+
+const USER = "u_42";
+const HOST = "0123456789abcdef0123456789abcdef";
+const LAPTOP = "1123456789abcdef0123456789abcdef";
+const ME = "00112233445566778899aabbccddeeff";
+const API = "https://api.gruntas.localhost";
+const ROUTE = "7k2m9x4hq3n8d";
+const CODE = "ab3dk7pq";
+const KEY = "bjy552dv0q9pbbhj";
+const HASH = `#${ROUTE}-${CODE}-${KEY}`;
+const NOW = Date.parse("2026-12-16T10:00:30Z");
+const SIGNATURE = "5e".repeat(64);
+/** What the module double seals: opaque, as a real seal is. */
+const SEALED = "c0ffee".repeat(40);
+
+/** The module, as the gate uses it: records what it approved and sealed. */
+class Module {
+  approved: { seed: number[]; act: AddMachine; now: number }[] = [];
+  sealed: { userId: string; to: string; act: AddMachine; approval: Approval; code: string }[] = [];
+  published: { userId: string; seed: number[]; record: number[] | null; revision: number }[] = [];
+  /** Whether the record the registry serves holds this browser's key already. */
+  holdsKey = false;
+  state(): State {
+    return {
+      device: { id: ME, devicePublic: "", signingPublic: "" },
+      paired: true,
+      heldGeneration: 1,
+      listGeneration: 1,
+      listSeq: 3,
+      devices: [
+        { id: HOST, name: "studio", os: "macos", kind: "device", own: false },
+        { id: LAPTOP, name: "laptop", os: "linux", kind: "device", own: false },
+        { id: ME, name: "Chrome on macOS", os: "macos", kind: "browser", own: true },
+        { id: "f".repeat(32), name: "kit", os: "", kind: "recovery", own: false },
+      ],
+    };
+  }
+  adoptDeviceList(): State {
+    return this.state();
+  }
+  signRequest(method: string, target: string): SignedRequest {
+    return { method, target, body: null, headers: { "X-Krowk-Device": ME, "X-Krowk-Timestamp": "1", "X-Krowk-Signature": "00", "X-Krowk-Signature-Version": "2" } } as SignedRequest;
+  }
+  approvalKeyPut(userId: string, seed: Uint8Array, record: Uint8Array | undefined, revision: number): ApprovalRecordPut {
+    this.published.push({ userId, seed: [...seed], record: record ? [...record] : null, revision });
+    seed.fill(0);
+    const request = { method: "PUT", target: `/v1/users/${userId}/records/approvalKeys`, body: JSON.stringify({ record: { sealed: "5ea1", revision: revision + 1, replaces: revision } }), headers: { "X-Krowk-Device": ME } } as SignedRequest;
+    return { fingerprint: "f1".repeat(16), revision: revision + 1, replaces: revision, request, unchanged: this.holdsKey };
+  }
+  approveAddMachine(seed: Uint8Array, act: AddMachine, now: number): Approval {
+    this.approved.push({ seed: [...seed], act, now });
+    seed.fill(0);
+    return { key: "ab".repeat(32), signature: SIGNATURE };
+  }
+  sealAddMachine(userId: string, to: string, act: AddMachine, approval: Approval, code: string): CommandPost {
+    this.sealed.push({ userId, to, act, approval, code });
+    const id = `c${this.sealed.length}`;
+    return { commandId: id, to, request: { method: "POST", target: `/v1/users/${userId}/devices/${to}/commands`, body: JSON.stringify({ command: { id, sealed: SEALED } }), headers: { "X-Krowk-Device": ME } } } as CommandPost;
+  }
+}
+
+/** Wiped: zeros, or handed to the worker (transferred, so detached and empty here). */
+const wiped = (s: Uint8Array): boolean => s.byteLength === 0 || s.every((b) => b === 0);
+
+interface Sent {
+  url: string;
+  method: string;
+  headers: Record<string, string>;
+  body: string | null;
+  referrerPolicy?: string;
+}
+
+/** A page with the real gate in front of the module double, a fake passkey, a registry that answers, and every request captured. */
+function world(o: { status?: Partial<Status>; link?: Record<string, unknown> | number; claim?: number | string; userId?: string | null; account?: string | null; devices?: number[]; commands?: number; claimed?: Set<string>; keys?: number | { sealed: string; revision: number }; holdsKey?: boolean; keysPut?: number; approval?: boolean; fingerprint?: string | null } = {}) {
+  const module = new Module();
+  module.holdsKey = o.holdsKey ?? false;
+  let now = NOW;
+  const gate = new AddGate({ use: async <T>(f: (d: BrowserDevice) => T) => f(module as unknown as BrowserDevice) }, () => now);
+  const sent: Sent[] = [];
+  const views: View[] = [];
+  let cleared = 0;
+  let passkeys = 0;
+  const seeds: Uint8Array[] = [];
+  const status: Status = { locked: false, paired: true, unlockedUntil: NOW + 1, state: null, ...o.status };
+  const respond = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+  const fetcher = (async (url: string, init: RequestInit) => {
+    const s: Sent = { url, method: String(init.method), headers: { ...(init.headers as Record<string, string>) }, body: (init.body as string | undefined) ?? null, referrerPolicy: init.referrerPolicy };
+    sent.push(s);
+    const path = url.slice(API.length);
+    if (path === `/v1/pairing_links/${ROUTE}`) {
+      if (typeof o.link === "number") return respond(o.link, { error: { code: o.link === 410 ? "expired" : o.link === 404 ? "not_found" : "internal" } });
+      return respond(200, { pairing_link: { route: ROUTE, state: "open", name: "studio-mac", os: "macOS", created_at: "2026-12-16T10:00:00Z", expires_at: "2026-12-16T10:10:00Z", ...o.link } });
+    }
+    if (path === `/v1/pairing_links/${ROUTE}/claim`) {
+      if (o.claim !== undefined) return respond(typeof o.claim === "number" ? o.claim : 409, { error: { code: typeof o.claim === "string" ? o.claim : "x" } });
+      return respond(200, { pairing_link: { route: ROUTE, state: "claimed" } });
+    }
+    if (path.startsWith(`/v1/users/${USER}/devices`) && !path.includes("commands")) {
+      // `devices`: each page's status, in order; the last page says no next.
+      const pages = o.devices ?? [200];
+      const at = path.includes("?after=") ? Number(path.split("?after=")[1]) : 0;
+      const status = pages[at] ?? 200;
+      return status === 200 ? respond(200, { entries: [{ entry: "00", signatures: "00" }], next: at + 1 < pages.length ? at + 1 : null }) : respond(status, { error: { code: "internal" } });
+    }
+    if (path === `/v1/users/${USER}/records/approvalKeys`) {
+      // `keys`: the record the registry holds (none: 404), or its status; `keysPut`: the PUT's status.
+      if (s.method === "PUT") return respond(o.keysPut ?? 200, {});
+      if (o.keys === undefined) return respond(404, { error: { code: "no_record" } });
+      return typeof o.keys === "number" ? respond(o.keys, { error: { code: "internal" } }) : respond(200, { record: { kind: "approvalKeys", ...o.keys } });
+    }
+    if (/\/commands$/.test(path)) return o.commands ? respond(o.commands, { error: { code: "internal", message: "boom 503" } }) : respond(201, { command: { id: "x" } });
+    return respond(404, {});
+  }) as unknown as typeof fetch;
+  const call = async <T>(op: string, fields: Record<string, unknown> = {}, transfer: Transferable[] = []): Promise<T> => {
+    if (op === "status") return status as T;
+    // What crosses to the worker is cloned, as postMessage clones it, and what is transferred is detached here.
+    return (await gate.answer(structuredClone({ ...fields, op }, { transfer }))) as T;
+  };
+  const page = new AddPage({
+    call,
+    api: API,
+    userId: o.userId === undefined ? USER : o.userId,
+    account: o.account === undefined ? "ada@example.com" : o.account,
+    ...(o.approval === undefined ? {} : { approval: o.approval }),
+    ...(o.fingerprint === undefined ? {} : { fingerprint: o.fingerprint }),
+    ...(o.claimed ? { claimed: o.claimed } : {}),
+    stepUp: async () => {
+      passkeys++;
+      const s = new Uint8Array(32).fill(9);
+      seeds.push(s);
+      return s;
+    },
+    clearFragment: () => void cleared++,
+    show: (v) => void views.push(v),
+    fetch: fetcher,
+    now: () => now,
+  });
+  return { page, module, sent, views, seeds, last: () => views.at(-1)!, cleared: () => cleared, passkeys: () => passkeys, tick: (ms: number) => void (now += ms) };
+}
+
+// The registry's request carries no keys (add_link_wire.json, `fetch`), so
+// the page has none to hold to the link's key hash: it signs the fragment's
+// key hash unchanged into the act, and the adding machine's pairing refuses
+// a B whose keys don't hash to it (`PairA::with_code`, B03's hostile case:
+// crates/gruntas-core/tests/add_machine.rs,
+// b01_pair_a_with_code_aborts_on_a_key_name_or_os_mismatch).
+test("B06: a browser paired without its approval key says so on /add, and asks for no passkey", async () => {
+  const w = world({ approval: false, fingerprint: null });
+  await w.page.open(HASH);
+  assert.deepEqual(w.last(), { kind: "unpinned" }, "unpinned by its pairing and never published");
+  assert.deepEqual(copy(w.last()), { title: "Gruntas", detail: null, message: UNPINNED, add: null });
+  assert.match(UNPINNED, /pair it again/, "how to make it approve: pair it again");
+  assert.match(UNPINNED, /gruntas remote full\.$/, "or pin it at a terminal, the command alone at the end");
+  w.tick(ARM_MS);
+  await w.page.add();
+  assert.equal(w.passkeys(), 0, "no passkey asked");
+  assert.deepEqual(w.module.approved, [], "nothing signed");
+  assert.deepEqual(w.sent.filter((s) => s.method === "POST"), [], "nothing claimed or sent");
+  assert.equal(w.cleared(), 0, "the link stays, for a machine that can approve it");
+  const carried = world({ approval: true });
+  await carried.page.open(HASH);
+  assert.equal(carried.last().kind, "request", "one that carried it is asked as before");
+});
+
+test("B06: a browser paired without its approval key but that published one is asked as before: a terminal may have pinned it", async () => {
+  const published = world({ approval: false, fingerprint: "ab12cd34" });
+  await published.page.open(HASH);
+  assert.equal(published.last().kind, "request", "approvalPins count as a machine's pin");
+  // An older Person, kept before `approval` was: no flag, a published key.
+  const kept = new Map<string, string>();
+  const storage = { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => void kept.set(k, v) } as Storage;
+  kept.set("older", JSON.stringify({ userId: USER, fingerprint: "ab12cd34" }));
+  const older = remembered(storage, "older")!;
+  assert.equal(older.approval, false);
+  const w = world({ approval: older.approval === true, fingerprint: older.fingerprint });
+  await w.page.open(HASH);
+  assert.equal(w.last().kind, "request", "an older browser that published its key is asked");
+  w.tick(ARM_MS);
+  await w.page.add();
+  assert.deepEqual(w.last(), { kind: "done", name: "studio-mac" });
+  remember({ userId: USER, fingerprint: null, pairedAt: null, account: null }, storage, "never");
+  const never = remembered(storage, "never")!;
+  const u = world({ approval: never.approval === true, fingerprint: never.fingerprint });
+  await u.page.open(HASH);
+  assert.equal(u.last().kind, "unpinned", "an older browser that never published one is told");
+});
+
+test("B06: the signed act's key hash is the fragment's, unchanged, for any key", async () => {
+  const alphabet = "0123456789abcdefghjkmnpqrstvwxyz";
+  const keys = ["0000000000000000", "zzzzzzzzzzzzzzzz", "bjy552dv0q9pbbhk"];
+  for (let i = 0; i < 20; i++) keys.push(Array.from({ length: 16 }, () => alphabet[Math.floor(Math.random() * 32)]).join(""));
+  for (const key of keys) {
+    const w = world();
+    await w.page.open(`#${ROUTE}-${CODE}-${key}`);
+    w.tick(ARM_MS);
+    await w.page.add();
+    assert.deepEqual(w.last(), { kind: "done", name: "studio-mac" }, key);
+    assert.equal(w.module.approved.length, 1, key);
+    assert.equal(w.module.approved[0]!.act.keyHash, key, "signed as the fragment gave it");
+    assert.ok(w.module.sealed.every((s) => s.act.keyHash === key), "and sealed so");
+  }
+});
+
+test("B06: with a fake passkey, /add shows the request, signs and seals the act, and shows Done", async () => {
+  const w = world();
+  await w.page.open(HASH);
+  assert.deepEqual(w.last(), { kind: "request", name: "studio-mac", os: "macOS", askedSeconds: 30, account: "ada@example.com" });
+  w.tick(ARM_MS);
+  await w.page.add();
+  assert.equal(w.passkeys(), 1, "one passkey ceremony");
+  assert.deepEqual(w.last(), { kind: "done", name: "studio-mac" });
+  // The act: this person, the link's route and key hash, the request's name and OS.
+  assert.equal(w.module.approved.length, 1);
+  const { act, seed } = w.module.approved[0]!;
+  assert.deepEqual({ ...act, expires: undefined }, { person: USER, request: ROUTE, kind: "machine", keyHash: KEY, name: "studio-mac", os: "macOS", expires: undefined });
+  assert.deepEqual(seed, new Array(32).fill(9), "approved with the passkey's seed");
+  assert.ok(w.seeds.every(wiped), "and the seed is wiped");
+  // Sealed to each machine on the list, and to no browser or kit.
+  assert.deepEqual(w.module.sealed.map((s) => s.to), [HOST, LAPTOP]);
+  assert.ok(w.module.sealed.every((s) => s.code === CODE && s.approval.signature === SIGNATURE && s.userId === USER));
+  // Claimed once, then each order sent.
+  const posts = w.sent.filter((s) => s.method === "POST").map((s) => s.url.slice(API.length));
+  assert.deepEqual(posts, [`/v1/pairing_links/${ROUTE}/claim`, `/v1/users/${USER}/devices/${HOST}/commands`, `/v1/users/${USER}/devices/${LAPTOP}/commands`]);
+});
+
+test("R-ONB2-13: the request reads as the approved copy, naming the account this browser's pairing kept", async () => {
+  const w = world({ link: { name: "studio-mac", os: "macOS", account: "mallory@evil.example", email: "mallory@evil.example" } });
+  await w.page.open(HASH);
+  assert.deepEqual(copy(w.last()), {
+    title: "Add a machine to ada@example.com?",
+    detail: "studio-mac · macOS · asked 30 seconds ago",
+    message: "It will read every session on your machines. Only continue if you just installed gruntas on it yourself. Nobody at Gruntas will send you this link.",
+    add: "Add studio-mac",
+  });
+  assert.ok(!JSON.stringify(copy(w.last())).includes("mallory"), "never the registry's word for the account");
+  // A browser paired before the account was kept says "your account".
+  const old = world({ account: null });
+  await old.page.open(HASH);
+  assert.equal(copy(old.last()).title, "Add a machine to your account?");
+  // Done, in the approved words.
+  w.tick(ARM_MS);
+  await w.page.add();
+  assert.deepEqual(copy(w.last()), { title: "Gruntas", detail: null, message: "Done. studio-mac is joining.", add: null });
+  // main.ts draws `copy` and nothing of its own.
+  assert.match(readFileSync(new URL("./main.ts", import.meta.url), "utf8"), /const c = copy\(v\);/);
+});
+
+test("B06: the fragment never appears in a request, and is cleared from history afterwards", async () => {
+  const w = world();
+  await w.page.open(HASH);
+  assert.equal(w.cleared(), 0);
+  w.tick(ARM_MS);
+  await w.page.add();
+  assert.equal(w.cleared(), 1, "cleared once Done shows");
+  assert.ok(w.sent.length >= 4);
+  for (const s of w.sent) {
+    const all = [s.url, JSON.stringify(s.headers), s.body ?? ""].join("\n");
+    for (const secret of [HASH.slice(1), CODE, CODE.toUpperCase(), KEY]) assert.ok(!all.includes(secret), `${secret} in ${s.method} ${s.url}`);
+    assert.ok(s.url.startsWith(`${API}/v1/`), "to the registry's API only");
+    assert.equal(s.referrerPolicy, "no-referrer");
+  }
+  // Cancel forgets it too, and signs nothing.
+  const c = world();
+  await c.page.open(HASH);
+  c.page.cancel();
+  assert.equal(c.cleared(), 1);
+  assert.deepEqual(c.last(), { kind: "cancelled" });
+  c.tick(ARM_MS);
+  await c.page.add();
+  assert.equal(c.module.approved.length + c.passkeys(), 0);
+});
+
+test("B06: the Add button is inert for 800 ms", async () => {
+  const w = world();
+  await w.page.open(HASH);
+  assert.equal(w.page.armed(), false);
+  await w.page.add();
+  w.tick(ARM_MS - 1);
+  assert.equal(w.page.armed(), false);
+  await w.page.add();
+  assert.equal(w.passkeys(), 0, "no ceremony, nothing signed, before it arms");
+  // Back into view: it waits again.
+  w.tick(1);
+  assert.equal(w.page.armed(), true);
+  w.page.rearm();
+  assert.equal(w.page.armed(), false);
+  w.tick(ARM_MS);
+  assert.equal(w.page.armed(), true);
+  // A double click adds once.
+  await Promise.all([w.page.add(), w.page.add()]);
+  assert.equal(w.passkeys(), 1);
+  assert.equal(w.module.approved.length, 1);
+  // The DOM's own arming (main.ts) is held to the same 800 ms.
+  assert.match(readFileSync(new URL("./main.ts", import.meta.url), "utf8"), /armTimer = setTimeout\(wait, ARM_MS\)/);
+  assert.match(readFileSync(new URL("./add.html", import.meta.url), "utf8"), /<button id="add" type="button" hidden disabled>/);
+});
+
+test("B06: the act and the code leave the page only inside the order's seal (network capture)", async () => {
+  const w = world();
+  await w.page.open(HASH);
+  w.tick(ARM_MS);
+  await w.page.add();
+  const posts = w.sent.filter((s) => /\/commands$/.test(s.url));
+  assert.equal(posts.length, 2);
+  for (const s of w.sent) {
+    const all = [s.url, JSON.stringify(s.headers), s.body ?? ""].join("\n");
+    for (const secret of [CODE, CODE.toUpperCase(), KEY, SIGNATURE, act(w).expires]) assert.ok(!all.includes(secret), `${secret} outside the seal: ${s.method} ${s.url}`);
+  }
+  for (const s of posts) assert.deepEqual(Object.keys(JSON.parse(s.body!).command).sort(), ["id", "sealed"], "an order is its id and the sealed bytes");
+  // The claim carries no body at all.
+  const claim = w.sent.find((s) => s.url.endsWith("/claim"))!;
+  assert.equal(claim.body, null);
+  // The gate hands the page sealed POSTs only: no approval, no act.
+  const back = await new AddGate({ use: async <T>(f: (d: BrowserDevice) => T) => f(new Module() as unknown as BrowserDevice) }, () => NOW).answer({ op: "addApprove", userId: USER, route: ROUTE, code: CODE, keyHash: KEY, name: "studio-mac", os: "macOS", expires: "2026-12-16T10:10:00Z", seed: new Uint8Array(32).fill(1) });
+  assert.ok(!JSON.stringify(back).includes(SIGNATURE) && !JSON.stringify(back).includes(CODE) && !JSON.stringify(back).includes(KEY));
+});
+
+const act = (w: ReturnType<typeof world>) => w.module.approved[0]!.act;
+
+test("B06: the page never signs an expiry more than 10 minutes ahead", async () => {
+  // A request that says it lasts an hour is approved for ten minutes.
+  const w = world({ link: { expires_at: "2026-12-16T11:00:00Z" } });
+  await w.page.open(HASH);
+  w.tick(ARM_MS);
+  await w.page.add();
+  const ahead = Date.parse(act(w).expires) - w.module.approved[0]!.now;
+  assert.ok(ahead <= MAX_LIFETIME_MS && ahead > MAX_LIFETIME_MS - 1000, `${ahead} ms ahead`);
+  assert.match(act(w).expires, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/, "RFC 3339 in UTC, whole seconds");
+  // One that lapses sooner is approved until it lapses.
+  const soon = world();
+  await soon.page.open(HASH);
+  soon.tick(ARM_MS);
+  await soon.page.add();
+  assert.equal(act(soon).expires, "2026-12-16T10:10:00Z");
+  // Never past ten minutes, never once lapsed.
+  for (let at = 0; at < 3; at++) assert.ok(Date.parse(lapse("2027-01-01T00:00:00Z", NOW + at * 777)) <= NOW + at * 777 + MAX_LIFETIME_MS);
+  assert.throws(() => lapse("2026-12-16T10:00:30Z", NOW), /expired/);
+  assert.throws(() => lapse("soon", NOW));
+});
+
+test("B06: what the page refuses, and says in one line", async () => {
+  for (const hash of ["", "#", `#${ROUTE}-${CODE}`, `#${ROUTE.toUpperCase()}-${CODE}-${KEY}`, `#${ROUTE}-ab3d-k7pq-${KEY}`, `#${ROUTE}-${CODE}-${KEY}?x=1`, `#${ROUTE}-${CODE}-${KEY}o`]) {
+    const w = world();
+    await w.page.open(hash);
+    assert.deepEqual(w.last(), { kind: "bad-link" }, hash);
+    assert.equal(w.sent.length, 0, "nothing is fetched for a link that doesn't read");
+    assert.equal(w.cleared(), 1, "and it leaves history");
+  }
+  assert.deepEqual(readFragment(HASH), { route: ROUTE, code: CODE, keyHash: KEY });
+  const lines: [Parameters<typeof world>[0], RegExp][] = [
+    [{ link: 410 }, /expired/],
+    [{ link: 404 }, /No machine is asking/],
+    [{ link: { state: "claimed" } }, /already used/],
+    [{ link: { name: "\u202e" } }, /didn't read/],
+  ];
+  for (const [o, line] of lines) {
+    const w = world(o);
+    await w.page.open(HASH);
+    const v = w.last();
+    assert.ok(v.kind === "failed" && line.test(v.why) && !v.why.includes("\n"), JSON.stringify(v));
+    assert.equal(w.cleared(), /didn't read/.test(v.why) ? 0 : 1, `${v.why}: cleared when final`);
+  }
+  // A claim the registry refuses sends no order, and the link is done with.
+  for (const [claim, line] of [["link_approvals_locked", /Link approvals are off/], [410, /expired/], ["not_found", /No machine is asking/]] as const) {
+    const w = world({ claim });
+    await w.page.open(HASH);
+    w.tick(ARM_MS);
+    await w.page.add();
+    const v = w.last();
+    assert.ok(v.kind === "failed" && line.test(v.why), JSON.stringify(v));
+    assert.equal(w.sent.filter((s) => /\/commands$/.test(s.url)).length, 0);
+    assert.equal(w.cleared(), 1, "the fragment leaves history on a failure the link can't come back from");
+  }
+  // A name the registry gives is drawn as text, with controls taken out.
+  const w = world({ link: { name: "evil\u0007-mac" } });
+  await w.page.open(HASH);
+  assert.equal((w.last() as { name: string }).name, "evil-mac");
+});
+
+test("B06: the gate signs only the add link's read and claim, the device list and the approval keys' record, and seals to machines only", async () => {
+  assert.ok(addTarget("GET", `/v1/pairing_links/${ROUTE}`));
+  assert.ok(addTarget("POST", `/v1/pairing_links/${ROUTE}/claim`));
+  assert.ok(addTarget("GET", `/v1/users/${USER}/devices`) && addTarget("GET", `/v1/users/${USER}/devices?after=3`));
+  for (const [m, t] of [["POST", `/v1/pairing_links/${ROUTE}`], ["GET", `/v1/pairing_links/${ROUTE}/claim`], ["GET", `/v1/pairing_mailboxes/${ROUTE}`], ["GET", `/v1/pairing_links/${ROUTE}?code=${CODE}`], ["GET", `/v1/pairing_links/${ROUTE.toUpperCase()}`], ["POST", `/v1/users/${USER}/devices`], ["PUT", `/v1/users/${USER}/records/approvalKeys`], ["GET", `/v1/users/${USER}/records/assistantV2`], ["GET", `/v1/users/../records/approvalKeys`]] as const) assert.ok(!addTarget(m, t), `${m} ${t}`);
+  assert.ok(addTarget("GET", `/v1/users/${USER}/records/approvalKeys`), "the approval keys' record, read to publish this browser's key");
+  const gate = new AddGate({ use: async <T>(f: (d: BrowserDevice) => T) => f(new Module() as unknown as BrowserDevice) }, () => NOW);
+  await assert.rejects(gate.answer({ op: "addSign", method: "GET", target: `/v1/users/${USER}/records/assistantV2` }), /signs no/);
+  await assert.rejects(gate.answer({ op: "addPublish", userId: USER, record: null, recordRevision: 0 }), /passkey/, "no seed, nothing published");
+  const wiped = new Uint8Array(32).fill(3);
+  await assert.rejects(gate.answer({ op: "addPublish", userId: "../u", seed: wiped, record: null, recordRevision: 0 }), /names the person/);
+  assert.ok(wiped.every((b) => b === 0), "a refused publish wipes its seed");
+  await assert.rejects(gate.answer({ op: "inboxCommand" }), /not an operation/);
+  const fields = { op: "addApprove", userId: USER, route: ROUTE, code: CODE, keyHash: KEY, name: "studio-mac", os: "macOS", expires: "2026-12-16T10:10:00Z" };
+  await assert.rejects(gate.answer(fields), /passkey/, "no seed, nothing approved");
+  for (const bad of [{ code: "ab3dk7p1" }, { keyHash: "6bfc2d4420fbe029" + "00".repeat(24) }, { route: "x" }, { userId: "../u" }]) await assert.rejects(gate.answer({ ...fields, ...bad, seed: new Uint8Array(32) }), JSON.stringify(bad));
+});
+
+test("an unpaired browser reaches the seam, and both stubs say so in one line", async () => {
+  const w = world({ status: { paired: false, locked: true } });
+  await w.page.open(HASH);
+  assert.deepEqual(w.last(), { kind: "unpaired" });
+  assert.equal(w.sent.length, 0);
+  const fragment = readFragment(HASH)!;
+  for (const way of ["firstMachine", "restore"] as const) {
+    const line = await unpaired[way]({ fragment });
+    assert.ok(line.length > 0 && line.length <= 120 && !line.includes("\n") && !line.includes("—"), line);
+  }
+  assert.match(await unpaired.firstMachine({ fragment }), /first machine/);
+  assert.match(await unpaired.restore({ fragment }), /passkey/);
+  // Locked, it asks for the passkey; paired but with no account kept, it says so; neither fetches.
+  for (const [o, kind] of [[{ status: { locked: true } }, "locked"], [{ userId: null }, "no-account"]] as const) {
+    const x = world(o);
+    await x.page.open(HASH);
+    assert.equal(x.last().kind, kind);
+    assert.equal(x.sent.length, 0);
+  }
+});
+
+test("B06 (review): a retry after a successful claim sends again, never says the machine was approved", async () => {
+  // Every order fails: the claim stands, the link stays, and the page says to open it again.
+  const claimed = new Set<string>();
+  const w = world({ commands: 503, claimed });
+  await w.page.open(HASH);
+  w.tick(ARM_MS);
+  await w.page.add();
+  let v = w.last();
+  assert.ok(v.kind === "failed" && /Open the link again/.test(v.why) && !/approved|503|boom/.test(v.why), JSON.stringify(v));
+  assert.equal(w.cleared(), 0, "kept, to retry");
+  assert.deepEqual([...claimed], [ROUTE]);
+  // Opened again in this tab: the request reads claimed, and is this tab's own.
+  const again = world({ link: { state: "claimed" }, claimed });
+  await again.page.open(HASH);
+  assert.equal(again.last().kind, "request");
+  again.tick(ARM_MS);
+  await again.page.add();
+  assert.deepEqual(again.last(), { kind: "done", name: "studio-mac" });
+  assert.deepEqual(again.sent.filter((s) => s.method === "POST").map((s) => s.url.slice(API.length)), [`/v1/users/${USER}/devices/${HOST}/commands`, `/v1/users/${USER}/devices/${LAPTOP}/commands`], "no second claim");
+  // A claim that reads already_claimed (its answer lost) is taken as made, and the orders go out.
+  const lost = world({ claim: "already_claimed" });
+  await lost.page.open(HASH);
+  lost.tick(ARM_MS);
+  await lost.page.add();
+  assert.deepEqual(lost.last(), { kind: "done", name: "studio-mac" });
+  assert.equal(lost.sent.filter((s) => /\/commands$/.test(s.url)).length, 2);
+  // Claimed by someone else, read on opening: used, not "approved".
+  v = (await (async () => { const x = world({ link: { state: "claimed" } }); await x.page.open(HASH); return x.last(); })());
+  assert.ok(v.kind === "failed" && /already used/.test(v.why) && !/approved/.test(v.why), JSON.stringify(v));
+});
+
+test("B06 (review): a lock re-opens only a page waiting on the person", async () => {
+  // Done: the lock changes nothing.
+  const w = world();
+  await w.page.open(HASH);
+  w.tick(ARM_MS);
+  await w.page.add();
+  const n = w.views.length;
+  await w.page.locked("");
+  assert.equal(w.views.length, n);
+  assert.deepEqual(w.last(), { kind: "done", name: "studio-mac" });
+  // Cancelled: nor here.
+  const c = world();
+  await c.page.open(HASH);
+  c.page.cancel();
+  await c.page.locked(HASH);
+  assert.deepEqual(c.last(), { kind: "cancelled" });
+  // Mid-add: not drawn over "Adding…".
+  let release!: () => void;
+  const b = world();
+  await b.page.open(HASH);
+  b.tick(ARM_MS);
+  const slow = new AddPage({ ...(b.page as unknown as { d: ConstructorParameters<typeof AddPage>[0] }).d, stepUp: () => new Promise<Uint8Array>((r) => (release = () => r(new Uint8Array(32).fill(9)))) });
+  await slow.open(HASH);
+  b.tick(ARM_MS);
+  const adding = slow.add();
+  const before = b.views.length;
+  await slow.locked(HASH);
+  assert.equal(b.views.length, before, "nothing redrawn mid-add");
+  release();
+  await adding;
+  assert.equal(b.last().kind, "done");
+  // A request on screen: the lock asks for the passkey.
+  const r = world();
+  await r.page.open(HASH);
+  await r.page.locked(HASH);
+  assert.equal(r.last().kind, "request", "a request on screen is read again");
+});
+
+test("B06 (review): the Add button arms after the rest of 800 ms when its timer fires early", async () => {
+  const w = world();
+  await w.page.open(HASH);
+  assert.equal(w.page.armsIn(), ARM_MS);
+  w.tick(ARM_MS - 1);
+  assert.equal(w.page.armsIn(), 1, "a timer that fired at 799 ms waits 1 ms more");
+  w.tick(1);
+  assert.ok(w.page.armsIn()! <= 0 && w.page.armed());
+  w.page.cancel();
+  assert.equal(w.page.armsIn(), null, "nothing to arm once the request is gone");
+});
+
+test("B06 (review): a device list that doesn't load fails the add, and seals nothing", async () => {
+  for (const devices of [[500], [200, 503]]) {
+    const w = world({ devices });
+    await w.page.open(HASH);
+    w.tick(ARM_MS);
+    await w.page.add();
+    const v = w.last();
+    assert.ok(v.kind === "failed" && /list didn't load/.test(v.why) && !/500|503/.test(v.why), JSON.stringify(v));
+    assert.equal(w.module.sealed.length, 0, `${devices}: nothing sealed`);
+    assert.equal(w.sent.filter((s) => s.method === "POST").length, 0, `${devices}: nothing claimed or sent`);
+    assert.equal(w.cleared(), 0, "the link is kept, to try again");
+  }
+  // Two pages read whole are both adopted.
+  const two = world({ devices: [200, 200] });
+  await two.page.open(HASH);
+  two.tick(ARM_MS);
+  await two.page.add();
+  assert.equal(two.last().kind, "done");
+});
+
+test("B06 (review): no status or internal error reaches the screen", async () => {
+  const w = world({ link: 500 });
+  await w.page.open(HASH);
+  assert.deepEqual(w.last(), { kind: "failed", why: "The request didn't go through. Try the link again." });
+  const c = world({ claim: 502 });
+  await c.page.open(HASH);
+  c.tick(ARM_MS);
+  await c.page.add();
+  assert.deepEqual(c.last(), { kind: "failed", why: "The request didn't go through. Try the link again." });
+  // The keys refusing (the gate's or the module's own sentence) reads as one fixed line.
+  const k = world();
+  await k.page.open(HASH);
+  (k.module as unknown as { approveAddMachine: () => never }).approveAddMachine = () => {
+    throw new Error("the key origin signs no POST /v1/whatever: it signs only …");
+  };
+  k.tick(ARM_MS);
+  await k.page.add();
+  assert.deepEqual(k.last(), { kind: "failed", why: "It wasn't added. Try the link again." });
+  // A passkey that didn't finish.
+  const p = new AddPage({ ...(k.page as unknown as { d: ConstructorParameters<typeof AddPage>[0] }).d, stepUp: () => Promise.reject(new Error("NotAllowedError: the operation timed out")) });
+  await p.open(HASH);
+  k.tick(ARM_MS);
+  await p.add();
+  assert.deepEqual(k.last(), { kind: "failed", why: "The passkey didn't finish, so nothing was added. Try the link again." });
+  // main.ts puts no error's own text on screen.
+  const main = readFileSync(new URL("./main.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(main, /e\.message|String\(e\)/);
+});
+
+test("B06 (review): the page reads every fragment of the shared wire vectors as the core does", () => {
+  const wire = JSON.parse(readFileSync(new URL("../../../../crates/gruntas-core/tests/fixtures/add_link_wire.json", import.meta.url), "utf8")) as {
+    fragment: { valid: { name: string; fragment: string; route: string; code: string; key_hash: string }[]; invalid: { name: string; fragment: string }[] };
+  };
+  assert.ok(wire.fragment.valid.length >= 2 && wire.fragment.invalid.length >= 10);
+  for (const v of wire.fragment.valid) {
+    const f = readFragment(v.fragment);
+    assert.ok(f, v.name);
+    assert.deepEqual({ route: f.route, code: f.code.toUpperCase(), keyHash: f.keyHash }, { route: v.route, code: v.code, keyHash: v.key_hash }, v.name);
+  }
+  for (const v of wire.fragment.invalid) assert.equal(readFragment(v.fragment), null, v.name);
+});
+
+test("B06 (D9): the first add publishes this browser's approval key, from the same passkey, before anything is signed", async () => {
+  // No record yet: published as the first, before the claim and the orders.
+  const w = world();
+  await w.page.open(HASH);
+  w.tick(ARM_MS);
+  await w.page.add();
+  assert.deepEqual(w.last(), { kind: "done", name: "studio-mac" });
+  assert.equal(w.passkeys(), 1, "no second passkey for publishing");
+  assert.deepEqual(w.module.published, [{ userId: USER, seed: new Array(32).fill(9), record: null, revision: 0 }]);
+  const order = w.sent.map((r) => `${r.method} ${r.url.slice(API.length)}`);
+  const put = order.indexOf(`PUT /v1/users/${USER}/records/approvalKeys`);
+  assert.ok(put > order.indexOf(`GET /v1/users/${USER}/records/approvalKeys`) && put < order.indexOf(`POST /v1/pairing_links/${ROUTE}/claim`), order.join("\n"));
+  assert.ok(w.seeds.every(wiped), "every seed wiped");
+
+  // A record held: put into it at its revision.
+  const held = world({ keys: { sealed: "abcd", revision: 4 } });
+  await held.page.open(HASH);
+  held.tick(ARM_MS);
+  await held.page.add();
+  assert.deepEqual(held.module.published.map((p) => [p.record, p.revision]), [[[0xab, 0xcd], 4]]);
+  assert.equal(held.last().kind, "done");
+
+  // Holding this key already: nothing written.
+  const again = world({ keys: { sealed: "abcd", revision: 5 }, holdsKey: true });
+  await again.page.open(HASH);
+  again.tick(ARM_MS);
+  await again.page.add();
+  assert.equal(again.last().kind, "done");
+  assert.ok(!again.sent.some((r) => r.method === "PUT"), "the record holds it: no PUT");
+
+  // The record unreadable, or the write refused: nothing approved, claimed or sent, in one fixed sentence.
+  for (const o of [{ keys: 500 }, { keysPut: 409 }, { keys: { sealed: "zz", revision: 1 } }]) {
+    const x = world(o);
+    await x.page.open(HASH);
+    x.tick(ARM_MS);
+    await x.page.add();
+    assert.deepEqual(x.last(), { kind: "failed", why: "This browser's approval key couldn't be published, so nothing was added. Try the link again." }, JSON.stringify(o));
+    assert.equal(x.module.approved.length, 0, "nothing signed");
+    assert.ok(!x.sent.some((r) => r.url.endsWith("/claim") || r.url.endsWith("/commands")), "nothing claimed or sent");
+    assert.ok(x.seeds.every(wiped), "the seed wiped");
+  }
+});

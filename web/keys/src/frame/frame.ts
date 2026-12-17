@@ -20,7 +20,7 @@ import { admit } from "./allow.ts";
 
 /** A `MessagePort` as the frame uses one, the worker's or the dashboard's. */
 export interface Port {
-  postMessage(message: unknown): void;
+  postMessage(message: unknown, transfer?: Transferable[]): void;
   onmessage: ((event: { data: unknown }) => void) | null;
 }
 
