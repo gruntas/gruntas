@@ -158,13 +158,13 @@ fn b11_hostile_withheld_request_order_or_chain() {
 }
 
 #[test]
-#[ignore = "pending B11: a pin replayed from a removed machine, for a key since republished, or for another person pins nothing; an approvalKeys record swapped for an unpinned browser's approves nothing"]
+#[ignore = "pending B11: a pin replayed from a removed machine, for a key since republished, or for another person pins nothing; an approvalKeys record swapped for an unpinned browser's, or rolled back to a since-replaced key (held by the record's revision pin), approves nothing"]
 fn b11_hostile_pins() {
     pending("B11")
 }
 
 #[test]
-#[ignore = "pending B11: lock mode survives a daemon restart and its signer's removal, a future-dated record is refused, and a machine never handed it is the stated limit"]
+#[ignore = "pending B11: lock mode survives a daemon restart and its signer's removal, a future-dated unlock is refused, and a machine never handed it is the stated limit"]
 fn b11_hostile_lock_mode() {
     pending("B11")
 }
@@ -178,6 +178,24 @@ fn b11_hostile_stale_orders() {
 #[test]
 #[ignore = "pending B11: a claim signed by a removed or unlisted machine, or a machine's own claim for another act, acts on nothing"]
 fn b11_hostile_claims() {
+    pending("B11")
+}
+
+#[test]
+#[ignore = "pending B11: a replayed pairing request (an old one shown to the browser again) adds nothing: its act is expired or its request seen"]
+fn b11_hostile_a_replayed_request() {
+    pending("B11")
+}
+
+#[test]
+#[ignore = "pending B11: a machine's old claim replayed for a re-approval of the same request acts on nothing (the request is seen)"]
+fn b11_hostile_a_replayed_claim() {
+    pending("B11")
+}
+
+#[test]
+#[ignore = "pending B11: a forged or withheld restore blob restores no approver and opens nothing"]
+fn b11_hostile_a_forged_or_withheld_blob() {
     pending("B11")
 }
 

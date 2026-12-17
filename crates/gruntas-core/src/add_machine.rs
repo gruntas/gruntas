@@ -20,7 +20,7 @@
 //! the list and any sender but a browser on it, and `Order::open` the
 //! same, so the registry never reads the code or an approved act. The seal
 //! is to the user key: any of the person's devices could open it, and the
-//! sender it names is its word, which `accept` holds to the approver.
+//! sender it names is its word, which the rule holds to the approver.
 //!
 //! **The rule** (`accept`, D9). Not the step-up acts' rule
 //! (`approval::accept`, which wants `remote` full and a terminal pin on
@@ -41,16 +41,17 @@
 //!   `SKEW` of clock allowance;
 //! - its request is unseen here (`Seen`).
 //!
-//! `accept` records the request as seen as it takes it, and its `Accepted`
-//! is the only way to the order's code (`Order::into_code`): the caller
+//! `Opened::accept` judges an opened order by the rule (`accept`), records
+//! its request as seen, and only then hands out its code with the
+//! `pairing::Expected` built from the act it judged (`Taken`): the caller
 //! writes `Seen` durably before it answers B's hello, so a replayed order
 //! never gives a registry posing as B another guess at the code.
 //!
 //! **Pinning** (`pin`). A machine signs a pin for a browser device's
 //! approval key with its own device key, only with a witness: its own
-//! pairing of that browser (`pairing::Paired`) — the first browser when it
-//! pairs, a later one by the machine that adds it — or a person at its
-//! terminal. A terminal pin of this machine's own (`approval::Pin`,
+//! pairing of that browser (`pairing::Paired`) with the fingerprint that
+//! pairing carried — the first browser when it pairs, a later one by the
+//! machine that adds it — or a person at its terminal. A terminal pin of this machine's own (`approval::Pin`,
 //! `approvalPins`) counts as its pin. A pin from a device that is not a
 //! machine on the list counts for nothing, so a registry can withhold a
 //! pin but never plant one. A pin lasts while its browser and its machine
@@ -71,18 +72,20 @@
 //! **Lock mode** (`LockMode`). A record a machine signs with its device
 //! key, only from a person at a terminal (`AtTerminal`), that turns link
 //! approvals and passkey restore off on every machine. Each machine keeps
-//! the newest it has taken (`LockMode::newest`): a record it kept stands
-//! until a later one verifies, even once its signer leaves the list, and
-//! one dated beyond this machine's clock is refused. So a registry that
-//! withholds or rolls the record back cannot turn it off on a machine that
-//! has seen it; a machine that has never been handed it is not locked,
-//! which a withholding registry can choose.
+//! the newest it has taken (`LockMode::newest`). It fails safe: a lock
+//! signed by any machine the list ever held counts, removed or not, while
+//! turning it off takes a machine on the list now, dated no later than
+//! this machine's clock allows. So a registry that withholds or rolls the
+//! record back cannot turn it off on a machine that has seen it, and
+//! removing the machine that locked it turns nothing off; a machine never
+//! handed it is not locked, which a withholding registry can choose.
 
 use crate::approval::{self, framed, hash32, Approval, ApprovalKey, ApprovalKeys, Listed};
 use crate::device_chain::{Chain, Kind};
-use crate::e2e::{self, DeviceId, DevicePublic, Label, SigningKey, SigningPublic};
+use crate::e2e::{self, DeviceId, Label, SigningKey, SigningPublic};
 use crate::host_command;
-use crate::pairing::{Paired, PairingCode};
+use crate::pairing::{Expected, Paired, PairingCode};
+pub use crate::pairing::{key_hash, LABEL_KEYS};
 use crate::remote::Remote;
 use crate::user_key::UserKeys;
 use schemars::JsonSchema;
@@ -91,8 +94,6 @@ use zeroize::{Zeroize as _, Zeroizing};
 
 /// What an approval key signs for an add: `LABEL_ACT ‖ the act's bytes`.
 pub const LABEL_ACT: &[u8] = b"gruntas/add-machine/v1";
-/// The hash of B's keys: `SHA-256(LABEL_KEYS ‖ X25519 key ‖ Ed25519 key)`.
-pub const LABEL_KEYS: &[u8] = b"gruntas/add-machine-keys/v1";
 /// What a machine signs to claim an act.
 pub const LABEL_CLAIM: &[u8] = b"gruntas/add-machine-claim/v1";
 /// What a machine signs to pin a browser's approval key.
@@ -173,11 +174,6 @@ fn timestamp(what: &str, t: &str) -> Result<jiff::Timestamp, String> {
     Ok(at)
 }
 
-/// The hash of B's keys an act names, lowercase hex.
-pub fn key_hash(device: &DevicePublic, signing: &SigningPublic) -> String {
-    e2e::hex(&e2e::labelled_hash(LABEL_KEYS, &[device.0, signing.0].concat()))
-}
-
 impl AddMachine {
     /// The message and the expiry, or why the act is not well formed.
     fn checked(&self) -> Result<(Vec<u8>, jiff::Timestamp), String> {
@@ -232,9 +228,12 @@ fn machine<'c>(chain: &'c Chain, hex: &str) -> Option<&'c crate::device_chain::D
 
 /// Whether the machine `hex` on `chain` signed `message` (`signature` in hex).
 fn signed_by_machine(chain: &Chain, hex: &str, signature: &str, message: impl FnOnce(&DeviceId) -> Vec<u8>) -> bool {
-    let Some(m) = machine(chain, hex) else { return false };
+    machine(chain, hex).is_some_and(|m| signed_by(&m.signing, &m.id(), signature, message))
+}
+
+fn signed_by(key: &SigningPublic, id: &DeviceId, signature: &str, message: impl FnOnce(&DeviceId) -> Vec<u8>) -> bool {
     let Some(sig) = e2e::unhex(signature).filter(|s| e2e::hex(s) == signature) else { return false };
-    m.signing.verify_add_machine(&sig, &message(&m.id())).is_ok()
+    key.verify_add_machine(&sig, &message(id)).is_ok()
 }
 
 // ------------------------------------------------------------------ pins
@@ -260,20 +259,22 @@ fn pin_message(person: &str, machine: &DeviceId, device: &DeviceId, fingerprint:
 
 /// Why a machine may pin a browser's approval key.
 pub enum PinWitness<'a> {
-    /// It paired that browser itself, and the key came within that
-    /// pairing (the first browser, or a later one it adds).
-    Paired(&'a Paired),
+    /// It paired that browser itself (the first browser, or a later one it
+    /// adds), and `fingerprint` is the approval key's as that pairing's
+    /// authenticated payload carried it, never as read off the record.
+    Paired { paired: &'a Paired, fingerprint: &'a str },
     /// A person at its terminal pinned it.
     Terminal(AtTerminal),
 }
 
 /// Pins the approval key `listed` for its browser device, signed by
 /// `machine` with its device key. With a pairing as its witness, only the
-/// browser that pairing added by this machine, so a key read off the
-/// record alone is never pinned unasked.
+/// browser that pairing added by this machine, for this person, and only
+/// the key that pairing carried, so a key read off the record alone is
+/// never pinned unasked.
 pub fn pin(person: &str, machine: &DeviceId, signing: &SigningKey, listed: &Listed, witness: PinWitness<'_>) -> Result<Pin, String> {
-    if let PinWitness::Paired(p) = witness
-        && (p.binding().a_device != *machine || p.device().kind != Kind::Browser || p.device().id() != listed.device)
+    if let PinWitness::Paired { paired: p, fingerprint } = witness
+        && (p.binding().a_device != *machine || p.binding().user_id != person || p.device().kind != Kind::Browser || p.device().id() != listed.device || fingerprint != listed.fingerprint)
     {
         return Err("a machine pins only a browser it paired itself".into());
     }
@@ -394,18 +395,11 @@ impl std::fmt::Display for Refusal {
     }
 }
 
-/// An add this machine took: the approving browser, which the toast
-/// names. Only `accept` makes one.
-#[derive(Debug)]
-pub struct Accepted {
-    pub approver: Listed,
-    request: String,
-}
-
 /// `act`, approved by `approval` and sent by the browser `from`, judged by
-/// D9's rule; on success its request is recorded in `seen`, which the
-/// caller writes durably before it pairs.
-pub fn accept(m: &Machine<'_>, seen: &mut Seen, from: &DeviceId, act: &AddMachine, approval: &Approval) -> Result<Accepted, Refusal> {
+/// D9's rule; on success its request is recorded in `seen`, and the
+/// approving browser, which the toast names, returned. An opened order is
+/// judged by `Opened::accept`, which is the way to its code.
+pub fn accept(m: &Machine<'_>, seen: &mut Seen, from: &DeviceId, act: &AddMachine, approval: &Approval) -> Result<Listed, Refusal> {
     if m.lock.is_some_and(|l| l.on) {
         return Err(Refusal::Locked);
     }
@@ -422,9 +416,7 @@ pub fn accept(m: &Machine<'_>, seen: &mut Seen, from: &DeviceId, act: &AddMachin
     let key = hash32("the approval key", &approval.key).map_err(|why| Refusal::Invalid { why })?;
     let fp = approval::fingerprint(&key);
     let approver = m.pins.approvers(m.person, m.chain, m.keys).into_iter().find(|l| l.fingerprint == fp && l.device == *from).ok_or(Refusal::NotPinned)?;
-    let sig = e2e::unhex(&approval.signature).filter(|s| e2e::hex(s) == approval.signature).and_then(|s| <[u8; 64]>::try_from(s).ok());
-    let verified = sig.is_some_and(|sig| ed25519_dalek::VerifyingKey::from_bytes(&key).is_ok_and(|k| k.verify_strict(&message, &ed25519_dalek::Signature::from_bytes(&sig)).is_ok()));
-    if !verified {
+    if !approval::signed(&key, &message, &approval.signature) {
         return Err(Refusal::Invalid { why: "it signs another act, or nothing".into() });
     }
     let (now, expires) = (m.now.as_second(), expires.as_second());
@@ -435,7 +427,7 @@ pub fn accept(m: &Machine<'_>, seen: &mut Seen, from: &DeviceId, act: &AddMachin
         return Err(Refusal::Seen);
     }
     seen.record(&act.request, now);
-    Ok(Accepted { approver, request: act.request.clone() })
+    Ok(approver)
 }
 
 // ------------------------------------------------------------- the order
@@ -449,26 +441,25 @@ pub struct Order {
     code: PairingCode,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Wire<'a> {
-    act: std::borrow::Cow<'a, AddMachine>,
-    approval: std::borrow::Cow<'a, Approval>,
-    code: std::borrow::Cow<'a, str>,
+struct WireOut<'a> {
+    act: &'a AddMachine,
+    approval: &'a Approval,
+    code: &'a str,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WireIn {
+    act: AddMachine,
+    approval: Approval,
+    code: String,
 }
 
 impl Order {
     pub fn new(act: AddMachine, approval: Approval, code: PairingCode) -> Order {
         Order { act, approval, code }
-    }
-
-    /// The code, for `PairA::with_code`, once `accept` took this order's
-    /// request: the order is used up.
-    pub fn into_code(self, accepted: &Accepted) -> Result<PairingCode, String> {
-        if accepted.request != self.act.request {
-            return Err("the add taken is another request".into());
-        }
-        Ok(self.code)
     }
 
     /// Sealed by the browser device `me` to the person's devices, bound to
@@ -477,24 +468,49 @@ impl Order {
     pub fn seal(&self, id: &str, me: &DeviceId, to: &DeviceId, chain: &Chain, keys: &UserKeys) -> Result<Vec<u8>, String> {
         ends(chain, me, to)?;
         let code = std::str::from_utf8(self.code.as_bytes()).map_err(|_| "the code is not text")?;
-        let wire = Wire { act: std::borrow::Cow::Borrowed(&self.act), approval: std::borrow::Cow::Borrowed(&self.approval), code: std::borrow::Cow::Borrowed(code) };
         let mut json = Zeroizing::new(Vec::with_capacity(4096));
-        serde_json::to_writer(&mut *json, &wire).map_err(|e| e.to_string())?;
+        serde_json::to_writer(&mut *json, &WireOut { act: &self.act, approval: &self.approval, code }).map_err(|e| e.to_string())?;
         e2e::seal_to_person(keys, chain.generation(), Label::AddMachineOrder, &host_command::binding(id, me, to), &json).map_err(|e| e.0)
     }
 
     /// An order sealed to the machine `me` under `id`, said to be from
     /// `from`, opened: refused unless `from` is a browser on `chain` and
-    /// `me` a machine on it. The act is still to be judged (`accept`, with
-    /// `from`).
-    pub fn open(sealed: &[u8], id: &str, from: &DeviceId, me: &DeviceId, keys: &UserKeys, chain: &Chain) -> Result<Order, String> {
+    /// `me` a machine on it. It is still to be judged (`Opened::accept`).
+    pub fn open(sealed: &[u8], id: &str, from: &DeviceId, me: &DeviceId, keys: &UserKeys, chain: &Chain) -> Result<Opened, String> {
         ends(chain, from, me)?;
         let json = Zeroizing::new(host_command::open(sealed, host_command::MAX_SEALED, Label::AddMachineOrder, &host_command::binding(id, from, me), from, keys, chain, "add")?);
-        let wire: Wire<'_> = serde_json::from_slice(&json).map_err(|_| "the add does not read".to_string())?;
-        let mut typed = Zeroizing::new(wire.code.into_owned());
+        let WireIn { act, approval, code: mut typed } = serde_json::from_slice(&json).map_err(|_| "the add does not read".to_string())?;
         let code = PairingCode::parse(&typed).ok_or("the add's code does not read");
         typed.zeroize();
-        Ok(Order { act: wire.act.into_owned(), approval: wire.approval.into_owned(), code: code? })
+        Ok(Opened { from: *from, order: Order { act, approval, code: code? } })
+    }
+}
+
+/// An order a machine opened, and the browser it says it is from.
+#[derive(Debug)]
+pub struct Opened {
+    pub from: DeviceId,
+    pub order: Order,
+}
+
+/// An add this machine took: the approving browser, which the toast
+/// names; B's code; and what B's MAC must cover (`PairA::with_code`).
+#[derive(Debug)]
+pub struct Taken {
+    pub approver: Listed,
+    pub code: PairingCode,
+    pub expect: Expected,
+}
+
+impl Opened {
+    /// The order judged by D9's rule (`accept`) as from its sender: on
+    /// success its request is recorded in `seen`, which the caller writes
+    /// durably before it pairs, and the code is handed out with the
+    /// `Expected` built from the act judged. The only way to the code.
+    pub fn accept(self, m: &Machine<'_>, seen: &mut Seen) -> Result<Taken, Refusal> {
+        let Order { act, approval, code } = self.order;
+        let approver = accept(m, seen, &self.from, &act, &approval)?;
+        Ok(Taken { approver, code, expect: Expected { key_hash: act.key_hash, name: act.name, os: act.os } })
     }
 }
 
@@ -589,7 +605,7 @@ fn lock_message(person: &str, on: bool, machine: &DeviceId, at: &str) -> Vec<u8>
 }
 
 fn seconds(l: &LockMode) -> Option<i64> {
-    timestamp("", &l.at).ok().map(|t| t.as_second())
+    l.at.parse::<jiff::Timestamp>().ok().filter(|t| t.to_string() == l.at).map(|t| t.as_second())
 }
 
 impl LockMode {
@@ -603,20 +619,30 @@ impl LockMode {
         Ok(LockMode { on, at, machine: machine.to_string(), signature: e2e::hex(&signature) })
     }
 
-    /// Whether a machine on `chain` signed this for `person`.
+    /// Whether it counts for `person` on `chain`: a lock signed by any
+    /// machine the list ever held, removed or not, so it fails safe; an
+    /// unlock only by a machine on the list now.
     pub fn verifies(&self, person: &str, chain: &Chain) -> bool {
-        seconds(self).is_some() && signed_by_machine(chain, &self.machine, &self.signature, |m| lock_message(person, self.on, m, &self.at))
+        let message = |m: &DeviceId| lock_message(person, self.on, m, &self.at);
+        if seconds(self).is_none() {
+            return false;
+        }
+        if !self.on {
+            return signed_by_machine(chain, &self.machine, &self.signature, message);
+        }
+        let Some(id) = DeviceId::parse(&self.machine).filter(|d| d.to_string() == self.machine) else { return false };
+        chain.machine_ever(id).is_some_and(|key| signed_by(&key, &id, &self.signature, message))
     }
 
-    /// The lock this machine holds next: what it `kept` — taken before, so
-    /// it stands even once its signer leaves the list — or a record `read`
-    /// that verifies now, is dated no later than `now` allows, and is later
-    /// than the kept one (at the same time, `on` wins). A registry that
-    /// withholds or rolls the record back turns nothing off.
+    /// The lock this machine holds next: what it `kept`, or a record `read`
+    /// that counts (`verifies`) and is later than the kept one (at the same
+    /// time, `on` wins); an unlock only when dated no later than `now`
+    /// allows. A registry that withholds or rolls the record back turns
+    /// nothing off.
     pub fn newest<'a>(person: &str, chain: &Chain, now: jiff::Timestamp, kept: Option<&'a LockMode>, read: &'a [LockMode]) -> Option<&'a LockMode> {
         let rank = |l: &LockMode| seconds(l).map(|s| (s, l.on));
         let mut best = kept.filter(|k| rank(k).is_some());
-        for l in read.iter().filter(|l| l.verifies(person, chain) && seconds(l).is_some_and(|s| s <= now.as_second() + SKEW)) {
+        for l in read.iter().filter(|l| l.verifies(person, chain) && (l.on || seconds(l).is_some_and(|s| s <= now.as_second() + SKEW))) {
             if best.is_none_or(|b| rank(l) > rank(b)) {
                 best = Some(l);
             }

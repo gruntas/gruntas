@@ -88,7 +88,7 @@ impl World {
     }
 
     /// `m` judges the act from the browser, as new.
-    fn accept(&self, m: &Machine<'_>, act: &AddMachine, a: &approval::Approval) -> Result<add_machine::Accepted, Refusal> {
+    fn accept(&self, m: &Machine<'_>, act: &AddMachine, a: &approval::Approval) -> Result<Listed, Refusal> {
         add_machine::accept(m, &mut Seen::default(), &self.browser.0.id(), act, a)
     }
 }
@@ -159,7 +159,7 @@ fn b01_the_rule_takes_a_pinned_approval_and_refuses_each_clause() {
     let pins = w.pinned();
     let a = act().approve(&approver()).unwrap();
     let taken = w.accept(&w.machine(&pins, Remote::Steer, None), &act(), &a).unwrap();
-    assert_eq!((taken.approver.device, taken.approver.name.as_str()), (w.browser.0.id(), "Chrome on arch"), "the toast names the browser");
+    assert_eq!((taken.device, taken.name.as_str()), (w.browser.0.id(), "Chrome on arch"), "the toast names the browser");
     for remote in [Remote::Answer, Remote::Full] {
         assert!(w.accept(&w.machine(&pins, remote, None), &act(), &a).is_ok(), "{remote:?}");
     }
@@ -174,6 +174,16 @@ fn b01_the_rule_takes_a_pinned_approval_and_refuses_each_clause() {
     // A machine-kind request only.
     let browser_kind = AddMachine { kind: RequestKind::Browser, ..act() };
     assert_eq!(code(&w.machine(&pins, Remote::Steer, None), &browser_kind, &a), "not_a_machine");
+}
+
+/// D9: the key must be an approver's, pinned by a machine on the list, and
+/// the order's sender.
+#[test]
+fn b01_the_rule_takes_only_a_pinned_approvers_key() {
+    let w = world();
+    let pins = w.pinned();
+    let a = act().approve(&approver()).unwrap();
+    let code = |m: &Machine<'_>, act: &AddMachine, a: &approval::Approval| w.accept(m, act, a).unwrap_err().code();
     // Pinned: nothing pinned, a pin by the browser itself, a pin by a
     // device off the list, a forged pin, a pin for another person, an
     // unpublished key, a key the sender did not publish.
@@ -192,6 +202,21 @@ fn b01_the_rule_takes_a_pinned_approval_and_refuses_each_clause() {
     assert_eq!(code(&w.machine(&pins, Remote::Steer, None), &act(), &act().approve(&other).unwrap()), "approval_not_pinned", "an unpublished key");
     let r = add_machine::accept(&w.machine(&pins, Remote::Steer, None), &mut Seen::default(), &w.arch.0.id(), &act(), &a);
     assert_eq!(r.unwrap_err().code(), "approval_not_pinned", "the approver is not the sender");
+    // An approval key's publication by a browser no longer on the list.
+    let mut gone = w.record.clone();
+    gone.keys[0].device = DeviceId([0xEE; 16]).to_string();
+    let m = Machine { keys: &gone, ..w.machine(&pins, Remote::Steer, None) };
+    assert_eq!(code(&m, &act(), &a), "approval_not_pinned");
+}
+
+/// D9: a valid signature over this act, for this person, unexpired with
+/// skew, and an unseen request, which taking it records.
+#[test]
+fn b01_the_rule_takes_a_valid_unexpired_unseen_act() {
+    let w = world();
+    let pins = w.pinned();
+    let a = act().approve(&approver()).unwrap();
+    let code = |m: &Machine<'_>, act: &AddMachine, a: &approval::Approval| w.accept(m, act, a).unwrap_err().code();
     assert_eq!(code(&w.machine(&pins, Remote::Steer, None), &AddMachine { person: "u_other".into(), ..act() }, &a), "approval_invalid", "another person");
     // A valid signature, over this act.
     let mut bad = a.clone();
@@ -222,11 +247,6 @@ fn b01_the_rule_takes_a_pinned_approval_and_refuses_each_clause() {
     let mut untouched = Seen::default();
     assert!(add_machine::accept(&m, &mut untouched, &w.browser.0.id(), &act(), &bad).is_err());
     assert!(!untouched.contains(&act().request));
-    // An approval key's publication by a browser no longer on the list.
-    let mut gone = w.record.clone();
-    gone.keys[0].device = DeviceId([0xEE; 16]).to_string();
-    let m = Machine { keys: &gone, ..w.machine(&pins, Remote::Steer, None) };
-    assert_eq!(code(&m, &act(), &a), "approval_not_pinned");
 }
 
 /// D9: a terminal pin of this machine's own counts as its pin.
@@ -271,15 +291,19 @@ fn b01_the_act_travels_only_sealed_to_machines() {
         assert!(!sealed.windows(clear.len()).any(|x| x == clear), "{}", String::from_utf8_lossy(clear));
     }
     let opened = Order::open(&sealed, "cmd-1", &browser, &arch, &w.keys, &w.chain).unwrap();
-    assert_eq!(opened.act, act());
+    assert_eq!((opened.order.act.clone(), opened.from), (act(), browser));
+    // Its code only once the rule took it, with what B's MAC must cover.
     let pins = w.pinned();
-    let other_request = AddMachine { request: "rq_other".into(), ..act() };
-    let taken_other = w.accept(&w.machine(&pins, Remote::Steer, None), &other_request, &other_request.approve(&approver()).unwrap()).unwrap();
-    let opened = Order::open(&sealed, "cmd-1", &browser, &arch, &w.keys, &w.chain).unwrap();
-    assert!(opened.into_code(&taken_other).is_err(), "the code only for the request taken");
-    let taken = w.accept(&w.machine(&pins, Remote::Steer, None), &act(), &act().approve(&approver()).unwrap()).unwrap();
-    let opened = Order::open(&sealed, "cmd-1", &browser, &arch, &w.keys, &w.chain).unwrap();
-    assert_eq!(opened.into_code(&taken).unwrap().as_bytes(), b"K7QF9M3X");
+    let mut seen = Seen::default();
+    let taken = opened.accept(&w.machine(&pins, Remote::Steer, None), &mut seen).unwrap();
+    assert_eq!(taken.code.as_bytes(), b"K7QF9M3X");
+    assert_eq!(taken.expect, Expected { key_hash: act().key_hash, name: "ada-mbp".into(), os: "macOS".into() });
+    let again = Order::open(&sealed, "cmd-1", &browser, &arch, &w.keys, &w.chain).unwrap();
+    assert_eq!(again.accept(&w.machine(&pins, Remote::Steer, None), &mut seen).unwrap_err().code(), "seen", "replayed");
+    // Another act under the same request, approved by nobody: no code.
+    let junk = Order::new(AddMachine { key_hash: "ab".repeat(32), ..act() }, act().approve(&approver()).unwrap(), PairingCode::parse("K7QF9M3X").unwrap());
+    let junk = Order::open(&junk.seal("cmd-1", &browser, &arch, &w.chain, &w.keys).unwrap(), "cmd-1", &browser, &arch, &w.keys, &w.chain).unwrap();
+    assert_eq!(junk.accept(&w.machine(&pins, Remote::Steer, None), &mut Seen::default()).unwrap_err().code(), "approval_invalid");
     assert!(order().seal("cmd-1", &browser, &browser, &w.chain, &w.keys).is_err(), "never to a browser");
     assert!(order().seal("cmd-1", &w.studio.0.id(), &arch, &w.chain, &w.keys).is_err(), "never from a machine");
     assert!(order().seal("cmd-1", &browser, &DeviceId([0xEE; 16]), &w.chain, &w.keys).is_err(), "never off the list");
@@ -402,7 +426,9 @@ fn b01_lock_mode_is_set_only_at_a_terminal() {
     let later_off = set(false, 60, &w.studio, None);
     assert_eq!(newest(Some(&on), std::slice::from_ref(&later_off)), Some(later_off.clone()), "turned off at a terminal later, within the allowance");
     let far_off = set(false, 3600, &w.studio, None);
-    assert_eq!(newest(Some(&on), std::slice::from_ref(&far_off)), Some(on.clone()), "a record from the future is refused");
+    assert_eq!(newest(Some(&on), std::slice::from_ref(&far_off)), Some(on.clone()), "an unlock from the future is refused");
+    let far_on = set(true, 3600, &w.studio, None);
+    assert_eq!(newest(None, std::slice::from_ref(&far_on)), Some(far_on.clone()), "a lock from a fast clock still locks");
     let same_time_off = set(false, 0, &w.studio, None);
     assert_eq!(newest(Some(&same_time_off), std::slice::from_ref(&on)), Some(on.clone()), "a tie stays locked");
     // A machine turning it off from a slow clock still supersedes the lock it holds.
@@ -413,8 +439,12 @@ fn b01_lock_mode_is_set_only_at_a_terminal() {
     // the registry replaying an older off changes nothing.
     let held = w.chain.clone();
     let (without_arch, _) = held.batch(&w.first, vec![Change::Remove(Subject::of(w.chain.devices().iter().find(|d| d.id() == w.arch.0.id()).unwrap()))], w.studio.0.id(), &w.studio.1, T + 10).unwrap();
-    assert!(!on.verifies(PERSON, &without_arch));
+    assert!(on.verifies(PERSON, &without_arch), "a lock by a removed machine still counts");
     assert_eq!(LockMode::newest(PERSON, &without_arch, now(), Some(&on), std::slice::from_ref(&earlier_off)).cloned(), Some(on.clone()));
+    let read = [earlier_off.clone(), on.clone()];
+    assert_eq!(LockMode::newest(PERSON, &without_arch, now(), None, &read).cloned(), Some(on.clone()), "a machine that never kept it reads it locked");
+    let off_by_arch = set(false, 30, &w.arch, Some(&on));
+    assert!(!off_by_arch.verifies(PERSON, &without_arch), "a removed machine can't unlock");
 }
 
 /// D9: a pin with a pairing as its witness is made only by the machine
@@ -424,12 +454,18 @@ fn b01_a_machine_pins_only_a_browser_it_paired() {
     let w = world();
     let paired = pair_browser(&w.arch, &w.browser);
     let listed = w.listed();
-    let pin = add_machine::pin(PERSON, &w.arch.0.id(), &w.arch.1, &listed, PinWitness::Paired(&paired)).unwrap();
+    let fp = approver().fingerprint();
+    let witness = || PinWitness::Paired { paired: &paired, fingerprint: &fp };
+    let pin = add_machine::pin(PERSON, &w.arch.0.id(), &w.arch.1, &listed, witness()).unwrap();
     let pins = [pin];
     assert_eq!(Pins { signed: &pins, terminal: &[] }.approvers(PERSON, &w.chain, &w.record).len(), 1);
-    assert!(add_machine::pin(PERSON, &w.studio.0.id(), &w.studio.1, &listed, PinWitness::Paired(&paired)).is_err(), "another machine's pairing");
-    let other = Listed { device: DeviceId([0xEE; 16]), ..listed };
-    assert!(add_machine::pin(PERSON, &w.arch.0.id(), &w.arch.1, &other, PinWitness::Paired(&paired)).is_err(), "another browser");
+    assert!(add_machine::pin(PERSON, &w.studio.0.id(), &w.studio.1, &listed, witness()).is_err(), "another machine's pairing");
+    assert!(add_machine::pin("u_other", &w.arch.0.id(), &w.arch.1, &listed, witness()).is_err(), "another person's pairing");
+    let other = Listed { device: DeviceId([0xEE; 16]), ..listed.clone() };
+    assert!(add_machine::pin(PERSON, &w.arch.0.id(), &w.arch.1, &other, witness()).is_err(), "another browser");
+    let later_key = ApprovalKey::from_seed(&[5; 32]).unwrap().fingerprint();
+    let republished = Listed { fingerprint: later_key, ..listed };
+    assert!(add_machine::pin(PERSON, &w.arch.0.id(), &w.arch.1, &republished, witness()).is_err(), "a key the pairing did not carry");
 }
 
 /// The machine `a` pairs the browser `b` by today's v2 pairing.

@@ -749,6 +749,14 @@ impl Chain {
         self.held.iter().find(|(d, _)| d.id() == device).map(|(d, _)| d.signing)
     }
 
+    /// The signing key of `device` if this list has ever held it as a
+    /// machine (`Kind::Device`), removed or not: what a lock that turns
+    /// approvals off is checked against (`add_machine::LockMode`), so it
+    /// outlives its signer.
+    pub fn machine_ever(&self, device: DeviceId) -> Option<SigningPublic> {
+        self.held.iter().find(|(d, _)| d.id() == device && d.kind == Kind::Device).map(|(d, _)| d.signing)
+    }
+
     /// The signing key of `device` if it was a machine (`Kind::Device`, not
     /// a browser or the recovery device) on this list at entry `seq`: added
     /// at or before it, and not removed at or before it. What a workspace's

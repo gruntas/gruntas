@@ -313,6 +313,13 @@ pub fn verify(act: &Act, epoch: u64, from: &DeviceId, approval: &Approval, pins:
     key.verify_strict(&m, &ed25519_dalek::Signature::from_bytes(&sig)).map_err(|_| invalid("it signs another act, or the same under another epoch"))
 }
 
+/// Whether `signature`, 64 bytes in lowercase hex, is `key`'s over `m`,
+/// strictly.
+pub(crate) fn signed(key: &[u8; 32], m: &[u8], signature: &str) -> bool {
+    let Some(sig) = e2e::unhex(signature).filter(|s| e2e::hex(s) == signature).and_then(|s| <[u8; 64]>::try_from(s).ok()) else { return false };
+    ed25519_dalek::VerifyingKey::from_bytes(key).is_ok_and(|k| k.verify_strict(m, &ed25519_dalek::Signature::from_bytes(&sig)).is_ok())
+}
+
 /// The target as it judges a step-up act.
 pub struct Target<'a> {
     /// This machine's name, which a refusal names.
