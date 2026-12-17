@@ -525,6 +525,19 @@ pub struct PairA {
     a_device: DeviceId,
     /// A workspace invite's workspace and invitee; B's hello names the root.
     invite: Option<(String, String)>,
+    /// An approved add's machine (`with_code`): B's MAC'd keys, name and
+    /// OS must be these.
+    expect: Option<Expected>,
+}
+
+/// The new machine an add's act approved (`add_machine::Taken`): the hash
+/// of its keys as the link carries it (`add_link::key_hash`), its name and
+/// its OS.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Expected {
+    pub key_hash: String,
+    pub name: String,
+    pub os: String,
 }
 
 impl PairA {
@@ -538,7 +551,18 @@ impl PairA {
         if kind != PeerKind::SamePersonDevice {
             return Err(Error("a workspace invite is opened by PairA::invite".into()));
         }
-        Ok(PairA { code: PairingCode::generate(), kind, user_id, a_device, invite: None })
+        Ok(PairA { code: PairingCode::generate(), kind, user_id, a_device, invite: None, expect: None })
+    }
+
+    /// A pairing with the new machine's own code, which an approved add
+    /// brought (D7 step 5): the same SPAKE2 pairing, of a machine only,
+    /// that aborts at B's confirmation unless the keys, name and OS B's MAC
+    /// covers are `expect`'s.
+    pub fn with_code(user_id: impl Into<String>, a_device: DeviceId, code: PairingCode, expect: Expected) -> Result<PairA, Error> {
+        let mut a = PairA::new(PeerKind::SamePersonDevice, user_id, a_device)?;
+        a.code = code;
+        a.expect = Some(expect);
+        Ok(a)
     }
 
     /// A workspace invite (kind 2): the admin `inviter`'s device `a_device`
@@ -554,6 +578,7 @@ impl PairA {
             user_id: inviter.into(),
             a_device,
             invite: Some((workspace.into(), invitee.into())),
+            expect: None,
         })
     }
 
@@ -567,7 +592,7 @@ impl PairA {
         // v1 is a machine's hello; v2 names the kind it binds, a browser.
         let (b_kind, mut r) = match hello {
             [V1, HELLO, rest @ ..] => (Kind::Device, Reader(rest)),
-            [V2, HELLO, k, rest @ ..] if *k == Kind::Browser as u8 && self.invite.is_none() => (Kind::Browser, Reader(rest)),
+            [V2, HELLO, k, rest @ ..] if *k == Kind::Browser as u8 && self.invite.is_none() && self.expect.is_none() => (Kind::Browser, Reader(rest)),
             _ => return Err(failed()),
         };
         let b_device = DeviceId(r.array()?);
@@ -584,7 +609,7 @@ impl PairA {
             Spake2::<Ed25519Group>::start_a_with_rng(&Password::new(self.code.as_bytes()), &id_a, &id_b, OsRng);
         let shared = spake_key(state, &msg_b)?;
         let out = [&[version_of(b_kind)?, SPAKE_A][..], &msg_a].concat();
-        Ok((AwaitConfirm { binding, member, identities, msg_a, msg_b: msg_b.to_vec(), shared }, out))
+        Ok((AwaitConfirm { binding, member, identities, msg_a, msg_b: msg_b.to_vec(), shared, expect: self.expect }, out))
     }
 }
 
@@ -596,6 +621,7 @@ pub struct AwaitConfirm {
     msg_a: Vec<u8>,
     msg_b: Vec<u8>,
     shared: Zeroizing<Vec<u8>>,
+    expect: Option<Expected>,
 }
 
 impl AwaitConfirm {
@@ -614,6 +640,11 @@ impl AwaitConfirm {
         let keys = Keys::derive(version_of(new.kind)?, &self.shared, transcript(&self.identities, &self.msg_a, &self.msg_b, &new)?);
         keys.verify(MAC_B_CONFIRM, &[], &tag)?;
         if new.id() != self.binding.b_device {
+            return Err(failed());
+        }
+        if let Some(e) = &self.expect
+            && (crate::add_link::key_hash(&new.device, &new.signing).as_str() != e.key_hash || new.name != e.name || new.os != e.os)
+        {
             return Err(failed());
         }
         Ok(Confirmed { binding: self.binding, member: self.member, new, keys })
