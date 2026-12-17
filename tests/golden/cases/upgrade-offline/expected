@@ -4,11 +4,13 @@ stderr:
   "ok": false,
   "error": {
     "error": "not_upgradable",
-    "fix": "this build came from source (version 0.0.0-golden) — upgrade with `git pull && make install`, or `cargo install --locked --git https://github.com/gruntas/gruntas --features harness gruntas`",
-    "fix_command": null,
-    "message": "This build came from source (version 0.0.0-golden) — upgrade with `git pull && make install`, or `cargo install --locked --git https://github.com/gruntas/gruntas --features harness gruntas`",
+    "fix": "git pull && make install",
+    "fix_command": "git pull && make install",
+    "hint": "Upgrade it in its checkout",
+    "message": "This build came from source (version 0.0.0-golden)",
     "question": null,
-    "retryable": false
+    "retryable": false,
+    "why": "Or install it from git with cargo install --locked --git https://github.com/gruntas/gruntas --features harness gruntas"
   }
 }
 exit: 1

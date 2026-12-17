@@ -108,9 +108,9 @@ stderr:
   "ok": false,
   "error": {
     "error": "bad_flag",
-    "fix": "--from nope is not a source gruntas can read — one of claude|cursor|opencode|ledger|all",
+    "fix": "--from nope is not a source gruntas can read. Use one of claude|cursor|opencode|ledger|all",
     "fix_command": null,
-    "message": "--from nope is not a source gruntas can read — one of claude|cursor|opencode|ledger|all",
+    "message": "--from nope is not a source gruntas can read. Use one of claude|cursor|opencode|ledger|all",
     "question": null,
     "retryable": false
   }
@@ -123,9 +123,9 @@ stderr:
   "ok": false,
   "error": {
     "error": "bad_flag",
-    "fix": "`gruntas sessions import` needs --from <claude|cursor|opencode|ledger|all> — it says which agent's transcripts to read",
+    "fix": "gruntas sessions import needs --from <claude|cursor|opencode|ledger|all>, which says which agent's transcripts to read",
     "fix_command": null,
-    "message": "`gruntas sessions import` needs --from <claude|cursor|opencode|ledger|all> — it says which agent's transcripts to read",
+    "message": "Gruntas sessions import needs --from <claude|cursor|opencode|ledger|all>, which says which agent's transcripts to read",
     "question": null,
     "retryable": false
   }

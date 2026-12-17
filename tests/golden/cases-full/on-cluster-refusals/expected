@@ -49,9 +49,9 @@ stderr:
   "ok": false,
   "error": {
     "error": "bad_flag",
-    "fix": "`--strict` is only a flag of `gruntas -p --on`",
+    "fix": "--strict is only a flag of gruntas -p --on",
     "fix_command": null,
-    "message": "`--strict` is only a flag of `gruntas -p --on`",
+    "message": "--strict is only a flag of gruntas -p --on",
     "question": null,
     "retryable": false
   }

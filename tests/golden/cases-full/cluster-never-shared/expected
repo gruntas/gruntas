@@ -24,9 +24,9 @@ stderr:
   "ok": false,
   "error": {
     "error": "never_shared",
-    "fix": "a subscription login is never shared: Anthropic's and OpenAI's terms forbid making a personal account available to others — connect an API key to share: --method api-key --shareable",
+    "fix": "a subscription login is never shared: Anthropic's and OpenAI's terms forbid making a personal account available to others. Connect an API key to share, with --method api-key --shareable",
     "fix_command": null,
-    "message": "A subscription login is never shared: Anthropic's and OpenAI's terms forbid making a personal account available to others — connect an API key to share: --method api-key --shareable",
+    "message": "A subscription login is never shared: Anthropic's and OpenAI's terms forbid making a personal account available to others. Connect an API key to share, with --method api-key --shareable",
     "question": null,
     "retryable": false
   }

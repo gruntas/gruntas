@@ -216,7 +216,7 @@ stdout:
         "provider": "cursor",
         "turns": 2,
         "cost_usd": null,
-        "cost_display": "—",
+        "cost_display": "-",
         "time_updated_ms": <store_ms_6>,
         "time_updated_relative": "<ago>",
         "worktree": "<scratch>/work",
@@ -233,7 +233,7 @@ stdout:
         "provider": "cursor",
         "turns": 1,
         "cost_usd": null,
-        "cost_display": "—",
+        "cost_display": "-",
         "time_updated_ms": <store_ms_5>,
         "time_updated_relative": "<ago>",
         "worktree": "cursor:missing-dir-xyz",
@@ -250,7 +250,7 @@ stdout:
         "provider": "anthropic",
         "turns": 1,
         "cost_usd": null,
-        "cost_display": "—",
+        "cost_display": "-",
         "time_updated_ms": <store_ms_4>,
         "time_updated_relative": "<ago>",
         "worktree": "<scratch>/home/plain",
@@ -268,7 +268,7 @@ stdout:
         "provider": "anthropic",
         "turns": 1,
         "cost_usd": null,
-        "cost_display": "—",
+        "cost_display": "-",
         "time_updated_ms": <store_ms_3>,
         "time_updated_relative": "<ago>",
         "worktree": "<scratch>/work",
@@ -286,7 +286,7 @@ stdout:
         "provider": "anthropic",
         "turns": 4,
         "cost_usd": null,
-        "cost_display": "—",
+        "cost_display": "-",
         "time_updated_ms": <store_ms_2>,
         "time_updated_relative": "<ago>",
         "worktree": "<scratch>/work",
@@ -304,7 +304,7 @@ stdout:
         "provider": "anthropic",
         "turns": 0,
         "cost_usd": null,
-        "cost_display": "—",
+        "cost_display": "-",
         "time_updated_ms": <store_ms_1>,
         "time_updated_relative": "<ago>",
         "worktree": "<scratch>/home/.claude/projects/-home-elvinas",
@@ -324,13 +324,13 @@ stdout:
 Title                                                         Source                               Turns        Cost  Updated
 Parent session                                                opencode · gpt-5.5                 2 turns       $0.01  <ago>  #019b76dc
 Child session                                                 opencode · gpt-5.5                 1 turn      <$0.01  <ago>  #019b76dc
-<timestamp>Thursday, Sep 10, 2026, 7:41 AM (UTC+3)</times...  cursor                             2 turns           —  <ago>  #019b76dc
-<timestamp>Friday, Sep 11, 2026, 9:00 AM (UTC+3)</timesta...  cursor                             1 turn           —  <ago>  #019b76dc
-redacted prompt outside a checkout                            claude · claude-opus-5-20260401    1 turn           —  <ago>  #019b76dc
-redacted subagent task                                        claude · claude-opus-5-20260401    1 turn           —  <ago>  #019b76dc
-Redacted session title                                        claude · claude-opus-5-20260401    4 turns           —  <ago>  #019b76dc
-Redacted unused session                                       claude                             0 turns           —  <ago>  #019b76dc
-— has no price for its model
+<timestamp>Thursday, Sep 10, 2026, 7:41 AM (UTC+3)</times...  cursor                             2 turns           -  <ago>  #019b76dc
+<timestamp>Friday, Sep 11, 2026, 9:00 AM (UTC+3)</timesta...  cursor                             1 turn           -  <ago>  #019b76dc
+redacted prompt outside a checkout                            claude · claude-opus-5-20260401    1 turn           -  <ago>  #019b76dc
+redacted subagent task                                        claude · claude-opus-5-20260401    1 turn           -  <ago>  #019b76dc
+Redacted session title                                        claude · claude-opus-5-20260401    4 turns           -  <ago>  #019b76dc
+Redacted unused session                                       claude                             0 turns           -  <ago>  #019b76dc
+- has no price for its model
 exit: 0
 
 $ gruntas sessions --all
@@ -377,7 +377,7 @@ stdout:
         "provider": "cursor",
         "turns": 2,
         "cost_usd": null,
-        "cost_display": "—",
+        "cost_display": "-",
         "time_updated_ms": <store_ms_6>,
         "time_updated_relative": "<ago>",
         "worktree": "<scratch>/work",
@@ -394,7 +394,7 @@ stdout:
         "provider": "cursor",
         "turns": 1,
         "cost_usd": null,
-        "cost_display": "—",
+        "cost_display": "-",
         "time_updated_ms": <store_ms_5>,
         "time_updated_relative": "<ago>",
         "worktree": "cursor:missing-dir-xyz",
@@ -411,7 +411,7 @@ stdout:
         "provider": "anthropic",
         "turns": 1,
         "cost_usd": null,
-        "cost_display": "—",
+        "cost_display": "-",
         "time_updated_ms": <store_ms_4>,
         "time_updated_relative": "<ago>",
         "worktree": "<scratch>/home/plain",
@@ -429,7 +429,7 @@ stdout:
         "provider": "anthropic",
         "turns": 1,
         "cost_usd": null,
-        "cost_display": "—",
+        "cost_display": "-",
         "time_updated_ms": <store_ms_3>,
         "time_updated_relative": "<ago>",
         "worktree": "<scratch>/work",
@@ -447,7 +447,7 @@ stdout:
         "provider": "anthropic",
         "turns": 4,
         "cost_usd": null,
-        "cost_display": "—",
+        "cost_display": "-",
         "time_updated_ms": <store_ms_2>,
         "time_updated_relative": "<ago>",
         "worktree": "<scratch>/work",
@@ -465,7 +465,7 @@ stdout:
         "provider": "anthropic",
         "turns": 0,
         "cost_usd": null,
-        "cost_display": "—",
+        "cost_display": "-",
         "time_updated_ms": <store_ms_1>,
         "time_updated_relative": "<ago>",
         "worktree": "<scratch>/home/.claude/projects/-home-elvinas",

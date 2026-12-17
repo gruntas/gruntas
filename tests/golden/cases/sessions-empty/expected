@@ -11,7 +11,7 @@ exit: 0
 
 $ gruntas sessions --format human
 stdout:
-No sessions yet — `gruntas sessions import --from all` brings in the ones your agents keep.
+No sessions yet. gruntas sessions import --from all brings in the ones your agents keep.
 exit: 0
 
 $ gruntas sessions show nope

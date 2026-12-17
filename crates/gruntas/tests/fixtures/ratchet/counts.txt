@@ -1,4 +1,4 @@
-# Non-test string literals with an em dash or a backtick, per file: 1239 in all.
+# Non-test string literals with an em dash or a backtick, per file: 1008 in all.
 # Only ever lowered; see tests/string_ratchet.rs.
 3 gruntas-api/src/autoupgrade/mod.rs
 2 gruntas-api/src/autoupgrade/place.rs
@@ -150,29 +150,9 @@
 2 gruntas/src/cli/placed.rs
 1 gruntas/src/cli/plugin_state.rs
 14 gruntas/src/cli/project.rs
-22 gruntas/src/cli/project_share.rs
-6 gruntas/src/cli/projects.rs
-19 gruntas/src/cli/prompt.rs
-20 gruntas/src/cli/providers.rs
-32 gruntas/src/cli/recovery.rs
-1 gruntas/src/cli/relay.rs
-2 gruntas/src/cli/rename.rs
-1 gruntas/src/cli/reseal.rs
-7 gruntas/src/cli/rules.rs
 2 gruntas/src/cli/server_on.rs
-28 gruntas/src/cli/sessions.rs
 5 gruntas/src/cli/setup.rs
-2 gruntas/src/cli/spend.rs
-1 gruntas/src/cli/sync.rs
-6 gruntas/src/cli/t3.rs
-7 gruntas/src/cli/telegram.rs
-4 gruntas/src/cli/trust.rs
-24 gruntas/src/cli/upgrade.rs
-2 gruntas/src/cli/upgrade/auto.rs
-1 gruntas/src/cli/wake.rs
-7 gruntas/src/cli/way_a.rs
-25 gruntas/src/cli/workspace.rs
-15 gruntas/src/cli/worktrees.rs
+1 gruntas/src/cli/telegram.rs
 1 gruntas/src/main.rs
 4 gruntas/src/output/fix.rs
 6 gruntas/src/output/jq.rs
