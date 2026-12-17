@@ -1360,10 +1360,12 @@ fn headless_vendor_not_signed_in_is_attention() {
     assert!(said.contains("\"event\":\"attention\"") && said.contains("login:claude"), "{said}");
 }
 
-/// R-ONB-31, D17 (2): an agent in a session nobody watches, an agent known
-/// only by its marker, and a script are each refused with the line, before
-/// ssh runs or anything is installed. The same command from an attended
-/// session goes ahead (`way_a_add`).
+/// R-ONB-31, D17 (2), D13: a script is refused with the line, before ssh
+/// runs or anything is installed. An agent in a session nobody watches, or
+/// known only by its marker, is no longer refused: it goes on to the add
+/// link (`add_by_link.rs`, `b10_an_unattended_agent_gets_the_link`), here
+/// stopped at a host key never seen. The same command from an attended
+/// session adds the machine itself (`way_a_add`).
 #[test]
 fn breaker_unattended_refused() {
     use gruntas_harness::protocol::Attendance;
@@ -1382,14 +1384,12 @@ fn breaker_unattended_refused() {
             }
             _ => {}
         }
+        c.env("FAKE_SSH_UNKNOWN_HOST", "1");
         let out = c.output().unwrap();
         assert!(!out.status.success(), "{who}: {}", said(&out));
-        assert!(
-            said(&out).contains("Adding a machine needs you: run gruntas machines add studio in a terminal, or from a session you're watching."),
-            "{who}: {}",
-            said(&out)
-        );
-        assert!(!b.root.join("ssh.log").exists(), "{who}: ssh ran");
+        let refused = said(&out).contains("Adding a machine needs you: run gruntas machines add studio in a terminal, or from a session you're watching.");
+        assert_eq!(refused, who == "script", "{who}: {}", said(&out));
+        assert_eq!(b.root.join("ssh.log").exists(), who != "script", "{who}: ssh ran only for an agent");
         assert!(!b.home2.join(".local").exists(), "{who}");
     }
 }
@@ -4189,7 +4189,7 @@ fn a15_a_join_with_no_account_says_the_one_fix() {
     let out = add_over_ssh(&b, &api, "studio").output().unwrap();
     let text = said(&out);
     assert!(out.status.success(), "{text}");
-    assert_eq!(lines_from(&text, "✓ Joined", 4)[1..], ["! Not ready for work yet: no account is signed in", "→ Sign one in:", "ssh -t studio .local/bin/gruntas connect"]);
+    assert_eq!(lines_from(&text, "✓ 'studio' joined", 4)[1..], ["! Not ready for work yet: no account is signed in", "→ Sign one in:", "ssh -t studio .local/bin/gruntas connect"]);
     assert!(!text.contains("Ready for work") && !text.contains("can't fetch"), "{text}");
     let row = machine_row(&b, &api, "studio", |m| m["announced"] == true);
     assert_eq!((&row["ready"], &row["readyReason"]), (&serde_json::json!(false), &serde_json::json!("no_account")), "{row}");
@@ -4197,7 +4197,7 @@ fn a15_a_join_with_no_account_says_the_one_fix() {
     std::fs::create_dir_all(b.home2.join(".claude")).unwrap();
     std::fs::write(b.home2.join(".claude/fake-login"), "").unwrap();
     let again = add_over_ssh(&b, &api, "studio").output().unwrap();
-    assert!(again.status.success() && said(&again).contains("  ✓ Ready for work · Claude Code signed in"), "{}", said(&again));
+    assert!(again.status.success() && said(&again).contains("✓ Ready for work · Claude Code signed in"), "{}", said(&again));
 }
 
 /// An account at its usage limit takes no work; nor does a machine whose
