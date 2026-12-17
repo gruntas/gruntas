@@ -191,7 +191,7 @@ impl Contents {
     /// generation behind it, which a wrap of this browser's brings up).
     pub fn chain(&self, entries: &[SignedEntry]) -> Result<Chain, String> {
         if entries.first().map(SignedEntry::hash) != Some(self.root) {
-            return Err("device_list_reset: the device list was started over — this passkey's browser is not on it".into());
+            return Err("device_list_reset: the device list was started over, and this passkey's browser is not on it".into());
         }
         let chain = Chain::verify(entries, Some(self.head)).map_err(|e| format!("device_list_refused: {}", e.0))?;
         let me = self.device.id();
