@@ -253,7 +253,10 @@ async function inbox(k: Keys, m: Incoming, gate: InboxGate): Promise<unknown> {
 }
 
 /** The add page's request, answered. */
-async function add(k: Keys, m: Incoming, gate: AddGate): Promise<unknown> {
+/** The restore each add port opened, by its token: cancelled when the port closes (its tab went). */
+const addRestores = new Map<MessagePort, string>();
+
+async function add(k: Keys, m: Incoming, gate: AddGate, port: MessagePort): Promise<unknown> {
   switch (m.op) {
     case "status":
       return k.status();
@@ -268,7 +271,10 @@ async function add(k: Keys, m: Incoming, gate: AddGate): Promise<unknown> {
       const { credentialId, key, seed, sealed } = m;
       try {
         if (!bytes(credentialId) || credentialId.length === 0 || !bytes(seed) || seed.length !== 32 || !bytes(sealed)) bad("a restore takes the passkey's credential id and key, the approval seed and the blob");
+        // A pairing under way in another tab would lose its keys to the restore's passkey, and its code is spent.
+        if (pairings?.underWay()) throw new KeyError("refused", "a pairing is under way in another tab: finish or cancel it first");
         const { opened, token } = await k.restoreOpen(credentialId, key, (d) => d.restoreOpen(seed, sealed));
+        addRestores.set(port, token);
         return { ...opened, token };
       } finally {
         if (bytes(seed)) seed.fill(0);
@@ -276,11 +282,13 @@ async function add(k: Keys, m: Incoming, gate: AddGate): Promise<unknown> {
     }
     case "addRestoreFinish": {
       if (!Array.isArray(m.entries) || (m.wraps !== null && (typeof m.wraps !== "object" || m.wraps === undefined))) bad("a restore takes the device list's entries, and this browser's key wraps or null");
+      if (addRestores.get(port) === m.token) addRestores.delete(port);
       const state = await k.restoreFinish(m.token, (d) => d.restoreFinish(m.entries as never, m.wraps as never));
       void k.status().then((status) => broadcast({ kind: "event", event: "unlocked", status }));
       return state;
     }
     case "addRestoreCancel":
+      if (addRestores.get(port) === m.token) addRestores.delete(port);
       await k.restoreCancel(m.token);
       return null;
     default:
@@ -303,7 +311,13 @@ function serve(port: MessagePort, role: Role): void {
   if (role === "pairing") pairingPages.add(port);
   if (role === "add") {
     addPages.add(port);
-    port.addEventListener("close", () => addPages.delete(port));
+    port.addEventListener("close", () => {
+      addPages.delete(port);
+      // The tab went with a restore opened: it ends, keeping nothing.
+      const token = addRestores.get(port);
+      addRestores.delete(port);
+      if (token !== undefined) void keys.then((k) => k.restoreCancel(token)).catch(() => {});
+    });
   }
   let gate: InboxGate | null = null;
   if (role === "inbox") {
@@ -322,7 +336,7 @@ function serve(port: MessagePort, role: Role): void {
         port.postMessage(await popup(k, m));
         return;
       }
-      const result = role === "frame" ? await frame(k, m) : role === "inbox" ? await inbox(k, m, (gate ??= gateFor(k))) : role === "add" ? await add(k, m, new AddGate(k)) : await pairing(k, m);
+      const result = role === "frame" ? await frame(k, m) : role === "inbox" ? await inbox(k, m, (gate ??= gateFor(k))) : role === "add" ? await add(k, m, new AddGate(k), port) : await pairing(k, m);
       port.postMessage({ id, ok: true, op: m.op, result } as Reply);
     } catch (e) {
       port.postMessage({ id, ok: false, error: failure(e) });

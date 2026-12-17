@@ -256,6 +256,8 @@ export class AddPage {
   private restoring: boolean;
   /** The approval seed a restore's one prompt gave, for the armed click (D11); wiped when the page forgets the link. */
   private held: Uint8Array | null = null;
+  /** The token of a restore opened in the worker and not yet finished or cancelled (`restore`). */
+  private restoreToken: string | null = null;
   private wipeTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(d: Deps) {
@@ -441,7 +443,6 @@ export class AddPage {
     if (this.busy || this.ended || !this.d.restorePasskey) return;
     this.busy = true;
     let seed: Uint8Array | null = null;
-    let token: string | null = null;
     try {
       let passkey: Awaited<ReturnType<NonNullable<Deps["restorePasskey"]>>>;
       try {
@@ -457,11 +458,13 @@ export class AddPage {
       if (typeof blob !== "string" || !HEX.test(blob)) throw new Refused(NOT_RESTORED, false);
       const copy = seed.slice();
       const opened = await this.d.call<Restored & { token: string }>("addRestoreOpen", { credentialId: passkey.credentialId, key: passkey.key, seed: copy, sealed: unhex(blob) }, [copy.buffer as ArrayBuffer]);
-      token = opened.token;
+      this.restoreToken = opened.token;
       const entries = await this.list(opened.userId);
       const wraps = await this.ownWraps(opened.userId, opened.device);
+      const token = this.restoreToken;
+      if (token === null) throw new Refused(NOT_RESTORED, false);
+      this.restoreToken = null;
       await this.d.call<State>("addRestoreFinish", { token, entries, wraps });
-      token = null;
       this.userId = opened.userId;
       this.account = opened.account;
       this.approval = true;
@@ -470,6 +473,8 @@ export class AddPage {
       this.held = seed;
       seed = null;
     } catch (e) {
+      const token = this.restoreToken;
+      this.restoreToken = null;
       if (token !== null) await this.d.call("addRestoreCancel", { token }).catch(() => null);
       this.busy = false;
       this.failed(restoreRefusal(e), NOT_RESTORED);
@@ -486,6 +491,18 @@ export class AddPage {
     } else {
       this.wipeHeld();
     }
+  }
+
+  /**
+   * The page went (`pagehide`): the held seed wiped, and a restore opened
+   * and not yet finished cancelled in the worker, so the blob's keys leave
+   * its memory now rather than at its timeout.
+   */
+  abandon(): void {
+    this.wipeHeld();
+    const token = this.restoreToken;
+    this.restoreToken = null;
+    if (token !== null) void this.d.call("addRestoreCancel", { token }).catch(() => null);
   }
 
   /** The seed a restore's prompt gave, wiped: the page went away, the keys locked, or its request ended. */

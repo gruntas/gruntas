@@ -153,6 +153,6 @@ firstButton.addEventListener("click", async () => {
 });
 restoreButton.addEventListener("click", () => void page.restore(location.hash));
 // A restore's seed waits for the click in this page only while it is open.
-addEventListener("pagehide", () => page.wipeHeld());
+addEventListener("pagehide", () => page.abandon());
 
 void page.open(location.hash).catch(() => show({ kind: "failed", why: "Something went wrong. Open the link again." }));

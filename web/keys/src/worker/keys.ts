@@ -67,12 +67,18 @@ function drop(device: BrowserDevice): void {
   }
 }
 
+/** How long a restore may stay opened before it is cancelled (`Keys.restoreOpen`): the page reads two lists in that time. */
+export const RESTORE_MS = 2 * 60 * 1000;
+
 export class Keys {
   private held: Held | null = null;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private queue: Promise<unknown>;
   /** The restore under way (`restoreOpen`), by the token its page holds: only that page's `restoreFinish` or `restoreCancel` ends it. */
   private restoring: string | null = null;
+  private restoreTimer: ReturnType<typeof setTimeout> | undefined;
+  /** How long an opened restore waits for its finish before it is cancelled: its page went, or never came back. */
+  restoreTimeoutMs = RESTORE_MS;
 
   /**
    * @param makeDevice a fresh module, holding nothing.
@@ -123,7 +129,9 @@ export class Keys {
     return this.serial(async () => {
       if (!passkeyShaped(passkey, "wrapKey") || !(credentialId instanceof Uint8Array) || credentialId.length === 0) throw new KeyError("bad_request", "pairing takes the passkey's credential id and the key its PRF output derives");
       if (pairedIn(await this.store.sealed())) throw new KeyError("refused", "this browser is paired already — remove it from Settings, then pair it again");
-      this.restoring = null;
+      // A pairing's passkey replaces a restore's: that restore is over, and
+      // its late finish or cancel is refused by its token, wiping nothing.
+      this.endRestore();
       // Nothing is sealed yet: the pairing's writes are sealed to the rest key's public half.
       const enrollment = await newRestKey(passkey, credentialId);
       const wrap = await newWrapKey();
@@ -180,6 +188,8 @@ export class Keys {
       const opened = await this.use(open);
       const token = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
       this.restoring = token;
+      // An abandoned restore (its tab closed, its port gone) leaves memory.
+      this.restoreTimer = setTimeout(() => void this.restoreCancel(token), this.restoreTimeoutMs);
       return { opened, token };
     } catch (e) {
       await this.forgetUnpaired();
@@ -190,7 +200,7 @@ export class Keys {
   /** The restore `token` names, finished by `finish`, which keeps the keys; a failure leaves this browser holding nothing. */
   async restoreFinish<T>(token: unknown, finish: (device: BrowserDevice) => T): Promise<T> {
     if (this.restoring === null || token !== this.restoring) throw new KeyError("refused", "no such restore is under way");
-    this.restoring = null;
+    this.endRestore();
     try {
       return await this.use(finish);
     } catch (e) {
@@ -202,8 +212,14 @@ export class Keys {
   /** The restore `token` names, ended with nothing kept: the opened blob leaves memory. Nothing when no such restore is under way. */
   async restoreCancel(token: unknown): Promise<void> {
     if (this.restoring === null || token !== this.restoring) return;
-    this.restoring = null;
+    this.endRestore();
     await this.forgetUnpaired();
+  }
+
+  private endRestore(): void {
+    clearTimeout(this.restoreTimer);
+    this.restoreTimer = undefined;
+    this.restoring = null;
   }
 
   /** Everything forgotten, unless this browser is paired (a pairing in another tab finished meanwhile): a restore's way out never wipes a paired browser. */
@@ -297,7 +313,7 @@ export class Keys {
   }
 
   private async lockNow(): Promise<void> {
-    this.restoring = null;
+    this.endRestore();
     this.forget();
     await this.wipe();
   }

@@ -163,6 +163,11 @@ export class Pairing {
     this.d.page(e === null ? { kind: "pairing", state: "none" } : { kind: "pairing", state: "failed", error: this.d.failure(e) });
   }
 
+  /** Whether a pairing is under way here: a restore then waits (D11), as it would wipe the pairing's keys. */
+  underWay(): boolean {
+    return this.open;
+  }
+
   private end(): void {
     this.open = false;
     this.generation++;

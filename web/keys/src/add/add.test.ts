@@ -126,6 +126,7 @@ function world(o: { restore?: RestoreWorld; status?: Partial<Status>; link?: Rec
   const restoreSeeds: Uint8Array[] = [];
   const restoreCalls: { op: string; fields: Record<string, unknown> }[] = [];
   const remembered: { userId: string; account: string | null; restore: true }[] = [];
+  const hooks: { onList?: () => void } = {};
   const respond = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
   const fetcher = (async (url: string, init: RequestInit) => {
     const s: Sent = { url, method: String(init.method), headers: { ...(init.headers as Record<string, string>) }, body: (init.body as string | undefined) ?? null, referrerPolicy: init.referrerPolicy };
@@ -146,6 +147,7 @@ function world(o: { restore?: RestoreWorld; status?: Partial<Status>; link?: Rec
       if (o.claim !== undefined) return respond(typeof o.claim === "number" ? o.claim : 409, { error: { code: typeof o.claim === "string" ? o.claim : "x" } });
       return respond(200, { pairing_link: { route: ROUTE, state: "claimed" } });
     }
+    if (path.startsWith(`/v1/users/${USER}/devices`) && !path.includes("commands")) hooks.onList?.();
     if (path.startsWith(`/v1/users/${USER}/devices`) && !path.includes("commands")) {
       // `devices`: each page's status, in order; the last page says no next.
       const pages = o.devices ?? [200];
@@ -208,7 +210,7 @@ function world(o: { restore?: RestoreWorld; status?: Partial<Status>; link?: Rec
     fetch: fetcher,
     now: () => now,
   });
-  return { page, module, sent, views, seeds, restorePrompts: () => restorePrompts, restoreSeeds, restoreCalls, remembered, last: () => views.at(-1)!, cleared: () => cleared, passkeys: () => passkeys, tick: (ms: number) => void (now += ms) };
+  return { page, module, sent, views, seeds, hooks, restorePrompts: () => restorePrompts, restoreSeeds, restoreCalls, remembered, last: () => views.at(-1)!, cleared: () => cleared, passkeys: () => passkeys, tick: (ms: number) => void (now += ms) };
 }
 
 test("B07: the Mini App's scanner opens only an add link exactly as the new machine prints it", () => {
@@ -804,10 +806,23 @@ test("B09: a restore's seed is wiped when the keys lock, the page goes, or the p
     const held = (w.page as unknown as { held: Uint8Array | null }).held!;
     assert.ok(held && !wiped(held), "held for the click");
     if (end === "locked") await w.page.locked(HASH);
-    else if (end === "pagehide") w.page.wipeHeld();
+    else if (end === "pagehide") w.page.abandon();
     else w.page.cancel();
     assert.ok(wiped(held), end);
   }
+});
+
+test("B09 (review): a page that goes between a restore's open and its finish cancels it in the worker, by its token", async () => {
+  const w = world({ status: { paired: false, locked: true }, userId: null });
+  w.hooks.onList = () => w.page.abandon();
+  await w.page.restore(HASH);
+  assert.deepEqual(w.restoreCalls.map((c) => [c.op, c.fields.token]), [["addRestoreOpen", undefined], ["addRestoreCancel", "t0ken"]], "cancelled once, never finished");
+  assert.ok(w.restoreSeeds.every(wiped), "the seed wiped");
+  // Gone after its finish, there is nothing to cancel.
+  const done = world({ status: { paired: false, locked: true }, userId: null });
+  await done.page.restore(HASH);
+  done.page.abandon();
+  assert.deepEqual(done.restoreCalls.map((c) => c.op), ["addRestoreOpen", "addRestoreFinish"]);
 });
 
 test("B09: a restore that fails after the blob opened cancels it in the worker, by its token", async () => {
