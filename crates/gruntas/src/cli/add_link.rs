@@ -117,6 +117,7 @@ fn take(ctx: &Ctx) -> Option<Held> {
 /// user key, with nothing in the environment that speaks for it, and not
 /// asked for today's code flow (`--code`, `--code-stdin`).
 pub(super) fn applies(ctx: &Ctx) -> bool {
+    // B10: under lock mode setup uses the code flow; B learns it keyless only once the mailbox reports the refusal.
     if ctx.f.code || ctx.f.code_stdin || !ctx.env("GRUNTAS_TOKEN").is_empty() || super::first_run::chose_local(ctx) {
         return false;
     }
@@ -278,6 +279,7 @@ pub(super) fn hold(ctx: &mut Ctx, _held: Held, w: &mut Wait, limit: Duration, ha
             Err(_) => None,
         };
         let state = mb.as_ref().map_or("", |m| m.state.as_str());
+        // B08: `first_machine` (a brand-new account, nothing to approve the link) is read here and not yet acted on.
         if state == "claimed" && w.claimed_at == 0 {
             w.claimed_at = now_ms();
             // Kept best effort: unkept, this process still holds it.
