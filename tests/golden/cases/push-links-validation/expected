@@ -32,7 +32,7 @@ stderr:
     "fix": "gruntas help push",
     "fix_command": "gruntas help push",
     "hint": "See its flags",
-    "message": "--link-title describes the --link before it, and none was given yet — write --link <url> --link-title \"orphan\"",
+    "message": "--link-title describes the --link before it, and none was given yet. Write --link <url> --link-title \"orphan\"",
     "question": null,
     "retryable": false
   }

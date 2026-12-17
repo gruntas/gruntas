@@ -69,9 +69,10 @@ stderr:
   "ok": false,
   "error": {
     "error": "missing_argument",
-    "fix": "name the instance and say on or off: `gruntas instance share work-api on`",
-    "fix_command": null,
-    "message": "Name the instance and say on or off: `gruntas instance share work-api on`",
+    "fix": "gruntas instance share work-api on",
+    "fix_command": "gruntas instance share work-api on",
+    "hint": "Like this",
+    "message": "Name the account and say on or off",
     "question": null,
     "retryable": false
   }
