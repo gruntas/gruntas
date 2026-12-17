@@ -118,6 +118,9 @@ pub struct World {
     pub person: String,
     /// The list as the person's machines hold it, current.
     list: Arc<Mutex<(Chain, Vec<SignedEntry>, UserKey)>>,
+    /// The older generations, each wrapped under the next, as a machine
+    /// that was listed through a rotation holds them.
+    links: Arc<Mutex<Vec<Vec<u8>>>>,
     homes: Vec<PathBuf>,
 }
 
@@ -162,7 +165,7 @@ impl World {
                 home
             })
             .collect();
-        let w = World { registry, url, machines, browser, approver, person, list: Arc::new(Mutex::new((chain, entries, user))), homes };
+        let w = World { registry, url, machines, browser, approver, person, list: Arc::new(Mutex::new((chain, entries, user))), links: Arc::default(), homes };
         if pinned == Pinned::Yes {
             // Pinned at the laptop's terminal, and published to every machine.
             let (chain, keys) = w.list();
@@ -176,7 +179,11 @@ impl World {
     /// The list now, and the person's keys.
     pub fn list(&self) -> (Chain, UserKeys) {
         let l = self.list.lock().unwrap();
-        (l.0.clone(), UserKeys::new(l.2.clone(), []).unwrap())
+        (l.0.clone(), UserKeys::new(l.2.clone(), self.links.lock().unwrap().clone()).unwrap())
+    }
+
+    pub fn entries(&self) -> (Chain, Vec<SignedEntry>, UserKey) {
+        self.list.lock().unwrap().clone()
     }
 
     pub fn user(&self) -> UserKey {
@@ -203,6 +210,46 @@ impl World {
         self.publish(n, &Record { pins: Vec::new(), locks: vec![lock] }, &chain, &keys);
     }
 
+    /// The browser's approval key, published again at the next revision:
+    /// `key` in place of the one before.
+    pub fn republish(&self, key: &ApprovalKey, revision: u64) {
+        let (chain, keys) = self.list();
+        let published = approval::publish(&self.person, &self.browser.id(), &self.browser.sk(), key).unwrap();
+        let record = ApprovalKeys::default().with(published, &chain);
+        let sealed = seal_record(&record, &self.person, revision, &self.browser.id(), &self.browser.sk(), &keys, chain.generation()).unwrap();
+        Registry(&self.browser.client(&self.url)).put(RecordKind::ApprovalKeys, &sealed, revision, revision - 1).unwrap();
+    }
+
+    /// Machine `n` pins the browser's key `key` at its terminal, for
+    /// `person`, and publishes it.
+    pub fn pin(&self, n: usize, key: &ApprovalKey, person: &str) {
+        let (chain, keys) = self.list();
+        let published = approval::publish(&self.person, &self.browser.id(), &self.browser.sk(), key).unwrap();
+        let listed = ApprovalKeys::default().with(published, &chain).listed(&self.person, &chain).remove(0);
+        let pin = add_machine::pin(person, &self.machines[n].id(), &self.machines[n].sk(), &listed, PinWitness::Terminal(AtTerminal::confirm(true, true, false).unwrap())).unwrap();
+        self.publish(n, &Record { pins: vec![pin], locks: Vec::new() }, &chain, &keys);
+    }
+
+    /// `device` taken off the list by the laptop, the user key rotated, as
+    /// `gruntas machines remove` does; the person's machines hold the list
+    /// after.
+    pub fn remove(&self, device: DeviceId) {
+        let mut l = self.list.lock().unwrap();
+        let gone = l.0.devices().iter().find(|d| d.id() == device).unwrap().clone();
+        let (next, batch) = l.0.batch(&l.2, vec![Change::Remove(Subject::of(&gone))], self.machines[0].id(), &self.machines[0].sk(), now()).unwrap();
+        self.machines[0].client(&self.url).append_device_list(&post_of(&batch)).unwrap();
+        let mut entries = l.1.clone();
+        entries.extend(batch.entries.iter().cloned());
+        *l = (next, entries, batch.newest.clone());
+        self.links.lock().unwrap().extend(batch.links.iter().cloned());
+    }
+
+    /// The list as it was after its first `n` entries: what a registry
+    /// rolling it back serves.
+    pub fn rolled_back(&self, n: usize) -> Chain {
+        Chain::verify(&self.list.lock().unwrap().1[..n], None).unwrap()
+    }
+
     pub fn set_remote(&self, n: usize, level: &str) {
         std::fs::write(self.homes[n].join(gruntas_api::home::CONFIG), format!(r#"{{"remote":"{level}"}}"#)).unwrap();
     }
@@ -219,7 +266,7 @@ impl World {
 
     /// As `host`, waiting at most `wait` on B.
     pub fn host_waiting(&self, n: usize, wait: Duration) -> Arc<Introductions> {
-        let (url, list, key) = (self.url.clone(), self.list.clone(), self.machines[n].key.clone());
+        let (url, list, key, links) = (self.url.clone(), self.list.clone(), self.machines[n].key.clone(), self.links.clone());
         let (device, signing) = (self.machines[n].device, self.machines[n].signing);
         let build = move || {
             let (chain, entries, user) = list.lock().unwrap().clone();
@@ -233,7 +280,7 @@ impl World {
             });
             Ok(Introducer {
                 api: Arc::new(Client::new(&url, &key).signed_by(DeviceSigner::new(id, SigningKey::from_secret(&signing).unwrap()).shared())),
-                keys: UserKeys::new(user, []).unwrap(),
+                keys: UserKeys::new(user, links.lock().unwrap().clone()).unwrap(),
                 chain,
                 entries,
                 device: id,

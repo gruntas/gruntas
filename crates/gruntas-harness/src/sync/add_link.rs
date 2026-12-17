@@ -237,7 +237,7 @@ impl Introductions {
             Ok(k) => k,
             Err(e) => return Outcome::Retry(e),
         };
-        match read_record(&i.api, &person, &i.keys, &i.chain) {
+        match read_record(&i.api, &person, &i.keys) {
             Ok(r) => {
                 kept.record.merge(&r.verified(&person, &i.chain));
             }
@@ -376,27 +376,30 @@ fn approval_keys(i: &Introducer, person: &str, kept: &mut Kept) -> Result<Approv
     Ok(opened.record)
 }
 
-fn open_at<'a>(person: &'a str, keys: &'a UserKeys, chain: &'a Chain) -> OpenRecord<'a> {
-    OpenRecord { person, keys, chain, seen: None, pins: &[], epoch: 0, attributed: false, floors: gruntas_client::assistant::attributed::Floors::NONE }
-}
-
 /// The `approver_pins` record as the registry serves it, and its revision:
 /// none is empty. Its entries are not yet held to the list
-/// (`Record::verified`).
-fn read_stored(api: &gruntas_api::Client, person: &str, keys: &UserKeys, chain: &Chain) -> Result<(Record, u64), String> {
+/// (`Record::verified`), so its writer is not either: a record last
+/// written by a machine since removed still gives what verifies. One that
+/// does not open (sealed under a generation this machine no longer holds,
+/// or not the person's) is taken as withheld: nothing new is read from it,
+/// and the next `publish` writes the record afresh over it.
+fn read_stored(api: &gruntas_api::Client, person: &str, keys: &UserKeys) -> Result<(Record, u64), String> {
     match Registry(api).get(RecordKind::ApproverPins, 0) {
-        Ok(Fetched::Record(row)) => {
-            let opened = open_record::<Record>(&row.sealed, &open_at(person, keys, chain)).map_err(|e| format!("the approver pins are refused: {e}"))?;
-            Ok((opened.record, row.revision))
-        }
+        Ok(Fetched::Record(row)) => match Record::open(&row.sealed, person, keys) {
+            Ok(record) => Ok((record, row.revision)),
+            Err(e) => {
+                eprintln!("gruntas: the approver pins the registry serves do not open here ({e}); the ones read before still count");
+                Ok((Record::default(), row.revision))
+            }
+        },
         Ok(_) => Ok((Record::default(), 0)),
         Err(e) => Err(format!("the approver pins could not be read: {}", e.message)),
     }
 }
 
 /// The `approver_pins` record as the registry serves it.
-pub fn read_record(api: &gruntas_api::Client, person: &str, keys: &UserKeys, chain: &Chain) -> Result<Record, String> {
-    read_stored(api, person, keys, chain).map(|(r, _)| r)
+pub fn read_record(api: &gruntas_api::Client, person: &str, keys: &UserKeys) -> Result<Record, String> {
+    read_stored(api, person, keys).map(|(r, _)| r)
 }
 
 /// This device's word, what `publish` writes with.
@@ -415,7 +418,7 @@ pub struct Writer<'a> {
 /// more when another write landed first.
 pub fn publish(w: &Writer<'_>, add: &Record) -> Result<(), String> {
     for _ in 0..2 {
-        let (stored, revision) = read_stored(w.api, w.person, w.keys, w.chain)?;
+        let (stored, revision) = read_stored(w.api, w.person, w.keys)?;
         let mut record = stored.verified(w.person, w.chain);
         if !record.merge(add) && record == stored {
             return Ok(());

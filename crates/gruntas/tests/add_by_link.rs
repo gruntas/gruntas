@@ -11,8 +11,12 @@
 #[path = "add_by_link/world.rs"]
 mod world;
 
-use gruntas_client::add_machine::AddMachine;
+use gruntas_api::sync::DeliveredCommand;
+use gruntas_client::add_machine::{AddMachine, Claim, Order};
+use gruntas_client::approval::ApprovalKey;
 use gruntas_client::device_chain::{Change, Subject};
+use gruntas_client::pairing::PairingCode;
+use gruntas_harness::sync::add_link;
 
 fn pending(ticket: &str) -> ! {
     panic!("pending {ticket}: see the ignore reason")
@@ -119,7 +123,7 @@ fn b03_two_online_machines_add_b_once() {
 fn b03_pins_travel_to_every_machine() {
     let w = world::World::new(world::Pinned::Yes);
     let (chain, keys) = w.list();
-    let record = gruntas_harness::sync::add_link::read_record(&w.machines[1].client(&w.url), &w.person, &keys, &chain).unwrap();
+    let record = gruntas_harness::sync::add_link::read_record(&w.machines[1].client(&w.url), &w.person, &keys).unwrap();
     let verified = record.verified(&w.person, &chain);
     assert_eq!(verified.pins.len(), 1);
     assert_eq!(verified.pins[0].machine, w.machines[0].id().to_string(), "the laptop's pin, read by the server");
@@ -279,34 +283,153 @@ fn b10_lock_mode_is_set_at_a_terminal_and_refuses_approvals() {
 // is added, nothing sealed opens, and each machine gives at most one guess
 // at the code.
 
+/// R-ONB2-19 (built by B03): a request the registry swapped (the browser
+/// approved another key hash, name or OS than B's MAC covers) fails at B's
+/// confirmation, and adds no device.
 #[test]
-#[ignore = "pending B11: a forged or swapped request (another key hash, name or OS than B's MAC covers) adds no device"]
 fn b11_hostile_a_forged_or_swapped_request() {
-    pending("B11")
+    let w = world::World::new(world::Pinned::Yes);
+    let host = w.host(0);
+    // The page was shown another name than B's own.
+    let b = w.new_machine("studio", "macOS");
+    let joining = b.join(&w.url);
+    let mut act = w.approve(&b);
+    act.name = "desk".into();
+    let ids = w.order(&act, &w.sign(&act), &b.code, &[0]);
+    w.deliver(0, &host);
+    assert_eq!(world::outcome_of(&host, &ids[0]), "failed");
+    assert!(joining.join().unwrap().is_err());
+    // Another machine's keys behind the request.
+    let b = w.new_machine("studio", "macOS");
+    let joining = b.join(&w.url);
+    let mut act = w.approve(&b);
+    act.key_hash = w.new_machine("other", "macOS").key_hash();
+    let ids = w.order(&act, &w.sign(&act), &b.code, &[0]);
+    w.deliver(0, &host);
+    assert_eq!(world::outcome_of(&host, &ids[0]), "failed");
+    assert!(joining.join().unwrap().is_err());
+    assert_eq!(w.listed().len(), 3, "no device added: {:?}", w.listed());
 }
 
+/// R-ONB2-19 (built by B03): an approval or order replayed, to the same
+/// machine or another, adds no second device.
 #[test]
-#[ignore = "pending B11: a replayed approval or order (same request, again or to another machine) adds no second device"]
 fn b11_hostile_a_replayed_approval() {
-    pending("B11")
+    let w = world::World::new(world::Pinned::Yes);
+    w.stand_in("POST", "/_pairing_links/hostile?split_claims=1");
+    let host = w.host(0);
+    let b = w.new_machine("studio", "macOS");
+    let joining = b.join(&w.url);
+    let act = w.approve(&b);
+    let approval = w.sign(&act);
+    w.order(&act, &approval, &b.code, &[0]);
+    w.deliver(0, &host);
+    assert_eq!(world::outcome(&host), "added");
+    joining.join().unwrap().unwrap();
+    // The same order replayed to the machine, restarted.
+    let again = w.host(0);
+    w.deliver(0, &again);
+    assert_eq!(world::outcome(&again), "seen");
+    // The same approval to the other machine, which a hostile registry
+    // tells its claim is the one kept: its pairing is never opened.
+    let other = w.host(1);
+    let ids = w.order(&act, &approval, &b.code, &[1]);
+    w.deliver(1, &other);
+    assert_eq!(world::outcome_of(&other, &ids[0]), "failed");
+    assert_eq!(w.listed().iter().filter(|(id, _)| *id == b.id()).count(), 1, "one device");
 }
 
+/// R-ONB2-19 (built by B03): a withheld approval or claim adds nothing; a
+/// lock-mode record withheld after a machine took it, or a rolled-back
+/// record without it, never turns lock mode off there.
 #[test]
-#[ignore = "pending B11: a withheld approval, claim or lock-mode record adds nothing and never turns lock mode off"]
 fn b11_hostile_withheld_records() {
-    pending("B11")
+    let w = world::World::new(world::Pinned::Yes);
+    let host = w.host(0);
+    // The claim withheld: the request is not routed to the person.
+    let b = w.new_machine("studio", "macOS");
+    let act = AddMachine { request: b.route.clone(), ..w.approve(&w.new_machine("x", "macOS")) };
+    let act = AddMachine { key_hash: b.key_hash(), ..act };
+    let ids = w.order(&act, &w.sign(&act), &b.code, &[0]);
+    w.deliver(0, &host);
+    assert_eq!(world::outcome_of(&host, &ids[0]), "elsewhere", "no claim kept: nothing acts");
+    assert!(b.pairing(&w.url).is_err());
+    // The approval withheld: no order, nothing happens.
+    let b = w.new_machine("desk", "macOS");
+    w.approve(&b);
+    w.deliver(0, &host);
+    assert!(b.pairing(&w.url).is_err());
+    // Lock mode: taken here, then the registry rolls the record back to
+    // a revision without it.
+    w.stand_in("POST", "/_records/hostile?act=record");
+    w.pin(1, &w.approver, &w.person.clone());
+    w.lock(1);
+    let b = w.new_machine("lab", "macOS");
+    let act = w.approve(&b);
+    let ids = w.order(&act, &w.sign(&act), &b.code, &[0]);
+    w.deliver(0, &host);
+    assert_eq!(world::outcome_of(&host, &ids[0]), "locked");
+    w.stand_in("POST", "/_records/hostile?act=serve&kind=approver_pins&index=0&revision=9");
+    let b = w.new_machine("lab", "macOS");
+    let act = w.approve(&b);
+    let ids = w.order(&act, &w.sign(&act), &b.code, &[0]);
+    w.deliver(0, &host);
+    assert_eq!(world::outcome_of(&host, &ids[0]), "locked", "lock mode outlives the record's rollback");
 }
 
+/// R-ONB2-19 (built by B03): each machine handed its own claim gives two
+/// pairings tried against one code at most, and B is added once; a forged
+/// claim is no machine's own.
 #[test]
-#[ignore = "pending B11: a forged claim, or each machine handed its own claim, adds B once"]
 fn b11_hostile_a_forged_or_split_claim() {
-    pending("B11")
+    let w = world::World::new(world::Pinned::Yes);
+    w.stand_in("POST", "/_pairing_links/hostile?split_claims=1");
+    let (a, c) = (w.host(0), w.host(1));
+    let b = w.new_machine("studio", "macOS");
+    let joining = b.join(&w.url);
+    let act = w.approve(&b);
+    w.order(&act, &w.sign(&act), &b.code, &[0, 1]);
+    std::thread::scope(|s| {
+        s.spawn(|| w.deliver(0, &a));
+        s.spawn(|| w.deliver(1, &c));
+    });
+    let mut both = [world::outcome(&a), world::outcome(&c)];
+    both.sort();
+    assert_eq!(both, ["added".to_string(), "failed".to_string()]);
+    joining.join().unwrap().unwrap();
+    assert_eq!(w.listed().iter().filter(|(id, _)| *id == b.id()).count(), 1, "added once");
+    // A claim naming the laptop, signed by the server: not the laptop's.
+    let (chain, _) = w.list();
+    let mut forged = Claim::new(&act, &w.machines[1].id(), &w.machines[1].sk()).unwrap();
+    forged.machine = w.machines[0].id().to_string();
+    assert!(!forged.is_mine(&act, &w.machines[0].id(), &chain));
 }
 
+/// R-ONB2-19 (built by B03): an order moved to another id, another
+/// machine or another person does not open, and is not taken.
 #[test]
-#[ignore = "pending B11: a sealed order moved to another id, machine or person does not open"]
 fn b11_hostile_a_moved_sealed_order() {
-    pending("B11")
+    let w = world::World::new(world::Pinned::Yes);
+    let b = w.new_machine("studio", "macOS");
+    let act = w.approve(&b);
+    let (chain, keys) = w.list();
+    let order = Order::new(act.clone(), w.sign(&act), PairingCode::parse(&b.code).unwrap());
+    let id = world::uuid();
+    let for_laptop = order.seal(&id, &w.browser.id(), &w.machines[0].id(), &chain, &keys).unwrap();
+    let laptop = w.machines[0].id();
+    let delivered = |id: &str, sealed: &[u8]| DeliveredCommand { id: id.into(), from: w.browser.id().to_string(), sealed: sealed.to_vec(), ..Default::default() };
+    assert!(add_link::is_order(&delivered(&id, &for_laptop), &laptop, &keys, &chain));
+    assert!(!add_link::is_order(&delivered(&world::uuid(), &for_laptop), &laptop, &keys, &chain), "another id");
+    assert!(!add_link::is_order(&delivered(&id, &for_laptop), &w.machines[1].id(), &keys, &chain), "another machine");
+    let other = world::World::new(world::Pinned::Yes);
+    let (their_chain, their_keys) = other.list();
+    assert!(!add_link::is_order(&delivered(&id, &for_laptop), &laptop, &their_keys, &their_chain), "another person");
+    // Through the registry: the laptop's order sent to the server.
+    let host = w.host(1);
+    w.browser.client(&w.url).send_host_command(&w.machines[1].id().to_string(), &id, &for_laptop).unwrap();
+    w.deliver(1, &host);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert!(host.add_outcomes().is_empty(), "nothing taken");
 }
 
 #[test]
@@ -321,40 +444,172 @@ fn b11_hostile_withheld_request_order_or_chain() {
     pending("B11")
 }
 
+/// R-ONB2-19 (built by B03): a pin from a machine since removed, or
+/// signed for another person, pins nothing; an approval keys record rolled
+/// back to a key since replaced is refused, and approves nothing.
 #[test]
-#[ignore = "pending B11: a pin replayed from a removed machine, for a key since republished, or for another person pins nothing; an approvalKeys record swapped for an unpinned browser's, or rolled back to a since-replaced key (held by the record's revision pin), approves nothing"]
 fn b11_hostile_pins() {
-    pending("B11")
+    // Only the server pinned the key, for another person; then for this
+    // one, and then the server is removed.
+    let w = world::World::new(world::Pinned::No);
+    w.pin(1, &w.approver, "u_someone_else");
+    let host = w.host(0);
+    let b = w.new_machine("studio", "macOS");
+    let act = w.approve(&b);
+    let ids = w.order(&act, &w.sign(&act), &b.code, &[0]);
+    w.deliver(0, &host);
+    assert_eq!(world::outcome_of(&host, &ids[0]), "approval_not_pinned", "another person's pin");
+    w.pin(1, &w.approver, &w.person.clone());
+    w.remove(w.machines[1].id());
+    let b = w.new_machine("studio", "macOS");
+    let act = w.approve(&b);
+    let ids = w.order(&act, &w.sign(&act), &b.code, &[0]);
+    w.deliver(0, &host);
+    assert_eq!(world::outcome_of(&host, &ids[0]), "approval_not_pinned", "a removed machine's pin");
+    // The key replaced; a registry serving the old record again.
+    let w = world::World::new(world::Pinned::Yes);
+    w.stand_in("POST", "/_records/hostile?act=record");
+    w.republish(&w.approver, 2);
+    let new = ApprovalKey::from_seed(&[9; 32]).unwrap();
+    w.republish(&new, 3);
+    let host = w.host(0);
+    let b = w.new_machine("studio", "macOS");
+    let act = w.approve(&b);
+    let ids = w.order(&act, &act.approve(&new).unwrap(), &b.code, &[0]);
+    w.deliver(0, &host);
+    assert_eq!(world::outcome_of(&host, &ids[0]), "approval_not_pinned", "the new key is not pinned yet");
+    // Rolled back to revision 2, the old, pinned key: refused below the
+    // revision this machine took, after a restart too.
+    w.stand_in("POST", "/_records/hostile?act=serve&kind=approvalKeys&index=0");
+    let b = w.new_machine("studio", "macOS");
+    let act = w.approve(&b);
+    let ids = w.order(&act, &w.sign(&act), &b.code, &[0]);
+    let restarted = w.host(0);
+    w.deliver(0, &restarted);
+    assert_eq!(world::outcome_of(&restarted, &ids[0]), "retry", "a rolled-back record is refused");
+    assert!(b.pairing(&w.url).is_err());
 }
 
+/// R-ONB2-19 (built by B03): lock mode a machine took survives its
+/// restart and its signer's removal, whatever the registry serves after.
+/// (Setting it at a terminal and carrying it on removal are B10's.)
 #[test]
-#[ignore = "pending B11: lock mode survives a daemon restart (Locks kept on disk) and its signer's removal (Locks::carry on removal, also by a remover the registry withheld the lock from), a removed machine's records never count, a carry taken after its unlock re-locks once (fail-safe, the stated limit), take is fed every record read so delivery order can't hold a lock, a machine whose Locks file is lost and its records withheld is the stated limit, and a machine never handed it is the stated limit"]
 fn b11_hostile_lock_mode() {
-    pending("B11")
+    let w = world::World::new(world::Pinned::Yes);
+    w.lock(1);
+    let host = w.host(0);
+    let b = w.new_machine("studio", "macOS");
+    let act = w.approve(&b);
+    let ids = w.order(&act, &w.sign(&act), &b.code, &[0]);
+    w.deliver(0, &host);
+    assert_eq!(world::outcome_of(&host, &ids[0]), "locked");
+    assert!(add_link::Kept::read(&w.adding(0).home).unwrap().locks.on(), "kept on disk");
+    // Its signer removed: its record no longer verifies, and the lock
+    // taken holds, after a restart too.
+    w.remove(w.machines[1].id());
+    let restarted = w.host(0);
+    let b = w.new_machine("studio", "macOS");
+    let act = w.approve(&b);
+    let ids = w.order(&act, &w.sign(&act), &b.code, &[0]);
+    w.deliver(0, &restarted);
+    assert_eq!(world::outcome_of(&restarted, &ids[0]), "locked");
 }
 
+/// R-ONB2-19 (built by B03): an order sealed under an older user key
+/// generation, or from a browser since removed, does not open.
 #[test]
-#[ignore = "pending B11: an order sealed under an older user-key generation, or said to be from a removed browser, does not open"]
 fn b11_hostile_stale_orders() {
-    pending("B11")
+    let w = world::World::new(world::Pinned::Yes);
+    let b = w.new_machine("studio", "macOS");
+    let act = w.approve(&b);
+    let (chain, keys) = w.list();
+    let id = world::uuid();
+    let sealed = Order::new(act.clone(), w.sign(&act), PairingCode::parse(&b.code).unwrap()).seal(&id, &w.browser.id(), &w.machines[0].id(), &chain, &keys).unwrap();
+    let d = DeliveredCommand { id: id.clone(), from: w.browser.id().to_string(), sealed, ..Default::default() };
+    assert!(add_link::is_order(&d, &w.machines[0].id(), &keys, &chain));
+    // The key rotated (the server removed): the old generation's order.
+    w.remove(w.machines[1].id());
+    let (chain, keys) = w.list();
+    assert!(!add_link::is_order(&d, &w.machines[0].id(), &keys, &chain), "an older generation");
+    // The browser removed.
+    let sealed = Order::new(act.clone(), w.sign(&act), PairingCode::parse(&b.code).unwrap()).seal(&id, &w.browser.id(), &w.machines[0].id(), &chain, &keys).unwrap();
+    w.remove(w.browser.id());
+    let (chain, keys) = w.list();
+    let d = DeliveredCommand { id, from: w.browser.id().to_string(), sealed, ..Default::default() };
+    assert!(!add_link::is_order(&d, &w.machines[0].id(), &keys, &chain), "a removed browser");
 }
 
+/// R-ONB2-19 (built by B03): a claim signed by a removed or unlisted
+/// machine, or a machine's own claim for another act, acts on nothing.
 #[test]
-#[ignore = "pending B11: a claim signed by a removed or unlisted machine, or a machine's own claim for another act, acts on nothing"]
 fn b11_hostile_claims() {
-    pending("B11")
+    let w = world::World::new(world::Pinned::Yes);
+    let b = w.new_machine("studio", "macOS");
+    let act = w.approve(&b);
+    let other = AddMachine { name: "desk".into(), ..act.clone() };
+    let (chain, _) = w.list();
+    let laptop = w.machines[0].id();
+    assert!(Claim::new(&act, &laptop, &w.machines[0].sk()).unwrap().is_mine(&act, &laptop, &chain));
+    assert!(!Claim::new(&other, &laptop, &w.machines[0].sk()).unwrap().is_mine(&act, &laptop, &chain), "its claim for another act");
+    let stranger = world::Dev::new("stranger");
+    assert!(!Claim::new(&act, &stranger.id(), &stranger.sk()).unwrap().is_mine(&act, &stranger.id(), &chain), "an unlisted machine");
+    let server = w.machines[1].id();
+    let theirs = Claim::new(&act, &server, &w.machines[1].sk()).unwrap();
+    w.remove(server);
+    let (chain, _) = w.list();
+    assert!(!theirs.is_mine(&act, &server, &chain), "a removed machine");
+    assert!(!theirs.is_mine(&act, &laptop, &chain));
 }
 
+/// R-ONB2-19 (built by B03): an old request shown to the browser again
+/// adds nothing: its act has expired, or its request is seen.
 #[test]
-#[ignore = "pending B11: a replayed pairing request (an old one shown to the browser again) adds nothing: its act is expired or its request seen"]
 fn b11_hostile_a_replayed_request() {
-    pending("B11")
+    let w = world::World::new(world::Pinned::Yes);
+    let host = w.host(0);
+    let b = w.new_machine("studio", "macOS");
+    let joining = b.join(&w.url);
+    let act = w.approve(&b);
+    w.order(&act, &w.sign(&act), &b.code, &[0]);
+    w.deliver(0, &host);
+    assert_eq!(world::outcome(&host), "added");
+    joining.join().unwrap().unwrap();
+    // Approved again, freshly: seen.
+    let again = AddMachine { expires: (jiff::Timestamp::now() + jiff::SignedDuration::from_mins(9)).to_string(), ..act.clone() };
+    let ids = w.order(&again, &w.sign(&again), &b.code, &[0]);
+    w.deliver(0, &host);
+    assert_eq!(world::outcome_of(&host, &ids[0]), "seen");
+    // Its old approval, long after: expired, at the server too.
+    let old = AddMachine { expires: (jiff::Timestamp::now() - jiff::SignedDuration::from_mins(20)).to_string(), ..act };
+    let server = w.host(1);
+    let ids = w.order(&old, &w.sign(&old), &b.code, &[1]);
+    w.deliver(1, &server);
+    assert_eq!(world::outcome_of(&server, &ids[0]), "expired");
+    assert_eq!(w.listed().iter().filter(|(id, _)| *id == b.id()).count(), 1);
 }
 
+/// R-ONB2-19 (built by B03): for a re-approval of the same request, the
+/// machine that acted finds it seen, and another, handed the old kept
+/// claim, finds it is not its own.
 #[test]
-#[ignore = "pending B11: a machine's old claim replayed for a re-approval of the same request acts on nothing (the request is seen)"]
 fn b11_hostile_a_replayed_claim() {
-    pending("B11")
+    let w = world::World::new(world::Pinned::Yes);
+    let host = w.host(0);
+    let b = w.new_machine("studio", "macOS");
+    let joining = b.join(&w.url);
+    let act = w.approve(&b);
+    w.order(&act, &w.sign(&act), &b.code, &[0]);
+    w.deliver(0, &host);
+    assert_eq!(world::outcome(&host), "added");
+    joining.join().unwrap().unwrap();
+    let again = AddMachine { expires: (jiff::Timestamp::now() + jiff::SignedDuration::from_mins(9)).to_string(), ..act };
+    let ids = w.order(&again, &w.sign(&again), &b.code, &[0, 1]);
+    let server = w.host(1);
+    w.deliver(0, &host);
+    w.deliver(1, &server);
+    assert_eq!(world::outcome_of(&host, &ids[0]), "seen");
+    assert_eq!(world::outcome_of(&server, &ids[1]), "elsewhere", "the laptop's old claim is not the server's");
+    assert_eq!(w.listed().iter().filter(|(id, _)| *id == b.id()).count(), 1);
 }
 
 #[test]
@@ -363,14 +618,58 @@ fn b11_hostile_a_forged_or_withheld_blob() {
     pending("B11")
 }
 
+/// R-ONB2-19 (built by B03): a device list rolled back to before the
+/// browser was listed opens none of its orders and verifies none of the
+/// pins for it; a forged entry does not verify at all.
 #[test]
-#[ignore = "pending B11: a forged or rolled-back device list adds no device and pins no approver"]
 fn b11_hostile_a_forged_chain() {
-    pending("B11")
+    let w = world::World::new(world::Pinned::Yes);
+    let b = w.new_machine("studio", "macOS");
+    let act = w.approve(&b);
+    let (chain, keys) = w.list();
+    let id = world::uuid();
+    let sealed = Order::new(act.clone(), w.sign(&act), PairingCode::parse(&b.code).unwrap()).seal(&id, &w.browser.id(), &w.machines[0].id(), &chain, &keys).unwrap();
+    let d = DeliveredCommand { id, from: w.browser.id().to_string(), sealed, ..Default::default() };
+    let rolled = w.rolled_back(1);
+    assert!(!add_link::is_order(&d, &w.machines[0].id(), &keys, &rolled), "the browser is not on the rolled-back list");
+    let record = add_link::read_record(&w.machines[0].client(&w.url), &w.person, &keys).unwrap();
+    assert_eq!(record.verified(&w.person, &chain).pins.len(), 1);
+    assert!(record.verified(&w.person, &rolled).pins.is_empty(), "no pin for a browser the list does not hold");
+    // A forged entry: its signature broken.
+    let (_, entries, _) = w.entries();
+    let mut forged = entries.clone();
+    let last = forged.pop().unwrap();
+    let mut bytes = last.bytes.clone();
+    *bytes.last_mut().unwrap() ^= 1;
+    forged.push(gruntas_client::device_chain::SignedEntry::from_parts(bytes, &last.signatures_bytes()).unwrap());
+    assert!(gruntas_client::device_chain::Chain::verify(&forged, None).is_err());
 }
 
+/// R-ONB2-19 (built by B03): a registry posing as B gets one guess at the
+/// code from each machine: the pairing fails, the request is seen there,
+/// and no second pairing is opened for it.
 #[test]
-#[ignore = "pending B11: a registry posing as B or as A gets at most one guess at the code per machine"]
 fn b11_hostile_one_guess_per_machine() {
-    pending("B11")
+    let w = world::World::new(world::Pinned::Yes);
+    w.stand_in("POST", "/_pairing_links/hostile?split_claims=1");
+    let host = w.host(0);
+    let b = w.new_machine("studio", "macOS");
+    // The impostor answers with a guess.
+    let guess = if b.code.starts_with('K') { "7777-7777" } else { "KKKK-KKKK" };
+    let impostor = b.join_with(&w.url, guess, "studio");
+    let act = w.approve(&b);
+    w.order(&act, &w.sign(&act), &b.code, &[0, 1]);
+    w.deliver(0, &host);
+    assert_eq!(world::outcome(&host), "failed");
+    assert!(impostor.join().unwrap().is_err());
+    // Delivered again, to the laptop restarted: no second guess.
+    let restarted = w.host(0);
+    w.deliver(0, &restarted);
+    assert_eq!(world::outcome(&restarted), "seen");
+    // The server, told its claim is kept, gets no pairing of its own for
+    // the request: one per request at the registry, and one guess here.
+    let server = w.host(1);
+    w.deliver(1, &server);
+    assert_eq!(world::outcome(&server), "failed");
+    assert!(!w.listed().iter().any(|(id, _)| *id == b.id()));
 }

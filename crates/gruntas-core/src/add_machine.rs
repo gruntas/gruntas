@@ -356,6 +356,25 @@ impl Record {
         Record { pins: self.pins.iter().filter(|p| p.verifies(person, chain)).cloned().collect(), locks: self.locks.iter().filter(|l| l.verifies(person, chain)).cloned().collect() }
     }
 
+    /// The record as sealed to `person`, its writer's signature unread:
+    /// each entry is its own machine's word, held to the reader's list by
+    /// `verified`, so a record last written by a machine since removed
+    /// still gives what verifies, and nothing else.
+    pub fn open(sealed: &[u8], person: &str, keys: &UserKeys) -> Result<Record, String> {
+        use crate::assistant::{Body as _, SignedRecord, MAX_SEALED};
+        if sealed.len() > MAX_SEALED {
+            return Err(format!("the approver pins are over {MAX_SEALED} bytes"));
+        }
+        let plain = Zeroizing::new(e2e::open_from_person(sealed, Label::ApproverPins, person.as_bytes(), keys).map_err(|e| e.0)?);
+        let signed: SignedRecord = serde_json::from_slice(&plain).map_err(|_| "the approver pins do not read".to_string())?;
+        if signed.kind != crate::assistant::RecordKind::ApproverPins || signed.person != person {
+            return Err("it is another record than this person's approver pins".into());
+        }
+        let record: Record = serde_json::from_str(&signed.body).map_err(|_| "the approver pins do not read".to_string())?;
+        record.check().map_err(|e| e.to_string())?;
+        Ok(record)
+    }
+
     /// `other`'s entries this lacks, added. Whether any was.
     pub fn merge(&mut self, other: &Record) -> bool {
         let before = (self.pins.len(), self.locks.len());
