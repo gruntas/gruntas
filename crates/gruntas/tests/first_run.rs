@@ -490,7 +490,7 @@ fn signed_in_owing(name: &str, api: &str) -> Sandbox {
 /// What the new machine says while the laptop shows its code (R-ONB-12).
 const SHOWING: &str = "→ laptop is showing a code for this machine. Look for its notification, or run gruntas machines there.";
 /// The same, as setup says it off a terminal.
-const SHOWING_OFF: &str = "→ Pipe in the code laptop shows in its notification:";
+const SHOWING_OFF: &str = "→ Pipe in the code 'laptop' shows in its notification:";
 
 /// An account that already has machines is not given a device list of its
 /// own: this machine asks the others for a pairing (R-EASE-5, D6), the
@@ -2339,7 +2339,7 @@ fn way_b_one_code() {
     let said = String::from_utf8_lossy(&out.stdout);
     assert_eq!(out.status.code(), Some(3), "{said}{}", String::from_utf8_lossy(&out.stderr));
     assert!(said.contains(SHOWING_OFF), "{said}");
-    assert!(said.contains("→ Pipe in the code laptop shows in its notification:\n    gruntas setup --code-stdin\nAgent: ask the person for the code, then pipe it to the command above"), "{said}");
+    assert!(said.contains("→ Pipe in the code 'laptop' shows in its notification:\n    gruntas setup --code-stdin\nAgent: ask the person for the code, then pipe it to the command above"), "{said}");
     let mut stages = Vec::new();
     let (_, code) = laptop.code(None, &mut stages);
     assert!(!said.contains(&code) && !String::from_utf8_lossy(&out.stderr).contains(&code), "the new machine never shows the code");

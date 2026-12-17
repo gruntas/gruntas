@@ -765,7 +765,7 @@ fn join_with(ctx: &mut Ctx, client: Client, offers: bool, piped: Option<PairingC
     let summary = format!("Joined as '{name}'. It syncs in every workspace you're in.");
     if ctx.format == Format::Human {
         // The name alone, so the line keeps to 72 columns for any name.
-        let _ = writeln!(ctx.io.stdout, "{} Joined as '{name}'", crate::output::ui::Glyph::Ok.paint(ctx.colour));
+        let _ = writeln!(ctx.io.stdout, "{} Joined as '{}'", crate::output::ui::Glyph::Ok.paint(ctx.colour), gruntas_client::board::sanitise(&name, 56));
     }
     if !offers {
         say_ready(ctx, &name, &from, began);

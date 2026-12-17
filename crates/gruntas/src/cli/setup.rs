@@ -251,7 +251,7 @@ fn say(state: State) -> Words {
         // A hostname that is no single safe word is no command to run.
         State::NeedsMachineOnline => {
             let host = super::machine::host_name();
-            let safe = (1..=40).contains(&host.len()) && host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+            let safe = (1..=40).contains(&host.len()) && host.starts_with(|c: char| c.is_ascii_alphanumeric()) && host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
             Words {
                 also: safe.then(|| ("Or, on a machine that can reach this one".into(), format!("gruntas machines add {host}"))),
                 ..Words::new(None, "None of your machines is online. Wake one, then", "gruntas setup", "")
@@ -295,7 +295,7 @@ fn join_off_terminal(ctx: &mut Ctx) -> (State, Option<Words>) {
         // Where the code is goes in the `→` line, the one an agent shows.
         Ok(OffTerminal::Showing(from)) => {
             let from = gruntas_client::board::sanitise(&from, 20);
-            let label = format!("Pipe in the code {from} shows in its notification");
+            let label = format!("Pipe in the code '{from}' shows in its notification");
             let words = Words::new(None, &label, "gruntas setup --code-stdin", "ask the person for the code, then pipe it to the command above");
             (State::NeedsCode, Some(words))
         }
@@ -592,7 +592,8 @@ fn sign_in_step(ctx: &mut Ctx, person: bool) -> SignIn {
             None => match auth::start_authorization_within(ctx, LoginAction::Login, (!person).then_some(OPEN_LIMIT)).and_then(|(_, a, _)| checked(&a, client.insecure()).map(|()| a)) {
                 Ok(a) => a,
                 Err(e) => {
-                    first_run::warn_then(ctx, &format!("Could not open a sign-in: {}", e.fix()), "To try again", "gruntas setup");
+                    // Setup's closing words carry the next action.
+                    ctx.warn(&format!("Could not open a sign-in: {}", e.fix()));
                     return SignIn::Failed;
                 }
             },
@@ -639,7 +640,7 @@ fn sign_in_step(ctx: &mut Ctx, person: bool) -> SignIn {
                         SignIn::Done
                     }
                     Err(e) => {
-                        first_run::warn_then(ctx, &format!("Could not sign in: {}", e.fix()), "To try again", "gruntas setup");
+                        ctx.warn(&format!("Could not sign in: {}", e.fix()));
                         SignIn::Failed
                     }
                 };
