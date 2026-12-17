@@ -196,6 +196,21 @@
       "response": { "status": 204 }
     }
   },
+  "adding_machine": {
+    "rule": "Every call the adding machine (A, B03: gruntas-harness's sync/add_link.rs) makes for an add, in order. Each names this fixture's endpoint, or the wire it already speaks (`today`), whose rules hold unchanged. The order reaches A sealed (gruntas_core::add_machine::Order) as a host command on A's presence refresh, which the registry delivers until it is answered; A answers it once it has ended it (added, elsewhere, failed, or refused as seen, expired or invalid), and not while another machine or a later refresh may still take it. Nothing A sends carries the code or the act in the clear.",
+    "calls": [
+      { "step": "the order, delivered", "today": "PUT /v1/key/device/presence (its `commands`): host command `addMachine`, sealed by the browser" },
+      { "step": "the approval keys and the approver pins, read on the presence refresh and when judging", "today": "GET /v1/users/<user id>/records/approvalKeys and …/records/approver_pins (person records, signed-record.schema.json)" },
+      { "step": "the claim", "endpoint": "machine_claim" },
+      { "step": "the request read, for B's sign-in", "endpoint": "fetch_claimed" },
+      { "step": "the pairing opened for the route", "endpoint": "pairing_open_link" },
+      { "step": "A's own steps (answer, reply), its reads and its end", "today": "PUT/GET/DELETE /v1/users/<user id>/pairing (pairing_step), B's steps coming by mailbox_step" },
+      { "step": "B signed on", "today": "POST /v1/users/<user id>/devices" },
+      { "step": "B's keyless sign-in approved for B's device alone", "today": "OC01: POST /v1/cli/authorizations/approval, naming B's device" },
+      { "step": "the order answered", "today": "PUT /v1/key/device/commands/<id> (its answer, sealed to the browser)" },
+      { "step": "the pins and lock records it signs, published", "today": "PUT /v1/users/<user id>/records/approver_pins" }
+    ]
+  },
   "errors": [
     { "name": "invalid", "on": ["open", "blob_put", "machine_claim", "pairing_open_link", "mailbox_step"], "response": { "status": 422, "body": { "error": { "code": "invalid", "message": "Route must be 13 symbols of lowercase base32", "details": { "<field>": ["must be 13 symbols of lowercase base32"] } } } }, "rule": "`details` is keyed by the field refused: route, name, os, sign_in, credential_id, sealed, link (pairing_open_link: 13 symbols of lowercase base32), or the step's blob (mailbox_step: hex, within its cap)." },
     { "name": "route_taken", "on": ["open"], "response": { "status": 409, "body": { "error": { "code": "route_taken", "message": "another add link already uses this route — draw a new one" } } } },
