@@ -172,6 +172,20 @@ impl Outcome {
             Outcome::Retry(_) => "retry".into(),
         }
     }
+
+    /// Whether it ended here for good: added, another machine's, failed
+    /// after the request was taken, or refused for what no later delivery
+    /// changes (seen, expired, invalid, not a machine). An order refused
+    /// for this machine's settings or what it has read so far (`remote`
+    /// off, lock mode, an approver not yet pinned) is judged again when it
+    /// is delivered again, as is one that could not be judged.
+    fn ended(&self) -> bool {
+        match self {
+            Outcome::Added(_) | Outcome::Elsewhere | Outcome::Failed(_) => true,
+            Outcome::Refused(r) => matches!(r, Refusal::Seen | Refusal::Expired | Refusal::Invalid { .. } | Refusal::NotAMachine),
+            Outcome::Retry(_) => false,
+        }
+    }
 }
 
 /// Whether a delivered command is an add's order: from a browser on
@@ -210,7 +224,7 @@ impl Introductions {
                     Outcome::Failed(why) | Outcome::Retry(why) => eprintln!("gruntas: an add by link did not complete here: {why}"),
                 }
                 let mut a = this.adds_lock();
-                if !matches!(outcome, Outcome::Retry(_)) {
+                if outcome.ended() {
                     a.handled.push_back(id.clone());
                     while a.handled.len() > KEEP {
                         a.handled.pop_front();

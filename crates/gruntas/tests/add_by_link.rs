@@ -100,6 +100,30 @@ fn b03_a_forged_expired_or_unpinned_approval_does_nothing() {
     refused(&w, &b, &act, &w.sign(&act), "approval_not_pinned");
 }
 
+/// The security review: an order refused for what this machine had read so
+/// far (no pin for its approver yet) is not remembered as handled, so
+/// delivered again once the pin has travelled, the same machine, never
+/// restarted, adds B.
+#[test]
+fn b03_an_order_refused_before_its_pin_arrived_is_judged_again() {
+    let w = world::World::new(world::Pinned::No);
+    let host = w.host(0);
+    let b = w.new_machine("studio", "macOS");
+    let act = w.approve(&b);
+    w.order(&act, &w.sign(&act), &b.code, &[0]);
+    w.deliver(0, &host);
+    assert_eq!(world::outcomes(&host, 1), ["approval_not_pinned"]);
+    w.pin(1, &w.approver, &w.person.clone());
+    let joining = b.join(&w.url);
+    w.deliver(0, &host);
+    assert_eq!(world::outcomes(&host, 2), ["approval_not_pinned", "added"], "judged again");
+    joining.join().unwrap().unwrap();
+    // Ended now: delivered again, it is not taken up a third time.
+    w.deliver(0, &host);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert_eq!(host.add_outcomes().len(), 2);
+}
+
 /// D7: both machines online open the order and claim it; the registry
 /// keeps one claim, and B is added once.
 #[test]
