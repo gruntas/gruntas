@@ -655,3 +655,16 @@ fn print_new_vectors() {
     });
     println!("{}", serde_json::to_string_pretty(&v).unwrap());
 }
+
+/// B06: a writer adds to the pins kept only when they read: absent is none,
+/// and a value that doesn't read is an error, never "none" to write over.
+#[test]
+fn b06_pins_kept_that_dont_read_are_an_error_to_a_writer() {
+    use gruntas_core::add_machine::Pin;
+    assert_eq!(Pin::read_kept(None).unwrap().len(), 0);
+    assert_eq!(Pin::read_kept(Some(&serde_json::json!([]))).unwrap().len(), 0);
+    for bad in [serde_json::json!("not pins"), serde_json::json!([{ "machine": 1 }]), serde_json::json!({})] {
+        assert!(Pin::read_kept(Some(&bad)).is_err(), "{bad}");
+        assert!(Pin::read(Some(&bad)).is_empty(), "a reader counts none of them");
+    }
+}

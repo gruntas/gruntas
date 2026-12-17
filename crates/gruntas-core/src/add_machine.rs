@@ -305,6 +305,16 @@ impl Pin {
     pub fn read(value: Option<&serde_json::Value>) -> Vec<Pin> {
         value.and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default()
     }
+
+    /// The pins kept, for a writer to add one to: none when absent, and an
+    /// error when the value is there and doesn't read, so a writer never
+    /// writes one pin over pins it couldn't read.
+    pub fn read_kept(value: Option<&serde_json::Value>) -> Result<Vec<Pin>, String> {
+        match value {
+            None => Ok(Vec::new()),
+            Some(v) => serde_json::from_value(v.clone()).map_err(|e| format!("the pins kept don't read: {e}")),
+        }
+    }
 }
 
 /// The pins a machine reads: the person's machines' signed pins, and its

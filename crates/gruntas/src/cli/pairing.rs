@@ -345,7 +345,7 @@ pub(super) fn add_with(ctx: &mut Ctx, tg: Option<&Telegram>) -> Result<Added, Er
     }
     store.save_device_list(&sealed.entries).map_err(|e| fail("sync_setup_failed", e))?;
     if let Ok(paired) = &acked {
-        keep_approver_pin(ctx, &user, &device, &signing, paired);
+        keep_approver_pin(ctx, &user, &device, &signing, paired, &name);
     }
     Ok(Added { client, pairing: id, user, device: sealed.device, name, os, next: sealed.next })
 }
@@ -356,22 +356,41 @@ pub(super) fn add_with(ctx: &mut Ctx, tg: Option<&Telegram>) -> Result<Added, Er
 /// (`add_machine::SIGNED_PINS_KEY`) beside the pins kept, replacing an
 /// earlier one of that browser. Nothing for a machine, or a browser that
 /// carried no key. The pin is the browser's only way to approve an add, so
-/// a pin that can't be kept is said, and the pairing stands.
-fn keep_approver_pin(ctx: &mut Ctx, user: &str, device: &DeviceKey, signing: &SigningKey, paired: &pairing::Paired) {
+/// a pin that can't be kept is said, and the pairing stands. Pins kept that
+/// don't read are left as they are, never written over. `name` is the
+/// client's, as the list now shows it.
+fn keep_approver_pin(ctx: &mut Ctx, user: &str, device: &DeviceKey, signing: &SigningKey, paired: &pairing::Paired, name: &str) {
     use gruntas_client::add_machine::{self, Pin, PinWitness, SIGNED_PINS_KEY};
     let (Some(fingerprint), Kind::Browser) = (paired.approval(), paired.device().kind) else { return };
     let listed = gruntas_client::approval::Listed { device: paired.device().id(), name: paired.device().name.clone(), fingerprint };
     let kept = add_machine::pin(user, &device.id(), signing, &listed, PinWitness::Paired(paired)).and_then(|pin| {
         let path = crate::config::global_path().map_err(|e| e.to_string())?;
-        crate::config::edit(&path, |raw| {
-            let mut pins: Vec<Pin> = Pin::read(raw.get(SIGNED_PINS_KEY)).into_iter().filter(|p| p.device != pin.device).collect();
-            pins.push(pin);
-            raw.insert(SIGNED_PINS_KEY.into(), serde_json::to_value(pins).unwrap_or_default());
-        })
+        let mut unread = None;
+        crate::config::edit(&path, |raw| match Pin::read_kept(raw.get(SIGNED_PINS_KEY)) {
+            Ok(kept) => {
+                let mut pins: Vec<Pin> = kept.into_iter().filter(|p| p.device != pin.device).collect();
+                pins.push(pin);
+                raw.insert(SIGNED_PINS_KEY.into(), serde_json::to_value(pins).unwrap_or_default());
+            }
+            Err(e) => unread = Some(e),
+        })?;
+        unread.map_or(Ok(()), Err)
     });
     if kept.is_err() {
-        let _ = writeln!(ctx.io.stderr, "This browser can't approve new machines yet: this machine couldn't keep its key.");
+        let _ = writeln!(ctx.io.stderr, "{}", approver_unkept(ctx.colour, name).join("\n"));
     }
+}
+
+/// What `devices add` says when the client it added can't be made an
+/// approver here: the client's name, why, and the one way on, which is to
+/// add it again (removed first: a client paired once can't pair again).
+fn approver_unkept(colour: bool, name: &str) -> Vec<String> {
+    use crate::output::ui::{hint_lines, wrap};
+    let quoted = format!("'{}'", gruntas_client::board::sanitise(name, 56));
+    let mut lines = wrap(&format!("{quoted} can't approve new machines yet"), 72, &format!("{} ", Glyph::Warn.paint(colour)), "  ");
+    lines.extend(wrap("This machine couldn't save its approval key.", 72, "  ", "  "));
+    lines.extend(hint_lines(colour, "To add it again, remove it first", &remove_command(name)));
+    lines
 }
 
 /// What a listed machine adds another with: its keys, its keyed and
@@ -1221,6 +1240,22 @@ mod tests {
         // Alone on the list, nothing needs upgrading.
         let (alone, _) = Chain::start(laptop.clone(), &lk, None, 1_000).unwrap();
         assert!(!browser_warning(false, &alone, laptop.id()).join("\n").contains("must run"));
+    }
+
+    /// B06: a client that can't be made an approver here is said in the
+    /// CLI language: `!`, its name, why, and one next action.
+    #[test]
+    fn b06_a_client_that_cant_approve_is_said_with_one_way_on() {
+        let said = approver_unkept(false, "Chrome on Linux");
+        assert_eq!(
+            said,
+            ["! 'Chrome on Linux' can't approve new machines yet", "  This machine couldn't save its approval key.", "→ To add it again, remove it first:", "    gruntas machines remove 'Chrome on Linux'"]
+        );
+        assert!(approver_unkept(true, "x").concat().contains("\x1b["), "the glyph is painted");
+        // The longest name a client has (64 bytes): every line but the command, alone on its own, within 72 columns.
+        let long = approver_unkept(false, &"Chrome on a computer with a very long name, longer than most do ".chars().take(64).collect::<String>());
+        assert!(long.iter().filter(|l| !l.starts_with("    gruntas")).all(|l| l.chars().count() <= 72) && long.iter().filter(|l| l.starts_with('→')).count() == 1, "{long:?}");
+        assert!(!said.concat().to_lowercase().contains("browser") && !said.concat().contains("pairing"), "the CLI's words");
     }
 
     /// A peer's name in a command is one shell word, whatever it holds.

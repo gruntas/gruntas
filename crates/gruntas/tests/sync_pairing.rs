@@ -585,6 +585,36 @@ fn b06_the_machine_pairing_a_browser_pins_the_approval_key_its_pairing_carried()
     let _ = std::fs::remove_dir_all(&r);
 }
 
+/// B06: a pin this machine can't keep is said in the CLI language (`!`,
+/// the client's name, why, one next action), and the pairing stands; pins
+/// kept that don't read are never written over.
+#[test]
+fn b06_a_pin_that_cant_be_kept_is_said_and_the_pairing_stands() {
+    let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), gruntas_devregistry::Config::default()).unwrap();
+    let api = format!("{}/v1", registry.url());
+    let r = root("approver-pin-unkept");
+    let laptop = r.join("laptop");
+    set_up(&laptop, &api);
+    let config = laptop.join(".gruntas").join("config.json");
+    let fp = [0x5Au8; 16];
+    // Unwritable: the config is a directory holding a file, which neither
+    // reads as a config nor is replaced by one.
+    let _ = std::fs::remove_file(&config);
+    std::fs::create_dir_all(config.join("held")).unwrap();
+    let (_, said, browser, _) = pair_browser_carrying(&laptop, &api, "Chrome on Linux", "Linux", Some(fp));
+    let warned = "! 'Chrome on Linux' can't approve new machines yet\n  This machine couldn't save its approval key.\n→ To add it again, remove it first:\n    gruntas machines remove 'Chrome on Linux'";
+    assert!(said.contains(warned), "{said}");
+    assert!(served(&api).devices().iter().any(|d| d.id() == browser && d.kind == Kind::Browser), "the pairing stands: {said}");
+    std::fs::remove_dir_all(&config).unwrap();
+    // Pins kept that don't read: said the same, and left as they are.
+    std::fs::write(&config, r#"{"approverPins": "not pins"}"#).unwrap();
+    let (_, said, _, _) = pair_browser_carrying(&laptop, &api, "Firefox on Linux", "Linux", Some(fp));
+    assert!(said.contains("! 'Firefox on Linux' can't approve new machines yet"), "{said}");
+    let raw: serde_json::Value = serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
+    assert_eq!(raw["approverPins"], "not pins", "not written over: {raw}");
+    let _ = std::fs::remove_dir_all(&r);
+}
+
 /// BC02: a browser pairs by v2 against `devices add`, which asks about "the
 /// browser", records it as kind `browser` signed by this machine, and
 /// `devices list` shows it so.
