@@ -1493,7 +1493,7 @@ fn teammate_code_on_every_admin_machine() {
     assert!(out.status.success(), "{}", said(&out));
     stop.store(true, std::sync::atomic::Ordering::SeqCst);
     host.join().unwrap();
-    assert_eq!(desk.notifications(), [line.clone()], "once");
+    assert_eq!(desk.notifications(), std::slice::from_ref(&line), "once");
 }
 
 /// A person's first machine, set up as `gruntas sync init` does, under
