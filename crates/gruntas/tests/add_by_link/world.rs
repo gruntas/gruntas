@@ -79,6 +79,13 @@ impl Dev {
         Dev { device: *DeviceKey::generate().secret_bytes(), signing: *SigningKey::generate().secret_bytes(), key: format!("{TOKEN}#{tag}") }
     }
 
+    /// The keys the keystore in gruntas's `home` keeps, made there, as a
+    /// real `gruntas` run there signs with them.
+    fn kept(tag: &str, home: &std::path::Path) -> Dev {
+        let store = Keystore::new(home);
+        Dev { device: *store.device_key().unwrap().secret_bytes(), signing: *store.signing_key().unwrap().secret_bytes(), key: format!("{TOKEN}#{tag}") }
+    }
+
     pub fn dk(&self) -> DeviceKey {
         DeviceKey::from_secret(&self.device).unwrap()
     }
@@ -140,7 +147,18 @@ impl World {
     pub fn new(pinned: Pinned) -> World {
         let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), gruntas_devregistry::Config::default()).unwrap();
         let url = format!("{}/v1", registry.url());
-        let machines = vec![Dev::new("laptop"), Dev::new("server")];
+        // Each machine's gruntas home, `<root>/<n>/.gruntas`, whose
+        // keystore holds its keys, so a real `gruntas` (HOME `<root>/<n>`)
+        // runs as that machine (`gruntas`).
+        let homes: Vec<PathBuf> = (0..2)
+            .map(|n| {
+                let home = std::env::temp_dir().join(format!("gruntas-add-by-link-{}-{n}-{}", std::process::id(), hex(&gruntas_client::e2e::random::<8>()))).join(".gruntas");
+                std::fs::create_dir_all(home.join("sessions")).unwrap();
+                std::fs::write(home.join(gruntas_api::home::CONFIG), r#"{"remote":"steer"}"#).unwrap();
+                home
+            })
+            .collect();
+        let machines = vec![Dev::kept("laptop", &homes[0]), Dev::kept("server", &homes[1])];
         let browser = Dev::new("browser");
         let (chain, start) = Chain::start(machines[0].subject(Kind::Device, "laptop"), &machines[0].sk(), None, T0).unwrap();
         let user = start.newest.clone();
@@ -160,14 +178,6 @@ impl World {
         let record = ApprovalKeys::default().with(published, &chain);
         let sealed = seal_record(&record, &person, 1, &browser.id(), &browser.sk(), &keys, chain.generation()).unwrap();
         Registry(&browser.client(&url)).put(RecordKind::ApprovalKeys, &sealed, 1, 0).unwrap();
-        let homes: Vec<PathBuf> = (0..2)
-            .map(|n| {
-                let home = std::env::temp_dir().join(format!("gruntas-add-by-link-{}-{n}-{}", std::process::id(), hex(&gruntas_client::e2e::random::<8>())));
-                std::fs::create_dir_all(home.join("sessions")).unwrap();
-                std::fs::write(home.join(gruntas_api::home::CONFIG), r#"{"remote":"steer"}"#).unwrap();
-                home
-            })
-            .collect();
         let w = World { registry, url, machines, browser, approver, person, list: Arc::new(Mutex::new((chain, entries, user))), links: Arc::default(), homes, delivered: Mutex::new(vec![Vec::new(), Vec::new()]) };
         if pinned == Pinned::Yes {
             // Pinned at the laptop's terminal, and published to every machine.
@@ -396,6 +406,120 @@ impl World {
             .collect()
     }
 
+    /// A browser calling itself `name` paired by the code a real `gruntas
+    /// machines add` on machine `n` shows, the person's yes typed
+    /// (`GRUNTAS_TEST_ANSWERS=y`), its pairing carrying the fingerprint of
+    /// `approver`, its approval key: the browser, listed, and what the
+    /// machine said. The person's machines hold the list after.
+    pub fn pair_browser(&self, n: usize, tag: &str, name: &str, approver: &ApprovalKey) -> (Dev, String) {
+        use std::io::BufRead;
+        let store = Keystore::new(&self.homes[n]);
+        {
+            let l = self.list.lock().unwrap();
+            store.save_user_keys(&UserKeys::new(l.2.clone(), self.links.lock().unwrap().clone()).unwrap()).unwrap();
+            store.save_device_list(&l.1).unwrap();
+        }
+        let home = self.homes[n].parent().unwrap();
+        let mut a = std::process::Command::new(env!("CARGO_BIN_EXE_gruntas"))
+            .args(["machines", "add"])
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", home)
+            .env("GRUNTAS_NO_UPDATE_CHECK", "1")
+            .env("GRUNTAS_API_URL", &self.url)
+            .env("GRUNTAS_TOKEN", &self.machines[n].key)
+            .env("GRUNTAS_DEVICE_NAME", ["laptop", "server"][n])
+            .env("GRUNTAS_TEST_UNATTENDED_DEVICE_APPROVAL", "1")
+            .env("GRUNTAS_TEST_NO_HOST_SECS", "3")
+            .env("GRUNTAS_TEST_ANSWERS", "y")
+            .current_dir(home)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let stderr = a.stderr.take().unwrap();
+        std::thread::spawn(move || {
+            for line in std::io::BufReader::new(stderr).lines().map_while(Result::ok) {
+                let _ = tx.send(line);
+            }
+        });
+        let mut seen = String::new();
+        let code = until("the code `gruntas machines add` shows", || {
+            let line = rx.recv_timeout(Duration::from_millis(200)).ok()?;
+            seen.push_str(&line);
+            line.trim().strip_prefix("Code: ").map(|c| c.split_whitespace().next().unwrap().to_owned())
+        });
+        let code = PairingCode::parse(&code).unwrap();
+        let dev = Dev::new(tag);
+        let b = Client::new(&self.url, &dev.key);
+        let open = until("the pairing opened", || b.find_open_pairing().ok());
+        let me = NewDevice { kind: Kind::Browser, device: dev.dk().public(), signing: dev.sk().public(), name: name.into(), os: "Linux".into() };
+        let a_id = DeviceId::parse(&open.initiator_device.id).unwrap();
+        let binding = Binding { kind: PeerKind::SamePersonDevice, user_id: self.person.clone(), a_device: a_id, b_device: dev.id(), b_kind: Kind::Browser };
+        let fp: [u8; 16] = gruntas_client::e2e::unhex(&approver.fingerprint()).unwrap().try_into().unwrap();
+        let (pb, hello) = gruntas_client::pairing::PairB::start_with_approval(binding, code, me.clone(), fp).unwrap();
+        b.pairing_step(PairingStep::Join, &hello).unwrap();
+        let field = |f: fn(&Pairing) -> &String| until("A's step", || b.show_pairing(&open.id).ok().filter(|p| !f(p).is_empty()).map(|p| gruntas_client::e2e::unhex(f(&p)).unwrap()));
+        let (await_reply, confirm) = pb.receive_spake(&field(|p| &p.initiator_message)).unwrap();
+        b.pairing_step(PairingStep::Confirmation, &confirm).unwrap();
+        let received = await_reply.receive_reply(&field(|p| &p.sealed_reply)).unwrap();
+        gruntas_client::pairing_payload::check(received.payload(), a_id, &me, &dev.dk()).unwrap();
+        let (_, ack) = received.acknowledge();
+        b.pairing_step(PairingStep::Acknowledgement, &ack).unwrap();
+        let end = Instant::now() + Duration::from_secs(30);
+        while a.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < end, "`gruntas machines add` never ended");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let out = a.wait_with_output().unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        seen.extend(rx.try_iter().map(|l| format!("\n{l}")));
+        assert!(out.status.success(), "{seen}");
+        // The list as the registry now serves it, held by every machine.
+        let served = self.machines[0].client(&self.url).device_list_all().unwrap();
+        let entries: Vec<SignedEntry> = served.entries.iter().map(|e| SignedEntry::from_parts(gruntas_client::e2e::unhex(&e.entry).unwrap(), &gruntas_client::e2e::unhex(&e.signatures).unwrap()).unwrap()).collect();
+        let chain = Chain::verify(&entries, None).unwrap();
+        assert!(chain.devices().iter().any(|d| d.id() == dev.id() && d.kind == Kind::Browser), "the browser is listed");
+        {
+            let mut l = self.list.lock().unwrap();
+            (l.0, l.1) = (chain, entries);
+        }
+        dev.client(&self.url).claim_key_device().unwrap();
+        (dev, seen)
+    }
+
+    /// The person's approval keys published again at `revision` by
+    /// `by`: each browser's own, as `keys` pairs them.
+    pub fn publish_approval_keys(&self, by: &Dev, keys: &[(&Dev, &ApprovalKey)], revision: u64) {
+        let (chain, user) = self.list();
+        let record = keys.iter().fold(ApprovalKeys::default(), |r, (d, k)| r.with(approval::publish(&self.person, &d.id(), &d.sk(), k).unwrap(), &chain));
+        let sealed = seal_record(&record, &self.person, revision, &by.id(), &by.sk(), &user, chain.generation()).unwrap();
+        Registry(&by.client(&self.url)).put(RecordKind::ApprovalKeys, &sealed, revision, revision - 1).unwrap();
+    }
+
+    /// `approve`, by the browser `by`.
+    pub fn approve_by(&self, by: &Dev, b: &NewMachine) -> AddMachine {
+        by.client(&self.url).claim_pairing_link(&b.route).unwrap();
+        let expires = (jiff::Timestamp::now() + jiff::SignedDuration::from_mins(10)).to_string();
+        AddMachine { person: self.person.clone(), request: b.route.clone(), kind: RequestKind::Machine, key_hash: b.key_hash(), name: b.name.clone(), os: b.os.clone(), expires }
+    }
+
+    /// `order`, sealed and sent by the browser `by`.
+    pub fn order_by(&self, by: &Dev, act: &AddMachine, approval: &Approval, code: &str, to: &[usize]) -> Vec<String> {
+        let (chain, keys) = self.list();
+        to.iter()
+            .map(|&n| {
+                let id = uuid();
+                let order = Order::new(act.clone(), approval.clone(), PairingCode::parse(code).unwrap());
+                let sealed = order.seal(&id, &by.id(), &self.machines[n].id(), &chain, &keys).unwrap();
+                by.client(&self.url).send_host_command(&self.machines[n].id().to_string(), &id, &sealed).unwrap();
+                id
+            })
+            .collect()
+    }
+
     /// A raw call to the stand-in's own routes.
     pub fn stand_in(&self, method: &str, path: &str) {
         use std::io::{Read, Write};
@@ -410,7 +534,7 @@ impl World {
 impl Drop for World {
     fn drop(&mut self) {
         for h in &self.homes {
-            let _ = std::fs::remove_dir_all(h);
+            let _ = std::fs::remove_dir_all(h.parent().unwrap());
         }
     }
 }

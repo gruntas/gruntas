@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import type { AddMachine, Approval, ApprovalRecordPut, BrowserDevice, CommandPost, SignedRequest, State } from "gruntas-wasm";
 import type { Status } from "gruntas-protocol";
-import { AddPage, ARM_MS, copy, readFragment, UNPINNED, type View } from "./add.ts";
+import { AddPage, addLinkFromScan, ARM_MS, copy, LINK_BASE, readFragment, UNPINNED, type View } from "./add.ts";
 import { AddGate, addTarget, lapse, MAX_LIFETIME_MS } from "./gate.ts";
 import { unpaired } from "./seam.ts";
 import { remember, remembered } from "../assistant/person.ts";
@@ -154,6 +154,30 @@ function world(o: { status?: Partial<Status>; link?: Record<string, unknown> | n
   });
   return { page, module, sent, views, seeds, last: () => views.at(-1)!, cleared: () => cleared, passkeys: () => passkeys, tick: (ms: number) => void (now += ms) };
 }
+
+test("B07: the Mini App's scanner opens only an add link exactly as the new machine prints it", () => {
+  const wire = JSON.parse(readFileSync(new URL("../../../../crates/gruntas-core/tests/fixtures/add_link_wire.json", import.meta.url), "utf8")).fragment as { link_base: string; valid: { link: string }[] };
+  assert.equal(LINK_BASE, wire.link_base);
+  for (const v of wire.valid) assert.equal(addLinkFromScan(v.link), v.link.slice(LINK_BASE.length), v.link);
+  assert.equal(addLinkFromScan(`https://gruntas.com/add${HASH}`), HASH);
+  for (const bad of [
+    `http://gruntas.com/add${HASH}`,
+    `https://gruntas.com.evil.example/add${HASH}`,
+    `https://evil.example/?https://gruntas.com/add${HASH}`,
+    `https://keys.gruntas.com/add${HASH}`,
+    `https://gruntas.com/add?x=1${HASH}`,
+    `https://gruntas.com/add${HASH}-x`,
+    `https://gruntas.com/add${HASH.toUpperCase()}`,
+    `https://gruntas.com/add#${ROUTE}-${CODE}`,
+    `https://gruntas.com/add`,
+    `https://t.me/gruntas_bot?startapp=${"0".repeat(32)}`,
+    HASH,
+    "",
+    null,
+    7,
+  ])
+    assert.equal(addLinkFromScan(bad), null, String(bad));
+});
 
 // The registry's request carries no keys (add_link_wire.json, `fetch`), so
 // the page has none to hold to the link's key hash: it signs the fragment's

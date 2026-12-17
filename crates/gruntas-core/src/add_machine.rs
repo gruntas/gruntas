@@ -313,9 +313,11 @@ pub fn pin(person: &str, machine: &DeviceId, signing: &SigningKey, listed: &List
 }
 
 /// Where a machine keeps the pins it signed at a browser's pairing, in its
-/// global config, until they travel to the person's other machines in a
-/// record of their own (B03). Apart from `approval::PINS_KEY`: a pin from a
-/// pairing approves adds only, never a step-up act.
+/// global config. They count on that machine from there, and travel to the
+/// person's other machines in the `approver_pins` record (`Record`),
+/// published by `gruntas machines add` and again by the host's presence
+/// refresh. Apart from `approval::PINS_KEY`: a pin from a pairing approves
+/// adds only, never a step-up act.
 pub const SIGNED_PINS_KEY: &str = "approverPins";
 
 impl Pin {
