@@ -425,12 +425,15 @@ test("B06: the page never signs an expiry more than 10 minutes ahead", async () 
   const ahead = Date.parse(act(w).expires) - w.module.approved[0]!.now;
   assert.ok(ahead <= MAX_LIFETIME_MS && ahead > MAX_LIFETIME_MS - 1000, `${ahead} ms ahead`);
   assert.match(act(w).expires, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/, "RFC 3339 in UTC, whole seconds");
-  // One that lapses sooner is approved until it lapses.
+  // One whose request lapses sooner is still signed for ten minutes from
+  // the click: the claim gives B ten more minutes from it (B11, advisor m1).
   const soon = world();
   await soon.page.open(HASH);
   soon.tick(ARM_MS);
   await soon.page.add();
-  assert.equal(act(soon).expires, "2026-12-16T10:10:00Z");
+  const soonAhead = Date.parse(act(soon).expires) - soon.module.approved[0]!.now;
+  assert.ok(soonAhead <= MAX_LIFETIME_MS && soonAhead > MAX_LIFETIME_MS - 1000, `${soonAhead} ms ahead`);
+  assert.ok(Date.parse(act(soon).expires) > Date.parse("2026-12-16T10:10:00Z"), "past the request's own lapse");
   // Never past ten minutes, never once lapsed.
   for (let at = 0; at < 3; at++) assert.ok(Date.parse(lapse("2027-01-01T00:00:00Z", NOW + at * 777)) <= NOW + at * 777 + MAX_LIFETIME_MS);
   assert.throws(() => lapse("2026-12-16T10:00:30Z", NOW), /expired/);
