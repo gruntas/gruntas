@@ -468,6 +468,11 @@ impl NewMachine {
         until("B's sign-in approved", || self.collect_now(url))
     }
 
+    /// What collecting its sign-in answers now, as this machine.
+    pub fn collect_answer(&self, url: &str) -> Result<String, Error> {
+        self.signed(url).collect_cli_authorization(&self.slug).map(|a| a.state)
+    }
+
     /// B's key if its sign-in is approved for it now.
     pub fn collect_now(&self, url: &str) -> Option<String> {
         self.signed(url).collect_cli_authorization(&self.slug).ok().filter(|a| a.state == "approved" && !a.token.is_empty()).map(|a| a.token)

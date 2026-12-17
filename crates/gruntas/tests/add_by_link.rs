@@ -272,6 +272,13 @@ fn b03_a_swapped_sign_in_is_not_approved() {
     assert_eq!(world::outcome(&host), "added");
     joining.join().unwrap().unwrap();
     assert!(thief.collect_now(&w.url).is_none(), "the swapped sign-in gives its maker no key");
+    // The approval A posted names B's device, and the stand-in took it only
+    // because it verified, under A's signing key, over exactly (the code,
+    // B, the workspace, the expiry) (`enrol::verify_approval`): the
+    // swapped sign-in reads as approved for B, not for its maker.
+    let e = thief.collect_answer(&w.url).unwrap_err();
+    assert_eq!(e.code(), "device_mismatch", "{e:?}");
+    assert!(format!("{e:?}").contains(&format!("approved for device {}", b.id())), "{e:?}");
     assert!(b.collect_now(&w.url).is_none(), "and B's own was not approved for anyone else either");
 }
 
@@ -423,6 +430,23 @@ fn b11_hostile_a_replayed_approval() {
     w.deliver(1, &other);
     assert_eq!(world::outcome_of(&other, &ids[0]), "failed");
     assert_eq!(w.listed().iter().filter(|(id, _)| *id == b.id()).count(), 1, "one device");
+}
+
+/// The reviews: a registry that answers the claim with none kept (a 200
+/// with `machine_claim: null`) has withheld it. It is not another
+/// machine's add: this machine says it failed, and opens nothing.
+#[test]
+fn b11_hostile_a_claim_answered_with_none_kept() {
+    let w = world::World::new(world::Pinned::Yes);
+    w.stand_in("POST", "/_pairing_links/hostile?withhold_claim=1");
+    let host = w.host(0);
+    let b = w.new_machine("studio", "macOS");
+    let act = w.approve(&b);
+    let ids = w.order(&act, &w.sign(&act), &b.code, &[0]);
+    w.deliver(0, &host);
+    assert_eq!(world::outcome_of(&host, &ids[0]), "failed", "not elsewhere");
+    assert!(b.pairing(&w.url).is_err(), "no pairing opened");
+    assert!(!w.listed().iter().any(|(id, _)| *id == b.id()));
 }
 
 /// R-ONB2-19 (built by B03): a withheld approval or claim adds nothing; a

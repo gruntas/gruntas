@@ -95,6 +95,8 @@ pub struct MachineClaim {
 pub struct Hostile {
     pub split_claims: bool,
     pub sign_in: Option<String>,
+    /// Every machine claim answered with none kept (`machine_claim: null`).
+    pub withhold_claim: bool,
 }
 
 #[derive(Clone)]
@@ -188,8 +190,8 @@ fn serialize_for(l: &PairingLink, now: Timestamp, machine: Option<(&Hostile, Opt
         let sign_in = machine.and_then(|(h, _)| h.sign_in.as_deref()).unwrap_or(&l.sign_in);
         f.push(("sign_in", Json::str(sign_in)));
     }
-    if let Some((_, kept)) = machine {
-        let claim = kept.or(l.machine_claim.as_ref()).map_or(Json::Null, |m| Json::map([("machine", Json::str(&m.machine)), ("act", Json::str(&m.act)), ("signature", Json::str(&m.signature))]));
+    if let Some((h, kept)) = machine {
+        let claim = kept.or(l.machine_claim.as_ref()).filter(|_| !h.withhold_claim).map_or(Json::Null, |m| Json::map([("machine", Json::str(&m.machine)), ("act", Json::str(&m.act)), ("signature", Json::str(&m.signature))]));
         f.push(("machine_claim", claim));
     }
     Json::map([("pairing_link", Json::map_of(f.into_iter().map(|(k, v)| (k.to_owned(), v)).collect()))])
@@ -379,13 +381,13 @@ pub(crate) fn claimed_by(s: &SyncStore, route: &str, person: &str, machine: &str
     })
 }
 
-/// POST /_pairing_links/hostile?split_claims=1&sign_in=<code>: the
+/// POST /_pairing_links/hostile?split_claims=1&sign_in=<code>&withhold_claim=1: the
 /// stand-in misbehaves as a hostile registry would; no parameters, it
 /// behaves again.
 pub fn hostile(app: &App, req: &Req) -> Resp {
     let mut s = app.lock();
     let sign_in = req.query_get("sign_in");
-    s.sync.pairing_links_hostile = Hostile { split_claims: req.query_get("split_claims") == "1", sign_in: (!sign_in.is_empty()).then_some(sign_in) };
+    s.sync.pairing_links_hostile = Hostile { split_claims: req.query_get("split_claims") == "1", sign_in: (!sign_in.is_empty()).then_some(sign_in), withhold_claim: req.query_get("withhold_claim") == "1" };
     Resp::empty(204)
 }
 

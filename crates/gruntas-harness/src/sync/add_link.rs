@@ -397,7 +397,11 @@ impl Introductions {
         let claim = Claim::new(act, &i.device, &i.signing).map_err(|e| format!("the claim could not be signed: {e:?}"))?;
         let json = serde_json::to_value(&claim).map_err(|e| e.to_string())?;
         let kept = i.api.claim_add_link(&act.request, &json).map_err(|e| format!("the add could not be claimed: {}", super::announce::words(&e)))?.machine_claim;
-        Ok(kept.and_then(|v| serde_json::from_value::<Claim>(v).ok()).is_some_and(|c| c.is_mine(act, &i.device, &i.chain)))
+        // A 200 with no claim kept, or one that does not read, is the
+        // registry withholding it: an error, never another machine's add.
+        let kept = kept.filter(|v| !v.is_null()).ok_or("the registry kept no claim for the add")?;
+        let kept: Claim = serde_json::from_value(kept).map_err(|_| "the claim the registry kept does not read".to_string())?;
+        Ok(kept.is_mine(act, &i.device, &i.chain))
     }
 
     /// The pairing for the request opened, waiting while another pairing
