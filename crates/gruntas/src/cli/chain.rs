@@ -71,13 +71,6 @@ pub(super) fn ask(ctx: &mut Ctx, question: &str) -> Result<bool, Error> {
     super::input::confirm(ctx, &crate::output::problem::Question::yes_no("confirm", question).person_only(), None)
 }
 
-/// One answer from a set of keys: onboarding's last hotkey prompts
-/// (pairing, the server offer), which onboarding's own list moves to the
-/// three inputs; deleted with its last caller (R-CLI-14).
-pub(super) fn ask_key(ctx: &mut Ctx, title: &str, options: &[(&str, &str)]) -> String {
-    super::input::legacy_key(ctx, title, options)
-}
-
 /// Twelve words, at a prompt that doesn't echo them, or piped in — never
 /// as an argument, which a shell keeps in its history and every process
 /// list shows. Empty when the person just pressed Enter.

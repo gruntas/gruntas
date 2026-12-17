@@ -488,7 +488,7 @@ fn signed_in_owing(name: &str, api: &str) -> Sandbox {
 }
 
 /// What the new machine says while the laptop shows its code (R-ONB-12).
-const SHOWING: &str = "→ laptop is showing a code for this machine. Look for its notification, or run gruntas machines there.";
+const SHOWING: &str = "'laptop' is showing a code for this machine";
 /// The same, as setup says it off a terminal.
 const SHOWING_OFF: &str = "→ Pipe in the code 'laptop' shows in its notification:";
 
@@ -2431,6 +2431,13 @@ fn way_b_wrong_code_new_code() {
     says(&t, "That code didn't work, and a code works once. Asking laptop for a new one…");
     let (_, again) = laptop.code(Some(&pairing), &mut stages);
     assert_ne!(again, code, "a new code");
+    // Typed at the second prompt: what is typed before a question is asked
+    // is not its answer (CLI language D3).
+    let asked = Instant::now() + WAIT;
+    while t.screen().lines().filter(|l| l.trim_start().starts_with("? Code:")).count() < 2 {
+        assert!(Instant::now() < asked, "asked once: {}", t.screen());
+        std::thread::sleep(Duration::from_millis(20));
+    }
     types(&mut t, format!("{again}\r").as_bytes());
     says(&t, "Joined as 'first'");
     ends(&mut t);
@@ -2460,7 +2467,7 @@ fn pairing_name_mismatch_aborts() {
     let over = laptop.over(&mut stages);
     assert_eq!(over.note, stopped, "{over:?}");
     notified(&laptop.sandbox, &stopped);
-    says(&t, "a code works once");
+    says(&t, "A code works once");
     assert!(!t.text().contains("Pairing stopped") && !t.text().contains("studio"), "the new machine hears only that it failed: {:?}", t.text());
     assert!(!laptop.listed().iter().any(|n| n == "first" || n == "studio"), "nothing added");
     assert!(b.keystore().device_list().unwrap().is_none());
@@ -2487,6 +2494,8 @@ fn browser_pairing_still_asks() {
         .env("GRUNTAS_TOKEN", "krowk_sk_first#laptop")
         .env("GRUNTAS_DEVICE_NAME", "laptop")
         .env("GRUNTAS_TEST_UNATTENDED_DEVICE_APPROVAL", "1")
+        // The person's yes: only a typed one adds a client (B13).
+        .env("GRUNTAS_TEST_ANSWERS", "y")
         .env("GRUNTAS_TEST_JOURNEY_LOG", &log)
         .current_dir(&laptop.root)
         .stdin(std::process::Stdio::null())
@@ -2533,10 +2542,10 @@ fn browser_pairing_still_asks() {
     let out = a.wait_with_output().unwrap();
     said.extend(rx.try_iter().map(|l| l + "\n"));
     assert!(out.status.success(), "{said}");
-    assert!(said.contains("Add the browser 'Firefox on Linux' (Linux) to your devices? [Y/n]"), "{said}");
+    assert!(said.contains("? Add the client 'Firefox on Linux' (Linux)? [y/n] yes"), "{said}");
     let text = std::fs::read_to_string(&log).unwrap();
     let questions: Vec<&str> = text.lines().filter(|l| l.starts_with("question\t")).collect();
-    assert_eq!(questions, ["question\tAdd the browser 'Firefox on Linux' (Linux) to your devices?"], "{text}");
+    assert_eq!(questions, ["question\tAdd the client 'Firefox on Linux' (Linux)?"], "{text}");
 }
 
 // OB04: set up locally first, sign in last, and never block an agent (D13,

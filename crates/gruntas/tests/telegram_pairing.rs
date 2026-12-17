@@ -200,8 +200,9 @@ mod tg08 {
 
         let phone = std::thread::scope(|s| {
             let paired = s.spawn(|| phone(&w, &session, &code));
-            assert!(t.wait_for("Add the browser \"Telegram on iPhone 2\" (iOS) to your devices? [Y/n]", WAIT).is_some(), "{:?}", t.text());
-            t.write(b"\r");
+            assert!(t.wait_for("Add the client \"Telegram on iPhone 2\" (iOS)? [y/n]", WAIT).is_some(), "{:?}", t.text());
+            // Only a yes adds it: Enter alone is no answer (B13).
+            t.write(b"y\r");
             assert!(t.wait_for("Let this phone do everything on this machine, approvals included? [y/N]", WAIT).is_some(), "{:?}", t.text());
             t.write(b"y\r");
             paired.join().unwrap()
