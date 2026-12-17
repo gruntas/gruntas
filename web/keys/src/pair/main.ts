@@ -24,7 +24,7 @@
 import type { PairingPageEvent, Reply } from "gruntas-protocol";
 import { createPasskey } from "../passkey/passkey";
 import { connectWorker } from "../frame/worker.ts";
-import { cannotPair, watch, deviceName, fromFragment, normalizeCode } from "./pair.ts";
+import { ApprovalUnfinished, approvalSeedOf, cannotPair, watch, deviceName, fromFragment, normalizeCode } from "./pair.ts";
 import { BROWSER_KEY, remember } from "../assistant/person.ts";
 import { approvalSeedFromPasskey, approvalSeedFromPrf } from "../approval/approval.ts";
 
@@ -146,9 +146,13 @@ form.addEventListener("submit", async (event) => {
   pair.disabled = code.disabled = true;
   cancel.hidden = false;
   cancelled = false;
+  // The approval key's PRF output, when the passkey gave it at creation:
+  // wiped on every way out, the early ones included.
+  let approvalPrf: Uint8Array<ArrayBuffer> | undefined;
   try {
     message.textContent = "Creating this browser's passkey…";
     const passkey = await createPasskey(me.name);
+    approvalPrf = passkey.approvalPrf;
     if (cancelled) return;
     connect();
     // The passkey first: the worker keeps nothing of the pairing until it has it.
@@ -156,7 +160,7 @@ form.addEventListener("submit", async (event) => {
     if (!enrolled.ok) throw new Error(enrolled.error.message);
     if (cancelled) return;
     if (!passkey.approvalPrf) message.textContent = "Use your passkey once more, for the key that approves new machines…";
-    const approvalSeed = passkey.approvalPrf ? await approvalSeedFromPrf(passkey.approvalPrf) : await approvalSeedFromPasskey(new Uint8Array(passkey.credentialId));
+    const approvalSeed = await approvalSeedOf(approvalPrf, { fromPrf: approvalSeedFromPrf, fromPasskey: () => approvalSeedFromPasskey(new Uint8Array(passkey.credentialId)) });
     if (cancelled) {
       approvalSeed.fill(0);
       return;
@@ -164,8 +168,10 @@ form.addEventListener("submit", async (event) => {
     const begun = await ask({ op: "pairBegin", name: me.name, os: me.os, userId: link.userId, aDevice: link.aDevice, code: typed, approvalSeed }, [approvalSeed.buffer as ArrayBuffer]);
     if (!begun.ok) throw new Error(begun.error.message);
   } catch (e) {
-    message.textContent = `It didn't pair: ${e instanceof Error ? e.message : String(e)}`;
+    message.textContent = e instanceof ApprovalUnfinished ? e.message : `It didn't pair: ${e instanceof Error ? e.message : String(e)}`;
     idle();
+  } finally {
+    approvalPrf?.fill(0);
   }
 });
 
