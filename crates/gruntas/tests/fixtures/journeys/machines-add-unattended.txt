@@ -1,0 +1,3 @@
+Approve adding studio on a phone or browser:
+
+    https://gruntas.com/add#<route>-<code>-<key>

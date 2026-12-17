@@ -994,3 +994,87 @@ fn b13_the_joined_screen() {
     golden("machines-join-joined", "gruntas sync join", joined);
     let _ = std::fs::remove_dir_all(&r);
 }
+
+/// The code `sync join --show-code` shows: `XXXX-XXXX`, in the command
+/// that types it on one of the person's machines.
+fn own_code_shown(rx: &std::sync::mpsc::Receiver<String>) -> (String, String) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut seen = String::new();
+    while Instant::now() < deadline {
+        if let Ok(line) = rx.recv_timeout(Duration::from_millis(200)) {
+            seen.push_str(&line);
+            seen.push('\n');
+            if let Some(code) = line.trim().strip_prefix("gruntas machines add ") {
+                return (code.to_string(), seen);
+            }
+        }
+    }
+    panic!("`gruntas sync join` showed no code of its own:\n{seen}");
+}
+
+/// B10 (D13, D21): asked to (`--show-code`), the new machine shows its own
+/// code, and `gruntas machines add <code>` typed on one of the person's
+/// runs A's side with it: B joins, holding the user key, and A asks
+/// nothing, the code being the consent.
+#[test]
+fn b10_a_typed_code_joins_b() {
+    let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), gruntas_devregistry::Config::default()).unwrap();
+    let api = format!("{}/v1", registry.url());
+    let r = root("typed");
+    let (laptop, desktop) = (r.join("laptop"), r.join("desktop"));
+    let key = set_up(&laptop, &api);
+
+    let mut b = gruntas(&desktop, &api, DESKTOP, &["sync", "join", "--show-code"]).spawn().unwrap();
+    let b_err = lines(&mut b);
+    let (code, screen) = own_code_shown(&b_err);
+    assert!(code.len() == 9 && code.as_bytes()[4] == b'-', "{code}");
+    assert!(screen.contains(&format!("Code: {code}\n→ On one of your machines, run:\n    gruntas machines add {code}")), "{screen}");
+    let a = gruntas(&laptop, &api, LAPTOP, &["machines", "add", &code, "--json"]).spawn().unwrap();
+    let a = wait(a, Duration::from_secs(60));
+    let a_said = format!("{}{}", String::from_utf8_lossy(&a.stdout), String::from_utf8_lossy(&a.stderr));
+    assert!(a.status.success(), "{a_said}");
+    assert!(a_said.contains("Waiting for the machine showing that code") && !a_said.contains("Code: "), "A shows no code of its own: {a_said}");
+    let added: serde_json::Value = serde_json::from_slice(&a.stdout).unwrap();
+    assert_eq!(added["data"]["name"], "desktop", "{a_said}");
+    b.stdin.take().unwrap().write_all(b"n\n").unwrap();
+    let b = wait(b, Duration::from_secs(60));
+    let b_said = format!("{}{}", String::from_utf8_lossy(&b.stdout), rest(&b_err));
+    assert!(b.status.success() && b_said.contains("Joined as 'desktop'"), "{b_said}");
+    assert_eq!(*keys(&desktop).user_keys().unwrap().unwrap().newest(), key, "the desktop holds the laptop's user key");
+    assert!(served(&api).devices().iter().any(|d| d.name == "desktop" && d.kind == Kind::Device));
+    let _ = std::fs::remove_dir_all(&r);
+}
+
+/// B10: a code typed on A that is not the one B shows adds nothing, and B,
+/// its code spent, keeps nothing.
+#[test]
+fn b10_a_wrong_typed_code_adds_nothing() {
+    let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), gruntas_devregistry::Config::default()).unwrap();
+    let api = format!("{}/v1", registry.url());
+    let r = root("typedwrong");
+    let (laptop, desktop) = (r.join("laptop"), r.join("desktop"));
+    set_up(&laptop, &api);
+    let mut b = gruntas(&desktop, &api, DESKTOP, &["sync", "join", "--show-code"]).spawn().unwrap();
+    let b_err = lines(&mut b);
+    let (code, _) = own_code_shown(&b_err);
+    let wrong = if code.starts_with('A') { "B" } else { "A" }.to_string() + &code[1..];
+    let a = wait(gruntas(&laptop, &api, LAPTOP, &["machines", "add", &wrong]).spawn().unwrap(), Duration::from_secs(60));
+    let a_said = String::from_utf8_lossy(&a.stderr);
+    assert!(!a.status.success() && a_said.contains("The code did not check, nothing was added"), "{a_said}");
+    let b = wait(b, Duration::from_secs(60));
+    assert!(!b.status.success(), "{}", rest(&b_err));
+    assert!(keys(&desktop).user_keys().unwrap().is_none(), "the desktop keeps nothing");
+    assert_eq!(served(&api).devices().iter().filter(|d| d.kind == Kind::Device).count(), 1);
+    let _ = std::fs::remove_dir_all(&r);
+}
+
+/// B10 (D21): the code is typed by the person at a terminal; a script is
+/// refused before anything is read.
+#[test]
+fn b10_a_code_typed_off_a_terminal_is_refused() {
+    let r = root("typedagent");
+    let out = gruntas(&r.join("laptop"), "http://127.0.0.1:9/v1", LAPTOP, &["machines", "add", "K7QF-9M3X"]).env_remove("GRUNTAS_TEST_UNATTENDED_DEVICE_APPROVAL").output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success() && err.contains("A code is typed by you, at a terminal"), "{err}");
+    let _ = std::fs::remove_dir_all(&r);
+}

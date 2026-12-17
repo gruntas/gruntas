@@ -482,22 +482,304 @@ fn b03_the_toast_shows_and_names_b_to_remove() {
 
 // ------------------------------------------------------ B10: the agent path
 
+/// A screen as its golden holds it: the link's random parts hidden.
+fn b10_plain(text: &str) -> String {
+    text.lines()
+        .map(|l| match l.find("https://gruntas.com/add#") {
+            Some(at) => format!("{}https://gruntas.com/add#<route>-<code>-<key>", &l[..at]),
+            None => l.trim_end().to_owned(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n"
+}
+
+/// D13, R-ONB2-17: `ssh://user@host[:port]`, `user@host`, an ssh alias and
+/// a Tailscale name each reach ssh as the host after `--`, a port as an
+/// option, never in the host; an address carrying a shell's or ssh's
+/// metacharacters is refused before ssh runs. (Each run stops at the host
+/// key, never seen: nothing is installed.)
 #[test]
-#[ignore = "pending B10: ssh://user@host[:port], user@host, an ssh alias and a Tailscale name are each parsed"]
 fn b10_each_address_form_is_parsed() {
-    pending("B10")
+    let w = world::World::new(world::Pinned::Yes);
+    let b = world::SetupHome::new("b10-forms");
+    for (typed, host, port) in [
+        ("ssh://ada@vps-3", "ada@vps-3", None),
+        ("ssh://ada@vps-3:2222", "ada@vps-3", Some("2222")),
+        ("ssh://[fd7a:115c::1]:22", "fd7a:115c::1", Some("22")),
+        ("ada@vps-3", "ada@vps-3", None),
+        ("build", "build", None),
+        ("studio.tail1a2b.ts.net", "studio.tail1a2b.ts.net", None),
+    ] {
+        b.forget_ssh();
+        let mut c = b.agent_on_a(&w.url, &["machines", "add", typed]);
+        c.env("FAKE_SSH_UNKNOWN_HOST", "1");
+        let out = c.output().unwrap();
+        let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(!out.status.success(), "{typed}: {said}");
+        assert!(said.contains("Nothing was installed"), "{typed}: {said}");
+        let log = b.ssh_log();
+        assert!(log.lines().any(|l| l == format!("host {host}")), "{typed}: {log}");
+        assert!(log.contains(&format!("-- {host} ")), "{typed}: the host after --: {log}");
+        match port {
+            Some(p) => assert!(log.contains(&format!("option -o Port={p}")), "{typed}: {log}"),
+            None => assert!(!log.contains("Port="), "{typed}: {log}"),
+        }
+    }
+    for typed in ["vps;touch pwned", "ada@vps$(touch pwned)", "`touch pwned`", "vps|sh", "ssh://ada@vps:22;id", "vps'x", "ssh://-oProxyCommand=touch@vps", "ada@vps:22", "-oProxyCommand=touch pwned"] {
+        b.forget_ssh();
+        let out = b.agent_on_a(&w.url, &["machines", "add", "--", typed]).output().unwrap();
+        assert!(!out.status.success(), "{typed}");
+        assert!(b.ssh_log().is_empty(), "{typed}: ssh ran: {}", b.ssh_log());
+    }
 }
 
+/// D13: an unattended agent's `machines add <host>` installs over its ssh
+/// and prints the add link B's own setup opened, nothing more, and answers
+/// `--json` in its schema; the person approves it, one of their machines
+/// takes the approval and adds the host, which joins.
 #[test]
-#[ignore = "pending B10: an unattended agent gets the add link, and an approval through it adds the host"]
 fn b10_an_unattended_agent_gets_the_link() {
-    pending("B10")
+    let w = world::World::new(world::Pinned::Yes);
+    let host = w.host(0);
+    let b = world::SetupHome::new("b10-link");
+    // --json first: its schema, every field and no other.
+    let out = b.agent_on_a(&w.url, &["machines", "add", "ssh://ada@studio", "--json"]).output().unwrap();
+    let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success(), "{said}");
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    #[allow(dead_code)]
+    struct Envelope {
+        ok: bool,
+        data: ByLink,
+        summary: String,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields, rename_all = "camelCase")]
+    struct ByLink {
+        host: String,
+        address: String,
+        version: String,
+        state: String,
+        link: String,
+        expires_at: String,
+    }
+    let e: Envelope = serde_json::from_slice(&out.stdout).unwrap_or_else(|err| panic!("{err}: {said}"));
+    let d = e.data;
+    assert_eq!((d.host.as_str(), d.address.as_str(), d.version.as_str(), d.state.as_str()), ("studio", "ada@studio", "2026.12.14", "approve"));
+    assert!(d.expires_at.parse::<jiff::Timestamp>().is_ok(), "{}", d.expires_at);
+    let link = d.link;
+    let fragment = gruntas_client::add_link::Fragment::parse(link.strip_prefix("https://gruntas.com/add#").expect("a gruntas.com add link")).expect("the link's fragment reads");
+    assert!(b.ssh_log().contains("option -o BatchMode=yes"), "unattended, ssh asks nothing: {}", b.ssh_log());
+    // In words: the approval line and the link alone, the same link while
+    // B's wait holds.
+    let out = b.agent_on_a(&w.url, &["machines", "add", "ssh://ada@studio", "--format", "human"]).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(out.status.success(), "{text}{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(text, format!("Approve adding studio on a phone or browser:\n\n    {link}\n"));
+    world::golden("machines-add-unattended", &b10_plain(&text));
+    // B's wait, held as its server would hold it, the link it waits on.
+    let t = pty::Pty::spawn(b.setup(&w.url), 100, 40);
+    assert_eq!(b.link_on(&t), link, "B waits on the link the agent printed");
+    w.machines[0].client(&w.url).put_presence(b"host", 120).unwrap();
+    let act = w.approve_link(&fragment, "studio", world::os_name());
+    w.order(&act, &w.sign(&act), &fragment.code.to_string(), &[0]);
+    w.deliver(0, &host);
+    assert_eq!(world::outcome(&host), "added", "{}", t.text());
+    t.wait_for("joined", world::WAIT).unwrap_or_else(|| panic!("B never said it joined:\n{}", t.text()));
+    let b_id = b.keys().device().unwrap().unwrap().id();
+    assert!(w.listed().iter().any(|(id, name)| *id == b_id && name == "studio"), "the host is added: {:?}", w.listed());
+    assert!(b.signed_in(), "B collected its own sign-in");
 }
 
+/// `gruntas config set join <args>` at machine `n`'s terminal, a pty, as
+/// the person (or with `agent`, a harness's process on it): whether it
+/// succeeded, and the screen as the person reads it.
+fn b10_join_at_terminal(w: &world::World, n: usize, args: &[&str], agent: bool) -> (bool, String) {
+    let mut c = w.gruntas_on(n, &[&["config", "set", "join"][..], args].concat());
+    if agent {
+        c.env("CLAUDECODE", "1");
+    }
+    let mut t = pty::Pty::spawn(c, 100, 40);
+    let status = t.wait(world::WAIT).unwrap_or_else(|| panic!("`config set join` never ended:\n{}", t.text()));
+    (status.success(), t.text().replace("\r\n", "\n"))
+}
+
+/// D9, D13 through the command: `gruntas config set join code` at a
+/// person's terminal turns lock mode on, kept on that machine's disk, and
+/// `link` lifts it, each in its own screen; an agent holding the terminal
+/// is refused and nothing is signed; `--json` answers in its schema.
 #[test]
-#[ignore = "pending B10: gruntas config set join code at a terminal turns lock mode on (Locks::lock) and back off (Locks::unlock); off a terminal it is refused; under it an approval is refused in one line; removing a machine carries its open locks (Locks::carry), also when the remover never saw them"]
+fn b10_lock_mode_is_set_and_lifted_at_a_terminal_through_the_command() {
+    let w = world::World::new(world::Pinned::Yes);
+    let kept = || add_link::Kept::read(&w.adding(1).home).unwrap().locks.on();
+    // An agent with a terminal: refused, nothing kept or published.
+    let (ok, refused) = b10_join_at_terminal(&w, 1, &["code"], true);
+    assert!(!ok && refused.contains("How machines join is set at a terminal only"), "{refused}");
+    assert!(!kept() && !w.locked_afresh(), "nothing signed");
+    world::golden("config-join-refused", &refused);
+    // The person: on, kept here and published.
+    let (ok, locked) = b10_join_at_terminal(&w, 1, &["code"], false);
+    assert!(ok, "{locked}");
+    assert!(kept() && w.locked_afresh(), "kept here, and read afresh: {locked}");
+    world::golden("config-join-locked", &locked);
+    // And off.
+    let (ok, lifted) = b10_join_at_terminal(&w, 1, &["link"], false);
+    assert!(ok, "{lifted}");
+    assert!(!kept() && !w.locked_afresh(), "{lifted}");
+    world::golden("config-join-lifted", &lifted);
+    // --json: every field and no other, for each value.
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    #[allow(dead_code)]
+    struct Envelope {
+        ok: bool,
+        data: JoinMode,
+        summary: String,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct JoinMode {
+        join: String,
+        locked: bool,
+    }
+    for (value, locked) in [("code", true), ("link", false)] {
+        let (ok, said) = b10_join_at_terminal(&w, 1, &[value, "--json"], false);
+        assert!(ok, "{said}");
+        let e: Envelope = serde_json::from_str(said.trim()).unwrap_or_else(|err| panic!("{err}: {said}"));
+        assert_eq!((e.data.join.as_str(), e.data.locked), (value, locked), "{said}");
+        assert_eq!(kept(), locked);
+    }
+}
+
+/// D9, D13: under lock mode, an unattended agent's `machines add <host>`
+/// is told links can't add machines, with the command a person runs, and
+/// nothing reaches ssh: no gruntas installed for a link every machine
+/// refuses.
+#[test]
+fn b10_under_lock_mode_an_unattended_agent_gets_no_link() {
+    let w = world::World::new(world::Pinned::Yes);
+    assert!(b10_join_at_terminal(&w, 1, &["code"], false).0);
+    let b = world::SetupHome::new("b10-locked-agent");
+    // A, the machine the agent runs on, holds lock mode as the server did.
+    for f in [add_link::FILE, add_link::WRITTEN] {
+        std::fs::copy(w.adding(1).home.join(f), b.a_home().join(f)).unwrap();
+    }
+    let out = b.agent_on_a(&w.url, &["machines", "add", "ssh://ada@studio"]).output().unwrap();
+    let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(!out.status.success(), "{said}");
+    assert!(said.contains("Links can't add machines now, so nothing was installed") && said.contains("gruntas machines add ada@studio"), "{said}");
+    assert!(!said.contains("https://gruntas.com/add#"), "{said}");
+    assert!(b.ssh_log().is_empty(), "ssh never ran: {}", b.ssh_log());
+}
+
+/// D9, B10 end to end: the real `gruntas machines remove`, at the laptop's
+/// terminal, which never read the lock, removes the server that set lock
+/// mode; the lock it carries holds on the list as it is after the removal.
+#[test]
+fn b10_machines_remove_carries_the_removed_machines_lock() {
+    let w = world::World::new(world::Pinned::Yes);
+    assert!(b10_join_at_terminal(&w, 1, &["code"], false).0);
+    let mut t = pty::Pty::spawn(w.gruntas_on(0, &["machines", "remove", "server"]), 100, 40);
+    t.wait_for("Remove?", world::WAIT).unwrap_or_else(|| panic!("no question:\n{}", t.text()));
+    t.write(b"y\r");
+    let status = t.wait(world::WAIT).unwrap_or_else(|| panic!("`machines remove` never ended:\n{}", t.text()));
+    assert!(status.success(), "{}", t.text());
+    assert!(!t.text().contains("may not hold"), "the carry went through: {}", t.text());
+    // The list as served now, without the server: only the carried lock
+    // can hold lock mode on it.
+    let served = w.machines[0].client(&w.url).device_list_all().unwrap();
+    let entries: Vec<gruntas_client::device_chain::SignedEntry> = served.entries.iter().map(|e| gruntas_client::device_chain::SignedEntry::from_parts(gruntas_client::e2e::unhex(&e.entry).unwrap(), &gruntas_client::e2e::unhex(&e.signatures).unwrap()).unwrap()).collect();
+    let chain = gruntas_client::device_chain::Chain::verify(&entries, None).unwrap();
+    assert!(!chain.devices().iter().any(|d| d.id() == w.machines[1].id()), "the server is removed");
+    let (_, keys) = w.list();
+    let record = add_link::read_record(&w.machines[0].client(&w.url), &w.person, &keys).unwrap();
+    let mut locks = gruntas_client::add_machine::Locks::default();
+    locks.take(&w.person, &chain, &record.verified(&w.person, &chain).locks);
+    assert!(locks.on(), "a machine reading afresh is still locked");
+    assert!(add_link::Kept::read(&w.adding(0).home).unwrap().locks.on(), "the remover holds what it carried");
+}
+
+/// The security review of B10: `config set join` rewrites the kept file
+/// under the lock the server's `judge` and `learn` hold, so the two never
+/// interleave. While the lock is held (here, as the server holds it), the
+/// command waits; a write the holder makes meanwhile (a floor raised) is
+/// still there after the command's own, and so is the command's lock.
+#[test]
+fn b10_config_set_join_waits_for_the_servers_write_of_the_kept_file() {
+    let w = world::World::new(world::Pinned::Yes);
+    let home = w.adding(1).home;
+    let held = add_link::Kept::hold(&home).unwrap();
+    let c = w.gruntas_on(1, &["config", "set", "join", "code"]);
+    let command = std::thread::spawn(move || {
+        let mut t = pty::Pty::spawn(c, 100, 40);
+        let status = t.wait(world::WAIT);
+        (status.is_some_and(|s| s.success()), t.text())
+    });
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    assert!(!command.is_finished(), "the command waits for the lock");
+    assert!(!add_link::Kept::read(&home).unwrap().locks.on(), "and has written nothing");
+    // The server's write, made under the lock.
+    let mut kept = add_link::Kept::read(&home).unwrap();
+    kept.approval_keys = 99;
+    kept.write(&home).unwrap();
+    drop(held);
+    let (ok, said) = command.join().unwrap();
+    assert!(ok, "{said}");
+    let kept = add_link::Kept::read(&home).unwrap();
+    assert!(kept.locks.on(), "the command's lock is kept");
+    assert_eq!(kept.approval_keys, 99, "the server's write is not undone");
+}
+
+/// D9, D13: `gruntas config set join code` is refused off a terminal; at
+/// one it turns lock mode on (`Locks::lock`), kept on the machine's disk
+/// before it is published, and back off (`Locks::unlock`); under it an
+/// approval is refused, in one line; and a machine that removes the one
+/// that locked carries its open lock (`Locks::carry`), also when it never
+/// saw it, so a machine reading the records afresh is still locked.
+#[test]
 fn b10_lock_mode_is_set_at_a_terminal_and_refuses_approvals() {
-    pending("B10")
+    let w = world::World::new(world::Pinned::Yes);
+    // Off a terminal, by an agent: refused before anything is read or signed.
+    let b = world::SetupHome::new("b10-lock");
+    for value in ["code", "link"] {
+        let out = b.agent_on_a(&w.url, &["config", "set", "join", value]).output().unwrap();
+        let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(!out.status.success(), "{said}");
+        assert!(said.contains("set at a terminal only"), "{said}");
+        assert!(said.contains(&format!("gruntas config set join {value}")), "{said}");
+    }
+    // At the server's terminal: on, kept, and every machine refuses.
+    assert!(b10_join_at_terminal(&w, 1, &["code"], false).0);
+    assert!(add_link::Kept::read(&w.adding(1).home).unwrap().locks.on(), "kept on the machine that set it");
+    let host = w.host(0);
+    let b = w.new_machine("studio", "macOS");
+    let act = w.approve(&b);
+    let ids = w.order(&act, &w.sign(&act), &b.code, &[0]);
+    w.deliver(0, &host);
+    assert_eq!(world::outcome_of(&host, &ids[0]), "locked");
+    let line = gruntas_client::add_machine::Refusal::Locked.to_string();
+    assert!(!line.contains('\n') && line.contains("code"), "one line, naming the way in: {line}");
+    assert!(!w.listed().iter().any(|(id, _)| *id == b.id()), "nothing added");
+    // Off again, at the same terminal: the next approval adds.
+    assert!(b10_join_at_terminal(&w, 1, &["link"], false).0);
+    let b = w.new_machine("studio", "macOS");
+    let joining = b.join(&w.url);
+    let act = w.approve(&b);
+    let ids = w.order(&act, &w.sign(&act), &b.code, &[0]);
+    w.deliver(0, &host);
+    assert_eq!(world::outcome_of(&host, &ids[0]), "added");
+    joining.join().unwrap().unwrap();
+    // On again; the laptop, which never read it, removes the server.
+    assert!(b10_join_at_terminal(&w, 1, &["code"], false).0);
+    let fresh = std::env::temp_dir().join(format!("b10-remover-{}-{}", std::process::id(), world::uuid()));
+    std::fs::create_dir_all(&fresh).unwrap();
+    w.carry(0, &fresh, w.machines[1].id());
+    assert!(add_link::Kept::read(&fresh).unwrap().locks.on(), "the remover holds what it carried");
+    w.remove(w.machines[1].id());
+    assert!(w.locked_afresh(), "a machine that never saw the lock is locked by the carry");
+    let _ = std::fs::remove_dir_all(&fresh);
 }
 
 // ------------------------------------- B11: hostile registry (R-ONB2-19)

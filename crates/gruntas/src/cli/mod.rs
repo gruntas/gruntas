@@ -79,6 +79,8 @@ pub mod account;
 mod enrol;
 #[cfg(all(feature = "harness", unix))]
 mod way_a;
+#[cfg(all(feature = "harness", unix))]
+mod join_mode;
 #[cfg(feature = "harness")]
 mod pairing;
 #[cfg(all(feature = "harness", unix))]
@@ -498,6 +500,9 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         ["enrol", ..] => enrol::run(ctx),
         ["config", "show", ..] => workspace::config_show(ctx),
         ["config", "get", ..] => workspace::config_get(ctx, rest(2)),
+        // Lock mode (D9): at a terminal only.
+        #[cfg(all(feature = "harness", unix))]
+        ["config", "set", "join", ..] => join_mode::set(ctx, rest(3)),
         ["config", "set", ..] => workspace::config_set(ctx, rest(2)),
         ["config", "unset", ..] => workspace::config_unset(ctx, rest(2)),
         #[cfg(feature = "harness")]

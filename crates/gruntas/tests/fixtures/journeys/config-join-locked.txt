@@ -1,0 +1,3 @@
+✓ Links can't add machines now. A code or your ssh can.
+→ To let links add them again:
+    gruntas config set join link
