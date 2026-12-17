@@ -32,7 +32,7 @@ pub const HEADLESS: &str = "it runs headless, with no terminal, so nothing in it
 pub const NO_MOD: &str = "no gruntas plugin mod reads its inbox; install or update the gruntas plugin in that Claude Code";
 /// Why a pi session whose gruntas extension does not answer is not: one
 /// from before it read the inbox, or none loaded.
-pub const NO_EXTENSION: &str = "it is a pi session, and no gruntas extension in it reads its inbox; update gruntas (`gruntas pi extension`) and restart that pi";
+pub const NO_EXTENSION: &str = "it is a pi session, and no gruntas extension in it reads its inbox. Run gruntas pi extension to update gruntas, then restart that pi";
 
 /// The refusal for a session that can't be steered yet, saying `why`.
 pub fn cant_steer(why: &str) -> HostAnswer {
@@ -71,7 +71,7 @@ const WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 /// or refused (`nothing_running` for an interrupt with no turn).
 pub(crate) fn deliver(c: &Config, session: &str, s: &Steer) -> HostAnswer {
     let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
-        return HostAnswer::refused("host_failed", "this machine has no async runtime for the steer — try again");
+        return HostAnswer::refused("host_failed", "this machine has no async runtime for the steer. Try again");
     };
     rt.block_on(async {
         match tokio::time::timeout(WAIT, deliver_on(&c.socket, &c.version, session, s)).await {
@@ -88,7 +88,7 @@ pub async fn deliver_on(socket: &Path, version: &str, session: &str, s: &Steer) 
     let d = match Client::connect_as(socket, Path::new("/"), version, false, true).await {
         Ok(d) => d,
         Err(ConnectError::Failed(e)) => return refused(e),
-        Err(ConnectError::Absent) => return HostAnswer::refused("host_unavailable", "the host daemon is not running — it starts again with the next gruntas there"),
+        Err(ConnectError::Absent) => return HostAnswer::refused("host_unavailable", "gruntas is not running in the background on the host. It starts again with the next gruntas there"),
     };
     let delivered = || HostAnswer::Delivered { session: session.to_string() };
     let origin = s.origin().cloned().map(Box::new);

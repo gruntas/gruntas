@@ -85,7 +85,7 @@ fn list(e: people_list::Refusal) -> Refused {
 }
 
 /// A pairing's failure, alike whatever check it was: the code is gone.
-pub const PAIRING_FAILED: &str = "the pairing failed and the code is used up — ask an admin for a new one: gruntas workspace invite <you>";
+pub const PAIRING_FAILED: &str = "joining failed and the code is used up. Ask an admin for a new one: gruntas workspace invite <you>";
 
 fn failed() -> Refused {
     refused("pairing_failed", PAIRING_FAILED)
@@ -197,7 +197,7 @@ fn save_sealed(me: &Me, ws: &str, head: Head) -> Result<(), Refused> {
             Err(PutError::Refused(r)) => return Err(refused("registry", r.message)),
         }
     }
-    Err(refused("registry", "another device kept moving the pins — try again"))
+    Err(refused("registry", "another machine kept moving the pins. Try again"))
 }
 
 /// The pin for `ws`: this device's, else the person's sealed one.
@@ -297,7 +297,7 @@ pub fn read(me: &Me, ws: &str) -> Result<State, Refused> {
         // now is the registry rolling it back, and starting another would
         // sign a fork.
         if let Some(p) = pin {
-            return Err(refused("people_list_refused", format!("the registry serves no people list, but this person pinned its entry {} — the registry served an old list", p.seq)));
+            return Err(refused("people_list_refused", format!("the server sends no people list, but this person pinned its entry {}. The server sent an old list", p.seq)));
         }
         return Ok(State::NoList);
     }
@@ -364,13 +364,13 @@ fn append_all(me: &Me, l: &PeopleList, changes: Vec<Change>, now: u64) -> Result
 pub(crate) fn pinned(me: &Me, ws: &str) -> Result<PeopleList, Refused> {
     match read(me, ws)? {
         State::Pinned(l) => Ok(l),
-        State::NoList => Err(refused("no_people_list", "this workspace has no people list yet — an owner's or admin's machine starts it when it opens the workspace")),
+        State::NoList => Err(refused("no_people_list", "this workspace has no people list yet. An owner's or admin's machine starts it when it opens the workspace")),
         State::NotJoined => Err(not_joined()),
     }
 }
 
 fn not_joined() -> Refused {
-    refused("not_joined", "not joined yet — ask an admin for a code")
+    refused("not_joined", "not joined yet. Ask an admin for a code")
 }
 
 /// Re-signs the head when this person is an admin and it is
@@ -407,10 +407,10 @@ pub fn set_admin(me: &Me, ws: &str, user: &str, on: bool, now: u64) -> Result<Pe
     let matches = if by_id.is_empty() { l.people().iter().filter(|p| p.name.eq_ignore_ascii_case(user)).collect() } else { by_id };
     let root = match matches[..] {
         [one] => one.root,
-        [] => return Err(refused("not_on_list", format!("no one on the people list is called {user} — name them as `gruntas workspace people` shows them"))),
+        [] => return Err(refused("not_on_list", format!("no one on the people list is called {user}. Name them as gruntas workspace people shows them"))),
         _ => {
             let ids: Vec<&str> = matches.iter().map(|p| p.user.as_str()).collect();
-            return Err(refused("ambiguous", format!("{} people on the list are called {user} — name one by their user id: {}", ids.len(), ids.join(", "))));
+            return Err(refused("ambiguous", format!("{} people on the list are called {user}. Name one by their user id: {}", ids.len(), ids.join(", "))));
         }
     };
     if on == l.is_admin(&root) {
@@ -433,7 +433,7 @@ pub fn stale_line(l: &PeopleList, now: u64, machine: &str, workspace: &str) -> O
 pub fn admit_teammates(state: &State, now: u64, machine: &str, workspace: &str) -> Result<(), String> {
     match state {
         State::Pinned(l) => stale_line(l, now, machine, workspace).map_or(Ok(()), Err),
-        _ => Err(format!("{machine} has no people list for {workspace} — it takes only your work")),
+        _ => Err(format!("{machine} has no people list for {workspace}. It takes only your work")),
     }
 }
 
@@ -442,11 +442,11 @@ pub fn admit_teammates(state: &State, now: u64, machine: &str, workspace: &str) 
 /// and only as an admin on the list this device pins.
 pub fn may_invite(attended: bool, state: &State, me: &[u8; 32]) -> Result<(), Refused> {
     if !attended {
-        return Err(refused("unattended", "gruntas_invite works only in a session someone is attending — run: gruntas workspace invite <email>"));
+        return Err(refused("unattended", "gruntas_invite works only in a session someone is attending. Run: gruntas workspace invite <email>"));
     }
     match state {
         State::Pinned(l) if l.is_admin(me) => Ok(()),
-        State::Pinned(_) => Err(refused("not_an_admin", "you're not an admin on this workspace's people list — an admin invites")),
+        State::Pinned(_) => Err(refused("not_an_admin", "you're not an admin on this workspace's people list. An admin invites")),
         State::NotJoined => Err(not_joined()),
         State::NoList => Err(refused("no_people_list", "this workspace has no people list yet")),
     }
@@ -497,10 +497,10 @@ pub fn invite(me: &Me, ws: &str, invitee: &Member, show: impl FnOnce(&PairingCod
 pub fn invite_shown(me: &Me, ws: &str, invitee: &Member, show: impl FnOnce(&PairingCode, &Pairing), timing: &Timing, now: u64) -> Result<PeopleList, Refused> {
     let l = pinned(me, ws)?;
     if !l.is_admin(&me.chain.root()) {
-        return Err(refused("not_an_admin", "you're not an admin on this workspace's people list — an admin invites"));
+        return Err(refused("not_an_admin", "you're not an admin on this workspace's people list. An admin invites"));
     }
     if invitee.user_id.is_empty() {
-        return Err(refused("not_signed_in", format!("{} hasn't signed in to gruntas yet — once they have, run this again", invitee.email)));
+        return Err(refused("not_signed_in", format!("{} hasn't signed in to gruntas yet. Once they have, run this again", invitee.email)));
     }
     // On the list already: their code-holding device is handed the pin
     // again, and nothing changes. Under another root (a device list started
@@ -530,7 +530,7 @@ pub fn invite_shown(me: &Me, ws: &str, invitee: &Member, show: impl FnOnce(&Pair
         let l = pinned(me, ws)?;
         let next = match old {
             Some(r) if r == root => l,
-            Some(_) => return Err(refused("already_joined", format!("{} is on the people list under another device list — a person who started their device list over can't join again yet", invitee.name))),
+            Some(_) => return Err(refused("already_joined", format!("{} is on the people list under another machine list. A person who started their machine list over can't join again yet", invitee.name))),
             None if l.person(&root).is_some() => return Err(failed()),
             None => append(me, &l, Change::Add(person), now)?,
         };
@@ -560,10 +560,10 @@ pub fn join(me: &Me, code: PairingCode, ws: Option<&str>, timing: &Timing) -> Re
     let open: Vec<_> = me.api.invite_pairings().map_err(api_err)?.into_iter().filter(|i| ws.is_none_or(|w| i.workspace == w)).collect();
     let inv = match open.as_slice() {
         [one] => one.clone(),
-        [] => return Err(refused("no_invite", "no admin has a code open for you — ask an admin to run: gruntas workspace invite <you>")),
+        [] => return Err(refused("no_invite", "no admin has a code open for you. Ask an admin to run: gruntas workspace invite <you>")),
         many => {
             let names: Vec<_> = many.iter().map(|i| i.workspace.as_str()).collect();
-            return Err(refused("several_invites", format!("codes are open for you in {} — name one: gruntas workspace join --workspace <id>", names.join(", "))));
+            return Err(refused("several_invites", format!("codes are open for you in {}. Name one: gruntas workspace join --workspace <id>", names.join(", "))));
         }
     };
     let mine = me.chain.devices().iter().find(|d| d.id() == me.device).ok_or_else(|| refused("not_a_device", "this machine is not on your device list"))?;
@@ -665,7 +665,7 @@ pub fn rows(l: Option<&PeopleList>, members: &[Member]) -> Vec<Row> {
 }
 
 /// What a row says of someone who has not joined.
-pub const NOT_JOINED: &str = "not joined yet — ask an admin for a code";
+pub const NOT_JOINED: &str = "not joined yet. Ask an admin for a code";
 
 /// The copy an admin reads with the code (R-CLU-2, D7).
 pub fn invite_line(who: &str, code: &PairingCode, workspace: &str) -> String {

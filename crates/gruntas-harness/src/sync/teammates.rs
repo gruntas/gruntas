@@ -140,7 +140,7 @@ pub fn host(sessions: &Path, session: &str, h: &Hosted) -> Result<(), String> {
 /// The refusal the owner's own devices get for a teammate's session
 /// (R-CLU-14): they see who and how much, never what.
 pub fn not_the_owners(session: &str, h: &Hosted) -> HostAnswer {
-    HostAnswer::refused("teammate_session", format!("session {session} is {}'s, a teammate's — you see who uses this machine and how much (gruntas machines), never their sessions", h.name))
+    HostAnswer::refused("teammate_session", format!("session {session} is {}'s, a teammate's. You see who uses this machine and how much, never their sessions. See gruntas machines", h.name))
 }
 
 /// This machine: who it is, and its owner.
@@ -277,7 +277,7 @@ pub fn answer(h: &Host<'_>, d: &DeliveredCommand, now: &Now, revocations: &std::
     let now_ms = i64::try_from(now.now).unwrap_or(i64::MAX).saturating_mul(1000);
     let late = now_ms > request.not_after_ms() || request.not_after_ms().saturating_sub(now_ms) > MOST_WAIT_MS;
     let answer = match request {
-        _ if late => HostAnswer::refused(teammate::Refusal::BadRequest.code(), format!("the request reached {} after you stopped waiting for it, so nothing was done — send it again", h.name)),
+        _ if late => HostAnswer::refused(teammate::Refusal::BadRequest.code(), format!("the request reached {} after you stopped waiting for it, so nothing was done. Send it again", h.name)),
         Request::Run(run) if run.workspace != ws => HostAnswer::refused(teammate::Refusal::BadRequest.code(), format!("the task names workspace {} but came under {ws}", run.workspace.escape_debug())),
         Request::Run(run) => match teammate::admit(&m, &asker, &run, revoked) {
             Err((refusal, line)) => HostAnswer::refused(refusal.code(), line),
@@ -369,7 +369,7 @@ fn steer(h: &Host<'_>, m: &Machine<'_>, asker: &Asker<'_>, revoked: bool, sessio
     };
     let starter = hosted(h.sessions, session).and_then(|x| x.root());
     if revoked || !teammate::reaches(Reacher::Teammate(&person.root), starter.as_ref()) {
-        return HostAnswer::refused("not_your_session", format!("{} has no session {session} of yours — you reach only the sessions you started there", h.name));
+        return HostAnswer::refused("not_your_session", format!("{} has no session {session} of yours. You reach only the sessions you started there", h.name));
     }
     let origin = gruntas_client::protocol::Origin { kind: gruntas_client::protocol::OriginKind::Person, session_id: None, device: Some(person.name.clone()), attendance: None, via: None, role: None };
     deliver(session, made(origin))
@@ -606,7 +606,7 @@ fn private_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// refused: it is never published under the owner's key.
 pub fn bridged(sessions: &Path, session: &str, o: &mut super::host::Options) -> Result<(), String> {
     let Some(h) = hosted(sessions, session) else { return Ok(()) };
-    let refused = |why: String| format!("session {session} is {}'s, a teammate's, and {why} — it is not published", h.name);
+    let refused = |why: String| format!("session {session} is {}'s, a teammate's, and {why}, so it is not published", h.name);
     let kept: Kept = std::fs::read(sessions.join(session).join(GRANT)).ok().and_then(|b| serde_json::from_slice(&b).ok()).ok_or_else(|| refused("its grant can't be read".into()))?;
     let key = kept.grant.key().ok_or_else(|| refused("its grant's key is not 64 hex digits".into()))?;
     if h.workspace.is_empty() || h.user.is_empty() || kept.grant.session != session {

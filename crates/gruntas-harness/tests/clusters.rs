@@ -623,7 +623,7 @@ mod cl03 {
         let create = list.next_entry(Change::CreateCluster("design".into()), signer, T + 1).sign(&pro.desk.signing).unwrap();
         let refused = pro.client.append_people(WS, &[(&create.bytes, &create.signature)]).unwrap_err();
         assert_eq!((refused.status, refused.code()), (402, "named_clusters_need_business".to_string()));
-        assert_eq!(view::NAMED_ON_BUSINESS, "Named clusters are on Business — default works now: --on cluster:default");
+        assert_eq!(view::NAMED_ON_BUSINESS, "Named clusters are on Business. The default one works now: --on cluster:default");
 
         // On Business it is made, and listed unfrozen.
         let (_r2, url2) = stand_in();
@@ -639,7 +639,7 @@ mod cl03 {
         let downgraded = owner(&url2, "krowk_sk_cl03_ana_pro#desk", "ana");
         let named = downgraded.client.named_clusters(WS).unwrap();
         assert_eq!((named[0].name.as_str(), named[0].frozen), ("design", true));
-        assert_eq!(view::frozen("design", "Acme", "pro"), "design is frozen: named clusters are on Business, and Acme is on Pro now — it takes no new tasks until an owner upgrades: gruntas billing");
+        assert_eq!(view::frozen("design", "Acme", "pro"), "design is frozen: named clusters are on Business, and Acme is on Pro now. It takes no new tasks until an owner upgrades: gruntas billing");
         let c = view::Cluster { name: "design".into(), frozen: true, machines: Vec::new() };
         assert!(view::show("Acme", "pro", &c).contains("design is frozen: named clusters are on Business"));
     }
@@ -655,11 +655,11 @@ mod cl03 {
             view::list("Acme", "business", &[default.clone(), design], &["laptop".into()]),
             "default  Acme's default cluster   5 machines · 3 have room\n\
              design                            2 machines · full\n\
-             laptop  Private — only you\n"
+             laptop  Private (only you)\n"
         );
         assert_eq!(
             view::show("Acme", "business", &default),
-            "Acme's default cluster — 5 machines\n\
+            "Acme's default cluster · 5 machines\n\
              \x20 desk  you   online · 2 of 2 teammate slots free\n\
              \x20 rig   Maya  online · 2 of 2 teammate slots free\n\
              \x20 mini  Maya  online · 2 of 2 teammate slots free\n\
@@ -675,7 +675,7 @@ mod cl03 {
         );
         assert_eq!(view::joined("desk", "default"), "desk is shared. Undo: gruntas cluster leave default");
         assert_eq!(view::nudge("desk", "Acme"), "desk is private. Share it with Acme: gruntas cluster join default");
-        assert_eq!(view::not_yours("design"), "design isn't a cluster you're in — yours: gruntas cluster");
+        assert_eq!(view::not_yours("design"), "design isn't a cluster you're in. gruntas cluster lists yours");
     }
 }
 
@@ -1372,7 +1372,7 @@ mod cl05 {
         let c = vec![busy_here(), theirs("rig", "Maya", "acme", &["default"]), theirs("box", "Lee", "beta", &["default"])];
         let err = pick(&c, Some(&HostPin::parse("cluster:default").unwrap()), &t).unwrap_err();
         assert_eq!(err, lines::ambiguous("default", &["acme", "beta"]));
-        assert_eq!(err, "cluster:default is a cluster in more than one of your workspaces — say which: cluster:acme/default, cluster:beta/default");
+        assert_eq!(err, "cluster:default is a cluster in more than one of your workspaces. Say which: cluster:acme/default, cluster:beta/default");
     }
 
     #[test]
@@ -1391,7 +1391,7 @@ mod cl05 {
         let got = pick(&c, Some(&HostPin::parse("cluster:default").unwrap()), &design).unwrap();
         assert_eq!((first(&c, &got), got.why.as_str()), ("rig".into(), "you asked for cluster:default"));
         // A cluster the person isn't in.
-        assert_eq!(pick(&c, Some(&HostPin::parse("cluster:ops").unwrap()), &team()).unwrap_err(), "ops isn't a cluster you're in — yours: gruntas cluster");
+        assert_eq!(pick(&c, Some(&HostPin::parse("cluster:ops").unwrap()), &team()).unwrap_err(), "ops isn't a cluster you're in. gruntas cluster lists yours");
     }
 
     /// PJ08 (the projects spec, D22, R-PRJ-18), moved here from
@@ -1416,7 +1416,7 @@ mod cl05 {
         let got = pick(&c, None, &project).unwrap();
         assert_eq!(got.picks, vec![Pick::There(2), Pick::Here]);
         assert_eq!(got.why, lines::projects_cluster("gruntas"));
-        assert_eq!(lines::placed("studio", Some(("Maya", project.named_cluster(None))), &got.why, false), "→ studio (Maya's, design) — gruntas's cluster");
+        assert_eq!(lines::placed("studio", Some(("Maya", project.named_cluster(None))), &got.why, false), "→ studio (Maya's, design) · gruntas's cluster");
 
         // The committed config beats the project's cluster: ops's machine,
         // and the project's cluster is not the reason.
@@ -1460,33 +1460,33 @@ mod cl05 {
         cases.push((no_account, lines::no_account("rig", "Maya", "default", Some("claude-sonnet-5-5"))));
         let mut full = base();
         full.announcement.teammates.as_mut().unwrap().slots.in_use = 2;
-        cases.push((full, "rig has no room for teammates (2 of 2 in use) — it frees up when a task ends".into()));
+        cases.push((full, "rig has no room for teammates (2 of 2 in use). It frees up when a task ends".into()));
         let mut off = base();
         off.announcement.accepting = false;
         off.announcement.not_accepting_reason = Some(NotAccepting::AcceptOff);
-        cases.push((off, "rig isn't taking work now — Maya can turn it on: gruntas server accept on".into()));
+        cases.push((off, "rig isn't taking work now. Maya can turn it on with gruntas server accept on".into()));
         let mut battery = base();
         battery.announcement.accepting = false;
         battery.announcement.not_accepting_reason = Some(NotAccepting::OnBattery);
-        cases.push((battery, "rig is on battery — it takes work again on mains power".into()));
+        cases.push((battery, "rig is on battery. It takes work again on mains power".into()));
         let mut unclone = base();
         unclone.announcement.repositories.clear();
-        cases.push((unclone, "rig has no clone of github.com/acme/app — Maya can run: git clone https://github.com/acme/app.git".into()));
+        cases.push((unclone, "rig has no clone of github.com/acme/app. Maya can run git clone https://github.com/acme/app.git".into()));
         let mut stale = base();
         stale.announcement.teammates.as_mut().unwrap().people_list_at = NOW - 8 * DAY;
-        cases.push((stale, "rig hasn't heard from Acme's people list in 7 days — an admin of Acme can fix it by starting any of their machines".into()));
+        cases.push((stale, "rig hasn't heard from Acme's people list in 7 days. An admin of Acme can fix it by starting any of their machines".into()));
         let mut offline = base();
         offline.online = false;
-        cases.push((offline, "rig is offline — it takes tasks again once Maya starts it".into()));
+        cases.push((offline, "rig is offline. It takes tasks again once Maya starts it".into()));
         // One with no offer (a gruntas older than clusters) is in no
         // cluster, so a cluster pin never reaches it; read alone, it says why.
         let mut old = base();
         old.announcement.teammates = None;
         let m = model();
         let ask = Ask { origin: ORIGIN, clone_url: URL, model: &m, exact: false, host: None, needs: &[], task_memory: None };
-        assert_eq!(teammate_ruled_out(&old, &ask, &t, false).as_deref(), Some("rig runs a gruntas older than clusters — Maya can update it: gruntas upgrade"));
+        assert_eq!(teammate_ruled_out(&old, &ask, &t, false).as_deref(), Some("rig runs a gruntas older than clusters. Maya can update it with gruntas upgrade"));
         assert_eq!(pick(&[busy_here(), old], None, &t).unwrap().picks, vec![Pick::Here]);
-        assert_eq!(lines::no_account("rig", "Maya", "default", Some("claude-sonnet-5-5")), "rig has no account teammates can use for claude-sonnet-5-5 — Maya can add one: gruntas cluster join default --account <api-key account>");
+        assert_eq!(lines::no_account("rig", "Maya", "default", Some("claude-sonnet-5-5")), "rig has no account teammates can use for claude-sonnet-5-5. Maya can add one with gruntas cluster join default --account <api-key account>");
         for (machine, why) in cases {
             // Unpinned, busy here: skipped, this machine runs it as today.
             let c = vec![busy_here(), machine.clone()];
@@ -1506,7 +1506,7 @@ mod cl05 {
         let limited = Team { limit: Some((2, 2)), ..team() };
         let c = vec![busy_here(), theirs("rig", "Maya", "acme", &["default"])];
         let err = pick(&c, Some(&HostPin::parse("cluster:default").unwrap()), &limited).unwrap_err();
-        assert!(err.ends_with("- rig is over your 2-machine limit — skipped. More machines: gruntas billing"), "{err}");
+        assert!(err.ends_with("- rig is over your 2-machine limit, so it was skipped. More machines: gruntas billing"), "{err}");
         assert_eq!(pick(&c, None, &limited).unwrap().picks, vec![Pick::Here], "skipped, on to this machine");
         // One already counted toward the limit is no further machine, and is preferred.
         let mut counted = theirs("mini", "Maya", "acme", &["default"]);
@@ -1525,7 +1525,7 @@ mod cl05 {
         assert_eq!((got.picks.clone(), got.why.as_str()), (vec![Pick::Here], "default is full, so it runs on this machine"));
         let strict = Team { strict: true, ..limited.clone() };
         let err = pick(&c, Some(&HostPin::parse("cluster:default").unwrap()), &strict).unwrap_err();
-        assert!(err.starts_with("default is full, and --strict runs nothing on this machine instead — try again, or pin a machine: gruntas machines"), "{err}");
+        assert!(err.starts_with("default is full, and --strict runs nothing on this machine instead. Try again, or pin a machine from gruntas machines"), "{err}");
         // With room, --strict never falls back here.
         let got = pick(&c, Some(&HostPin::parse("cluster:default").unwrap()), &Team { strict: true, ..team() }).unwrap();
         assert_eq!(got.picks, vec![Pick::There(1)]);
@@ -1535,26 +1535,26 @@ mod cl05 {
     /// R-CLU-23; the spec's Screens).
     #[test]
     fn cl05_golden_output_for_the_placement_line_the_30_day_notice_and_every_refusal() {
-        assert_eq!(lines::placed("rig", Some(("Maya", "default")), lines::BUSY, false), "→ rig (Maya's, default) — your machines are busy");
-        assert_eq!(lines::placed("rig", Some(("Maya", "default")), lines::BUSY, true), "→ rig (Maya's, default) with your uncommitted changes — your machines are busy");
-        assert_eq!(lines::placed("desktop", None, "this machine is busy (4 of 4 build slots in use)", false), "→ desktop — this machine is busy (4 of 4 build slots in use)");
+        assert_eq!(lines::placed("rig", Some(("Maya", "default")), lines::BUSY, false), "→ rig (Maya's, default) · your machines are busy");
+        assert_eq!(lines::placed("rig", Some(("Maya", "default")), lines::BUSY, true), "→ rig (Maya's, default) with your uncommitted changes · your machines are busy");
+        assert_eq!(lines::placed("desktop", None, "this machine is busy (4 of 4 build slots in use)", false), "→ desktop · this machine is busy (4 of 4 build slots in use)");
         assert_eq!(lines::follow("7f3a2c"), "follow: gruntas sessions attach 7f3a2c · gruntas status");
         assert_eq!(lines::detached("rig"), "still running on rig");
         assert_eq!(lines::counts("rig", Some(2), false).as_deref(), Some("rig now counts as one of your 2 machines for 30 days."));
         assert_eq!(lines::counts("rig", Some(2), true), None, "already counted");
         assert_eq!(lines::counts("rig", None, false), None, "a plan without a limit says nothing");
-        assert_eq!(lines::subscription_only("desk"), "desk has only a subscription login, which is never shared — add an API key: gruntas connect");
-        assert_eq!(lines::over_limit("rig", 2), "rig is over your 2-machine limit — skipped. More machines: gruntas billing");
-        assert_eq!(lines::no_room("rig", 2, 2), "rig has no room for teammates (2 of 2 in use) — it frees up when a task ends");
-        assert_eq!(lines::no_clone("rig", "Maya", "acme/app", "<url>"), "rig has no clone of acme/app — Maya can run: git clone <url>");
-        assert_eq!(lines::not_yours("design"), "design isn't a cluster you're in — yours: gruntas cluster");
-        assert_eq!(lines::full_and_busy("design"), "design is full and this machine is busy — try again, or pin a machine: gruntas machines");
-        assert_eq!(lines::no_account("desk", "Maya", "default", None), "desk has no account teammates can use — Maya can add one: gruntas cluster join default --account <api-key account>");
+        assert_eq!(lines::subscription_only("desk"), "desk has only a subscription login, which is never shared. Add an API key with gruntas connect");
+        assert_eq!(lines::over_limit("rig", 2), "rig is over your 2-machine limit, so it was skipped. More machines: gruntas billing");
+        assert_eq!(lines::no_room("rig", 2, 2), "rig has no room for teammates (2 of 2 in use). It frees up when a task ends");
+        assert_eq!(lines::no_clone("rig", "Maya", "acme/app", "<url>"), "rig has no clone of acme/app. Maya can run git clone <url>");
+        assert_eq!(lines::not_yours("design"), "design isn't a cluster you're in. gruntas cluster lists yours");
+        assert_eq!(lines::full_and_busy("design"), "design is full and this machine is busy. Try again, or pin a machine from gruntas machines");
+        assert_eq!(lines::no_account("desk", "Maya", "default", None), "desk has no account teammates can use. Maya can add one with gruntas cluster join default --account <api-key account>");
         // The grammar: one pin grammar, and a bare cluster name is a machine name.
         assert_eq!(HostPin::parse("cluster:default"), Ok(HostPin::Cluster { workspace: None, name: "default".into() }));
         assert_eq!(HostPin::parse("cluster:acme/design"), Ok(HostPin::Cluster { workspace: Some("acme".into()), name: "design".into() }));
         assert_eq!(HostPin::parse("default"), Ok(HostPin::Machine("default".into())));
-        assert_eq!(HostPin::parse("cluster:").unwrap_err(), "cluster: names no cluster: cluster:<name> or cluster:<workspace>/<name>, e.g. cluster:default — gruntas cluster lists yours");
+        assert_eq!(HostPin::parse("cluster:").unwrap_err(), "cluster: names no cluster: cluster:<name> or cluster:<workspace>/<name>, e.g. cluster:default. gruntas cluster lists yours");
         assert!(HostPin::parse("cluster:acme/").is_err() && HostPin::parse("cluster:/x").is_err());
         assert_eq!(HostPin::parse("cluster:acme/design").unwrap().written(), "cluster:acme/design");
     }
@@ -2041,7 +2041,7 @@ mod cl07 {
         let Pick::There(desk) = choice.picks[0] else { unreachable!() };
         assert_eq!((all[desk].announcement.name.as_str(), choice.why.as_str()), ("desk", "you asked for cluster:default"));
         let tm = all[desk].teammate.clone().unwrap();
-        assert_eq!(lines::placed("desk", Some((&tm.owner, "default")), &choice.why, false), "→ desk (Maya's, default) — you asked for cluster:default");
+        assert_eq!(lines::placed("desk", Some((&tm.owner, "default")), &choice.why, false), "→ desk (Maya's, default) · you asked for cluster:default");
         drop(f);
 
         // Unpinned, from the rig: the laptop has room, so the rig's own
@@ -2069,7 +2069,7 @@ mod cl07 {
         let choice = choice.unwrap();
         let Pick::There(at) = choice.picks[0] else { panic!("{choice:?}") };
         assert_eq!((all[at].announcement.name.as_str(), choice.why.as_str(), choice.picks.last()), ("desk", lines::BUSY, Some(&Pick::Here)));
-        assert_eq!(lines::placed("desk", Some(("Maya", "default")), &choice.why, false), format!("→ desk (Maya's, default) — {}", lines::BUSY));
+        assert_eq!(lines::placed("desk", Some(("Maya", "default")), &choice.why, false), format!("→ desk (Maya's, default) · {}", lines::BUSY));
         let unpinned = w.send(&f, &all[at], &task(&w.dana.devices[1], &now), &now, &Mutex::default());
         // Both ran on the desk's shareable API key as Dana's sessions,
         // never on the subscription login serving the same model.
@@ -2129,13 +2129,13 @@ mod cl07 {
         let mut only = announcement(&d.device, "desk", 0);
         only.instances.retain(|i| i.name == "claude:personal");
         assert_eq!(teammates_offer(&d.home, &w.maya.chain.root(), &only, &[]), None, "nothing to offer");
-        assert_eq!(lines::subscription_only("desk"), "desk has only a subscription login, which is never shared — add an API key: gruntas connect");
+        assert_eq!(lines::subscription_only("desk"), "desk has only a subscription login, which is never shared. Add an API key with gruntas connect");
         let subscription_only = Now { instances: vec![instance("claude:personal", "claude")], ..desk_now(T + 100) };
         declined(|a| a.teammates.as_mut().unwrap().shareable.clear(), &subscription_only, "no_shareable_instance", &lines::no_account("desk", "Maya", "default", Some(MODEL)));
 
         // Slot cap: half of 4, both in use.
         let full = Now { in_use: 2, ..desk_now(T + 100) };
-        declined(|a| a.teammates.as_mut().unwrap().slots.in_use = 2, &full, "teammate_slots_full", "desk has no room for teammates (2 of 2 in use) — it frees up when a task ends");
+        declined(|a| a.teammates.as_mut().unwrap().slots.in_use = 2, &full, "teammate_slots_full", "desk has no room for teammates (2 of 2 in use). It frees up when a task ends");
 
         // Stale list: the desk's pinned head is older than 7 days.
         let stale = desk_now(T + 10 + STALE_AFTER + 1);
@@ -2161,7 +2161,7 @@ mod cl07 {
         // Maya's own limit is untouched by hosting Dana's work.
         lease(&d.api, "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a05", &d.device).expect("the host's own session");
         // Placement's skip line for it, as R-CLU-20 words it.
-        assert_eq!(lines::over_limit("desk", 2), "desk is over your 2-machine limit — skipped. More machines: gruntas billing");
+        assert_eq!(lines::over_limit("desk", 2), "desk is over your 2-machine limit, so it was skipped. More machines: gruntas billing");
     }
 
     /// The delegator's machine limit and 30-day set, read from the
@@ -2207,7 +2207,7 @@ mod cl07 {
         // Pinned to the cluster with this machine busy: refused, saying why.
         let pin = HostPin::parse("cluster:default").unwrap();
         let (_, _, choice) = w.place(0, Some(&pin), true);
-        assert_eq!(choice.unwrap_err(), format!("{}\n- desk is over your 2-machine limit — skipped. More machines: gruntas billing", lines::full_and_busy("default")));
+        assert_eq!(choice.unwrap_err(), format!("{}\n- desk is over your 2-machine limit, so it was skipped. More machines: gruntas billing", lines::full_and_busy("default")));
         // Named by --on: sent, and the registry's lease refuses it.
         let (_, all, choice) = w.place(0, Some(&HostPin::Machine("desk".into())), true);
         assert_eq!(choice.unwrap().picks, vec![Pick::There(all.iter().position(|c| c.announcement.device == desk).unwrap())]);

@@ -142,9 +142,9 @@ pub fn line(u: &AutoUpgrade, now: Timestamp, tz: &TimeZone) -> String {
         UpgradeState::Paused => {
             // A reason that says what resumes it is not told twice.
             let r = reason("two new versions in a row failed to start");
-            if r.contains("gruntas upgrade") { format!("paused: {r}") } else { format!("paused: {r} — gruntas upgrade resumes") }
+            if r.contains("gruntas upgrade") { format!("paused: {r}") } else { format!("paused: {r}. Resume with gruntas upgrade") }
         }
-        UpgradeState::Blocked => format!("blocked: {} — reinstall", reason("a release could not be verified")),
+        UpgradeState::Blocked => format!("blocked: {}. Reinstall gruntas", reason("a release could not be verified")),
         UpgradeState::Unsupported => format!("unsupported: {}", reason("not an install gruntas upgrades")),
         UpgradeState::Other => "in a state this gruntas does not know".into(),
     }
@@ -208,9 +208,9 @@ mod tests {
 
         let paused = of(Ok(Some(record(Some("2026.12.16"), Some((HaltKind::Paused, "2026.12.17 failed to start twice"))))), on, RunMode::Service, now);
         assert_eq!((paused.state, paused.staged.is_none()), (UpgradeState::Paused, true));
-        assert_eq!(line(&paused, ts(now), &TimeZone::UTC), "paused: 2026.12.17 failed to start twice — gruntas upgrade resumes");
+        assert_eq!(line(&paused, ts(now), &TimeZone::UTC), "paused: 2026.12.17 failed to start twice. Resume with gruntas upgrade");
         let blocked = of(Ok(Some(record(None, Some((HaltKind::Blocked, "can't verify 2026.12.18"))))), on, RunMode::Service, now);
-        assert_eq!(line(&blocked, ts(now), &TimeZone::UTC), "blocked: can't verify 2026.12.18 — reinstall");
+        assert_eq!(line(&blocked, ts(now), &TimeZone::UTC), "blocked: can't verify 2026.12.18. Reinstall gruntas");
         let off = Settings { mode: Mode::Off, ..on };
         assert_eq!(of(Ok(Some(record(Some("2026.12.16"), None))), off, RunMode::Service, now), AutoUpgrade { state: UpgradeState::Off, ..AutoUpgrade::default() });
         let none = of(Ok(None), on, RunMode::Service, now);

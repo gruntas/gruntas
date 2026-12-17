@@ -111,7 +111,7 @@ pub fn running(socket: &tailscale::LocalApi) -> Result<tailscale::Status, String
 /// tagged machine and turn away the person's own. It is refused there.
 pub fn same_user(status: &tailscale::Status) -> Result<u64, String> {
     if let Some(tags) = status.me.tags.as_ref().filter(|t| !t.is_empty()) {
-        return Err(format!("Tailscale owns this machine by its tags ({}), not by a person, so the same-user check cannot hold — remove them, or leave GRUNTAS_TAILSCALE_SAME_USER unset", tags.join(", ")));
+        return Err(format!("Tailscale owns this machine by its tags ({}), not by a person, so the same-user check cannot hold. Remove the tags, or leave GRUNTAS_TAILSCALE_SAME_USER unset", tags.join(", ")));
     }
     if status.me.user_id == 0 {
         return Err("Tailscale names no user for this machine, so the same-user check cannot pass".into());
@@ -397,8 +397,8 @@ pub fn unreached_line(session: &str, device: &DeviceId, candidates: &[Candidate]
     let short: String = device.to_string().chars().take(8).collect();
     let why = if candidates.iter().any(|c| !c.on_lan()) { "if it is on this tailnet, a firewall here or the tailnet's access policy may be refusing the port" } else { "a firewall here may be refusing the port" };
     let check = if same_user { ", or the same-user check (GRUNTAS_TAILSCALE_SAME_USER) turned it away" } else { "" };
-    let mac = if cfg!(target_os = "macos") { " — on macOS, allow incoming connections for gruntas under System Settings → Network → Firewall → Options" } else { "" };
-    format!("gruntas: session {session}: device {short} stays on the relay — nothing it sent reached this machine's direct addresses ({at}); {why}{check}{mac}")
+    let mac = if cfg!(target_os = "macos") { ". On macOS, allow incoming connections for gruntas under System Settings → Network → Firewall → Options" } else { "" };
+    format!("gruntas: session {session}: client {short} stays on the relay. Nothing it sent reached this machine's direct addresses ({at}), so {why}{check}{mac}")
 }
 
 #[cfg(test)]
@@ -477,7 +477,7 @@ mod tests {
     fn r_net_2_the_unreached_line_names_the_addresses_and_the_checks() {
         let c = [Candidate { url: "ws://100.64.0.1:51915".into(), via: "tailscale".into() }, Candidate { url: "ws://a.tail1.ts.net:51915".into(), via: "magicdns".into() }];
         let line = unreached_line("s1", &device(0xab), &c, false);
-        assert!(line.contains("device abababab ") && line.contains("100.64.0.1:51915, a.tail1.ts.net:51915") && line.contains("tailnet's access policy"), "{line}");
+        assert!(line.contains("client abababab ") && line.contains("100.64.0.1:51915, a.tail1.ts.net:51915") && line.contains("tailnet's access policy"), "{line}");
         assert!(!line.contains("same-user"));
         assert!(unreached_line("s1", &device(1), &c, true).contains("GRUNTAS_TAILSCALE_SAME_USER"));
         let lan = [Candidate { url: "ws://192.168.1.2:51915".into(), via: "lan".into() }];
