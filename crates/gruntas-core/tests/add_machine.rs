@@ -39,7 +39,7 @@ fn b_keys() -> (DeviceKey, SigningKey) {
 
 fn act() -> AddMachine {
     let (d, s) = b_keys();
-    AddMachine { person: PERSON.into(), request: "rq_7f3a9c2e1b4d6f80".into(), kind: RequestKind::Machine, key_hash: add_machine::key_hash(&d.public(), &s.public()), name: "ada-mbp".into(), os: "macOS".into(), expires: at(600) }
+    AddMachine { person: PERSON.into(), request: "rq_7f3a9c2e1b4d6f80".into(), kind: RequestKind::Machine, key_hash: add_machine::key_hash(&d.public(), &s.public()).to_string(), name: "ada-mbp".into(), os: "macOS".into(), expires: at(600) }
 }
 
 fn approver() -> ApprovalKey {
@@ -110,7 +110,7 @@ fn b01_the_act_matches_the_shared_vectors() {
     let key = approver();
     assert_eq!(hex(&key.public()), v["key"].as_str().unwrap());
     let (d, s) = b_keys();
-    assert_eq!(add_machine::key_hash(&d.public(), &s.public()), v["keyHash"].as_str().unwrap());
+    assert_eq!(add_machine::key_hash(&d.public(), &s.public()).to_string(), v["keyHash"].as_str().unwrap());
     let cases = v["acts"].as_array().unwrap();
     assert_eq!(cases.len(), 2);
     for c in cases {
@@ -224,7 +224,7 @@ fn b01_the_rule_takes_a_valid_unexpired_unseen_act() {
     let mut bad = a.clone();
     bad.signature = "00".repeat(64);
     assert_eq!(code(&w.machine(&pins, Remote::Steer, false), &act(), &bad), "approval_invalid");
-    for changed in [AddMachine { name: "evil".into(), ..act() }, AddMachine { os: "Linux".into(), ..act() }, AddMachine { key_hash: "ab".repeat(32), ..act() }, AddMachine { request: "rq_other".into(), ..act() }, AddMachine { expires: at(500), ..act() }] {
+    for changed in [AddMachine { name: "evil".into(), ..act() }, AddMachine { os: "Linux".into(), ..act() }, AddMachine { key_hash: "z".repeat(16), ..act() }, AddMachine { request: "rq_other".into(), ..act() }, AddMachine { expires: at(500), ..act() }] {
         assert_eq!(code(&w.machine(&pins, Remote::Steer, false), &changed, &a), "approval_invalid", "{changed:?}");
     }
     // Unexpired, with skew: two minutes late passes, a second more does
@@ -622,7 +622,7 @@ fn print_new_vectors() {
         "about": "B01: the AddMachine act's signature input (gruntas_core::add_machine::AddMachine::message), its hash and its Ed25519 signature under the approval key from `seed`; the hash of B's keys from X25519 seed 08…08 and Ed25519 seed 09…09; and a claim, a pin, a lock and the unlock naming it, signed by the machine a1…a1 with Ed25519 seed 07…07, for person u_42. Rust and the WebAssembly build are both held to these.",
         "seed": vectors()["seed"],
         "key": hex(&key.public()),
-        "keyHash": add_machine::key_hash(&d.public(), &s.public()),
+        "keyHash": add_machine::key_hash(&d.public(), &s.public()).to_string(),
         "acts": [case(&first), case(&second)],
         "claim": Claim::new(&first, &machine, &signing).unwrap(),
         "pin": add_machine::pin(PERSON, &machine, &signing, &listed, terminal()).unwrap(),
