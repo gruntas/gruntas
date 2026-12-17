@@ -149,26 +149,26 @@ pub fn policy(env: &dyn Fn(&str) -> String, config: Option<&Value>) -> Result<Po
             None => None,
             Some(Value::Object(o)) => Some(o),
             // `"sync": false` must not read as "absent, so on".
-            Some(v) => return Err(format!("sync in config.json is {}, not an object — write it as {{\"auto\": false}} to turn automatic sync off, or remove it", kind(v))),
+            Some(v) => return Err(format!("sync in config.json is {}, not an object. Write it as {{\"auto\": false}} to turn automatic sync off, or remove it", kind(v))),
         },
-        Some(v) => return Err(format!("config.json is {}, not an object — fix it, or remove it", kind(v))),
+        Some(v) => return Err(format!("config.json is {}, not an object. Fix it, or remove it", kind(v))),
     };
     if let Some(k) = sync.and_then(|o| o.keys().find(|k| !KEYS.contains(&k.as_str()))) {
-        return Err(format!("sync.{k} in config.json is not a setting — sync takes {}; fix the name, or remove it", KEYS.join(", ")));
+        return Err(format!("sync.{k} in config.json is not a setting. sync takes {}, so fix the name or remove it", KEYS.join(", ")));
     }
     let key = |k: &str| sync.and_then(|o| o.get(k));
 
     let configured = match key("auto") {
         None | Some(Value::Bool(true)) => (true, None),
         Some(Value::Bool(false)) => (false, Some(AUTO_KEY)),
-        Some(v) => return Err(format!("{AUTO_KEY} is {v}, not true or false — set it to false to turn automatic sync off, or remove it")),
+        Some(v) => return Err(format!("{AUTO_KEY} is {v}, not true or false. Set it to false to turn automatic sync off, or remove it")),
     };
     let (on, off_by) = match env(AUTO_ENV).trim() {
         "" => configured,
         s => match s.to_ascii_lowercase().as_str() {
             "0" | "false" | "off" => (false, Some(AUTO_ENV)),
             "1" | "true" | "on" => (true, None),
-            _ => return Err(format!("{AUTO_ENV} is {s:?}, not a switch — set it to 0, false or off to turn automatic sync off, to 1, true or on to turn it on, or unset it")),
+            _ => return Err(format!("{AUTO_ENV} is {s:?}, not a switch. Set it to 0, false or off to turn automatic sync off, to 1, true or on to turn it on, or unset it")),
         },
     };
 
@@ -178,11 +178,11 @@ pub fn policy(env: &dyn Fn(&str) -> String, config: Option<&Value>) -> Result<Po
             .iter()
             .map(|e| match e.as_str() {
                 Some(s) if Path::new(s).is_absolute() => Ok(PathBuf::from(s)),
-                Some(s) => Err(format!("sync.exclude in config.json has {s:?}, which is not an absolute path — write it in full, from / (not ~ or relative)")),
-                None => Err(format!("sync.exclude in config.json has {e}, which is not a path — every entry is an absolute directory, as a string")),
+                Some(s) => Err(format!("sync.exclude in config.json has {s:?}, which is not an absolute path. Write it in full, from / (not ~ or relative)")),
+                None => Err(format!("sync.exclude in config.json has {e}, which is not a path. Every entry is an absolute directory, as a string")),
             })
             .collect::<Result<_, _>>()?,
-        Some(v) => return Err(format!("sync.exclude in config.json is {v}, not a list — write it as [\"/absolute/dir\", …], or remove it")),
+        Some(v) => return Err(format!("sync.exclude in config.json is {v}, not a list. Write it as [\"/absolute/dir\", …], or remove it")),
     };
 
     let configured = match key("idleMinutes") {
@@ -190,17 +190,17 @@ pub fn policy(env: &dyn Fn(&str) -> String, config: Option<&Value>) -> Result<Po
         // Under a second would round to 0, which is never: refused rather
         // than turned into the opposite of what it says (the rule
         // `daemon::idle_window` applies to host.idleMinutes).
-        Some(v) => v.as_f64().filter(|m| *m == 0.0 || *m * 60.0 >= 1.0).map(|m| (m * 60.0).round() as u64).ok_or_else(|| format!("sync.idleMinutes in config.json is {v}, not a number of minutes of at least one second (0 never lets go) — fix it, or remove it for {} minutes", DEFAULT_IDLE.as_secs() / 60))?,
+        Some(v) => v.as_f64().filter(|m| *m == 0.0 || *m * 60.0 >= 1.0).map(|m| (m * 60.0).round() as u64).ok_or_else(|| format!("sync.idleMinutes in config.json is {v}, not a number of minutes of at least one second (0 never lets go). Fix it, or remove it for {} minutes", DEFAULT_IDLE.as_secs() / 60))?,
     };
     let secs = match env("GRUNTAS_SYNC_IDLE").trim() {
         "" => configured,
-        s => s.parse::<u64>().map_err(|_| format!("GRUNTAS_SYNC_IDLE is {s:?}, not a number of seconds — set it to one (0 never lets go), or unset it"))?,
+        s => s.parse::<u64>().map_err(|_| format!("GRUNTAS_SYNC_IDLE is {s:?}, not a number of seconds. Set it to one (0 never lets go), or unset it"))?,
     };
 
     let accepting = match key("accept") {
         None | Some(Value::Bool(true)) => true,
         Some(Value::Bool(false)) => false,
-        Some(v) => return Err(format!("sync.accept in config.json is {v}, not true or false — run gruntas server accept on or off, or remove it")),
+        Some(v) => return Err(format!("sync.accept in config.json is {v}, not true or false. Run gruntas server accept on or off, or remove it")),
     };
 
     Ok(Policy { on, off_by, exclude, idle: (secs > 0 && secs < NEVER_AFTER).then(|| Duration::from_secs(secs)), accepting })
@@ -435,7 +435,7 @@ impl Supervisor {
                     // even after a panic: a runtime merely dropped would.
                     rt.shutdown_background();
                     if ran.is_err() {
-                        eprintln!("gruntas: automatic sync stopped: its supervisor panicked; `gruntas server status` shows whether this machine still serves");
+                        eprintln!("gruntas: automatic sync stopped: its supervisor panicked. gruntas server status shows whether this machine still serves");
                         lock(&bridged).clear();
                     }
                 }
@@ -527,7 +527,7 @@ enum No {
 fn check(c: &Config, session: &str) -> Result<(PathBuf, Option<Duration>), No> {
     let p = match (c.policy)() {
         Ok(p) if p.on => p,
-        Ok(p) => return Err(No::Device(format!("automatic sync is off ({}); a session syncs only with `gruntas server start`", p.off_by.unwrap_or("turned off")))),
+        Ok(p) => return Err(No::Device(format!("automatic sync is off ({}). A session syncs only with gruntas server start", p.off_by.unwrap_or("turned off")))),
         // Fail closed: a policy that cannot be read is off.
         Err(e) => return Err(No::Device(format!("automatic sync is off: {e}"))),
     };
@@ -591,7 +591,7 @@ fn paid_fix(error: &str) -> String {
         Some(i) if error[i + PAID.len()..].trim().is_empty() => error[..i].trim(),
         _ => "",
     };
-    if fix.is_empty() { "run `gruntas billing` to choose a paid plan for this workspace".into() } else { fix.into() }
+    if fix.is_empty() { "choose a paid plan for this workspace with gruntas billing".into() } else { fix.into() }
 }
 
 /// One bridge: its options built, its own daemon client connected in the

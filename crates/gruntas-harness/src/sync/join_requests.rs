@@ -93,7 +93,7 @@ pub type Notify = Box<dyn Fn(&str) + Send + Sync>;
 
 /// The line an admin's machine shows (R-ONB-34).
 pub fn line(person: &str, email: &str, workspace: &str, code: &PairingCode) -> String {
-    format!("{person} ({email}) wants to join {workspace} — tell them: {code}")
+    format!("{person} ({email}) wants to join {workspace}. Tell them: {code}")
 }
 
 /// Relays a teammate's code to `a`'s person's other machines, sealed to
@@ -230,7 +230,7 @@ impl Joins {
         let called = if member.name.is_empty() { member.email.clone() } else { member.name.clone() };
         let shown = |s: &str, max: usize| pairing_code::fits(s, max) && !s.starts_with('-');
         if !shown(&called, gruntas_client::pairing::MAX_NAME) || !shown(&member.email, MAX_EMAIL) || !shown(&a.workspace_name, gruntas_client::pairing::MAX_NAME) {
-            eprintln!("gruntas: someone asked to join {} under a name or email that cannot be shown safely — nothing was opened", a.workspace);
+            eprintln!("gruntas: someone asked to join {} under a name or email that cannot be shown safely, so nothing was opened", a.workspace);
             return Over::Done;
         }
         let notify = &self.notify;

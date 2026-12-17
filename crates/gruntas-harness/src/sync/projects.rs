@@ -656,7 +656,7 @@ pub fn moved(dir: &Path, shared: Option<&Shared>, repo: &Path) -> Option<(String
 /// in `catalog` holds it, naming the holder.
 pub fn set_alias(dir: &Path, shared: Option<&Shared>, known: &Known, catalog: &Catalog, alias: &str) -> Result<ProjectRecord, String> {
     if let Some(holder) = catalog.holder(alias).filter(|h| h.id_origin != known.id_origin && !h.origins.iter().any(|o| known.holds(o))) {
-        return Err(format!("The alias {alias} is taken by {} — pick another: gruntas project alias <name>", holder.shown()));
+        return Err(format!("The alias {alias} is taken by {}. Pick another: gruntas project alias <name>", holder.shown()));
     }
     change(dir, shared, known, |r| r.alias = alias.to_string())
 }
@@ -743,33 +743,33 @@ pub fn ignored(r: &ProjectRecord) -> Vec<String> {
 /// be the project's when read.
 pub fn add_repo(dir: &Path, shared: Option<&Shared>, target: &Known, catalog: &Catalog, origin: &str) -> Result<ProjectRecord, String> {
     if project::is_local(origin) {
-        return Err("This repo has no remote, so its work stays on this machine and joins no project — add an origin first: git remote add origin <url>".into());
+        return Err("This repo has no remote, so its work stays on this machine and joins no project. Add an origin first: git remote add origin <url>".into());
     }
     if target.is_local() {
-        return Err(format!("{} has no remote, so no other repo joins it — add an origin there first: git remote add origin <url>", target.shown()));
+        return Err(format!("{} has no remote, so no other repo joins it. Add an origin there first: git remote add origin <url>", target.shown()));
     }
     if target.holds(origin) {
         return Err(format!("This repo is part of {} already", target.shown()));
     }
     // A shared project's repos are set when it is shared, by an admin (D17).
     if shared_either(&target.origin, origin) {
-        return Err(format!("{} or this repo is shared with your workspace: its repos are set when an admin shares it (gruntas project share offers them) — or your workspace could not be read just now: try again once online", target.shown()));
+        return Err(format!("{} or this repo is shared with your workspace: its repos are set when an admin shares it (gruntas project share offers them). Or your workspace could not be read just now: try again once online", target.shown()));
     }
     let recs = standing(records(dir, shared));
     let own = recs.iter().find(|k| k.record.origins().any(|o| o == origin));
     let origins: Vec<String> = match own {
         Some(k) if k.id_origin != origin && !k.record.repo_of(origin).is_some_and(|r| r.origins.contains(&k.id_origin)) => {
-            return Err(format!("This repo is part of {} — split it out first, in this repo: gruntas project remove-repo", k.known().shown()));
+            return Err(format!("This repo is part of {}. Split it out first, in this repo: gruntas project remove-repo", k.known().shown()));
         }
         Some(k) if k.record.repos.len() > 1 => {
-            return Err(format!("This repo is the first of {}, which holds other repos too — join that project's others instead, or split them out first: gruntas project remove-repo, in each", k.known().shown()));
+            return Err(format!("This repo is the first of {}, which holds other repos too. Join that project's others instead, or split them out first: gruntas project remove-repo, in each", k.known().shown()));
         }
         Some(k) => k.record.repo_of(origin).map(|r| r.origins.clone()).unwrap_or_else(|| vec![origin.to_string()]),
         None => catalog.of(origin).map_or_else(|| vec![origin.to_string()], |k| k.origins.clone()),
     };
     // Any of them another project holds: that one's, never taken.
     if let Some(holder) = recs.iter().find(|k| k.id_origin != target.id_origin && Some(&k.id_origin) != own.map(|o| &o.id_origin) && origins.iter().any(|o| k.record.origins().any(|x| x == o))) {
-        return Err(format!("This repo is part of {} — split it out first, in this repo: gruntas project remove-repo", holder.known().shown()));
+        return Err(format!("This repo is part of {}. Split it out first, in this repo: gruntas project remove-repo", holder.known().shown()));
     }
     let mut full = false;
     let record = change(dir, shared, target, |r| {
@@ -799,17 +799,17 @@ pub fn add_repo(dir: &Path, shared: Option<&Shared>, target: &Known, catalog: &C
 pub fn remove_repo(dir: &Path, shared: Option<&Shared>, origin: &str) -> Result<(ProjectRecord, Known), String> {
     let recs = standing(records(dir, shared));
     let Some(k) = recs.iter().find(|k| k.record.origins().any(|o| o == origin)).filter(|k| k.record.repos.len() > 1) else {
-        return Err(format!("{origin} is a project of its own — nothing to split out. To join it to another: gruntas project add-repo <project>"));
+        return Err(format!("{origin} is a project of its own, so there is nothing to split out. To join it to another: gruntas project add-repo <project>"));
     };
     let known = k.known();
     let repo = k.record.repo_of(origin).cloned().expect("found by it");
     if repo.origins.contains(&k.id_origin) {
         let others: Vec<&str> = k.record.repos.iter().filter(|r| !r.origins.contains(&k.id_origin)).map(Repo::current).collect();
-        return Err(format!("{origin} is the first repo of {}, so it stays — split the others out instead: gruntas project remove-repo <origin> ({})", known.shown(), others.join(", ")));
+        return Err(format!("{origin} is the first repo of {}, so it stays. Split the others out instead: gruntas project remove-repo <origin> ({})", known.shown(), others.join(", ")));
     }
     // A shared project's repos are set by an admin's share (D17).
     if shared_either(&k.id_origin, origin) {
-        return Err(format!("{} is shared with your workspace: its repos are set when an admin shares it — or your workspace could not be read just now: try again once online", known.shown()));
+        return Err(format!("{} is shared with your workspace: its repos are set when an admin shares it. Or your workspace could not be read just now: try again once online", known.shown()));
     }
     // Split out by hand: never suggested, nor joined as an upstream, again.
     let record = change(dir, shared, &known, |r| {

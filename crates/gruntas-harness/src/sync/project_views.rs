@@ -673,7 +673,7 @@ fn list_text(l: &ListView, name: &str, width: usize) -> String {
         text.push_str(&format!(" · {} failed", l.failed));
     }
     if l.blocked > 0 {
-        let named: Vec<String> = l.blocked_tasks.iter().map(|b| b.why.as_ref().map_or_else(|| b.id.clone(), |w| format!("{} — {w}", b.id))).collect();
+        let named: Vec<String> = l.blocked_tasks.iter().map(|b| b.why.as_ref().map_or_else(|| b.id.clone(), |w| format!("{} ({w})", b.id))).collect();
         text.push_str(&format!(" · {} blocked: {}", l.blocked, named.join("; ")));
     }
     text
@@ -758,7 +758,7 @@ pub fn page_lines(p: &Page, now: jiff::Timestamp, colour: bool) -> Vec<String> {
             for (i, d) in p.decisions.iter().enumerate() {
                 // The command only for an id gruntas minted (a UUID): one
                 // another reader wrote is never handed to a shell.
-                let answer = if uuid_shaped(&d.id) { format!(" — gruntas decide {} <option>", d.id) } else { String::new() };
+                let answer = if uuid_shaped(&d.id) { format!(". Answer it with gruntas decide {} <option>", d.id) } else { String::new() };
                 let text = format!("\"{}\" on {}{answer}", d.question, d.list);
                 lines.push(if i == 0 { head("Decisions", &format!("{n} open: {text}")) } else { format!("{INDENT}{text}") });
             }
@@ -854,7 +854,7 @@ mod tests {
         assert_eq!(lines[0], "gruntas  github.com/trip1/gruntas  only you");
         assert!(lines.contains(&"  laptop   ○ waiting   fix the test · as last reported 5m ago".to_string()), "{lines:#?}");
         assert!(lines.contains(&"  desk     ● working   shaping".to_string()), "{lines:#?}");
-        assert!(lines.contains(&"Lists      release-train   1/3 · 1 blocked: PJ04 — waiting on PJ02".to_string()), "{lines:#?}");
+        assert!(lines.contains(&"Lists      release-train   1/3 · 1 blocked: PJ04 (waiting on PJ02)".to_string()), "{lines:#?}");
         // `d-1` is no id gruntas minted: no command is offered with it.
         assert!(lines.contains(&"Decisions  1 open: \"Merge order?\" on release-train".to_string()), "{lines:#?}");
     }

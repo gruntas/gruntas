@@ -199,7 +199,7 @@ impl HostPin {
                     None => (None, place.trim()),
                 };
                 if name.is_empty() || workspace.is_some_and(str::is_empty) {
-                    return Err(format!("cluster:{place} names no cluster: cluster:<name> or cluster:<workspace>/<name>, e.g. cluster:default — gruntas cluster lists yours"));
+                    return Err(format!("cluster:{place} names no cluster: cluster:<name> or cluster:<workspace>/<name>, e.g. cluster:default. gruntas cluster lists yours"));
                 }
                 if name != gruntas_client::people_list::DEFAULT_CLUSTER {
                     gruntas_client::people_list::check_cluster(name).map_err(|why| format!("cluster:{place} is no cluster name: {why}"))?;
@@ -922,8 +922,8 @@ fn choose_in(candidates: &[Candidate], base: &[usize], ask: &Ask<'_>) -> Result<
     let within: Vec<usize> = base.iter().copied().filter(|&i| named(&candidates[i])).collect();
     if within.is_empty() {
         return Err(match ask.host {
-            Some(HostPin::Machine(n)) => format!("None of your machines is named {n}. `gruntas machines` lists them."),
-            Some(HostPin::Os(os)) => format!("None of your machines runs {os}. `gruntas machines` lists them."),
+            Some(HostPin::Machine(n)) => format!("None of your machines is named {n}. gruntas machines lists them."),
+            Some(HostPin::Os(os)) => format!("None of your machines runs {os}. gruntas machines lists them."),
             _ => "There is no machine to run it on.".to_string(),
         });
     }
@@ -1066,7 +1066,7 @@ pub fn teammate_ruled_out(c: &Candidate, ask: &Ask<'_>, team: &Team, named: bool
     let (name, owner) = (&a.name, owner_of(c));
     let t = c.teammate.as_ref()?;
     if !c.online {
-        return Some(format!("{name} is offline — it takes tasks again once {owner} starts it"));
+        return Some(format!("{name} is offline. It takes tasks again once {owner} starts it"));
     }
     if a.asleep {
         return Some(format!("{name} is asleep"));
@@ -1075,7 +1075,7 @@ pub fn teammate_ruled_out(c: &Candidate, ask: &Ask<'_>, team: &Team, named: bool
         return Some(format!("{name} has no {need}"));
     }
     let (Some(cap), Some(offer)) = (&a.capacity, &a.teammates) else {
-        return Some(format!("{name} runs a gruntas older than clusters — {owner} can update it: gruntas upgrade"));
+        return Some(format!("{name} runs a gruntas older than clusters. {owner} can update it with gruntas upgrade"));
     };
     if offer.people_list_at == 0 || team.now.saturating_sub(offer.people_list_at) > gruntas_client::people_list::STALE_AFTER {
         return Some(lines::stale(name, &t.workspace_name));
@@ -1083,8 +1083,8 @@ pub fn teammate_ruled_out(c: &Candidate, ask: &Ask<'_>, team: &Team, named: bool
     match a.not_accepting() {
         None => {}
         Some(NotAccepting::OnBattery) => return Some(format!("{name} is {}", super::hosts::ON_BATTERY)),
-        Some(NotAccepting::AcceptOff) => return Some(format!("{name} isn't taking work now — {owner} can turn it on: gruntas server accept on")),
-        Some(NotAccepting::Other) => return Some(format!("{name} isn't taking work now — ask {owner}")),
+        Some(NotAccepting::AcceptOff) => return Some(format!("{name} isn't taking work now. {owner} can turn it on with gruntas server accept on")),
+        Some(NotAccepting::Other) => return Some(format!("{name} isn't taking work now. Ask {owner}")),
     }
     // No model asked (a listing): any ready shareable instance will do.
     let serves = if ask.model.model.is_empty() { a.instances.iter().any(|i| i.ready && offer.shareable.contains(&i.name)) } else { shareable_for(c, ask).is_some() };
@@ -1291,7 +1291,7 @@ pub mod lines {
     pub fn placed(machine: &str, owner_cluster: Option<(&str, &str)>, why: &str, uncommitted: bool) -> String {
         let whose = owner_cluster.map_or_else(String::new, |(owner, cluster)| format!(" ({owner}'s, {cluster})"));
         let changes = if uncommitted { " with your uncommitted changes" } else { "" };
-        format!("→ {machine}{whose}{changes} — {why}")
+        format!("→ {machine}{whose}{changes} · {why}")
     }
 
     /// Why a teammate's machine was picked with no pin when the project's
@@ -1338,23 +1338,23 @@ pub mod lines {
     }
 
     pub fn stale(machine: &str, workspace: &str) -> String {
-        format!("{machine} hasn't heard from {workspace}'s people list in 7 days — an admin of {workspace} can fix it by starting any of their machines")
+        format!("{machine} hasn't heard from {workspace}'s people list in 7 days. An admin of {workspace} can fix it by starting any of their machines")
     }
 
     /// None of its shareable accounts serves the model, or it shares none.
     pub fn no_account(machine: &str, owner: &str, cluster: &str, model: Option<&str>) -> String {
         let model = model.map_or_else(String::new, |m| format!(" for {m}"));
-        format!("{machine} has no account teammates can use{model} — {owner} can add one: gruntas cluster join {cluster} --account <api-key account>")
+        format!("{machine} has no account teammates can use{model}. {owner} can add one with gruntas cluster join {cluster} --account <api-key account>")
     }
 
     /// A machine of the person's own whose only login is a subscription,
     /// which is never shared (D12).
     pub fn subscription_only(machine: &str) -> String {
-        format!("{machine} has only a subscription login, which is never shared — add an API key: gruntas connect")
+        format!("{machine} has only a subscription login, which is never shared. Add an API key with gruntas connect")
     }
 
     pub fn no_room(machine: &str, in_use: u32, total: u32) -> String {
-        format!("{machine} has no room for teammates ({in_use} of {total} in use) — it frees up when a task ends")
+        format!("{machine} has no room for teammates ({in_use} of {total} in use). It frees up when a task ends")
     }
 
     pub fn no_clone(machine: &str, owner: &str, origin: &str, url: &str) -> String {
@@ -1362,20 +1362,20 @@ pub mod lines {
             // A repository with no origin (FL22) goes only to your own machines.
             return format!("{machine} has no clone of this repository, which has no origin {owner} could clone it from");
         }
-        format!("{machine} has no clone of {origin} — {owner} can run: git clone {url}")
+        format!("{machine} has no clone of {origin}. {owner} can run git clone {url}")
     }
 
     pub fn over_limit(machine: &str, limit: u32) -> String {
-        format!("{machine} is over your {limit}-machine limit — skipped. More machines: gruntas billing")
+        format!("{machine} is over your {limit}-machine limit, so it was skipped. More machines: gruntas billing")
     }
 
     pub fn not_yours(cluster: &str) -> String {
-        format!("{cluster} isn't a cluster you're in — yours: gruntas cluster")
+        format!("{cluster} isn't a cluster you're in. gruntas cluster lists yours")
     }
 
     pub fn ambiguous(name: &str, workspaces: &[&str]) -> String {
         let named: Vec<String> = workspaces.iter().map(|ws| format!("cluster:{ws}/{name}")).collect();
-        format!("cluster:{name} is a cluster in more than one of your workspaces — say which: {}", named.join(", "))
+        format!("cluster:{name} is a cluster in more than one of your workspaces. Say which: {}", named.join(", "))
     }
 
     pub fn full_here(cluster: &str) -> String {
@@ -1383,11 +1383,11 @@ pub mod lines {
     }
 
     pub fn full_and_busy(cluster: &str) -> String {
-        format!("{cluster} is full and this machine is busy — try again, or pin a machine: gruntas machines")
+        format!("{cluster} is full and this machine is busy. Try again, or pin a machine from gruntas machines")
     }
 
     pub fn full_strict(cluster: &str) -> String {
-        format!("{cluster} is full, and --strict runs nothing on this machine instead — try again, or pin a machine: gruntas machines")
+        format!("{cluster} is full, and --strict runs nothing on this machine instead. Try again, or pin a machine from gruntas machines")
     }
 }
 
@@ -2683,7 +2683,7 @@ fn model_of(f: &dyn Fleet, spec: &TaskSpec) -> Result<ModelRef, String> {
         return Ok(no_model());
     }
     // An empty instance is a command's mark (`is_exec`): a task never has one.
-    f.resolve_model(&spec.model).and_then(|m| if m.instance.is_empty() { Err("the model names no account to run on — pass `<instance>/<model>` or a model id".into()) } else { Ok(m) })
+    f.resolve_model(&spec.model).and_then(|m| if m.instance.is_empty() { Err("the model names no account to run on. Pass <account>/<model> or a model id".into()) } else { Ok(m) })
 }
 
 /// The permission mode `to` is sent with the task (D13): what it asks for,
@@ -2991,7 +2991,7 @@ mod tests {
         assert!(ruled_out(&m, &ask(&none, None)).unwrap().contains("accept on"), "not accepting");
         m.announcement.not_accepting_reason = Some(NotAccepting::OnBattery);
         let battery = ruled_out(&m, &ask(&none, None)).unwrap();
-        assert!(battery == "m is on battery — it takes work again on mains power", "R-SRV-9: {battery}");
+        assert!(battery == "m is on battery. It takes work again on mains power", "R-SRV-9: {battery}");
         m.announcement.not_accepting_reason = Some(NotAccepting::Other);
         let other = ruled_out(&m, &ask(&none, None)).unwrap();
         assert!(other == "m does not take work from your other machines now", "a newer host's reason names no fix: {other}");

@@ -158,7 +158,7 @@ pub fn unready(a: Option<&Announcement>, online: bool, now_ms: i64) -> Option<&'
 
 /// What a machine on battery says in place of a fix (R-SRV-9): nothing
 /// to run, never `accept on`.
-pub const ON_BATTERY: &str = "on battery — it takes work again on mains power";
+pub const ON_BATTERY: &str = "on battery. It takes work again on mains power";
 
 /// Whether the machine that announced `a` would take a task in the
 /// repository with normalised origin `origin` (R-ALLOC-2, D7): none when
@@ -222,7 +222,7 @@ mod tests {
         assert_eq!(fix(&off, origin, url).as_deref(), Some("gruntas server accept on"));
         // R-SRV-9: on battery, the fix says mains power, never `accept on`.
         let battery = Announcement { accepting: false, not_accepting_reason: Some(NotAccepting::OnBattery), ..a.clone() };
-        assert_eq!(fix(&battery, origin, url).as_deref(), Some("on battery — it takes work again on mains power"));
+        assert_eq!(fix(&battery, origin, url).as_deref(), Some("on battery. It takes work again on mains power"));
         let signed_out = Announcement { instances: vec![AnnouncedInstance { ready: false, state: "loggedOut".into(), fix: Some("run claude /login".into()), ..ready }], ..a };
         assert!(fix(&signed_out, origin, url).unwrap().contains("claude /login"));
     }

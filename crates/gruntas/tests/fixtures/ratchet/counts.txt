@@ -1,4 +1,4 @@
-# Non-test string literals with an em dash or a backtick, per file: 1239 in all.
+# Non-test string literals with an em dash or a backtick, per file: 1057 in all.
 # Only ever lowered; see tests/string_ratchet.rs.
 3 gruntas-api/src/autoupgrade/mod.rs
 2 gruntas-api/src/autoupgrade/place.rs
@@ -86,34 +86,8 @@
 4 gruntas-harness/src/relay/mod.rs
 7 gruntas-harness/src/sandbox.rs
 2 gruntas-harness/src/steer.rs
-1 gruntas-harness/src/sync/announce.rs
-4 gruntas-harness/src/sync/assistant.rs
-14 gruntas-harness/src/sync/auto.rs
-1 gruntas-harness/src/sync/backlog.rs
-1 gruntas-harness/src/sync/chat.rs
-38 gruntas-harness/src/sync/commands.rs
-1 gruntas-harness/src/sync/designated.rs
-3 gruntas-harness/src/sync/direct.rs
-1 gruntas-harness/src/sync/follow.rs
-3 gruntas-harness/src/sync/god/run.rs
-11 gruntas-harness/src/sync/handoff.rs
-10 gruntas-harness/src/sync/host.rs
-1 gruntas-harness/src/sync/hosts.rs
 9 gruntas-harness/src/sync/introduce.rs
-2 gruntas-harness/src/sync/join_requests.rs
-8 gruntas-harness/src/sync/mod.rs
-16 gruntas-harness/src/sync/people.rs
-19 gruntas-harness/src/sync/placement.rs
-16 gruntas-harness/src/sync/project_share.rs
-2 gruntas-harness/src/sync/project_views.rs
-10 gruntas-harness/src/sync/projects.rs
 1 gruntas-harness/src/sync/renames.rs
-1 gruntas-harness/src/sync/rings.rs
-8 gruntas-harness/src/sync/sharing.rs
-2 gruntas-harness/src/sync/suggestions.rs
-3 gruntas-harness/src/sync/tailscale.rs
-4 gruntas-harness/src/sync/teammates.rs
-2 gruntas-harness/src/sync/upgrades.rs
 2 gruntas-harness/src/tooling_guard.rs
 1 gruntas-harness/src/toolset.rs
 3 gruntas-harness/src/trust.rs

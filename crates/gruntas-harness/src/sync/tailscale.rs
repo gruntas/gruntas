@@ -367,7 +367,7 @@ fn get(api: &LocalApi, path: &str) -> Result<Vec<u8>, String> {
     let head = format!("GET {path} HTTP/1.0\r\nHost: local-tailscaled.sock\r\n");
     match api {
         LocalApi::Unix(socket) => {
-            let s = std::os::unix::net::UnixStream::connect(socket).map_err(|e| format!("tailscaled is not answering at {}: {e} — {OPTIONS}", socket.display()))?;
+            let s = std::os::unix::net::UnixStream::connect(socket).map_err(|e| format!("tailscaled is not answering at {}: {e}. To fix it, {OPTIONS}", socket.display()))?;
             s.set_read_timeout(timeout).map_err(|e| e.to_string())?;
             s.set_write_timeout(timeout).map_err(|e| e.to_string())?;
             exchange(s, path, &format!("{head}\r\n"))
@@ -376,14 +376,14 @@ fn get(api: &LocalApi, path: &str) -> Result<Vec<u8>, String> {
             use base64::Engine;
             // Loopback and nowhere else, whatever named the port.
             let at = SocketAddr::from(([127, 0, 0, 1], *port));
-            let s = std::net::TcpStream::connect_timeout(&at, Duration::from_secs(2)).map_err(|e| format!("the Tailscale app is not answering at {at}: {e} — {OPTIONS}"))?;
+            let s = std::net::TcpStream::connect_timeout(&at, Duration::from_secs(2)).map_err(|e| format!("the Tailscale app is not answering at {at}: {e}. To fix it, {OPTIONS}"))?;
             s.set_read_timeout(timeout).map_err(|e| e.to_string())?;
             s.set_write_timeout(timeout).map_err(|e| e.to_string())?;
             // Padded, as Go's SetBasicAuth writes it and its BasicAuth reads.
             let auth = base64::engine::general_purpose::STANDARD.encode(format!(":{token}"));
             exchange(s, path, &format!("{head}Authorization: Basic {auth}\r\nSec-Tailscale: localapi\r\n\r\n"))
         }
-        LocalApi::NotFound(why) => Err(format!("{why} — {OPTIONS}")),
+        LocalApi::NotFound(why) => Err(format!("{why}. To fix it, {OPTIONS}")),
     }
 }
 

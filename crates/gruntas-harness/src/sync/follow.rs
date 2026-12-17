@@ -177,7 +177,7 @@ fn said(label: Label, text: &str, buttons: Vec<Button>, item: Option<ChatItem>) 
         text.to_string()
     };
     let text = if text.trim().is_empty() {
-        "—".to_string()
+        "(empty)".to_string()
     } else {
         text
     };

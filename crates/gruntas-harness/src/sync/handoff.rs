@@ -134,7 +134,7 @@ impl Bundle {
     pub fn decode(bytes: &[u8], session: &str) -> Result<Bundle, String> {
         let b: Bundle = serde_json::from_slice(bytes).map_err(|e| format!("the handoff bundle is not one this gruntas reads: {e}"))?;
         if b.v > BUNDLE_V1 {
-            return Err(format!("the handoff bundle is format {}, newer than this gruntas reads — upgrade gruntas", b.v));
+            return Err(format!("the handoff bundle is format {}, newer than this gruntas reads. Upgrade gruntas", b.v));
         }
         if b.session != session {
             return Err(format!("the handoff bundle is session {}'s, not {session}'s", b.session));
@@ -244,7 +244,7 @@ pub fn pack(cwd: &Path, session: &str, since_ms: i64, transcript: Option<(&str, 
     let canon = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
     let subdir = canon(cwd).strip_prefix(canon(&top)).map(|p| p.to_string_lossy().replace('\\', "/")).unwrap_or_default();
     let diff = git_out(&top, &["diff", "--binary", "--no-ext-diff", "--no-textconv", "--no-renames", "HEAD", "--"])?;
-    let untracked = collect_untracked(&top, since_ms, MAX_UNTRACKED, false, |rel| format!("the untracked files the session changed come to more than {} MB — commit or ignore what should not move (it was {rel} that went over)", MAX_UNTRACKED >> 20))?;
+    let untracked = collect_untracked(&top, since_ms, MAX_UNTRACKED, false, |rel| format!("the untracked files the session changed come to more than {} MB. Commit or ignore what should not move (it was {rel} that went over)", MAX_UNTRACKED >> 20))?;
     let transcript = match transcript {
         Some((backend, id, path)) if crate::handoff::valid_session_id(id) && path.file_name().and_then(|n| n.to_str()) == Some(&format!("{id}.jsonl")) && path.symlink_metadata().is_ok_and(|m| m.is_file()) => {
             Some(Transcript { backend: backend.to_string(), vendor_session_id: id.to_string(), bytes: std::fs::read(path).map_err(|e| format!("read the transcript {}: {e}", path.display()))? })
@@ -398,7 +398,7 @@ pub fn apply_job_apart(b: &Bundle, repo: &Path, worktrees: &Path) -> Result<JobA
         let _ = git_run(&own, &["-c", "transfer.fsckObjects=true", "bundle", "unbundle", "-"], Some(&b.commits));
     }
     if git_run(&own, &["rev-list", "--objects", "--quiet", &b.base], None).is_err() {
-        return Err(undo(format!("the job starts from commit {}, whose history holds commits this machine's clone has that origin does not, and the job did not carry them — push the base, or run the task on your own machine", b.base)));
+        return Err(undo(format!("the job starts from commit {}, whose history holds commits this machine's clone has that origin does not, and the job did not carry them. Push the base, or run the task on your own machine", b.base)));
     }
     job_state(b, &own, worktrees).map_err(undo)
 }
@@ -464,10 +464,10 @@ fn take_job(b: &Bundle, repo: &Path, history: Option<&gruntas_client::host_comma
     }
     if !has() {
         let tried = match (history, direct) {
-            (Some(_), Some(why)) => format!("neither the job's commits, `git fetch origin` nor the supervisor brought it ({why})"),
-            _ => "neither the job's commits nor `git fetch origin` brought it".into(),
+            (Some(_), Some(why)) => format!("neither the job's commits, git fetch origin nor the supervisor brought it ({why})"),
+            _ => "neither the job's commits nor git fetch origin brought it".into(),
         };
-        return Err(format!("this clone does not have commit {} the job starts from, and {tried} — push it, or run the task on the machine that has it", b.base));
+        return Err(format!("this clone does not have commit {} the job starts from, and {tried}. Push it, or run the task on the machine that has it", b.base));
     }
     if !pinned && commits_touch_fence(repo, &b.base)? {
         let _ = git_run(repo, &["update-ref", "-d", &job_ref], None);
@@ -728,11 +728,11 @@ fn inside(rel: &str) -> Option<PathBuf> {
 /// the bundle's base — fetched first when this clone lacks it — with the
 /// uncommitted changes applied and the untracked files written.
 pub fn apply(b: &Bundle, repo: &Path, worktrees: &Path) -> Result<Applied, String> {
-    git_text(repo, &["rev-parse", "--show-toplevel"]).map_err(|_| format!("{} is not in a git repository — run `gruntas sessions take` from a clone of the session's repository", repo.display()))?;
+    git_text(repo, &["rev-parse", "--show-toplevel"]).map_err(|_| format!("{} is not in a git repository. Run gruntas sessions take from a clone of the session's repository", repo.display()))?;
     let commit = format!("{}^{{commit}}", b.base);
     if git_text(repo, &["cat-file", "-e", &commit]).is_err() {
         let _ = gruntas_api::git::command(repo).and_then(|mut c| c.env("GIT_TERMINAL_PROMPT", "0").args(["fetch", "--quiet", "origin"]).output());
-        git_text(repo, &["cat-file", "-e", &commit]).map_err(|_| format!("this clone does not have commit {} the session was at, and `git fetch origin` did not bring it — push it from the other machine, or run `gruntas sessions take` from a clone that has it", b.base))?;
+        git_text(repo, &["cat-file", "-e", &commit]).map_err(|_| format!("this clone does not have commit {} the session was at, and git fetch origin did not bring it. Push it from the other machine, or run gruntas sessions take from a clone that has it", b.base))?;
     }
     apply_at(b, repo, worktrees)
 }
@@ -866,8 +866,8 @@ pub fn fetch_images(client: &gruntas_api::Client, keys: &gruntas_client::e2e::Se
     for r in refs.filter(|r| r.sha256.is_some()) {
         match super::store::fetch_image(client, keys, id, session_dir, &r) {
             Ok(true) => {}
-            Ok(false) => return Err(format!("image #{} ({}) of session {id} is not in the registry yet — the session's lease was given back; host it again where it was", r.number, r.file)),
-            Err(e) => return Err(format!("could not fetch image #{} ({}) of session {id}: {e} — the session's lease was given back; host it again where it was", r.number, r.file)),
+            Ok(false) => return Err(format!("image #{} ({}) of session {id} is not on the server yet. The session's lease was given back, so host it again where it was", r.number, r.file)),
+            Err(e) => return Err(format!("could not fetch image #{} ({}) of session {id}: {e}. The session's lease was given back, so host it again where it was", r.number, r.file)),
         }
     }
     Ok(())
@@ -880,7 +880,7 @@ pub fn check_local_log(sessions: &Path, id: &str, events: &[Value]) -> Result<()
     let Ok(here) = std::fs::read_to_string(sessions.join(id).join(crate::log::EVENTS_FILE)) else { return Ok(()) };
     let synced: std::collections::HashSet<&str> = events.iter().filter_map(|e| e["id"].as_str()).collect();
     match here.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter_map(|e| e["id"].as_str().map(String::from)).find(|i| !synced.contains(i.as_str())) {
-        Some(extra) => Err(format!("this machine's log of session {id} holds event {extra}, which the synced log does not — it went on here after it left; nothing was moved")),
+        Some(extra) => Err(format!("this machine's log of session {id} holds event {extra}, which the synced log does not. It went on here after it left, so nothing was moved")),
         None => Ok(()),
     }
 }
@@ -931,7 +931,7 @@ mod tests {
         let text = String::from_utf8(b.encode()).unwrap();
         assert!(!text.contains("commits") && !text.contains("prompt"), "a handoff's bundle is written as before");
         let newer = Bundle { v: BUNDLE_V1 + 1, ..b };
-        assert!(Bundle::decode(&newer.encode(), "s").unwrap_err().contains("upgrade"));
+        assert!(Bundle::decode(&newer.encode(), "s").unwrap_err().contains("Upgrade gruntas"));
     }
 
     /// R-ALLOC-4: a job is a bundle with its unpushed commits and its
