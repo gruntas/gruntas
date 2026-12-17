@@ -29,6 +29,12 @@ export interface Person {
    * it was kept, which carried none.
    */
   approval?: boolean;
+  /**
+   * Whether this browser keeps a restore blob (D11): its pairing sealed one
+   * (`Paired.restore` is `sealed`: not under lock mode), or it was restored
+   * from one. Only then does an add seal it again. Absent: none.
+   */
+  restore?: boolean;
 }
 
 /** One `@` between a local part and a domain, no space or control or format character, 254 characters at most: the module's rule (`pairing_payload::readable_account`). */
@@ -47,7 +53,7 @@ export function remembered(storage: Storage = localStorage, key: string = PHONE_
     const p = JSON.parse(storage.getItem(key) ?? "null") as Partial<Person> | null;
     if (typeof p?.userId !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(p.userId)) return null;
     const account = emailShaped(p.account) ? p.account : null;
-    return { userId: p.userId, fingerprint: typeof p.fingerprint === "string" ? p.fingerprint : null, pairedAt: typeof p.pairedAt === "string" ? p.pairedAt : null, account, approval: p.approval === true };
+    return { userId: p.userId, fingerprint: typeof p.fingerprint === "string" ? p.fingerprint : null, pairedAt: typeof p.pairedAt === "string" ? p.pairedAt : null, account, approval: p.approval === true, restore: p.restore === true };
   } catch {
     return null;
   }

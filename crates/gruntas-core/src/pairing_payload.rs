@@ -74,14 +74,11 @@ pub struct Checked {
 /// A's half: `entries` is the whole chain with the new device's `add` on
 /// its end, `generation` the one that chain leaves current, `wrapped_key`
 /// the user key wrapped to the new device, and `signing` A's own key.
-pub fn seal(entries: &[SignedEntry], keys: &UserKeys, generation: u32, wrapped_key: &[u8], signing: &SigningPublic) -> Zeroizing<Vec<u8>> {
-    seal_naming(entries, keys, generation, wrapped_key, signing, None, false)
-}
-
-/// `seal`, naming the account A is signed in as, for a browser to show,
-/// and saying whether lock mode is on at A, so a browser seals no restore
-/// blob (D11). Every caller says which: a pairing machine holds lock mode.
-pub fn seal_naming(entries: &[SignedEntry], keys: &UserKeys, generation: u32, wrapped_key: &[u8], signing: &SigningPublic, account: Option<&str>, restore_off: bool) -> Zeroizing<Vec<u8>> {
+/// `account` names the account A is signed in as, for a browser to show.
+/// `restore_off` says lock mode is on at A, so a browser seals no restore
+/// blob (D11): every caller says which, as there is no default to fall
+/// open to. A machine reads neither.
+pub fn seal(entries: &[SignedEntry], keys: &UserKeys, generation: u32, wrapped_key: &[u8], signing: &SigningPublic, account: Option<&str>, restore_off: bool) -> Zeroizing<Vec<u8>> {
     let payload = Payload {
         v: 1,
         entries: entries.iter().map(|e| (e2e::hex(&e.bytes), e2e::hex(&e.signatures_bytes()))).collect(),
@@ -162,7 +159,7 @@ fn check_as(payload: &[u8], a_device: DeviceId, me: &NewDevice, device: &DeviceK
 /// characters a device name refuses. The label is the registry's word, so
 /// a sentence or anything else that would read as the page's own copy is
 /// refused.
-fn readable_account(a: &str) -> bool {
+pub fn readable_account(a: &str) -> bool {
     let Some((local, domain)) = a.split_once('@') else { return false };
     a.len() <= MAX_ACCOUNT
         && !local.is_empty()

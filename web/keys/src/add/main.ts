@@ -125,10 +125,11 @@ const page = new AddPage({
   account: person?.account ?? null,
   approval: person?.approval === true,
   fingerprint: person?.fingerprint ?? null,
+  restore: person?.restore === true,
   claimed,
   stepUp,
   restorePasskey,
-  remember: (p) => remember({ userId: p.userId, fingerprint: null, account: p.account, approval: true }, localStorage, BROWSER_KEY),
+  remember: (p) => remember({ userId: p.userId, fingerprint: null, account: p.account, approval: true, restore: p.restore }, localStorage, BROWSER_KEY),
   show,
   clearFragment: () => history.replaceState(null, "", location.pathname + location.search),
 });

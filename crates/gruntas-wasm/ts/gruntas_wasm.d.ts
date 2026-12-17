@@ -53,9 +53,15 @@ export interface Paired {
     account: string | null;
     /** Whether the pairing carried this browser's approval key for the machine to pin: false from an older CLI, or the byte stripped. */
     approval: boolean;
-    /** A restore blob was sealed (onboarding-link spec D11), for `signRestoreBlob` to publish; false under lock mode. */
-    restore: boolean;
+    /**
+     * What the pairing did about the restore blob (onboarding-link spec D11): `sealed`, for `signRestoreBlob` to publish;
+     * else none, and why: `lockMode` (the machine said lock mode is on), `noApprovalKey`, or `tooLarge` (over the registry's 4096 bytes).
+     */
+    restore: RestoreBlob;
 }
+
+/** What a pairing did about this browser's restore blob (`Paired.restore`). */
+export type RestoreBlob = "sealed" | "lockMode" | "noApprovalKey" | "tooLarge";
 
 /** Who a restore blob says this browser is (`restoreOpen`): the person, whose device list to read next, and the account its pairing named. */
 export interface Restored {
@@ -715,6 +721,12 @@ export class BrowserDevice {
      */
     signRestoreBlob(credentialId: string, nowMs: number): SignedRequest | null;
     /**
+     * The restore blob sealed again over what this browser holds now,
+     * under the key from an add ceremony's approval seed (wiped by the
+     * call), as the PUT that keeps it under the passkey's credential id.
+     */
+    signRestoreReseal(userId: string, account: string | null | undefined, approvalSeed: Uint8Array, credentialId: string, nowMs: number): SignedRequest;
+    /**
      * This Telegram account bound to the person (Telegram spec D15):
      * Telegram's launch data, signed as the PUT that binds it.
      */
@@ -803,6 +815,7 @@ export interface InitOutput {
     readonly browserdevice_signPreferences: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly browserdevice_signRequest: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
     readonly browserdevice_signRestoreBlob: (a: number, b: number, c: number, d: number, e: number) => void;
+    readonly browserdevice_signRestoreReseal: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => void;
     readonly browserdevice_signTelegramBinding: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
     readonly browserdevice_state: (a: number, b: number) => void;
     readonly browserdevice_storeAnswer: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number) => void;

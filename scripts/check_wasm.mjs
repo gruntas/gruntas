@@ -22,7 +22,7 @@ const checkedIn = path.join(repo, "crates/gruntas-wasm/ts/gruntas_wasm.d.ts");
 // BRD-2, as methods of the one exported class (and the constructor).
 const OPERATIONS = [
   "constructor", "loadSlot", "takeWrites", "state", "pairStart", "pairReceiveSpake", "pairReceiveReply", "pairAcknowledge", "pairCancel",
-  "signRestoreBlob", "restoreOpen", "restoreFinish",
+  "signRestoreBlob", "signRestoreReseal", "restoreOpen", "restoreFinish",
   "adoptDeviceList", "adoptKeyGeneration", "openPresence", "openBoard", "openAnswer", "openAnswerRecord", "signRequest",
   "sealHostCommand", "approve", "approveAddMachine", "sealAddMachine", "publishApprovalKey", "approvalKeyPut", "recordWrite", "openAssistant", "signPreferences", "signTelegramBinding", "permissionInputHash",
   "storeOpen", "storeKeys", "storeFeed", "storeView", "storeCache", "storeAnswer", "storeUnsent", "namesOpen", "namesWrite", "namesRetry", "lock",

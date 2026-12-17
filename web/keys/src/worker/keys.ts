@@ -24,7 +24,7 @@
 // written, so the keys live in memory only while the Mini App is open, and
 // every opening unwraps the sealed blob again.
 
-import type { BrowserDevice, SlotName, State } from "gruntas-wasm";
+import type { BrowserDevice, RestoreBlob, SlotName, State } from "gruntas-wasm";
 import type { ErrorCode, Status } from "gruntas-protocol";
 import { newRestKey, newWrapKey, openFromRest, openRestKey, openUnder, sealToRest, sealUnder, STORES, keyOf, type Change, type Enrollment, type Store, type UnlockRecord } from "./store";
 
@@ -370,8 +370,8 @@ export class Keys {
    * reply fails, the keys it brought are removed from storage and memory, so
    * the browser is not left holding keys A never added it for.
    */
-  /** Resolves with the account the pairing machine named (null when none), and whether the pairing carried the approval key. */
-  completePairing(reply: Uint8Array, deliver: (acknowledgement: Uint8Array) => void): Promise<{ account: string | null; approval: boolean }> {
+  /** Resolves with the account the pairing machine named (null when none), whether the pairing carried the approval key, and what it did about the restore blob. */
+  completePairing(reply: Uint8Array, deliver: (acknowledgement: Uint8Array) => void): Promise<{ account: string | null; approval: boolean; restore: RestoreBlob }> {
     return this.serial(async () => {
       await this.expire();
       const held = this.held;
@@ -380,7 +380,8 @@ export class Keys {
         const paired = held.device.pairReceiveReply(reply);
         await this.keep(held);
         deliver(held.device.pairAcknowledge());
-        return { account: typeof paired?.account === "string" ? paired.account : null, approval: paired?.approval === true };
+        const restore: RestoreBlob = paired?.restore === "sealed" || paired?.restore === "lockMode" || paired?.restore === "tooLarge" ? paired.restore : "noApprovalKey";
+        return { account: typeof paired?.account === "string" ? paired.account : null, approval: paired?.approval === true, restore };
       } catch (e) {
         this.forget();
         await this.store

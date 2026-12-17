@@ -74,6 +74,12 @@ class Module {
     seed.fill(0);
     return { key: "ab".repeat(32), signature: SIGNATURE };
   }
+  resealed: { userId: string; account: string | null | undefined; seed: number[]; credentialId: string }[] = [];
+  signRestoreReseal(userId: string, account: string | null | undefined, seed: Uint8Array, credentialId: string): SignedRequest {
+    this.resealed.push({ userId, account, seed: [...seed], credentialId });
+    seed.fill(0);
+    return { method: "PUT", target: `/v1/browser_blobs/${credentialId}`, body: JSON.stringify({ browser_blob: { sealed: "01ab" } }), headers: { "X-Krowk-Device": ME } } as SignedRequest;
+  }
   sealAddMachine(userId: string, to: string, act: AddMachine, approval: Approval, code: string): CommandPost {
     this.sealed.push({ userId, to, act, approval, code });
     const id = `c${this.sealed.length}`;
@@ -105,11 +111,11 @@ const CREDENTIAL = new Uint8Array(16).fill(0xab);
 const CREDENTIAL_NAME = "q6urq6urq6urq6urq6urqw";
 const BLOB = "01" + "5e".repeat(80);
 
-function world(o: { restore?: RestoreWorld; status?: Partial<Status>; link?: Record<string, unknown> | number; claim?: number | string; userId?: string | null; account?: string | null; devices?: number[]; commands?: number; claimed?: Set<string>; keys?: number | { sealed: string; revision: number }; holdsKey?: boolean; keysPut?: number; approval?: boolean; fingerprint?: string | null } = {}) {
+function world(o: { restore?: RestoreWorld; status?: Partial<Status>; link?: Record<string, unknown> | number; claim?: number | string; userId?: string | null; account?: string | null; devices?: number[]; commands?: number; claimed?: Set<string>; keys?: number | { sealed: string; revision: number }; holdsKey?: boolean; keysPut?: number; approval?: boolean; fingerprint?: string | null; keepsBlob?: boolean; enrolled?: boolean; blobPut?: number } = {}) {
   const module = new Module();
   module.holdsKey = o.holdsKey ?? false;
   let now = NOW;
-  const gate = new AddGate({ use: async <T>(f: (d: BrowserDevice) => T) => f(module as unknown as BrowserDevice) }, () => now);
+  const gate = new AddGate({ use: async <T>(f: (d: BrowserDevice) => T) => f(module as unknown as BrowserDevice), credential: async () => (o.enrolled === false ? null : CREDENTIAL) }, () => now);
   const sent: Sent[] = [];
   const views: View[] = [];
   let cleared = 0;
@@ -119,12 +125,13 @@ function world(o: { restore?: RestoreWorld; status?: Partial<Status>; link?: Rec
   let restorePrompts = 0;
   const restoreSeeds: Uint8Array[] = [];
   const restoreCalls: { op: string; fields: Record<string, unknown> }[] = [];
-  const remembered: { userId: string; account: string | null }[] = [];
+  const remembered: { userId: string; account: string | null; restore: true }[] = [];
   const respond = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
   const fetcher = (async (url: string, init: RequestInit) => {
     const s: Sent = { url, method: String(init.method), headers: { ...(init.headers as Record<string, string>) }, body: (init.body as string | undefined) ?? null, referrerPolicy: init.referrerPolicy };
     sent.push(s);
     const path = url.slice(API.length);
+    if (path === `/v1/browser_blobs/${CREDENTIAL_NAME}` && s.method === "PUT") return respond(o.blobPut ?? 200, {});
     if (path === `/v1/browser_blobs/${CREDENTIAL_NAME}`) {
       const b = o.restore?.blob ?? BLOB;
       return typeof b === "number" ? respond(b, { error: { code: "not_found" } }) : respond(200, { browser_blob: { credential_id: CREDENTIAL_NAME, sealed: b, updated_at: "2026-12-16T09:00:00Z" } });
@@ -181,6 +188,7 @@ function world(o: { restore?: RestoreWorld; status?: Partial<Status>; link?: Rec
     account: o.account === undefined ? "ada@example.com" : o.account,
     ...(o.approval === undefined ? {} : { approval: o.approval }),
     ...(o.fingerprint === undefined ? {} : { fingerprint: o.fingerprint }),
+    ...(o.keepsBlob === undefined ? {} : { restore: o.keepsBlob }),
     ...(o.claimed ? { claimed: o.claimed } : {}),
     stepUp: async () => {
       passkeys++;
@@ -708,6 +716,7 @@ test("B09 (review): a restore hands on only the links the CLI reads: never gener
   await w.page.restore(HASH);
   assert.equal(w.last().kind, "request");
   assert.deepEqual(w.restoreCalls[1]!.fields.wraps, { generation: 4, wrappedKey: "b4", links: ["a2", "a3"] });
+  w.page.wipeHeld();
 });
 
 test("B09: restore and approve with exactly one passkey prompt", async () => {
@@ -733,7 +742,7 @@ test("B09: restore and approve with exactly one passkey prompt", async () => {
   assert.deepEqual([...(opened.credentialId as Uint8Array)], [...CREDENTIAL]);
   assert.deepEqual([...(opened.seed as Uint8Array)], new Array(32).fill(7));
   assert.equal((opened.sealed as Uint8Array).length, BLOB.length / 2);
-  assert.deepEqual(w.remembered, [{ userId: USER, account: "ada@example.com" }], "who this browser is, kept for the next visit");
+  assert.deepEqual(w.remembered, [{ userId: USER, account: "ada@example.com", restore: true }], "who this browser is, kept for the next visit, and that it keeps a blob");
   // The armed click signs with the seed the prompt gave: no second passkey.
   w.tick(ARM_MS);
   await w.page.add();
@@ -742,7 +751,49 @@ test("B09: restore and approve with exactly one passkey prompt", async () => {
   assert.deepEqual(w.module.approved[0]!.seed, new Array(32).fill(7));
   assert.deepEqual(w.module.published[0]!.seed, new Array(32).fill(7), "and it publishes that approval key, as a first add does");
   assert.deepEqual(w.module.sealed.map((x) => x.to), [HOST, LAPTOP]);
+  // Its blob sealed again with the same seed, over the list the add took, and kept once the add went through.
+  assert.deepEqual(w.module.resealed, [{ userId: USER, account: "ada@example.com", seed: new Array(32).fill(7), credentialId: CREDENTIAL_NAME }]);
+  const writes = w.sent.filter((x) => x.method !== "GET").map((x) => `${x.method} ${x.url.slice(API.length)}`);
+  assert.equal(writes.at(-1), `PUT /v1/browser_blobs/${CREDENTIAL_NAME}`, "after the orders went out");
   assert.ok(w.restoreSeeds.every(wiped), "the seed is wiped once used");
+});
+
+test("B09 (review): an add re-seals the restore blob of a browser that keeps one, after the add went through, and only then", async () => {
+  // A paired browser whose pairing sealed one: the add's own ceremony seals it again.
+  const w = world({ keepsBlob: true });
+  await w.page.open(HASH);
+  w.tick(ARM_MS);
+  await w.page.add();
+  assert.deepEqual(w.last(), { kind: "done", name: "studio-mac" });
+  assert.equal(w.passkeys(), 1, "no second prompt for it");
+  assert.deepEqual(w.module.resealed.map((r) => [r.userId, r.account, r.credentialId]), [[USER, "ada@example.com", CREDENTIAL_NAME]]);
+  assert.deepEqual(w.module.resealed[0]!.seed, new Array(32).fill(9), "under the add's own approval seed");
+  assert.ok(w.seeds.every(wiped), "wiped");
+  const order = w.sent.map((x) => `${x.method} ${x.url.slice(API.length)}`);
+  assert.equal(order.at(-1), `PUT /v1/browser_blobs/${CREDENTIAL_NAME}`);
+  assert.ok(order.indexOf(`PUT /v1/browser_blobs/${CREDENTIAL_NAME}`) > order.indexOf(`POST /v1/pairing_links/${ROUTE}/claim`), "only once the registry took the claim");
+  // A PUT the registry refuses leaves the add done: the next add seals it again.
+  const refused = world({ keepsBlob: true, blobPut: 503 });
+  await refused.page.open(HASH);
+  refused.tick(ARM_MS);
+  await refused.page.add();
+  assert.deepEqual(refused.last(), { kind: "done", name: "studio-mac" });
+  // None for a browser that keeps none (lock mode at its pairing, or paired before B09), or has no passkey enrolled.
+  for (const o of [{ keepsBlob: false }, {}, { keepsBlob: true, enrolled: false }]) {
+    const n = world(o);
+    await n.page.open(HASH);
+    n.tick(ARM_MS);
+    await n.page.add();
+    assert.deepEqual(n.last(), { kind: "done", name: "studio-mac" }, JSON.stringify(o));
+    assert.ok(!n.sent.some((x) => x.url.includes("browser_blobs")), JSON.stringify(o));
+  }
+  // An add the registry refused (lock mode refuses a link's claim) keeps nothing.
+  const locked = world({ keepsBlob: true, claim: "link_approvals_locked" });
+  await locked.page.open(HASH);
+  locked.tick(ARM_MS);
+  await locked.page.add();
+  assert.equal(locked.last().kind, "failed");
+  assert.ok(!locked.sent.some((x) => x.method === "PUT" && x.url.includes("browser_blobs")), "no blob kept for an add that didn't go through");
 });
 
 test("B09: a restore's seed is wiped when the keys lock, the page goes, or the person cancels", async () => {

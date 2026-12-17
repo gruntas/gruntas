@@ -1,9 +1,10 @@
 // The pairing page's own rules (BRD-7, D6): the browser's name, what it takes
 // from the dashboard's link, and when it tells a browser it can't pair.
 
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { APPROVAL_UNFINISHED, ApprovalUnfinished, CHECK_MS, PUBLISH_TRIES, WATCH_MS, approvalSeedOf, browserName, cannotPair, deviceName, fromFragment, normalizeCode, publishRestoreBlob, watch } from "./pair.ts";
+import { APPROVAL_UNFINISHED, ApprovalUnfinished, CHECK_MS, PUBLISH_TRIES, WATCH_MS, approvalSeedOf, browserName, cannotPair, deviceName, fromFragment, normalizeCode, pairedMessage, publishRestoreBlob, watch } from "./pair.ts";
 
 const chromeLinux = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
 const chromeMac = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
@@ -111,4 +112,17 @@ test("B09: the blob's PUT waits out the list taking this browser, signed afresh 
   assert.deepEqual(await run([answer(409, "too_many_blobs")]), { outcome: "failed", sent: 1, signed: 1 });
   const never = await run(new Array(PUBLISH_TRIES + 5).fill(0).map(() => answer(403, "not_a_browser")));
   assert.deepEqual(never, { outcome: "failed", sent: PUBLISH_TRIES, signed: PUBLISH_TRIES }, "bounded");
+});
+
+test("B09 (review): /pair says what became of the restore blob: lock mode and a blob too large are said, never shown as plain success", () => {
+  const plain = "This browser is paired. You can close this tab.";
+  assert.equal(pairedMessage("sealed", "kept"), plain);
+  assert.equal(pairedMessage("noApprovalKey", "none"), plain);
+  assert.match(pairedMessage("lockMode", "none"), /Lock mode is on, so your passkey won't restore it/);
+  assert.match(pairedMessage("tooLarge", "none"), /can't restore it on a new computer/);
+  assert.match(pairedMessage("sealed", "failed"), /wasn't saved yet\. It is saved when you next add a machine/);
+  for (const r of ["lockMode", "tooLarge"] as const) assert.notEqual(pairedMessage(r, "none"), plain, r);
+  for (const r of ["sealed", "lockMode", "noApprovalKey", "tooLarge"] as const) for (const o of ["kept", "none", "failed"] as const) assert.doesNotMatch(pairedMessage(r, o), /device/i);
+  const main = readFileSync(new URL("./main.ts", import.meta.url), "utf8");
+  assert.match(main, /restore: e\.restore === "sealed"/, "only a sealed blob is kept as one an add seals again");
 });

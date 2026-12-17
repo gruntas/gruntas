@@ -31,7 +31,7 @@
 import type { PairingPageEvent, Reply } from "gruntas-protocol";
 import { createPasskey } from "../passkey/passkey";
 import { connectWorker } from "../frame/worker.ts";
-import { ApprovalUnfinished, approvalSeedOf, cannotPair, watch, deviceName, fromFragment, normalizeCode, publishRestoreBlob } from "./pair.ts";
+import { ApprovalUnfinished, approvalSeedOf, cannotPair, watch, deviceName, fromFragment, normalizeCode, pairedMessage, publishRestoreBlob, type RestoreBlob } from "./pair.ts";
 import { registryOrigin } from "../worker/registry.ts";
 import { BROWSER_KEY, remember } from "../assistant/person.ts";
 import { approvalSeedFromPasskey, approvalSeedFromPrf } from "../approval/approval.ts";
@@ -132,16 +132,17 @@ function heard(e: PairingPageEvent): void {
     // Whose browser it is, for the inbox at /inbox (TG10): not a secret.
     // And the account it joined, as the machine named it inside the pairing:
     // what /add asks to add a machine to (R-ONB2-13).
-    if (link) remember({ userId: link.userId, fingerprint: null, account: typeof e.account === "string" ? e.account : null, approval: e.approval === true }, localStorage, BROWSER_KEY);
-    message.textContent = "This browser is paired. Saving what your passkey restores it from…";
+    // And whether it keeps a restore blob, which each add then seals again (D11).
+    if (link) remember({ userId: link.userId, fingerprint: null, account: typeof e.account === "string" ? e.account : null, approval: e.approval === true, restore: e.restore === "sealed" }, localStorage, BROWSER_KEY);
+    message.textContent = e.restore === "sealed" ? "This browser is paired. Saving what your passkey restores it from…" : pairedMessage(e.restore, "none");
     form.hidden = true;
     void navigator.storage?.persist?.().catch(() => false);
-    void publish();
+    if (e.restore === "sealed") void publish(e.restore);
   }
 }
 
 /** The restore blob kept (D11), and the page says how it went. */
-async function publish(): Promise<void> {
+async function publish(restore: RestoreBlob): Promise<void> {
   const api = registryOrigin();
   const outcome = await publishRestoreBlob({
     async sign() {
@@ -152,10 +153,7 @@ async function publish(): Promise<void> {
     send: (r) => fetch(api + r.target, { method: r.method, headers: { ...r.headers, "content-type": "application/json" }, body: r.body ?? undefined, credentials: "omit", cache: "no-store", referrerPolicy: "no-referrer" }),
     wait: (ms) => new Promise((done) => setTimeout(done, ms)),
   }).catch(() => "failed" as const);
-  message.textContent =
-    outcome === "failed"
-      ? "This browser is paired, but what your passkey restores it from wasn't saved, so a new computer's browser can't be restored from it. You can close this tab."
-      : "This browser is paired. You can close this tab.";
+  message.textContent = pairedMessage(restore, outcome);
 }
 
 function idle(): void {

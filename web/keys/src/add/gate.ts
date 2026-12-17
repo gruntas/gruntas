@@ -17,15 +17,24 @@
 //   (D9): a browser pinned at its pairing publishes its key here, at its
 //   first add, since /pair's one request is the restore blob's. Nothing to send when
 //   the record holds it already.
+// - `addReseal`: this browser's restore blob (D11) sealed again over the
+//   list and keys it holds now, under the key from the same ceremony's
+//   `seed` (wiped), as the PUT that keeps it under its passkey's credential
+//   id: so a registry that rolls a restoring browser's list back can hide
+//   no more than what came after this add. Null when this browser has no
+//   passkey enrolled.
 
 import type { AddMachine, ApprovalRecordPut, BrowserDevice, CommandPost, ListEntry, SignedRequest } from "gruntas-wasm";
 import type { ErrorCode } from "gruntas-protocol";
+import { credentialName } from "../passkey/credential.ts";
 
 type Incoming = { op?: unknown; [field: string]: unknown };
 
 /** The worker's keys, as far as the gate uses them (`worker/keys.ts`'s `Keys`). */
 export interface Keys {
   use<T>(op: (device: BrowserDevice) => T): Promise<T>;
+  /** The passkey this browser's keys are enrolled under (`worker/keys.ts`); none: nothing to re-seal a blob under. */
+  credential?(): Promise<Uint8Array | null>;
 }
 
 /** A refusal, with the protocol's code for it. */
@@ -47,7 +56,7 @@ const text = (v: unknown, most: number): v is string => typeof v === "string" &&
 const bytes = (v: unknown): v is Uint8Array => v instanceof Uint8Array;
 
 /** The ops the gate answers. */
-export const ADD_OPS = ["addSign", "addState", "addAdoptDeviceList", "addApprove", "addPublish"] as const;
+export const ADD_OPS = ["addSign", "addState", "addAdoptDeviceList", "addApprove", "addPublish", "addReseal"] as const;
 
 /** An add link's parts (`gruntas_core::add_link`): route and key hash in base32, the code lowercase. */
 export const ROUTE = /^[0-9a-hjkmnp-tv-z]{13}$/;
@@ -106,6 +115,8 @@ export class AddGate {
         return this.approve(m);
       case "addPublish":
         return this.publish(m);
+      case "addReseal":
+        return this.reseal(m);
       default:
         return refuse(`${String(m.op)} is not an operation the add page has`);
     }
@@ -120,6 +131,21 @@ export class AddGate {
       if (!(record === null || record === undefined || bytes(record)) || typeof recordRevision !== "number") bad("publishing takes the record as the registry holds it, and its revision");
       const put = await this.keys.use((d) => d.approvalKeyPut(userId as string, seed as Uint8Array, (record as Uint8Array | null) ?? undefined, recordRevision as number, this.now()) as ApprovalRecordPut);
       return { request: put.unchanged ? null : put.request, fingerprint: put.fingerprint };
+    } finally {
+      if (bytes(seed)) seed.fill(0);
+    }
+  }
+
+  /** This browser's restore blob sealed again under the key from `seed` (wiped): the PUT, or null with no passkey enrolled. */
+  private async reseal(m: Incoming): Promise<SignedRequest | null> {
+    const { userId, account, seed } = m;
+    try {
+      if (!text(userId, 64) || !USER.test(userId)) bad("a re-seal names the person");
+      if (!(account === null || account === undefined || text(account, 254))) bad("a re-seal's account is an email or null");
+      if (!bytes(seed) || seed.length !== 32) refuse("a restore blob is sealed with your passkey: confirm it first");
+      const id = (await this.keys.credential?.()) ?? null;
+      if (!id) return null;
+      return await this.keys.use((d) => d.signRestoreReseal(userId as string, (account as string | null) ?? undefined, seed as Uint8Array, credentialName(id), this.now()) as SignedRequest);
     } finally {
       if (bytes(seed)) seed.fill(0);
     }

@@ -167,7 +167,7 @@ fn adds(p: &Person, api: &str, link: &str, b_home: &Path, how: A) {
     let wrapped = batch.wraps.iter().find(|(d, _)| *d == new.id()).map(|(_, w)| w.clone()).unwrap();
     let mut all = p.people.entries().to_vec();
     all.extend(batch.entries.iter().cloned());
-    let payload = gruntas_client::pairing_payload::seal(&all, &keys, next.generation(), &wrapped, &a_signing.public());
+    let payload = gruntas_client::pairing_payload::seal(&all, &keys, next.generation(), &wrapped, &a_signing.public(), None, false);
     let (await_ack, reply) = confirmed.approve(&payload).unwrap();
     a.pairing_step(PairingStep::Reply, &reply).unwrap();
     let ack = wait_for(&a, &opened.id, Field::JoinerAck);

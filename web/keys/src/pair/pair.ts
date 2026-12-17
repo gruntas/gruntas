@@ -168,3 +168,19 @@ export async function publishRestoreBlob(d: { sign(): Promise<Signed | null>; se
   }
   return "failed";
 }
+
+/** What a pairing did about the restore blob (`Paired.restore`), as the worker says it. */
+export type RestoreBlob = "sealed" | "lockMode" | "noApprovalKey" | "tooLarge";
+
+/**
+ * What /pair says once paired, from what the pairing did about the restore
+ * blob and how its PUT went: a blob not kept is said, never shown as plain
+ * success. One sealed and not yet kept is sealed again at this browser's
+ * next add (`AddPage.add`).
+ */
+export function pairedMessage(restore: RestoreBlob | undefined, outcome: "kept" | "none" | "failed"): string {
+  if (restore === "lockMode") return "This browser is paired. Lock mode is on, so your passkey won't restore it on a new computer. You can close this tab.";
+  if (restore === "tooLarge") return "This browser is paired, but your passkey can't restore it on a new computer: what it would keep is over the size the server holds. You can close this tab.";
+  if (outcome === "failed") return "This browser is paired, but what your passkey restores it from wasn't saved yet. It is saved when you next add a machine from this browser. You can close this tab.";
+  return "This browser is paired. You can close this tab.";
+}

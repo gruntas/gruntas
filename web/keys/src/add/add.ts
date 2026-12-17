@@ -162,12 +162,14 @@ export interface Deps {
    * neither a carried key nor a published one is told it can't approve.
    */
   fingerprint?: string | null;
+  /** Whether this browser keeps a restore blob (`Person.restore`), which an add seals again; absent: none. */
+  restore?: boolean;
   /** The approval ceremony: a passkey asked with user verification, and the seed it derives. */
   stepUp(): Promise<Uint8Array>;
   /** A restore's one prompt (D11, `passkey.ts`'s `restorePasskey`): the credential id, the passkey's key, and the approval seed. */
   restorePasskey?(): Promise<{ credentialId: Uint8Array; key: CryptoKey; seed: Uint8Array }>;
   /** Keeps who this browser is now, once restored (`assistant/person.ts`). */
-  remember?(p: { userId: string; account: string | null }): void;
+  remember?(p: { userId: string; account: string | null; restore: true }): void;
   /** Takes the fragment out of the address bar and the history entry. */
   clearFragment(): void;
   /** Draws a view. */
@@ -250,6 +252,8 @@ export class AddPage {
   private account: string | null;
   /** Whether this browser's pairing carried its approval key (`Deps.approval`); a restored browser's did, its blob being sealed under that key's seed. */
   private approval: boolean | undefined;
+  /** Whether this browser keeps a restore blob to seal again at an add (`Deps.restore`); a restored browser does. */
+  private restoring: boolean;
   /** The approval seed a restore's one prompt gave, for the armed click (D11); wiped when the page forgets the link. */
   private held: Uint8Array | null = null;
   private wipeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -260,6 +264,7 @@ export class AddPage {
     this.userId = d.userId;
     this.account = d.account ?? null;
     this.approval = d.approval;
+    this.restoring = d.restore === true;
   }
 
   private now(): number {
@@ -372,6 +377,10 @@ export class AddPage {
       this.d.show({ kind: "working" });
       await this.machines(userId);
       await this.publish(userId, seed.slice());
+      // The restore blob sealed again over the list just taken (D11), sent
+      // once the add went through: a registry rolling a restoring browser's
+      // list back can then hide nothing from before this add.
+      const reseal = this.restoring ? await this.reseal(userId, seed.slice()) : null;
       const posts = await this.d.call<CommandPost[]>("addApprove", { userId, route, code, keyHash, name, os, expires: expiresAt, seed }, [seed.buffer as ArrayBuffer]);
       seed = null;
       // Claimed once. A claim that reads `already_claimed` is taken as made
@@ -391,6 +400,8 @@ export class AddPage {
       this.busy = false;
       this.forget();
       this.d.show({ kind: "done", name });
+      // The add stands whether or not it is kept: the next add seals it again.
+      if (reseal) await this.send(reseal).catch(() => null);
     } catch (e) {
       this.busy = false;
       this.failed(e, "It wasn't added. Try the link again.");
@@ -454,7 +465,8 @@ export class AddPage {
       this.userId = opened.userId;
       this.account = opened.account;
       this.approval = true;
-      this.d.remember?.({ userId: opened.userId, account: opened.account });
+      this.restoring = true;
+      this.d.remember?.({ userId: opened.userId, account: opened.account, restore: true });
       this.held = seed;
       seed = null;
     } catch (e) {
@@ -506,6 +518,17 @@ export class AddPage {
       throw unpublished;
     } finally {
       // Handed to the worker, it is detached here, and filling it would throw.
+      if (seed.byteLength > 0) seed.fill(0);
+    }
+  }
+
+  /** The restore blob's PUT, sealed again under the key from `seed` (wiped); null when it can't be (no passkey, a key behind its list): the add goes on. */
+  private async reseal(userId: string, seed: Uint8Array): Promise<SignedRequest | null> {
+    try {
+      return await this.d.call<SignedRequest | null>("addReseal", { userId, account: this.account, seed }, [seed.buffer as ArrayBuffer]);
+    } catch {
+      return null;
+    } finally {
       if (seed.byteLength > 0) seed.fill(0);
     }
   }

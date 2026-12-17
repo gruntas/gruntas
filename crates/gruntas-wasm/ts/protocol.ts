@@ -18,7 +18,7 @@
 // is typed fields, a registry request a method and a target the module checks
 // against its allowlist.
 
-import type { Announcement, Board, CommandPost, CommandRequest, HostAnswer, KeyWraps, ListEntry, NamesChange, NamesOutcome, NamesView, SignedRequest, State } from "./gruntas_wasm";
+import type { Announcement, Board, CommandPost, CommandRequest, HostAnswer, KeyWraps, ListEntry, NamesChange, NamesOutcome, NamesView, RestoreBlob, SignedRequest, State } from "./gruntas_wasm";
 
 export type { Announcement, Board, CommandPost, CommandRequest, HostAnswer, KeyWraps, ListEntry, NamesChange, NamesOutcome, NamesView, SignedRequest, State };
 
@@ -369,7 +369,8 @@ export type PairingPageEvent =
   | { kind: "pairing"; state: "waiting" }
   /** Paired: `account` is the one the pairing machine named, as the pairing authenticated it (R-ONB2-13); null when it named none. */
   /** `approval`: whether the pairing carried this browser's approval key for the machine to pin (D9). */
-  | { kind: "pairing"; state: "paired"; account?: string | null; approval?: boolean }
+  /** `restore`: what the pairing did about the restore blob (D11, `Paired.restore`), for the page to say. */
+  | { kind: "pairing"; state: "paired"; account?: string | null; approval?: boolean; restore?: RestoreBlob }
   /**
    * D24: the pairing ended before A answered the hello: no pairing was open,
    * or the one the dashboard joined had ended. No code is waiting; the code

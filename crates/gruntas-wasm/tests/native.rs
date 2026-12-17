@@ -51,6 +51,9 @@ impl Api for Native {
     fn sign_restore_blob(&mut self, credential_id: &str, now: i64) -> Result<Value, String> {
         v(self.0.sign_restore_blob(credential_id, now))
     }
+    fn sign_restore_reseal(&mut self, user: &str, account: Option<&str>, seed: &[u8], credential_id: &str, now: i64) -> Result<Value, String> {
+        v(self.0.sign_restore_reseal(user, account, seed, credential_id, now))
+    }
     fn restore_open(&mut self, seed: &[u8], sealed: &[u8]) -> Result<Value, String> {
         v(self.0.restore_open(seed, sealed))
     }
@@ -166,6 +169,7 @@ scenarios!(
     b09_a_restore_after_a_rotation_takes_up_the_wrap_before_keeping_anything,
     b09_a_restore_and_a_pairing_do_not_interleave,
     b09_a_restoring_browser_signs_nothing_but_its_two_reads,
+    b09_an_add_re_seals_the_blob_at_the_head_it_took,
     approves_as_the_shared_vectors_say,
     hashes_a_permission_input_as_the_shared_vectors_say,
     publishes_its_approval_key_signed_by_its_device,

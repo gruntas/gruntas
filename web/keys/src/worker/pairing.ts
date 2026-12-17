@@ -130,12 +130,12 @@ export class Pairing {
       }
       // One step: the reply kept (sealed and committed), and only then the acknowledgement handed on.
       const generation = this.generation;
-      const { account, approval } = await this.d.keys.completePairing(m.message, (ack) => {
+      const { account, approval, restore } = await this.d.keys.completePairing(m.message, (ack) => {
         if (generation !== this.generation) throw new PairingError("refused", "the pairing was cancelled");
         this.send({ step: "acknowledgement", message: ack });
       });
       this.end();
-      this.d.page({ kind: "pairing", state: "paired", account: account ?? null, approval });
+      this.d.page({ kind: "pairing", state: "paired", account: account ?? null, approval, restore });
       this.d.paired();
       return null;
     });

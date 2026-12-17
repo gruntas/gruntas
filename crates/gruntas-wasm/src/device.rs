@@ -341,9 +341,24 @@ pub struct Paired {
     /// didn't say it reads one (an older CLI, or the byte stripped). Every
     /// machine then refuses its approvals, so /add says so.
     pub approval: bool,
-    /// A restore blob was sealed, for `sign_restore_blob` to publish: none
-    /// under lock mode (the pairing machine's word) or without an approval key.
-    pub restore: bool,
+    /// Whether a restore blob was sealed, for `sign_restore_blob` to
+    /// publish, and if not, why, for /pair to say.
+    pub restore: RestoreBlob,
+}
+
+/// What a pairing did about this browser's restore blob (D11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RestoreBlob {
+    /// Sealed, for `sign_restore_blob` to publish.
+    Sealed,
+    /// None: the machine that paired it said lock mode is on there.
+    LockMode,
+    /// None: the pairing carried no approval key, whose seed seals it.
+    NoApprovalKey,
+    /// None: it would be over the registry's 4096 bytes (a person with
+    /// many user key generations); the pairing stands, unrestorable.
+    TooLarge,
 }
 
 /// Everything the operations need once the browser is paired, loaded and
@@ -613,18 +628,23 @@ impl Browser {
         let (_, ack) = received.acknowledge();
         self.ack = Some(ack);
         // The restore blob (D11), unless the pairing machine said lock mode
-        // is on. One that doesn't seal (over the registry's size) is none:
-        // the pairing stands, and this browser is restored by pairing again.
+        // is on. One that doesn't seal (over the registry's size) is none,
+        // and said: the pairing stands, and this browser can't be restored.
         let me = device.id();
-        let paired = Paired { seq: checked.chain.head().seq, generation: checked.chain.generation(), devices: summaries(&checked.chain, &me), account: checked.account.clone(), approval, restore: false };
-        self.restore_blob = match restore {
-            Some(r) if !checked.restore_off => {
+        let paired = Paired { seq: checked.chain.head().seq, generation: checked.chain.generation(), devices: summaries(&checked.chain, &me), account: checked.account.clone(), approval, restore: RestoreBlob::NoApprovalKey };
+        let (blob, said) = match restore {
+            None => (None, RestoreBlob::NoApprovalKey),
+            Some(_) if checked.restore_off => (None, RestoreBlob::LockMode),
+            Some(r) => {
                 let contents = restore_blob::Contents { person: r.person, account: checked.account, signing: self.keystore.signing_key()?, device, keys: checked.keys, root: checked.chain.root(), head: checked.chain.head() };
-                contents.seal(&r.key).ok()
+                match contents.seal(&r.key) {
+                    Ok(b) => (Some(b), RestoreBlob::Sealed),
+                    Err(_) => (None, RestoreBlob::TooLarge),
+                }
             }
-            _ => None,
         };
-        Ok(Paired { restore: self.restore_blob.is_some(), ..paired })
+        self.restore_blob = blob;
+        Ok(Paired { restore: said, ..paired })
     }
 
     /// The PUT that keeps the restore blob this browser's pairing sealed
@@ -632,15 +652,45 @@ impl Browser {
     /// as this browser: the body is the module's, never the caller's. None
     /// when the pairing sealed none (lock mode, or no approval key).
     pub fn sign_restore_blob(&mut self, credential_id: &str, now_ms: i64) -> Result<Option<SignedRequest>, String> {
-        if !(22..=1364).contains(&credential_id.len()) || !credential_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
-            return Err("that is not a passkey credential id in unpadded base64url".into());
-        }
+        credential_shaped(credential_id)?;
         if self.restoring.is_some() {
             return Err("a browser being restored publishes no restore blob".into());
         }
         let Some(sealed) = self.restore_blob.as_ref().map(|b| e2e::hex(b)) else { return Ok(None) };
         let body = serde_json::json!({ "browser_blob": { "sealed": sealed } }).to_string();
         self.sign("PUT", format!("{API_PREFIX}/browser_blobs/{credential_id}"), Some(body), now_ms).map(Some)
+    }
+
+    /// The restore blob sealed again (D11) over what this paired browser
+    /// holds now: its keys, the user keys at the generation it took up, and
+    /// the device list's head it verified last (the add's ceremony reads
+    /// and takes the list first), under the key from `seed`, the same
+    /// ceremony's approval seed. The PUT that keeps it under this browser's
+    /// passkey's credential id, signed as this browser. So a registry that
+    /// rolls a restoring browser's list back can hide no more than what came
+    /// after this browser's last add, not everything since its pairing.
+    ///
+    /// The caller re-seals only a browser whose pairing sealed one (not
+    /// under lock mode) and only after an add the registry took: under
+    /// lock mode its claim is refused, and nothing is re-sealed.
+    pub fn sign_restore_reseal(&mut self, user_id: &str, account: Option<&str>, seed: &[u8], credential_id: &str, now_ms: i64) -> Result<SignedRequest, String> {
+        credential_shaped(credential_id)?;
+        if !user_shaped(user_id) {
+            return Err("that is not a user id".into());
+        }
+        let key = restore_blob::BlobKey::from_seed(seed)?;
+        let signing = self.paired_signing_key()?;
+        let device = self.keystore.device()?.ok_or("this browser holds no device key")?;
+        let chain = self.keystore.device_list()?.ok_or("this browser is not paired")?;
+        let keys = self.keystore.user_keys()?.ok_or("this browser holds no user key")?.verified_by(&chain).map_err(|e| e.0)?;
+        if keys.newest().generation() != chain.generation() {
+            return Err(format!("user_key_behind: the device list names user key generation {}, and this browser holds {}", chain.generation(), keys.newest().generation()));
+        }
+        let account = account.filter(|a| gruntas_core::pairing_payload::readable_account(a)).map(str::to_owned);
+        let contents = restore_blob::Contents { person: user_id.into(), account, signing, device, keys, root: chain.root(), head: chain.head() };
+        let sealed = contents.seal(&key).map_err(|e| format!("restore_blob_too_large: {e}"))?;
+        let body = serde_json::json!({ "browser_blob": { "sealed": e2e::hex(&sealed) } }).to_string();
+        self.sign("PUT", format!("{API_PREFIX}/browser_blobs/{credential_id}"), Some(body), now_ms)
     }
 
     /// The restore blob kept by this passkey's credential id, opened with
@@ -1350,6 +1400,15 @@ fn feed_query(q: &str) -> bool {
     let digits = |n: &str, most: usize| (1..=most).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit());
     let Some((since, wait)) = q.split_once('&') else { return false };
     since.strip_prefix("since=").is_some_and(|n| digits(n, 18)) && wait.strip_prefix("wait=").is_some_and(|n| digits(n, 2) && n.parse::<u8>().is_ok_and(|w| w <= 25))
+}
+
+/// A WebAuthn credential id in unpadded base64url, 16 to 1023 bytes.
+fn credential_shaped(id: &str) -> Result<(), String> {
+    if (22..=1364).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+        Ok(())
+    } else {
+        Err("that is not a passkey credential id in unpadded base64url".into())
+    }
 }
 
 fn device_shaped(s: &str) -> bool {

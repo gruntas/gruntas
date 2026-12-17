@@ -51,9 +51,15 @@ export interface Paired {
   account: string | null;
   /** Whether the pairing carried this browser's approval key for the machine to pin: false from an older CLI, or the byte stripped. */
   approval: boolean;
-  /** A restore blob was sealed (onboarding-link spec D11), for `signRestoreBlob` to publish; false under lock mode. */
-  restore: boolean;
+  /**
+   * What the pairing did about the restore blob (onboarding-link spec D11): `sealed`, for `signRestoreBlob` to publish;
+   * else none, and why: `lockMode` (the machine said lock mode is on), `noApprovalKey`, or `tooLarge` (over the registry's 4096 bytes).
+   */
+  restore: RestoreBlob;
 }
+
+/** What a pairing did about this browser's restore blob (`Paired.restore`). */
+export type RestoreBlob = "sealed" | "lockMode" | "noApprovalKey" | "tooLarge";
 
 /** Who a restore blob says this browser is (`restoreOpen`): the person, whose device list to read next, and the account its pairing named. */
 export interface Restored {

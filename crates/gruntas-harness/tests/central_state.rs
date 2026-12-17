@@ -1814,7 +1814,7 @@ pub(crate) mod cs09 {
         let (chain, batch) = chain.batch(keys.newest(), vec![Change::Add(browser)], desk.device.id(), &desk.signing, T0 + 2).unwrap();
         all.extend(batch.entries.clone());
         let wrap = batch.wraps.iter().find(|(d, _)| *d == new.id()).unwrap().1.clone();
-        let payload = pairing_payload::seal(&all, &keys, chain.generation(), &wrap, &desk.signing.public());
+        let payload = pairing_payload::seal(&all, &keys, chain.generation(), &wrap, &desk.signing.public(), None, false);
         let (await_ack, reply) = confirmed.approve(&payload).unwrap();
         b.pair_receive_reply(&reply).unwrap();
         let slots: Vec<(String, Vec<u8>)> = b.take_writes().into_iter().filter_map(|w| Some((w.slot.to_string(), w.bytes?.to_vec()))).collect();

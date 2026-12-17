@@ -285,7 +285,9 @@ pub fn host(side: HostSide<'_>, input: &mut dyn BufRead, output: &mut dyn Write,
         client.approve_cli_authorization(&code, &b_device.to_string(), expires_at, &signature)?;
     }
 
-    let payload = pairing_payload::seal(&entries, &keys, next.generation(), &wrapped, &signing.public());
+    // A machine joins here, never a browser: no account to show, and no
+    // restore blob to seal, so lock mode has nothing to say.
+    let payload = pairing_payload::seal(&entries, &keys, next.generation(), &wrapped, &signing.public(), None, false);
     send(output, &Message::Payload { payload: e2e::hex(&payload) })?;
     let Message::Joined { seq, name } = expect(input)? else { return Err(Failed("the new machine did not say it joined".into())) };
     if name != new.name || seq != next.head().seq {

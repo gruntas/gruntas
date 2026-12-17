@@ -623,13 +623,32 @@ fn seal_reply(ctx: &mut Ctx, client: &Client, id: &str, a: PairA, (chain, mut al
     // A browser shows the account it joined on its approval page (onboarding
     // spec R-ONB2-13), as this pairing authenticated it.
     let account = (new.kind == Kind::Browser && !account.is_empty()).then_some(account);
-    // Lock mode at this machine turns a browser's restore blob off (D11):
-    // no machine holds lock mode yet (B03 keeps it, B10 sets it), so none
-    // is said here until they pass `Locks::on`.
-    let bytes = pairing_payload::seal_naming(&all, keys, next.generation(), &wrapped, &signing.public(), account, false);
+    // Lock mode at this machine turns a browser's restore blob off (D11),
+    // as this machine holds it (`add_link::Kept`, which B03 keeps and B10's
+    // command sets).
+    let restore_off = new.kind == Kind::Browser && lock_mode(ctx);
+    let bytes = pairing_payload::seal(&all, keys, next.generation(), &wrapped, &signing.public(), account, restore_off);
     let (await_ack, reply) = confirmed.approve(&bytes).map_err(|_| a_failed(None))?;
     send_reply(client, id, &reply)?;
     Ok(Sealed { batch, entries: all, next, await_ack, device: new.id(), name, os })
+}
+
+/// Whether lock mode is on at this machine, as it keeps it
+/// (`add_link::Kept`, beside its keys): what it says to a browser it pairs,
+/// so the browser seals no restore blob (D11). Fails closed: a kept state
+/// that doesn't read, or is gone once kept, reads as on, as it does for an
+/// add by link.
+fn lock_mode(ctx: &Ctx) -> bool {
+    #[cfg(unix)]
+    {
+        gruntas_api::home::dir(ctx.io.env).map_or(true, |home| gruntas_harness::sync::add_link::Kept::read(&home).map_or(true, |k| k.locks.on()))
+    }
+    // No machine off unix holds lock mode: the host that keeps it is unix's.
+    #[cfg(not(unix))]
+    {
+        let _ = ctx;
+        false
+    }
 }
 
 /// What the person is told before a browser is added: no client records

@@ -6,7 +6,8 @@
 //! module exports (`tests/exports.rs` fails when another appears): pair as
 //! device B (`pairStart`, `pairReceiveSpake`, `pairReceiveReply`,
 //! `pairAcknowledge`, `pairCancel`), publish the restore blob a pairing
-//! sealed and restore from one (`signRestoreBlob`, `restoreOpen`,
+//! sealed, seal it again at an add, and restore from one (`signRestoreBlob`,
+//! `signRestoreReseal`, `restoreOpen`,
 //! `restoreFinish`, the onboarding-link spec D11), keep keys through a provided storage (`loadSlot`,
 //! `takeWrites`, `state`), adopt the device list and a rotated key
 //! generation (`adoptDeviceList`, `adoptKeyGeneration`), open what machines
@@ -146,6 +147,16 @@ impl BrowserDevice {
     #[wasm_bindgen(js_name = signRestoreBlob, unchecked_return_type = "SignedRequest | null")]
     pub fn sign_restore_blob(&mut self, #[wasm_bindgen(js_name = credentialId)] credential_id: &str, #[wasm_bindgen(js_name = nowMs)] now_ms: f64) -> Result<JsValue, JsError> {
         out(&self.0.sign_restore_blob(credential_id, millis(now_ms)?).map_err(js)?)
+    }
+
+    /// The restore blob sealed again over what this browser holds now,
+    /// under the key from an add ceremony's approval seed (wiped by the
+    /// call), as the PUT that keeps it under the passkey's credential id.
+    #[wasm_bindgen(js_name = signRestoreReseal, unchecked_return_type = "SignedRequest")]
+    pub fn sign_restore_reseal(&mut self, #[wasm_bindgen(js_name = userId)] user_id: &str, account: Option<String>, #[wasm_bindgen(js_name = approvalSeed)] approval_seed: &mut [u8], #[wasm_bindgen(js_name = credentialId)] credential_id: &str, #[wasm_bindgen(js_name = nowMs)] now_ms: f64) -> Result<JsValue, JsError> {
+        let put = millis(now_ms).and_then(|now| self.0.sign_restore_reseal(user_id, account.as_deref(), approval_seed, credential_id, now).map_err(js));
+        approval_seed.fill(0);
+        out(&put?)
     }
 
     /// A restore blob opened with the approval seed of the passkey prompt

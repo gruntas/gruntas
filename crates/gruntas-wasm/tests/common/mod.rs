@@ -35,6 +35,7 @@ pub trait Api: Sized {
     fn pair_acknowledge(&mut self) -> Result<Vec<u8>, String>;
     fn pair_cancel(&mut self);
     fn sign_restore_blob(&mut self, credential_id: &str, now: i64) -> Result<Value, String>;
+    fn sign_restore_reseal(&mut self, user: &str, account: Option<&str>, seed: &[u8], credential_id: &str, now: i64) -> Result<Value, String>;
     fn restore_open(&mut self, seed: &[u8], sealed: &[u8]) -> Result<Value, String>;
     fn restore_finish(&mut self, entries: &[SignedEntry], wraps: Option<Value>) -> Result<Value, String>;
     fn adopt_device_list(&mut self, entries: &[SignedEntry]) -> Result<Value, String>;
@@ -142,11 +143,18 @@ impl World {
         let wrap = &batch.wraps.iter().find(|(d, _)| *d == new.id()).unwrap().1;
         // A browser carrying its approval key is told the account, as `devices add` tells it.
         let account = seed.map(|_| "ada@example.com");
-        let payload = pairing_payload::seal_naming(&all, &self.keys, next.generation(), wrap, &self.host.signing.public(), account, self.lock_mode);
+        let payload = pairing_payload::seal(&all, &self.keys, next.generation(), wrap, &self.host.signing.public(), account, self.lock_mode);
         let (await_ack, reply) = confirmed.approve(&payload).map_err(|e| e.0)?;
         let paired = b.pair_receive_reply(&reply)?;
         assert_eq!(paired["account"], json!(account), "the module hands on the account the pairing named");
-        assert_eq!(paired["restore"], json!(seed.is_some() && !self.lock_mode), "a restore blob is sealed with the approval key, and never under lock mode");
+        // What the pairing did about the restore blob, said for /pair: sealed
+        // with the approval key, never under lock mode.
+        let said = match (seed, self.lock_mode) {
+            (None, _) => "noApprovalKey",
+            (Some(_), true) => "lockMode",
+            (Some(_), false) => "sealed",
+        };
+        assert_eq!(paired["restore"], said);
         // The ack waits for the writes that keep the keys: asked before they
         // are taken it is refused, and after, it is the ack A checks.
         assert!(b.pair_acknowledge().unwrap_err().contains("take the writes"));
@@ -338,7 +346,7 @@ pub fn pairing_steps_are_in_order_and_codes_are_used_up<A: Api>() {
     let (next, batch) = w.chain.batch(w.keys.newest(), vec![Change::Add(other.subject())], w.host.id(), &w.host.signing, T + 1).unwrap();
     let all = [w.entries.clone(), batch.entries.clone()].concat();
     let wrap = &batch.wraps.iter().find(|(d, _)| *d == other.id()).unwrap().1;
-    let payload = pairing_payload::seal(&all, &w.keys, next.generation(), wrap, &w.host.signing.public());
+    let payload = pairing_payload::seal(&all, &w.keys, next.generation(), wrap, &w.host.signing.public(), None, false);
     let (_, reply) = confirmed.approve(&payload).unwrap();
     assert!(b.pair_receive_reply(&reply).is_err());
     assert_eq!(b.state().unwrap()["paired"], false);
@@ -685,24 +693,24 @@ pub fn a_reply_that_does_not_check_is_refused_and_kept_nowhere<A: Api>() {
     }
     attempt::<A>("does not add exactly this device", |w, new| {
         let (all, generation, wrap) = add(w, new, Kind::Device, &w.host);
-        pairing_payload::seal(&all, &w.keys, generation, &wrap, &w.host.signing.public())
+        pairing_payload::seal(&all, &w.keys, generation, &wrap, &w.host.signing.public(), None, false)
     });
     attempt::<A>("does not add exactly this device", |w, new| {
         let (all, generation, wrap) = add(w, new, Kind::Browser, &w.second);
-        pairing_payload::seal(&all, &w.keys, generation, &wrap, &w.host.signing.public())
+        pairing_payload::seal(&all, &w.keys, generation, &wrap, &w.host.signing.public(), None, false)
     });
     attempt::<A>("not the generation", |w, new| {
         let (all, generation, wrap) = add(w, new, Kind::Browser, &w.host);
-        pairing_payload::seal(&all, &w.keys, generation + 1, &wrap, &w.host.signing.public())
+        pairing_payload::seal(&all, &w.keys, generation + 1, &wrap, &w.host.signing.public(), None, false)
     });
     attempt::<A>("wrapped for another device", |w, new| {
         let (all, generation, _) = add(w, new, Kind::Browser, &w.host);
         let to_host = w.keys.newest().wrap_to(&w.host.key.public()).unwrap();
-        pairing_payload::seal(&all, &w.keys, generation, &to_host, &w.host.signing.public())
+        pairing_payload::seal(&all, &w.keys, generation, &to_host, &w.host.signing.public(), None, false)
     });
     attempt::<A>("not on the chain with the signing key it sent", |w, new| {
         let (all, generation, wrap) = add(w, new, Kind::Browser, &w.host);
-        pairing_payload::seal(&all, &w.keys, generation, &wrap, &w.second.signing.public())
+        pairing_payload::seal(&all, &w.keys, generation, &wrap, &w.second.signing.public(), None, false)
     });
 }
 
@@ -719,7 +727,7 @@ fn reach_reply<A: Api>(w: &World, b: &mut A) -> Vec<u8> {
     let (next, batch) = w.chain.batch(w.keys.newest(), vec![Change::Add(subject)], w.host.id(), &w.host.signing, T + 1).unwrap();
     let wrap = &batch.wraps.iter().find(|(d, _)| *d == new.id()).unwrap().1;
     let all = [w.entries.clone(), batch.entries].concat();
-    let payload = pairing_payload::seal(&all, &w.keys, next.generation(), wrap, &w.host.signing.public());
+    let payload = pairing_payload::seal(&all, &w.keys, next.generation(), wrap, &w.host.signing.public(), None, false);
     confirmed.approve(&payload).unwrap().1
 }
 
@@ -1475,4 +1483,62 @@ pub fn b09_a_restoring_browser_signs_nothing_but_its_two_reads<A: Api>() {
     let put = f.sign_preferences(USER, prefs, NOW).unwrap();
     assert_eq!(put["headers"]["X-Krowk-Device"], id.as_str());
     assert!(f.sign_telegram_binding(USER, "query_id=1&user=2&hash=3", NOW).is_ok());
+}
+
+/// The sealed bytes a blob PUT carries.
+fn blob_of(put: &Value) -> Vec<u8> {
+    let body: Value = serde_json::from_str(put["body"].as_str().unwrap()).unwrap();
+    e2e::unhex(body["browser_blob"]["sealed"].as_str().unwrap()).unwrap()
+}
+
+/// The security review's Major 3: the blob's head is re-sealed at each add.
+/// A registry can still roll a restoring browser's list back to the head
+/// its blob sealed, but that head is now the browser's last add, not its
+/// pairing: a removal (and its rotation) before that add can no longer be
+/// hidden. A rollback to the pairing's head, which the pairing's own blob
+/// takes, the re-sealed one refuses.
+pub fn b09_an_add_re_seals_the_blob_at_the_head_it_took<A: Api>() {
+    let seed = [0x42u8; 32];
+    let mut w = World::new();
+    let (mut b, id, at_pairing) = paired_with_blob::<A>(&mut w, &seed);
+    let me = DeviceId::parse(&id).unwrap();
+    let paired_len = w.entries.len();
+    // Since the pairing: a machine removed (the user key rotated), then the add's ceremony takes the list and the key.
+    let (next, batch) = w.chain.batch(w.keys.newest(), vec![Change::Remove(w.second.subject())], w.host.id(), &w.host.signing, T + 5).unwrap();
+    w.entries.extend(batch.entries.clone());
+    w.chain = next;
+    let links: Vec<String> = batch.links.iter().map(|l| e2e::hex(l)).collect();
+    let mine = json!({"generation": 2, "wrappedKey": e2e::hex(&batch.wraps.iter().find(|(d, _)| *d == me).unwrap().1), "links": links});
+    b.adopt_device_list(&w.entries).unwrap();
+    // Not before the key is taken up: the blob would hold a key behind its list.
+    assert!(b.sign_restore_reseal(USER, Some("ada@example.com"), &seed, CREDENTIAL, NOW).unwrap_err().contains("user_key_behind"));
+    b.adopt_key_generation(mine).unwrap();
+    let put = b.sign_restore_reseal(USER, Some("ada@example.com"), &seed, CREDENTIAL, NOW).unwrap();
+    assert_eq!((put["method"].as_str(), put["target"].as_str()), (Some("PUT"), Some(format!("/v1/browser_blobs/{CREDENTIAL}").as_str())));
+    assert_eq!(put["headers"]["X-Krowk-Device"], id.as_str(), "signed as this browser");
+    let resealed = blob_of(&put);
+    assert!(resealed.len() <= 4096);
+    // The registry rolls the list back to the pairing's head, hiding the removal.
+    let rolled_back = &w.entries[..paired_len];
+    assert!(restore::<A>(&seed, &at_pairing, rolled_back).1.is_ok(), "the pairing's blob takes it: the limit a re-seal narrows");
+    let (mut f, r) = restore::<A>(&seed, &resealed, rolled_back);
+    assert!(r.unwrap_err().contains("device_list_refused"), "the re-sealed blob refuses it");
+    assert!(f.take_writes().is_empty(), "keeping nothing");
+    // The honest list restores, at generation 2, with no wrap to read.
+    let (_, r) = restore::<A>(&seed, &resealed, &w.entries);
+    let state = r.unwrap();
+    assert_eq!((state["paired"].as_bool(), state["heldGeneration"].as_u64()), (Some(true), Some(2)));
+    let opened = A::new(ORIGIN).unwrap().restore_open(&seed, &resealed).unwrap();
+    assert_eq!((opened["userId"].as_str(), opened["account"].as_str(), opened["device"].as_str()), (Some(USER), Some("ada@example.com"), Some(id.as_str())));
+    // Only another seed's blob, refused as a credential id, or an account that is no email.
+    assert!(restore::<A>(&[0x99; 32], &resealed, &w.entries).1.is_err());
+    assert!(b.sign_restore_reseal(USER, None, &seed, "short", NOW).is_err());
+    assert!(b.sign_restore_reseal("../x", None, &seed, CREDENTIAL, NOW).is_err());
+    let odd = blob_of(&b.sign_restore_reseal(USER, Some("Done. Add it"), &seed, CREDENTIAL, NOW).unwrap());
+    assert_eq!(A::new(ORIGIN).unwrap().restore_open(&seed, &odd).unwrap()["account"], Value::Null, "an account that is no email is sealed as none");
+    // Nothing to re-seal in a browser that isn't paired, or is being restored.
+    assert!(A::new(ORIGIN).unwrap().sign_restore_reseal(USER, None, &seed, CREDENTIAL, NOW).is_err());
+    let mut f = A::new(ORIGIN).unwrap();
+    f.restore_open(&seed, &resealed).unwrap();
+    assert!(f.sign_restore_reseal(USER, None, &seed, CREDENTIAL, NOW).is_err());
 }
