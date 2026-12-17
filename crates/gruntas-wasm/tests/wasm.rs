@@ -70,6 +70,16 @@ impl Api for Wasm {
     fn pair_cancel(&mut self) {
         self.0.pair_cancel()
     }
+    fn sign_restore_blob(&mut self, credential_id: &str, now: i64) -> Result<Value, String> {
+        self.0.sign_restore_blob(credential_id, now as f64).map(json).map_err(words)
+    }
+    fn restore_open(&mut self, seed: &[u8], sealed: &[u8]) -> Result<Value, String> {
+        self.0.restore_open(&mut seed.to_vec(), sealed).map(json).map_err(words)
+    }
+    fn restore_finish(&mut self, entries: &[SignedEntry]) -> Result<Value, String> {
+        let list: Vec<Value> = entries.iter().map(|e| serde_json::json!({"entry": e2e::hex(&e.bytes), "signatures": e2e::hex(&e.signatures_bytes())})).collect();
+        self.0.restore_finish(to_js(&list)).map(json).map_err(words)
+    }
     fn adopt_device_list(&mut self, entries: &[SignedEntry]) -> Result<Value, String> {
         let list: Vec<Value> = entries.iter().map(|e| serde_json::json!({"entry": e2e::hex(&e.bytes), "signatures": e2e::hex(&e.signatures_bytes())})).collect();
         self.0.adopt_device_list(to_js(&list)).map(json).map_err(words)
@@ -175,6 +185,11 @@ scenarios!(
     b05_the_add_act_signs_as_the_shared_vectors_say,
     b05_an_add_is_sealed_to_a_machine_only,
     b06_a_browsers_pairing_carries_its_approval_key_for_the_machine_to_pin,
+    b09_a_fresh_browser_restores_from_the_blob_and_approves,
+    b09_a_rolled_back_list_is_refused,
+    b09_a_removed_browsers_blob_restores_nothing,
+    b09_lock_mode_publishes_nothing,
+    b09_a_swapped_forged_or_withheld_blob_restores_nothing,
     approves_as_the_shared_vectors_say,
     hashes_a_permission_input_as_the_shared_vectors_say,
     publishes_its_approval_key_signed_by_its_device,

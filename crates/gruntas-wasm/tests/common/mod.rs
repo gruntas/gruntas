@@ -34,6 +34,9 @@ pub trait Api: Sized {
     fn pair_receive_reply(&mut self, m: &[u8]) -> Result<Value, String>;
     fn pair_acknowledge(&mut self) -> Result<Vec<u8>, String>;
     fn pair_cancel(&mut self);
+    fn sign_restore_blob(&mut self, credential_id: &str, now: i64) -> Result<Value, String>;
+    fn restore_open(&mut self, seed: &[u8], sealed: &[u8]) -> Result<Value, String>;
+    fn restore_finish(&mut self, entries: &[SignedEntry]) -> Result<Value, String>;
     fn adopt_device_list(&mut self, entries: &[SignedEntry]) -> Result<Value, String>;
     fn adopt_key_generation(&mut self, wraps: Value) -> Result<Value, String>;
     fn open_presence(&mut self, host: &str, sealed: &[u8]) -> Result<Value, String>;
@@ -88,6 +91,9 @@ pub struct World {
     /// The host runs a CLI from before B06: its SPAKE2 message to a browser
     /// doesn't say it reads an approval key.
     pub older_host: bool,
+    /// Lock mode is on at the host (D9): it tells the browser it pairs to
+    /// keep no restore blob (D11).
+    pub lock_mode: bool,
 }
 
 impl World {
@@ -104,7 +110,7 @@ impl World {
         let adds = std::iter::once(&second).chain(&more).map(|d| Change::Add(d.subject())).collect();
         let (chain, added) = chain.batch(&first.newest, adds, host.id(), &host.signing, T).unwrap();
         let entries = [first.entries, added.entries].concat();
-        (World { host, second, kit, chain, entries, keys: UserKeys::new(added.newest, added.links).unwrap(), older_host: false }, more)
+        (World { host, second, kit, chain, entries, keys: UserKeys::new(added.newest, added.links).unwrap(), older_host: false, lock_mode: false }, more)
     }
 
     /// Pairs `browser` (a fresh `Api`) as device B against this world's host:
@@ -135,10 +141,11 @@ impl World {
         let wrap = &batch.wraps.iter().find(|(d, _)| *d == new.id()).unwrap().1;
         // A browser carrying its approval key is told the account, as `devices add` tells it.
         let account = seed.map(|_| "ada@example.com");
-        let payload = pairing_payload::seal_naming(&all, &self.keys, next.generation(), wrap, &self.host.signing.public(), account);
+        let payload = pairing_payload::seal_for_browser(&all, &self.keys, next.generation(), wrap, &self.host.signing.public(), account, self.lock_mode);
         let (await_ack, reply) = confirmed.approve(&payload).map_err(|e| e.0)?;
         let paired = b.pair_receive_reply(&reply)?;
         assert_eq!(paired["account"], json!(account), "the module hands on the account the pairing named");
+        assert_eq!(paired["restore"], json!(seed.is_some() && !self.lock_mode), "a restore blob is sealed with the approval key, and never under lock mode");
         // The ack waits for the writes that keep the keys: asked before they
         // are taken it is refused, and after, it is the ack A checks.
         assert!(b.pair_acknowledge().unwrap_err().contains("take the writes"));
@@ -1227,4 +1234,151 @@ pub fn b06_a_browsers_pairing_carries_its_approval_key_for_the_machine_to_pin<A:
     // A seed that makes no key is refused before anything goes out.
     let mut b = A::new(ORIGIN).unwrap();
     assert!(b.pair_start_with_approval("Firefox", "linux", USER, &w.host.id().to_string(), "ABCD-EFGH", &[1; 31]).is_err());
+}
+
+// ------------------------------------------------ B09: restore from a passkey
+
+/// The credential id the scenarios' passkey has, unpadded base64url.
+pub const CREDENTIAL: &str = "q1Yt0r2c9x8wPZb7mL4kHg";
+
+/// A browser paired carrying the approval key from `seed`, and the restore
+/// blob its pairing sealed, as the PUT that publishes it carries it.
+fn paired_with_blob<A: Api>(w: &mut World, seed: &[u8]) -> (A, String, Vec<u8>) {
+    let mut b = A::new(ORIGIN).unwrap();
+    let mut kept = Kept::default();
+    let (id, _) = w.pair_carrying(&mut b, None, &mut kept, Some(seed)).unwrap();
+    let put = b.sign_restore_blob(CREDENTIAL, NOW).unwrap();
+    assert_eq!((put["method"].as_str(), put["target"].as_str()), (Some("PUT"), Some(format!("/v1/browser_blobs/{CREDENTIAL}").as_str())));
+    assert!(put["headers"]["X-Krowk-Signature"].is_string(), "signed as this browser");
+    let body: Value = serde_json::from_str(put["body"].as_str().unwrap()).unwrap();
+    let sealed = e2e::unhex(body["browser_blob"]["sealed"].as_str().unwrap()).unwrap();
+    (b, id, sealed)
+}
+
+/// A fresh browser's module, the blob opened with `seed` and the list `entries` held to it.
+fn restore<A: Api>(seed: &[u8], sealed: &[u8], entries: &[SignedEntry]) -> (A, Result<Value, String>) {
+    let mut f = A::new(ORIGIN).unwrap();
+    let opened = f.restore_open(seed, sealed);
+    let r = opened.and_then(|_| f.restore_finish(entries));
+    (f, r)
+}
+
+/// D11, R-ONB2-15: a fresh browser, from the blob its pairing published and
+/// the passkey's approval seed alone (one prompt gives it), is that browser
+/// again: it reads the person's list as that browser, holds it to the head
+/// the blob sealed, keeps the keys, and approves an add the host opens as
+/// from it.
+pub fn b09_a_fresh_browser_restores_from_the_blob_and_approves<A: Api>() {
+    let seed = [0x42u8; 32];
+    let mut w = World::new();
+    let (_, id, sealed) = paired_with_blob::<A>(&mut w, &seed);
+    assert!(sealed.len() <= 4096, "within what the registry keeps");
+    // A machine added since the pairing: a list newer than the sealed head is taken.
+    let (next, batch) = w.chain.batch(w.keys.newest(), vec![Change::Add(Dev::new("tower", Kind::Device).subject())], w.host.id(), &w.host.signing, T + 9).unwrap();
+    w.entries.extend(batch.entries);
+    w.chain = next;
+
+    let mut f = A::new(ORIGIN).unwrap();
+    let opened = f.restore_open(&seed, &sealed).unwrap();
+    assert_eq!((opened["userId"].as_str(), opened["account"].as_str()), (Some(USER), Some("ada@example.com")));
+    // While it restores, the blob's keys sign the list's reads, and nothing else.
+    let read = f.sign_request("GET", &format!("/v1/users/{USER}/devices"), NOW).unwrap();
+    assert_eq!(read["headers"]["X-Krowk-Device"], id.as_str(), "read as the browser restored");
+    assert!(f.sign_request("GET", &format!("/v1/users/{USER}/devices?after=3"), NOW).is_ok());
+    for (m, t) in [("GET", "/v1/pairing_links/7k2m9x4hq3n8d".to_string()), ("GET", format!("/v1/users/{USER}/records/approvalKeys")), ("GET", "/v1/users/someone-else/devices".to_string()), ("POST", format!("/v1/users/{USER}/devices"))] {
+        assert!(f.sign_request(m, &t, NOW).is_err(), "{m} {t}");
+    }
+    assert!(f.take_writes().is_empty(), "nothing is kept before the list is held to the blob");
+    let state = f.restore_finish(&w.entries).unwrap();
+    assert_eq!((state["paired"].as_bool(), state["device"]["id"].as_str()), (Some(true), Some(id.as_str())));
+    assert_eq!(state["listSeq"].as_u64(), Some(w.chain.head().seq));
+    // The keys are the keystore's writes, kept and restored as any pairing's.
+    let mut kept = Kept::default();
+    kept.keep(f.take_writes());
+    let mut again: A = kept.load();
+    assert_eq!(again.state().unwrap()["paired"], true);
+    // The click: the same seed approves, and the host opens the order as from this browser.
+    let act = json!({"person": USER, "request": "7k2m9x4hq3n8d", "kind": "machine", "keyHash": "bjy552dv0q9pbbhj", "name": "studio-mac", "os": "macOS", "expires": at(NOW + 600_000)});
+    let approval = again.approve_add_machine(&seed, act.clone(), NOW).unwrap();
+    let post = again.seal_add_machine(USER, &w.host.id().to_string(), act, approval, "ab3dk7pq", NOW).unwrap();
+    let body: Value = serde_json::from_str(post["request"]["body"].as_str().unwrap()).unwrap();
+    let order = e2e::unhex(body["command"]["sealed"].as_str().unwrap()).unwrap();
+    let me = DeviceId::parse(&id).unwrap();
+    assert!(gruntas_core::add_machine::Order::open(&order, post["commandId"].as_str().unwrap(), &me, &w.host.id(), &w.keys, &w.chain).is_ok());
+    // A restored browser is restored once: it holds keys now.
+    assert!(again.restore_open(&seed, &sealed).is_err());
+    assert!(f.restore_open(&seed, &sealed).is_err());
+}
+
+/// D11: the list a restore reads must reach the head the blob sealed and
+/// hold it there. Shorter (rolled back), or another list: refused,
+/// keeping nothing.
+pub fn b09_a_rolled_back_list_is_refused<A: Api>() {
+    let seed = [0x42u8; 32];
+    let mut w = World::new();
+    let (_, _, sealed) = paired_with_blob::<A>(&mut w, &seed);
+    let rolled_back = &w.entries[..w.entries.len() - 1];
+    let (mut f, r) = restore::<A>(&seed, &sealed, rolled_back);
+    assert!(r.unwrap_err().contains("device_list_refused"), "a list older than the sealed head");
+    assert!(f.take_writes().is_empty() && f.state().unwrap()["paired"] == false, "nothing kept");
+    let (_, r) = restore::<A>(&seed, &sealed, &World::new().entries);
+    assert!(r.unwrap_err().contains("device_list_reset"), "another person's list");
+    // The honest list restores.
+    assert!(restore::<A>(&seed, &sealed, &w.entries).1.is_ok());
+}
+
+/// D11: a browser removed from the list since its blob was sealed restores
+/// nothing, and keeps nothing.
+pub fn b09_a_removed_browsers_blob_restores_nothing<A: Api>() {
+    let seed = [0x42u8; 32];
+    let mut w = World::new();
+    let (_, id, sealed) = paired_with_blob::<A>(&mut w, &seed);
+    let me = DeviceId::parse(&id).unwrap();
+    let mine = Subject::of(w.chain.devices().iter().find(|d| d.id() == me).unwrap());
+    let (_, batch) = w.chain.batch(w.keys.newest(), vec![Change::Remove(mine)], w.host.id(), &w.host.signing, T + 5).unwrap();
+    let all = [w.entries.clone(), batch.entries].concat();
+    let (mut f, r) = restore::<A>(&seed, &sealed, &all);
+    assert!(r.unwrap_err().contains("device_removed"));
+    assert!(f.take_writes().is_empty() && f.state().unwrap()["device"].is_null(), "nothing kept");
+}
+
+/// D9, D11: under lock mode, the machine pairing a browser says so, and the
+/// browser seals no blob: there is nothing to publish.
+pub fn b09_lock_mode_publishes_nothing<A: Api>() {
+    let mut w = World { lock_mode: true, ..World::new() };
+    let mut b = A::new(ORIGIN).unwrap();
+    w.pair_carrying(&mut b, None, &mut Kept::default(), Some(&[0x42; 32])).unwrap();
+    assert_eq!(b.sign_restore_blob(CREDENTIAL, NOW).unwrap(), Value::Null);
+    // Nor without an approval key, which is what seals it.
+    let mut w = World::new();
+    let mut b = A::new(ORIGIN).unwrap();
+    w.pair_carrying(&mut b, None, &mut Kept::default(), None).unwrap();
+    assert_eq!(b.sign_restore_blob(CREDENTIAL, NOW).unwrap(), Value::Null);
+    // And the PUT names only a credential id.
+    let (mut b, _, _) = paired_with_blob::<A>(&mut World::new(), &[0x42; 32]);
+    for bad in ["short", "q1Yt0r2c9x8wPZb7mL4kHg/../x", "q1Yt0r2c9x8wPZb7mL4kHg==", ""] {
+        assert!(b.sign_restore_blob(bad, NOW).is_err(), "{bad}");
+    }
+}
+
+/// R-ONB2-19 (B11's hostile cases, built here): a blob that is another
+/// passkey's or another browser's, one changed in transit, one cut short,
+/// or none at all opens nothing, keeps nothing, and signs nothing.
+pub fn b09_a_swapped_forged_or_withheld_blob_restores_nothing<A: Api>() {
+    let seed = [0x42u8; 32];
+    let mut w = World::new();
+    let (_, _, sealed) = paired_with_blob::<A>(&mut w, &seed);
+    let (_, _, theirs) = paired_with_blob::<A>(&mut World::new(), &[0x99; 32]);
+    let mut flipped = sealed.clone();
+    let last = flipped.len() - 1;
+    flipped[last] ^= 1;
+    let mut newer = sealed.clone();
+    newer[0] = 2;
+    for (why, seed, blob) in [("another passkey's blob", &seed, &theirs[..]), ("this blob under another passkey", &[0x99; 32], &sealed[..]), ("a changed byte", &seed, &flipped[..]), ("another format", &seed, &newer[..]), ("cut short", &seed, &sealed[..30]), ("withheld", &seed, &[][..])] {
+        let mut f = A::new(ORIGIN).unwrap();
+        assert!(f.restore_open(seed, blob).is_err(), "{why}");
+        assert!(f.restore_finish(&w.entries).is_err(), "{why}: nothing to finish");
+        assert!(f.sign_request("GET", &format!("/v1/users/{USER}/devices"), NOW).is_err(), "{why}: signs nothing");
+        assert!(f.take_writes().is_empty(), "{why}: keeps nothing");
+    }
 }
