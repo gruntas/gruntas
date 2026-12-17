@@ -185,6 +185,6 @@ fn d7_devices_remove_needs_a_person_and_a_name() {
     let e = err(&command(&r, &["devices", "remove", "old-laptop", "--json"]).output().unwrap());
     assert!(e.contains("confirmation_required") && e.contains("a person at a terminal"), "{e}");
     let e = err(&piped(&r, &["devices", "remove", "--json"], ""));
-    assert!(e.contains("missing_argument") && e.contains("gruntas machines remove NAME"), "{e}");
+    assert!(e.contains("missing_argument") && e.contains("gruntas machines remove <name>"), "{e}");
     let _ = std::fs::remove_dir_all(&r);
 }

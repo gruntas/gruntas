@@ -214,7 +214,7 @@ fn connect_without_a_terminal_needs_the_method_when_there_is_a_choice_and_the_ve
         ("grok:team", "gruntas connect grok:team"),
     ] {
         let out = b.gruntas(&["login", word], &[]);
-        assert!(stderr(&out).contains(&format!("`{want}`")), "{word}: {}", stderr(&out));
+        assert!(stderr(&out).contains(&format!("\"fix\": \"{want}\"")), "{word}: {}", stderr(&out));
     }
 }
 

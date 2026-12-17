@@ -1,4 +1,4 @@
-# Non-test string literals with an em dash or a backtick, per file: 1239 in all.
+# Non-test string literals with an em dash or a backtick, per file: 1056 in all.
 # Only ever lowered; see tests/string_ratchet.rs.
 3 gruntas-api/src/autoupgrade/mod.rs
 2 gruntas-api/src/autoupgrade/place.rs
@@ -126,30 +126,9 @@
 1 gruntas/src/cli/accept.rs
 4 gruntas/src/cli/account.rs
 18 gruntas/src/cli/agent.rs
-4 gruntas/src/cli/ask.rs
-11 gruntas/src/cli/assistant.rs
-17 gruntas/src/cli/auth.rs
-2 gruntas/src/cli/backlog.rs
-1 gruntas/src/cli/billing.rs
-8 gruntas/src/cli/budget.rs
-13 gruntas/src/cli/chain.rs
-14 gruntas/src/cli/cluster.rs
-8 gruntas/src/cli/decide.rs
-10 gruntas/src/cli/devices.rs
-3 gruntas/src/cli/enrol.rs
 6 gruntas/src/cli/first_run.rs
-3 gruntas/src/cli/flags.rs
-23 gruntas/src/cli/launcher.rs
-7 gruntas/src/cli/ledger.rs
-16 gruntas/src/cli/mcp.rs
 70 gruntas/src/cli/mod.rs
-6 gruntas/src/cli/own_worktree.rs
 40 gruntas/src/cli/pairing.rs
-17 gruntas/src/cli/people.rs
-3 gruntas/src/cli/pi.rs
-2 gruntas/src/cli/placed.rs
-1 gruntas/src/cli/plugin_state.rs
-14 gruntas/src/cli/project.rs
 22 gruntas/src/cli/project_share.rs
 6 gruntas/src/cli/projects.rs
 19 gruntas/src/cli/prompt.rs

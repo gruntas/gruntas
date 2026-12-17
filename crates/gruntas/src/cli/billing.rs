@@ -12,7 +12,7 @@ use serde_json::json;
 
 pub(crate) fn billing(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     if let Some(first) = args.first() {
-        return Err(fail("unexpected_argument", format!("`gruntas billing` takes no arguments, and got `{first}`")));
+        return Err(fail("unexpected_argument", format!("gruntas billing takes no arguments, and got {first:?}")));
     }
     let client = new_client(ctx)?;
     if !client.authenticated() {

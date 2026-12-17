@@ -96,6 +96,6 @@ fn other_sources_are_listed_and_not_removed() {
     }
     // Nothing was written, and a server nobody has is not found.
     assert!(!s.root.join("home/.gruntas/config.json").exists());
-    assert!(text(&s.gruntas(&["mcp", "remove", "ghost"])).contains("no MCP server named ghost"));
+    assert!(text(&s.gruntas(&["mcp", "remove", "ghost"])).contains("No MCP server named ghost"));
     assert!(text(&s.gruntas(&["help", "--all"])).contains("mcp add"));
 }

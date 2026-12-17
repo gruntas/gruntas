@@ -20,6 +20,7 @@
 
 use super::synced::{keys, signed, Keys};
 use super::Ctx;
+use crate::output::problem::Problem;
 use crate::output::Format;
 use gruntas_api::{fail, Error};
 use gruntas_client::assistant::designation::{self, Designate, DesignationRefusal, Machine, Reach, Turned, UpdateError, Writer};
@@ -138,7 +139,7 @@ impl World {
         match found.as_slice() {
             [one] => Ok(one),
             [] => Err(crate::output::errors::no_machine(&g.escape_debug().to_string())),
-            _ => Err(fail("machine_ambiguous", format!("{:?} names more than one of your machines — give 8 or more characters of its id", g.escape_debug().to_string()))),
+            _ => Err(fail("machine_ambiguous", format!("{:?} names more than one of your machines. Give 8 or more characters of its id", g.escape_debug().to_string()))),
         }
     }
 
@@ -169,7 +170,7 @@ fn update_error(e: UpdateError<DesignationRefusal>) -> Error {
 
 /// Refused off a terminal (D13): nothing is read or written.
 fn person(ctx: &Ctx, what: &str) -> Result<(), Error> {
-    super::chain::need_person(ctx, &format!("`gruntas assistant {what}`"), false)
+    super::chain::need_person(ctx, &format!("gruntas assistant {what}"), false)
 }
 
 fn yes(ctx: &mut Ctx, question: &str) -> Result<(), Error> {
@@ -181,7 +182,7 @@ fn yes(ctx: &mut Ctx, question: &str) -> Result<(), Error> {
 
 fn no_args(args: &[String], what: &str) -> Result<(), Error> {
     match args.first() {
-        Some(extra) => Err(fail("bad_argument", format!("`gruntas assistant {what}` takes no {:?}", extra.escape_debug().to_string()))),
+        Some(extra) => Err(fail("bad_argument", format!("gruntas assistant {what} takes no {:?}", extra.escape_debug().to_string()))),
         None => Ok(()),
     }
 }
@@ -300,11 +301,14 @@ pub(super) fn on(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     if let Some(d) = current.filter(|_| !renewing) {
         let r = DesignationRefusal::AlreadyOn { device: d.device.clone() };
         let name = w.name(&d.device);
-        return Err(fail(r.code(), format!("the assistant is on {name}: renew it with `gruntas assistant on --host {name}`, or move it with `gruntas assistant move <machine>`")));
+        return Err(Problem::new(r.code(), format!("The assistant is on {name}"))
+            .why("Renew it, or move it with gruntas assistant move <machine>")
+            .fix("Renew it", format!("gruntas assistant on --host {name}"))
+            .into());
     }
     let last = record.designation.as_ref();
     let account = match ctx.f.account.trim() {
-        "" => last.map(|d| d.account.clone()).ok_or_else(|| fail("missing_argument", "pass the account the assistant's runs use: `gruntas assistant on --account claude:work`"))?,
+        "" => last.map(|d| d.account.clone()).ok_or_else(|| Error::from(Problem::new("missing_argument", "Pass the account the assistant's runs use").fix("Like this", "gruntas assistant on --account claude:work")))?,
         a => a.to_string(),
     };
     let brief_given = !ctx.f.brief.trim().is_empty();
@@ -390,7 +394,7 @@ pub(super) fn off(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
 /// <machine>]…` (D13).
 pub(super) fn move_to(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     person(ctx, "move")?;
-    let [target] = args else { return Err(fail("missing_argument", "pass the machine to move the assistant to: `gruntas assistant move <machine>`")) };
+    let [target] = args else { return Err(Problem::new("missing_argument", "Pass the machine to move the assistant to").fix("Like this", "gruntas assistant move <machine>").into()) };
     let w = World::load(ctx, "gruntas assistant move", true)?;
     let to = w.machine(target)?.device.clone();
     let record = w.read()?;
@@ -435,8 +439,8 @@ pub(super) fn resume(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
 /// anything is read, and when another device changed the epoch since the
 /// steps were shown, so a yes never approves under an epoch it did not see.
 pub(super) fn ok(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
-    super::chain::need_person(ctx, "`gruntas ok`", false)?;
-    let [plan] = args else { return Err(fail("missing_argument", "pass the plan to approve: `gruntas ok <plan>`, as Gruntas gave it")) };
+    super::chain::need_person(ctx, "gruntas ok", false)?;
+    let [plan] = args else { return Err(Problem::new("missing_argument", "Pass the plan to approve, as Gruntas gave it").fix("Like this", "gruntas ok <plan>").into()) };
     let w = World::load(ctx, "gruntas ok", false)?;
     let record = w.read()?;
     let refused = |r: plans::ApproveRefusal| fail(r.code(), r.to_string());
@@ -466,7 +470,9 @@ pub(super) fn ok(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let writer = Writer { store: &store, at: &at, me: &w.k.device, signing: &signing };
     let approve = |r: &AssistantRecord| match r.epoch == seen {
         true => plans::approve(r, &shown, &me, now).map(|r| (r, ())).map_err(|e| fail(e.code(), e.to_string())),
-        false => Err(fail("record_changed", format!("the assistant record changed on another device while the steps were shown (epoch {seen} is now {}), so nothing was approved — run `gruntas ok {}` again", r.epoch, super::sync::printable(&shown.id)))),
+        false => Err(Problem::new("record_changed", format!("The assistant record changed on another machine while the steps were shown (epoch {seen} is now {}), so nothing was approved", r.epoch))
+            .fix("Approve it again", format!("gruntas ok {}", super::sync::printable(&shown.id)))
+            .into()),
     };
     let (written, ()) = designation::update(&writer, approve).map_err(|e| match e {
         UpdateError::Refused(e) => e,
@@ -532,9 +538,9 @@ fn line(w: &World, r: &AssistantRecord, pause: Option<&gruntas_client::assistant
         n => format!("answering by {n} rules"),
     };
     let lapsed = designation::lease_lapses(d).is_none_or(|t| t <= jiff::Timestamp::now());
-    let lease = if lapsed { "lease lapsed: renew with `gruntas assistant on` there".to_string() } else { format!("lease to {}", lease_end(d)) };
+    let lease = if lapsed { "lease lapsed: renew it there with gruntas assistant on".to_string() } else { format!("lease to {}", lease_end(d)) };
     let paused = match pause {
-        Some(p) => format!(" · paused ({}): `gruntas assistant resume` lifts it", match p.reason {
+        Some(p) => format!(" · paused ({}): gruntas assistant resume lifts it", match p.reason {
             gruntas_client::assistant::PauseReason::Runs => "the day's runs reached their cap",
             gruntas_client::assistant::PauseReason::RuleAnswers => "the day's rule answers reached their cap",
             gruntas_client::assistant::PauseReason::Other => "a cap",
