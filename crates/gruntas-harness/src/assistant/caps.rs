@@ -53,7 +53,7 @@ impl std::fmt::Display for Paused {
             PauseReason::RuleAnswers => format!("today's {RULE_ANSWERS} answers under a rule are used"),
             PauseReason::Other => "it was paused".to_string(),
         };
-        write!(f, "Gruntas is paused until tomorrow: {why}; `gruntas assistant resume` lifts it")
+        write!(f, "Gruntas is paused until tomorrow: {why}. gruntas assistant resume lifts it.")
     }
 }
 
@@ -123,7 +123,7 @@ pub struct RequestsUsed;
 
 impl std::fmt::Display for RequestsUsed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "today's {REQUESTS} requests to Gruntas are used: ask again tomorrow, or read `gruntas brief` on a terminal")
+        write!(f, "today's {REQUESTS} requests to Gruntas are used: ask again tomorrow, or read gruntas brief on a terminal")
     }
 }
 

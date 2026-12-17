@@ -1584,14 +1584,14 @@ fn open_state(dir: &std::path::Path, limits: &Limits) -> Result<(std::fs::File, 
     let path = dir.join(STATE_FILE);
     let tmp = dir.join(format!("{STATE_FILE}.tmp"));
     if tmp.exists() {
-        return Err(fail(format!("a rewrite of {STATE_FILE} was cut off (its .tmp is there); {STATE_FILE} itself is whole — remove {STATE_FILE}.tmp and start again")));
+        return Err(fail(format!("a rewrite of {STATE_FILE} was cut off (its .tmp is there), and {STATE_FILE} itself is whole. Remove {STATE_FILE}.tmp and start again")));
     }
     let raw = match std::fs::read(&path) {
         Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        Err(e) => return Err(fail(format!("{STATE_FILE} cannot be read ({e}); the relay will not start without its fences — restore the file or its permissions (0600, the relay's own)"))),
+        Err(e) => return Err(fail(format!("{STATE_FILE} cannot be read ({e}), and the relay will not start without its fences. Restore the file or its permissions (0600, the relay's own)"))),
     };
-    let text = String::from_utf8(raw).map_err(|_| fail(format!("{STATE_FILE} is not text; the relay will not start without its fences — restore it from a backup, or remove it only once every ticket it could refuse has expired (seven minutes after the relay last ran)")))?;
+    let text = String::from_utf8(raw).map_err(|_| fail(format!("{STATE_FILE} is not text, and the relay will not start without its fences. Restore it from a backup, or remove it only once every ticket it could refuse has expired (seven minutes after the relay last ran)")))?;
     let lines: Vec<&str> = text.split_inclusive('\n').collect();
     let mut channels: HashMap<Key, Channel> = HashMap::new();
     for (n, line) in lines.iter().enumerate() {
@@ -1599,11 +1599,11 @@ fn open_state(dir: &std::path::Path, limits: &Limits) -> Result<(std::fs::File, 
         let Some((key, workspace, fence, fence_exp, fence_device)) = record else {
             let torn = n + 1 == lines.len() && !line.ends_with('\n');
             let fix = if torn {
-                "a crash cut the last record off mid-append: remove that last line (the host it was for was never told it joined) and start again".to_string()
+                "A crash cut the last record off mid-append. Remove that last line (the host it was for was never told it joined) and start again".to_string()
             } else {
-                "restore the file, or remove it only once every ticket it could refuse has expired (seven minutes after the relay last ran)".to_string()
+                "Restore the file, or remove it only once every ticket it could refuse has expired (seven minutes after the relay last ran)".to_string()
             };
-            return Err(fail(format!("{STATE_FILE} line {} is not a whole record, so the relay will not start without its fences — {fix}", n + 1)));
+            return Err(fail(format!("{STATE_FILE} line {} is not a whole record, so the relay will not start without its fences. {fix}", n + 1)));
         };
         let ch = channels.entry(key).or_default();
         ch.workspace = Some(workspace);

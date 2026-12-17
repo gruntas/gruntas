@@ -121,14 +121,14 @@ pub fn reply(kind: RunKind, inputs: &Inputs, output: &str, brief_id: &str, at: &
                 for (item, d) in b.decisions.iter().zip(open) {
                     let options = d.decision.options.iter().map(|o| format!("{} {}", clean(&o.id), clean(&o.label))).collect::<Vec<_>>().join(" · ");
                     let mine = d.decision.recommendation.as_ref().map(|r| format!(" (the agent recommends {})", clean(&r.option))).unwrap_or_default();
-                    text += &format!("\n{}. {} — {options}{mine}", item.number, clean(&d.decision.question));
+                    text += &format!("\n{}. {}\n{options}{mine}", item.number, clean(&d.decision.question));
                 }
                 text += &format!("\n\nAnswer them in one line on a terminal: gruntas decide --brief {} <option|-…>", b.id);
             }
             AssistantReply { text, plan: None, brief: Some(b.id) }
         }
         Kept::Reply(text) => match proposed {
-            Some(p) => AssistantReply { text: format!("{text}\n\nPlan {id}, {n} step{s}: approve it on a terminal with `gruntas ok {id}`.", id = p.id, n = p.steps.len(), s = if p.steps.len() == 1 { "" } else { "s" }), plan: Some(p.id.clone()), brief: None },
+            Some(p) => AssistantReply { text: format!("{text}\n\nPlan {id}, {n} step{s}: approve it on a terminal with gruntas ok {id}", id = p.id, n = p.steps.len(), s = if p.steps.len() == 1 { "" } else { "s" }), plan: Some(p.id.clone()), brief: None },
             None => AssistantReply { text, plan: None, brief: None },
         },
         Kept::Nothing => AssistantReply { text: output.to_string(), plan: proposed.map(|p| p.id.clone()), brief: None },

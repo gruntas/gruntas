@@ -38,7 +38,7 @@ pub(super) fn admit(cwd: &Path, head: &str, dir: &Path) -> Result<(), Error> {
     let needed = RESERVE.saturating_add(expected.saturating_mul(2));
     if free < needed {
         return Err(Error::Failed(format!(
-            "not enough disk for a worktree: {} free, {} needed — `gruntas worktrees prune` clears what deleted worktrees left, and `gruntas worktrees remove` a kept one you are done with",
+            "not enough disk for a worktree: {} free, {} needed. gruntas worktrees prune clears what deleted worktrees left, and gruntas worktrees remove a kept one you are done with",
             gib(free),
             gib(needed)
         )));

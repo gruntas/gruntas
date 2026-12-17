@@ -138,7 +138,7 @@ pub(crate) enum Ended {
 /// wrong, if anything.
 fn run_setup(p: &Prepare<'_>, command: &str, from: &str, timeout: Duration) -> Option<String> {
     let wt = p.worktree;
-    let gate = |why: &str| Some(format!("the worktree's setup command (`{command}`, from {from}) did not run: {why}. Set up what your task needs yourself."));
+    let gate = |why: &str| Some(format!("the worktree's setup command ({command}, from {from}) did not run: {why}. Set up what your task needs yourself."));
     let plan = match p.sandbox {
         Some(plan) => match &plan.refused {
             Some(why) => return gate(why),
@@ -226,7 +226,7 @@ fn run_setup(p: &Prepare<'_>, command: &str, from: &str, timeout: Duration) -> O
         Ok(at) => format!("Its output is in {}", at.display()),
         Err(e) => format!("Its output could not be kept ({e})"),
     };
-    Some(format!("the worktree's setup command (`{command}`, from {from}) {how}, so the worktree may not be ready for your task. {at}; its last lines:\n```\n{}\n```", tail(&text)))
+    Some(format!("the worktree's setup command ({command}, from {from}) {how}, so the worktree may not be ready for your task. {at}. Its last lines:\n\n{}", tail(&text)))
 }
 
 /// The last `NOTE_LINES` lines of `text`, kept to their last `NOTE_BYTES`.
@@ -572,14 +572,14 @@ mod tests {
         let run = |cfg: &WorktreesConfig| prepare(&Prepare { sandbox: plan.as_ref(), trusted: true, ..Prepare::new(&w, cfg) });
         let notes = run(&setup_config("echo installing; echo broken >&2; exit 3", None));
         let prompt = first_prompt(&notes, "Fix the build.");
-        assert!(prompt.starts_with("Note from gruntas, which prepared this worktree: the worktree's setup command (`echo installing; echo broken >&2; exit 3`, from gruntas's config.json) exited with code 3"), "{prompt}");
-        assert!(prompt.contains("```\ninstalling\nbroken\n```") && prompt.contains(&log_of(&w).display().to_string()) && prompt.ends_with("\n\nFix the build."), "{prompt}");
+        assert!(prompt.starts_with("Note from gruntas, which prepared this worktree: the worktree's setup command (echo installing; echo broken >&2; exit 3, from gruntas's config.json) exited with code 3"), "{prompt}");
+        assert!(prompt.contains("Its last lines:\n\ninstalling\nbroken\n") && prompt.contains(&log_of(&w).display().to_string()) && prompt.ends_with("\n\nFix the build."), "{prompt}");
         let started = Instant::now();
         let notes = run(&setup_config("echo started; sleep 5", Some(1)));
         assert!(started.elapsed() < Duration::from_secs(4), "stopped at its timeout: {:?}", started.elapsed());
         let prompt = first_prompt(&notes, "Fix the build.");
-        assert!(prompt.starts_with("Note from gruntas, which prepared this worktree: the worktree's setup command (`echo started; sleep 5`, from gruntas's config.json) timed out after 1 s"), "{prompt}");
-        assert!(prompt.contains("```\nstarted\n```"), "{prompt}");
+        assert!(prompt.starts_with("Note from gruntas, which prepared this worktree: the worktree's setup command (echo started; sleep 5, from gruntas's config.json) timed out after 1 s"), "{prompt}");
+        assert!(prompt.contains("Its last lines:\n\nstarted\n"), "{prompt}");
         assert!(std::fs::read_to_string(log_of(&w)).unwrap().ends_with("(timed out after 1 s and was stopped)\n"));
         let _ = std::fs::remove_dir_all(&d);
     }

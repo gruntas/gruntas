@@ -297,7 +297,7 @@ fn r_relay_1_a_relay_refuses_to_start_on_state_it_cannot_trust() {
             continue;
         }
         let why = refused_to_start(&dir).unwrap_or_else(|| panic!("a relay started on {name} state"));
-        assert!(why.starts_with("--state") && why.contains(" — "), "{name}: {why}");
+        assert!(why.starts_with("--state") && (why.contains(". Remove") || why.contains(". Restore")), "{name}: {why}");
         let _ = std::fs::set_permissions(dir.join("relay-channels.jsonl"), std::fs::Permissions::from_mode(0o600));
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -639,7 +639,7 @@ impl GitView {
                 loose += 1;
                 loose_bytes += len;
                 if loose > LOOSE_MOST || loose_bytes > GIT_FILE_MOST {
-                    return Err(Refused(UNAVAILABLE, "the list's repository has too many loose objects to read: it needs `git gc`".into()));
+                    return Err(Refused(UNAVAILABLE, "the list's repository has too many loose objects to read. It needs git gc".into()));
                 }
                 let mut bytes = Vec::new();
                 o.take(len).read_to_end(&mut bytes).map_err(odd)?;
@@ -653,7 +653,7 @@ impl GitView {
     /// on Linux, held for git to inherit; by `real` elsewhere.
     fn hold(&mut self, f: std::fs::File, real: PathBuf, at: &Path) -> Result<(), Refused> {
         if self.held.len() >= HELD_MOST {
-            return Err(Refused(UNAVAILABLE, format!("the list's repository has over {HELD_MOST} pack files: it needs `git gc`")));
+            return Err(Refused(UNAVAILABLE, format!("the list's repository has over {HELD_MOST} pack files. It needs git gc")));
         }
         let to = if cfg!(target_os = "linux") { PathBuf::from(format!("/proc/self/fd/{}", std::os::fd::AsRawFd::as_raw_fd(&f))) } else { real };
         std::os::unix::fs::symlink(to, at).map_err(|e| Refused("host_failed", format!("this machine could not prepare the read: {e}")))?;
@@ -792,7 +792,7 @@ fn copy_refs(from: &std::fs::File, to: &Path, budget: &mut usize, depth: usize) 
     }
     for (name, kind) in entries(from).map_err(odd)? {
         if *budget == 0 {
-            return Err(Refused(UNAVAILABLE, format!("the list's repository has over {REFS_MOST} refs: it needs `git pack-refs`")));
+            return Err(Refused(UNAVAILABLE, format!("the list's repository has over {REFS_MOST} refs. It needs git pack-refs")));
         }
         match kind {
             Kind::Dir => copy_refs(&open_at(from, &name, DIR).map_err(odd)?, &to.join(&name), budget, depth + 1)?,

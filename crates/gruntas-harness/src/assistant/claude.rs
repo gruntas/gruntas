@@ -275,7 +275,7 @@ async fn drive(child: &mut tokio::process::Child, run: &Run, tools: &dyn Tools) 
         } else {
             tokio::time::timeout_at(answer_by, lines.next_line())
                 .await
-                .map_err(|_| RunError::Failed(format!("it did not answer initialize within {} seconds — is it Claude Code?", INITIALIZE_TIMEOUT.as_secs())))?
+                .map_err(|_| RunError::Failed(format!("it did not answer initialize within {} seconds. Is it Claude Code?", INITIALIZE_TIMEOUT.as_secs())))?
         };
         let Some(line) = next.map_err(gone)? else {
             return Err(RunError::Failed("Claude Code exited before the run ended".into()));

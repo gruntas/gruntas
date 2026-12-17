@@ -1362,7 +1362,7 @@ fn as15_gruntas_brief_me_on_another_machine_returns_a_brief_from_the_designated_
     assert_eq!((brief.text.as_str(), brief.decisions.len()), ("Morning. Billing waits on you; the rest moves.", 1));
     assert_eq!(brief.decisions[0].decision, DECISION);
     assert!(out.starts_with("Morning. Billing waits on you; the rest moves.\n"), "{out}");
-    assert!(out.contains("1. Merge billing now? — a Merge · b Wait"), "{out}");
+    assert!(out.contains("1. Merge billing now?\na Merge · b Wait"), "{out}");
     assert!(out.contains(&format!("gruntas decide --brief {} <option|-…>", brief.id)), "{out}");
     assert_eq!(nb.caps.requests, 1, "the request is counted");
     // The run was a brief run on the desk, on the account's default model.
@@ -1399,7 +1399,7 @@ fn as15_an_intent_returns_a_plan_id_and_its_gruntas_ok_command() {
     let plan = v["data"]["plan"].as_str().expect("a plan id").to_string();
     let text = v["data"]["text"].as_str().unwrap();
     assert!(text.starts_with("Billing ships today; I would tell its session so."), "{text}");
-    assert!(text.contains(&format!("`gruntas ok {plan}`")), "{text}");
+    assert!(text.ends_with(&format!("approve it on a terminal with gruntas ok {plan}")), "{text}");
     let nb = w.notebook();
     let kept = nb.plans.iter().find(|p| p.id == plan).expect("the plan is kept, proposed");
     assert_eq!(kept.steps.len(), 1);
