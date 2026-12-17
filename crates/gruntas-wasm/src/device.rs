@@ -748,8 +748,18 @@ impl Browser {
             UserKeys::adopt(held, &blob, wraps.generation, chain.key_id(), &r.contents.device, links).and_then(|k| k.verified_by(&chain)).map_err(|e| format!("user_key_refused: {}", e.0))?
         };
         self.loaded = None;
+        // Kept as one: a write that fails takes back the ones before it, in
+        // memory and in the writes the caller is still to take, so a refusal
+        // keeps nothing (`restore_open` found every slot empty).
+        let before = self.slots.log().len();
         let kept = self.keystore.restore_identity(&r.contents.device, &r.contents.signing).and_then(|()| self.keystore.save_user_keys(&keys)).and_then(|()| self.keystore.save_device_list(&signed).map(|_| ()));
-        kept?;
+        if let Err(e) = kept {
+            self.slots.log().truncate(before);
+            for slot in [Slot::Device, Slot::Signing, Slot::UserKeys, Slot::DeviceList] {
+                let _ = self.slots.inner.remove(slot);
+            }
+            return Err(e);
+        }
         self.state()
     }
 
