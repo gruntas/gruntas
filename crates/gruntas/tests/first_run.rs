@@ -2056,15 +2056,10 @@ fn way_a_add() {
     let out = c.output().unwrap();
     assert!(out.status.success(), "{}", said(&out));
     let text = said(&out);
-    assert!(text.contains("✓ gruntas 2026.12.14 installed"), "{text}");
-    assert!(
-        text.contains("Joined as 'studio'. No code needed: it came through ssh."),
-        "{text}"
-    );
-    assert!(
-        text.contains("Remove: gruntas machines remove studio"),
-        "{text}"
-    );
+    // D13, B10: installed and running, joined through ssh, and whether it
+    // takes work (A15) last; no list, no remove line.
+    assert!(text.starts_with("✓ gruntas installed on studio · running\n✓ 'studio' joined your machines. It came through your ssh.\n"), "{text}");
+    assert!(!text.contains("Remove:"), "{text}");
     let journey = std::fs::read_to_string(&log).unwrap_or_default();
     for kind in ["link", "code", "question"] {
         assert_eq!(
@@ -4169,7 +4164,7 @@ fn a15_a_signed_in_join_is_ready_and_says_what_it_cant_fetch() {
     let out = add_over_ssh(&b, &api, "studio").output().unwrap();
     let text = said(&out);
     assert!(out.status.success(), "the join still succeeds: {text}");
-    assert_eq!(lines_from(&text, "✓ Joined", 3), ["✓ Joined as 'studio'. No code needed: it came through ssh.", "✓ Ready for work · Claude Code signed in", "! studio can't fetch acme/app yet"]);
+    assert_eq!(lines_from(&text, "✓ 'studio' joined", 3), ["✓ 'studio' joined your machines. It came through your ssh.", "✓ Ready for work · Claude Code signed in", "! studio can't fetch acme/app yet"]);
     assert!(!text.contains("secret"), "{text}");
     golden(&b, "way-a-cant-fetch", &text);
     let asked = std::fs::read_to_string(b.home2.join(".gruntas/fetchable.json")).unwrap();

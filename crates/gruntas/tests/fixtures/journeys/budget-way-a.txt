@@ -1,11 +1,5 @@
-
-  <name>   <os> · over your ssh, nothing new listens
-
-  ✓ gruntas <version> installed
-  ✓ Joined as '<name>'. No code needed: it came through ssh.
-  ! Not ready for work yet: no account is signed in
-  → Sign one in:
-      ssh -t <name> .local/bin/gruntas connect
-    ✓ claude, codex and pi found
-    ✓ Running in the background, until you log out
-  Remove: gruntas machines remove <name>
+✓ gruntas installed on <name> · running
+✓ '<name>' joined your machines. It came through your ssh.
+! Not ready for work yet: no account is signed in
+→ Sign one in:
+    ssh -t <name> .local/bin/gruntas connect
