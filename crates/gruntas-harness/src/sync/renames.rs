@@ -71,7 +71,7 @@ pub fn setting(sessions: &Path) -> Setting {
 /// (D10); else why not, naming the setting and how a person changes it. A
 /// person's always does.
 pub fn judge(setting: Setting, origin: &Origin, sessions: &Path) -> Result<(), String> {
-    let refuse = |who: &str| Err(format!("{who} may not change your machines' names without asking you: this machine's rename setting is {}. A person changes it with `gruntas config set rename <{}>` on a terminal", setting.name(), Setting::NAMES.join("|")));
+    let refuse = |who: &str| Err(format!("{who} may not change your machines' names without asking you. This machine's rename setting is {}. To change it, run this in a terminal:\n  gruntas config set rename <{}>", setting.name(), Setting::NAMES.join("|")));
     if origin.kind != OriginKind::Agent || setting == Setting::Any {
         return Ok(());
     }
