@@ -467,15 +467,28 @@ fn terminal() -> Option<(usize, usize)> {
     (ok && ws.ws_col > 0).then_some((usize::from(ws.ws_col), usize::from(ws.ws_row)))
 }
 
-/// The machines to wait for, named: two at most, then how many more.
+/// The machines to wait for, named: two at most, then how many more. The
+/// line, behind its `! `, fits 72 columns (D18): names too long for it
+/// share what is left, each cut to its half.
 pub(super) fn waiting_for(names: &[String]) -> String {
-    let quoted: Vec<String> = names.iter().map(|n| format!("'{n}'")).collect();
-    let named = match quoted.as_slice() {
-        [] => "your machines".to_string(),
-        [one] => one.clone(),
-        [a, b] => format!("{a} or {b}"),
-        [a, b, rest @ ..] => format!("{a}, {b} or {} more", rest.len()),
+    // 72 less the glyph's "! " and "Waiting for " + " to come online.".
+    const ROOM: usize = 72 - 2 - 12 - 16;
+    let (shown, tail) = match names {
+        [] => (Vec::new(), String::new()),
+        [one] => (vec![one], String::new()),
+        [a, b] => (vec![a, b], String::new()),
+        [a, b, rest @ ..] => (vec![a, b], format!(" or {} more", rest.len())),
     };
+    let joint = match (shown.len(), tail.is_empty()) {
+        (2, true) => " or ",
+        _ => ", ",
+    };
+    let fixed = 2 * shown.len() + if shown.len() == 2 { joint.len() } else { 0 } + tail.len();
+    let room = ROOM.saturating_sub(fixed);
+    let whole: usize = shown.iter().map(|n| gruntas_client::board::width(n)).sum();
+    let each = if whole <= room { room } else { room / shown.len().max(1) };
+    let quoted: Vec<String> = shown.iter().map(|n| format!("'{}'", sanitise(n, each))).collect();
+    let named = if quoted.is_empty() { "your machines".to_string() } else { format!("{}{tail}", quoted.join(joint)) };
     format!("Waiting for {named} to come online.")
 }
 
@@ -584,6 +597,15 @@ mod tests {
         assert_eq!(n(&["laptop"]), "Waiting for 'laptop' to come online.");
         assert_eq!(n(&["laptop", "desk"]), "Waiting for 'laptop' or 'desk' to come online.");
         assert_eq!(n(&["a", "b", "c", "d"]), "Waiting for 'a', 'b' or 2 more to come online.");
+        assert_eq!(n(&[]), "Waiting for your machines to come online.");
+        // D18: within 72 columns behind its "! ", however long the names.
+        let long = clean(&"elvinas-macbook-pro-2-x".repeat(3), 20);
+        for k in 1..=12 {
+            let line = format!("! {}", n(&vec![long.as_str(); k]));
+            assert!(gruntas_client::board::width(&line) <= 72, "{k}: {line}");
+            assert!(line.starts_with("! Waiting for 'elvinas-mac"), "{line}");
+        }
+        assert!(n(&["elvinas-macbook-pro-2", "desk"]).contains("'elvinas-macbook-pro-2' or 'desk'"));
     }
 
     /// R-ONB2-21: a name the registry gives is printed cleaned: no control
