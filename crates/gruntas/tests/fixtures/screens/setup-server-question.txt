@@ -1,0 +1,9 @@
+$ gruntas
+Found on this machine · 0 sessions in 0 projects
+  Claude Code signed in
+  Codex       not signed in
+  pi          not signed in
+  Claude Code   ~/.claude (claude): plugin already current
+  Codex         ~/.codex (codex): plugin already current
+  pi            plugin added · new sessions pick it up
+? Start the gruntas server here? [y/N]

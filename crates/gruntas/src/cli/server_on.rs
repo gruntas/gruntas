@@ -50,9 +50,9 @@ impl Edge {
     /// The line said when nothing was started, before the command on its own.
     fn not_started(self) -> &'static str {
         match self {
-            Edge::Root => "The server is not started for root. To start it here:",
-            Edge::Container => "The server is not started in a container. To start it here:",
-            Edge::NoServiceManager => "The server is not started: no service manager here. To start it:",
+            Edge::Root => "! The server is not started for root. To start it here:",
+            Edge::Container => "! The server is not started in a container. To start it here:",
+            Edge::NoServiceManager => "! The server is not started, no service manager here. To start it:",
         }
     }
 
@@ -178,8 +178,8 @@ pub(super) fn register(ctx: &Ctx) -> Result<(), Error> {
         super::journey::record(super::journey::Event::Command(&c.join(" ")));
         match service::output(&c, ctx.io.env) {
             Ok(o) if o.status.success() => {}
-            Ok(o) => return Err(fail("service_failed", format!("`{}` failed: {}", c.join(" "), String::from_utf8_lossy(&o.stderr).trim()))),
-            Err(e) => return Err(fail("service_failed", format!("`{}` could not run: {e}", c.join(" ")))),
+            Ok(o) => return Err(fail("service_failed", format!("{} failed: {}", c.join(" "), String::from_utf8_lossy(&o.stderr).trim()))),
+            Err(e) => return Err(fail("service_failed", format!("{} could not run: {e}", c.join(" ")))),
         }
     }
     Ok(())
@@ -228,10 +228,11 @@ pub(super) enum Outcome {
 
 /// Setup's server step (D2, D3), with a person at the terminal or not: how
 /// it ended, and the lines it says. At a terminal an edge case's question
-/// is asked here.
-pub(super) fn setup_lines(ctx: &mut Ctx, person: bool) -> (Outcome, Vec<String>) {
+/// is asked here, a yes/no that is no by default (CLI language D3, D4);
+/// Esc or Ctrl-C at it is the error, and nothing is recorded.
+pub(super) fn setup_lines(ctx: &mut Ctx, person: bool) -> Result<(Outcome, Vec<String>), Error> {
     if exempt(ctx) || super::server::declined() {
-        return (Outcome::NotStarted, Vec::new());
+        return Ok((Outcome::NotStarted, Vec::new()));
     }
     // Started before: by the service, loaded; by the `@reboot` line the
     // ladder's last rung left (`host::detached_on`); or, on an edge case,
@@ -247,19 +248,19 @@ pub(super) fn setup_lines(ctx: &mut Ctx, person: bool) -> (Outcome, Vec<String>)
         Some(m) => super::host::detached_on(ctx.io.env) || (m.as_deref() == Some("started") && edge(ctx).is_some()),
     };
     if running {
-        return (Outcome::Running, vec!["✓ Running in the background".into()]);
+        return Ok((Outcome::Running, vec!["✓ Running in the background".into()]));
     }
     // The person's stop holds against setup off a terminal, an agent's or an
     // upgrade's (D3); their own setup at the terminal starts it again.
     if gruntas_api::home::dir(ctx.io.env).ok().and_then(|h| server_state::read(&h)).is_some_and(|s| s.off == Some(server_state::Off::Stopped)) {
         if !person {
-            return (Outcome::NotStarted, vec!["The server is stopped, as you left it. To start it:".into(), "  gruntas server start".into()]);
+            return Ok((Outcome::NotStarted, vec!["! The server is stopped, as you left it. To start it:".into(), "  gruntas server start".into()]));
         }
         note(ctx, |s| s.off = s.off.filter(|o| *o != server_state::Off::Stopped));
     }
     let edge = edge(ctx);
     if let Some(edge) = edge {
-        let yes = person && matches!(super::chain::ask_key(ctx, "Start the gruntas server here? [y/N]", &[]).as_str(), "y" | "yes");
+        let yes = person && super::input::confirm(ctx, &question(), None)?;
         if !yes {
             // Off a terminal, never a decline while a server answers.
             if (person || mode.is_none())
@@ -269,27 +270,33 @@ pub(super) fn setup_lines(ctx: &mut Ctx, person: bool) -> (Outcome, Vec<String>)
             }
             // The person who said no knows; off a terminal, say how.
             let lines = if person { Vec::new() } else { vec![edge.not_started().into(), format!("  {}", edge.command())] };
-            return (Outcome::NotStarted, lines);
+            return Ok((Outcome::NotStarted, lines));
         }
         // Nothing to keep it on (root or a container has seldom either): a
         // server that runs until stopped.
         if no_manager(ctx) {
-            return stayed(ctx);
+            return Ok(stayed(ctx));
         }
     }
     let reached = super::host::keep_on(ctx, person);
     super::plugins::note_installed(ctx, "server", true);
     if answering(ctx) {
-        return (Outcome::Started, reached.lines(person));
+        return Ok((Outcome::Started, reached.lines(person)));
     }
     // A yes the service manager could not honour: one that runs until
     // stopped, with no unit the failed climb left beside it (the next setup
     // would read that unit as the server, not loaded).
     if edge.is_some() {
         let _ = super::host::apply_service(ctx, false, false, false);
-        return stayed(ctx);
+        return Ok(stayed(ctx));
     }
-    (Outcome::Failed, vec!["✗ The server did not start. To see why:".into(), "  gruntas server status".into()])
+    Ok((Outcome::Failed, vec!["✗ The server did not start. To see why:".into(), "  gruntas server status".into()]))
+}
+
+/// The edge case's question (D2): no by default, and safe to default, so
+/// with no one to ask it is a no (CLI language D4).
+pub(super) fn question() -> crate::output::problem::Question {
+    crate::output::problem::Question::yes_no("start_server", "Start the gruntas server here?").safe_default("n")
 }
 
 /// An edge case's yes with nothing to keep the server on: `stay`, said.

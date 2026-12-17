@@ -762,7 +762,7 @@ fn join_with(ctx: &mut Ctx, client: Client, offers: bool, piped: Option<PairingC
             Err(Spent::Failed(e)) => return Err(e),
         }
     };
-    let summary = format!("Joined as '{name}'. This machine syncs in every workspace you're a member of.");
+    let summary = format!("✓ Joined as '{name}'. It syncs in every workspace you're in.");
     if ctx.format == Format::Human {
         let _ = writeln!(ctx.io.stdout, "{summary}");
     }

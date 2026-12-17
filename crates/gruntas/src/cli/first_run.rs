@@ -104,20 +104,35 @@ pub(super) fn mark_completed(ctx: &mut Ctx) {
 }
 
 /// The model step: a model, connected with `gruntas connect`'s own pickers
-/// when none is ready here, vendors asked too. Whether the setup goes on.
-pub(super) fn model_step(ctx: &mut Ctx) -> bool {
+/// when none is ready here, vendors asked too. Whether the setup goes on;
+/// Esc or Ctrl-C at one of its inputs is the error (CLI language D3).
+pub(super) fn model_step(ctx: &mut Ctx) -> Result<bool, Error> {
     let ready = super::status::reports(ctx).is_ok_and(|(_, _, r)| r.iter().any(|r| r.readiness.is_ready()));
     if ready {
-        return true;
+        return Ok(true);
     }
     let _ = writeln!(ctx.io.stderr, "\nConnect a model");
     match super::providers::connect(ctx, &[]) {
-        Ok(()) => true,
+        Ok(()) => Ok(true),
+        Err(e) if cancelled(&e) => Err(e),
         Err(e) => {
-            ctx.warn(&format!("no model is connected: {} — run gruntas setup again to connect one", e.fix()));
-            false
+            warn_then(ctx, &format!("No model is connected: {}", e.fix()), "To connect one", "gruntas setup");
+            Ok(false)
         }
     }
+}
+
+/// Whether `e` is an input the person left with Esc or Ctrl-C.
+pub(super) fn cancelled(e: &Error) -> bool {
+    matches!(e.code().as_str(), "selection_cancelled" | "input_interrupted")
+}
+
+/// A `!` line on stderr, and under it the command that deals with it (CLI
+/// language D1): a label ending in a colon, then the command alone. Not a
+/// `→`, which is the screen's one next action.
+pub(super) fn warn_then(ctx: &mut Ctx, said: &str, label: &str, command: &str) {
+    ctx.warn(said);
+    let _ = writeln!(ctx.io.stderr, "  {label}:\n    {command}");
 }
 
 /// The lines that need attention on the end screen: the most important
@@ -313,7 +328,7 @@ fn finish_unattended(ctx: &mut Ctx, client: &Client, state: &mut State) {
         Ok(Registered::New { name }) => {
             state.pending = false;
             save(ctx, state);
-            let _ = writeln!(ctx.io.stderr, "Signed in. '{name}' is set up to sync.");
+            let _ = writeln!(ctx.io.stderr, "✓ Signed in. '{name}' is set up to sync.");
         }
         Ok(Registered::Already) => {
             state.pending = false;
@@ -323,9 +338,9 @@ fn finish_unattended(ctx: &mut Ctx, client: &Client, state: &mut State) {
         Err(e) if e.status == 401 || e.status == 403 => {
             state.pending = false;
             save(ctx, state);
-            ctx.warn(&format!("this machine is not set up to sync: {} — `gruntas login` signs in again", e.fix()));
+            warn_then(ctx, &format!("This machine is not set up to sync: {}", e.fix()), "Sign in again", "gruntas login");
         }
-        Err(e) => ctx.warn(&format!("signed in, but this machine is not set up to sync yet: {} — run gruntas setup again to retry", e.fix())),
+        Err(e) => warn_then(ctx, &format!("Signed in, but this machine is not set up to sync yet: {}", e.fix()), "To try again", "gruntas setup"),
     }
 }
 
@@ -336,7 +351,7 @@ fn finish(ctx: &mut Ctx, client: Client, state: &mut State) {
         Ok(Registered::New { name }) => {
             state.pending = false;
             save(ctx, state);
-            let _ = writeln!(ctx.io.stderr, "Signed in. '{name}' is set up to sync.");
+            let _ = writeln!(ctx.io.stderr, "✓ Signed in. '{name}' is set up to sync.");
         }
         Ok(Registered::Already) => {
             state.pending = false;
@@ -347,9 +362,9 @@ fn finish(ctx: &mut Ctx, client: Client, state: &mut State) {
         Err(e) if e.status == 401 || e.status == 403 => {
             state.pending = false;
             save(ctx, state);
-            ctx.warn(&format!("this machine is not set up to sync: {} — `gruntas login` signs in again", e.fix()));
+            warn_then(ctx, &format!("This machine is not set up to sync: {}", e.fix()), "Sign in again", "gruntas login");
         }
-        Err(e) => ctx.warn(&format!("signed in, but this machine is not set up to sync yet: {} — run gruntas setup again to retry", e.fix())),
+        Err(e) => warn_then(ctx, &format!("Signed in, but this machine is not set up to sync yet: {}", e.fix()), "To try again", "gruntas setup"),
     }
 }
 
@@ -362,7 +377,7 @@ fn finish(ctx: &mut Ctx, client: Client, state: &mut State) {
 /// no machine online, a wrong code — resumes at the next `gruntas`; the model
 /// step follows either way.
 pub(super) fn add_a_machine(ctx: &mut Ctx, client: Client, state: &mut State) {
-    let _ = writeln!(ctx.io.stderr, "Your account already has machines. Adding this one to them takes a code from one of them.");
+    let _ = writeln!(ctx.io.stderr, "Your account already has machines. This one joins them with a code.");
     match super::pairing::join_new_machine(ctx, client) {
         Ok(()) => {
             state.pending = false;
@@ -373,18 +388,19 @@ pub(super) fn add_a_machine(ctx: &mut Ctx, client: Client, state: &mut State) {
             state.pending = false;
             save(ctx, state);
         }
-        Err(e) => ctx.warn(&format!("this machine is not added to your others yet: {} — run gruntas setup again to retry", e.fix())),
+        Err(e) => warn_then(ctx, &format!("This machine is not added to your others yet: {}", e.fix()), "To try again", "gruntas setup"),
     }
 }
 
 /// The server step (D2, D3, R-ONB2-1): on every setup, at a terminal or
 /// not, so a server left off is started by the next setup. With a person,
 /// the question is marked asked once settled (started, answering, declined
-/// or exempt). Its lines are said on stdout, or as a `step` event with
-/// `--json`.
+/// or exempt); Esc or Ctrl-C at it is the error, and marks nothing. Its
+/// lines are said on stdout, a glyph in column 0 and a command in column 4
+/// (CLI language D1), or as a `step` event with `--json`.
 #[cfg(unix)]
-pub(super) fn server_step(ctx: &mut Ctx, person: bool) {
-    let (outcome, lines) = super::server_on::setup_lines(ctx, person);
+pub(super) fn server_step(ctx: &mut Ctx, person: bool) -> Result<(), Error> {
+    let (outcome, lines) = super::server_on::setup_lines(ctx, person)?;
     if person && outcome != super::server_on::Outcome::Failed {
         let mut state = load(ctx);
         if !(state.always_on_asked && state.server_asked) {
@@ -394,18 +410,23 @@ pub(super) fn server_step(ctx: &mut Ctx, person: bool) {
         }
     }
     if lines.is_empty() {
-        return;
+        return Ok(());
     }
     if ctx.format == crate::output::Format::Json {
         super::setup::server_event(ctx, outcome, &lines);
     } else {
         for line in &lines {
-            let _ = writeln!(ctx.io.stdout, "  {line}");
+            // A command, said on its own line, in column 4.
+            let line = if line.starts_with("  ") { format!("    {}", line.trim_start()) } else { line.clone() };
+            let _ = writeln!(ctx.io.stdout, "{line}");
         }
         let _ = ctx.io.stdout.flush();
     }
+    Ok(())
 }
 
 /// No service to run the server in on this platform: nothing to do.
 #[cfg(not(unix))]
-pub(super) fn server_step(_: &mut Ctx, _: bool) {}
+pub(super) fn server_step(_: &mut Ctx, _: bool) -> Result<(), Error> {
+    Ok(())
+}

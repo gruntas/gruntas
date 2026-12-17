@@ -13,7 +13,6 @@ const READS: [&str; 6] = ["inquire::", ".read_line(", "event::read", "libc::read
 /// `(file under src/, ticket)`: not moved yet.
 const MOVING: &[(&str, &str)] = &[
     ("cli/pairing.rs", "onboarding B12–B14"),
-    ("cli/setup.rs", "onboarding B12–B14"),
 ];
 
 fn src() -> PathBuf {
