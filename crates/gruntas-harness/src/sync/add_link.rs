@@ -49,7 +49,7 @@
 use super::introduce::{a_step, now, post_add, sign_on, Introductions, Introducer, Stopped};
 use super::records::Registry;
 use gruntas_api::sync::{DeliveredCommand, PairingStep};
-use gruntas_client::add_machine::{AddMachine, Claim, Locks, Machine, Order, Pins, Recheck, Record, Refusal, Seen};
+use gruntas_client::add_machine::{AddMachine, AtTerminal, Claim, Locks, Machine, Order, Pins, Recheck, Record, Refusal, Seen};
 use gruntas_client::approval::ApprovalKeys;
 use gruntas_client::assistant::{open_record, seal_record, Fetched, OpenRecord, PutError, RecordKind, RecordStore};
 use gruntas_client::device_chain::{Chain, Kind};
@@ -611,6 +611,53 @@ pub struct Writer<'a> {
     pub chain: &'a Chain,
     pub device: DeviceId,
     pub signing: &'a SigningKey,
+}
+
+/// The person's lock records as this machine holds them under `home`:
+/// the record the registry serves merged into what it kept, and taken into
+/// lock mode. A record that can't be read takes nothing away.
+fn held_locks(w: &Writer<'_>, home: &Path) -> Result<Kept, String> {
+    let mut kept = Kept::read(home)?;
+    let served = read_record(w.api, w.person, w.keys)?;
+    kept.record.merge(&served.verified(w.person, w.chain));
+    let record = kept.record.verified(w.person, w.chain);
+    kept.locks.take(w.person, w.chain, &record.locks);
+    Ok(kept)
+}
+
+/// `add`, lock records this machine just signed, taken into what it keeps
+/// under `home` and written there, then published: this machine holds its
+/// own word before any other can read it (B03).
+fn keep_and_publish(w: &Writer<'_>, home: &Path, mut kept: Kept, add: Record) -> Result<Kept, String> {
+    kept.record.merge(&add);
+    let record = kept.record.verified(w.person, w.chain);
+    kept.locks.take(w.person, w.chain, &record.locks);
+    kept.write(home)?;
+    publish(w, &add)?;
+    Ok(kept)
+}
+
+/// Lock mode turned on (`on`) or off at this machine's terminal (D9,
+/// `gruntas config set join`): the lock records read first, so a lock
+/// numbers past every record this machine signed and an unlock lifts every
+/// lock held open, then signed, kept and published. Whether lock mode is on
+/// here after.
+pub fn set_lock_mode(w: &Writer<'_>, home: &Path, on: bool, person_at: AtTerminal) -> Result<bool, String> {
+    let kept = held_locks(w, home)?;
+    let now = jiff::Timestamp::now();
+    let signed = if on { vec![kept.locks.lock(w.person, now, &w.device, w.signing, person_at)?] } else { kept.locks.unlock(w.person, now, &w.device, w.signing, person_at)? };
+    let kept = keep_and_publish(w, home, kept, Record { pins: Vec::new(), locks: signed })?;
+    Ok(kept.locks.on())
+}
+
+/// The open locks of `removed`, signed again by this machine as it removes
+/// it (D9, `Locks::carry`), kept and published: the lock records read
+/// first, so a lock this machine never saw is carried too, and machines
+/// that never read it hold it once `removed` is off the list.
+pub fn carry_locks(w: &Writer<'_>, home: &Path, removed: &DeviceId) -> Result<(), String> {
+    let kept = held_locks(w, home)?;
+    let Some(carried) = kept.locks.carry(w.person, removed, jiff::Timestamp::now(), &w.device, w.signing)? else { return Ok(()) };
+    keep_and_publish(w, home, kept, Record { pins: Vec::new(), locks: vec![carried] }).map(|_| ())
 }
 
 /// `add`'s pins and lock records published into the `approver_pins`

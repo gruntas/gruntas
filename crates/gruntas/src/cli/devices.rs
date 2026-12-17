@@ -140,6 +140,10 @@ pub(super) fn carry_out(ctx: &mut Ctx, me: &super::chain::Me, v: &super::chain::
     let keys = chain::held_keys(ctx)?.ok_or_else(chain::not_set_up)?;
     let changes = targets.iter().map(|d| Change::Remove(Subject::of(d))).collect();
     let (next, batch) = v.chain.batch(keys.newest(), changes, me.device.id(), &me.signing, now()).map_err(|e| fail("sync_setup_failed", e.0))?;
+    // Lock mode a removed machine set outlives it (D9, B10): its open
+    // locks signed again here first, also ones this machine never read.
+    #[cfg(all(feature = "harness", unix))]
+    carry_locks(ctx, me, v, &client, &keys, targets);
     me.sign(&client).append_device_list(&post_of(&batch)).map_err(|e| match e.code().as_str() {
         "device_list_stale" => Problem::new("device_list_stale", "Your machine list changed while this ran, so nothing was removed").fix("Try again", match targets {
             [one] => match printable(&one.name) { n if n.contains(char::is_whitespace) => format!("gruntas machines remove {n:?}"), n => format!("gruntas machines remove {n}") },
@@ -151,6 +155,24 @@ pub(super) fn carry_out(ctx: &mut Ctx, me: &super::chain::Me, v: &super::chain::
     let summary = format!("Removed {names}. New sessions are sealed under key generation {}; what a removed device already copied, it may keep", next.generation());
     let data = json!({ "removed": targets.iter().map(|t| json!({ "id": t.id().to_string(), "name": printable(&t.name) })).collect::<Vec<_>>(), "generation": next.generation() });
     chain::say(ctx, data, summary)
+}
+
+/// The open locks of each of `targets`, carried by this machine
+/// (`add_link::carry_locks`) before they leave the list. A carry that
+/// fails is said and the removal goes on: a stolen machine is never kept
+/// on the list for it.
+#[cfg(all(feature = "harness", unix))]
+fn carry_locks(ctx: &mut Ctx, me: &super::chain::Me, v: &super::chain::Verified, client: &gruntas_api::Client, keys: &gruntas_client::user_key::UserKeys, targets: &[&ChainDevice]) {
+    let signed = me.sign(client);
+    let carried = (|| {
+        let person = signed.user_id().map_err(|e| e.to_string())?;
+        let home = gruntas_api::home::dir(ctx.io.env).map_err(|e| e.to_string())?;
+        let w = gruntas_harness::sync::add_link::Writer { api: &signed, person: &person, keys, chain: &v.chain, device: me.device.id(), signing: &me.signing };
+        targets.iter().try_for_each(|t| gruntas_harness::sync::add_link::carry_locks(&w, &home, &t.id()))
+    })();
+    if let Err(e) = carried {
+        let _ = writeln!(ctx.io.stderr, "! Lock mode the removed machine set may not hold on your other machines: {}", printable(&e));
+    }
 }
 
 #[cfg(test)]

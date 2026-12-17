@@ -52,41 +52,117 @@ fn version(ctx: &Ctx) -> String {
     }
 }
 
-/// D17 (2), R-ONB-31: a person, or an agent in a session someone watches,
-/// may add a machine; an unattended agent or a script may not. Checked
+/// D17 (2), R-ONB-31, D13: a person, or an agent in a session someone
+/// watches, adds a machine over ssh; an unattended agent gets the add link
+/// for the person to approve (`by_link`); a script may do neither. Checked
 /// before anything touches the keys or the host.
 fn gate(origin: Origin, host: &str) -> Result<(), Error> {
     match origin {
-        Origin::Person | Origin::AttendedAgent => Ok(()),
-        Origin::UnattendedAgent | Origin::Script => Err(fail(
+        Origin::Person | Origin::AttendedAgent | Origin::UnattendedAgent => Ok(()),
+        Origin::Script => Err(fail(
             "needs_a_person",
             format!("Adding a machine needs you: run gruntas machines add {host} in a terminal, or from a session you're watching."),
         )),
     }
 }
 
-/// A host as ssh takes it (an alias or `user@host`), never an option.
-fn check_host(host: &str) -> Result<(), Error> {
+/// Where `machines add` reaches the new machine (D13): `ssh://user@host[:port]`,
+/// `user@host`, an ssh alias or a Tailscale machine name. Each part is held
+/// to the characters a host, a user name and a port are written in, so no
+/// address carries anything a shell or ssh would read as more than a name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Address {
+    pub user: Option<String>,
+    /// The host, alias or Tailscale name; an IPv6 address without its brackets.
+    pub host: String,
+    pub port: Option<u16>,
+}
+
+/// The characters of a host name, an alias or a Tailscale machine name.
+fn host_word(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 253 && !s.starts_with(['-', '.']) && s.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+}
+
+/// The characters of a user name ssh is given.
+fn user_word(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 64 && !s.starts_with(['-', '.']) && s.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+}
+
+impl Address {
+    pub(super) fn parse(s: &str) -> Option<Address> {
+        let whole = s.strip_prefix("ssh://").map_or(s, |r| r.strip_suffix('/').unwrap_or(r));
+        let (user, rest) = match whole.rsplit_once('@') {
+            Some((u, h)) => (Some(u), h),
+            None => (None, whole),
+        };
+        let url = s.starts_with("ssh://");
+        // An IPv6 address only in brackets, in the ssh:// form.
+        let (host, port, v6) = if !url {
+            (rest, None, false)
+        } else if let Some(v6) = rest.strip_prefix('[') {
+            let (inside, after) = v6.split_once(']')?;
+            if inside.is_empty() || !inside.contains(':') || !inside.chars().all(|c| c.is_ascii_hexdigit() || ":.".contains(c)) {
+                return None;
+            }
+            match after {
+                "" => (inside, None, true),
+                p => (inside, Some(p.strip_prefix(':')?), true),
+            }
+        } else {
+            match rest.split_once(':') {
+                Some((h, p)) => (h, Some(p), false),
+                None => (rest, None, false),
+            }
+        };
+        if !(v6 || host_word(host)) || !user.is_none_or(user_word) {
+            return None;
+        }
+        let port = match port {
+            None => None,
+            Some(p) if !p.is_empty() && p.len() <= 5 && p.bytes().all(|b| b.is_ascii_digit()) => Some(p.parse::<u16>().ok().filter(|p| *p > 0)?),
+            Some(_) => return None,
+        };
+        Some(Address { user: user.map(str::to_string), host: host.to_string(), port })
+    }
+
+    /// As ssh takes it after `--`: `user@host`, or the host alone.
+    fn destination(&self) -> String {
+        match &self.user {
+            Some(u) => format!("{u}@{}", self.host),
+            None => self.host.clone(),
+        }
+    }
+
+    /// As the person types it again: `user@host`, the alias, or with a
+    /// port `ssh://user@host:port`, which ssh takes too.
+    pub(super) fn shown(&self) -> String {
+        match self.port {
+            None if !self.host.contains(':') => self.destination(),
+            port => {
+                let host = if self.host.contains(':') { format!("[{}]", self.host) } else { self.host.clone() };
+                let user = self.user.as_ref().map(|u| format!("{u}@")).unwrap_or_default();
+                format!("ssh://{user}{host}{}", port.map(|p| format!(":{p}")).unwrap_or_default())
+            }
+        }
+    }
+}
+
+/// The address, read (`Address::parse`), never an option or a code.
+fn check_host(host: &str) -> Result<Address, Error> {
     if host.starts_with('-') {
-        return Err(fail(
-            "bad_argument",
-            format!(
-                "'{}' starts with -, so ssh would read it as an option. Name the host as ssh does, an alias or user@host, and put a port in your ssh config",
-                super::sync::printable(host)
-            ),
-        ));
+        return Err(Problem::new("bad_argument", format!("'{}' starts with -, so ssh would read it as an option", super::sync::printable(host)))
+            .why("Give ssh://user@host:port, user@host, an ssh alias or a Tailscale name")
+            .into());
     }
     // A code as `gruntas machines add` shows it (K7QF-9M3X), not a host.
     if host.len() == 9 && host.as_bytes()[4] == b'-' && host.bytes().all(|b| b == b'-' || b.is_ascii_uppercase() || b.is_ascii_digit()) && gruntas_client::pairing::PairingCode::parse(host).is_some() {
         return Err(Problem::new("bad_argument", "That is the code a new machine types, not a host").why("It goes in at the new machine's prompt, never as an argument").fix("Get a new one", "gruntas machines add").into());
     }
-    if host.is_empty() || host.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return Err(fail(
-            "bad_argument",
-            "a host is one word, as ssh takes it: an alias or user@host; a port goes in your ssh config",
-        ));
-    }
-    Ok(())
+    Address::parse(host).ok_or_else(|| {
+        Problem::new("bad_argument", format!("'{}' is not an address gruntas can reach", gruntas_client::board::sanitise(host, 40)))
+            .why("Give ssh://user@host:port, user@host, an ssh alias or a Tailscale name")
+            .into()
+    })
 }
 
 /// `s` as one word for `sh`.
@@ -101,7 +177,7 @@ struct Ssh {
 }
 
 impl Ssh {
-    fn open(ctx: &Ctx, host: &str, origin: Origin) -> Result<Ssh, Error> {
+    fn open(ctx: &Ctx, address: &Address, origin: Origin) -> Result<Ssh, Error> {
         let runtime = runtime_dir(ctx)?;
         let mut options: Vec<String> = [
             "ForwardAgent=no",
@@ -123,8 +199,12 @@ impl Ssh {
             options.push("BatchMode=yes".into());
             options.push("StrictHostKeyChecking=yes".into());
         }
+        // The address's port, as an option: the host stays one word.
+        if let Some(port) = address.port {
+            options.push(format!("Port={port}"));
+        }
         Ok(Ssh {
-            host: host.to_string(),
+            host: address.destination(),
             options,
         })
     }
@@ -218,8 +298,6 @@ fn runtime_dir(ctx: &Ctx) -> Result<PathBuf, Error> {
 
 /// What the preflight found on B.
 struct Found {
-    /// `uname -sm`, as B said it.
-    uname: String,
     /// `darwin` or `linux`, and `amd64` or `arm64`, as the release names them.
     os: &'static str,
     arch: &'static str,
@@ -352,7 +430,6 @@ fn preflight(ssh: &Ssh, host: &str) -> Result<Found, Error> {
             )
         })?;
     Ok(Found {
-        uname: super::sync::printable(&uname),
         os,
         arch,
         home,
@@ -456,11 +533,17 @@ case ":$PATH:" in
   ;;
 esac"#;
 
-/// `gruntas machines add <host>`.
-pub(super) fn add(ctx: &mut Ctx, host: &str) -> Result<(), Error> {
-    check_host(host)?;
+/// `gruntas machines add <address>` (D13): installed over ssh, then added
+/// with no code, or for an unattended agent the add link printed for the
+/// person to approve (`by_link`).
+pub(super) fn add(ctx: &mut Ctx, typed: &str) -> Result<(), Error> {
+    let address = check_host(typed)?;
+    // The screens name the machine by its host; a command again takes the
+    // address as typed, in its one word.
+    let (host, again) = (address.host.as_str(), address.shown());
     let origin = origin::of(ctx);
-    gate(origin, host)?;
+    gate(origin, &again)?;
+    let by_link = origin == Origin::UnattendedAgent;
     if !(cfg!(target_os = "linux") || cfg!(target_os = "macos")) {
         return Err(fail(
             "unsupported_os",
@@ -477,10 +560,13 @@ pub(super) fn add(ctx: &mut Ctx, host: &str) -> Result<(), Error> {
         ));
     }
     // This machine's keys and list first: one that cannot add anyone
-    // touches nothing on B.
-    drop(super::pairing::adder(ctx)?);
+    // touches nothing on B. An unattended agent adds nothing itself: the
+    // machine that takes the person's approval does.
+    if !by_link {
+        drop(super::pairing::adder(ctx)?);
+    }
 
-    let ssh = Ssh::open(ctx, host, origin)?;
+    let ssh = Ssh::open(ctx, &address, origin)?;
     let found = preflight(&ssh, host)?;
     let human = ctx.format == Format::Human;
     let say = |ctx: &mut Ctx, line: &str| {
@@ -488,20 +574,13 @@ pub(super) fn add(ctx: &mut Ctx, host: &str) -> Result<(), Error> {
             let _ = writeln!(ctx.io.stdout, "{line}");
         }
     };
-    say(
-        ctx,
-        &format!(
-            "\n  {host}   {} · over your ssh, nothing new listens\n",
-            found.uname
-        ),
-    );
 
     // The push, unless B holds this version already.
     let bin = format!("{}/.local/bin/gruntas", found.home);
     let present = found.installed.clone().filter(|v| !v.is_empty());
     let mut pushed: Vec<String> = Vec::new();
     match present.as_deref() {
-        Some(v) if v == version => say(ctx, &format!("  ✓ gruntas {version} is there already")),
+        Some(v) if v == version => {}
         Some(v) if super::upgrade::is_release(v) && super::upgrade::version_less(&version, v) => {
             return Err(fail(
                 "newer_there",
@@ -550,8 +629,11 @@ pub(super) fn add(ctx: &mut Ctx, host: &str) -> Result<(), Error> {
                 ));
             }
             pushed = files.into_iter().map(|(name, _)| name).filter(|n| !found.there.contains(n)).collect();
-            say(ctx, &format!("  ✓ gruntas {version} installed"));
         }
+    }
+
+    if by_link {
+        return by_link_over(ctx, &ssh, &bin, host, &again, &version);
     }
 
     // The enrolment, once more with new keys if B's are a removed machine's.
@@ -567,7 +649,7 @@ pub(super) fn add(ctx: &mut Ctx, host: &str) -> Result<(), Error> {
                 return Err(fail(
                     "enrol_failed",
                     format!(
-                        "{host} is on your machines, but its setup did not finish ({why}). Run gruntas machines add {host} again to finish it."
+                        "{host} is on your machines, but its setup did not finish ({why}). Run gruntas machines add {again} again to finish it."
                     ),
                 ));
             }
@@ -593,7 +675,7 @@ pub(super) fn add(ctx: &mut Ctx, host: &str) -> Result<(), Error> {
             return Err(fail(
                 "enrol_failed",
                 format!(
-                    "{host} could not be added ({why}). Nothing was added to your machines; run gruntas machines add {host} again."
+                    "{host} could not be added ({why}). Nothing was added to your machines; run gruntas machines add {again} again."
                 ),
             ));
         }
@@ -605,50 +687,119 @@ pub(super) fn add(ctx: &mut Ctx, host: &str) -> Result<(), Error> {
         let _ = writeln!(ctx.io.stderr, "gruntas: your machines will say the new machine joined, how unknown. Its announcement was not written: {e}");
     }
     let name = super::sync::printable(&done.device.name);
+    // ✓ only once true (D18): running as B's own server said it.
+    let running = done.ready.as_ref().is_some_and(|r| r.reason != "not_running");
+    let shown_host = gruntas_client::board::sanitise(host, 30);
+    say(ctx, &format!("✓ gruntas installed on {shown_host}{}", if running { " · running" } else { "" }));
     if done.relisted {
-        say(
-            ctx,
-            &format!("  ✓ '{name}' is on your machines already; it has the list again."),
-        );
+        say(ctx, &format!("✓ '{name}' is on your machines already."));
     } else {
-        say(
-            ctx,
-            &format!("  ✓ Joined as '{name}'. No code needed: it came through ssh."),
-        );
+        say(ctx, &format!("✓ '{name}' joined your machines. It came through your ssh."));
     }
-    // The join's second line (A15): whether it can take work.
+    // It ends on whether it can take work (A15), its one next action when
+    // it can't. B's own setup lines are the JSON's.
     if let Some(r) = &done.ready {
-        for line in super::ready::lines(r, &name, Some(host)) {
-            say(ctx, &format!("  {line}"));
+        for line in super::ready::lines(r, &name, Some(&again)) {
+            say(ctx, &line);
         }
     }
-    // D18: B's lines go under the joined line, not after its name, which
-    // would push a long name's lines past 72 columns.
-    for line in &lines {
-        say(ctx, &format!("    {line}"));
-    }
-    // D18's one next action and 12 lines: a machine not ready has its fix
-    // above, and the sessions wait for a screen with room.
-    let ready = done.ready.as_ref().is_none_or(|r| r.account.is_some());
-    let sessions = if human && !ready { None } else { super::synced::synced_count(ctx) };
-    // D18: within 12 lines and 72 columns, so the machines' list is
-    // `gruntas machines`'s, not repeated here.
     if human {
-        if ready {
-            let _ = writeln!(ctx.io.stdout);
-        }
-        if let Some(n) = sessions {
-            let _ = writeln!(ctx.io.stdout, "  {n} sessions are on their way to {name}.");
-        }
-        let _ = writeln!(ctx.io.stdout, "  Remove: gruntas machines remove {name}");
         return Ok(());
     }
     let summary = format!("'{name}' was added over ssh from {host}");
-    super::sessions::emit_data(
-        ctx,
-        json!({ "name": done.device.name, "os": done.device.os, "host": host, "seq": done.seq, "relisted": done.relisted, "lines": lines, "ready": done.ready.as_ref().map(|r| r.account.is_some()), "readyReason": done.ready.as_ref().map(|r| &r.reason).filter(|r| !r.is_empty()), "cantFetch": done.ready.as_ref().map(|r| &r.cant_fetch[..]).unwrap_or_default() }),
-        summary,
-    )
+    let data = Added {
+        name: done.device.name.clone(),
+        os: done.device.os.clone(),
+        host: host.to_string(),
+        address: again.clone(),
+        version,
+        running,
+        seq: done.seq,
+        relisted: done.relisted,
+        lines,
+        ready: done.ready.as_ref().map(|r| r.account.is_some()),
+        ready_reason: done.ready.as_ref().map(|r| r.reason.clone()).filter(|r| !r.is_empty()),
+        cant_fetch: done.ready.as_ref().map(|r| r.cant_fetch.clone()).unwrap_or_default(),
+    };
+    super::sessions::emit_data(ctx, serde_json::to_value(data).map_err(|e| fail("internal", e.to_string()))?, summary)
+}
+
+/// `machines add <address> --json` once the machine joined over ssh.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Added {
+    pub name: String,
+    pub os: String,
+    pub host: String,
+    /// The address as a command takes it again.
+    pub address: String,
+    /// The gruntas version on it.
+    pub version: String,
+    /// Its server is running.
+    pub running: bool,
+    pub seq: u64,
+    /// It was on the list already.
+    pub relisted: bool,
+    /// Its own setup's lines.
+    pub lines: Vec<String>,
+    /// Whether it can take work; none from a machine that did not say.
+    pub ready: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ready_reason: Option<String>,
+    pub cant_fetch: Vec<String>,
+}
+
+/// `machines add <address> --json` for an unattended agent: the link the
+/// person approves, which the new machine's server waits on.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ByLink {
+    pub host: String,
+    pub address: String,
+    pub version: String,
+    /// Always `approve`: nothing is added until the person approves.
+    pub state: &'static str,
+    pub link: String,
+    pub expires_at: String,
+}
+
+/// D13, an unattended agent: B's own setup, run over the connection, opens
+/// its add link (B04: its keys, its code, a keyless request) and leaves the
+/// wait to its server (D14); the link is printed for the person to approve
+/// on a phone or browser. An approval through it reaches one of the
+/// person's machines, which adds B (B03). The link printed is rebuilt from
+/// the fragment B said, so B's words are never printed.
+fn by_link_over(ctx: &mut Ctx, ssh: &Ssh, bin: &str, host: &str, again: &str, version: &str) -> Result<(), Error> {
+    use gruntas_client::add_link::{self, Fragment};
+    let out = ssh.run(&format!("exec {} setup --json", quote(bin)), None).map_err(|e| fail("ssh_failed", format!("ssh could not be run here: {e}")))?;
+    let said = String::from_utf8_lossy(&out.stdout);
+    let events: Vec<serde_json::Value> = said.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let linked = events.iter().find_map(|v| {
+        let url = v.get("url")?.as_str()?;
+        let fragment = Fragment::parse(url.strip_prefix(add_link::LINK_BASE)?.strip_prefix('#')?)?;
+        Some((fragment, v.get("expiresAt").and_then(|e| e.as_str()).unwrap_or_default().to_string()))
+    });
+    let Some((fragment, expires_at)) = linked else {
+        // Signed in already: nothing to approve.
+        if events.iter().any(|v| v.get("state").and_then(|s| s.as_str()) == Some("ready")) {
+            return Err(Problem::new("already_set_up", format!("{host} is set up already, so there is nothing to approve"))
+                .why("It is signed in to an account of its own")
+                .fix("See your machines", "gruntas machines")
+                .into());
+        }
+        let why = events.iter().rev().find_map(|v| v.pointer("/human/say").and_then(|s| s.as_str())).map(|s| gruntas_client::board::sanitise(s, 60)).unwrap_or_else(|| "it opened no link".into());
+        return Err(fail("link_failed", format!("{host} could not open a link to add it ({why}). Run gruntas machines add {again} again.")));
+    };
+    let link = add_link::link(&fragment.route, &fragment.code, &fragment.key_hash).to_string();
+    super::journey::record(super::journey::Event::Link);
+    let shown_host = gruntas_client::board::sanitise(host, 30);
+    if ctx.format == Format::Human {
+        let _ = writeln!(ctx.io.stdout, "Approve adding {shown_host} on a phone or browser:\n\n    {link}");
+        return Ok(());
+    }
+    let summary = format!("Approve adding {shown_host} on a phone or browser: {link}");
+    let data = ByLink { host: host.to_string(), address: again.to_string(), version: version.to_string(), state: "approve", link, expires_at };
+    super::sessions::emit_data(ctx, serde_json::to_value(data).map_err(|e| fail("internal", e.to_string()))?, summary)
 }
 
 /// Where this machine's trusted repositories are fetched from, for B to
@@ -798,6 +949,38 @@ mod tests {
         assert!(check_host("nas2-back").is_ok(), "a lower-case host of a code's shape is a host");
         assert!(check_host("ada@studio").is_ok());
         assert!(check_host("studio").is_ok());
+    }
+
+    /// D13: each address form, read into what ssh is given.
+    #[test]
+    fn b10_each_address_form_is_parsed() {
+        let a = |s: &str| Address::parse(s).unwrap_or_else(|| panic!("{s} reads"));
+        let at = |user: Option<&str>, host: &str, port: Option<u16>| Address { user: user.map(String::from), host: host.into(), port };
+        assert_eq!(a("ssh://ada@vps-3"), at(Some("ada"), "vps-3", None));
+        assert_eq!(a("ssh://ada@vps-3:2222"), at(Some("ada"), "vps-3", Some(2222)));
+        assert_eq!(a("ssh://vps-3.example.com:22/"), at(None, "vps-3.example.com", Some(22)));
+        assert_eq!(a("ssh://ada@[fd7a:115c::1]:2222"), at(Some("ada"), "fd7a:115c::1", Some(2222)));
+        assert_eq!(a("ada@vps-3"), at(Some("ada"), "vps-3", None));
+        assert_eq!(a("build"), at(None, "build", None), "an ssh alias");
+        assert_eq!(a("studio.tail1a2b.ts.net"), at(None, "studio.tail1a2b.ts.net", None), "a Tailscale name");
+        // What ssh is given, and how a command takes it again.
+        assert_eq!(a("ssh://ada@vps-3:2222").destination(), "ada@vps-3");
+        assert_eq!(a("ssh://ada@vps-3:2222").shown(), "ssh://ada@vps-3:2222");
+        assert_eq!(a("ssh://ada@vps-3").shown(), "ada@vps-3");
+        assert_eq!(a("ssh://[fd7a:115c::1]").shown(), "ssh://[fd7a:115c::1]");
+        for bad in ["", "ssh://", "ssh://ada@", "ada@", "@vps", "vps:22", "ada@vps:22", "ssh://vps:0", "ssh://vps:65536", "ssh://vps:x", "ssh://[vps]:22", "a@b@c", ".vps", "-vps"] {
+            assert!(Address::parse(bad).is_none(), "{bad:?} is refused");
+        }
+    }
+
+    /// An address carrying anything a shell or ssh would read as more than
+    /// a name is refused before ssh runs.
+    #[test]
+    fn b10_an_address_with_shell_metacharacters_is_refused() {
+        for bad in ["vps;touch /tmp/x", "ada@vps$(id)", "`id`", "vps|sh", "vps&", "ssh://ada@vps:22;id", "vps'x", "ada\"@vps", "vps\nid", "ssh://-oProxyCommand=x@vps", "ssh://ada@-oProxyCommand=x", "vps%h", "vps*", "~/vps", "vps>out"] {
+            let e = check_host(bad).expect_err(bad);
+            assert_eq!(e.code(), "bad_argument", "{bad}");
+        }
     }
 
     #[test]
