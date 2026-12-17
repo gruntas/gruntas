@@ -1,0 +1,7 @@
+$ gruntas setup
+Add this machine to your gruntas.
+Approve in the browser that just opened:
+    https://gruntas.com/add#<route>-<code>-<key>
+Waiting… works once, for 10 minutes.
+✗ Nobody approved it in 10 minutes. Start again:
+    gruntas setup

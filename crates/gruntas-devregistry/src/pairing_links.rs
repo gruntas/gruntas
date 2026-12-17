@@ -10,6 +10,11 @@
 //!                                          person, once
 //!   GET  /v1/pairing_mailboxes/:mailbox    keyless: B's poll, by the slug only
 //!                                          B was handed
+//!   PUT  /v1/pairing_mailboxes/:mailbox/:step  keyless: B's steps of the
+//!                                          pairing a claimer's machine opened
+//!                                          for the route (join, confirmation,
+//!                                          acknowledgement)
+//!   DELETE /v1/pairing_mailboxes/:mailbox/pairing  B ends that pairing
 //!
 //! The registry never sees the code or B's key hash: they stay in the link's
 //! fragment. A request lives ten minutes; a route names one request for an
@@ -301,7 +306,70 @@ pub fn mailbox(app: &App, req: &Req, slug: &str) -> Resp {
         f.push(("first_machine", Json::Raw(c.first_machine.to_string())));
         f.push(("machines", Json::Arr(machines)));
     }
+    // The pairing a claimer's machine opened for this request (D7 step 5),
+    // with the person it is for: B's SPAKE2 identities name them, so a
+    // registry that lies here only fails the pairing.
+    if let Some(p) = s.sync.pairings.values().find(|p| p.link.as_deref() == Some(l.route.as_str())) {
+        let Json::Obj(mut fields) = crate::pairings::serialize(p) else { unreachable!("a pairing serializes to an object") };
+        fields.push(("user_id".into(), Json::str(&p.person)));
+        f.push(("pairing", Json::Obj(fields)));
+    }
     Resp::json(200, &Json::map([("pairing_mailbox", Json::map_of(f.into_iter().map(|(k, v)| (k.to_owned(), v)).collect()))]))
+}
+
+/// The request a mailbox slug names, counted as a miss when none.
+fn by_mailbox(s: &mut SyncStore, req: &Req, slug: &str, now: Timestamp) -> Result<String, Resp> {
+    sweep(s, now);
+    match s.pairing_links.values().find(|l| !slug.is_empty() && l.mailbox == slug) {
+        Some(l) => Ok(l.route.clone()),
+        None => {
+            burst_under(s, &format!("ip:{}", req.remote), "pairing_mailbox_misses", now, KEYLESS_MISSES_PER_MINUTE)?;
+            Err(not_found())
+        }
+    }
+}
+
+/// PUT /v1/pairing_mailboxes/:mailbox/:step: B's steps, keyless, of the
+/// pairing opened for its request, in turn as any joiner's. The slug is
+/// B's only authority, and its later steps must come by it too.
+pub fn mailbox_step(app: &App, req: &mut Req, slug: &str, step: &str) -> Resp {
+    use crate::pairings::{MAX_ACK_BYTES, MAX_CONFIRMATION_BYTES, MAX_MESSAGE_BYTES};
+    let mut run = || -> Result<Resp, Resp> {
+        let (field, max) = match step {
+            "join" => ("joiner_message", MAX_MESSAGE_BYTES),
+            "confirmation" => ("joiner_confirmation", MAX_CONFIRMATION_BYTES),
+            "acknowledgement" => ("joiner_ack", MAX_ACK_BYTES),
+            _ => return Err(not_found()),
+        };
+        let body = crate::pairings::read_body(req)?;
+        let bytes = crate::pairings::blob(&body, field, max)?;
+        let mut s = app.lock();
+        let now = s.now();
+        let route = by_mailbox(&mut s.sync, req, slug, now)?;
+        let joiner = format!("link:{slug}");
+        let p = s.sync.pairings.values_mut().find(|p| p.link.as_deref() == Some(route.as_str())).ok_or_else(not_found)?;
+        let from_side = field == "joiner_message" || p.joiner_key.as_deref() == Some(joiner.as_str());
+        crate::pairings::advance(p, now, from_side, field, bytes, &joiner)
+    };
+    run().unwrap_or_else(|r| r)
+}
+
+/// DELETE /v1/pairing_mailboxes/:mailbox/pairing: B's failure report,
+/// ending the pairing at once and for good.
+pub fn mailbox_end(app: &App, req: &Req, slug: &str) -> Resp {
+    let run = || -> Result<Resp, Resp> {
+        let mut s = app.lock();
+        let now = s.now();
+        let route = by_mailbox(&mut s.sync, req, slug, now)?;
+        let p = s.sync.pairings.values_mut().find(|p| p.link.as_deref() == Some(route.as_str())).ok_or_else(not_found)?;
+        let over = p.gone(now) || p.state == crate::pairings::State::Done;
+        p.state = crate::pairings::State::Dead;
+        if over {
+            return Err(crate::pairings::gone(&p.slug));
+        }
+        Ok(Resp::empty(204))
+    };
+    run().unwrap_or_else(|r| r)
 }
 
 /// What the stand-in routes here, under `/v1`.
@@ -312,6 +380,8 @@ pub fn route(app: &App, req: &mut Req, m: &str, segs: &[&str]) -> Option<Resp> {
         (_, ["pairing_links", route]) if get => show(app, req, route),
         ("POST", ["pairing_links", route, "claim"]) => claim(app, req, route),
         (_, ["pairing_mailboxes", slug]) if get => mailbox(app, req, slug),
+        ("PUT", ["pairing_mailboxes", slug, step]) => mailbox_step(app, req, slug, step),
+        ("DELETE", ["pairing_mailboxes", slug, "pairing"]) => mailbox_end(app, req, slug),
         (_, ["browser_blobs", id]) => crate::browser_blobs::route(app, req, m, id)?,
         _ => return None,
     })

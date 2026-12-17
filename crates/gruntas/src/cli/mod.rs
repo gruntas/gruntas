@@ -55,6 +55,8 @@ mod god;
 #[cfg(all(feature = "harness", unix))]
 mod host;
 #[cfg(all(feature = "harness", unix))]
+mod add_link;
+#[cfg(all(feature = "harness", unix))]
 mod accept;
 #[cfg(all(feature = "harness", unix))]
 mod server;
@@ -83,6 +85,9 @@ mod pairing;
 mod people;
 #[cfg(feature = "harness")]
 mod telegram;
+/// A QR for a terminal, as setup and pairing draw it.
+#[cfg(feature = "harness")]
+pub use telegram::qr;
 #[cfg(all(feature = "harness", unix))]
 mod pi;
 #[cfg(feature = "harness")]

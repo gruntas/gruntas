@@ -503,6 +503,8 @@ enum SignIn {
     Said,
     /// No link could be opened.
     Failed,
+    /// Added to the person's machines by link, and said so.
+    Joined,
 }
 
 /// What a read of the sign-in said.
@@ -731,6 +733,16 @@ fn show(ctx: &mut Ctx, auth: &CliAuthorization, person: bool, expired: bool) {
     let _ = ctx.io.stdout.flush();
 }
 
+/// The add link waiting on a person, as `--json` says it: the link is the
+/// one human step, shown as printed (the onboarding-link spec, D7).
+#[cfg(unix)]
+pub(super) fn link_event(ctx: &mut Ctx, link: &str, expires_at: &str) {
+    let say = format!("Add this machine to your gruntas. Open on a phone or browser you use gruntas on: {link}");
+    let e = Event::State { v: 1, state: State::NeedsSignIn, human: Human { say }, url: Some(link.into()), sign_in_code: None, expires_at: Some(expires_at.into()), next: Next { run: "gruntas setup".into() } };
+    emit(ctx, &e);
+    let _ = ctx.io.stdout.flush();
+}
+
 /// The one model harness on this machine when it is not signed in, as the
 /// vendor `gruntas connect` takes it (D8): with one answer there is nothing
 /// to pick. None with none, two, or one that is signed in already.
@@ -782,7 +794,7 @@ pub(super) fn server_event(ctx: &mut Ctx, outcome: super::server_on::Outcome, li
 /// and what follows it. A model not connected at the terminal stops here,
 /// said; Esc or Ctrl-C at the server's or the model's inputs is the error.
 /// Whether the steps ran to their end, and how the sign-in ended.
-fn steps(ctx: &mut Ctx, person: bool) -> Result<(bool, SignIn), Error> {
+fn steps(ctx: &mut Ctx, person: bool, link: bool) -> Result<(bool, SignIn), Error> {
     found_step(ctx, person);
     if ctx.f.no_plugins {
         if ctx.format != Format::Json {
@@ -802,6 +814,21 @@ fn steps(ctx: &mut Ctx, person: bool) -> Result<(bool, SignIn), Error> {
     // A registration owed from an earlier run, then the sign-in, which
     // registers this machine or hands it to the add-a-machine flow.
     first_run::owed(ctx, person);
+    // A machine not signed in is added by link (the onboarding-link spec,
+    // D7): no sign-in of its own, nothing asked.
+    #[cfg(unix)]
+    if link && super::add_link::applies(ctx) {
+        use super::add_link::Ended;
+        let ended = match super::add_link::step(ctx, person) {
+            Ended::Joined => SignIn::Joined,
+            Ended::Waiting => SignIn::Waiting,
+            Ended::Said => SignIn::Said,
+            Ended::Failed => SignIn::Failed,
+        };
+        return Ok((true, ended));
+    }
+    #[cfg(not(unix))]
+    let _ = link;
     let signed = sign_in_step(ctx, person);
     Ok((true, signed))
 }
@@ -821,8 +848,8 @@ pub(super) fn bare(ctx: &mut Ctx) -> Option<i32> {
     if first_run::completed(ctx) {
         return None;
     }
-    match steps(ctx, true) {
-        Ok((true, SignIn::Done | SignIn::Waiting | SignIn::Said)) => first_run::mark_completed(ctx),
+    match steps(ctx, true, false) {
+        Ok((true, SignIn::Done | SignIn::Waiting | SignIn::Said | SignIn::Joined)) => first_run::mark_completed(ctx),
         Ok(_) => {}
         Err(e) => return Some(cancelled(ctx, &e)),
     }
@@ -854,10 +881,21 @@ pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> i32 {
     }
     // `--code-stdin` is for a code carried in, never a terminal's prompts.
     let person = origin::of(ctx) == origin::Origin::Person && super::interactive(ctx) && !ctx.f.code_stdin;
-    let (ended, signed) = match steps(ctx, person) {
+    let (ended, signed) = match steps(ctx, person, true) {
         Ok(steps) => steps,
         Err(e) => return cancelled(ctx, &e),
     };
+    // Joined by link: its lines said it, ending on whether it takes work.
+    if matches!(signed, SignIn::Joined) {
+        if person && ended {
+            first_run::mark_completed(ctx);
+        }
+        if ctx.format == Format::Json {
+            let words = say(State::Ready);
+            emit(ctx, &Event::State { v: 1, state: State::Ready, human: Human { say: words.sentence() }, url: None, sign_in_code: None, expires_at: None, next: Next { run: String::new() } });
+        }
+        return State::Ready.exit_code();
+    }
     let mut now = state(ctx);
     let mut own = None;
     // Off a terminal, a machine whose account has machines joins them (D16).

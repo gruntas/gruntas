@@ -234,6 +234,7 @@ pub fn open(app: &App, req: &mut Req, ws: &str, device: &str) -> Resp {
             joiner_ack: None,
             joiner_key: None,
             telegram_session: None,
+            link: None,
             telegram_names: Vec::new(),
             approval_key: None,
             expires_at: now + pairings::LIFETIME,
