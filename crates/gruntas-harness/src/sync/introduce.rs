@@ -498,6 +498,11 @@ pub(super) fn sign_on(i: &Introducer, id: &str, confirmed: gruntas_client::pairi
     if new.name.chars().chain(new.os.chars()).any(refused_in_name) {
         return Err(quiet("the new machine's name or OS has characters that cannot be shown safely — nothing was added; rename the new machine, then run `gruntas` on it again".into()));
     }
+    // A name a removal command would read as a flag, or that names another
+    // machine once trimmed, is never listed.
+    if new.name.starts_with('-') || new.name.trim() != new.name {
+        return Err(quiet("the new machine's name starts with - or a space, or ends with one, so no command could name it; nothing was added. Rename the new machine, then run gruntas on it again".into()));
+    }
     // A name that reads like a listed one's is signed on with a suffix
     // (D4), which the new machine's own check takes.
     let listed: Vec<(DeviceId, String)> = i.chain.devices().iter().map(|d| (d.id(), d.name.clone())).collect();

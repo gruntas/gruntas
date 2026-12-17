@@ -279,7 +279,7 @@ fn b03_a_swapped_sign_in_is_not_approved() {
 /// browser that approved it and the machine that added it, with the one
 /// command that removes it; removing it rotates the user key away from it.
 #[test]
-fn b03_the_toast_shows_and_removing_rotates_the_key() {
+fn b03_the_toast_shows_and_names_b_to_remove() {
     use gruntas_harness::sync::joins::Watcher;
     let w = world::World::new(world::Pinned::Yes);
     let shown: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
@@ -304,8 +304,18 @@ fn b03_the_toast_shows_and_removing_rotates_the_key() {
     let toast = shown.lock().unwrap()[0].clone();
     assert_eq!(toast, "! studio joined · approved in Safari on laptop\n→ Not you? Remove it:\n    gruntas machines remove studio");
     world::golden("toast-joined-by-link", &format!("{toast}\n"));
-    // Removed as `gruntas machines remove studio` removes it: the key
-    // rotates, and no wrap of the new one reaches it.
+    // The command names B as the list does, and no other machine
+    // (`gruntas machines remove` matches a name case-insensitively).
+    let named = toast.lines().last().unwrap().trim().strip_prefix("gruntas machines remove ").unwrap();
+    let matching: Vec<_> = w.listed().into_iter().filter(|(_, n)| gruntas_client::device_chain::same_name(n, named)).collect();
+    assert_eq!(matching.iter().map(|(id, _)| *id).collect::<Vec<_>>(), [b.id()]);
+    // The longest names: line 1 cut to 72 columns, the command whole or
+    // the list (the screens lint holds the golden, onboarding_screens.rs).
+    let long = gruntas_harness::sync::joins::link_toast(&"m".repeat(64), &"Chrome on a browser with a long name ".repeat(2), &"l".repeat(64));
+    world::golden("toast-joined-by-link-long-names", &format!("{long}\n"));
+    // A removal of B, as `gruntas machines remove studio` posts it (the
+    // list's rule, which its own tests drive): the key rotates, and no
+    // wrap of the new one reaches it.
     let user = w.user();
     let added = chain.devices().iter().find(|d| d.id() == b.id()).unwrap().clone();
     let (next, batch) = chain.batch(&user, vec![Change::Remove(Subject::of(&added))], w.machines[0].id(), &w.machines[0].sk(), world::now()).unwrap();

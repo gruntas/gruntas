@@ -199,6 +199,11 @@ impl AddMachine {
         }
         let key = crate::add_link::KeyHash::parse(&self.key_hash).ok_or("the key hash is the link's 16 symbols of lowercase base32")?;
         text("the name", &self.name, crate::pairing::MAX_NAME)?;
+        // A name a command line would read as a flag, or that names
+        // another machine once trimmed, is never signed on (B03's review).
+        if self.name.starts_with('-') || self.name.trim() != self.name {
+            return Err("the name starts with a letter or digit, not - or a space, and ends with no space".into());
+        }
         text("the OS", &self.os, crate::pairing::MAX_OS)?;
         let expires = timestamp("the expiry", &self.expires)?;
         let mut m = LABEL_ACT.to_vec();

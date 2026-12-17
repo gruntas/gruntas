@@ -697,3 +697,15 @@ fn b03_lock_records_are_compacted_and_read_the_same() {
     let on = read(&next).lock(PERSON, now(), &w.arch.0.id(), &w.arch.1, t()).unwrap();
     assert_eq!(on.seq, arch.lock(PERSON, now(), &w.arch.0.id(), &w.arch.1, t()).unwrap().seq);
 }
+
+/// The security review: a name a removal command would read as a flag, or
+/// one that names another machine once trimmed, is not an act's.
+#[test]
+fn b03_an_act_names_no_flag_and_no_padded_name() {
+    for name in ["-rf", "--all", " studio", "studio ", "-"] {
+        let a = AddMachine { name: name.into(), ..act() };
+        assert!(a.message().is_err(), "{name:?}");
+        assert!(a.approve(&approver()).is_err(), "{name:?} is never signed");
+    }
+    assert!(AddMachine { name: "studio-2".into(), ..act() }.message().is_ok());
+}

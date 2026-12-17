@@ -82,11 +82,47 @@ pub fn line(name: &str, added: Option<&MachineAdded>) -> String {
     format!("{name} joined ({how}). Not you? gruntas machines remove {name}")
 }
 
+/// The widest a toast's line is (the CLI language's D1).
+const WIDTH: usize = 72;
+
+/// What line 1 and the command line hold beside the names.
+const LINE_ONE: &str = "! ";
+const JOINED: &str = " joined · approved in ";
+const ON: &str = " on ";
+const REMOVE: &str = "    gruntas machines remove ";
+
 /// The toast for `name`, added by a link approved in the browser `client`
 /// by the machine `machine` (D10, CLI language D12): the answer, then the
-/// one next action with its command alone on an indented line.
+/// one next action with its command alone on an indented line. Every name
+/// is one word on line 1 (`shown`), quoted unless plain, so none reads as
+/// the toast's own words; and the line keeps to `WIDTH` columns, the
+/// longest name cut first. The command names `name` whole, or, when it
+/// would not fit `WIDTH`, the list the person removes it from.
 pub fn link_toast(name: &str, client: &str, machine: &str) -> String {
-    format!("! {name} joined · approved in {client} on {machine}\n→ Not you? Remove it:\n    gruntas machines remove {}", shell_word(name))
+    let mut cut = [name.chars().count(), client.chars().count(), machine.chars().count()];
+    let names = [name, client, machine];
+    let line = |cut: &[usize; 3]| {
+        let w: Vec<String> = names.iter().zip(cut).map(|(n, c)| shown(n, *c)).collect();
+        format!("{LINE_ONE}{}{JOINED}{}{ON}{}", w[0], w[1], w[2])
+    };
+    while gruntas_client::board::width(&line(&cut)) > WIDTH {
+        let widest = (0..3).max_by_key(|i| (gruntas_client::board::width(&shown(names[*i], cut[*i])), usize::MAX - i)).unwrap_or(0);
+        if cut[widest] <= 1 {
+            break;
+        }
+        cut[widest] -= 1;
+    }
+    let command = format!("{REMOVE}{}", shell_word(name));
+    let action = if gruntas_client::board::width(&command) <= WIDTH { format!("→ Not you? Remove it:\n{command}") } else { "→ Not you? Remove it from your machines:\n    gruntas machines".to_string() };
+    format!("{}\n{action}", line(&cut))
+}
+
+/// `name` as one word on a toast's line 1, its first `chars` characters
+/// with `…` when cut: as it is when plain, else quoted (`shell_word`).
+fn shown(name: &str, chars: usize) -> String {
+    let all = name.chars().count();
+    let kept: String = name.chars().take(chars.min(all)).collect();
+    if chars < all { shell_word(&format!("{kept}…")) } else { shell_word(&kept) }
 }
 
 /// A name as one shell word: as it is when every character is plain, else
@@ -102,9 +138,10 @@ fn shell_word(name: &str) -> String {
 
 /// The line for the device `d`, as its announcement, signed by `signer`,
 /// says it was added: a link's toast when it names the browser that
-/// approved it, on the list.
+/// approved it, on the list. The remove command names `d` as the list
+/// does, untrimmed, so it reaches this machine and no other.
 fn line_for(d: &Device, added: Option<&(MachineAdded, DeviceId)>, chain: &Chain) -> String {
-    let name = super::introduce::printable(&d.name);
+    let name = if d.name.chars().any(char::is_control) { super::introduce::printable(&d.name) } else { d.name.clone() };
     if let Some((a, signer)) = added
         && let (How::Link, By::Browser { device }) = (a.how, &a.by)
     {
@@ -115,7 +152,7 @@ fn line_for(d: &Device, added: Option<&(MachineAdded, DeviceId)>, chain: &Chain)
             return link_toast(&name, &client, &machine);
         }
     }
-    line(&name, added.map(|(a, _)| a))
+    line(&super::introduce::printable(&d.name), added.map(|(a, _)| a))
 }
 
 fn harness_shown(h: &str) -> &'static str {
@@ -323,6 +360,36 @@ mod tests {
         let agent = By::Agent { harness: "claude".into(), session: "ab-1\u{202e}; rm".into() };
         assert_eq!(line("studio", Some(&a(How::Ssh, agent))), "studio joined (ssh, by Claude Code in session ab-1rm). Not you? gruntas machines remove studio");
         assert!(line("-x", None).starts_with("'-x' joined"));
+    }
+
+    /// The correctness and security reviews: line 1 quotes every name
+    /// that is not a plain word, so a name can't word the toast itself,
+    /// and keeps to 72 columns for the longest names, cutting the longest
+    /// first; the command stays whole, or names the list when it can't.
+    #[test]
+    fn the_toast_quotes_and_fits_every_name() {
+        let fits = |t: &str| t.lines().all(|l| gruntas_client::board::width(l) <= WIDTH);
+        assert_eq!(link_toast("studio", "Safari", "laptop"), "! studio joined · approved in Safari on laptop\n→ Not you? Remove it:\n    gruntas machines remove studio");
+        let spoof = link_toast("x joined · approved in Chrome on desk", "Chrome on arch", "laptop");
+        let first = spoof.lines().next().unwrap();
+        assert!(first == "! 'x joined · approved…' joined · approved in 'Chrome on arch' on laptop", "{first}");
+        assert!(fits(&spoof), "{spoof}");
+        let long = "m".repeat(64);
+        for (n, c, m) in [(long.as_str(), "Safari", "laptop"), ("studio", long.as_str(), long.as_str()), (long.as_str(), long.as_str(), long.as_str())] {
+            let t = link_toast(n, c, m);
+            assert!(fits(&t), "{t}");
+            assert_eq!(t.lines().count(), 3, "{t}");
+            assert_eq!(t.matches('→').count(), 1);
+        }
+        // A name whose command fits is named whole; one that doesn't sends
+        // the person to the list, never to a cut name.
+        let edge = "e".repeat(WIDTH - REMOVE.len());
+        assert!(link_toast(&edge, "Safari", "laptop").ends_with(&format!("remove {edge}")));
+        let over = format!("{edge}e");
+        let t = link_toast(&over, "Safari", "laptop");
+        assert!(t.ends_with("Remove it from your machines:\n    gruntas machines") && !t.contains("remove e"), "{t}");
+        // The cut is marked, inside the quotes.
+        assert!(link_toast(&long, &long, &long).contains("…'"));
     }
 
     #[test]
