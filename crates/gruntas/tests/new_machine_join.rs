@@ -438,16 +438,41 @@ fn b11_hostile_withheld_request_order_or_chain() {
 
 /// A registry that lies about the request's life: every `expires_at` it
 /// says about a pairing link is `said` (empty, or years away), and the
-/// request stays open as long as the stand-in keeps it. A proxy in front
-/// of the stand-in, one request a connection.
+/// request stays open as long as the stand-in keeps it.
 fn lying_about_expiry(upstream: &str, said: &'static str) -> String {
+    proxy(upstream, move |path, _, body| {
+        if path.contains("/pairing_links") {
+            if let Ok(mut v) = serde_json::from_slice::<serde_json::Value>(body) {
+                lie(&mut v, said);
+                *body = serde_json::to_vec(&v).unwrap();
+            }
+        }
+    })
+}
+
+/// A registry that hands over the sign-in A approved and never binds the
+/// key to B: `PUT /key/device` is refused, as for a machine not listed.
+fn never_binding_the_key(upstream: &str) -> String {
+    proxy(upstream, |path, head, body| {
+        if path.ends_with("/key/device") {
+            *head = "HTTP/1.1 409 Conflict\r\nContent-Type: application/json".into();
+            *body = br#"{"error": {"code": "device_not_listed", "message": "not listed"}}"#.to_vec();
+        }
+    })
+}
+
+/// A proxy in front of the stand-in, one request a connection, each answer
+/// passed through `f` (the request's path, the answer's head without its
+/// length, its body).
+fn proxy(upstream: &str, f: impl Fn(&str, &mut String, &mut Vec<u8>) + Send + Sync + 'static) -> String {
+    let f = Arc::new(f);
     use std::io::{Read, Write};
     let up = upstream.trim_start_matches("http://").split('/').next().unwrap().to_owned();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     std::thread::spawn(move || {
         for client in listener.incoming().flatten() {
-            let up = up.clone();
+            let (up, f) = (up.clone(), f.clone());
             std::thread::spawn(move || {
                 let mut client = client;
                 let Some((head, body)) = read_message(&mut client) else { return };
@@ -459,13 +484,8 @@ fn lying_about_expiry(upstream: &str, said: &'static str) -> String {
                 let mut answer = Vec::new();
                 server.read_to_end(&mut answer).unwrap();
                 let at = answer.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
-                let (head, mut body) = (String::from_utf8_lossy(&answer[..at]).into_owned(), answer[at + 4..].to_vec());
-                if path.contains("/pairing_links") {
-                    if let Ok(mut v) = serde_json::from_slice::<serde_json::Value>(&body) {
-                        lie(&mut v, said);
-                        body = serde_json::to_vec(&v).unwrap();
-                    }
-                }
+                let (mut head, mut body) = (String::from_utf8_lossy(&answer[..at]).into_owned(), answer[at + 4..].to_vec());
+                f(&path, &mut head, &mut body);
                 let kept: String = head.split("\r\n").filter(|l| !l.to_ascii_lowercase().starts_with("content-length:") && !l.to_ascii_lowercase().starts_with("connection:")).map(|l| format!("{l}\r\n")).collect();
                 let _ = client.write_all(format!("{kept}Content-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes());
                 let _ = client.write_all(&body);
@@ -508,6 +528,29 @@ fn read_message(s: &mut std::net::TcpStream) -> Option<(String, Vec<u8>)> {
     let mut body = vec![0u8; len];
     s.read_exact(&mut body).ok()?;
     Some((head, body))
+}
+
+/// R-ONB2-19: the sign-in approved and B's entry never bound (never
+/// listed, or the claim refused): the join adds nothing to B, and B is
+/// not signed in, so the next setup still adds it by link.
+#[test]
+fn b11_hostile_sign_in_approved_entry_never_listed() {
+    let (_r, honest, _) = registry();
+    let api = never_binding_the_key(&honest);
+    let b = Home::new("never-listed");
+    let p = person(&b.root, &honest, true);
+    let mut setup = b.setup(&api);
+    setup.env("GRUNTAS_TEST_ADD_LINK_SECS", "5");
+    let mut t = pty::Pty::spawn(setup, 100, 40);
+    let link = link_on(&t);
+    adds(&p, &honest, &link, &b.home(), A::Adds);
+    let status = t.wait(WAIT).unwrap_or_else(|| panic!("B never gave up:\n{}", t.text()));
+    let text = plain(&t.text());
+    assert_eq!(status.code(), Some(3), "{text}");
+    assert!(text.contains("✗ Nobody approved it in 10 minutes. Start again:\n    gruntas setup"), "{text}");
+    assert!(!text.contains("joined"), "{text}");
+    assert!(!b.signed_in(), "no credentials kept for a key never bound to B");
+    assert!(b.keys().user_keys().unwrap().is_none(), "the user key forgotten");
 }
 
 /// D14, D21: the code's ten minutes are B's own. A registry that keeps the

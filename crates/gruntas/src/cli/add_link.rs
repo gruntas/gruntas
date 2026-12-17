@@ -29,6 +29,7 @@ use super::Ctx;
 use crate::output::ui::Glyph;
 use gruntas_api::creds::{self, Identity};
 use gruntas_api::sync::{MailboxMachine, Pairing, PairingStep};
+use gruntas_api::types::CliAuthorization;
 use gruntas_api::{fail, Client, Error, LoginAction};
 use gruntas_client::add_link::{self, Route};
 use gruntas_client::board::sanitise;
@@ -38,7 +39,7 @@ use gruntas_client::keystore::Keystore;
 use gruntas_client::pairing::{self, Binding, NewDevice, PairingCode, PeerKind};
 use gruntas_client::pairing_join::{self, JoinFailed, Mailbox};
 use serde::{Deserialize, Serialize};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -332,14 +333,17 @@ fn join(ctx: &mut Ctx, w: &mut Wait, open: &Pairing, user_id: &str) -> Outcome {
     let signer = || SigningKey::from_secret(&*signing.secret_bytes()).ok().map(|k| DeviceSigner::new(device.id(), k).shared());
     let Some(shared) = signer() else { return spent(ctx) };
     let api = api(ctx);
-    let mailbox = LinkMailbox { keyless: Client::new(&api, "").signed_by(shared.clone()), api: api.clone(), slug: w.mailbox.clone(), sign_in: w.sign_in.clone(), user_id: user_id.to_string(), signer: shared, keyed: RefCell::new(None) };
+    let mailbox = LinkMailbox { keyless: Client::new(&api, "").signed_by(shared.clone()), api: api.clone(), slug: w.mailbox.clone(), sign_in: w.sign_in.clone(), user_id: user_id.to_string(), signer: shared, granted: RefCell::new(None), keyed: RefCell::new(None), claimed: Cell::new(false), kept: Cell::new(false) };
     // A's messages, and its post, are waited for within what is left of
     // the code's life; a withheld one ends the join with nothing kept.
     let within = Duration::from_millis(u64::try_from(bound(ctx, w) - now_ms()).unwrap_or(0));
     let timing = pairing_join::Timing { poll: poll(ctx, 1).min(Duration::from_millis(500)), wait: within, posted: within.min(Duration::from_secs(60)) };
     let joined = pairing_join::join(&mailbox, &store, &device, binding, code, me, &timing);
     clear(ctx);
-    match (joined, mailbox.keyed.into_inner()) {
+    // Signed in only once this device is claimed on the list and its
+    // credentials kept: a join that fails before that wrote nothing.
+    let kept = mailbox.kept.get();
+    match (joined, mailbox.keyed.into_inner().filter(|_| kept)) {
         (Ok(j), Some(keyed)) => {
             super::first_run::joined(ctx);
             let key = keyed.verify_key().unwrap_or_default();
@@ -352,7 +356,9 @@ fn join(ctx: &mut Ctx, w: &mut Wait, open: &Pairing, user_id: &str) -> Outcome {
 
 /// The registry's pairing as B reaches it with no key: through the mailbox
 /// only it holds. Its claim is the sign-in's collection, read signed by
-/// this device, held to A's person, kept, then the device claimed.
+/// this device and held to A's person, then the device claimed, and only
+/// then the credentials kept: a machine whose entry is never listed is
+/// never signed in.
 struct LinkMailbox {
     keyless: Client,
     api: String,
@@ -360,8 +366,15 @@ struct LinkMailbox {
     sign_in: String,
     user_id: String,
     signer: std::sync::Arc<dyn gruntas_api::client::RequestSigner>,
-    /// The key, once collected: collected once.
+    /// The sign-in as collected, held from the moment it arrives: the
+    /// registry hands it over once.
+    granted: RefCell<Option<CliAuthorization>>,
+    /// A client on the collected key, once it is held to A's person.
     keyed: RefCell<Option<Client>>,
+    /// The registry bound the key to this device.
+    claimed: Cell<bool>,
+    /// The credentials are on disk.
+    kept: Cell<bool>,
 }
 
 impl Mailbox for LinkMailbox {
@@ -378,21 +391,33 @@ impl Mailbox for LinkMailbox {
     }
 
     fn claim_device(&self) -> Result<(), Error> {
-        if self.keyed.borrow().is_none() {
+        if self.granted.borrow().is_none() {
             let granted = self.keyless.collect_cli_authorization(&self.sign_in)?;
             if granted.state != "approved" || granted.token.is_empty() {
                 return Err(fail("authorization_pending", "not approved yet"));
             }
+            *self.granted.borrow_mut() = Some(granted);
+        }
+        let granted = self.granted.borrow();
+        let Some(granted) = granted.as_ref() else { return Err(fail("authorization_pending", "not approved yet")) };
+        if self.keyed.borrow().is_none() {
             let keyed = Client::new(&self.api, &granted.token).signed_by(self.signer.clone());
-            // Held to the person the pairing bound before it is kept.
+            // Held to the person the pairing bound before it is used.
             if keyed.user_id()? != self.user_id {
                 return Err(fail("pairing_failed", "the key the registry handed over is another person's"));
             }
-            let id = Identity { key_id: granted.key_id.clone(), workspace: granted.workspace.clone(), workspace_name: granted.workspace_name.clone() };
-            creds::save_credentials(&granted.token, &id)?;
             *self.keyed.borrow_mut() = Some(keyed);
         }
-        self.keyed.borrow().as_ref().map_or(Ok(()), |k| k.claim_key_device().map(|_| ()))
+        if !self.claimed.get() {
+            self.keyed.borrow().as_ref().map_or(Ok(()), |k| k.claim_key_device().map(|_| ()))?;
+            self.claimed.set(true);
+        }
+        if !self.kept.get() {
+            let id = Identity { key_id: granted.key_id.clone(), workspace: granted.workspace.clone(), workspace_name: granted.workspace_name.clone() };
+            creds::save_credentials(&granted.token, &id)?;
+            self.kept.set(true);
+        }
+        Ok(())
     }
 
     fn pause(&self, d: Duration) {
