@@ -13,11 +13,16 @@ say "A: signing in"
 # A's own setup is before the journey: its sign-in link is not one the
 # journey puts the person through, so its events go to a log of their own.
 A_BEFORE="GRUNTAS_TEST_JOURNEY_LOG=$SRV/log/before-a.log"
-as_a "$A_BEFORE" GRUNTAS_DEVICE_NAME=owner-desktop GRUNTAS_TEST_SETUP_WAIT_SECS=2 gruntas setup --no-plugins --format human >"$WORK/a-setup-1.txt" 2>&1 || true
+# A, the person's first machine, signs in by today's code flow until the
+# link's first-machine path (B08) and the journey's rewrite (B11): a build
+# whose setup offers --code (the add link's, B04) is told to use the code flow.
+A_CODE=""
+as_a gruntas setup --help 2>/dev/null | grep -qE -- '--code([^-a-z]|$)' && A_CODE="--code"
+as_a "$A_BEFORE" GRUNTAS_DEVICE_NAME=owner-desktop GRUNTAS_TEST_SETUP_WAIT_SECS=2 gruntas setup $A_CODE --no-plugins --format human >"$WORK/a-setup-1.txt" 2>&1 || true
 code=$(grep -o 'authorizations/new?code=[A-Z0-9-]*' "$WORK/a-setup-1.txt" | head -1 | cut -d= -f2)
 [ -n "$code" ] || { cat "$WORK/a-setup-1.txt"; echo "A's setup showed no sign-in" >&2; exit 1; }
 curl -fs -X POST "http://127.0.0.1:$PORT/_approve/cli/authorizations/$code/approval" -o /dev/null
-as_a "$A_BEFORE" GRUNTAS_DEVICE_NAME=owner-desktop GRUNTAS_TEST_SETUP_WAIT_SECS=2 gruntas setup --no-plugins --format human >"$WORK/a-setup-2.txt" 2>&1 \
+as_a "$A_BEFORE" GRUNTAS_DEVICE_NAME=owner-desktop GRUNTAS_TEST_SETUP_WAIT_SECS=2 gruntas setup $A_CODE --no-plugins --format human >"$WORK/a-setup-2.txt" 2>&1 \
   || { cat "$WORK/a-setup-2.txt"; echo "A's setup did not finish" >&2; exit 1; }
 a_server >"$WORK/a-server.txt" 2>&1 || true
 for _ in $(seq 150); do

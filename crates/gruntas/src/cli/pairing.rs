@@ -346,6 +346,14 @@ pub(super) fn add_with(ctx: &mut Ctx, tg: Option<&Telegram>) -> Result<Added, Er
     store.save_device_list(&sealed.entries).map_err(|e| fail("sync_setup_failed", e))?;
     if let Ok(paired) = &acked {
         keep_approver_pin(ctx, &user, &device, &signing, paired, &name);
+        // The pin travels to the person's other machines now (D9); one
+        // that can't be published yet is published by this machine's host
+        // at its next refresh (`add_link::learn`), and counts here meanwhile.
+        #[cfg(all(feature = "harness", unix))]
+        if let Ok(home) = gruntas_api::home::get() {
+            let w = gruntas_harness::sync::add_link::Writer { api: &client, person: &user, keys: &keys, chain: &sealed.next, device: device.id(), signing: &signing };
+            let _ = gruntas_harness::sync::add_link::publish_own(&w, &home);
+        }
     }
     Ok(Added { client, pairing: id, user, device: sealed.device, name, os, next: sealed.next })
 }
