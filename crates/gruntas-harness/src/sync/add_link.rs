@@ -416,17 +416,22 @@ impl Introductions {
             eprintln!("gruntas: the list could not be kept after adding a machine: {e}");
         }
         let (b, _) = sealed.added;
-        // B's keyless sign-in, approved for B's device alone (OC01).
-        if acked.is_ok()
-            && let Err(e) = approve_sign_in(&i, &link.sign_in, b)
-        {
-            eprintln!("gruntas: '{}' was added, and its sign-in could not be approved: {e}", sealed.name);
-        }
+        // B's keyless sign-in, approved for B's device alone (OC01). One
+        // that fails leaves B listed and never signed in, which B says it
+        // was not added: so it is a failure here too, never `Added`, and
+        // says how to remove what is listed.
+        let signed_in = match &acked {
+            Ok(_) => approve_sign_in(&i, &link.sign_in, b).map_err(|e| format!("'{0}' is listed, and its sign-in could not be approved ({e}). To remove it: gruntas machines remove '{0}'", sealed.name)),
+            Err(_) => Ok(()),
+        };
         if let Err(e) = super::joins::announce(&i.api, &i.keys, &i.chain, i.device, &i.signing, sealed.added, How::Link, By::Browser { device: taken.approver.device.to_string() }) {
             eprintln!("gruntas: the new machine's announcement could not be written; your machines say it joined, how unknown: {e}");
         }
         match acked {
-            Ok(_) => Outcome::Added(sealed.name),
+            Ok(_) => match signed_in {
+                Ok(()) => Outcome::Added(sealed.name),
+                Err(why) => Outcome::Failed(why),
+            },
             Err(why) => Outcome::Failed(format!("'{}' was sent your key but never confirmed it: {why}", sealed.name)),
         }
     }

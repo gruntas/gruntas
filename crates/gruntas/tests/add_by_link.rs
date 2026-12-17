@@ -399,6 +399,25 @@ fn b03_a_swapped_sign_in_is_not_approved() {
     assert!(b.collect_now(&w.url).is_none(), "and B's own was not approved for anyone else either");
 }
 
+/// The batch 6 seam: B listed and its sign-in not approved (here the
+/// registry shows a sign-in that is no one's) is a failed add, never
+/// `added`, as B says it was not added.
+#[test]
+fn b03_a_sign_in_not_approved_is_a_failed_add() {
+    let w = world::World::new(world::Pinned::Yes);
+    w.stand_in("POST", "/_pairing_links/hostile?sign_in=ABCD-EFGH");
+    let host = w.host(0);
+    let b = w.new_machine("studio", "macOS");
+    let joining = b.join(&w.url);
+    let act = w.approve(&b);
+    w.order(&act, &w.sign(&act), &b.code, &[0]);
+    w.deliver(0, &host);
+    assert_eq!(world::outcome(&host), "failed");
+    let _ = joining.join().unwrap();
+    assert!(w.listed().iter().any(|(id, _)| *id == b.id()), "B is listed, so it can be removed");
+    assert!(b.collect_now(&w.url).is_none(), "B's sign-in was never approved");
+}
+
 /// D10, CLI language D12: every other machine toasts the add, naming the
 /// browser that approved it and the machine that added it, with the one
 /// command that removes it; removing it rotates the user key away from it.
