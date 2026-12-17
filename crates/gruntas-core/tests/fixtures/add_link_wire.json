@@ -105,7 +105,7 @@
       }
     },
     "mailbox_open": {
-      "rule": "The new machine's poll, keyless, by the mailbox slug: open, claimed or expired. A claimed request reads claimed past its lifetime. A poll that finds its mailbox is never counted; a miss is counted per IP (`keyless_misses_per_minute_per_ip`, apart from blob_get's count), so machines behind one address never starve each other.",
+      "rule": "The new machine's poll, keyless, by the mailbox slug: open, claimed or expired. A claimed request reads claimed past its lifetime. A poll that finds its mailbox is never counted; a miss is counted per IP (`keyless_misses_per_minute_per_ip`, apart from blob_get's count), so machines behind one address never starve each other. The limit caps what misses cost; the slug's 256 bits are what stop guessing.",
       "auth": "none",
       "request": { "method": "GET", "path": "/v1/pairing_mailboxes/<64 hex>" },
       "response": {
@@ -123,7 +123,7 @@
       }
     },
     "blob_put": {
-      "rule": "A browser keeps its restore blob under its passkey's credential id (unpadded base64url): sealed under the passkey, over the browser's keys and the device list's head, so a rolled-back list is refused and a removed browser's blob opens nothing. The person's session or a browser device of theirs; a machine never. Only the credential id of a passkey registered to the caller (the stand-in has no passkeys, so it can't check this); one person's per credential id; a PUT replaces it; at most `max_blobs_per_person` a person, the registry dropping a blob when its passkey is unregistered or its browser is removed from the list, so the cap counts live browsers (the stand-in models neither). `sealed` is not empty.",
+      "rule": "A browser keeps its restore blob under its passkey's credential id (unpadded base64url): sealed under the passkey, over the browser's keys and the device list's head, so a rolled-back list is refused and a removed browser's blob opens nothing. The person's session or a browser device of theirs; a machine never. Only the credential id of a passkey registered to the caller (the stand-in has no passkeys, so it can't check this); one person's per credential id; a PUT replaces it; at most `max_blobs_per_person` a person, the registry dropping a blob when its passkey is unregistered or the browser device that signed its PUT is removed from the list (a blob the session alone wrote goes with its passkey only), so the cap counts live browsers (the stand-in models neither). `sealed` is not empty.",
       "auth": "session_or_browser",
       "request": {
         "method": "PUT",
@@ -136,7 +136,7 @@
       }
     },
     "blob_get": {
-      "rule": "A fresh browser, keyless, reads the blob by the credential id its passkey prompt gave it (D11: one prompt). A miss is counted per IP (`keyless_misses_per_minute_per_ip`, apart from the mailbox's count).",
+      "rule": "A fresh browser, keyless, reads the blob by the credential id its passkey prompt gave it (D11: one prompt). A miss is counted per IP (`keyless_misses_per_minute_per_ip`, apart from the mailbox's count); the limit caps what misses cost, and the credential id's length is what stops guessing.",
       "auth": "none",
       "request": { "method": "GET", "path": "/v1/browser_blobs/<credential id>" },
       "response": {
@@ -161,7 +161,7 @@
     { "name": "not_a_browser", "on": ["fetch", "claim", "blob_put", "blob_delete"], "response": { "status": 403, "body": { "error": { "code": "not_a_browser", "message": "only a browser on your device list reads or claims a machine's add link" } } } },
     { "name": "signature_required", "on": ["fetch", "claim"], "response": { "status": 401, "body": { "error": { "code": "signature_required", "message": "this call acts as a device and must be signed by its signing key (X-Krowk-Device, X-Krowk-Timestamp, X-Krowk-Signature)" } } } },
     { "name": "unauthorized", "on": ["fetch", "claim", "blob_put", "blob_delete"], "response": { "status": 401, "body": { "error": { "code": "unauthorized", "message": "Provide a valid API key as `Authorization: Bearer krowk_sk_...`." } } } },
-    { "name": "too_many_blobs", "on": ["blob_put"], "response": { "status": 409, "body": { "error": { "code": "too_many_blobs", "message": "an account keeps at most 8 restore blobs — delete a removed browser's first" } } } },
+    { "name": "too_many_blobs", "on": ["blob_put"], "response": { "status": 409, "body": { "error": { "code": "too_many_blobs", "message": "an account keeps at most 8 restore blobs — remove a browser you no longer use first" } } } },
     { "name": "credential_taken", "on": ["blob_put"], "response": { "status": 409, "body": { "error": { "code": "credential_taken", "message": "another account keeps a restore blob under this credential id" } } } },
     { "name": "link_approvals_locked", "on": ["claim"], "stand_in": false, "rule": "The person's lock mode (D9) is on: the registry refuses the claim. Served once lock mode's record exists (B01, C01).", "response": { "status": 403, "body": { "error": { "code": "link_approvals_locked", "message": "link approvals are off for this account — add the machine with a code" } } } },
     { "name": "restore_locked", "on": ["blob_put"], "stand_in": false, "rule": "Lock mode (D9) is on: the registry keeps no restore blob. Served once lock mode's record exists (B01, C03).", "response": { "status": 403, "body": { "error": { "code": "restore_locked", "message": "restoring from a passkey is off for this account" } } } }

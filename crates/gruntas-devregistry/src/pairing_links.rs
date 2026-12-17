@@ -39,7 +39,8 @@ const POLL_INTERVAL: i64 = 2;
 /// Opens a minute per IP, reads and claims a minute per browser device
 /// (R-ONB2-18), and keyless misses a minute per IP: a poll that finds its
 /// mailbox is never counted, so machines behind one address don't starve
-/// each other, and guessing still is.
+/// each other. The limit caps what misses cost; what stops guessing is the
+/// slug's 256 bits (and a credential id's length).
 const OPENS_PER_MINUTE: usize = 10;
 const FETCHES_PER_MINUTE: usize = 30;
 pub(crate) const KEYLESS_MISSES_PER_MINUTE: usize = 60;
@@ -280,7 +281,10 @@ pub fn mailbox(app: &App, req: &Req, slug: &str) -> Resp {
     let now = s.now();
     sweep(&mut s.sync, now);
     let Some(l) = s.sync.pairing_links.values().find(|l| !slug.is_empty() && l.mailbox == slug) else {
-        return burst_under(&mut s.sync, &format!("ip:{}", req.remote), "pairing_mailbox_misses", now, KEYLESS_MISSES_PER_MINUTE).err().unwrap_or_else(not_found);
+        if let Err(r) = burst_under(&mut s.sync, &format!("ip:{}", req.remote), "pairing_mailbox_misses", now, KEYLESS_MISSES_PER_MINUTE) {
+            return r;
+        }
+        return not_found();
     };
     let mut f = vec![
         ("state", Json::str(l.state(now))),

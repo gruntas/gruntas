@@ -12,8 +12,10 @@
 //! keys and the device list's head; the registry holds bytes it can't open,
 //! by the credential id, at most 4096 of them, one person's per id, at most
 //! eight a person. The registry takes only the id of a passkey registered to
-//! the caller, and drops a blob when its passkey is unregistered or its
-//! browser is removed from the list, so the cap counts live browsers; the
+//! the caller, and drops a blob when its passkey is unregistered or the
+//! browser device that signed its PUT is removed from the list (a blob the
+//! session alone wrote goes with its passkey only), so the cap counts live
+//! browsers; the
 //! stand-in has no passkeys, so it does neither. Its
 //! "session" is a key that speaks for no device: the registry's is the
 //! person's signed-in web session, never an API key, and same-origin only.
@@ -85,7 +87,7 @@ fn put(app: &App, req: &mut Req, id: &str) -> Result<Resp, Resp> {
         Some(b) if b.person != person => return Err(error(409, "credential_taken", "another account keeps a restore blob under this credential id", None)),
         Some(_) => {}
         None if s.sync.browser_blobs.values().filter(|b| b.person == person).count() >= MAX_PER_PERSON => {
-            return Err(error(409, "too_many_blobs", &format!("an account keeps at most {MAX_PER_PERSON} restore blobs — delete a removed browser's first"), None));
+            return Err(error(409, "too_many_blobs", &format!("an account keeps at most {MAX_PER_PERSON} restore blobs — remove a browser you no longer use first"), None));
         }
         None => {}
     }
@@ -113,10 +115,13 @@ pub fn route(app: &App, req: &mut Req, m: &str, id: &str) -> Option<Resp> {
             let mut s = app.lock();
             let now = s.now();
             // A miss alone is counted against the caller's IP.
-            match s.sync.browser_blobs.get(id) {
-                Some(b) => Ok(Resp::json(200, &serialize(id, b))),
-                None => crate::sync::burst_under(&mut s.sync, &format!("ip:{}", req.remote), "browser_blob_misses", now, crate::pairing_links::KEYLESS_MISSES_PER_MINUTE).and_then(|()| Err(not_found())),
+            if let Some(b) = s.sync.browser_blobs.get(id) {
+                return Some(Resp::json(200, &serialize(id, b)));
             }
+            if let Err(r) = crate::sync::burst_under(&mut s.sync, &format!("ip:{}", req.remote), "browser_blob_misses", now, crate::pairing_links::KEYLESS_MISSES_PER_MINUTE) {
+                return Some(r);
+            }
+            Err(not_found())
         }
         "DELETE" => destroy(app, req, id),
         _ => return None,

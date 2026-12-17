@@ -352,9 +352,9 @@ fn r_onb2_18_opens_and_fetches_are_rate_limited() {
         assert_eq!(mailbox(&s, &slug).status, 200);
     }
     for i in 0..limit("keyless_misses_per_minute_per_ip") {
-        assert_refusal(&mailbox(&s, &format!("nope{i}")), "not_found");
+        assert_refusal(&mailbox(&s, &format!("{i:064x}")), "not_found");
     }
-    assert_refusal(&mailbox(&s, "nope"), "too_many_requests");
+    assert_refusal(&mailbox(&s, &format!("{:064x}", 1u64 << 40)), "too_many_requests");
     assert_eq!(mailbox(&s, &slug).status, 200, "a found mailbox answers past the misses' limit");
     assert_refusal(&send("GET", &s.at("/v1/browser_blobs/AbCdEfGhIjKlMnOpQrStUv-_0123"), &[], b""), "not_found");
 }
