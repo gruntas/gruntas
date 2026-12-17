@@ -16,6 +16,7 @@ import { registryOrigin } from "../worker/registry.ts";
 import { BROWSER_KEY, remembered } from "../assistant/person.ts";
 import { AddPage, ARM_MS, copy, readFragment, type View } from "./add.ts";
 import { unpaired } from "./seam.ts";
+import { resume, waiting as keptForSignIn, type FirstDeps } from "./first.ts";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const title = $("title");
@@ -132,11 +133,24 @@ unlockButton.addEventListener("click", async () => {
     unlockButton.disabled = false;
   }
 });
+// A first machine's sign-in (B08): this tab's session storage, and the
+// registry's fixed addresses.
+const first: FirstDeps = { storage: sessionStorage, host: location.hostname, api: registryOrigin(), go: (url) => location.assign(url) };
 for (const [button, way] of [[firstButton, "firstMachine"], [restoreButton, "restore"]] as const) {
   button.addEventListener("click", async () => {
     const fragment = readFragment(location.hash);
-    if (fragment) message.textContent = await unpaired[way]({ fragment });
+    if (fragment) {
+      // Out of the address bar before the page leaves: kept in this tab alone.
+      if (way === "firstMachine") history.replaceState(null, "", location.pathname + location.search);
+      message.textContent = await unpaired[way]({ fragment, first });
+    }
   });
 }
 
-void page.open(location.hash).catch(() => show({ kind: "failed", why: "Something went wrong. Open the link again." }));
+// Back from the sign-in, with no fragment: the one this tab kept.
+if (location.hash === "" && keptForSignIn(first)) {
+  show({ kind: "opening" });
+  void resume(first).then((r) => {
+    if (r.kind === "failed") show({ kind: "failed", why: r.why });
+  }, () => show({ kind: "failed", why: "Something went wrong. Open the link again." }));
+} else void page.open(location.hash).catch(() => show({ kind: "failed", why: "Something went wrong. Open the link again." }));

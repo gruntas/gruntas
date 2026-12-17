@@ -28,9 +28,17 @@ import { test } from "node:test";
 test.todo("B07: with the fake Telegram bridge, a scanned link shows the request, and Face ID signs and seals");
 test.todo("B07: a scan of anything else is refused, with one line");
 
-// B08: a first-ever machine.
-test.todo("B08: with a fake identity provider, a fresh account signs in through the link, B registers, and the browser is a pinned approver");
-test.todo("B08: the return address can't be changed");
+// B08: a first-ever machine. Its tests run on node's runner, in make check:
+// src/add/first.test.ts (with a fake identity provider, a fresh account
+// signs in through the link and the page sends it to the new machine's own
+// sign-in; the return address can't be changed), and B registering as the
+// first machine of the account that claimed the link is
+// crates/gruntas/tests/first_run.rs's
+// (b08_a_first_ever_machine_signs_in_through_the_add_link). Pairing that
+// browser as the first, pinned approver, and the passkey it offers, are not
+// built: the worker's pairing relays only through the dashboard's key
+// frames, which /add has none of (D8), and the wire has no step for it.
+test.todo("B08: the browser that signed a first machine in is paired as its first, pinned approver");
 test.todo("B08: skipping the passkey still completes");
 
 // B09: restore from a synced passkey.
