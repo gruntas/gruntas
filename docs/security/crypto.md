@@ -566,6 +566,7 @@ Every secret type in `krowk-client` — the account key, every user key generati
 
 ## Change log
 
+- **2026-12-17** — Onboarding B06 (D9, R-ONB2-13): a browser's v2 pairing may carry its approval key's fingerprint in B's confirmation, bound into the transcript (`1 ‖ fingerprint` after the kind; absent, the bytes are unchanged), and the machine pairing it pins that key alone, kept apart from step-up pins; the pairing payload may name A's account to a browser, which its `/add` page shows.
 - **2026-12-17** — Onboarding B01 follow-up: the `AddMachine` act's signed layout changed — the key hash it carries is the link's own 16 symbols (`add_link::key_hash`, 80 bits) where it was 32 bytes of hex, so an act signed under the old layout does not verify; why 80 bits suffice is stated.
 - **2026-12-17** — Onboarding B02 (D7, D11, D21, R-ONB2-18): adding a machine by a link — the fragment's route, code and key hash, and what the registry sees of the keyless request, its claim, the new machine's mailbox and the restore blob. No new construction.
 - **2026-12-15** — Onboarding A12 (D22, R-ONB2-22): a browser whose name reads like a listed device's is added with a number, `Chrome on macOS (2)`, rather than refused; the question shows that name, and the browser accepts its entry only under its own name or that name with a number. No change to a construction or a format.
