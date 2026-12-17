@@ -995,8 +995,8 @@ fn b13_the_joined_screen() {
     let _ = std::fs::remove_dir_all(&r);
 }
 
-/// The code `sync join` shows when none of the person's machines does:
-/// `XXXX-XXXX`, in the command that types it on one of them.
+/// The code `sync join --show-code` shows: `XXXX-XXXX`, in the command
+/// that types it on one of the person's machines.
 fn own_code_shown(rx: &std::sync::mpsc::Receiver<String>) -> (String, String) {
     let deadline = Instant::now() + Duration::from_secs(30);
     let mut seen = String::new();
@@ -1012,10 +1012,10 @@ fn own_code_shown(rx: &std::sync::mpsc::Receiver<String>) -> (String, String) {
     panic!("`gruntas sync join` showed no code of its own:\n{seen}");
 }
 
-/// B10 (D13, D21): with none of the person's machines online, the new
-/// machine shows its own code, and `gruntas machines add <code>` typed on
-/// one of theirs runs A's side with it: B joins, holding the user key, and
-/// A asks nothing, the code being the consent.
+/// B10 (D13, D21): asked to (`--show-code`), the new machine shows its own
+/// code, and `gruntas machines add <code>` typed on one of the person's
+/// runs A's side with it: B joins, holding the user key, and A asks
+/// nothing, the code being the consent.
 #[test]
 fn b10_a_typed_code_joins_b() {
     let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), gruntas_devregistry::Config::default()).unwrap();
@@ -1024,11 +1024,11 @@ fn b10_a_typed_code_joins_b() {
     let (laptop, desktop) = (r.join("laptop"), r.join("desktop"));
     let key = set_up(&laptop, &api);
 
-    let mut b = gruntas(&desktop, &api, DESKTOP, &["sync", "join"]).spawn().unwrap();
+    let mut b = gruntas(&desktop, &api, DESKTOP, &["sync", "join", "--show-code"]).spawn().unwrap();
     let b_err = lines(&mut b);
     let (code, screen) = own_code_shown(&b_err);
     assert!(code.len() == 9 && code.as_bytes()[4] == b'-', "{code}");
-    assert!(screen.contains("None of your machines is showing a code\n→ On one of them, run:\n    gruntas machines add "), "{screen}");
+    assert!(screen.contains(&format!("Code: {code}\n→ On one of your machines, run:\n    gruntas machines add {code}")), "{screen}");
     let a = gruntas(&laptop, &api, LAPTOP, &["machines", "add", &code, "--json"]).spawn().unwrap();
     let a = wait(a, Duration::from_secs(60));
     let a_said = format!("{}{}", String::from_utf8_lossy(&a.stdout), String::from_utf8_lossy(&a.stderr));
@@ -1054,7 +1054,7 @@ fn b10_a_wrong_typed_code_adds_nothing() {
     let r = root("typedwrong");
     let (laptop, desktop) = (r.join("laptop"), r.join("desktop"));
     set_up(&laptop, &api);
-    let mut b = gruntas(&desktop, &api, DESKTOP, &["sync", "join"]).spawn().unwrap();
+    let mut b = gruntas(&desktop, &api, DESKTOP, &["sync", "join", "--show-code"]).spawn().unwrap();
     let b_err = lines(&mut b);
     let (code, _) = own_code_shown(&b_err);
     let wrong = if code.starts_with('A') { "B" } else { "A" }.to_string() + &code[1..];

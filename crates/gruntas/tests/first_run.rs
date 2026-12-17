@@ -2178,7 +2178,7 @@ fn way_a_rerun_idempotent() {
             );
         } else {
             assert!(
-                said(&out).contains("studio is on your machines, but its setup did not finish") && said(&out).contains("To finish it:\n    gruntas machines add studio"),
+                said(&out).contains("studio is on your machines, but its setup did not finish") && said(&out).contains("\"fix_command\": \"gruntas machines add studio\""),
                 "{drop}: {}",
                 said(&out)
             );

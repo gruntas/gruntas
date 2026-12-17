@@ -596,6 +596,7 @@ pub fn catalog(version: &str) -> Catalog {
                 flags: vec![
                     flag("code", BOOL, "Join your other machines with a code one of them shows, not by a link"),
                     flag("code-stdin", BOOL, "Join your other machines with the code one of them shows, read as one line on stdin: never an argument. An agent asks the person for it"),
+                    flag("show-code", BOOL, "Join your other machines with a code this machine shows, typed on one of them: gruntas machines add <code>"),
                     flag("no-plugins", BOOL, "Leave the harnesses' plugins as they are: no gruntas plugin is added"),
                     flag("dry-run", BOOL, "Show what setup would change, as gruntas setup status does, and change nothing"),
                 ],
@@ -899,7 +900,10 @@ fn sync_command() -> Command {
                 ..cmd("recovery", "gruntas sync recovery new|check|discard-old", "Your recovery kit: make a new one, or test its words")
             },
             Command {
-                flags: vec![flag("name", STRING, "What the workspace's device list calls this machine; its host name when absent (also GRUNTAS_DEVICE_NAME)")],
+                flags: vec![
+                    flag("name", STRING, "What the workspace's device list calls this machine; its host name when absent (also GRUNTAS_DEVICE_NAME)"),
+                    flag("show-code", BOOL, "Show a code of this machine's instead, typed on one of yours: gruntas machines add <code>"),
+                ],
                 ..cmd("join", "gruntas sync join", "Add this machine by the code gruntas machines add shows")
             },
             #[cfg(unix)]

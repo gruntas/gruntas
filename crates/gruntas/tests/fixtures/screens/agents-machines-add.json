@@ -5,7 +5,7 @@
   "args": [
     {
       "name": "host",
-      "summary": "Add the machine at this address over your ssh, with no code: ssh://user@host:port, user@host, an ssh alias or a Tailscale name. An agent no one watches gets a link for you to approve",
+      "summary": "Add the machine at this address over your ssh, with no code: ssh://user@host:port, user@host, an ssh alias or a Tailscale name. An agent no one watches gets a link for you to approve. Or the code a new machine shows (K7QF-9M3X), typed at a terminal here",
       "required": false
     }
   ],

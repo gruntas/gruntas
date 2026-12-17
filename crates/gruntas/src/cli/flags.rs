@@ -219,6 +219,10 @@ pub struct Flags {
     /// the add link (the onboarding-link spec, D7).
     #[cfg(feature = "harness")]
     pub code: bool,
+    /// `setup`, `sync join`: this machine shows a code of its own, which the
+    /// person types on one of theirs (`gruntas machines add <code>`, D13).
+    #[cfg(feature = "harness")]
+    pub show_code: bool,
     /// `setup`: leave the harnesses' plugins as they are.
     #[cfg(feature = "harness")]
     pub no_plugins: bool,
@@ -574,6 +578,8 @@ impl Flags {
                     "code-stdin" => &mut self.code_stdin,
                     #[cfg(feature = "harness")]
                     "code" => &mut self.code,
+                    #[cfg(feature = "harness")]
+                    "show-code" => &mut self.show_code,
                     #[cfg(feature = "harness")]
                     "no-plugins" => &mut self.no_plugins,
                     #[cfg(feature = "harness")]

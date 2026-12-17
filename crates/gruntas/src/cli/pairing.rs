@@ -1046,31 +1046,33 @@ fn open_now(client: &Client, spent: Option<&str>) -> Result<Option<Pairing>, Err
 /// new machine asks the person's hosts for one and waits for it, then asks
 /// for the code the host shows. Whether the hosts were asked.
 fn open_pairing_and_code(ctx: &mut Ctx, client: &Client, spent: Option<&str>) -> Result<(Pairing, PairingCode, bool), Error> {
+    // Asked to show its own (`--show-code`): the person types it on one of
+    // theirs (D13's fallback).
+    if ctx.f.show_code {
+        return own_code(ctx, client, spent);
+    }
     let (open, asked) = match open_now(client, spent)? {
         Some(open) => (open, false),
-        None => match ask_hosts(ctx, client, spent) {
-            Ok(open) => (open, true),
-            // None of them answers: the code is this machine's, for the
-            // person to type on one of theirs (D13's fallback).
-            Err(e) if e.code() == "no_host_online" => return own_code(ctx, client, spent),
-            Err(e) => return Err(e),
-        },
+        None => (ask_hosts(ctx, client, spent)?, true),
     };
     let _ = writeln!(ctx.io.stderr, "{}", showing(ctx.colour, &printable(&open.initiator_device.name)).join("\n"));
     let code = typed_code(ctx)?;
     Ok((open, code, asked))
 }
 
-/// No machine of the person's shows a code: this one draws its own, shows
-/// it with the command that types it on one of theirs (`gruntas machines
-/// add <code>`, D13, D21), and waits the code's ten minutes for the
-/// pairing that command opens. The code is joined once, as a typed one is.
+/// `--show-code`: this machine draws its own code, shows it with the
+/// command that types it on one of the person's (`gruntas machines add
+/// <code>`, D13, D21), and waits the code's ten minutes for the pairing
+/// that command opens. A pairing open before it was shown is another
+/// machine's code, never joined with this one. The code is joined once,
+/// as a typed one is.
 fn own_code(ctx: &mut Ctx, client: &Client, spent: Option<&str>) -> Result<(Pairing, PairingCode, bool), Error> {
     use crate::output::ui::{facts, hint_lines};
+    let before = open_now(client, spent)?.map(|p| p.id);
     let code = PairingCode::generate();
     let c = ctx.colour;
-    let mut lines = vec!["None of your machines is showing a code".to_string()];
-    lines.extend(hint_lines(c, "On one of them, run", &format!("gruntas machines add {code}")));
+    let mut lines = vec![format!("Code: {code}")];
+    lines.extend(hint_lines(c, "On one of your machines, run", &format!("gruntas machines add {code}")));
     lines.push(format!("  {}", facts(c, &["Waiting for it", "once, within 10 minutes", "Ctrl-C to stop"])));
     let _ = writeln!(ctx.io.stderr, "{}", lines.join("\n"));
     let _ = ctx.io.stderr.flush();
@@ -1079,8 +1081,8 @@ fn own_code(ctx: &mut Ctx, client: &Client, spent: Option<&str>) -> Result<(Pair
     let deadline = Instant::now() + WAIT;
     loop {
         match open_now(client, spent) {
-            Ok(Some(open)) => return Ok((open, code, false)),
-            Ok(None) => {}
+            Ok(Some(open)) if Some(&open.id) != before.as_ref() => return Ok((open, code, false)),
+            Ok(_) => {}
             Err(e) if e.status == 0 => {}
             Err(e) => return Err(e),
         }
