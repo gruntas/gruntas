@@ -298,7 +298,7 @@ fn r_tool_3_a_deny_rule_on_mcp_server_tool_blocks_the_call() {
         sent[0]
     );
     assert!(
-        sent[1].contains("denied by the rule `Mcp(fake:echo)`"),
+        sent[1].contains("denied by the rule Mcp(fake:echo) in"),
         "{}",
         sent[1]
     );

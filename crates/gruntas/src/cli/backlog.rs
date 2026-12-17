@@ -8,6 +8,7 @@
 
 use super::sessions::emit_data;
 use super::Ctx;
+use crate::output::problem::Problem;
 use base64::Engine as _;
 use gruntas_api::{fail, Error};
 use gruntas_client::store::backlog::{BacklogTask, Priority, TaskState, MAX_JOB};
@@ -131,7 +132,7 @@ pub(crate) fn told(t: &BacklogTask) -> String {
 }
 
 pub(super) fn show(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
-    let id = args.first().ok_or_else(|| fail("missing_argument", "name the task: `gruntas backlog show <task-id>`"))?;
+    let id = args.first().ok_or_else(|| Error::from(Problem::new("missing_argument", "Name the task").fix("Like this", "gruntas backlog show <task-id>")))?;
     let p = parts(ctx)?;
     let e = opened(&p)?.find(id).map_err(|e| fail("unknown_task", e))?;
     if ctx.format != super::output::Format::Human {
@@ -143,7 +144,7 @@ pub(super) fn show(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
 }
 
 pub(super) fn cancel(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
-    let id = args.first().ok_or_else(|| fail("missing_argument", "name the task: `gruntas backlog cancel <task-id>`"))?;
+    let id = args.first().ok_or_else(|| Error::from(Problem::new("missing_argument", "Name the task").fix("Like this", "gruntas backlog cancel <task-id>")))?;
     let said = cancel_task(ctx, id)?;
     if ctx.format == super::Format::Human {
         let _ = writeln!(ctx.io.stdout, "{said}");

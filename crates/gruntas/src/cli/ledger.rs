@@ -10,7 +10,7 @@ use crate::output;
 use gruntas_api::slug::KIND_ARTIFACT;
 use gruntas_api::{fail, Error};
 
-const ARTIFACT: &str = "pass the artifact: `gruntas history art_...`";
+const ARTIFACT: &str = "pass the artifact, like gruntas history art_...";
 
 /// `gruntas history <artifact>`: the ledger, one row per revision; with
 /// `--json`, the registry's export itself, which `gruntas verify --file`
@@ -29,12 +29,13 @@ pub(crate) use full::verify;
 /// the agent build does not link (R-OSS-7).
 #[cfg(not(feature = "harness"))]
 pub(crate) fn verify(_: &mut Ctx, _: &[String]) -> Result<(), Error> {
-    Err(fail("not_in_build", "`gruntas verify` is not in the agent build, which links none of the crypto core — install a release, or build with `--features harness`"))
+    Err(fail("not_in_build", "gruntas verify is not in the agent build, which links none of the crypto core. Install a release, or build with --features harness"))
 }
 
 #[cfg(feature = "harness")]
 mod full {
     use super::*;
+    use crate::output::problem::Problem;
     use crate::termclean::cell;
     use gruntas_api::heads::{self, Seen};
     use gruntas_client::revision::{self, Head, Ledger, Refused};
@@ -81,7 +82,7 @@ mod full {
             return Err(fail("bad_file", format!("{path} is not a ledger export: it is not a file, or is larger than {} MiB", MAX_EXPORT >> 20)));
         }
         let raw = std::fs::read(path).map_err(io)?;
-        serde_json::from_slice(&raw).map_err(|_| fail("bad_file", format!("{path} is not JSON — pass what `gruntas history <artifact> --json` printed")))
+        serde_json::from_slice(&raw).map_err(|_| fail("bad_file", format!("{path} is not JSON. Pass what gruntas history <artifact> --json printed")))
     }
 
     /// `gruntas verify <artifact>`, or `gruntas verify --file ledger.json`
@@ -91,7 +92,7 @@ mod full {
         let base = gruntas_api::base_url_for(ctx.f.dev, ctx.io.env);
         let mut checked_bytes = true;
         let (export, client) = if file.is_empty() {
-            let slug = slug_arg(KIND_ARTIFACT, args, "no_artifact", "pass the artifact, or a saved export: `gruntas verify art_...`, `gruntas verify --file ledger.json`")?;
+            let slug = slug_arg(KIND_ARTIFACT, args, "no_artifact", "pass the artifact or a saved export, like gruntas verify art_... or gruntas verify --file ledger.json")?;
             let client = new_client(ctx)?;
             (client.revisions(&slug)?, Some(client))
         } else if !args.is_empty() {
@@ -109,10 +110,13 @@ mod full {
                 let (Some(url), Some(md)) = (&r.url, &r.metadata) else { continue };
                 let n = md.byte_size;
                 if n > MAX_REVISION_BYTES {
-                    return Err(fail("revision_too_large", format!("{} says it is {n} bytes, more than the {} MiB verify reads back — check the signatures and chain alone with `gruntas history {} --json > ledger.json` then `gruntas verify --file ledger.json`", cell(&r.slug), MAX_REVISION_BYTES >> 20, cell(&r.slug))));
+                    return Err(Problem::new("revision_too_large", format!("{} says it is {n} bytes, more than the {} MiB verify reads back", cell(&r.slug), MAX_REVISION_BYTES >> 20))
+                        .why(format!("Check the signatures and the history alone: save it with gruntas history {} --json > ledger.json", cell(&r.slug)))
+                        .fix("Then verify the saved file", "gruntas verify --file ledger.json")
+                        .into());
                 }
                 let bytes = client.get_blob(url, n + 1).map_err(|e| {
-                    fail("revision_unreachable", format!("the bytes of {} could not be read, so the ledger is not verified: {} — {}", cell(&r.slug), cell(&e.code()), cell(&e.fix())))
+                    fail("revision_unreachable", format!("the bytes of {} could not be read, so the ledger is not verified: {}. {}", cell(&r.slug), cell(&e.code()), cell(&e.fix())))
                 })?;
                 r.bytes = Some(bytes);
             }
@@ -121,7 +125,7 @@ mod full {
         let home = gruntas_api::home::dir(ctx.io.env)?;
         let seen = match heads::seen(&home, &ledger.chain)? {
             None => None,
-            Some(s) => Some(Head { n: s.n, hash: unhex(&s.hash).ok_or_else(|| fail("heads_unreadable", "the remembered head of this chain is not a hash — fix or remove revision-heads.json in gruntas's home"))? }),
+            Some(s) => Some(Head { n: s.n, hash: unhex(&s.hash).ok_or_else(|| fail("heads_unreadable", "the remembered head of this history is not a hash. Fix or remove revision-heads.json in gruntas's home"))? }),
         };
         // A release trusts the stand-in's public key only against a registry
         // that is not production.

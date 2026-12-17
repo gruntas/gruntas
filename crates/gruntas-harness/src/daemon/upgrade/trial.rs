@@ -169,7 +169,7 @@ pub fn begin(opts: &Options, start: &Start, env: &dyn Fn(&str) -> String) -> Res
             Some(c) => match check_all(&dir, c) {
                 Ok(_) => dir.join(&c.files.iter().find(|k| k.name == "gruntas").expect("check_all found it").path),
                 Err(e) => {
-                    let why = format!("{} is on trial, but {e}: it would watch the trial and roll it back. Auto-upgrade is paused here until `gruntas upgrade` runs", start.version);
+                    let why = format!("{} is on trial, but {e}: it would watch the trial and roll it back. Auto-upgrade is paused here until gruntas upgrade runs", start.version);
                     s.halt = Some(paused(&why, now));
                     return (Err(why), true);
                 }
@@ -320,11 +320,11 @@ fn run(argv: &[String]) -> Result<(), String> {
     loop {
         match child.try_wait().map_err(|e| e.to_string())? {
             Some(s) if s.success() => return Ok(()),
-            Some(s) => return Err(format!("`{}` failed ({s})", argv.join(" "))),
+            Some(s) => return Err(format!("{} failed ({s})", argv.join(" "))),
             None if Instant::now() >= until => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!("`{}` took longer than {} s", argv.join(" "), STEP_WAIT.as_secs()));
+                return Err(format!("{} took longer than {} s", argv.join(" "), STEP_WAIT.as_secs()));
             }
             None => std::thread::sleep(Duration::from_millis(20)),
         }
@@ -720,13 +720,13 @@ fn roll_back_then(dir: &Path, w: Watched, why: &str, seams: &Seams, home: &Path,
         }
         let done = match restored {
             Ok(to) if s.failures >= PAUSE_AFTER => {
-                let reason = format!("{} failed its first start ({why}), the second new version in a row to fail: rolled back to {to}, and auto-upgrade is paused here until `gruntas upgrade` runs", t.version);
+                let reason = format!("{} failed its first start ({why}), the second new version in a row to fail: rolled back to {to}, and auto-upgrade is paused here until gruntas upgrade runs", t.version);
                 s.halt = Some(paused(&reason, now));
                 Rolled::Done { said: reason, restart: Some(RunMode::of(t.mode.as_deref())), plugins }
             }
             Ok(to) => Rolled::Done { said: format!("{} failed its first start ({why}): rolled back to {to}, and {} is skipped", t.version, t.version), restart: Some(RunMode::of(t.mode.as_deref())), plugins },
             Err(e) => {
-                let reason = format!("{} failed its first start ({why}) and was not rolled back: {e}. Auto-upgrade is paused here until `gruntas upgrade` runs", t.version);
+                let reason = format!("{} failed its first start ({why}) and was not rolled back: {e}. Auto-upgrade is paused here until gruntas upgrade runs", t.version);
                 s.halt = Some(paused(&reason, now));
                 Rolled::Done { said: reason, restart: None, plugins: None }
             }

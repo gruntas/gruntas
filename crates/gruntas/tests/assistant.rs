@@ -277,7 +277,7 @@ fn as08_nothing_renews_the_lease_without_a_yes_and_renewal_and_resume_keep_the_e
     assert_eq!(w.record().unwrap().1, revision, "nothing renewed without a yes");
     // On another machine, `on` is no renewal: it points at the designated one.
     let other = w.gruntas("desktop", &["assistant", "on"]).env("GRUNTAS_TEST_UNATTENDED_DEVICE_APPROVAL", "1").env("GRUNTAS_TEST_ANSWERS", "y").output().unwrap();
-    assert!(!other.status.success() && String::from_utf8_lossy(&other.stderr).contains("the assistant is on laptop"), "{other:?}");
+    assert!(!other.status.success() && String::from_utf8_lossy(&other.stderr).contains("The assistant is on laptop"), "{other:?}");
 
     let (said, ok) = w.on_terminal("laptop", &["assistant", "on"], "Keep it on for 30 more days? [y/N]", "y");
     assert!(ok && said.contains("The epoch is unchanged (1)"), "{said}");
@@ -796,7 +796,7 @@ fn as12_gruntas_ok_shows_the_stored_steps_cleaned_and_refuses_off_a_terminal() {
     let (said, ok) = w.on_terminal("desktop", &["ok", "p1"], "Run these steps? Each runs once, within 30 minutes. [y/N]", "n");
     assert!(!ok && w.record().unwrap().0.plans.is_empty(), "a no approves nothing: {said}");
     let on = format!("on desktop ({})", &w.device("desktop").to_string()[..8]);
-    let lines: [&str; 9] = ["Plan p1 — 3 steps:", &format!("1. Message session 01a0ec7b-0000-7000-8000-0000000000a1 {on}:"), "Ship billinggnillib pihs today[31m; the rest waits.", &format!("2. Interrupt session 01a0ec7b-0000-7000-8000-0000000000a2 {on}"), &format!("3. Start new work {on}"), "repository github.com/acme/app", "directory  /src/app", "harness claude, account claude:work, model claude-opus-5-5", "prompt: Write the release notes."];
+    let lines: [&str; 9] = ["Plan p1 · 3 steps:", &format!("1. Message session 01a0ec7b-0000-7000-8000-0000000000a1 {on}:"), "Ship billinggnillib pihs today[31m; the rest waits.", &format!("2. Interrupt session 01a0ec7b-0000-7000-8000-0000000000a2 {on}"), &format!("3. Start new work {on}"), "repository github.com/acme/app", "directory  /src/app", "harness claude, account claude:work, model claude-opus-5-5", "prompt: Write the release notes."];
     for line in lines {
         assert!(said.contains(line), "{line:?} in {said}");
     }
@@ -1362,7 +1362,7 @@ fn as15_gruntas_brief_me_on_another_machine_returns_a_brief_from_the_designated_
     assert_eq!((brief.text.as_str(), brief.decisions.len()), ("Morning. Billing waits on you; the rest moves.", 1));
     assert_eq!(brief.decisions[0].decision, DECISION);
     assert!(out.starts_with("Morning. Billing waits on you; the rest moves.\n"), "{out}");
-    assert!(out.contains("1. Merge billing now? — a Merge · b Wait"), "{out}");
+    assert!(out.contains("1. Merge billing now?\na Merge · b Wait"), "{out}");
     assert!(out.contains(&format!("gruntas decide --brief {} <option|-…>", brief.id)), "{out}");
     assert_eq!(nb.caps.requests, 1, "the request is counted");
     // The run was a brief run on the desk, on the account's default model.
@@ -1399,7 +1399,7 @@ fn as15_an_intent_returns_a_plan_id_and_its_gruntas_ok_command() {
     let plan = v["data"]["plan"].as_str().expect("a plan id").to_string();
     let text = v["data"]["text"].as_str().unwrap();
     assert!(text.starts_with("Billing ships today; I would tell its session so."), "{text}");
-    assert!(text.contains(&format!("`gruntas ok {plan}`")), "{text}");
+    assert!(text.ends_with(&format!("approve it on a terminal with gruntas ok {plan}")), "{text}");
     let nb = w.notebook();
     let kept = nb.plans.iter().find(|p| p.id == plan).expect("the plan is kept, proposed");
     assert_eq!(kept.steps.len(), 1);
@@ -1477,5 +1477,5 @@ fn as15_an_unattended_request_and_the_31st_in_a_day_are_refused() {
     let mut t = pty::Pty::spawn(w.command(LAPTOP, &["assistant", "off"]), 120, 40);
     assert!(t.wait(std::time::Duration::from_secs(30)).is_some_and(|s| s.success()), "{:?}", t.text());
     let (code, _, err) = w.run(LAPTOP, &["assistant", "ask", "brief", "me"]);
-    assert!(code != 0 && err.contains("assistant_off") && err.contains("the assistant is off"), "{err}");
+    assert!(code != 0 && err.contains("assistant_off") && err.contains("The assistant is off"), "{err}");
 }

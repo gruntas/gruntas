@@ -7,6 +7,7 @@
 
 use super::sync::{device_name, keystore, printable};
 use super::Ctx;
+use crate::output::problem::Problem;
 use gruntas_api::sync::{ListPost, ListedDevice};
 use gruntas_api::{fail, Client, Error, LoginAction};
 use gruntas_client::device_chain::{Batch, Chain, Device, Kind, SignedEntry, Subject};
@@ -61,7 +62,7 @@ pub(super) fn need_person(ctx: &Ctx, what: &str, piped_words: bool) -> Result<()
         super::input::PIPED_WORDS.store(true, std::sync::atomic::Ordering::SeqCst);
         return Ok(());
     }
-    Err(fail("confirmation_required", format!("{what}, so it needs a person at a terminal — run it in one")))
+    Err(fail("confirmation_required", format!("{what}, so it needs a person at a terminal. Run it in one")))
 }
 
 /// A yes or no from the person, with no default: Enter alone is not an
@@ -105,7 +106,7 @@ pub(super) fn signed_in(ctx: &mut Ctx, action: LoginAction) -> Result<Client, Er
 }
 
 fn login(ctx: &mut Ctx, action: LoginAction) -> Result<Client, Error> {
-    let _ = writeln!(ctx.io.stderr, "Sync is a person's — sign in in the browser.");
+    let _ = writeln!(ctx.io.stderr, "Sync is a person's. Sign in in the browser.");
     let (token, _) = super::auth::browser_login(ctx, action)?;
     Ok(Client::new(&gruntas_api::base_url_for(ctx.f.dev, ctx.io.env), &token))
 }
@@ -191,7 +192,7 @@ pub(super) fn claim(client: &Client, me: &Me) -> Result<(), Error> {
 pub(super) fn before_sealing(ctx: &Ctx, client: &Client, me: &Me) -> Result<u32, Error> {
     let v = verified(ctx, client, me).map_err(|mut e| {
         if e.code() == "network_unreachable" || e.status >= 500 {
-            e.body.insert("fix".into(), serde_json::json!("the registry could not be asked for your device list, and nothing is sealed under a list that may be stale — try again when it answers"));
+            e.body.insert("fix".into(), serde_json::json!("the server could not be asked for your machine list, and nothing is sealed under a list that may be stale. Try again when it answers"));
         }
         e
     })?;
@@ -204,9 +205,18 @@ pub(super) fn before_sealing(ctx: &Ctx, client: &Client, me: &Me) -> Result<u32,
 pub(super) fn sealing_generation(held: Option<u32>, named: u32) -> Result<u32, Error> {
     match held {
         Some(g) if g == named => Ok(g),
-        Some(g) if g < named => Err(fail("user_key_behind", format!("your device list names user key generation {named}, and this device holds only {g} — it seals nothing new until it has taken up the newer key; run `gruntas machines`"))),
-        Some(g) => Err(fail("user_key_refused", format!("this device holds user key generation {g}, newer than your device list names ({named}) — it seals nothing; run `gruntas machines`"))),
-        None => Err(fail("user_key_missing", "this device holds no user key, so it seals nothing — run `gruntas machines`, or run `gruntas` here to pair it again")),
+        Some(g) if g < named => Err(Problem::new("user_key_behind", format!("Your machine list names user key generation {named}, and this machine holds only {g}"))
+            .why("It seals nothing new until it has taken up the newer key")
+            .fix("Take it up", "gruntas machines")
+            .into()),
+        Some(g) => Err(Problem::new("user_key_refused", format!("This machine holds user key generation {g}, newer than your machine list names ({named})"))
+            .why("It seals nothing")
+            .fix("See your machines", "gruntas machines")
+            .into()),
+        None => Err(Problem::new("user_key_missing", "This machine holds no user key, so it seals nothing")
+            .why("Run gruntas here to add it again if gruntas machines does not help")
+            .fix("See your machines", "gruntas machines")
+            .into()),
     }
 }
 
@@ -249,9 +259,12 @@ pub(super) fn verified(ctx: &Ctx, client: &Client, me: &Me) -> Result<Verified, 
     if entries.first().map(SignedEntry::hash) != Some(kept.root()) {
         return Err(reset(entry_time(&entries, 0)));
     }
-    let chain = store.save_device_list(&entries).map_err(|e| fail("device_list_refused", format!("{e} — this device will not trust it. Nothing was changed; if it persists, the registry is serving a list your devices did not make")))?;
+    let chain = store.save_device_list(&entries).map_err(|e| fail("device_list_refused", format!("{e}. This machine will not trust it. Nothing was changed. If it persists, the server is serving a list your machines did not make")))?;
     if !chain.devices().iter().any(|d| d.id() == me.device.id()) {
-        return Err(fail("device_removed", "this device is no longer on your device list — it was removed, and syncs nothing. Pair it again with `gruntas` here, using a code from `gruntas machines add` on a device on the list"));
+        return Err(Problem::new("device_removed", "This machine is no longer on your machine list. It was removed, and syncs nothing")
+            .why("Add it again with a code from gruntas machines add on a machine on the list")
+            .fix_elsewhere("Add it again, here", "gruntas")
+            .into());
     }
     adopt_user_key(ctx, client, me, &chain)?;
     Ok(Verified { chain, entries })
@@ -261,7 +274,10 @@ pub(super) fn verified(ctx: &Ctx, client: &Client, me: &Me) -> Result<Verified, 
 /// by: this device is on none it made, and stops.
 fn reset(at: Option<u64>) -> Error {
     let when = at.map(|t| format!(" at {}", utc(t))).unwrap_or_default();
-    fail("device_list_reset", format!("your device list was started over{when}, and this device is not on the new one. It has stopped syncing. If you started over, run `gruntas` here to pair it again; if you did not, someone with your password did, so change it"))
+    Problem::new("device_list_reset", format!("Your machine list was started over{when}, and this machine is not on the new one. It has stopped syncing"))
+        .why("If you did not start it over, someone with your password did, so change it")
+        .fix_elsewhere("If you started over, add it again here", "gruntas")
+        .into()
 }
 
 pub(super) fn not_set_up() -> Error {
@@ -280,11 +296,13 @@ pub(super) fn links_of(wraps: &gruntas_api::sync::UserKeyWraps) -> Vec<Vec<u8>> 
 
 /// Generation `generation` as the registry wrapped it to the asking device.
 fn wrap_for(wraps: &gruntas_api::sync::UserKeyWraps, generation: u32) -> Result<Vec<u8>, Error> {
-    wraps.wraps.iter().find(|w| w.generation == generation).and_then(|w| e2e::unhex(&w.wrapped_key)).ok_or_else(|| fail("user_key_missing", format!("the registry holds no user key generation {generation} wrapped to this device — ask again later, or run `gruntas` here to pair it again")))
+    wraps.wraps.iter().find(|w| w.generation == generation).and_then(|w| e2e::unhex(&w.wrapped_key)).ok_or_else(|| Error::from(Problem::new("user_key_missing", format!("The server holds no user key generation {generation} wrapped to this machine"))
+        .why("This can pass, so ask again later. If it does not, add this machine again")
+        .fix_elsewhere("Add it again, here", "gruntas")))
 }
 
 fn key_refused(e: gruntas_client::e2e::Error) -> Error {
-    fail("user_key_refused", format!("{} — the registry's wrap is not one your devices made, and this device keeps the key it holds", e.0))
+    fail("user_key_refused", format!("{}. The server's wrap is not one your machines made, and this machine keeps the key it holds", e.0))
 }
 
 /// Keeps `keys`, held to the ids the verified chain names for every
@@ -304,7 +322,7 @@ pub(super) fn adopt_user_key(ctx: &Ctx, client: &Client, me: &Me, chain: &Chain)
     let generation = chain.generation();
     match held.as_ref().map(|k| k.newest().generation()) {
         Some(g) if g == generation => return held.expect("held").verified_by(chain).map_err(key_refused),
-        Some(g) if g > generation => return Err(fail("user_key_refused", format!("this device holds user key generation {g}, newer than your device list names — it will not go back"))),
+        Some(g) if g > generation => return Err(fail("user_key_refused", format!("this machine holds user key generation {g}, newer than your machine list names. It will not go back"))),
         _ => {}
     }
     let wraps = me.sign(client).user_key()?;
@@ -421,7 +439,7 @@ pub(super) fn save_kit(path: &str, words: &str) -> Result<(), Error> {
         use std::os::unix::fs::OpenOptionsExt;
         o.mode(0o600);
     }
-    let unwritable = |e: std::io::Error| fail("kit_unwritable", format!("the recovery kit could not be written to {path}: {e} — nothing was changed; name a file that does not exist yet"));
+    let unwritable = |e: std::io::Error| fail("kit_unwritable", format!("the recovery kit could not be written to {path}: {e}. Nothing was changed. Name a file that does not exist yet"));
     let mut f = o.open(path).map_err(unwritable)?;
     f.write_all(words.as_bytes()).and_then(|()| f.write_all(b"\n")).and_then(|()| f.sync_all()).map_err(unwritable)
 }

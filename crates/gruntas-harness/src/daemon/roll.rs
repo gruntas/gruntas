@@ -68,7 +68,7 @@ pub fn roll(w: &Worker, at: &Place, limited_home: &str, registry: &Registry, usa
     let notice = crate::ladder::notice(&step, registry.ladder.key_cap_usd);
     let to = step.to.instance.clone();
     if registry.rollover != Rollover::Auto {
-        return Some(Outcome::Held(format!("{} is out of usage; the next account is {to}. `gruntas config set rollover auto` moves an unattended session there on its own", from.name)));
+        return Some(Outcome::Held(format!("{} is out of usage, and the next account is {to}. To move an unattended session there on its own, run gruntas config set rollover auto", from.name)));
     }
     if let (Rung::OtherHarness, Some(cross)) = (step.rung, cross) {
         let continued = super::tasks::stop(&w.id, &w.launch).and_then(|()| cross(&step, &w.session_id, at.cwd.as_deref().map(Path::new)));
@@ -152,13 +152,13 @@ fn resume(w: &Worker, at: &Place, from_home: &Path, to: &Resolved) -> Result<Lau
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!("`claude --bg --resume` did not finish within {}s", RESUME_WAIT.as_secs()));
+                return Err(format!("claude --bg --resume did not finish within {}s", RESUME_WAIT.as_secs()));
             }
         }
     };
     if !status.success() {
         let said = rx.recv_timeout(Duration::from_secs(1)).unwrap_or_default();
-        return Err(format!("`claude --bg --resume` failed ({status}): {}", said.trim()));
+        return Err(format!("claude --bg --resume failed ({status}): {}", said.trim()));
     }
     Ok(Launch { program: program.display().to_string(), config_home, args: w.launch.args.clone() })
 }

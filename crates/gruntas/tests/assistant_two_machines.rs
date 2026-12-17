@@ -647,7 +647,7 @@ fn a_plan_approved_with_gruntas_ok_and_carried_out(w: &World) {
     let (code, out, err) = w.run(LAPTOP, &["assistant", "ask", "billing", "ships", "today,", "the", "rest", "waits", "--format", "human"]);
     eprintln!("[laptop] /gruntas billing ships today, the rest waits   (in session {worker}: gruntas assistant ask …)\n{}\n", indent(out.trim_end()));
     assert_eq!(code, 0, "{out}{err}\n{}", w.logs(DESK));
-    let id = out.split("`gruntas ok ").nth(1).and_then(|r| r.split('`').next()).unwrap_or_else(|| panic!("the plan's gruntas ok command: {out}"));
+    let id = out.split("with gruntas ok ").nth(1).and_then(|r| r.split_whitespace().next()).unwrap_or_else(|| panic!("the plan's gruntas ok command: {out}"));
     let plan = w.records().1.plans.iter().find(|p| p.id == id).cloned().expect("the plan the run proposed, kept");
     assert!(out.contains("Billing ships today; I would tell its session so."), "{out}");
     assert_eq!(plan.steps, std::slice::from_ref(&step));

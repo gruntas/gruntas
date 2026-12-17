@@ -326,7 +326,7 @@ pub fn split(text: &str) -> Vec<String> {
 pub fn digest_line(label: Option<&Label>, text: &str) -> String {
     let first = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default();
     let first: String = if first.chars().count() > MAX_SHORT { first.chars().take(MAX_SHORT - 1).chain(std::iter::once('…')).collect() } else { first.to_string() };
-    label.map_or(first.clone(), |l| format!("{} — {first}", l.line()))
+    label.map_or(first.clone(), |l| format!("{} · {first}", l.line()))
 }
 
 /// The text the relay sends for a message: its label's line, a line
@@ -351,7 +351,7 @@ pub enum Button {
 impl Button {
     fn check(&self) -> Result<(), String> {
         match self {
-            Button::Press { text, reference } => short("a button's text", text).and_then(|()| if reference_shaped(reference) { Ok(()) } else { Err("a button's reference is 1 to 32 letters, digits, `:`, `_` or `-`".into()) }),
+            Button::Press { text, reference } => short("a button's text", text).and_then(|()| if reference_shaped(reference) { Ok(()) } else { Err("a button's reference is 1 to 32 letters, digits, colons, underscores or hyphens".into()) }),
             Button::FaceId { text, nonce } => short("a button's text", text).and_then(|()| if crate::ring::nonce_shaped(nonce) { Ok(()) } else { Err("a Face ID button's nonce is not shaped as a ring's".into()) }),
         }
     }
@@ -513,7 +513,7 @@ impl ChatRefusal {
 impl std::fmt::Display for ChatRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            ChatRefusal::RemoteTooLow { machine, needed } => write!(f, "{machine} doesn't take this from your phone. On {machine}, run `gruntas remote {}`.", needed.name()),
+            ChatRefusal::RemoteTooLow { machine, needed } => write!(f, "{machine} doesn't take this from your phone. On {machine}, run gruntas remote {}.", needed.name()),
             ChatRefusal::NeedsFaceId => f.write_str("This decision isn't marked reversible, so it takes Face ID: tap the Face ID button on its message."),
         }
     }

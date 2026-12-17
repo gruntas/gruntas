@@ -1282,7 +1282,7 @@ mod as06 {
         for account in ["codex:team", "claude:x", "claude:work"] {
             let why = refused(&d, &registry, Harness::Codex, account);
             assert_eq!(Some(why.as_str()), Harness::Codex.refusal());
-            for named in ["Codex", "only the assistant's tools", "`exec`", "subagents", "doesn't report a run's tools"] {
+            for named in ["Codex", "only the assistant's tools", "has exec (", "subagents", "doesn't report a run's tools"] {
                 assert!(why.contains(named), "{named} in {why}");
             }
         }

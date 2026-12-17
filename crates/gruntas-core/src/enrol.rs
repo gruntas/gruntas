@@ -253,7 +253,7 @@ pub struct AwaitProof {
 pub fn accept(hello: &Message, a_device: DeviceId, user_id: &str, listed: &[(DeviceId, String)]) -> Result<(AwaitProof, Message), Error> {
     let Message::Hello { v, os, x25519, ed25519, name, nonce, .. } = hello else { return Err(failed("the new machine did not say hello")) };
     if *v != VERSION {
-        return Err(failed("the new machine runs another enrolment version — run the same gruntas release on both"));
+        return Err(failed("the new machine runs another setup version. Run the same gruntas release on both"));
     }
     if user_id.is_empty() || user_id.len() > MAX_USER_ID {
         return Err(failed("the user id is not one gruntas binds"));

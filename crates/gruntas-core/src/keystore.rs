@@ -178,13 +178,13 @@ impl KeyStorage for MemoryStorage {
         // this path too.
         let mut held = if cfg!(all(target_arch = "wasm32", target_os = "unknown")) {
             if held.contains(&slot) {
-                return Err(format!("{} is locked by another operation — try again", self.describe(slot)));
+                return Err(format!("{} is locked by another operation. Try again", self.describe(slot)));
             }
             held
         } else {
             let (held, waited) = freed.wait_timeout_while(held, MEMORY_LOCK_WAIT, |h| h.contains(&slot)).unwrap_or_else(PoisonError::into_inner);
             if waited.timed_out() && held.contains(&slot) {
-                return Err(format!("another writer held {} for {} seconds — try again", self.describe(slot), MEMORY_LOCK_WAIT.as_secs()));
+                return Err(format!("another writer held {} for {} seconds. Try again", self.describe(slot), MEMORY_LOCK_WAIT.as_secs()));
             }
             held
         };
@@ -319,7 +319,7 @@ impl Keystore {
     /// This device's key, if it has one.
     pub fn device(&self) -> Result<Option<DeviceKey>, String> {
         let Some(f) = self.load::<DeviceFile>(Slot::Device)? else { return Ok(None) };
-        let bad = || format!("{} does not hold a device key gruntas reads — move it aside and run `gruntas sync recover`", self.describe(Slot::Device));
+        let bad = || format!("{} does not hold a machine key gruntas reads. Move it aside and run gruntas sync recover", self.describe(Slot::Device));
         if f.version != 1 {
             return Err(bad());
         }
@@ -355,7 +355,7 @@ impl Keystore {
     pub fn signing_key(&self) -> Result<SigningKey, String> {
         let _lock = self.storage.lock(Slot::Account)?;
         if let Some(f) = self.load::<DeviceFile>(Slot::Signing)? {
-            let bad = || format!("{} does not hold a signing key gruntas reads — move it aside, and gruntas makes a new one to register", self.describe(Slot::Signing));
+            let bad = || format!("{} does not hold a signing key gruntas reads. Move it aside, and gruntas makes a new one to register", self.describe(Slot::Signing));
             if f.version != 1 {
                 return Err(bad());
             }
@@ -376,7 +376,7 @@ impl Keystore {
     }
 
     fn parse_id(&self, f: &AccountFile) -> Result<KeyId, String> {
-        let bad = || format!("{} does not hold a wrapped account key gruntas reads — move it aside and run `gruntas sync recover`", self.describe(Slot::Account));
+        let bad = || format!("{} does not hold a wrapped account key gruntas reads. Move it aside and run gruntas sync recover", self.describe(Slot::Account));
         if f.version != 1 {
             return Err(bad());
         }
@@ -389,9 +389,9 @@ impl Keystore {
         let Some(f) = self.load::<AccountFile>(Slot::Account)? else { return Ok(None) };
         let name = self.describe(Slot::Account);
         let id = self.parse_id(&f)?;
-        let device = self.device()?.ok_or_else(|| format!("{name} is here but this device's key ({}) is not, so it cannot be opened — run `gruntas sync recover` with the recovery phrase", self.describe(Slot::Device)))?;
+        let device = self.device()?.ok_or_else(|| format!("{name} is here but this machine's key ({}) is not, so it cannot be opened. Run gruntas sync recover with the recovery phrase", self.describe(Slot::Device)))?;
         if f.device_id != device.id().to_string() {
-            return Err(format!("{name} was wrapped for device {}, not this device ({}) — run `gruntas sync recover` with the recovery phrase", f.device_id, device.id()));
+            return Err(format!("{name} was wrapped for machine {}, not this machine ({}). Run gruntas sync recover with the recovery phrase", f.device_id, device.id()));
         }
         let blob = e2e::unhex(&f.wrapped).ok_or_else(|| format!("{name} is not valid"))?;
         e2e::unwrap_account_key(&blob, id, &device).map(Some).map_err(|e| format!("{name}: {e}"))
@@ -414,7 +414,7 @@ impl Keystore {
             if id == account.id() {
                 origin = if f.origin == "recover" { f.origin } else { "init".into() };
             } else if f.origin != "recover" {
-                return Err(format!("this home already holds account key {id}, put here by setting sync up or joining with `gruntas` — recovering another into it would lose that one; use a fresh gruntas home, or move {} aside", self.describe(Slot::Account)));
+                return Err(format!("this home already holds account key {id}, put here by setting sync up or joining with gruntas. Recovering another into it would lose that one. Use a fresh gruntas home, or move {} aside", self.describe(Slot::Account)));
             } else {
                 replaced = Some(id);
             }
@@ -440,13 +440,13 @@ impl Keystore {
 
     /// `f`, opened with this device's key; `name` is where it was read.
     fn open_user_keys(&self, f: &UserKeysFile, name: &str) -> Result<UserKeys, String> {
-        let bad = || format!("{name} does not hold user keys gruntas reads — move it aside and add this device again");
+        let bad = || format!("{name} does not hold user keys gruntas reads. Move it aside and add this machine again");
         if f.version != 1 {
             return Err(bad());
         }
-        let device = self.device()?.ok_or_else(|| format!("{name} is here but this device's key ({}) is not, so it cannot be opened — add this device again", self.describe(Slot::Device)))?;
+        let device = self.device()?.ok_or_else(|| format!("{name} is here but this machine's key ({}) is not, so it cannot be opened. Add this machine again", self.describe(Slot::Device)))?;
         if f.device_id != device.id().to_string() {
-            return Err(format!("{name} was wrapped for device {}, not this device ({}) — add this device again", f.device_id, device.id()));
+            return Err(format!("{name} was wrapped for machine {}, not this machine ({}). Add this machine again", f.device_id, device.id()));
         }
         let id = e2e::unhex(&f.key_id).and_then(|b| <[u8; 16]>::try_from(b).ok()).map(UserKeyId).ok_or_else(bad)?;
         let blob = e2e::unhex(&f.wrapped).ok_or_else(bad)?;
@@ -472,10 +472,10 @@ impl Keystore {
         if let Some(held) = self.user_keys()? {
             let top = held.newest();
             if new.generation() < top.generation() {
-                return Err(format!("this device holds user key generation {}, newer than generation {} — refused, so no generation is lost", top.generation(), new.generation()));
+                return Err(format!("this machine holds user key generation {}, newer than generation {}. Refused, so no generation is lost", top.generation(), new.generation()));
             }
             if keys.open(top.generation()).ok().as_ref() != Some(top) {
-                return Err(format!("the user keys do not lead back to generation {} this device holds ({}) — refused", top.generation(), top.id()));
+                return Err(format!("the user keys do not lead back to generation {} this machine holds ({}). Refused", top.generation(), top.id()));
             }
             for (g, w) in held.wraps() {
                 wraps.insert(g, w.to_vec());
@@ -557,7 +557,7 @@ fn load<T: DeserializeOwned>(storage: &dyn KeyStorage, slot: Slot) -> Result<Opt
 /// The device list `f` holds, verified from entry 0; `name` is where it was
 /// read.
 fn verify_list(f: &DeviceListFile, name: &str) -> Result<Chain, String> {
-    let bad = || format!("{name} does not hold a device list gruntas reads — move it aside and add this device to your devices again");
+    let bad = || format!("{name} does not hold a machine list gruntas reads. Move it aside and add this machine to your machines again");
     if f.version != 1 || f.entries.is_empty() {
         return Err(bad());
     }

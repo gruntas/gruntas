@@ -118,9 +118,9 @@ $ gruntas sessions --quiet
 stderr:
 {
   "error": "bad_home",
-  "fix": "GRUNTAS_HOME is \"relative/home\", which is not an absolute path below the root and apart from your home directory — set it to one, or unset it for ~/.gruntas",
+  "fix": "GRUNTAS_HOME is \"relative/home\", which is not an absolute path below the root and apart from your home directory. Set it to one, or unset it for ~/.gruntas",
   "fix_command": null,
-  "message": "GRUNTAS_HOME is \"relative/home\", which is not an absolute path below the root and apart from your home directory — set it to one, or unset it for ~/.gruntas",
+  "message": "GRUNTAS_HOME is \"relative/home\", which is not an absolute path below the root and apart from your home directory. Set it to one, or unset it for ~/.gruntas",
   "question": null,
   "retryable": false
 }
@@ -132,9 +132,9 @@ stderr:
   "ok": false,
   "error": {
     "error": "bad_home",
-    "fix": "GRUNTAS_HOME is \"relative/home\", which is not an absolute path below the root and apart from your home directory — set it to one, or unset it for ~/.gruntas",
+    "fix": "GRUNTAS_HOME is \"relative/home\", which is not an absolute path below the root and apart from your home directory. Set it to one, or unset it for ~/.gruntas",
     "fix_command": null,
-    "message": "GRUNTAS_HOME is \"relative/home\", which is not an absolute path below the root and apart from your home directory — set it to one, or unset it for ~/.gruntas",
+    "message": "GRUNTAS_HOME is \"relative/home\", which is not an absolute path below the root and apart from your home directory. Set it to one, or unset it for ~/.gruntas",
     "question": null,
     "retryable": false
   }

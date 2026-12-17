@@ -97,8 +97,8 @@ mod tg03 {
         // Picked, then a no: nothing pinned, nothing set.
         let mut t = Pty::spawn(w.gruntas(&["remote", "full"]), 160, 50);
         assert!(t.wait_for("Pin which approval keys?", WAIT).is_some(), "{:?}", t.text());
-        assert!(t.text().contains(&format!("1. Telegram on iPhone — approval key {}", grouped(&w.fingerprint))), "{:?}", t.text());
-        assert!(t.text().contains("Chrome on macOS — no approval key published yet"), "{:?}", t.text());
+        assert!(t.text().contains(&format!("1. Telegram on iPhone · approval key {}", grouped(&w.fingerprint))), "{:?}", t.text());
+        assert!(t.text().contains("Chrome on macOS · no approval key published yet"), "{:?}", t.text());
         t.write(b"1\r");
         assert!(t.wait_for("Set remote to full? [y/N]", WAIT).is_some(), "{:?}", t.text());
         assert!(t.text().contains("1 newly pinned"), "{:?}", t.text());

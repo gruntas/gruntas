@@ -481,7 +481,7 @@ fn failure(err: &Value, instance: &str) -> EngineError {
     let kind = info.as_str().map(String::from).or_else(|| info.as_object().and_then(|o| o.keys().next().cloned())).unwrap_or_default();
     let status = info.as_object().and_then(|o| o.values().next()).and_then(|v| v.get("httpStatusCode")).and_then(Value::as_u64).and_then(|s| u16::try_from(s).ok()).unwrap_or(0);
     if kind == "unauthorized" || status == 401 || message.contains("401 Unauthorized") {
-        return EngineError::new("not_authenticated", format!("Codex is not signed in for the {instance} instance ({message}) — sign in with `{}`, which runs Codex's own login", sign_in_fix(instance))).with_status(401);
+        return EngineError::new("not_authenticated", format!("Codex is not signed in for the {instance} account ({message}). Sign in with {}, which runs Codex's own login", sign_in_fix(instance))).with_status(401);
     }
     match kind.as_str() {
         "usageLimitExceeded" => EngineError::new("usage_limit", format!("the account behind {instance} has reached its Codex usage limit: {message}")).with_status(status),
@@ -670,7 +670,7 @@ impl Engine for CodexEngine {
             // for an open child: one still open is no longer followed from
             // here, though Codex may still run it (R-SUB-7).
             let why = match &outcome {
-                Err(e) => format!("gruntas stopped following it when the turn that ran it failed, before Codex said it finished ({}) — Codex may still be running it; what it does after this is not shown here", e.message),
+                Err(e) => format!("gruntas stopped following it when the turn that ran it failed, before Codex said it finished ({}). Codex may still be running it. What it does after this is not shown here", e.message),
                 Ok(_) => children::UNFINISHED.to_string(),
             };
             forward(&events, p.kids.turn_ended(&why)).await;
@@ -730,7 +730,7 @@ impl Answers {
             None => match self.gate.verdict(&call) {
                 Verdict::Allow(_) => Ok(()),
                 Verdict::Deny(m) => Err(m),
-                Verdict::Ask { reason, .. } => Err(format!("{} needs approval — {reason} — and Codex asked outside a turn, where nobody can be asked", permissions::summary(&call))),
+                Verdict::Ask { reason, .. } => Err(format!("{} needs approval ({reason}), and Codex asked outside a turn, where nobody can be asked", permissions::summary(&call))),
             },
         };
         r.map_err(|e| if e.starts_with("gruntas declined") { e } else { format!("gruntas declined it: {e}") })
@@ -844,7 +844,7 @@ impl Answers {
         // A thread started before the rename keeps the namespace it was
         // given then: Codex resumes a thread with its own dynamic tools.
         if gruntas_store::current_name(namespace) != bridge::SERVER {
-            return json!({"contentItems": [{"type": "inputText", "text": format!("gruntas has no tool {tool:?} in the namespace {namespace:?} — its tools are in {:?}", bridge::SERVER)}], "success": false});
+            return json!({"contentItems": [{"type": "inputText", "text": format!("gruntas has no tool {tool:?} in the namespace {namespace:?}. Its tools are in {:?}", bridge::SERVER)}], "success": false});
         }
         let env = BridgeEnv {
             session_id: &self.session_id,
@@ -1197,7 +1197,7 @@ impl Proc {
         }
         let mut child = cmd.spawn().map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
-                EngineError::new("backend_not_found", format!("{} was not found — install Codex (https://developers.openai.com/codex), or name the binary with `gruntas connect openai --method subscription --binary <path>`", b.binary))
+                EngineError::new("backend_not_found", format!("{} was not found. Install Codex (https://developers.openai.com/codex), or name the binary with gruntas connect openai --method subscription --binary <path>", b.binary))
             } else {
                 EngineError::new("backend_failed", format!("{} could not be started: {e}", b.binary))
             }
@@ -1237,7 +1237,7 @@ impl Proc {
         };
         if account.get("account").is_none_or(Value::is_null) && account.get("requiresOpenaiAuth").and_then(Value::as_bool) == Some(true) {
             p.terminate().await;
-            return Err(EngineError::new("not_authenticated", format!("Codex is not signed in for the {instance} instance — sign in with `{}`, which runs Codex's own login", sign_in_fix(instance))).with_status(401));
+            return Err(EngineError::new("not_authenticated", format!("Codex is not signed in for the {instance} account. Sign in with {}, which runs Codex's own login", sign_in_fix(instance))).with_status(401));
         }
         // What each model takes; a Codex that cannot list them still runs.
         if let Ok(list) = p.request("model/list", json!({}), ask, INITIALIZE_TIMEOUT).await {
@@ -1288,7 +1288,7 @@ impl Proc {
         let status = self.child.try_wait().ok().flatten().map(|s| format!(" ({s})")).unwrap_or_default();
         let said = tail(&self.stderr.lock().unwrap_or_else(|e| e.into_inner()));
         let said = if said.is_empty() { String::new() } else { format!(": {said}") };
-        EngineError::new("backend_exited", format!("codex app-server exited{status} {while_doing}{said} — the session is kept; continue it with --resume"))
+        EngineError::new("backend_exited", format!("codex app-server exited{status} {while_doing}{said}. The session is kept. Continue it with --resume"))
     }
 
     async fn send(&mut self, v: &Value) -> Result<(), EngineError> {
@@ -1344,7 +1344,7 @@ impl Proc {
             Ok(r) => r,
             Err(_) => {
                 self.terminate().await;
-                Err(EngineError::new("backend_unresponsive", format!("{} did not answer {method} within {} seconds — is it Codex?", self.binary, within.as_secs())))
+                Err(EngineError::new("backend_unresponsive", format!("{} did not answer {method} within {} seconds. Is it Codex?", self.binary, within.as_secs())))
             }
         }
     }
@@ -1388,7 +1388,7 @@ impl Proc {
         let r = match self.request(method, params, ask, THREAD_TIMEOUT).await {
             Ok(r) => r,
             Err(e) if resume.is_some() && e.code == "backend_failed" => {
-                return Err(EngineError::new("backend_resume_failed", format!("Codex on {instance} could not resume its thread {} ({}) — its home may have moved; start a new session", resume.unwrap_or_default(), e.message)));
+                return Err(EngineError::new("backend_resume_failed", format!("Codex on {instance} could not resume its thread {} ({}). Its home may have moved. Start a new session", resume.unwrap_or_default(), e.message)));
             }
             Err(e) => return Err(e),
         };
@@ -1403,13 +1403,13 @@ impl Proc {
         if !held || (!reviewer.is_empty() && reviewer != "user") {
             self.terminate().await;
             let asked = match self.fence {
-                None => format!("gruntas's `{}` for this turn", ctx.permission_mode.name()),
-                Some(_) => format!("gruntas's `{CODEX_PROFILE}` permissions profile, which keeps it out of the gruntas home"),
+                None => format!("gruntas's {} mode for this turn", ctx.permission_mode.name()),
+                Some(_) => format!("gruntas's {CODEX_PROFILE} permissions profile, which keeps it out of the gruntas home"),
             };
             return Err(EngineError::new(
                 "backend_permission_mode",
                 format!(
-                    "Codex on {instance} opened the thread in its `{sandbox}` sandbox with `{reviewer}` reviewing approvals, looser than {asked}, so gruntas stopped it before it ran anything — check `sandbox_mode`, `default_permissions`, `approvals_reviewer` and any managed requirements in its config, and the instance's `args`",
+                    "Codex on {instance} opened the thread in its {sandbox} sandbox with {reviewer} reviewing approvals, looser than {asked}, so gruntas stopped it before it ran anything. Check sandbox_mode, default_permissions, approvals_reviewer and any managed requirements in its config, and the account's args",
                 ),
             ));
         }

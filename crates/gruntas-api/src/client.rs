@@ -273,7 +273,7 @@ impl Client {
         }
         let id = self.verify_key()?.user_id;
         if id.is_empty() {
-            return Err(fail("service_key", "this key names no person, and sync is a person's — sign in with `gruntas login`"));
+            return Err(fail("service_key", "this key names no person, and sync belongs to a person. Sign in with gruntas login"));
         }
         let _ = self.user.set(id.clone());
         Ok(id)
@@ -309,7 +309,7 @@ impl Client {
         if key.key_id.is_empty() {
             return Err(malformed(
                 status,
-                "the registry answered the key lookup without naming a key — check GRUNTAS_API_URL points at the API host, not the website",
+                "the server answered the key lookup without naming a key. Check GRUNTAS_API_URL points at the API host, not the website",
             ));
         }
         Ok(key)
@@ -328,7 +328,7 @@ impl Client {
         if auth.slug.is_empty() || auth.code.is_empty() {
             return Err(malformed(
                 status,
-                "the registry opened a browser login without naming a code to confirm or a slug to poll — check GRUNTAS_API_URL points at the API host, not the website",
+                "the server opened a browser login without naming a code to confirm or a slug to poll. Check GRUNTAS_API_URL points at the API host, not the website",
             ));
         }
         Ok(auth)
@@ -357,8 +357,8 @@ impl Client {
             return Err(fail(
                 "visibility_not_applied",
                 format!(
-                    "this registry did not apply the visibility the upload asked for — declared {}, got {got}. Nothing was uploaded. \
-                     Check GRUNTAS_API_URL points at a registry that supports private artifacts, or push it public",
+                    "this server did not apply the visibility the upload asked for: declared {}, got {got}. Nothing was uploaded. \
+                     Check GRUNTAS_API_URL points at a server that supports private artifacts, or push it public",
                     spec.visibility
                 ),
             ));
@@ -371,7 +371,7 @@ impl Client {
             return Err(fail(
                 "revision_not_applied",
                 format!(
-                    "this registry did not put {} in {}'s chain — it made a separate artifact, so the link is not a revision. Check GRUNTAS_API_URL points at a registry that supports revisions",
+                    "this server did not make {} a revision of {}. It made a separate artifact, so the link is not a revision. Check GRUNTAS_API_URL points at a server that supports revisions",
                     done.slug, spec.revises
                 ),
             ));
@@ -412,7 +412,7 @@ impl Client {
                 format!("{named} is {head}{at}. Look at it, then push with --revises {head}")
             }
             "revision_forbidden" => format!("Only an API key of the workspace that owns {target} can revise it, check the key matches the workspace it was pushed to"),
-            "revision_needs_claim" => format!("Claim {target} first, then revise it: it was pushed without a key, so run `gruntas claim {target} <token>`"),
+            "revision_needs_claim" => format!("Claim {target} first, then revise it. It was pushed without a key, so claim it with gruntas claim {target} <token>"),
             "revision_visibility" => "A revision takes its chain's visibility, so leave --private out or change the whole chain's".into(),
             "revision_limit" => "That chain holds as many revisions as one may (1,000), push without --revises to start a new chain".into(),
             "not_found" => format!("No artifact {target} that this key can revise, check the slug and that the key matches the workspace it was pushed to"),
@@ -551,7 +551,7 @@ impl Client {
 
     pub(crate) fn device_signer(&self) -> Result<&dyn RequestSigner, Error> {
         self.signer.as_deref().ok_or_else(|| {
-            fail("device_signature_missing", "this call acts as this machine's device and needs its signing key — set sync up on this machine first by running `gruntas` here (or `gruntas sync recover`)")
+            fail("device_signature_missing", "this call acts as this machine and needs its signing key. Set sync up on this machine first by running gruntas here, or gruntas sync recover")
         })
     }
 
@@ -684,12 +684,12 @@ impl Client {
                     // a rejected one is when the self-check earns its keep —
                     // except on the self-check itself.
                     let fix = if self.token.is_empty() {
-                        "this endpoint needs an API key — run `gruntas login --token krowk_sk_...`, or set GRUNTAS_TOKEN".to_string()
+                        "this endpoint needs an API key. Set GRUNTAS_TOKEN, or sign in with gruntas login --token krowk_sk_...".to_string()
                     } else if !url.ends_with("/key") {
-                        let hint = "run `gruntas whoami` to see what this key is allowed to do";
+                        let hint = "see what this key is allowed to do with gruntas whoami";
                         match err.fix() {
                             f if f.is_empty() => hint.into(),
-                            f => format!("{f} — {hint}"),
+                            f => format!("{f}. See what this key is allowed to do with gruntas whoami"),
                         }
                     } else {
                         err.fix()
@@ -700,7 +700,7 @@ impl Client {
             }
             return Ok((status, bytes));
         }
-        Err(fail("too_many_redirects", "gave up after 10 redirects — the registry is looping"))
+        Err(fail("too_many_redirects", "gave up after 10 redirects. The server is looping"))
     }
 
     /// Where a redirect off `from` may go: only a request that began on the API's
@@ -713,7 +713,7 @@ impl Client {
             return Err(fail(
                 "upload_redirected",
                 format!(
-                    "the upload target {} redirected to {} — a presigned URL is where the bytes belong, so this is not followed",
+                    "the upload target {} redirected to {}. A presigned URL is where the bytes belong, so this is not followed",
                     from_u.authority, next_u.authority
                 ),
             ));
@@ -722,7 +722,7 @@ impl Client {
             return Err(fail(
                 "untrusted_redirect",
                 format!(
-                    "the registry redirected a request from its own origin to {} — a request to the API's origin stays there",
+                    "the server redirected a request from its own origin to {}. A request to the API's origin stays there",
                     next_u.authority
                 ),
             ));
@@ -730,13 +730,13 @@ impl Client {
         if from_u.scheme == "https" && next_u.scheme != "https" {
             return Err(fail(
                 "insecure_redirect",
-                format!("the registry redirected from https to {} — refusing, the token would go in the clear", next_u.scheme),
+                format!("the server redirected from https to {}. Refused, because the token would go in the clear", next_u.scheme),
             ));
         }
         if hop >= 10 {
             return Err(fail(
                 "too_many_redirects",
-                format!("gave up after 10 redirects from {} — the registry is looping", from_u.authority),
+                format!("gave up after 10 redirects from {}. The server is looping", from_u.authority),
             ));
         }
         Ok(self.on_api_origin(&next_u).then_some(next))
@@ -763,13 +763,13 @@ impl Client {
             // The code stays the transport's, which callers read as "the
             // network", and the exit code with it; what is new is that a
             // retry could help, and that the words say what happened.
-            let who = if code == "network_unreachable" { "the registry" } else { "object storage" };
+            let who = if code == "network_unreachable" { "the server" } else { "object storage" };
             let quiet = spoken(self.limits.quiet);
             body.insert("detail".into(), json!(format!("{op} {url:?}: nothing arrived for {quiet}")));
             if code == "network_unreachable" {
                 body.insert("endpoint".into(), json!(url));
             }
-            body.insert("fix".into(), json!(format!("{who} stopped answering — nothing arrived for {quiet}, so the call was given up; try again, and check the network or any proxy in between if it persists")));
+            body.insert("fix".into(), json!(format!("{who} stopped answering. Nothing arrived for {quiet}, so the call was given up. Try again, and check the network or any proxy in between if it persists")));
             body.insert("stalled".into(), json!(true));
             body.insert("retryable".into(), json!(true));
             return Error { status: 0, body };
@@ -779,13 +779,13 @@ impl Client {
             body.insert("endpoint".into(), json!(url));
             body.insert(
                 "fix".into(),
-                json!(format!("cannot reach {} — check the network, or point GRUNTAS_API_URL at a reachable registry", self.base_url)),
+                json!(format!("cannot reach {}. Check the network, or point GRUNTAS_API_URL at a reachable server", self.base_url)),
             );
             body.insert("retryable".into(), json!(false));
         } else {
             body.insert(
                 "fix".into(),
-                json!("the registry issued an upload URL but the bytes could not be sent to it — check the network"),
+                json!("the server issued an upload URL but the bytes could not be sent to it. Check the network"),
             );
             body.insert("retryable".into(), json!(true));
         }
@@ -852,7 +852,7 @@ impl Client {
     /// request this process makes.
     fn put_once(&self, endpoint: &str, upload: Option<&Upload>, spec: &Spec) -> Result<(), Error> {
         let mut file = std::fs::File::open(&spec.path)
-            .map_err(|e| fail("file_unreadable", format!("cannot read `{}`: {}", spec.path, crate::spec::go_os_error("open", &spec.path, &e))))?;
+            .map_err(|e| fail("file_unreadable", format!("cannot read {}: {}", spec.path, crate::spec::go_os_error("open", &spec.path, &e))))?;
         let mut req = ureq::http::Request::builder().method("PUT").uri(endpoint);
         for (k, v) in upload.and_then(|u| u.headers.as_ref()).into_iter().flatten() {
             // Content-Length is signed too, and comes off the body's own size.
@@ -878,7 +878,7 @@ impl Client {
                 return Err(fail(
                     "upload_redirected",
                     format!(
-                        "the upload target {} redirected to {next} — a presigned URL is where the bytes belong, so this is not followed",
+                        "the upload target {} redirected to {next}. A presigned URL is where the bytes belong, so this is not followed",
                         parse(endpoint).map(|u| u.authority).unwrap_or_default()
                     ),
                 ));
@@ -897,7 +897,7 @@ impl Client {
         body.insert("detail".into(), json!(clip(String::from_utf8_lossy(&snippet).trim(), 300)));
         body.insert(
             "fix".into(),
-            json!("object storage refused the bytes — most often the file changed after it was measured, so it no longer matches the size and digest the URL was signed for"),
+            json!("object storage refused the bytes. Most often the file changed after it was measured, so it no longer matches the size and digest the URL was signed for"),
         );
         body.insert("retryable".into(), json!(status >= 500));
         Err(Error { status, body })
@@ -936,7 +936,7 @@ impl Client {
             }
             let mut body = BTreeMap::new();
             body.insert("error".into(), json!(if (300..400).contains(&status) { "upload_redirected" } else { "storage_rejected_upload" }));
-            body.insert("fix".into(), json!("object storage refused the chunk — declare it again for a fresh URL, and report it if it persists"));
+            body.insert("fix".into(), json!("object storage refused the chunk. Declare it again for a fresh URL, and report it if it persists"));
             body.insert("retryable".into(), json!(status >= 500));
             let e = Error { status, body };
             if !e.retryable() || attempt == MAX_ATTEMPTS {
@@ -969,7 +969,7 @@ impl Client {
         let mut res = self.agent.run(req).map_err(|e| self.transport("GET", endpoint, e, "storage_unreachable"))?;
         let status = res.status().as_u16();
         if status != 200 {
-            return Err(fail("storage_read_failed", format!("object storage answered {status} for a chunk the registry listed — list the chunks again, and report it if it persists")));
+            return Err(fail("storage_read_failed", format!("object storage answered {status} for a chunk the server listed. List the chunks again, and report it if it persists")));
         }
         let mut bytes = Vec::new();
         res.body_mut().as_reader().take(limit).read_to_end(&mut bytes).map_err(|e| {
@@ -991,13 +991,13 @@ impl Client {
         if u.scheme != "https" {
             return Err(fail(
                 "insecure_upload_url",
-                format!("the registry asked for a plaintext upload to {} — refusing to send the artifact over http", u.authority),
+                format!("the server asked for a plaintext upload to {}. The artifact is not sent over http", u.authority),
             ));
         }
         if internal_host(&u.host) {
             return Err(fail(
                 "untrusted_endpoint",
-                format!("the registry pointed the upload at {}, which is inside this machine or its network — refusing", u.authority),
+                format!("the server pointed the upload at {}, which is inside this machine or its network. Refused", u.authority),
             ));
         }
         Ok(raw.to_string())
@@ -1025,7 +1025,7 @@ fn unexpected_redirect(status: u16, endpoint: &str, location: &str) -> Error {
     body.insert("location".into(), json!(location));
     body.insert(
         "fix".into(),
-        json!("the server redirected this request — following it could carry the request past the origin checks, so it is not followed"),
+        json!("the server redirected this request. Following it could carry the request past the origin checks, so it is not followed"),
     );
     body.insert("retryable".into(), json!(false));
     Error { status, body }
@@ -1036,8 +1036,8 @@ fn unexpected_redirect(status: u16, endpoint: &str, location: &str) -> Error {
 /// registry may have acted on it, so "try again" is not the advice.
 fn sent_once(mut e: Error) -> Error {
     let fix = e.fix();
-    let said = fix.split_once("; try again").map_or(fix.as_str(), |(said, _)| said);
-    e.body.insert("fix".into(), json!(format!("{said}; it may have been acted on, so it was not sent again — check the network or any proxy in between")));
+    let said = fix.split_once(". Try again").map_or(fix.as_str(), |(said, _)| said);
+    e.body.insert("fix".into(), json!(format!("{said}. It may have been acted on, so it was not sent again. Check the network or any proxy in between")));
     e.body.insert("retryable".into(), json!(false));
     e
 }
@@ -1051,7 +1051,7 @@ fn malformed(status: u16, fix: &str) -> Error {
 fn malformed_success(status: u16) -> Error {
     let mut e = malformed(
         status,
-        "the registry answered with a success status and a body this client could not read — check GRUNTAS_API_URL points at the API host, not the website",
+        "the server answered with a success status and a body this client could not read. Check GRUNTAS_API_URL points at the API host, not the website",
     );
     e.body.remove("retryable");
     e
@@ -1105,64 +1105,64 @@ fn response_error(status: u16, payload: &[u8], retry_after: &str) -> Error {
 /// The registry's codes turned into the next thing to do.
 fn fix_for(code: &str, status: u16) -> String {
     match code {
-        "unauthorized" => "the registry rejected the key — check GRUNTAS_TOKEN, or run `gruntas login --token krowk_sk_...`",
-        "run_needs_key" => "attaching an upload to a run needs an API key — authenticate, or upload without --run",
-        "upload_missing" => "the bytes had not landed when the upload was finalized — retry the upload",
-        "checksum_mismatch" => "the file changed while it was being uploaded — retry the upload",
-        "empty_upload" => "what arrived held no bytes — check the file is not being written while it is uploaded",
+        "unauthorized" => "the server rejected the key. Check GRUNTAS_TOKEN, or sign in again with gruntas login --token krowk_sk_...",
+        "run_needs_key" => "attaching an upload to a run needs an API key. Sign in, or upload without --run",
+        "upload_missing" => "the bytes had not landed when the upload was finalized. Retry the upload",
+        "checksum_mismatch" => "the file changed while it was being uploaded. Retry the upload",
+        "empty_upload" => "what arrived held no bytes. Check the file is not being written while it is uploaded",
         "already_finalized" => {
-            "this artifact's bytes are already stored and a link cannot be pointed at new ones — push again for a new artifact, which is a new link"
+            "this artifact's bytes are already stored and a link cannot be pointed at new ones. Push again for a new artifact, which is a new link"
         }
         "expired" => {
-            "this artifact was anonymous and has passed its expiry — upload it again, and claim it with a key: a Pro workspace keeps it, a free one gets another 24 hours"
+            "this artifact was anonymous and has passed its expiry. Upload it again, and claim it with a key: a Pro workspace keeps it, a free one gets another 24 hours"
         }
-        "taken_down" => "this artifact was taken down and its bytes are gone for good — upload it again if the link is still needed",
-        "storage_unavailable" => "object storage is temporarily unreachable — retry shortly",
+        "taken_down" => "this artifact was taken down and its bytes are gone for good. Upload it again if the link is still needed",
+        "storage_unavailable" => "object storage is unreachable for now. Retry shortly",
         "not_found" => {
-            "no such artifact or run in this workspace — check the slug, and that the key matches the workspace it was uploaded to"
+            "no such artifact or run in this workspace. Check the slug, and that the key matches the workspace it was uploaded to"
         }
         "no_such_endpoint" => {
-            "the registry has no such endpoint — check GRUNTAS_API_URL names the API host and version, and that the method is the one this call uses"
+            "the server has no such endpoint. Check GRUNTAS_API_URL names the API host and version, and that the method is the one this call uses"
         }
         "parameter_missing" | "invalid" | "bad_request" => "",
         // Sync's refusals (R-SYNC-1, R-SYNC-2). Everything local keeps
         // working without an account; what the free plan does not get is
         // sessions leaving the machine.
         "sync_requires_paid_plan" => {
-            "syncing sessions between devices needs a paid plan — run `gruntas billing` to choose one for this workspace; everything else gruntas does keeps working locally without it"
+            "syncing sessions between machines needs a paid plan. Everything else gruntas does keeps working locally without it. Choose a plan for this workspace with gruntas billing"
         }
         // Never "join with the id in this error": a hostile registry could
         // name a key it holds, and joining with it would hand it every
         // session this machine syncs. The id to trust is on a machine the
         // person already syncs from.
         "account_key_mismatch" => {
-            "the registry says this workspace syncs under another account key — if this key came from `gruntas sync recover`, a word of the phrase is wrong: run it again with the right one. Compare with `gruntas machines` on a machine you already sync from, never with an id in an error message; if you have no such machine, do not join this workspace, and its owner can reset sync in the dashboard's settings"
+            "the server says this workspace syncs under another account key. If this key came from gruntas sync recover, a word of the phrase is wrong, so run it again with the right one. Compare with gruntas machines on a machine you already sync from, never with an id in an error message. If you have no such machine, do not join this workspace. Its owner can reset sync in the dashboard's settings"
         }
         // Never "write the next index": a gap is a log no reader gets past.
-        "chunk_exists" => "this session already has that chunk, and its log is append-only — list the session's chunks and continue from the last ready index + 1, chained onto that chunk",
-        "chunk_limit_reached" => "this session's log holds as many chunks as one may — start a new session",
-        "session_limit_reached" => "this workspace holds as many synced sessions as one may — report it if you need more",
-        "approval_expired" => "the new device's request lapsed before it was approved — run `gruntas` on the new machine again",
-        "already_approved" => "this device has already been approved — run `gruntas` on it to collect its key, if it has not",
+        "chunk_exists" => "this session already has that chunk, and its log is append-only. List the session's chunks and continue from the last ready index + 1, linked onto that chunk",
+        "chunk_limit_reached" => "this session's log holds as many chunks as one may. Start a new session",
+        "session_limit_reached" => "this workspace holds as many synced sessions as one may. Report it if you need more",
+        "approval_expired" => "the new machine's request lapsed before it was approved. Run gruntas on the new machine again",
+        "already_approved" => "this machine has already been approved. If it has not collected its key yet, run gruntas on it",
         // Registering the same device key again is refused until the owner
         // resets sync, which clears the slate for every device it revoked;
         // `recover` alone keeps the revoked key and cannot help.
-        "device_revoked" => "this device was revoked or removed from your device list — pair it again by running `gruntas` on it, then `gruntas machines add` on a device on the list",
-        "lease_held" => "another device holds this session's lease — send it commands through that device, or wait for the lease to lapse",
-        "lease_stale" => "this device does not hold the session's lease — another device took it, it lapsed, or the token is not the holder's; acquire it again before writing",
-        "key_has_no_device" => "this key speaks for no device yet — set sync up on this machine first by running `gruntas` here (or `gruntas sync recover`)",
-        "signature_stale" => "the request was signed more than 5 minutes from the registry's clock — check this machine's clock",
-        "too_many_requests" => "the registry is limiting these calls for a moment — wait out its Retry-After (about a minute) and try again",
-        "device_mismatch" => "the request is signed by a device other than the one it names or the one this key speaks for — a device acts only for itself: use this machine's own key (unset a GRUNTAS_TOKEN copied from another machine, or run `gruntas login` here)",
+        "device_revoked" => "this machine was revoked or removed from your list of machines. Add it again by running gruntas on it, then gruntas machines add on a machine on the list",
+        "lease_held" => "another machine holds this session's lease. Send it commands through that machine, or wait for the lease to lapse",
+        "lease_stale" => "this machine does not hold the session's lease. Another machine took it, it lapsed, or the token is not the holder's. Acquire it again before writing",
+        "key_has_no_device" => "this key speaks for no machine yet. Set sync up on this machine first by running gruntas here, or gruntas sync recover",
+        "signature_stale" => "the request was signed more than 5 minutes from the server's clock. Check this machine's clock",
+        "too_many_requests" => "the server is limiting these calls for a moment. Wait out its Retry-After (about a minute) and try again",
+        "device_mismatch" => "the request is signed by a machine other than the one it names or the one this key speaks for. A machine acts only for itself, so use this machine's own key: unset a GRUNTAS_TOKEN copied from another machine, or sign in here with gruntas login",
         "method_not_allowed" => {
-            "the registry does not answer that HTTP method — read the Allow header on this response, if it carries one, for the methods it does"
+            "the server does not answer that HTTP method. Read the Allow header on this response, if it carries one, for the methods it does"
         }
-        "not_acceptable" => "the registry answers JSON only — send `application/json` in Accept and Content-Type, or send neither",
-        "internal_server_error" => "the registry failed on its side — retry, and report it if it persists",
-        "unexpected_error" => "the registry refused this in a way it has no specific code for — check the status, and report it if it persists",
-        _ if status >= 500 => "the registry failed on its side — retry, and report it if it persists",
+        "not_acceptable" => "the server answers JSON only. Send application/json in Accept and Content-Type, or send neither",
+        "internal_server_error" => "the server failed on its side. Retry, and report it if it persists",
+        "unexpected_error" => "the server refused this in a way it has no specific code for. Check the status, and report it if it persists",
+        _ if status >= 500 => "the server failed on its side. Retry, and report it if it persists",
         _ if status == 404 => {
-            "the registry has no such endpoint — check GRUNTAS_API_URL names the API host and version, since it routes by hostname and the wrong host answers 404"
+            "the server has no such endpoint. Check GRUNTAS_API_URL names the API host and version, since it routes by hostname and the wrong host answers 404"
         }
         _ => "",
     }
@@ -2230,13 +2230,13 @@ mod boundary {
         assert_eq!((e.code().as_str(), e.status, e.retryable(), e.body.get("stalled")), ("network_unreachable", 0, false, Some(&json!(true))));
         assert_eq!(
             e.fix(),
-            "the registry stopped answering — nothing arrived for 300 ms, so the call was given up; it may have been acted on, so it was not sent again — check the network or any proxy in between"
+            "the server stopped answering. Nothing arrived for 300 ms, so the call was given up. It may have been acted on, so it was not sent again. Check the network or any proxy in between"
         );
         // A body that goes quiet part way is the same stall, not a body
         // this client could not read.
         let (port, _) = scripted(vec![Act::Part("HTTP/1.1 200 OK\r\nContent-Length: 40\r\n\r\n{\"slug\":".into())]);
         let e = hushed(port, "").show_run("run_x").unwrap_err();
-        assert!(e.fix().starts_with("the registry stopped answering"), "{e:?}");
+        assert!(e.fix().starts_with("the server stopped answering"), "{e:?}");
     }
 
     /// R-REG-1: an upload the far end stopped taking is a stall too, and a

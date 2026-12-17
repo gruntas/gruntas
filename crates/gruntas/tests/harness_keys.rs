@@ -228,7 +228,7 @@ fn r_cred_1_a_var_and_a_command_reference_resolve_and_one_that_fails_has_no_fall
     let asked = b.logged("env ANTHROPIC_AUTH_TOKEN=");
     let row = b.row("anthropic", &env);
     assert_eq!(row["state"], "unknown", "{row}");
-    assert!(row["reason"].as_str().unwrap().contains("`fake-pass …`, which stopped"), "{row}");
+    assert!(row["reason"].as_str().unwrap().contains("\"fake-pass …\", which stopped"), "{row}");
     let failed = b.gruntas(&["-p", "hi", "--trust", "--model", "anthropic/claude-sonnet-4-6"], &env);
     assert_eq!(failed.status.code(), Some(3), "{}", printed(&failed));
     assert!(printed(&failed).contains("does not fall back to $ANTHROPIC_API_KEY"), "{}", printed(&failed));

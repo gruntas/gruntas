@@ -4,9 +4,9 @@ stderr:
   "ok": false,
   "error": {
     "error": "bad_flag",
-    "fix": "--on cluster: names no cluster: cluster:<name> or cluster:<workspace>/<name>, e.g. cluster:default — gruntas cluster lists yours",
+    "fix": "--on cluster: names no cluster: cluster:<name> or cluster:<workspace>/<name>, e.g. cluster:default. gruntas cluster lists yours",
     "fix_command": null,
-    "message": "--on cluster: names no cluster: cluster:<name> or cluster:<workspace>/<name>, e.g. cluster:default — gruntas cluster lists yours",
+    "message": "--on cluster: names no cluster: cluster:<name> or cluster:<workspace>/<name>, e.g. cluster:default. gruntas cluster lists yours",
     "question": null,
     "retryable": false
   }
@@ -19,9 +19,9 @@ stderr:
   "ok": false,
   "error": {
     "error": "bad_flag",
-    "fix": "--on cluster:acme/ names no cluster: cluster:<name> or cluster:<workspace>/<name>, e.g. cluster:default — gruntas cluster lists yours",
+    "fix": "--on cluster:acme/ names no cluster: cluster:<name> or cluster:<workspace>/<name>, e.g. cluster:default. gruntas cluster lists yours",
     "fix_command": null,
-    "message": "--on cluster:acme/ names no cluster: cluster:<name> or cluster:<workspace>/<name>, e.g. cluster:default — gruntas cluster lists yours",
+    "message": "--on cluster:acme/ names no cluster: cluster:<name> or cluster:<workspace>/<name>, e.g. cluster:default. gruntas cluster lists yours",
     "question": null,
     "retryable": false
   }
@@ -49,9 +49,9 @@ stderr:
   "ok": false,
   "error": {
     "error": "bad_flag",
-    "fix": "`--strict` is only a flag of `gruntas -p --on`",
+    "fix": "--strict is only a flag of gruntas -p --on",
     "fix_command": null,
-    "message": "`--strict` is only a flag of `gruntas -p --on`",
+    "message": "--strict is only a flag of gruntas -p --on",
     "question": null,
     "retryable": false
   }

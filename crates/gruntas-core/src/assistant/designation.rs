@@ -153,8 +153,8 @@ impl DesignationRefusal {
 impl std::fmt::Display for DesignationRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            DesignationRefusal::AlreadyOn { device } => write!(f, "the assistant is on device {device}: renew it with `gruntas assistant on --host <that machine>`, or move it with `gruntas assistant move <machine>`"),
-            DesignationRefusal::Off => f.write_str("the assistant is off: `gruntas assistant on` turns it on"),
+            DesignationRefusal::AlreadyOn { device } => write!(f, "the assistant is on machine {device}. Renew it with gruntas assistant on --host <that machine>, or move it with gruntas assistant move <machine>"),
+            DesignationRefusal::Off => f.write_str("the assistant is off. Turn it on with gruntas assistant on"),
             DesignationRefusal::AlreadyThere => f.write_str("the assistant is on that machine already"),
             DesignationRefusal::TooMany { machines } => write!(f, "the assistant reaches at most {MAX_REACH} machines, not {machines}"),
             DesignationRefusal::BadBrief(t) => write!(f, "{:?} is not a brief time: give it as HH:MM, 24-hour", t.escape_debug().to_string()),

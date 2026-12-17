@@ -303,7 +303,7 @@ mod pj02 {
         // It runs: registered, its status kept, under `unresolved`.
         d.status_project("s1", Some(project::UNRESOLVED));
         let why = d.list("s1", "work").unwrap_err();
-        assert!(why.contains("pick one: gruntas project remote <name>"), "{why}");
+        assert!(why.contains("Pick one with gruntas project remote <name>"), "{why}");
         // The session start shows the fix (the hook's warning).
         let warning = gruntas_harness::hook::unresolved_warning(PluginHarness::Claude, Some(repo.to_str().unwrap())).unwrap();
         assert!(warning.contains("gruntas project remote <name>"), "{warning}");
@@ -586,7 +586,7 @@ mod pj03 {
             // (5) whole trailing path segments; several are an error.
             ("trip1/gruntas-cloud", "gruntas-cloud (github.com/trip1/gruntas-cloud)"),
             ("TRIP1/WEBSITE", "web (github.com/trip1/web)"),
-            ("api", "\"api\" matches two projects: acme-api (github.com/acme/api), payments-api (gitlab.com/acme/payments/api) — name one"),
+            ("api", "\"api\" matches two projects: acme-api (github.com/acme/api), payments-api (gitlab.com/acme/payments/api). Name one"),
             // (6) otherwise an error naming close matches, never a pick by
             // prefix or substring.
             ("grunt", "No project \"grunt\". Did you mean: gruntas (github.com/trip1/gruntas), gruntas-cloud (github.com/trip1/gruntas-cloud)? All: gruntas projects"),
@@ -628,7 +628,7 @@ mod pj03 {
         let catalog = projects::catalog(&dir, None, &s.resolver(), Vec::new());
         let second_one = catalog.of(&b.origin).unwrap().clone();
         let refused = projects::set_alias(&dir, None, &second_one, &catalog, &catalog::alias_typed("App").unwrap()).unwrap_err();
-        assert_eq!(refused, "The alias app is taken by app (github.com/acme/app) — pick another: gruntas project alias <name>");
+        assert_eq!(refused, "The alias app is taken by app (github.com/acme/app). Pick another: gruntas project alias <name>");
         // A free one is taken, and kept.
         projects::set_alias(&dir, None, &second_one, &catalog, "app2").unwrap();
         assert_eq!(projects::catalog(&dir, None, &s.resolver(), Vec::new()).name("app2", None).unwrap().origin, "github.com/trip1/app");
@@ -902,8 +902,8 @@ mod pj04 {
         assert!(text[2] == "           as last reported: alpha just now · bravo just now" || text[2] == "           as last reported: bravo just now · alpha just now", "{text:#?}");
         assert!(text.contains(&"  alpha   ◌ unknown   Shaping the projects spec · as last reported just now".to_string()), "{text:#?}");
         assert!(text.contains(&"  bravo   ○ waiting   Fix the flaky login test · as last reported just now".to_string()), "{text:#?}");
-        assert!(text.contains(&"Lists      release-train   1/3 · 1 blocked: PJ04 — waiting on PJ02".to_string()), "{text:#?}");
-        assert!(text.contains(&"Decisions  1 open: \"Merge order for the train?\" on release-train — gruntas decide 3f000000-0000-4000-8000-000000000001 <option>".to_string()), "{text:#?}");
+        assert!(text.contains(&"Lists      release-train   1/3 · 1 blocked: PJ04 (waiting on PJ02)".to_string()), "{text:#?}");
+        assert!(text.contains(&"Decisions  1 open: \"Merge order for the train?\" on release-train. Answer it with gruntas decide 3f000000-0000-4000-8000-000000000001 <option>".to_string()), "{text:#?}");
         assert_eq!(page.activity.sessions.iter().filter(|s| s.as_last_reported.is_some()).count(), 2, "each machine's line marked with when it last reported");
     }
 }
@@ -1283,7 +1283,7 @@ mod pj07 {
         let app = Known::implicit("github.com/acme/app", "app".into());
         let catalog = projects::catalog(&desk_dir, Some(&desk), &s.resolver(), vec![app.origin.clone()]);
         let refused = projects::add_repo(&desk_dir, Some(&desk), &app, &catalog, API).unwrap_err();
-        assert_eq!(refused, "This repo is part of web (github.com/acme/web) — split it out first, in this repo: gruntas project remove-repo");
+        assert_eq!(refused, "This repo is part of web (github.com/acme/web). Split it out first, in this repo: gruntas project remove-repo");
 
         // In api: gruntas project remove-repo.
         let (record, _) = projects::remove_repo(&desk_dir, Some(&desk), API).unwrap();
@@ -1342,9 +1342,9 @@ mod pj07 {
         };
         let (found, catalog) = read(&desk_dir, &desk);
         let lines: Vec<String> = found.iter().map(|x| x.line(false)).collect();
-        assert_eq!(lines, ["api looks like part of web — in that repo: gruntas project add-repo web · not this one, in web: gruntas project ignore github.com/acme/api"]);
+        assert_eq!(lines, ["api looks like part of web. In that repo: gruntas project add-repo web · not this one, in web: gruntas project ignore github.com/acme/api"]);
         let page: Vec<String> = suggestions::of(&found, catalog.of(WEB).unwrap()).iter().map(|x| x.line(true)).collect();
-        assert_eq!(page, ["api looks like part of this project — in that repo: gruntas project add-repo web · not this one: gruntas project ignore github.com/acme/api"]);
+        assert_eq!(page, ["api looks like part of this project. In that repo: gruntas project add-repo web · not this one: gruntas project ignore github.com/acme/api"]);
 
         // In web: gruntas project ignore github.com/acme/api.
         projects::ignore(&desk_dir, Some(&desk), catalog.of(WEB).unwrap(), API).unwrap();
@@ -1945,7 +1945,7 @@ mod pj09 {
         let refused = w.maya.share(&w.ws, 1, WEB).unwrap_err();
         assert_eq!(refused.code, "upgrade");
         assert_eq!(refused.message, share::upgrade_line(NAME));
-        assert_eq!(refused.message, "Acme is on Free, which shares one project — share more on Pro: gruntas billing");
+        assert_eq!(refused.message, "Acme is on Free, which shares one project. Share more on Pro: gruntas billing");
         assert_eq!(w.maya.workspace(&w.ws, 0).projects().len(), 1, "nothing more was signed");
         // The registry holds the gate itself, for a client that skips it.
         let mw = w.maya.workspace(&w.ws, 0);
@@ -2162,10 +2162,10 @@ mod pj10 {
         assert!(laptop.scoped.is_empty() && laptop.find(APP).is_none());
         laptop.mirror(&session(&w.dana.devices[0], APP, "0190f3c2-0000-7000-8000-000000000002")).unwrap();
         let home = &w.dana.devices[0].home;
-        assert_eq!(share::take_notices(home), vec!["Acme has a project for this repo; you can't see it yet — ask an admin to add you to the cluster design".to_owned()]);
+        assert_eq!(share::take_notices(home), vec!["Acme has a project for this repo, but you can't see it yet. Ask an admin to add you to the cluster design".to_owned()]);
         laptop.mirror(&session(&w.dana.devices[0], APP, "0190f3c2-0000-7000-8000-000000000002")).unwrap();
         assert!(share::take_notices(home).is_empty(), "once");
-        assert_eq!(share::hint_line(NAME, None), "Acme has a project for this repo; you can't see it yet — ask an admin");
+        assert_eq!(share::hint_line(NAME, None), "Acme has a project for this repo, but you can't see it yet. Ask an admin");
         let v = ms.view().unwrap();
         assert_eq!(v.status.len(), 1, "Dana's line was never published");
         // Below Business, restricting is refused with the upgrade line,
@@ -2173,7 +2173,7 @@ mod pj10 {
         let pro = world("outside-pro", "");
         pro.maya.share(&pro.ws, 0, APP).unwrap();
         let r = share::restrict(&pro.maya.me(0), &pro.maya.devices[0].device, &pro.ws, NAME, APP, "design", T + 200).unwrap_err();
-        assert_eq!((r.code, r.message.as_str()), ("upgrade", "Restricting a project to a cluster is on Business — Acme's projects stay open to everyone in it: gruntas billing"));
+        assert_eq!((r.code, r.message.as_str()), ("upgrade", "Restricting a project to a cluster is on Business. Acme's projects stay open to everyone in it: gruntas billing"));
         assert!(pro.maya.workspace(&pro.ws, 0).find(APP).unwrap().restricted.is_none());
     }
 
@@ -3036,7 +3036,7 @@ mod pj11 {
         let laptop = scopes(w, &w.dana, 0, T + 410);
         laptop.mirror(&session(&w.dana.devices[0], APP, "0190f3c2-0000-7000-8000-0000000000d2")).unwrap();
         laptop.mirror(&session(&w.dana.devices[0], APP, "0190f3c2-0000-7000-8000-0000000000d2")).unwrap();
-        assert_eq!(share::take_notices(home), ["Acme has a project for this repo; you can't see it yet — ask an admin to add you to the cluster design"]);
+        assert_eq!(share::take_notices(home), ["Acme has a project for this repo, but you can't see it yet. Ask an admin to add you to the cluster design"]);
         assert!(scopes(w, &w.dana, 1, T + 411).find(APP).is_none());
         assert!(dana_rig.lists(None).unwrap().iter().any(|h| h.record.list.key == "fix"), "her work stays personal meanwhile");
         admin(w, Change::ClusterAdd("design".into(), w.dana.chain.root()), T + 500);

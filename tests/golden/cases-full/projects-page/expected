@@ -3,10 +3,10 @@ stdout:
 gruntas  github.com/trip1/gruntas  only you
 Activity   ▁▁▁▁▁▁▁  last 7 days · no activity recorded
   no agents working on it now
-Lists      docs            1/2 · 1 blocked: D2 — waiting on the shared key's review
-           release-train   2/5 · 1 blocked: PJ04 — waiting on PJ03
-Decisions  1 open: "Merge order for the train?" on release-train — gruntas decide <uuid_1> <option>
-Only this machine was read: sync isn't set up here — run gruntas to set it up
+Lists      docs            1/2 · 1 blocked: D2 (waiting on the shared key's review)
+           release-train   2/5 · 1 blocked: PJ04 (waiting on PJ03)
+Decisions  1 open: "Merge order for the train?" on release-train. Answer it with gruntas decide <uuid_1> <option>
+Only this machine was read: sync isn't set up here. Run gruntas to set it up
 exit: 0
 
 $ gruntas project trip1/gruntas --json --jq '.data | {alias, origin, readers, lists: (.lists | map({key, done, total, blocked, blockedTasks})), decisions}'
@@ -33,6 +33,9 @@ exit: 1
 
 $ gruntas project gruntas extra --format human
 stderr:
-✗ `gruntas project` takes one project, and got `gruntas extra` — e.g. gruntas project gruntas
+✗ gruntas project takes one project, and got "gruntas extra"
+
+→ Like this:
+    gruntas project gruntas
 exit: 1
 

@@ -73,7 +73,7 @@ pub(super) fn set_aside(home: &Path) -> Result<Option<Old>, Error> {
 /// live ones stay until the new ones replace them.
 pub(super) fn copy_aside(home: &Path) -> Result<(), Error> {
     let dir = aside_dir(home);
-    let failed = |e: std::io::Error| fail("sync_setup_failed", format!("the old device list could not be set aside in {}: {e} — nothing was changed", dir.display()));
+    let failed = |e: std::io::Error| fail("sync_setup_failed", format!("the old device list could not be set aside in {}: {e}. Nothing was changed", dir.display()));
     std::fs::create_dir_all(&dir).map_err(failed)?;
     for name in [Slot::UserKeys.file_name(), Slot::DeviceList.file_name()] {
         let from = home.join(name);

@@ -152,9 +152,9 @@ impl Suggestion {
     /// spec's Screens), else naming the project.
     pub fn line(&self, of_this: bool) -> String {
         match of_this {
-            true => format!("{} looks like part of this project — in that repo: gruntas project add-repo {} · not this one: gruntas project ignore {}", self.repo_alias, self.alias, self.repo),
+            true => format!("{} looks like part of this project. In that repo: gruntas project add-repo {} · not this one: gruntas project ignore {}", self.repo_alias, self.alias, self.repo),
             // On the overview, where to say no is named too.
-            false => format!("{} looks like part of {} — in that repo: gruntas project add-repo {} · not this one, in {}: gruntas project ignore {}", self.repo_alias, self.alias, self.alias, self.alias, self.repo),
+            false => format!("{} looks like part of {}. In that repo: gruntas project add-repo {} · not this one, in {}: gruntas project ignore {}", self.repo_alias, self.alias, self.alias, self.alias, self.repo),
         }
     }
 }
@@ -333,8 +333,8 @@ mod tests {
         let catalog = Catalog::new([], [app.to_string(), api.to_string(), web.to_string()]);
         let s = suggestions(&catalog, &[], vec![pair(app, api), pair(api, app), pair(app, "local:abc")]);
         assert_eq!(s.len(), 1, "{s:?}");
-        assert_eq!(s[0].line(true), "api looks like part of this project — in that repo: gruntas project add-repo app · not this one: gruntas project ignore github.com/acme/api");
-        assert_eq!(s[0].line(false), "api looks like part of app — in that repo: gruntas project add-repo app · not this one, in app: gruntas project ignore github.com/acme/api");
+        assert_eq!(s[0].line(true), "api looks like part of this project. In that repo: gruntas project add-repo app · not this one: gruntas project ignore github.com/acme/api");
+        assert_eq!(s[0].line(false), "api looks like part of app. In that repo: gruntas project add-repo app · not this one, in app: gruntas project ignore github.com/acme/api");
 
         // Grouped: nothing to suggest.
         let grouped = [kept(&[&[app], &[api]], &[])];

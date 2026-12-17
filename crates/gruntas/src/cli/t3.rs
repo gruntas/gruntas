@@ -18,7 +18,11 @@ const DIR: &str = "t3";
 
 /// A script's second line: what tells a script `gruntas t3` wrote, which it
 /// may rewrite or remove, from anything else in its directory.
-const MARK: &str = "# Written by `gruntas t3` for T3 Code; rerun it to update. Edits are overwritten.";
+const MARK: &str = "# Written by gruntas t3 for T3 Code. Rerun it to update, as edits are overwritten.";
+
+/// The line before MARK said it in these words: a script written then is
+/// gruntas's too.
+const OLD_MARK: &str = "# Written by \u{60}gruntas t3\u{60} for T3 Code; rerun it to update. Edits are overwritten.";
 
 /// One account's T3 Code instance.
 struct Launcher {
@@ -40,19 +44,19 @@ pub(super) fn t3(ctx: &mut Ctx) -> Result<(), Error> {
     let dir = gruntas_api::home::dir(ctx.io.env)?.join(DIR);
     // Written into and removed from as gruntas's own: never through a link.
     if std::fs::symlink_metadata(&dir).is_ok_and(|m| !m.is_dir()) {
-        return Err(fail("write_failed", format!("{} is not a directory, so gruntas cannot keep T3 Code's launchers there — move it aside", dir.display())));
+        return Err(fail("write_failed", format!("{} is not a directory, so gruntas cannot keep T3 Code's launchers there. Move it aside", dir.display())));
     }
     let gruntas = gruntas_path(ctx.io.env)?;
     let (reached, unreached) = accounts(&registry);
     for name in &unreached {
-        ctx.warn(&format!("no launcher for {name:?}, which `gruntas run --account` cannot name — rename it with `gruntas providers rename`"));
+        ctx.warn(&format!("no launcher for {name:?}, which gruntas run --account cannot name. Rename it with gruntas providers rename"));
     }
     let mut launchers = Vec::new();
     // Its launcher kept as it is: an account gruntas cannot give one now.
     let mut kept = Vec::new();
     for (account, short, harness) in reached {
         let Some(home) = registry.instances[&account].backend.as_ref().and_then(|b| b.home.clone()) else {
-            ctx.warn(&format!("no config home for {account} to give T3 Code — set HOME — so its launcher is left as it was"));
+            ctx.warn(&format!("no config home for {account} to give T3 Code, so its launcher is left as it was. Set HOME"));
             kept.push(dir.join(account.replace(':', "-")));
             continue;
         };
@@ -76,7 +80,7 @@ pub(super) fn t3(ctx: &mut Ctx) -> Result<(), Error> {
             .map(|l| json!({ "account": l.account, "harness": l.harness.name(), "name": l.name, "binaryPath": l.script, "homePath": l.home, "written": l.written }))
             .collect();
         let summary = match launchers.len() {
-            0 if none => "No Claude Code or Codex account is connected — connect one with `gruntas connect`".to_string(),
+            0 if none => "No Claude Code or Codex account is connected. Connect one with gruntas connect".to_string(),
             0 => "No T3 Code launcher could be written: the warnings say why".to_string(),
             n => format!("{n} T3 Code instance{} to add", if n == 1 { "" } else { "s" }),
         };
@@ -86,7 +90,7 @@ pub(super) fn t3(ctx: &mut Ctx) -> Result<(), Error> {
     if launchers.is_empty() && !none {
         let _ = writeln!(out, "No T3 Code launcher could be written: the warnings above say why.");
     } else if launchers.is_empty() {
-        let _ = writeln!(out, "No Claude Code or Codex account is connected, so T3 Code has nothing to run through gruntas. Connect one with `gruntas connect`, then run `gruntas t3` again.");
+        let _ = writeln!(out, "No Claude Code or Codex account is connected, so T3 Code has nothing to run through gruntas. Connect one with gruntas connect, then run gruntas t3 again.");
     } else {
         let _ = writeln!(out, "In T3 Code, add one instance per account:");
         for l in &launchers {
@@ -196,7 +200,7 @@ fn remove_stale(dir: &Path, keep: &[&Path]) -> std::io::Result<Vec<PathBuf>> {
         let path = entry.path();
         // A dot file is another run's script on its way in (`write`).
         let hidden = entry.file_name().to_string_lossy().starts_with('.');
-        let ours = !hidden && entry.file_type().is_ok_and(|t| t.is_file()) && std::fs::read_to_string(&path).is_ok_and(|s| s.lines().nth(1) == Some(MARK));
+        let ours = !hidden && entry.file_type().is_ok_and(|t| t.is_file()) && std::fs::read_to_string(&path).is_ok_and(|s| s.lines().nth(1).is_some_and(|l| l == MARK || l == OLD_MARK));
         if ours && !keep.contains(&path.as_path()) {
             std::fs::remove_file(&path)?;
             removed.push(path);

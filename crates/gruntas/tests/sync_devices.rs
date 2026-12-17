@@ -67,7 +67,7 @@ fn r_sync_14_a_service_key_is_refused_with_a_fix_and_free_is_admitted() {
     let api = format!("{}/v1", registry.url());
 
     let refused = gruntas_api::Client::new(&api, "krowk_sk_service_workspace").device_list_all().unwrap_err();
-    assert!(refused.code() == "sync_requires_paid_plan" && refused.fix().contains("`gruntas billing`"), "{refused:?}");
+    assert!(refused.code() == "sync_requires_paid_plan" && refused.fix().contains("with gruntas billing"), "{refused:?}");
 
     let free = gruntas_api::Client::new(&api, "krowk_sk_free_workspace").device_list_all();
     assert!(free.as_ref().err().is_none_or(|e| e.code() != "sync_requires_paid_plan"), "{free:?}");
@@ -105,7 +105,7 @@ fn r_sync_2_a_stale_lease_holders_write_is_refused() {
 
     let stale = client.put_sync_session(&uuid(&id), &wrapped, None, Some(&e2e::hex(&e2e::seal_session_index(&key, &id, b"two"))), Some(&held.token)).unwrap_err();
     assert_eq!(stale.code(), "lease_stale");
-    assert!(stale.fix().contains("acquire it again"), "{:?}", stale.body);
+    assert!(stale.fix().contains("Acquire it again"), "{:?}", stale.body);
     cb.put_sync_session(&uuid(&id), &wrapped, None, Some(&e2e::hex(&e2e::seal_session_index(&key, &id, b"two"))), Some(&moved.token)).unwrap();
     // A write that names no index leaves it as it was.
     cb.put_sync_session(&uuid(&id), &wrapped, None, None, Some(&moved.token)).unwrap();
@@ -151,7 +151,7 @@ fn r_sync_2_a_chunk_with_a_stale_or_missing_lease_token_is_refused() {
     for token in [held.token.as_str(), ""] {
         let e = cb.put_chunk(&uuid(&id), 0, &sealed, token).unwrap_err();
         assert_eq!(e.code(), "lease_stale", "{:?}", e.body);
-        assert!(e.fix().contains("acquire it again"), "{:?}", e.body);
+        assert!(e.fix().contains("Acquire it again"), "{:?}", e.body);
     }
     assert!(client.list_chunks(&uuid(&id), None, 50).unwrap().chunks.is_empty());
 

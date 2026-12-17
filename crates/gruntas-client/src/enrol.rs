@@ -113,7 +113,7 @@ pub fn join(side: &JoinSide<'_>, input: &mut dyn BufRead, output: &mut dyn Write
     // one never overwrites keys it did not make. With a sign-in, it is a
     // re-run's (R-ONB-27), held to A's person below.
     if side.signed_in.is_none() && store.user_keys()?.is_some() {
-        return Err(Failed("this machine already holds a user key — it is set up already".into()));
+        return Err(Failed("this machine already holds a user key, so it is set up already".into()));
     }
     let state = if side.signed_in.is_some() { "signed_in" } else { "new" };
     let me = NewDevice { kind: Kind::Device, device: device.public(), signing: signing.public(), name: side.name.clone(), os: side.os.clone() };
@@ -129,7 +129,7 @@ pub fn join(side: &JoinSide<'_>, input: &mut dyn BufRead, output: &mut dyn Write
             let key = keyed.verify_key()?;
             if key.user_id != accepted.user_id {
                 let account = [key.name.as_str(), key.workspace_name.as_str(), key.user_id.as_str()].into_iter().find(|s| !s.is_empty()).unwrap_or("another person");
-                return Err(Failed(format!("this machine is signed in to another account ({}) — sign it out there with `gruntas logout`, then try again", printable(account))));
+                return Err(Failed(format!("this machine is signed in to another account ({}). Sign it out there with gruntas logout, then try again", printable(account))));
             }
             Some(keyed)
         }
@@ -163,7 +163,7 @@ pub fn join(side: &JoinSide<'_>, input: &mut dyn BufRead, output: &mut dyn Write
     // Checked again before anything is kept: another gruntas run here may
     // have keyed this machine while it waited, and those keys stay.
     if store.user_keys()?.is_some() {
-        return Err(Failed("this machine was given a user key while it waited — it is set up already".into()));
+        return Err(Failed("this machine was given a user key while it waited, so it is set up already".into()));
     }
     save(&granted).map_err(Failed)?;
     keyed.claim_key_device()?;

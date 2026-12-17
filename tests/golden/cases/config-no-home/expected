@@ -6,12 +6,12 @@ stdout:
     "global_path": "(no home directory)",
     "repo_path": "<scratch>/work/.gruntas/config.json"
   },
-  "summary": "no configuration set — uploads use the stored default key",
+  "summary": "no configuration set, so uploads use the stored default key",
   "breadcrumbs": [
     {
       "action": "set the workspace",
       "cmd": "gruntas config set workspace <workspace>",
-      "description": "pins which workspace commands in this repository use — --global sets the machine-wide fallback instead"
+      "description": "pins which workspace commands in this repository use. --global sets the machine-wide fallback instead"
     }
   ]
 }
@@ -23,9 +23,9 @@ stderr:
   "ok": false,
   "error": {
     "error": "no_home",
-    "fix": "there is no home directory to keep gruntas's files in — set HOME, or GRUNTAS_HOME to an absolute path",
+    "fix": "there is no home directory to keep gruntas's files in. Set HOME, or GRUNTAS_HOME to an absolute path",
     "fix_command": null,
-    "message": "There is no home directory to keep gruntas's files in — set HOME, or GRUNTAS_HOME to an absolute path",
+    "message": "There is no home directory to keep gruntas's files in. Set HOME, or GRUNTAS_HOME to an absolute path",
     "question": null,
     "retryable": false
   }
@@ -43,12 +43,12 @@ stdout:
     "global_path": "(no home directory)",
     "repo_path": "<scratch>/work/.gruntas/config.json"
   },
-  "summary": "no configuration set — uploads use the stored default key",
+  "summary": "no configuration set, so uploads use the stored default key",
   "breadcrumbs": [
     {
       "action": "set the workspace",
       "cmd": "gruntas config set workspace <workspace>",
-      "description": "pins which workspace commands in this repository use — --global sets the machine-wide fallback instead"
+      "description": "pins which workspace commands in this repository use. --global sets the machine-wide fallback instead"
     }
   ]
 }
@@ -61,12 +61,12 @@ stdout:
   "data": {
     "stored": []
   },
-  "summary": "no keys stored — uploads are anonymous",
+  "summary": "no keys stored, so uploads are anonymous",
   "breadcrumbs": [
     {
       "action": "log in",
       "cmd": "gruntas login",
-      "description": "approving it in the browser stores a key, and uploads stop expiring — `--token krowk_sk_...` stores one directly instead"
+      "description": "approving it in the browser stores a key, and uploads stop expiring. --token krowk_sk_... stores one directly instead"
     }
   ]
 }

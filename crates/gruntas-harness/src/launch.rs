@@ -29,7 +29,7 @@ impl Harness {
         match word {
             "claude" => Ok(Harness::Claude),
             "codex" => Ok(Harness::Codex),
-            other => Err(format!("gruntas runs claude, codex or pi, not {other:?} — `gruntas run claude`, `gruntas run codex` or `gruntas run pi`")),
+            other => Err(format!("gruntas runs claude, codex or pi, not {other:?}. Run gruntas run claude, gruntas run codex or gruntas run pi")),
         }
     }
 
@@ -72,11 +72,11 @@ impl Account {
         let rest = match v.split_once(':') {
             None => v,
             Some((pre, rest)) if pre == harness.name() => rest,
-            Some(_) => return Err(format!("{v:?} is not a {} account — give --account the name after `{}:`, e.g. --account work", harness.name(), harness.name())),
+            Some(_) => return Err(format!("{v:?} is not a {} account. Give --account the name that follows {}:, as in --account work", harness.name(), harness.name())),
         };
         Ok(match rest {
             "" if v.is_empty() => Account::Default,
-            "" => return Err(format!("{v:?} names no account — e.g. --account work")),
+            "" => return Err(format!("{v:?} names no account. Name one, as in --account work")),
             r if r == harness.name() => Account::Default,
             "auto" => Account::Auto,
             r => Account::Named(r.to_string()),
@@ -101,9 +101,9 @@ pub fn account<'r>(registry: &'r Registry, harness: Harness, name: &str) -> Resu
         Some((_, rest)) => format!("gruntas connect {vendor} --method {method} --name {rest}"),
         None => format!("gruntas connect {vendor} --method {method}"),
     };
-    let inst = registry.instances.get(&registry.current(name)).ok_or_else(|| format!("there is no {} account {name:?} — connect it with `{connect}`", harness.name()))?;
+    let inst = registry.instances.get(&registry.current(name)).ok_or_else(|| format!("there is no {} account {name:?}. Connect it with {connect}", harness.name()))?;
     if inst.kind != harness.kind() || inst.backend.is_none() {
-        return Err(format!("{name:?} is a {} instance, not a {} account — pick one `gruntas providers list` shows as {}", inst.kind, harness.name(), crate::instances::kind_label(harness.kind())));
+        return Err(format!("{name:?} is not a {} account but a {} one. Pick one gruntas providers list shows as {}", harness.name(), inst.kind, crate::instances::kind_label(harness.kind())));
     }
     Ok(inst)
 }
@@ -176,13 +176,13 @@ pub struct Plan {
 /// `--settings` that is not a JSON object.
 pub fn plan(req: &Request, read: &dyn Fn(&Path) -> std::io::Result<String>) -> Result<Plan, String> {
     if !req.sandbox && matches!(req.mode, Mode::Unattended { .. }) {
-        return Err("an unattended session always runs in the sandbox that keeps it out of the gruntas home — drop --no-sandbox".into());
+        return Err("an unattended session always runs in the sandbox that keeps it out of the gruntas home. Drop --no-sandbox".into());
     }
     if !req.plugin && req.harness == Harness::Codex {
         return Err("--no-plugin is for claude: a Codex account loads the gruntas plugin only where it is installed, which gruntas leaves as it is".into());
     }
     if !req.plugin && matches!(req.mode, Mode::Unattended { .. }) {
-        return Err("an unattended session is followed and stopped through the gruntas plugin — drop --no-plugin".into());
+        return Err("an unattended session is followed and stopped through the gruntas plugin. Drop --no-plugin".into());
     }
     let b: &Backend = req.instance.backend.as_ref().ok_or_else(|| format!("{} is not a {} account", req.instance.name, req.harness.name()))?;
     let (env_remove, env_set) = match req.harness {

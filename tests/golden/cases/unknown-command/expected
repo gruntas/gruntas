@@ -142,12 +142,13 @@ exit: 1
 
 $ gruntas login extra --format human
 stderr:
-✗ `gruntas login` takes no arguments, and got `extra` — the key goes behind --token
+✗ Gruntas login takes no arguments, and got "extra". The key goes behind --token
 exit: 1
 
 $ gruntas logout extra --format human
 stderr:
-✗ `gruntas logout` takes no arguments, and got `extra` — nothing was removed
+✗ gruntas logout takes no arguments, and got "extra"
+  Nothing was removed
 exit: 1
 
 $ gruntas pussh --format human

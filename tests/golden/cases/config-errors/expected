@@ -4,11 +4,13 @@ stderr:
   "ok": false,
   "error": {
     "error": "missing_argument",
-    "fix": "pass the key and the value: `gruntas config set workspace <name>` — keys: workspace",
+    "fix": "gruntas config set workspace <name>",
     "fix_command": null,
-    "message": "Pass the key and the value: `gruntas config set workspace <name>` — keys: workspace",
+    "hint": "Like this",
+    "message": "Pass the key and the value",
     "question": null,
-    "retryable": false
+    "retryable": false,
+    "why": "Keys: workspace"
   }
 }
 exit: 1
@@ -19,11 +21,13 @@ stderr:
   "ok": false,
   "error": {
     "error": "missing_argument",
-    "fix": "pass the key and the value: `gruntas config set workspace <name>` — keys: workspace",
+    "fix": "gruntas config set workspace <name>",
     "fix_command": null,
-    "message": "Pass the key and the value: `gruntas config set workspace <name>` — keys: workspace",
+    "hint": "Like this",
+    "message": "Pass the key and the value",
     "question": null,
-    "retryable": false
+    "retryable": false,
+    "why": "Keys: workspace"
   }
 }
 exit: 1
@@ -34,11 +38,13 @@ stderr:
   "ok": false,
   "error": {
     "error": "missing_argument",
-    "fix": "pass the key: `gruntas config unset workspace` — keys: workspace",
-    "fix_command": null,
-    "message": "Pass the key: `gruntas config unset workspace` — keys: workspace",
+    "fix": "gruntas config unset workspace",
+    "fix_command": "gruntas config unset workspace",
+    "hint": "Like this",
+    "message": "Pass the key",
     "question": null,
-    "retryable": false
+    "retryable": false,
+    "why": "Keys: workspace"
   }
 }
 exit: 1
@@ -50,12 +56,12 @@ stdout:
   "data": {
     "global_path": "<scratch>/home/.gruntas/config.json"
   },
-  "summary": "no configuration set — uploads use the stored default key",
+  "summary": "no configuration set, so uploads use the stored default key",
   "breadcrumbs": [
     {
       "action": "set the workspace",
       "cmd": "gruntas config set workspace <workspace>",
-      "description": "pins which workspace commands in this repository use — --global sets the machine-wide fallback instead"
+      "description": "pins which workspace commands in this repository use. --global sets the machine-wide fallback instead"
     }
   ]
 }

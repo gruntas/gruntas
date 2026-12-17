@@ -474,7 +474,7 @@ impl Entry {
                 return Err(refuse(
                     Code::Newer,
                     seq,
-                    format!("kind {k} is newer than this gruntas reads — upgrade gruntas"),
+                    format!("kind {k} is newer than this gruntas reads. Upgrade gruntas"),
                 ));
             }
             k => return Err(refuse(Code::Malformed, seq, format!("unknown kind {k}"))),
@@ -703,7 +703,7 @@ impl PeopleList {
             return Err(Refusal {
                 code: Code::Rollback,
                 message: format!(
-                    "the people list ends at entry {}, older than entry {} this device last verified — the registry served an old list",
+                    "the people list ends at entry {}, older than entry {} this machine last verified. The server sent an old list",
                     entries.len() - 1,
                     p.seq
                 ),
@@ -733,7 +733,7 @@ impl PeopleList {
             Some(p) if p.seq == self.head.seq && p.hash != self.head.hash => Err(refuse(
                 Code::Fork,
                 p.seq,
-                "it is not the entry this device pinned — a forked list",
+                "it is not the entry this machine pinned, so the list forked",
             )),
             _ => Ok(()),
         }
@@ -804,7 +804,7 @@ impl PeopleList {
                 Code::Unchained,
                 e.seq,
                 format!(
-                    "it does not extend entry {} as this device verified it — a forked list",
+                    "it does not extend entry {} as this machine verified it, so the list forked",
                     self.head.seq
                 ),
             ));

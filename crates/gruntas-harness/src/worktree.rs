@@ -372,7 +372,7 @@ fn ready(w: Worktree, held: manage::Held, made: Made, foreign: bool, r: &Readyin
 /// where it is, and the command that applies its changes to the
 /// repository's main checkout (WT13).
 pub fn kept_line(wt: &Worktree) -> String {
-    format!("Worktree kept: {} (branch {}) — `gruntas worktrees apply {}` brings its changes into your checkout", wt.path.display(), wt.branch(), wt.hex)
+    format!("Worktree kept: {} (branch {}). gruntas worktrees apply {} brings its changes into your checkout", wt.path.display(), wt.branch(), wt.hex)
 }
 
 /// `wt` as a result names it when `finished` kept it (WT6); none when it
@@ -1048,7 +1048,7 @@ pub const APART: &str = "apart";
 pub fn apart(from: &Path, root: &Path, tips: &[String]) -> Result<PathBuf, Error> {
     let common = PathBuf::from(read(query(from)?.args(["rev-parse", "--path-format=absolute", "--git-common-dir"]), "rev-parse")?);
     if read(query(from)?.args(["config", "--get", "extensions.partialClone"]), "config").is_ok_and(|v| !v.is_empty()) {
-        return Err(Error::Failed("the clone is a partial clone, whose missing objects would be downloaded for the task — clone it whole to host teammates' tasks".into()));
+        return Err(Error::Failed("the clone is a partial clone, whose missing objects would be downloaded for the task. Clone it whole to host teammates' tasks".into()));
     }
     let format = read(query(from)?.args(["rev-parse", "--show-object-format"]), "rev-parse")?;
     let dir = root.join(APART);

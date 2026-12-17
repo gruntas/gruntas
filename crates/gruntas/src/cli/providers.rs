@@ -17,6 +17,7 @@
 //! status` (R-BACK-3).
 
 use crate::output::fix::capitalised;
+use crate::output::problem::Problem;
 use super::{auth, Ctx};
 use crate::output::Format;
 use gruntas_api::{fail, Error};
@@ -75,7 +76,7 @@ impl AuthInteraction for Terminal<'_> {
     fn prompt(&mut self, prompt: Prompt<'_>) -> Result<Answer, EngineError> {
         let (Prompt::Text { message, flag, .. } | Prompt::Secret { message, flag } | Prompt::Select { message, flag, .. }) = &prompt;
         if !self.interactive {
-            return Err(EngineError::new("bad_argument", format!("nobody is at a terminal to ask “{message}” — pass {flag}")));
+            return Err(EngineError::new("bad_argument", format!("nobody is at a terminal to ask “{message}”. Pass {flag}")));
         }
         let left = |e: Error| EngineError::new(&e.code(), "nothing was chosen and nothing was changed");
         use crate::output::problem::Question;
@@ -105,7 +106,7 @@ impl AuthInteraction for Terminal<'_> {
                 super::journey::record(super::journey::Event::Link);
                 let _ = writeln!(self.stderr, "{message}\n  {}", plain(url));
                 if self.open && auth::open_browser(url) {
-                    let _ = writeln!(self.stderr, "(opened in your browser — waiting for it to finish)");
+                    let _ = writeln!(self.stderr, "(opened in your browser, waiting for it to finish)");
                 }
                 Ok(())
             }
@@ -121,8 +122,8 @@ impl AuthInteraction for Terminal<'_> {
 fn options(ctx: &Ctx) -> Result<Options, Error> {
     let o = |s: &str| Some(s.trim().to_string()).filter(|s| !s.is_empty());
     let key = match (ctx.f.key_stdin, o(&ctx.f.key_ref)) {
-        (true, Some(_)) => return Err(fail("bad_flag", "--key-stdin and --key-ref each give the key — pass one")),
-        (true, None) if ctx.io.stdin_tty => return Err(fail("bad_flag", "--key-stdin reads a key piped in — at a terminal leave it out and paste the key at the prompt, which does not echo it")),
+        (true, Some(_)) => return Err(fail("bad_flag", "--key-stdin and --key-ref each give the key. Pass one")),
+        (true, None) if ctx.io.stdin_tty => return Err(fail("bad_flag", "--key-stdin reads a key piped in. At a terminal leave it out and paste the key at the prompt, which does not echo it")),
         (true, None) => {
             let raw = super::input::piped(64 * 1024, true).map_err(|e| fail("bad_flag", format!("--key-stdin: {}", e.fix())))?;
             if raw.len() > 64 * 1024 {
@@ -132,7 +133,7 @@ fn options(ctx: &Ctx) -> Result<Options, Error> {
             Some(KeyRef::literal(&raw).map_err(|e| format!("--key-stdin: {e}")))
         }
         (false, Some(r)) => Some(match KeyRef::parse(&r) {
-            Ok(KeyRef::Literal(_)) => Err("--key-ref takes '$VAR' or '!command' — a key itself goes in with --key-stdin, or at the prompt".to_string()),
+            Ok(KeyRef::Literal(_)) => Err("--key-ref takes '$VAR' or '!command'. A key itself goes in with --key-stdin, or at the prompt".to_string()),
             k => k,
         }),
         (false, None) => None,
@@ -157,15 +158,15 @@ fn parts<'a>(ctx: &'a mut Ctx, asks: bool) -> Result<(ProviderAuth<'a>, Terminal
 /// in; again on an instance that exists renews its login.
 pub(super) fn connect(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     if args.len() > 1 {
-        return Err(fail("unexpected_argument", format!("`gruntas connect` takes one vendor or instance, and got `{}`", args.join(" "))));
+        return Err(fail("unexpected_argument", format!("gruntas connect takes one vendor or account, and got {:?}", args.join(" "))));
     }
     let method = match ctx.f.method.trim() {
         "" => None,
-        m => Some(Method::parse(m).ok_or_else(|| fail("bad_flag", format!("--method {m:?} is not a way in — subscription, device or api-key")))?),
+        m => Some(Method::parse(m).ok_or_else(|| fail("bad_flag", format!("--method {m:?} is not a way in. It takes subscription, device or api-key")))?),
     };
     // A subscription is never shared (D12): refused before it is signed in.
     if ctx.f.shareable && matches!(method, Some(Method::Subscription | Method::Device)) {
-        return Err(fail("never_shared", "a subscription login is never shared: Anthropic's and OpenAI's terms forbid making a personal account available to others — connect an API key to share: --method api-key --shareable"));
+        return Err(fail("never_shared", "a subscription login is never shared: Anthropic's and OpenAI's terms forbid making a personal account available to others. Connect an API key to share, with --method api-key --shareable"));
     }
     let opts = options(ctx)?;
     let make_default = ctx.f.default;
@@ -200,11 +201,11 @@ pub(super) fn add(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         let said = if provider.is_empty() { "no provider".to_string() } else { format!("{provider:?}") };
         // SuperGrok stays in PROVIDERS only to be refused with D4's line.
         let offered: Vec<&str> = PROVIDERS.iter().copied().filter(|p| *p != "supergrok").collect();
-        return Err(fail("bad_argument", format!("{said} is not a provider gruntas's engine speaks — one of {}", offered.join(", "))));
+        return Err(fail("bad_argument", format!("{said} is not a provider gruntas's engine speaks. It speaks {}", offered.join(", "))));
     };
     // `add` asks nothing: what it makes is on its command line.
     if provider == "openai-compatible" && ctx.f.name.trim().is_empty() {
-        return Err(fail("bad_flag", "openai-compatible needs --name, e.g. `gruntas connect openai-compatible --name local --base-url http://127.0.0.1:11434/v1`"));
+        return Err(Problem::new("bad_flag", "openai-compatible needs --name").fix("Like this", "gruntas connect openai-compatible --name local --base-url http://127.0.0.1:11434/v1").into());
     }
     if provider == "openai-compatible" && ctx.f.base_url.trim().is_empty() {
         return Err(fail("bad_flag", "openai-compatible needs --base-url, e.g. http://127.0.0.1:11434/v1"));
@@ -282,7 +283,7 @@ fn report(ctx: &mut Ctx, done: &Connected, verb: &str) -> Result<(), Error> {
 /// its kind is signed in, and keeps its definition unless `--remove`.
 pub(super) fn disconnect(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     if args.len() > 1 {
-        return Err(fail("unexpected_argument", format!("`gruntas disconnect` takes one instance, and got `{}`", args.join(" "))));
+        return Err(fail("unexpected_argument", format!("gruntas disconnect takes one account, and got {:?}", args.join(" "))));
     }
     let (remove, own) = (ctx.f.remove, ctx.f.sign_out_vendor);
     let done = {
@@ -324,24 +325,24 @@ pub(super) fn disconnect(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         SignedOut::Tokens { had: false } => writeln!(out, "{instance} had no login to delete"),
         SignedOut::Vendor { command, home } => {
             let at = home.as_ref().map(|h| format!(" in {}", h.display())).unwrap_or_default();
-            writeln!(out, "disconnected {instance}: `{command}` signed it out{at}")
+            writeln!(out, "disconnected {instance}: {command} signed it out{at}")
         }
-        SignedOut::Key { var } => writeln!(out, "{instance} reads its key from ${var}, the environment's and not gruntas's to delete — unset it, and take it out of your shell's startup files, to sign it out"),
+        SignedOut::Key { var } => writeln!(out, "{instance} reads its key from ${var}, the environment's and not gruntas's to delete. To sign it out, unset it and take it out of your shell's startup files"),
         SignedOut::StoredKey { var, set } => {
             let _ = writeln!(out, "disconnected {instance}: its stored key is deleted from {}", credentials_path()?.display());
             match var {
-                Some(v) if *set => writeln!(out, "${v} is set too, and is what {instance} reads now — unset it, and take it out of your shell's startup files, to sign it out"),
+                Some(v) if *set => writeln!(out, "${v} is set too, and is what {instance} reads now. To sign it out, unset it and take it out of your shell's startup files"),
                 Some(v) => writeln!(out, "it reads ${v} from now on, which is not set here"),
                 None => Ok(()),
             }
         }
-        SignedOut::Keyless => writeln!(out, "{instance} takes no key — there is nothing to sign out of"),
+        SignedOut::Keyless => writeln!(out, "{instance} takes no key, so there is nothing to sign out of"),
     };
     if done.removed_definition {
         let _ = writeln!(out, "its definition is removed from {}", config.display());
     }
     if let Some(m) = &done.cleared_default {
-        let _ = writeln!(out, "the default model was {m}, so there is none now — `gruntas connect <vendor> --method <method> --default` makes a connection the default");
+        let _ = writeln!(out, "the default model was {m}, so there is none now. Make a connection the default with gruntas connect <vendor> --method <method> --default");
     }
     Ok(())
 }
@@ -426,7 +427,7 @@ pub(super) fn next(ctx: &mut Ctx) -> Result<(), Error> {
 /// argument, left out at a terminal, is asked.
 pub(super) fn rename(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     if args.len() > 2 {
-        return Err(fail("unexpected_argument", format!("`gruntas providers rename` takes an instance and its new name, and got `{}`", args.join(" "))));
+        return Err(fail("unexpected_argument", format!("gruntas providers rename takes an account and its new name, and got {:?}", args.join(" "))));
     }
     let done = {
         let (pa, mut ui) = parts(ctx, true)?;
@@ -449,7 +450,7 @@ pub(super) fn rename(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
 
 pub(super) fn remove(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let Some(instance) = args.first().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else {
-        return Err(fail("bad_argument", "name the instance: `gruntas providers remove openai:work` — `gruntas providers list` shows them"));
+        return Err(Problem::new("bad_argument", "Name the account").why("gruntas providers list shows them").fix("Like this", "gruntas providers remove openai:work").into());
     };
     let gone = {
         let (pa, _) = parts(ctx, false)?;
@@ -459,7 +460,7 @@ pub(super) fn remove(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     // A backend account's directory holds the vendor's own login, which is
     // the vendor's to sign out of: gruntas leaves it as it is.
     let kept = gone.kept.map(|(dir, codex)| {
-        let how = if codex { format!("Codex's login in it — `gruntas disconnect {instance}` first, or `CODEX_HOME={dir} codex logout`, signs it out") } else { format!("Claude Code's login in it — `gruntas disconnect {instance}` first, or `CLAUDE_CONFIG_DIR={dir} claude auth logout`, signs it out") };
+        let how = if codex { format!("Codex's login in it. Sign it out with gruntas disconnect {instance} first, or with CODEX_HOME={dir} codex logout") } else { format!("Claude Code's login in it. Sign it out with gruntas disconnect {instance} first, or with CLAUDE_CONFIG_DIR={dir} claude auth logout") };
         (dir, how)
     });
     if ctx.format != Format::Human {

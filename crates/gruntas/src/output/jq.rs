@@ -33,7 +33,7 @@ pub fn compile(expr: &str, given: bool) -> Result<Option<Filter>, Error> {
         return Ok(None);
     }
     if expr.trim().is_empty() {
-        return Err(fail("bad_jq", "a blank --jq is not an expression — pass one, e.g. --jq '.data.artifacts[].slug'"));
+        return Err(fail("bad_jq", "a blank --jq is not an expression. Pass one, e.g. --jq '.data.artifacts[].slug'"));
     }
     with_filter(expr, |_| ()).map_err(|why| fail("bad_jq", format!("--jq: {why}")))?;
     Ok(Some(Filter { expr: expr.to_string() }))
@@ -181,10 +181,10 @@ fn with_filter<T>(expr: &str, f: impl FnOnce(&Compiled) -> T) -> Result<T, Strin
             .map(|(_, e)| match e {
                 jaq_core::load::Error::Io(v) => v.into_iter().map(|(_, s)| s).collect::<Vec<_>>().join("; "),
                 jaq_core::load::Error::Lex(v) => {
-                    v.iter().map(|(want, at)| format!("expected {} at `{}`", want.as_str(), clip(at))).collect::<Vec<_>>().join("; ")
+                    v.iter().map(|(want, at)| format!("expected {} at \"{}\"", want.as_str(), clip(at))).collect::<Vec<_>>().join("; ")
                 }
                 jaq_core::load::Error::Parse(v) => {
-                    v.iter().map(|(want, at)| format!("expected {} at `{}`", want.as_str(), clip(at))).collect::<Vec<_>>().join("; ")
+                    v.iter().map(|(want, at)| format!("expected {} at \"{}\"", want.as_str(), clip(at))).collect::<Vec<_>>().join("; ")
                 }
             })
             .collect::<Vec<_>>()
@@ -193,7 +193,7 @@ fn with_filter<T>(expr: &str, f: impl FnOnce(&Compiled) -> T) -> Result<T, Strin
     let filter = Compiler::default().with_funs(funs).with_global_vars(["$ENV"]).compile(modules).map_err(|errs| {
         errs.into_iter()
             .flat_map(|(_, undefined)| undefined)
-            .map(|(name, why)| format!("undefined {} `{name}`", why.as_str()))
+            .map(|(name, why)| format!("undefined {} \"{name}\"", why.as_str()))
             .collect::<Vec<_>>()
             .join("; ")
     })?;
@@ -226,7 +226,7 @@ impl Filter {
         rx.recv_timeout(DEADLINE).unwrap_or_else(|_| {
             Err(fail(
                 "jq_failed",
-                "--jq did not finish within 30s — an expression that never ends, such as one recursing without a base case",
+                "--jq did not finish within 30s. An expression that never ends does this, such as one recursing without a base case",
             ))
         })
     }
@@ -254,7 +254,7 @@ fn run(expr: &str, rendered: &str, tty: bool) -> Result<(String, usize), Error> 
                         // gruntas's exit codes are what happened to the artifact.
                         Err(_) => fail(
                             "jq_failed",
-                            "--jq: halt and halt_error are not honoured — in jq they choose the process's exit code, \
+                            "--jq: halt and halt_error are not honoured. In jq they choose the process's exit code, \
                              and gruntas's exit codes are what happened to the artifact",
                         ),
                     })

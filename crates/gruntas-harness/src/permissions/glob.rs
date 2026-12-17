@@ -51,7 +51,7 @@ fn expand(p: &str, out: &mut Vec<String>) -> Result<(), String> {
             _ => {}
         }
     }
-    let close = close.ok_or_else(|| format!("the glob {p:?} has a `{{` with no `}}`"))?;
+    let close = close.ok_or_else(|| format!("the glob {p:?} opens a {{ with no }} to close it"))?;
     let mut bounds = vec![open];
     bounds.extend(commas);
     bounds.push(close);

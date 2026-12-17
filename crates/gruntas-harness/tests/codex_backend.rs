@@ -784,7 +784,7 @@ fn r_sub_10_a_codex_childs_approval_is_its_own_and_stopping_another_interrupts_i
         // The request is Ada's, in its turn, and its status waited on it.
         let req = lines.iter().find_map(|l| if let StreamLine::Live(LiveEvent::ApprovalRequested(r)) = l { Some(r.clone()) } else { None }).expect("asked");
         let turn_of = |k: &str| h.events(k).iter().find_map(|e| if let LogBody::TurnStarted { turn_id, .. } = &e.body { Some(turn_id.clone()) } else { None }).unwrap();
-        assert_eq!((req.session_id.as_str(), req.turn_id.clone(), req.summary.as_str()), (ada.as_str(), turn_of(&ada), "Bash `rm -rf build`"));
+        assert_eq!((req.session_id.as_str(), req.turn_id.clone(), req.summary.as_str()), (ada.as_str(), turn_of(&ada), "Bash rm -rf build"));
         let frames = |k: &str| -> Vec<(ChildState, Option<Waiting>, Option<String>)> {
             lines
                 .iter()

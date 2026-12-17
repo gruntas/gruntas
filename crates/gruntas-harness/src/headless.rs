@@ -107,7 +107,7 @@ pub fn run_on_daemon(env: &dyn Fn(&str) -> String, cwd: &std::path::Path, versio
         match crate::daemon::ensure(env, cwd, version, false, spawn).await {
             Ok(client) => {
                 if client.gruntas_version != version {
-                    let _ = writeln!(std::io::stderr(), "! the host daemon (pid {}) runs gruntas {}, and this is {version} — its turns run on the old binary until it exits; `kill {}` once its sessions are done", client.pid, client.gruntas_version, client.pid);
+                    let _ = writeln!(std::io::stderr(), "! the gruntas server (pid {}) runs gruntas {}, and this is {version}. Its turns run on the old binary until it exits. Run kill {} once its sessions are done", client.pid, client.gruntas_version, client.pid);
                 }
                 drive(&client, opts, stdout).await
             }
@@ -126,7 +126,7 @@ pub fn start_on_daemon(env: &dyn Fn(&str) -> String, cwd: &std::path::Path, vers
     runtime()?.block_on(async {
         let client = crate::daemon::ensure(env, cwd, version, false, spawn).await?;
         if client.gruntas_version != version {
-            return Err(EngineError::new("daemon_outdated", format!("the host daemon (pid {}) runs gruntas {}, and this is {version}, which an unattended session has to run on — `kill {}` once its sessions are done, then run this again", client.pid, client.gruntas_version, client.pid)));
+            return Err(EngineError::new("daemon_outdated", format!("the gruntas server (pid {}) runs gruntas {}, and this is {version}, which an unattended session has to run on. Run kill {} once its sessions are done, then run this again", client.pid, client.gruntas_version, client.pid)));
         }
         let (tx, mut rx) = mpsc::channel(1024);
         let exec = client.execute(prompt, tx);
@@ -391,7 +391,7 @@ fn finish_before_exit(w: crate::worktree::InUse) {
             let _ = writeln!(std::io::stderr(), "{}", crate::worktree::kept_line(&wt));
         }
         _ => {
-            let _ = writeln!(std::io::stderr(), "! the worktree {} (branch {}) was left as it is — `gruntas worktrees` lists it", wt.path.display(), wt.branch());
+            let _ = writeln!(std::io::stderr(), "! the worktree {} (branch {}) was left as it is. gruntas worktrees lists it", wt.path.display(), wt.branch());
         }
     }
 }

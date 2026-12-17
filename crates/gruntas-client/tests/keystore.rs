@@ -73,7 +73,7 @@ fn r_e2e_3_r_client_4_each_device_opens_its_wrapped_account_key_with_its_own_dev
         assert_eq!(second.account().unwrap().unwrap(), setup.account, "{label}");
 
         copy(Slot::Account, &*first_storage, &*second_storage);
-        assert!(second.account().unwrap_err().contains("was wrapped for device"), "{label}");
+        assert!(second.account().unwrap_err().contains("was wrapped for machine"), "{label}");
         // And with the stored device id edited to match, the HPKE binding
         // still refuses it.
         edit(&*second_storage, Slot::Account, |v| v["device_id"] = restored.device.id().to_string().into());
@@ -125,7 +125,7 @@ fn r_relay_1_the_signing_key_is_made_once_and_kept_0600() {
     assert_eq!(std::fs::metadata(&signing).unwrap().permissions().mode() & 0o777, 0o600);
     assert_eq!(store.signing_key().unwrap().public(), first.public());
     std::fs::write(&signing, "{\"version\":2,\"secret\":\"00\"}").unwrap();
-    assert!(store.signing_key().unwrap_err().contains("move it aside"));
+    assert!(store.signing_key().unwrap_err().contains("Move it aside"));
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -160,7 +160,7 @@ fn d8_user_keys_are_kept_0600_wrapped_to_the_device_and_read_back() {
     let other = Keystore::new(&root.join("other"));
     other.device_key().unwrap();
     std::fs::copy(files.path(Slot::UserKeys), root.join("other").join(Slot::UserKeys.file_name())).unwrap();
-    assert!(other.user_keys().unwrap_err().contains("was wrapped for device"));
+    assert!(other.user_keys().unwrap_err().contains("was wrapped for machine"));
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -369,7 +369,7 @@ fn r_client_4_a_file_keystores_errors_name_the_full_path() {
     assert_eq!(store.user_keys_in(&away).unwrap().unwrap().newest(), &g1, "opened with this keystore's device key");
     let other = Keystore::new(&root.join("other"));
     other.device_key().unwrap();
-    assert!(other.user_keys_in(&away).unwrap_err().contains("was wrapped for device"));
+    assert!(other.user_keys_in(&away).unwrap_err().contains("was wrapped for machine"));
 
     std::fs::write(home.join(Slot::UserKeys.file_name()), "{\"version\": 2}").unwrap();
     std::fs::write(home.join(Slot::DeviceList.file_name()), "{\"version\": 1, \"entries\": []}").unwrap();

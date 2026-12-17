@@ -170,7 +170,7 @@ impl<'a> Backlog<'a> {
         match (matching.next(), matching.next()) {
             (Some(e), None) => Ok(e),
             (Some(_), Some(_)) => Err(format!("more than one backlog task starts with {id}: give more of its id")),
-            _ => Err(format!("no backlog task {id}: `gruntas backlog` lists them")),
+            _ => Err(format!("no backlog task {id}. See them with gruntas backlog")),
         }
     }
 

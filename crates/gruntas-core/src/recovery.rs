@@ -117,11 +117,11 @@ fn from_words(words: &str) -> Result<Zeroizing<[u8; 16]>, String> {
     let mut lower = Zeroizing::new(words.to_lowercase());
     let given: Vec<&str> = lower.split_whitespace().collect();
     if given.len() != KIT_WORDS {
-        return Err(format!("a recovery kit is {KIT_WORDS} words, and this is {} — enter every word, in order", given.len()));
+        return Err(format!("a recovery kit is {KIT_WORDS} words, and this is {}. Enter every word, in order", given.len()));
     }
     let mut bits = Zeroizing::new([0u8; 17]);
     for (i, w) in given.iter().enumerate() {
-        let n = list().binary_search(w).map_err(|_| format!("word {} is not one a recovery kit uses — check its spelling", i + 1))?;
+        let n = list().binary_search(w).map_err(|_| format!("word {} is not one a recovery kit uses. Check its spelling", i + 1))?;
         for k in 0..11 {
             if n >> (10 - k) & 1 == 1 {
                 let b = i * 11 + k;
@@ -134,7 +134,7 @@ fn from_words(words: &str) -> Result<Zeroizing<[u8; 16]>, String> {
     let mut kit = Zeroizing::new([0u8; 16]);
     kit.copy_from_slice(&bits[..16]);
     if sha2::Sha256::digest(*kit)[0] & 0xf0 != bits[16] & 0xf0 {
-        return Err("the recovery kit does not check out — a word is wrong or two are swapped; check each against where you wrote it down".into());
+        return Err("the recovery kit does not check out. A word is wrong or two are swapped, so check each against where you wrote it down".into());
     }
     Ok(kit)
 }
@@ -224,6 +224,6 @@ mod tests {
         assert!(!e.contains("abandon"));
         assert!(from_words(right.rsplit_once(' ').unwrap().0).unwrap_err().contains("12 words, and this is 11"));
         let misspelt = right.replacen("abandon", "abandn", 1);
-        assert_eq!(from_words(&misspelt).unwrap_err(), "word 1 is not one a recovery kit uses — check its spelling");
+        assert_eq!(from_words(&misspelt).unwrap_err(), "word 1 is not one a recovery kit uses. Check its spelling");
     }
 }

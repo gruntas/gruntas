@@ -37,6 +37,7 @@
 
 use super::synced::{keys, signed};
 use super::Ctx;
+use crate::output::problem::Problem;
 use crate::output::Format;
 use gruntas_api::{fail, Error};
 use gruntas_client::host_command::DecideRequest;
@@ -76,7 +77,7 @@ pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         .map_err(|e| fail("lists_unreadable", format!("this machine's lists could not be read or written: {e}")))?;
     let d = match decided {
         Ok(d) => d,
-        Err(r) if r.code() == "unknown_decision" => return Err(fail(r.code(), format!("{r} — `gruntas decide` answers this machine's decisions; one on another machine is answered there, or by an agent with gruntas_decide"))),
+        Err(r) if r.code() == "unknown_decision" => return Err(fail(r.code(), format!("{r}. gruntas decide answers this machine's decisions. One on another machine is answered there, or by an agent with gruntas_decide"))),
         Err(r) => return Err(fail(r.code(), r.to_string())),
     };
     let mut summary = format!("Decision {} is answered: {}", d.id, won(&d));
@@ -109,7 +110,10 @@ fn through_store(ctx: &mut Ctx, shared: &gruntas_harness::sync::shared_lists::Sh
     if person && !mine {
         let at = host.map_or(held.signer, |(d, _)| d);
         let machine = shared.chain().devices().iter().find(|d| d.id() == at).map_or_else(|| "the machine holding its list".to_string(), |d| clean(&d.name));
-        return Err(fail("not_holders_machine", format!("decision {} is held on {machine}: a person answers it on {machine}'s terminal (`gruntas decide` there) or from your phone; from this terminal it would count as an agent's answer", clean(decision))));
+        return Err(Problem::new("not_holders_machine", format!("Decision {} is held on {machine}", clean(decision)))
+            .why(format!("A person answers it on {machine}'s terminal or from your phone. From this terminal it would count as an agent's answer"))
+            .fix_elsewhere(format!("Answer it on {machine}"), format!("gruntas decide {} <answer>", clean(decision)))
+            .into());
     }
     let attended = origin.attendance != Some(gruntas_client::protocol::Attendance::Unattended);
     let intent_origin = match person {
@@ -139,7 +143,7 @@ fn through_store(ctx: &mut Ctx, shared: &gruntas_harness::sync::shared_lists::Sh
     }
     let mut summary = format!("Decision {}: {}", clean(decision), st.line());
     if matches!(st.progress, gruntas_client::store::fold::Progress::Accepted { applied: true, .. }) {
-        summary = format!("Decision {} is answered: {} — {}", clean(decision), won(&st.decision), st.line());
+        summary = format!("Decision {} is answered: {} · {}", clean(decision), won(&st.decision), st.line());
         if let Some(by) = answers::answered_by(&st.decision).filter(|_| !person) {
             summary += &format!(" ({by})");
         }
@@ -193,7 +197,9 @@ fn brief(ctx: &mut Ctx, words: &[String]) -> Result<(), Error> {
     }
     let briefs = keeper.notebook().map(|o| o.record.briefs.clone()).unwrap_or_default();
     let Some(b) = briefs.into_iter().find(|b| b.id == id) else {
-        return Err(fail("unknown_brief", format!("no brief {:?} among the last {} kept: `gruntas brief` shows the newest, with its id", clean(&id), gruntas_client::assistant::MAX_BRIEFS)));
+        return Err(Problem::new("unknown_brief", format!("No brief {:?} among the last {} kept", clean(&id), gruntas_client::assistant::MAX_BRIEFS))
+            .fix("See the newest, with its id", "gruntas brief")
+            .into());
     };
     if words.len() > b.decisions.len() {
         return Err(fail("bad_arguments", format!("brief {} numbers {} decisions, and {} answers were given", clean(&b.id), b.decisions.len(), words.len())));
@@ -218,7 +224,7 @@ fn brief(ctx: &mut Ctx, words: &[String]) -> Result<(), Error> {
         if word == "-" {
             o.skipped = Some("as you asked".into());
         } else if !here {
-            o.skipped = Some(format!("it is on {}, which takes your answer on its own terminal: `gruntas decide {} {word}` there", machine(&item.machine), o.decision));
+            o.skipped = Some(format!("it is on {}, which takes your answer on its own terminal. Run gruntas decide {} {word} there", machine(&item.machine), o.decision));
         } else {
             let request = DecideRequest { decision: item.decision.clone(), choice: Choice::Option(word.clone()), origin: origin.clone(), approval: None };
             let fits = |d: &gruntas_client::lists::Decision| {
@@ -226,7 +232,7 @@ fn brief(ctx: &mut Ctx, words: &[String]) -> Result<(), Error> {
                     return Err(Refusal::Invalid(format!("it is {} already", state_word(d.state))));
                 }
                 if fingerprint(d) != item.fingerprint {
-                    return Err(Refusal::Invalid("it changed since the brief: read it again with `gruntas brief`".into()));
+                    return Err(Refusal::Invalid("it changed since the brief. Read it again with gruntas brief".into()));
                 }
                 Ok(())
             };
@@ -279,9 +285,12 @@ fn won(d: &gruntas_client::lists::Decision) -> String {
 }
 
 fn brief_usage() -> Error {
-    fail("missing_argument", "pass the brief and an answer for each of its decisions in order: `gruntas decide --brief <brief-id> <a-f | -> …`, - skipping one")
+    Problem::new("missing_argument", "Pass the brief and an answer for each of its decisions, in order")
+        .why("A - skips one")
+        .fix("Like this", "gruntas decide --brief <brief-id> <a-f | -> …")
+        .into()
 }
 
 fn usage() -> Error {
-    fail("missing_argument", "pass the decision and the answer: `gruntas decide <decision-id> <a-f | your answer in words>`")
+    Problem::new("missing_argument", "Pass the decision and the answer").fix("Like this", "gruntas decide <decision-id> <a-f | your answer in words>").into()
 }

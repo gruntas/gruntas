@@ -130,7 +130,7 @@ fn label_of(version: u8) -> &'static [u8] {
 }
 
 fn failed() -> Error {
-    Error("the pairing failed — run `gruntas machines add` again for a new code".into())
+    Error("adding the machine failed. Run gruntas machines add again for a new code".into())
 }
 
 // ---------------------------------------------------------------- the code
@@ -536,7 +536,7 @@ impl PairA {
             return Err(Error(format!("a user id is 1 to {MAX_USER_ID} bytes")));
         }
         if kind != PeerKind::SamePersonDevice {
-            return Err(Error("a workspace invite is opened by `PairA::invite`".into()));
+            return Err(Error("a workspace invite is opened by PairA::invite".into()));
         }
         Ok(PairA { code: PairingCode::generate(), kind, user_id, a_device, invite: None })
     }

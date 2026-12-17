@@ -60,22 +60,22 @@ pub fn resolve_format(flag: &str, json_flag: bool, tty: bool) -> Result<Format, 
     }
 }
 
-pub const EMBED_SURFACES: &str = "GitHub, Linear, Notion — renders the image";
-pub const PLAIN_SURFACES: &str = "GitHub, Linear, Notion — plain link, no preview to embed";
-pub const LINK_SURFACES: &str = "Slack, Basecamp — they unfurl the link themselves";
+pub const EMBED_SURFACES: &str = "GitHub, Linear, Notion: renders the image";
+pub const PLAIN_SURFACES: &str = "GitHub, Linear, Notion: a plain link, no preview to embed";
+pub const LINK_SURFACES: &str = "Slack, Basecamp: they unfurl the link themselves";
 pub const PRIVATE_EMBED_SURFACES: &str =
-    "GitHub, Linear, Notion — renders the image; the card behind it opens only for a signed-in workspace member";
+    "GitHub, Linear, Notion: renders the image. The card behind it opens only for a signed-in workspace member";
 pub const PRIVATE_PLAIN_SURFACES: &str =
-    "GitHub, Linear, Notion — plain link to a card that opens only for a signed-in workspace member";
+    "GitHub, Linear, Notion: a plain link to a card that opens only for a signed-in workspace member";
 pub const PRIVATE_LINK_SURFACES: &str =
-    "a place only workspace members read — nothing unfurls this link, and the card opens only after they sign in";
+    "a place only workspace members read. Nothing unfurls this link, and the card opens only after they sign in";
 
 /// What a visibility this build has never heard of is called: the value, and
 /// no promise — describing an unknown one as private would be the dangerous
 /// way to be wrong.
 pub fn surfaces_for_unknown(a: &Artifact) -> String {
     format!(
-        "nowhere yet — this artifact's visibility is {:?}, which this gruntas does not know how to describe. Upgrade before promising anybody anything about the link",
+        "nowhere yet. This artifact's visibility is {:?}, which this gruntas does not know how to describe. Upgrade before promising anybody anything about the link",
         a.visibility
     )
 }
@@ -302,7 +302,7 @@ pub fn unfurl_warning(r: &UploadResult, f: Format, dest: &str) -> String {
             continue;
         }
         return format!(
-            "{} card link: this gruntas does not know who that reaches or whether it unfurls — upgrade before pasting it anywhere",
+            "{} card link: this gruntas does not know who that reaches or whether it unfurls. Upgrade before pasting it anywhere",
             a.visibility
         );
     }
@@ -388,19 +388,19 @@ fn crumbs_for(r: &UploadResult) -> Vec<Breadcrumb> {
 
 fn share_crumb(a: &Artifact) -> Breadcrumb {
     let description = if a.private() {
-        "hand this link to a workspace member — it opens the card after they sign in to the app, and reads as not \
+        "hand this link to a workspace member. It opens the card after they sign in to the app, and reads as not \
          found to everyone else. The image embeds anywhere: its byte URL is the capability, so paste the markdown \
          form outside the workspace only when the picture itself is meant to be seen"
             .to_string()
     } else if a.shared() {
-        "hand this link on — whoever holds it opens the card with no key, so share it only with who should see it".into()
+        "hand this link on. Whoever holds it opens the card with no key, so share it only with who should see it".into()
     } else if !a.public() {
         format!(
             "check who this link reaches before handing it on: its visibility is {}, which this gruntas does not know how to describe",
             a.visibility
         )
     } else {
-        "hand this link on — it is public and needs no key to read".into()
+        "hand this link on. It is public and needs no key to read".into()
     };
     crumb("share", card_for(a), description)
 }
@@ -410,8 +410,8 @@ pub fn claim_crumb(a: &Artifact) -> Breadcrumb {
     crumb(
         "keep past expiry",
         format!("gruntas claim {} {}", a.slug, a.claim_token),
-        "this upload is anonymous and expires within the day; claiming it with a key moves it into that key's \
-         workspace — a Pro workspace keeps it, a free one gives it another 24 hours. The token is shown once and spent once",
+        "this upload is anonymous and expires within the day. Claiming it with a key moves it into that key's \
+         workspace. A Pro workspace keeps it, a free one gives it another 24 hours. The token is shown once and spent once",
     )
 }
 
@@ -574,7 +574,7 @@ fn attach_crumb(a: &Artifact) -> Breadcrumb {
         "group under a run",
         format!("gruntas artifacts attach {} --run <run>", a.slug),
         "a claimed upload belongs to a workspace but to no run, and a run is where the pull request, commit and \
-         session are recorded — `gruntas runs start` opens one, and its slug goes in place of <run>",
+         session are recorded. gruntas runs start opens one, and its slug goes in place of <run>",
     )
 }
 
@@ -644,7 +644,7 @@ fn shadowed_crumb() -> Breadcrumb {
     crumb(
         "verify",
         "gruntas whoami",
-        "GRUNTAS_TOKEN outranks the key just stored, so this reports the one that uploads will really use — unset GRUNTAS_TOKEN to use the stored one instead",
+        "GRUNTAS_TOKEN outranks the key just stored, so this reports the one that uploads will really use. Unset GRUNTAS_TOKEN to use the stored one instead",
     )
 }
 
@@ -658,7 +658,7 @@ pub fn stored_key(l: &Login, f: Format, quiet: bool, colour: bool) -> String {
             push_crumb("the key is stored and accepted, so nothing else is needed before uploading"),
         );
         if !l.confirmed {
-            summary = format!("token stored, unconfirmed — {}", l.reason);
+            summary = format!("token stored, unconfirmed: {}", l.reason);
             next = crumb(
                 "verify",
                 "gruntas whoami",
@@ -666,7 +666,7 @@ pub fn stored_key(l: &Login, f: Format, quiet: bool, colour: bool) -> String {
             );
         }
         if l.shadowed {
-            summary += " — but GRUNTAS_TOKEN is set and outranks it";
+            summary += ", but GRUNTAS_TOKEN is set and outranks it";
             next = shadowed_crumb();
         }
         return ok(l, summary, vec![next]);
@@ -676,14 +676,14 @@ pub fn stored_key(l: &Login, f: Format, quiet: bool, colour: bool) -> String {
     } else {
         vec![
             success(colour, &format!("Stored the token in {}", l.path)),
-            format!("  {}", warning(colour, &format!("Not confirmed yet — {}", l.reason))),
+            format!("  {}", warning(colour, &format!("Not confirmed yet: {}", l.reason))),
             crumb_line("Check it once the registry is reachable", "gruntas whoami", colour),
         ]
     };
     if l.shadowed {
         lines.push(format!(
             "  {}",
-            warning(colour, "GRUNTAS_TOKEN is set and wins over this file, so uploads use that key instead — unset it to use the one just stored")
+            warning(colour, "GRUNTAS_TOKEN is set and wins over this file, so uploads use that key instead. Unset it to use the one just stored")
         ));
     }
     lines.join("\n")
@@ -702,7 +702,7 @@ pub fn authorizing(a: &Authorization, f: Format, colour: bool) -> String {
     if f == Format::Json {
         return encode(&json!({ "authorizing": a })) + "\n";
     }
-    let head = if a.opened { "Your browser is opening — confirm the code there" } else { "Open this page and confirm the code" };
+    let head = if a.opened { "Your browser is opening. Confirm the code there" } else { "Open this page and confirm the code" };
     [
         head.to_string(),
         format!("  {}  {}", paint(colour, DIM, "Code"), paint(colour, BOLD, &a.code)),

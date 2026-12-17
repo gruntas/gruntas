@@ -185,7 +185,7 @@ impl Inner {
 }
 
 fn gone() -> EngineError {
-    EngineError::new("host_gone", "the host daemon closed the connection — the session goes on there if it was running; `gruntas server status` says whether the daemon is up")
+    EngineError::new("host_gone", "the gruntas server closed the connection. The session goes on there if it was running, and gruntas server status says whether the server is up")
 }
 
 pub fn engine_error(e: ErrorInfo) -> EngineError {
@@ -218,7 +218,7 @@ impl Client {
         };
         let (pid, gruntas_version, epoch, protocol_version) = match serde_json::from_str::<ServerFrame>(&first) {
             Ok(ServerFrame::Welcome { pid, gruntas_version, epoch, protocol_version }) => (pid, gruntas_version, epoch, protocol_version),
-            Ok(ServerFrame::Refused { code, message, fix }) => return Err(ConnectError::Failed(EngineError::new(&code, format!("{message} — {fix}")))),
+            Ok(ServerFrame::Refused { code, message, fix }) => return Err(ConnectError::Failed(EngineError::new(&code, format!("{message}. {}", crate::connect::capitalised(&fix))))),
             _ => return Err(ConnectError::Failed(EngineError::new("host_unavailable", format!("{} answered with something that is not a welcome", path.display())))),
         };
         let (tx, mut rx) = mpsc::unbounded_channel::<ClientFrame>();
@@ -545,7 +545,7 @@ impl Client {
             Ok(Ok(ServerFrame::Done { error: Some(e), .. })) => Err(engine_error(e)),
             Ok(Ok(ServerFrame::Done { .. })) => Ok(()),
             Ok(_) => Err(gone()),
-            Err(_) => Err(EngineError::new("host_stale", "the host daemon running here is too old to hand over to the service — once its turns finish, `gruntas server install` again starts the service")),
+            Err(_) => Err(EngineError::new("host_stale", "the gruntas server running here is too old to hand over to the service. Once its turns finish, run gruntas server install again to start the service")),
         }
     }
 
@@ -558,7 +558,7 @@ impl Client {
             Ok(Ok(ServerFrame::Done { error: Some(e), .. })) => Err(engine_error(e)),
             Ok(Ok(ServerFrame::Done { .. })) => Ok(()),
             Ok(_) => Err(gone()),
-            Err(_) => Err(EngineError::new("host_unresponsive", format!("the host daemon (pid {}) did not answer within {} s, so it may still exit when idle — `gruntas server stop`, then `gruntas server start`", self.pid, wait.as_secs()))),
+            Err(_) => Err(EngineError::new("host_unresponsive", format!("the gruntas server (pid {}) did not answer within {} s, so it may still exit when idle. Restart it with gruntas server stop, then gruntas server start", self.pid, wait.as_secs()))),
         }
     }
 
@@ -773,7 +773,7 @@ mod tests {
         let c = Client::connect(&sock, &dir, "test", false).await.ok().expect("connected");
         let e = c.stay(std::time::Duration::from_millis(200)).await.unwrap_err();
         assert_eq!(e.code, "host_unresponsive");
-        assert!(e.message.contains("pid 9") && e.message.contains("`gruntas server stop`, then `gruntas server start`"), "{}", e.message);
+        assert!(e.message.contains("pid 9") && e.message.contains("gruntas server stop, then gruntas server start"), "{}", e.message);
         drop(c);
         daemon.abort();
         let _ = std::fs::remove_dir_all(&dir);

@@ -188,7 +188,7 @@ impl State {
             Kept::Answer { from, answer } => match host_command::seal_answer_or_record(answer, id, &a.device, from, &a.keys, a.chain.generation()) {
                 Ok((answer, None)) => (answer, None),
                 Ok((answer, Some(record))) => {
-                    let refused = HostAnswer::refused("host_failed", "the answer was too big for the answer and its record could not be stored — see host.log there");
+                    let refused = HostAnswer::refused("host_failed", "the answer was too big to send and its record could not be stored. See host.log there");
                     let failed = host_command::seal_answer(&refused, id, &a.device, from, &a.keys, a.chain.generation()).ok()?;
                     (answer, Some(Record { sealed: record, failed }))
                 }
@@ -304,7 +304,7 @@ impl Commands {
                         };
                         let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&me2, &c2, &host, &id2, &from, sent, command, &tell)));
                         if ran.is_err() && !told.get() {
-                            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tell(HostAnswer::refused("host_failed", "the host's command panicked — see host.log on it, and send it again"))));
+                            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tell(HostAnswer::refused("host_failed", "the host's command panicked. See host.log on it, and send it again"))));
                         }
                         // However it ended, the id is no longer worked on.
                         me2.lock().working.remove(&id2);
@@ -525,17 +525,17 @@ fn steer_teammates(c: &Config, session: &str, s: super::god::inbox::Steer) -> Ho
         super::god::inbox::Steer::Notice { .. } => return HostAnswer::refused("bad_command", "not a teammate's steer"),
     };
     let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
-        return HostAnswer::refused("host_failed", "this machine has no async runtime for the steer — try again");
+        return HostAnswer::refused("host_failed", "this machine has no async runtime for the steer. Try again");
     };
     rt.block_on(async {
         let d = match Daemon::connect_as(&c.socket, Path::new("/"), &c.version, false, true).await {
             Ok(d) => d,
-            Err(_) => return HostAnswer::refused("host_unavailable", "the host daemon is not running — it starts again with the next gruntas there"),
+            Err(_) => return HostAnswer::refused("host_unavailable", "gruntas is not running in the background on the host. It starts again with the next gruntas there"),
         };
         let (tx, _rx) = tokio::sync::mpsc::channel(1);
         match d.execute(command, tx).await {
             Ok(_) => HostAnswer::Delivered { session: session.to_string() },
-            Err(e) if e.code == "no_running_turn" => HostAnswer::refused("nothing_running", format!("nothing is running in session {session} — send a new task for more")),
+            Err(e) if e.code == "no_running_turn" => HostAnswer::refused("nothing_running", format!("nothing is running in session {session}. Send a new task for more")),
             Err(e) => HostAnswer::refused(&e.code, e.message),
         }
     })
@@ -553,10 +553,10 @@ fn start_teammate(c: &Arc<Config>, host: &str, h: &super::teammates::Hosting) ->
     }
     let id = h.run.grant.session.to_ascii_lowercase();
     if !crate::log::valid_id(&id) || h.run.grant.key().is_none() {
-        return HostAnswer::refused(gruntas_client::teammate::Refusal::BadRequest.code(), "the task's session grant is not one gruntas reads — send it again");
+        return HostAnswer::refused(gruntas_client::teammate::Refusal::BadRequest.code(), "the task's session grant is not one gruntas reads. Send it again");
     }
     if c.sessions.join(&id).exists() {
-        return HostAnswer::refused(gruntas_client::teammate::Refusal::BadRequest.code(), format!("{host} already has a session {id} — send the task again, with a new session"));
+        return HostAnswer::refused(gruntas_client::teammate::Refusal::BadRequest.code(), format!("{host} already has a session {id}. Send the task again, with a new session"));
     }
     let turn = gruntas_client::teammate::Turn { session: id.clone(), teammate: h.admitted.root, name: h.admitted.name.clone() };
     let Some(held) = running().hold(turn, &h.user, &h.run.workspace) else {
@@ -573,11 +573,11 @@ fn start_teammate(c: &Arc<Config>, host: &str, h: &super::teammates::Hosting) ->
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| teammate_run(&c2, &host2, &admitted, &run, &user, &signer, &tell)));
     });
     if spawned.is_err() {
-        return HostAnswer::refused("host_failed", format!("{host} could not start the task — try again"));
+        return HostAnswer::refused("host_failed", format!("{host} could not start the task. Try again"));
     }
     sweep(c.clone(), host.to_string());
     let wait = Duration::from_millis(u64::try_from(h.run.not_after_ms.saturating_sub(now_ms())).unwrap_or(0)) + LEASE_WAIT;
-    rx.recv_timeout(wait).unwrap_or_else(|_| HostAnswer::refused("not_started", format!("the task did not start on {host} in time — send it again")))
+    rx.recv_timeout(wait).unwrap_or_else(|_| HostAnswer::refused("not_started", format!("the task did not start on {host} in time. Send it again")))
 }
 
 /// A teammate's task, run (R-CLU-14): as `run_task` runs a person's own,
@@ -594,7 +594,7 @@ fn teammate_run(c: &Config, host: &str, admitted: &gruntas_client::teammate::Adm
         Err(e) => return tell(RunRefusal::NotAccepting.answer(format!("{host} cannot read its sync settings: {e}"))),
     };
     let Some(repository) = repositories.into_iter().find(|r| r.origin == run.origin) else {
-        return tell(RunRefusal::NoClone.answer(format!("{host} has no clone of {} — its owner can clone it there and run `gruntas trust` in it", run.origin)));
+        return tell(RunRefusal::NoClone.answer(format!("{host} has no clone of {}. Its owner can clone it there and run gruntas trust in it", run.origin)));
     };
     let directory = std::path::PathBuf::from(&repository.directory);
     let a = match (o.keys)(false) {
@@ -627,7 +627,7 @@ fn teammate_run(c: &Config, host: &str, admitted: &gruntas_client::teammate::Adm
     // Past when the teammate stopped waiting, nothing starts: they were
     // told it didn't, and may send it again.
     if now_ms() > run.not_after_ms {
-        return tell(RunRefusal::BadJob.answer(format!("the task reached {host} after you stopped waiting for it, so it was not run — send it again")));
+        return tell(RunRefusal::BadJob.answer(format!("the task reached {host} after you stopped waiting for it, so it was not run. Send it again")));
     }
     // Where the task may reach, asked of the worktree just made, before
     // anything of the teammate's runs in it; and what it never reaches
@@ -654,7 +654,7 @@ fn teammate_run(c: &Config, host: &str, admitted: &gruntas_client::teammate::Adm
     let kept = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
         Ok(rt) => rt.block_on(follow(c, &a, &task, &child, &ran, None, tell)),
         Err(_) => {
-            tell(HostAnswer::refused("host_failed", format!("{host} has no async runtime for the task — try again")));
+            tell(HostAnswer::refused("host_failed", format!("{host} has no async runtime for the task. Try again")));
             false
         }
     };
@@ -820,23 +820,23 @@ fn run(me: &Arc<Commands>, c: &Config, host: &str, id: &str, from: &DeviceId, se
         HostCommand::Take { from_log: Some(ref project), .. } => {
             let policy = match (c.policy)() {
                 Ok(p) if p.on => p,
-                _ => return tell(HostAnswer::refused("sync_off", format!("automatic sync is off on {host} — turn it on there to continue sessions from your other devices"))),
+                _ => return tell(HostAnswer::refused("sync_off", format!("automatic sync is off on {host}. Turn it on there to continue sessions from your other machines"))),
             };
             match repositories(&offered(c, o, &policy)).into_iter().find(|r| r.origin == *project) {
                 Some(r) => r.directory,
-                None => return tell(HostAnswer::refused("no_clone", format!("{host} offers no clone of {project}: clone it there and run `gruntas trust` in it, or pick another machine"))),
+                None => return tell(HostAnswer::refused("no_clone", format!("{host} offers no clone of {project}: clone it there and run gruntas trust in it, or pick another machine"))),
             }
         }
     };
     let policy = match (c.policy)() {
         Ok(p) if p.on => p,
-        Ok(_) => return tell(HostAnswer::refused("sync_off", format!("automatic sync is off on {host} — turn it on there to start or move sessions from your other devices"))),
+        Ok(_) => return tell(HostAnswer::refused("sync_off", format!("automatic sync is off on {host}. Turn it on there to start or move sessions from your other machines"))),
         Err(e) => return tell(HostAnswer::refused("sync_off", format!("{host} cannot read its sync settings: {e}"))),
     };
     let offered = offered(c, o, &policy);
     if !offered.contains(&cwd) {
         let pick = if offered.is_empty() { "it offers none yet".to_string() } else { format!("pick one of: {}", offered.join(", ")) };
-        return tell(HostAnswer::refused("directory_not_offered", format!("{host} does not offer {cwd}: run `gruntas trust {}` on {host}, or {pick}", crate::worktree::manage::quote(Path::new(&cwd)))));
+        return tell(HostAnswer::refused("directory_not_offered", format!("{host} does not offer {cwd}: run gruntas trust {} on {host}, or {pick}", crate::worktree::manage::quote(Path::new(&cwd)))));
     }
     let (model, prompt, sending_session) = match command {
         HostCommand::Start { model, prompt, sending_session, .. } => (model, prompt, sending_session),
@@ -860,7 +860,7 @@ fn run(me: &Arc<Commands>, c: &Config, host: &str, id: &str, from: &DeviceId, se
         Err((code, message)) => return tell(HostAnswer::refused(&code, message)),
     };
     let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
-        return tell(HostAnswer::refused("host_failed", format!("{host} has no async runtime for the start — try again")));
+        return tell(HostAnswer::refused("host_failed", format!("{host} has no async runtime for the start. Try again")));
     };
     rt.block_on(start(c, &cwd, model, prompt, sending_session, mode, tell));
 }
@@ -898,7 +898,7 @@ fn plan_step(c: &Config, o: &Options, host: &str, id: &str, from: &DeviceId, req
         (Step::Interrupt { session, .. }, _) => tell(super::god::deliver(c, &session, &super::god::inbox::Steer::Interrupt { id: id.to_string(), origin, at })),
         (Step::Delegate { text, .. }, Some((cwd, model, mode))) => {
             let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
-                return tell(HostAnswer::refused("host_failed", format!("{host} has no async runtime for the start — try again")));
+                return tell(HostAnswer::refused("host_failed", format!("{host} has no async runtime for the start. Try again")));
             };
             rt.block_on(start(c, &cwd, model, text, None, mode, tell));
         }
@@ -912,12 +912,12 @@ fn delegation(c: &Config, o: &Options, host: &str, s: &gruntas_client::assistant
     let gruntas_client::assistant::Step::Delegate { repository, directory, harness, account, model, .. } = s else { return Err(HostAnswer::refused("bad_command", "not a delegation")) };
     let policy = match (c.policy)() {
         Ok(p) if p.on => p,
-        Ok(_) => return Err(HostAnswer::refused("sync_off", format!("automatic sync is off on {host} — turn it on there to start sessions from your other devices"))),
+        Ok(_) => return Err(HostAnswer::refused("sync_off", format!("automatic sync is off on {host}. Turn it on there to start sessions from your other machines"))),
         Err(e) => return Err(HostAnswer::refused("sync_off", format!("{host} cannot read its sync settings: {e}"))),
     };
     let offered = offered(c, o, &policy);
     if !offered.contains(directory) {
-        return Err(HostAnswer::refused("directory_not_offered", format!("{host} does not offer {directory}: run `gruntas trust {}` on {host}", crate::worktree::manage::quote(Path::new(directory)))));
+        return Err(HostAnswer::refused("directory_not_offered", format!("{host} does not offer {directory}: run gruntas trust {} on {host}", crate::worktree::manage::quote(Path::new(directory)))));
     }
     if !repositories(std::slice::from_ref(directory)).iter().any(|r| r.origin == *repository) {
         return Err(HostAnswer::refused("no_clone", format!("{directory} on {host} is not a clone of {repository}")));
@@ -970,13 +970,13 @@ pub struct Admitted {
 /// slot is held in the `Admitted` (D9).
 pub fn admit(task: &RunTask, here: &Admission<'_>) -> Result<Admitted, (RunRefusal, String)> {
     if here.now_ms > task.not_after_ms {
-        return Err((RunRefusal::BadJob, "the task came after the time its sender gave up waiting for an answer, so it was not run — send it again".into()));
+        return Err((RunRefusal::BadJob, "the task came after the time its sender gave up waiting for an answer, so it was not run. Send it again".into()));
     }
     if !here.accepting {
-        return Err((RunRefusal::NotAccepting, "this machine does not take tasks from your other machines — gruntas server accept on, there, turns that on".into()));
+        return Err((RunRefusal::NotAccepting, "this machine does not take tasks from your other machines. Turn that on there with gruntas server accept on".into()));
     }
     if here.on_battery {
-        return Err((RunRefusal::OnBattery, "this machine is on battery — it takes work again on mains power".into()));
+        return Err((RunRefusal::OnBattery, "this machine is on battery. It takes work again on mains power".into()));
     }
     let repository = here.repositories.iter().find(|r| r.origin == task.origin);
     if repository.is_none() && !here.clones {
@@ -1148,7 +1148,7 @@ fn run_task(c: &Config, o: &Options, host: &str, task: RunTask, tell: &dyn Fn(Ho
     let kept = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
         Ok(rt) => rt.block_on(follow(c, &a, &task, &child, &ran, Some(slot.path()), tell)),
         Err(_) => {
-            tell(HostAnswer::refused("host_failed", format!("{host} has no async runtime for the task — try again")));
+            tell(HostAnswer::refused("host_failed", format!("{host} has no async runtime for the task. Try again")));
             false
         }
     };
@@ -1175,13 +1175,13 @@ fn exec_task(c: &Config, o: &Options, host: &str, task: gruntas_client::host_com
         Err(e) => return tell(RunRefusal::NotAccepting.answer(format!("{host} cannot read its sync settings: {e}"))),
     };
     if now_ms() > task.not_after_ms {
-        return tell(RunRefusal::BadJob.answer("the command came after the time its sender gave up waiting for an answer, so it was not run — send it again"));
+        return tell(RunRefusal::BadJob.answer("the command came after the time its sender gave up waiting for an answer, so it was not run. Send it again"));
     }
     if !accepting {
-        return tell(RunRefusal::NotAccepting.answer("this machine does not take work from your other machines — gruntas server accept on, there, turns that on"));
+        return tell(RunRefusal::NotAccepting.answer("this machine does not take work from your other machines. Turn that on there with gruntas server accept on"));
     }
     if (o.on_battery)() {
-        return tell(RunRefusal::OnBattery.answer("this machine is on battery — it takes work again on mains power"));
+        return tell(RunRefusal::OnBattery.answer("this machine is on battery. It takes work again on mains power"));
     }
     let Some(repository) = repositories.iter().find(|r| r.origin == task.origin) else {
         return tell(RunRefusal::NoClone.answer(format!("this machine has no trusted clone of {}", task.origin)));
@@ -1248,7 +1248,7 @@ fn exec_task(c: &Config, o: &Options, host: &str, task: gruntas_client::host_com
 /// made and the supervisor offers no history to make it from.
 pub fn take_cloned(trusted: &crate::trust::Store, dir: &Path, host: &str, task: &RunTask, bundle: &handoff::Bundle, worktrees: &Path) -> Result<(std::path::PathBuf, handoff::JobApplied), HostAnswer> {
     let Some(print) = bundle.trust.as_ref() else {
-        return Err(RunRefusal::NoClone.answer(format!("{host} has no trusted clone of {}, and the machine that sent the task does not trust it either — run `gruntas trust` in it there", task.origin)));
+        return Err(RunRefusal::NoClone.answer(format!("{host} has no trusted clone of {}, and the machine that sent the task does not trust it either. Run gruntas trust in it there", task.origin)));
     };
     let made = match task.clone_url.as_deref() {
         Some(url) => super::clones::ensure(worktrees, &task.origin, Some(url)).or_else(|e| if task.history.is_some() { super::clones::ensure(worktrees, &task.origin, None) } else { Err(e) }),
@@ -1442,7 +1442,7 @@ fn watch_lease(api: Arc<gruntas_api::Client>, session: String, me: String, stop:
                 break Ok(());
             }
             if Instant::now() >= until {
-                break Err(HostAnswer::refused("not_synced", "the child's session did not sync here in time, so it could not be followed — is automatic sync on?"));
+                break Err(HostAnswer::refused("not_synced", "the child's session did not sync here in time, so it could not be followed. Is automatic sync on?"));
             }
             std::thread::sleep(LEASE_EVERY);
         };
@@ -1463,7 +1463,7 @@ async fn follow(c: &Config, a: &Announcer, task: &RunTask, child: &Child, ran: &
         Err(e) => {
             tell(match e {
                 crate::daemon::client::ConnectError::Failed(e) => refused(e),
-                crate::daemon::client::ConnectError::Absent => HostAnswer::refused("host_unavailable", "the host daemon is not running — it starts again with the next gruntas there"),
+                crate::daemon::client::ConnectError::Absent => HostAnswer::refused("host_unavailable", "gruntas is not running in the background on the host. It starts again with the next gruntas there"),
             });
             return false;
         }
@@ -1532,7 +1532,7 @@ async fn follow(c: &Config, a: &Announcer, task: &RunTask, child: &Child, ran: &
         None => {
             tell(match failed {
                 Some(e) => refused(e),
-                None => HostAnswer::refused("not_started", "the task's prompt ended before a turn started — send it again"),
+                None => HostAnswer::refused("not_started", "the task's prompt ended before a turn started. Send it again"),
             });
             false
         }
@@ -1570,7 +1570,7 @@ async fn start(c: &Config, cwd: &str, model: crate::protocol::ModelRef, prompt: 
     let d = match Daemon::connect_as(&c.socket, Path::new(cwd), &c.version, true, true).await {
         Ok(d) => d,
         Err(crate::daemon::client::ConnectError::Failed(e)) => return tell(refused(e)),
-        Err(crate::daemon::client::ConnectError::Absent) => return tell(HostAnswer::refused("host_unavailable", "the host daemon is not running — it starts again with the next gruntas there")),
+        Err(crate::daemon::client::ConnectError::Absent) => return tell(HostAnswer::refused("host_unavailable", "gruntas is not running in the background on the host. It starts again with the next gruntas there")),
     };
     let (tx, _rx) = tokio::sync::mpsc::channel(1);
     if let Err(e) = d.execute(Command::SwitchModel { session_id: None, model: model.clone(), origin: None }, tx).await {
@@ -1603,7 +1603,7 @@ async fn start(c: &Config, cwd: &str, model: crate::protocol::ModelRef, prompt: 
                 }
                 return tell(match done {
                     Err(e) => refused(e),
-                    Ok(_) => HostAnswer::refused("not_started", "the prompt ended before a turn started — send it again"),
+                    Ok(_) => HostAnswer::refused("not_started", "the prompt ended before a turn started. Send it again"),
                 });
             }
         }
@@ -1625,9 +1625,9 @@ async fn start(c: &Config, cwd: &str, model: crate::protocol::ModelRef, prompt: 
 /// (`gruntas sync take --from-log`), its host asleep (central state D18).
 #[allow(clippy::too_many_arguments)]
 fn take(me: &Arc<Commands>, c: &Config, o: &Options, host: &str, session: &str, cwd: &str, from_log: bool, tell: &dyn Fn(HostAnswer)) {
-    let Some(up) = &o.take else { return tell(HostAnswer::refused("take_unavailable", format!("{host} doesn't take sessions up from your other devices — upgrade gruntas there"))) };
+    let Some(up) = &o.take else { return tell(HostAnswer::refused("take_unavailable", format!("{host} doesn't take sessions up from your other machines. Upgrade gruntas there"))) };
     if std::mem::replace(&mut me.lock().taking, true) {
-        return tell(HostAnswer::refused("busy", format!("{host} is taking another session up — try again once it has")));
+        return tell(HostAnswer::refused("busy", format!("{host} is taking another session up. Try again once it has")));
     }
     // Cleared however this ends, unless handed to the thread that waits
     // for a take still running.
@@ -1641,7 +1641,7 @@ fn take(me: &Arc<Commands>, c: &Config, o: &Options, host: &str, session: &str, 
     }
     let mut taking = Taking(Some(me.clone()));
     let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
-        return tell(HostAnswer::refused("host_failed", format!("{host} has no async runtime for the take — try again")));
+        return tell(HostAnswer::refused("host_failed", format!("{host} has no async runtime for the take. Try again")));
     };
     // Counted from before it starts until it is reaped, past the command's
     // own thread: the daemon does not restart under it.
@@ -1677,7 +1677,7 @@ fn take(me: &Arc<Commands>, c: &Config, o: &Options, host: &str, session: &str, 
                     // it): it moved here the first time.
                     Some((code, _)) if code == "already_here" => taken(),
                     Some((_, fix)) => HostAnswer::refused("take_refused", fix),
-                    None => HostAnswer::refused("take_refused", format!("gruntas sessions take on {host} ended ({status}) and said nothing — the session stays on its host")),
+                    None => HostAnswer::refused("take_refused", format!("gruntas sessions take on {host} ended ({status}) and said nothing. The session stays on its host")),
                 });
             }
             if Instant::now() >= until {
@@ -1688,7 +1688,7 @@ fn take(me: &Arc<Commands>, c: &Config, o: &Options, host: &str, session: &str, 
         (answer, held)
     });
     let answer = answer.unwrap_or_else(|| {
-        HostAnswer::refused("take_unfinished", format!("gruntas sessions take on {host} hasn't finished after {} minutes; it goes on, and the session may yet move — see {} there", TAKE_WAIT.as_secs() / 60, log.display()))
+        HostAnswer::refused("take_unfinished", format!("gruntas sessions take on {host} hasn't finished after {} minutes. It goes on, and the session may yet move. See {} there", TAKE_WAIT.as_secs() / 60, log.display()))
     });
     let unfinished = matches!(answer, HostAnswer::Refused { ref code, .. } if code == "take_unfinished");
     if !matches!(answer, HostAnswer::Refused { ref code, .. } if code == "take_refused") {

@@ -356,7 +356,7 @@ pub fn nonce_for(dir: &Path, class: Class, item: Item, event: &str, now: Timesta
 /// The answer carries this machine's `remote` level, which also says it
 /// takes chat acts (the chat-first Telegram spec, D22).
 pub fn resolve(dir: &Path, nonce: &str, now: Timestamp, remote: gruntas_client::remote::Remote) -> HostAnswer {
-    let refused = || HostAnswer::refused(ring::UNKNOWN_RING, "this machine rang nothing with that nonce in the last 7 days — open Needs you");
+    let refused = || HostAnswer::refused(ring::UNKNOWN_RING, "this machine rang nothing with that nonce in the last 7 days. Open Needs you");
     if !ring::nonce_shaped(nonce) {
         return refused();
     }

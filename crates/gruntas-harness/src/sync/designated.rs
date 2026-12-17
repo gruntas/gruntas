@@ -1082,7 +1082,7 @@ pub fn account_adapter(home: &Path, dir: &Path, d: &Designation) -> Result<Box<d
     let raw = std::fs::read(home.join(gruntas_api::home::CONFIG)).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).unwrap_or_default();
     let cfg = crate::instances::from_config_json(&raw).map_err(|why| RunError::Failed(format!("this machine's accounts could not be read: {why}")))?;
     let instances = crate::instances::Registry::resolve(&cfg, &env);
-    let account = instances.get(&d.account).map_err(|_| RunError::Refused(format!("this machine has no account {:?} for the assistant's runs: `gruntas providers list` shows them", clean(&d.account))))?;
+    let account = instances.get(&d.account).map_err(|_| RunError::Refused(format!("this machine has no account {:?} for the assistant's runs. See them with gruntas providers list", clean(&d.account))))?;
     // The harness the designation names (pi, on a Claude Code account), else the account's own.
     let harness = crate::assistant::Harness::designated(d.harness.as_deref(), account.kind).map_err(|why| RunError::Refused(format!("{:?}: {}", clean(&d.account), clean(&why))))?;
     let cwd = dir.join("assistant");

@@ -16,7 +16,7 @@ pub fn parse_default_mode(s: &str) -> Result<PermissionMode, String> {
     DEFAULT_MODES
         .into_iter()
         .find(|m| m.name() == s.trim())
-        .ok_or_else(|| format!("defaultMode {:?} is not a value — one of {}", s.trim(), DEFAULT_MODES.map(|m| m.name()).join(", ")))
+        .ok_or_else(|| format!("defaultMode {:?} is not a value. It is one of {}", s.trim(), DEFAULT_MODES.map(|m| m.name()).join(", ")))
 }
 
 /// `permissions.defaultMode` in a read config.json as written — none when
@@ -31,7 +31,7 @@ pub fn set_default_mode(config: &Path, m: PermissionMode) -> Result<Map<String, 
     let mut raw = gruntas_harness::connect::read_config(config)?;
     let permissions = raw.entry("permissions").or_insert_with(|| Value::Object(Map::new()));
     let Some(permissions) = permissions.as_object_mut() else {
-        return Err(format!("\"permissions\" in {} is not an object — fix it by hand", config.display()));
+        return Err(format!("\"permissions\" in {} is not an object. Fix it by hand", config.display()));
     };
     permissions.insert("defaultMode".into(), Value::String(m.name().into()));
     gruntas_harness::connect::write_config(config, &raw).map_err(|e| format!("{}: {e}", config.display()))?;

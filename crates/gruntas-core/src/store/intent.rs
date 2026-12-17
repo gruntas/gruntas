@@ -213,7 +213,7 @@ pub fn open_answer(stored: &Stored, user: &str, ids: &IdKey, r: &Reader<'_>) -> 
             let intent: AnswerIntent = serde_json::from_str(&json).map_err(|e| Refusal::Unreadable(format!("the intent does not decode: {}", e.to_string().escape_debug())))?;
             let answer = answer_bytes(&intent.answer).ok_or_else(|| bad("the answer id is not 16 bytes of hex"))?;
             if intent.format != INTENT_V1 {
-                return Err(Refusal::Unreadable(format!("the intent is format {}, not one this gruntas reads — upgrade gruntas", intent.format)));
+                return Err(Refusal::Unreadable(format!("the intent is format {}, not one this gruntas reads. Upgrade gruntas", intent.format)));
             }
             if ids.answer(&answer) != opened.id {
                 return Err(bad("the intent is stored under another answer's id"));

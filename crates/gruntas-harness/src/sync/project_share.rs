@@ -73,7 +73,7 @@ fn api(e: gruntas_api::Error) -> Refused {
 /// The line a share past Free's one shared project is refused with (D26):
 /// the registry's word on the plan, checked before anything is signed.
 pub fn upgrade_line(workspace: &str) -> String {
-    format!("{workspace} is on Free, which shares one project — share more on Pro: gruntas billing")
+    format!("{workspace} is on Free, which shares one project. Share more on Pro: gruntas billing")
 }
 
 /// The line a second share of one origin is refused with (D23).
@@ -213,9 +213,9 @@ fn ring(me: &Me, device_key: &DeviceKey, list: &PeopleList, chains: &[Chain]) ->
 /// generation: it holds none, or only older ones.
 fn no_key(w: &Workspace) -> Refused {
     if w.ring.is_empty() {
-        refused("no_workspace_key", "this machine holds no workspace key yet — an admin's machine that does wraps it to you when it next runs gruntas")
+        refused("no_workspace_key", "this machine holds no workspace key yet. An admin's machine that does wraps it to you when it next runs gruntas")
     } else {
-        refused("no_workspace_key", "this machine holds an older generation of the workspace key than the people list names — an admin's machine that holds the newest wraps it to you when it next runs gruntas")
+        refused("no_workspace_key", "this machine holds an older generation of the workspace key than the people list names. An admin's machine that holds the newest wraps it to you when it next runs gruntas")
     }
 }
 
@@ -424,13 +424,13 @@ impl Target {
     /// alias and name ones a terminal shows safely; refused otherwise.
     pub fn canonical(&self) -> Result<Target, Refused> {
         // The resolver's canonical form (D5), a typed one read as itself.
-        let origin = gruntas_client::project::canonicalise_typed(&self.origin).filter(|o| o.len() <= 512 && !o.chars().any(char::is_control)).ok_or_else(|| refused("bad_origin", format!("{} is not a repository origin — like github.com/acme/app", self.origin.escape_debug())))?;
+        let origin = gruntas_client::project::canonicalise_typed(&self.origin).filter(|o| o.len() <= 512 && !o.chars().any(char::is_control)).ok_or_else(|| refused("bad_origin", format!("{} is not a repository origin (like github.com/acme/app)", self.origin.escape_debug())))?;
         if project_record::check_alias(&self.alias).is_err() || self.name.is_empty() || self.name.len() > 256 || self.name.chars().any(char::is_control) {
             return Err(refused("bad_alias", "the project's alias or name can't be shared as it is"));
         }
         let mut also: Vec<String> = Vec::new();
         for o in &self.also {
-            let o = gruntas_client::project::canonicalise_typed(o).filter(|o| o.len() <= 512 && !o.chars().any(char::is_control)).ok_or_else(|| refused("bad_origin", format!("{} is not a repository origin — like github.com/acme/app", o.escape_debug())))?;
+            let o = gruntas_client::project::canonicalise_typed(o).filter(|o| o.len() <= 512 && !o.chars().any(char::is_control)).ok_or_else(|| refused("bad_origin", format!("{} is not a repository origin (like github.com/acme/app)", o.escape_debug())))?;
             if o != origin && !also.contains(&o) {
                 also.push(o);
             }
@@ -532,7 +532,7 @@ fn request(me: &Me, device_key: &DeviceKey, ws: &str, workspace_name: &str, t: &
     free_allows(me, ws, workspace_name)?;
     let to: Vec<DevicePublic> = w.chains.iter().filter(|c| w.list.is_admin(&c.root())).flat_map(|c| c.devices()).filter(|d| d.kind == DeviceKind::Device).map(|d| d.device).take(e2e::MAX_DEVICE_RECIPIENTS).collect();
     if to.is_empty() {
-        return Err(refused("no_admin", "no admin's machine can be reached to ask — try again later"));
+        return Err(refused("no_admin", "no admin's machine can be reached to ask. Try again later"));
     }
     let body = serde_json::to_vec(&Asked { workspace: ws.to_owned(), target: t.clone() }).expect("a request encodes");
     let sealed = e2e::seal_to_devices(LABEL_REQUEST, LABEL_REQUEST_KEY, &me.device, me.signing, &to, &body).map_err(|e| refused("request_refused", e.0))?;
@@ -569,7 +569,7 @@ pub fn approve(me: &Me, device_key: &DeviceKey, ws: &str, workspace_name: &str, 
     let mut by_end = open.iter().filter(|r| !id.is_empty() && r.id.ends_with(id));
     let r = match (by_id.next(), by_end.next(), by_end.next()) {
         (Some(r), _, _) | (None, Some(r), None) => r.clone(),
-        _ => return Err(refused("no_request", format!("no one share request {id} is open — gruntas project requests lists them"))),
+        _ => return Err(refused("no_request", format!("no one share request {id} is open. gruntas project requests lists them"))),
     };
     let done = share(me, device_key, ws, workspace_name, &r.target, now);
     if done.is_ok() || done.as_ref().is_err_and(|e| e.code == "already_shared") {
@@ -810,7 +810,7 @@ impl ProjectStore {
                 Err(e) => return Err(api(e)),
             }
         }
-        Err(refused("registry", "the record kept changing in the project's store — try again"))
+        Err(refused("registry", "the record kept changing in the project's store. Try again"))
     }
 
     /// This machine's days held in the store, by day: what the ledger
@@ -1094,15 +1094,15 @@ pub fn adopt(w: &Workspace, p: &Project, project: &ProjectStore, personal: &shar
 
 /// The line a restriction below Business is refused with (D26).
 pub fn business_line(workspace: &str) -> String {
-    format!("Restricting a project to a cluster is on Business — {workspace}'s projects stay open to everyone in it: gruntas billing")
+    format!("Restricting a project to a cluster is on Business. {workspace}'s projects stay open to everyone in it: gruntas billing")
 }
 
 /// The line a person who can't read a project shared for their repository
 /// sees once (D29): naming the cluster of a restricted one.
 pub fn hint_line(workspace_name: &str, cluster: Option<&str>) -> String {
     match cluster {
-        Some(c) => format!("{workspace_name} has a project for this repo; you can't see it yet — ask an admin to add you to the cluster {c}"),
-        None => format!("{workspace_name} has a project for this repo; you can't see it yet — ask an admin"),
+        Some(c) => format!("{workspace_name} has a project for this repo, but you can't see it yet. Ask an admin to add you to the cluster {c}"),
+        None => format!("{workspace_name} has a project for this repo, but you can't see it yet. Ask an admin"),
     }
 }
 
@@ -1356,9 +1356,9 @@ pub fn keep(me: &Me, device_key: &DeviceKey, w: Workspace, now: u64) -> Workspac
 /// when it isn't one, or this person isn't an admin.
 fn admin_project(me: &Me, w: &Workspace, origin: &str, verb: &str) -> Result<Project, Refused> {
     if !w.list.is_admin(&me.chain.root()) {
-        return Err(refused("not_admin", format!("only an admin of the workspace runs `gruntas project {verb}`")));
+        return Err(refused("not_admin", format!("only an admin of the workspace runs gruntas project {verb}")));
     }
-    w.find(origin).ok_or_else(|| refused("not_shared", format!("{origin} isn't shared — an admin shares it first: gruntas project share")))
+    w.find(origin).ok_or_else(|| refused("not_shared", format!("{origin} isn't shared. An admin shares it first: gruntas project share")))
 }
 
 /// `gruntas project restrict <cluster>` (D25, R-PRJ-25) on an admin's
@@ -1374,7 +1374,7 @@ pub fn restrict(me: &Me, device_key: &DeviceKey, ws: &str, workspace_name: &str,
         return Err(refused("upgrade", business_line(workspace_name)));
     }
     if w.list.cluster(cluster).is_none() {
-        return Err(refused("no_such_cluster", format!("{workspace_name} has no cluster {cluster} — gruntas cluster create {cluster}")));
+        return Err(refused("no_such_cluster", format!("{workspace_name} has no cluster {cluster}. Create it: gruntas cluster create {cluster}")));
     }
     if p.restricted.as_deref() == Some(cluster) {
         return Err(refused("already_restricted", format!("it is restricted to {cluster} already")));
@@ -1451,7 +1451,7 @@ pub fn leave(me: &Me, device_key: &DeviceKey, ws: &str, origin: &str, lists: Opt
     }
     let to: Vec<DevicePublic> = w.chains.iter().filter(|c| w.list.is_admin(&c.root())).flat_map(|c| c.devices()).filter(|d| d.kind == DeviceKind::Device).map(|d| d.device).take(e2e::MAX_DEVICE_RECIPIENTS).collect();
     if to.is_empty() {
-        return Err(refused("no_admin", "this machine left the project, but no admin's machine can be reached to sign it — run this again later"));
+        return Err(refused("no_admin", "this machine left the project, but no admin's machine can be reached to sign it. Run this again later"));
     }
     let body = serde_json::to_vec(&Leaving { workspace: ws.to_owned(), leave: p.hex(), at: w.list.head().seq }).expect("a leaving encodes");
     let sealed = e2e::seal_to_devices(LABEL_REQUEST, LABEL_REQUEST_KEY, &me.device, me.signing, &to, &body).map_err(|e| refused("request_refused", e.0))?;
@@ -1696,7 +1696,7 @@ pub fn answer_rename(me: &Me, device_key: &DeviceKey, ws: &str, r: &Rename, rena
     }
     let p = admin_project(me, &w, &r.was, "share")?;
     if p.hex() != r.project {
-        return Err(refused("not_shared", format!("{} is another project's now — nothing was added", r.was)));
+        return Err(refused("not_shared", format!("{} is another project's now. Nothing was added", r.was)));
     }
     let tag = w.tag(&r.new).ok_or_else(|| refused("no_workspace_key", "this machine holds no workspace key yet"))?;
     let w = match w.list.shared_as(&tag) {

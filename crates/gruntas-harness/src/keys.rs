@@ -115,11 +115,11 @@ impl KeyRef {
         if let Some(var) = s.strip_prefix('$') {
             let var = var.strip_prefix('{').and_then(|v| v.strip_suffix('}')).unwrap_or(var);
             let ok = var.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') && var.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-            return if ok { Ok(KeyRef::Env(var.into())) } else { Err(format!("`${var}` is not a variable's name — letters, digits and `_`, e.g. $ANTHROPIC_API_KEY")) };
+            return if ok { Ok(KeyRef::Env(var.into())) } else { Err(format!("${var} is not a variable's name, which is letters, digits and underscores, e.g. $ANTHROPIC_API_KEY")) };
         }
         if let Some(cmd) = s.strip_prefix('!') {
             return match cmd.trim() {
-                "" => Err("`!` needs the command after it, e.g. !pass show anthropic".into()),
+                "" => Err("a key read from a command needs the command after the !, e.g. !pass show anthropic".into()),
                 c => Ok(KeyRef::Command(c.into())),
             };
         }
@@ -285,7 +285,7 @@ pub fn forget() {
 /// or why there is none. Everything else is as it was resolved.
 pub fn materialise(inst: &Resolved) -> Result<Cow<'_, Resolved>, EngineError> {
     match &inst.stored {
-        Stored::Unreadable(why) => Err(EngineError::new("not_authenticated", format!("{why} — so whether {} has a stored key is not known, and gruntas does not fall back to ${} for it", inst.name, inst.api_key_env))),
+        Stored::Unreadable(why) => Err(EngineError::new("not_authenticated", format!("{why}, so whether {} has a stored key is not known, and gruntas does not fall back to ${} for it", inst.name, inst.api_key_env))),
         Stored::Command { command, dir } if inst.api_key.is_empty() => {
             let key = run(&inst.name, command, dir, None).map_err(|why| EngineError::new("not_authenticated", no_fallback(inst, &why)))?;
             let mut r = inst.clone();
@@ -301,7 +301,7 @@ pub fn materialise(inst: &Resolved) -> Result<Cow<'_, Resolved>, EngineError> {
 /// one, where there is one, else the variable.
 pub fn auth_fix(inst: &Resolved) -> String {
     match inst.stored.source() {
-        Some(s) => format!("check its key ({s} in gruntas's provider credentials file), or store another with `{}`", crate::connect::connect_command(&inst.name, inst.kind)),
+        Some(s) => format!("check its key ({s} in gruntas's provider credentials file), or store another with {}", crate::connect::connect_command(&inst.name, inst.kind)),
         None if inst.api_key_env.is_empty() => "the server wants a key: give the instance an apiKeyEnv".into(),
         None => format!("check {}", inst.api_key_env),
     }
@@ -310,7 +310,7 @@ pub fn auth_fix(inst: &Resolved) -> String {
 /// A stored key that cannot be had, said with what is not done about it.
 fn no_fallback(inst: &Resolved, why: &str) -> String {
     let var = if inst.api_key_env.is_empty() { String::new() } else { format!(" to ${}", inst.api_key_env) };
-    format!("{why} — the stored key is {}'s own, so gruntas does not fall back{var}; fix it, store another with `{}`, or `gruntas disconnect {}` to read the environment again", inst.name, crate::connect::connect_command(&inst.name, inst.kind), inst.name)
+    format!("{why}. The stored key is {}'s own, so gruntas does not fall back{var}. Fix it, store another with {}, or run gruntas disconnect {} to read the environment again", inst.name, crate::connect::connect_command(&inst.name, inst.kind), inst.name)
 }
 
 /// Runs a key's command (see the module's notes), once per process: a
@@ -342,7 +342,7 @@ pub fn run(instance: &str, command: &str, dir: &Path, at: Option<&mut dyn crate:
 }
 
 fn run_once(instance: &str, command: &str, dir: &Path, at: Option<&mut dyn crate::connect::AuthInteraction>) -> Result<String, String> {
-    let what = format!("{instance}'s stored key comes from running `{}`, which", short(command));
+    let what = format!("{instance}'s stored key comes from running \"{}\", which", short(command));
     #[cfg(unix)]
     let mut cmd = std::process::Command::new("sh");
     #[cfg(unix)]
@@ -380,7 +380,7 @@ fn run_once(instance: &str, command: &str, dir: &Path, at: Option<&mut dyn crate
         }
     };
     if !status.success() {
-        return Err(format!("{what} stopped ({status}) — what it printed is not shown, since it may hold the key; run it yourself to see why{UNLOCK}"));
+        return Err(format!("{what} stopped ({status}). What it printed is not shown, since it may hold the key. Run it yourself to see why{UNLOCK}"));
     }
     let key = String::from_utf8(stdout).map_err(|_| format!("{what} printed something that is not text"))?;
     let key = key.trim();
@@ -388,13 +388,13 @@ fn run_once(instance: &str, command: &str, dir: &Path, at: Option<&mut dyn crate
         return Err(format!("{what} printed nothing"));
     }
     if key.chars().any(char::is_control) {
-        return Err(format!("{what} printed more than one line — a key is one line; keep the first with `… | head -n1`"));
+        return Err(format!("{what} printed more than one line, and a key is one line. Keep the first with … | head -n1"));
     }
     Ok(key.into())
 }
 
 /// Said of a command that failed with no terminal: the likeliest reason.
-const UNLOCK: &str = ". gruntas runs it with no terminal, so if it asks for a passphrase it cannot — unlock your password manager first (run the command once yourself), or use a graphical pinentry";
+const UNLOCK: &str = ". gruntas runs it with no terminal, so if it asks for a passphrase it cannot. Unlock your password manager first (run the command once yourself), or use a graphical pinentry";
 
 #[cfg(test)]
 mod tests {

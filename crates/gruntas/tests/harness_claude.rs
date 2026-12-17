@@ -257,7 +257,7 @@ fn r_back_6_headless_refuses_an_untrusted_repository_before_claude_is_spawned() 
     assert!(!b.root.join("home/.gruntas/trusted.json").exists(), "--trust is not remembered");
     // A repository trusted before (a yes at the prompt) needs no flag, and
     // covers its subdirectories.
-    assert!(err.contains("`gruntas trust`"), "the refusal names the fix: {err}");
+    assert!(err.contains("run gruntas trust there"), "the refusal names the fix: {err}");
     let granted = b.json(&["trust", "--json"], &[]);
     assert_eq!(granted["data"]["trusted"], true, "{granted}");
     std::fs::create_dir_all(b.root.join("repo/src")).unwrap();

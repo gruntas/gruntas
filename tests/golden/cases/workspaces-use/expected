@@ -64,17 +64,17 @@ stdout:
     "resolved": "<ws_2>",
     "source": "stored default"
   },
-  "summary": "uploads from here land in <ws_2> (stored default) — 2 key(s) stored",
+  "summary": "uploads from here land in <ws_2> (stored default). 2 key(s) stored",
   "breadcrumbs": [
     {
       "action": "switch the default",
       "cmd": "gruntas workspaces use <workspace>",
-      "description": "repoints the machine-wide default at another stored key — <workspace> is a name from this list"
+      "description": "repoints the machine-wide default at another stored key. <workspace> is a name from this list"
     },
     {
       "action": "pin this repository",
       "cmd": "gruntas config set workspace <workspace>",
-      "description": "writes .gruntas/config.json at the repository root, so every command run inside it uses that workspace's key whoever runs it — <workspace> is a name from this list"
+      "description": "writes .gruntas/config.json at the repository root, so every command run inside it uses that workspace's key whoever runs it. <workspace> is a name from this list"
     }
   ]
 }
@@ -123,17 +123,17 @@ stdout:
     "resolved": "<ws_1>",
     "source": "stored default"
   },
-  "summary": "uploads from here land in <ws_1> (stored default) — 2 key(s) stored",
+  "summary": "uploads from here land in <ws_1> (stored default). 2 key(s) stored",
   "breadcrumbs": [
     {
       "action": "switch the default",
       "cmd": "gruntas workspaces use <workspace>",
-      "description": "repoints the machine-wide default at another stored key — <workspace> is a name from this list"
+      "description": "repoints the machine-wide default at another stored key. <workspace> is a name from this list"
     },
     {
       "action": "pin this repository",
       "cmd": "gruntas config set workspace <workspace>",
-      "description": "writes .gruntas/config.json at the repository root, so every command run inside it uses that workspace's key whoever runs it — <workspace> is a name from this list"
+      "description": "writes .gruntas/config.json at the repository root, so every command run inside it uses that workspace's key whoever runs it. <workspace> is a name from this list"
     }
   ]
 }
@@ -260,9 +260,9 @@ stderr:
   "ok": false,
   "error": {
     "error": "no_key_for_workspace",
-    "fix": "no key is stored for workspace <ws_3> — stored: <ws_1>, <ws_2>; run `gruntas login` to add one",
+    "fix": "no key is stored for workspace <ws_3>. Stored: <ws_1>, <ws_2>. Add one with gruntas login",
     "fix_command": null,
-    "message": "No key is stored for workspace <ws_3> — stored: <ws_1>, <ws_2>; run `gruntas login` to add one",
+    "message": "No key is stored for workspace <ws_3>. Stored: <ws_1>, <ws_2>. Add one with gruntas login",
     "question": null,
     "retryable": false
   }
@@ -321,16 +321,16 @@ exit: 0
 $ gruntas workspaces --format human
 stdout:
 Stored keys
-  Local workspace — <ws_1> <key_1>  (default)
-  Local workspace — <ws_2> <key_2>
+  Local workspace · <ws_1> <key_1>  (default)
+  Local workspace · <ws_2> <key_2>
 Uploads from here land in <ws_2> (repo config)
 exit: 0
 
 $ @tty gruntas workspaces
 tty:
 Stored keys
-  Local workspace — <ws_1> <key_1>  \e[2m(default)\e[0m
-  Local workspace — <ws_2> <key_2>
+  Local workspace · <ws_1> <key_1>  \e[2m(default)\e[0m
+  Local workspace · <ws_2> <key_2>
 Uploads from here land in <ws_2> \e[2m(repo config)\e[0m
 exit: 0
 

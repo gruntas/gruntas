@@ -977,7 +977,7 @@ pub fn refuse_shared(call: &lists::LocalCall, project: Option<&str>) -> Result<(
     let (Some(g), Some(project)) = (&decision.group, project) else { return Ok(()) };
     let origin = gruntas_client::project::canonicalise_typed(g).unwrap_or_else(|| g.clone());
     if crate::sync::projects::shared_either(project, &origin) {
-        return Err(Refusal::NotPermitted { why: "a shared project's repos are its admins' to change, never an agent's proposal — or this machine can't tell yet whether it is shared".into() });
+        return Err(Refusal::NotPermitted { why: "a shared project's repos are its admins' to change, never an agent's proposal, or this machine can't tell yet whether it is shared".into() });
     }
     Ok(())
 }
