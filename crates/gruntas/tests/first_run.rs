@@ -400,6 +400,7 @@ fn b08_a_first_ever_machine_signs_in_through_the_add_link_and_pairs_its_browser(
     let browser = pairs_as_first_browser(&api, session, &user, &code, fp);
     says(&t, "'Chrome on Linux' can approve your new machines.");
     ends(&mut t);
+    first_screen("setup-link-first-browser-paired", &t.text(), "can approve your new machines.", &email);
     let list = b.keystore().device_list().unwrap().expect("registered");
     let me = b.keystore().device().unwrap().unwrap().id();
     assert_eq!(list.devices().len(), 2, "the first machine and its first browser");
@@ -494,6 +495,156 @@ fn b08_a_cancelled_first_sign_in_says_so() {
     assert!(!t.text().contains("Nobody approved"), "{:?}", t.text());
     assert!(b.keystore().device_list().unwrap().is_none(), "nothing kept");
     assert!(!b.root.join("home/.gruntas/add-link.json").exists());
+}
+
+/// A first machine's screen from the add line through the line holding
+/// `last`, held to its golden in tests/fixtures/screens, where the screens
+/// lint reads it (cli_screens.rs): colour, the link's random parts, a QR
+/// of it and the account hidden.
+fn first_screen(name: &str, said: &str, last: &str, account: &str) {
+    let mut plain = String::new();
+    let mut chars = said.replace('\r', "").chars().collect::<Vec<_>>().into_iter();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            chars.by_ref().find(|c| c.is_ascii_alphabetic());
+        } else {
+            plain.push(c);
+        }
+    }
+    let from = plain.find("Add this machine").expect("the add line");
+    let mut text = String::from("$ gruntas setup\n");
+    for line in plain[from..].lines() {
+        if line.contains(['█', '▀', '▄']) {
+            continue;
+        }
+        let line = match line.find("/add#") {
+            Some(at) => format!("{}/add#<route>-<code>-<key>", &line[..at]),
+            None => line.to_owned(),
+        };
+        let line = if account.is_empty() { line } else { line.replace(account, "<account>") };
+        text.push_str(line.trim_end());
+        text.push('\n');
+        if line.contains(last) {
+            break;
+        }
+    }
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/screens").join(format!("{name}.txt"));
+    held(&file, name, &text);
+}
+
+/// The keyless sign-in's slug B keeps while it waits: its own, a secret
+/// the page never sees.
+fn kept_sign_in(b: &Sandbox) -> String {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let kept: serde_json::Value = std::fs::read(b.root.join("home/.gruntas/add-link.json")).ok().and_then(|k| serde_json::from_slice(&k).ok()).unwrap_or_default();
+        if let Some(slug) = kept["sign_in"].as_str().filter(|s| !s.is_empty()) {
+            return slug.to_string();
+        }
+        assert!(Instant::now() < deadline, "no wait kept");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// D12, CLI language D1: a browser that claimed saying it would pair and
+/// never does (its tab closed after the claim) is waited for on one line
+/// saying how long is left, not for the link's ten minutes; then one
+/// honest line and one next action. B stands registered alone, with no
+/// pin, and the pairing it opened is ended.
+#[test]
+fn b08_a_browser_that_never_pairs_is_waited_for_briefly_and_said() {
+    let (r, api) = registry(Default::default());
+    let b = Sandbox::new("b08-gone");
+    b.claude_signed_in();
+    let mut c = b.by_link(&api, &["setup"]);
+    c.env("GRUNTAS_TEST_ADD_LINK_SECS", "8");
+    let mut t = wide(c);
+    let route = route_shown(&t);
+    let session = "krowk_sk_b08gone#browser";
+    let claimed = claims_first(&r, &route, session, true);
+    says(&t, "Sign in or create your account in that browser to finish.");
+    let sign_in = claimed["pairing_link"]["sign_in"].as_str().unwrap().to_string();
+    assert_eq!(session_call(&r, "POST", &format!("/_approve/cli/authorizations/{sign_in}/approval"), session).0, 200);
+    says(&t, "Waiting for that browser to become an approver… up to 1 minute.");
+    says(&t, "The browser didn't finish, so it can't approve new machines yet.");
+    says(&t, "gruntas machines add");
+    ends(&mut t);
+    let email = session_call(&r, "GET", "/v1/key", session).1["email"].as_str().unwrap().to_string();
+    first_screen("setup-link-first-browser-gone", &t.text(), "gruntas machines add", &email);
+    let list = b.keystore().device_list().unwrap().expect("registered");
+    assert_eq!(list.devices().len(), 1, "the first machine alone");
+    assert!(approver_pins(&b.root.join("home")).is_empty());
+    assert!(gruntas_api::Client::new(&api, session).find_open_pairing().is_err(), "the pairing it opened is ended");
+    assert!(!t.text().contains("can approve your new machines"), "{:?}", t.text());
+}
+
+/// A first machine's sign-in collected by another reader before B reads
+/// it (or lapsed) says so, and keeps nothing.
+#[test]
+fn b08_a_first_sign_in_used_elsewhere_says_so() {
+    let (r, api) = registry(Default::default());
+    let b = Sandbox::new("b08-spent");
+    b.claude_signed_in();
+    let mut c = b.by_link(&api, &["setup"]);
+    // B reads every 3 seconds, so the sign-in is collected here between two.
+    c.env("GRUNTAS_TEST_ADD_LINK_POLL_MS", "3000");
+    let mut t = wide(c);
+    let route = route_shown(&t);
+    let session = "krowk_sk_b08spent#browser";
+    let claimed = claims_first(&r, &route, session, false);
+    says(&t, "Sign in or create your account in that browser to finish.");
+    let slug = kept_sign_in(&b);
+    let sign_in = claimed["pairing_link"]["sign_in"].as_str().unwrap().to_string();
+    assert_eq!(session_call(&r, "POST", &format!("/_approve/cli/authorizations/{sign_in}/approval"), session).0, 200);
+    let taken: serde_json::Value = serde_json::from_str(&stand_in(&r, "GET", &format!("/v1/cli/authorizations/{slug}"), "")).unwrap();
+    assert!(taken["token"].as_str().is_some_and(|t| !t.is_empty()), "collected here first: {taken}");
+    says(&t, "This link's sign-in was used or has lapsed. Start again:");
+    let _ = t.wait(WAIT).expect("setup ends");
+    first_screen("setup-link-first-sign-in-spent", &t.text(), "gruntas setup", "");
+    assert!(!t.text().contains("Signed in"), "{:?}", t.text());
+    assert!(b.keystore().device_list().unwrap().is_none(), "nothing kept");
+    assert!(!b.root.join("home/.gruntas/add-link.json").exists());
+    assert!(!std::fs::read_to_string(b.root.join("home/.gruntas/credentials.json")).is_ok_and(|c| c.contains("token")), "no key kept");
+}
+
+/// Security r1 #4: a registry that says `first_machine` (and `approver`)
+/// for an account that has machines gets no approver. B, signed in, finds
+/// the list holds another machine and goes to today's hand-off: it opens
+/// no first browser's pairing, waits for no browser, and pins nothing.
+#[test]
+fn b08_a_registry_that_lies_about_first_machine_gets_no_approver() {
+    let (r, api) = registry(Default::default());
+    let _laptop = first_machine("b08-lie-laptop", &api);
+    stand_in(&r, "POST", "/_pairing_links/hostile?first_machine=1", "");
+    let b = Sandbox::new("b08-lie");
+    b.claude_signed_in();
+    let mut t = wide(b.by_link(&api, &["setup"]));
+    let route = route_shown(&t);
+    // The laptop's person, at a browser: a session of theirs.
+    let session = "krowk_sk_first#browser";
+    let claimed = claims_first(&r, &route, session, true);
+    assert_eq!(claimed["pairing_link"]["approver"].as_bool(), Some(true), "the lie: {claimed}");
+    says(&t, "Sign in or create your account in that browser to finish.");
+    let sign_in = claimed["pairing_link"]["sign_in"].as_str().unwrap().to_string();
+    assert_eq!(session_call(&r, "POST", &format!("/_approve/cli/authorizations/{sign_in}/approval"), session).0, 200);
+    // Setup or, once it hands the wait over (the laptop is offline), the
+    // server collects the sign-in: the wait is gone once it has.
+    let deadline = Instant::now() + WAIT;
+    while b.root.join("home/.gruntas/add-link.json").exists() {
+        assert!(Instant::now() < deadline, "the sign-in never collected: {:?}", t.text());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(std::fs::read_to_string(b.root.join("home/.gruntas/credentials.json")).is_ok_and(|c| c.contains("token")), "signed in");
+    std::thread::sleep(Duration::from_secs(3));
+    let said = t.text();
+    assert!(!said.contains("Waiting for that browser"), "{said:?}");
+    assert!(!said.contains("can approve your new machines"), "{said:?}");
+    assert!(gruntas_api::Client::new(&api, session).find_open_pairing().is_err(), "no pairing opened for a browser");
+    assert!(approver_pins(&b.root.join("home")).is_empty());
+    assert!(b.keystore().device_list().unwrap().is_none_or(|l| l.devices().iter().all(|d| d.kind != gruntas_client::device_chain::Kind::Browser)), "no browser listed by B");
+    if t.wait(Duration::from_millis(10)).is_none() {
+        interrupts(&mut t);
+    }
 }
 
 /// Stops a run at a terminal as a person does: Ctrl-C.

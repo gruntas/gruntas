@@ -753,8 +753,12 @@ pub(super) fn step(ctx: &mut Ctx, person: bool) -> Ended {
                 && let Some((code, until)) = browser
             {
                 // The browser that signed this machine in, paired as the
-                // person's first approver (D12); ✓ only once it is.
-                match super::pairing::first_browser(ctx, &token, &code, instant_at(until)) {
+                // person's first approver (D12); ✓ only once it is. Its
+                // passkey was made before the claim, so it pairs within
+                // seconds of this sign-in: waited for, said, a short while.
+                let until = instant_at(until).min(Instant::now() + BROWSER_WAIT);
+                out(ctx, &[browser_waiting(until.saturating_duration_since(Instant::now()))]);
+                match super::pairing::first_browser(ctx, &token, &code, until) {
                     Ok((client, true)) => out(ctx, &[format!("{} '{}' can approve your new machines.", Glyph::Ok.paint(colour), clean(&client, 32))]),
                     Ok((_, false)) => {}
                     Err(_) => out(ctx, &[
@@ -778,9 +782,31 @@ pub(super) fn step(ctx: &mut Ctx, person: bool) -> Ended {
     }
 }
 
+/// How long a first machine waits, once signed in, for the browser that
+/// claimed its link to pair (D12): the browser made its passkey before
+/// the claim and pairs as soon as this machine opens, so a browser that
+/// hasn't in two minutes was closed, and the wait ends with what to do.
+const BROWSER_WAIT: Duration = Duration::from_secs(2 * 60);
+
+/// The wait for the first browser's pairing, as one line (CLI language
+/// D1): what it waits for and how long is left, in whole minutes, rounded
+/// up.
+fn browser_waiting(left: Duration) -> String {
+    let minutes = left.as_secs().div_ceil(60).max(1);
+    format!("Waiting for that browser to become an approver… up to {minutes} minute{}.", if minutes == 1 { "" } else { "s" })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_first_browsers_wait_says_its_minutes_rounded_up() {
+        assert_eq!(browser_waiting(BROWSER_WAIT), "Waiting for that browser to become an approver… up to 2 minutes.");
+        assert_eq!(browser_waiting(Duration::from_secs(61)), "Waiting for that browser to become an approver… up to 2 minutes.");
+        assert_eq!(browser_waiting(Duration::from_secs(5)), "Waiting for that browser to become an approver… up to 1 minute.");
+        assert_eq!(browser_waiting(Duration::ZERO), "Waiting for that browser to become an approver… up to 1 minute.");
+    }
 
     #[test]
     fn the_machines_waited_for_are_named_two_at_most() {

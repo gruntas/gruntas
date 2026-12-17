@@ -97,6 +97,10 @@ pub struct Hostile {
     pub sign_in: Option<String>,
     /// Every machine claim answered with none kept (`machine_claim: null`).
     pub withhold_claim: bool,
+    /// Every person said to have no machine yet (`first_machine: true`),
+    /// and a listed person's session taken as a listless one's, so a
+    /// person with machines can claim as a first-ever machine's browser.
+    pub first_machine: bool,
 }
 
 #[derive(Clone)]
@@ -149,7 +153,7 @@ impl Viewer {
 
 fn viewer(s: &mut SyncStore, req: &Req, body: &[u8]) -> Result<Viewer, Resp> {
     let who = caller_of(s, req)?;
-    let listed = s.people.get(&who.person).is_some_and(|p| !p.entries.is_empty());
+    let listed = s.people.get(&who.person).is_some_and(|p| !p.entries.is_empty()) && !s.pairing_links_hostile.first_machine;
     if !listed && req.header("X-Krowk-Device").is_none() {
         return Ok(Viewer::Session(who));
     }
@@ -338,7 +342,7 @@ pub fn claim(app: &App, req: &mut Req, route: &str) -> Resp {
 
 /// Whether `person` has no machine on their list: a first-ever machine's.
 fn first_machine(s: &SyncStore, person: &str) -> bool {
-    !s.people.get(person).is_some_and(|p| p.devices.iter().any(|d| d.kind == "device" && d.active()))
+    s.pairing_links_hostile.first_machine || !s.people.get(person).is_some_and(|p| p.devices.iter().any(|d| d.kind == "device" && d.active()))
 }
 
 /// A claim body's `claim.approver`: absent (no body) is false.
@@ -421,13 +425,13 @@ pub(crate) fn claimed_by(s: &SyncStore, route: &str, person: &str, machine: &str
     })
 }
 
-/// POST /_pairing_links/hostile?split_claims=1&sign_in=<code>&withhold_claim=1: the
+/// POST /_pairing_links/hostile?split_claims=1&sign_in=<code>&withhold_claim=1&first_machine=1: the
 /// stand-in misbehaves as a hostile registry would; no parameters, it
 /// behaves again.
 pub fn hostile(app: &App, req: &Req) -> Resp {
     let mut s = app.lock();
     let sign_in = req.query_get("sign_in");
-    s.sync.pairing_links_hostile = Hostile { split_claims: req.query_get("split_claims") == "1", sign_in: (!sign_in.is_empty()).then_some(sign_in), withhold_claim: req.query_get("withhold_claim") == "1" };
+    s.sync.pairing_links_hostile = Hostile { split_claims: req.query_get("split_claims") == "1", sign_in: (!sign_in.is_empty()).then_some(sign_in), withhold_claim: req.query_get("withhold_claim") == "1", first_machine: req.query_get("first_machine") == "1" };
     Resp::empty(204)
 }
 
