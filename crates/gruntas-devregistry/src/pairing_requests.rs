@@ -122,7 +122,7 @@ fn raw_text(given: &Value, field: &str) -> Result<String, Resp> {
 
 /// Not blank, within its length, with no control characters (they are
 /// printed on other devices' terminals) and none of the invisible ones.
-fn check_text(s: &str, field: &str, max: usize) -> Result<(), Resp> {
+pub(crate) fn check_text(s: &str, field: &str, max: usize) -> Result<(), Resp> {
     if s.chars().all(char::is_whitespace) {
         return Err(invalid(field, "can't be blank"));
     }

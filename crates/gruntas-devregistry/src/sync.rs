@@ -273,6 +273,11 @@ pub struct SyncStore {
     pub host_commands: HashMap<String, HostCommand>,
     /// Slug → a new machine's request for a pairing (`pairing_requests`).
     pub pairing_requests: HashMap<String, crate::pairing_requests::PairingRequest>,
+    /// Route → the add link's keyless pairing request (`pairing_links`).
+    pub pairing_links: HashMap<String, crate::pairing_links::PairingLink>,
+    /// Passkey credential id → a browser's sealed restore blob
+    /// (`browser_blobs`).
+    pub browser_blobs: HashMap<String, crate::browser_blobs::BrowserBlob>,
     /// Workspace id → its people list and cluster records (`clusters`).
     pub workspaces: crate::clusters::Workspaces,
     /// Id → a workspace invite's pairing (`invites.rs`).
@@ -502,7 +507,7 @@ pub fn burst(s: &mut SyncStore, key: &str, name: &'static str, now: Timestamp) -
     burst_under(s, key, name, now, KEYED_BURST)
 }
 
-fn burst_under(s: &mut SyncStore, key: &str, name: &'static str, now: Timestamp, ceiling: usize) -> Result<(), Resp> {
+pub fn burst_under(s: &mut SyncStore, key: &str, name: &'static str, now: Timestamp, ceiling: usize) -> Result<(), Resp> {
     let window = s.bursts.entry((key.to_owned(), name)).or_insert((now, 0));
     if now.duration_since(window.0) >= SignedDuration::from_mins(1) {
         *window = (now, 0);

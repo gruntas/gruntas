@@ -1,0 +1,164 @@
+{
+  "about": "The add link's shapes (the onboarding-link spec, D7, D10, D11, D12, D14, D21, R-ONB2-18): the link's fragment and the hash of the new machine's keys, which gruntas_core::add_link reads and writes (native and wasm), and the registry's wire for the keyless pairing request, its claim, the new machine's mailbox and a browser's restore blob, which gruntas/cloud (C01, C03) and gruntas-devregistry (its tests/add_link.rs) serve. In `endpoints` and `errors`, values in <angle brackets>, ids, slugs and times are examples; keys, codes, statuses, types and nesting are the contract. `auth` says who may call: `none` is keyless; `browser` is a request signed by a browser device on the person's list (X-Krowk-Device, X-Krowk-Timestamp, X-Krowk-Signature, X-Krowk-Signature-Version: 2, under the person's session), or, for a person with no device list yet, their session alone; `claimer` is any device of the person who claimed. The registry never sees the code or the key hash: they stay in the fragment. No request body is logged.",
+  "fragment": {
+    "rule": "`<route>-<code>-<key>`, after `https://gruntas.com/add#`. route: 13 symbols of `alphabet` (65 random bits, drawn by the new machine). code: the 8-symbol pairing code, lowercase, no dash. key: `key_hash` of the new machine's device and signing keys, 16 symbols. Every part is exact: length and lowercase alphabet; anything else is not a fragment.",
+    "link_base": "https://gruntas.com/add",
+    "alphabet": "0123456789abcdefghjkmnpqrstvwxyz",
+    "code_alphabet": "23456789abcdefghjkmnpqrstvwxyz",
+    "valid": [
+      {
+        "name": "as printed",
+        "fragment": "7k2m9x4hq3n8d-ab3dk7pq-bjy552dv0q9pbbhj",
+        "route": "7k2m9x4hq3n8d",
+        "code": "AB3DK7PQ",
+        "key_hash": "bjy552dv0q9pbbhj",
+        "link": "https://gruntas.com/add#7k2m9x4hq3n8d-ab3dk7pq-bjy552dv0q9pbbhj"
+      },
+      {
+        "name": "with the leading #, as location.hash gives it",
+        "fragment": "#0000000000000-22222222-zzzzzzzzzzzzzzzz",
+        "route": "0000000000000",
+        "code": "22222222",
+        "key_hash": "zzzzzzzzzzzzzzzz",
+        "link": "https://gruntas.com/add#0000000000000-22222222-zzzzzzzzzzzzzzzz"
+      }
+    ],
+    "invalid": [
+      { "name": "empty", "fragment": "" },
+      { "name": "two parts", "fragment": "7k2m9x4hq3n8d-ab3dk7pq" },
+      { "name": "four parts", "fragment": "7k2m9x4hq3n8d-ab3dk7pq-bjy552dv0q9pbbhj-x" },
+      { "name": "the code shown with its dash", "fragment": "7k2m9x4hq3n8d-ab3d-k7pq-bjy552dv0q9pbbhj" },
+      { "name": "upper case", "fragment": "7K2M9X4HQ3N8D-AB3DK7PQ-BJY552DV0Q9PBBHJ" },
+      { "name": "a route one short", "fragment": "7k2m9x4hq3n8-ab3dk7pq-bjy552dv0q9pbbhj" },
+      { "name": "a route one long", "fragment": "7k2m9x4hq3n8dd-ab3dk7pq-bjy552dv0q9pbbhj" },
+      { "name": "u in the route", "fragment": "7k2m9x4hq3n8u-ab3dk7pq-bjy552dv0q9pbbhj" },
+      { "name": "1 in the code", "fragment": "7k2m9x4hq3n8d-ab3dk7p1-bjy552dv0q9pbbhj" },
+      { "name": "a code one short", "fragment": "7k2m9x4hq3n8d-ab3dk7p-bjy552dv0q9pbbhj" },
+      { "name": "a key hash one short", "fragment": "7k2m9x4hq3n8d-ab3dk7pq-bjy552dv0q9pbbh" },
+      { "name": "o in the key hash", "fragment": "7k2m9x4hq3n8d-ab3dk7pq-bjy552dv0q9pbbho" },
+      { "name": "a space", "fragment": "7k2m9x4hq3n8d-ab3dk7pq-bjy552dv0q9pbbhj " },
+      { "name": "a query", "fragment": "7k2m9x4hq3n8d-ab3dk7pq-bjy552dv0q9pbbhj?x=1" }
+    ]
+  },
+  "key_hash": {
+    "rule": "SHA-256 over `label` then the device key (32 bytes, X25519) then the signing key (32 bytes, Ed25519); its first 10 bytes as 16 symbols of the fragment's `alphabet`, five bits a symbol, most significant first. The `AddMachine` act carries it; the adding machine aborts unless the keys the new machine's pairing MAC covers hash to it.",
+    "label": "gruntas/add-link-key/v1",
+    "vectors": [
+      { "device": "0000000000000000000000000000000000000000000000000000000000000000", "signing": "0000000000000000000000000000000000000000000000000000000000000000", "expect": "bjy552dv0q9pbbhj" },
+      { "device": "0101010101010101010101010101010101010101010101010101010101010101", "signing": "0202020202020202020202020202020202020202020202020202020202020202", "expect": "kyn8bk5j5qw78qea" },
+      { "device": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", "signing": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "expect": "enx4n59dqcr8792p" }
+    ]
+  },
+  "limits": {
+    "lifetime_seconds": 600,
+    "route_kept_seconds": 4200,
+    "poll_interval": 2,
+    "opens_per_minute_per_ip": 10,
+    "fetches_per_minute_per_browser_device": 30,
+    "max_name_chars": 64,
+    "max_os_chars": 32,
+    "max_sealed_bytes": 4096,
+    "credential_id_chars": [16, 1364]
+  },
+  "endpoints": {
+    "open": {
+      "rule": "The new machine, keyless, opens its request by the route it drew, with its proposed name and OS and the code of its keyless sign-in (POST /v1/cli/authorizations), which must still be waiting. It alone gets the mailbox slug: separate from the route, unguessable. A route names one request until an hour after it lapses. Counted per IP.",
+      "auth": "none",
+      "request": {
+        "method": "POST",
+        "path": "/v1/pairing_links",
+        "body": { "pairing_link": { "route": "7k2m9x4hq3n8d", "name": "studio-mac", "os": "macOS", "sign_in": "<the sign-in's code>" } }
+      },
+      "response": {
+        "status": 201,
+        "body": { "pairing_link": { "route": "7k2m9x4hq3n8d", "mailbox": "<64 hex>", "state": "open", "created_at": "2026-12-16T10:00:00Z", "expires_at": "2026-12-16T10:10:00Z", "poll_interval": 2 } }
+      }
+    },
+    "fetch": {
+      "rule": "The /add page reads the request by the fragment's route, to show the name, OS and how long ago it was asked. Open: any browser device (or a listless session). Claimed: the claimer's devices only, browsers and machines, with `first_machine` and `sign_in` (what the adding machine approves, OC01); to anyone else it is not_found. Counted per browser device.",
+      "auth": "browser",
+      "request": { "method": "GET", "path": "/v1/pairing_links/7k2m9x4hq3n8d" },
+      "response": {
+        "status": 200,
+        "body": { "pairing_link": { "route": "7k2m9x4hq3n8d", "state": "open", "name": "studio-mac", "os": "macOS", "created_at": "2026-12-16T10:00:00Z", "expires_at": "2026-12-16T10:10:00Z" } }
+      }
+    },
+    "fetch_claimed": {
+      "rule": "As `fetch`, once claimed, read by one of the claimer's devices.",
+      "auth": "claimer",
+      "request": { "method": "GET", "path": "/v1/pairing_links/7k2m9x4hq3n8d" },
+      "response": {
+        "status": 200,
+        "body": { "pairing_link": { "route": "7k2m9x4hq3n8d", "state": "claimed", "name": "studio-mac", "os": "macOS", "created_at": "2026-12-16T10:00:00Z", "expires_at": "2026-12-16T10:10:00Z", "first_machine": false, "sign_in": "<the sign-in's code>" } }
+      }
+    },
+    "claim": {
+      "rule": "The armed click routes the request to the person: one claim a request, by a browser device of theirs (a listless session for a first-ever machine, D12). `first_machine` is whether the person had no machine on their list then. No body.",
+      "auth": "browser",
+      "request": { "method": "POST", "path": "/v1/pairing_links/7k2m9x4hq3n8d/claim" },
+      "response": {
+        "status": 200,
+        "body": { "pairing_link": { "route": "7k2m9x4hq3n8d", "state": "claimed", "name": "studio-mac", "os": "macOS", "created_at": "2026-12-16T10:00:00Z", "expires_at": "2026-12-16T10:10:00Z", "first_machine": false, "sign_in": "<the sign-in's code>" } }
+      }
+    },
+    "mailbox_open": {
+      "rule": "The new machine's poll, keyless, by the mailbox slug: open, claimed or expired. A claimed request reads claimed past its lifetime.",
+      "auth": "none",
+      "request": { "method": "GET", "path": "/v1/pairing_mailboxes/<64 hex>" },
+      "response": {
+        "status": 200,
+        "body": { "pairing_mailbox": { "state": "open", "expires_at": "2026-12-16T10:10:00Z", "poll_interval": 2 } }
+      }
+    },
+    "mailbox_claimed": {
+      "rule": "After the claim, the mailbox names the person's machines (the names on their device list, untrusted text the new machine cleans before printing) and whether each is online, and whether the new machine is their first (D10, D12, D14).",
+      "auth": "none",
+      "request": { "method": "GET", "path": "/v1/pairing_mailboxes/<64 hex>" },
+      "response": {
+        "status": 200,
+        "body": { "pairing_mailbox": { "state": "claimed", "expires_at": "2026-12-16T10:10:00Z", "poll_interval": 2, "first_machine": false, "machines": [ { "name": "laptop", "online": true } ] } }
+      }
+    },
+    "blob_put": {
+      "rule": "A browser keeps its restore blob under its passkey's credential id (unpadded base64url): sealed under the passkey, over the browser's keys and the device list's head, so a rolled-back list is refused and a removed browser's blob opens nothing. The person's session or a browser device of theirs; a machine never. One person's per credential id; a PUT replaces it.",
+      "auth": "browser",
+      "request": {
+        "method": "PUT",
+        "path": "/v1/browser_blobs/<credential id>",
+        "body": { "browser_blob": { "sealed": "<hex, at most 4096 bytes>" } }
+      },
+      "response": {
+        "status": 200,
+        "body": { "browser_blob": { "credential_id": "<credential id>", "sealed": "<hex>", "updated_at": "2026-12-16T10:00:00Z" } }
+      }
+    },
+    "blob_get": {
+      "rule": "A fresh browser, keyless, reads the blob by the credential id its passkey prompt gave it (D11: one prompt).",
+      "auth": "none",
+      "request": { "method": "GET", "path": "/v1/browser_blobs/<credential id>" },
+      "response": {
+        "status": 200,
+        "body": { "browser_blob": { "credential_id": "<credential id>", "sealed": "<hex>", "updated_at": "2026-12-16T10:00:00Z" } }
+      }
+    },
+    "blob_delete": {
+      "rule": "As blob_put's authority; another person's, or none, is not_found.",
+      "auth": "browser",
+      "request": { "method": "DELETE", "path": "/v1/browser_blobs/<credential id>" },
+      "response": { "status": 204 }
+    }
+  },
+  "errors": [
+    { "name": "invalid", "on": ["open", "blob_put"], "response": { "status": 422, "body": { "error": { "code": "invalid", "message": "Route must be 13 symbols of lowercase base32", "details": { "route": ["must be 13 symbols of lowercase base32"] } } } } },
+    { "name": "route_taken", "on": ["open"], "response": { "status": 409, "body": { "error": { "code": "route_taken", "message": "another add link already uses this route — draw a new one" } } } },
+    { "name": "too_many_requests", "on": ["open", "fetch"], "response": { "status": 429, "headers": { "Retry-After": "60" }, "body": { "error": { "code": "too_many_requests", "message": "Too many pairing links too quickly. Retry in 60 seconds." } } } },
+    { "name": "not_found", "on": ["fetch", "claim", "mailbox_open", "blob_get", "blob_delete"], "response": { "status": 404, "body": { "error": { "code": "not_found", "message": "No such record." } } } },
+    { "name": "expired", "on": ["fetch", "claim"], "response": { "status": 410, "body": { "error": { "code": "expired", "message": "this add link has expired — on the new machine, run `gruntas` again for a new one" } } } },
+    { "name": "already_claimed", "on": ["claim"], "response": { "status": 409, "body": { "error": { "code": "already_claimed", "message": "this add link was already approved" } } } },
+    { "name": "not_a_browser", "on": ["fetch", "claim", "blob_put", "blob_delete"], "response": { "status": 403, "body": { "error": { "code": "not_a_browser", "message": "only a browser on your device list reads or claims a machine's add link" } } } },
+    { "name": "signature_required", "on": ["fetch", "claim"], "response": { "status": 401, "body": { "error": { "code": "signature_required", "message": "this call acts as a device and must be signed by its signing key (X-Krowk-Device, X-Krowk-Timestamp, X-Krowk-Signature)" } } } },
+    { "name": "credential_taken", "on": ["blob_put"], "response": { "status": 409, "body": { "error": { "code": "credential_taken", "message": "another account keeps a restore blob under this credential id" } } } },
+    { "name": "link_approvals_locked", "on": ["claim"], "stand_in": false, "rule": "The person's lock mode (D9) is on: the registry refuses the claim. Served once lock mode's record exists (B01, C01).", "response": { "status": 403, "body": { "error": { "code": "link_approvals_locked", "message": "link approvals are off for this account — add the machine with a code" } } } },
+    { "name": "restore_locked", "on": ["blob_put"], "stand_in": false, "rule": "Lock mode (D9) is on: the registry keeps no restore blob. Served once lock mode's record exists (B01, C03).", "response": { "status": 403, "body": { "error": { "code": "restore_locked", "message": "restoring from a passkey is off for this account" } } } }
+  ]
+}
