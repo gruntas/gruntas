@@ -243,14 +243,14 @@ test("a browser pairs against `devices add`, unlocks, opens a board, and a ping'
   const s = await scenario();
   try {
     const { info, keysTab, ask, dash } = s;
-    const added = await info.ask("add");
+    const added = await info.ask("add", { answers: "y" });
     info.machine = added.machine;
     await pair(s, added.code);
     assert.equal(await relay(s), "acknowledged");
     await keysTab.waitForFunction(() => document.getElementById("message")?.textContent?.includes("This browser is paired"), null, { timeout: 15000 });
     const done = await info.ask("added");
     assert.ok(done.ok, done.said);
-    assert.ok(done.said.includes("Add the browser 'Chrome on Linux' (Linux)"), done.said);
+    assert.ok(done.said.includes("Add the client 'Chrome on Linux' (Linux)? [y/n] yes"), done.said);
     assert.deepEqual(done.listed.find((d) => d[0] === "Chrome on Linux"), ["Chrome on Linux", "browser"]);
 
     // Paired is unlocked for the day; Lock, then one tap on /unlock.
@@ -356,7 +356,7 @@ test("B06: a browser paired by `devices add` is pinned inside its pairing, and a
   const s = await scenario();
   try {
     const { info, keysTab, ask } = s;
-    const added = await info.ask("add");
+    const added = await info.ask("add", { answers: "y" });
     info.machine = added.machine;
     await pair(s, added.code);
     assert.equal(await relay(s), "acknowledged");
@@ -452,7 +452,7 @@ test("the desktop inbox, /inbox: unpaired it points at pairing; the passkey unlo
     assert.equal(await keysTab.isVisible("a#pair[href='/pair']"), true);
 
     // Paired with `gruntas devices add`, then locked: /inbox, opened from a ring's url button, asks for the passkey.
-    const added = await info.ask("add");
+    const added = await info.ask("add", { answers: "y" });
     info.machine = added.machine;
     await pair(s, added.code);
     assert.equal(await relay(s), "acknowledged");
@@ -525,7 +525,7 @@ test("a wrong code ends the pairing on both sides, and the browser keeps nothing
   const s = await scenario();
   try {
     const { info, keysTab, ask } = s;
-    const added = await info.ask("add");
+    const added = await info.ask("add", { answers: "y" });
     info.machine = added.machine;
     const wrong = added.code === "2222-2222" ? "3333-3333" : "2222-2222";
     await pair(s, wrong);
@@ -574,7 +574,7 @@ test("D23, D24: with no pairing, or an ended one, the page says no code is waiti
     await keysTab.evaluate(() => (window.__sameDocument = true));
 
     // A pairing opens: the page asks for its code. A wrong one ends it on both sides.
-    const first = await info.ask("add");
+    const first = await info.ask("add", { answers: "y" });
     await prompt();
     await type(first.code === "2222-2222" ? "3333-3333" : "2222-2222");
     assert.equal(await relay(s), "ended");
@@ -588,7 +588,7 @@ test("D23, D24: with no pairing, or an ended one, the page says no code is waiti
     assert.ok(!(await keysTab.textContent("#message")).includes("has ended"));
 
     // A fresh pairing, perhaps on another machine: its code pairs, in the same document.
-    const second = await info.ask("add");
+    const second = await info.ask("add", { answers: "y" });
     await prompt();
     await type(second.code);
     assert.equal(await relay(s), "acknowledged");

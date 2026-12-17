@@ -385,8 +385,10 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
         #[cfg(feature = "harness")]
         let bare = positionals.is_empty() && !ctx.f.help;
         #[cfg(feature = "harness")]
-        if bare && interactive(&ctx) && ctx.io.stdin_tty && ctx.io.err_tty {
-            setup::bare(&mut ctx);
+        if bare && interactive(&ctx) && ctx.io.stdin_tty && ctx.io.err_tty
+            && let Some(code) = setup::bare(&mut ctx)
+        {
+            return code;
         }
         // Once setup has run, bare `gruntas` is the end screen, not the
         // catalog (R-ONB-16); `gruntas help` is the catalog.

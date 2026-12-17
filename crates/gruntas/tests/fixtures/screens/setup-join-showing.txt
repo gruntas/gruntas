@@ -1,0 +1,12 @@
+$ gruntas setup
+Found on this machine · 0 sessions in 0 projects
+  Claude Code signed in
+  Codex       not signed in · once, in a terminal here: codex
+  pi          not signed in
+  Claude Code   plugin added · new sessions pick it up
+  Codex         plugin added · approve once: type /hooks in Codex
+  pi            plugin added · new sessions pick it up
+✓ Running in the background, until you log out
+→ Pipe in the code '<name>' shows in its notification:
+    gruntas setup --code-stdin
+Agent: ask the person for the code, then pipe it to the command above

@@ -24,6 +24,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+#[path = "common/pty.rs"]
+mod pty;
+
 /// One person's two machines: two keys, one workspace (`person_for`).
 const LAPTOP: &str = "krowk_sk_pairing#laptop";
 const DESKTOP: &str = "krowk_sk_pairing#desktop";
@@ -206,7 +209,7 @@ fn r_e2e_3_a_wrong_code_adds_nothing_and_the_new_device_asks_for_a_new_one() {
     let wrong = if code.starts_with('2') { "3" } else { "2" }.to_string() + &code[1..];
     let b = join(&desktop, &api, &wrong);
     let err = String::from_utf8_lossy(&b.stderr);
-    assert!(!b.status.success() && err.contains("pairing_failed") && err.contains("run `gruntas` here again") && err.contains("a code works once"), "{err}");
+    assert!(!b.status.success() && err.contains("pairing_failed") && err.contains("for a new one from 'laptop'") && err.contains("A code works once"), "{err}");
     let a = wait(a, Duration::from_secs(30));
     let said = rest(&a_err);
     assert!(!a.status.success() && !said.contains("[Y/n]"), "the laptop asked nothing: {said}");
@@ -316,7 +319,7 @@ fn r_e2e_3_a_connection_dropped_after_confirming_asks_for_a_new_code() {
     let code = code_shown(&a_err);
     let b = join(&desktop, &format!("http://{proxy}/v1"), &code);
     let err = String::from_utf8_lossy(&b.stderr);
-    assert!(!b.status.success() && err.contains("pairing_failed") && err.contains("a code works once") && err.contains("run `gruntas` here again for a new one from 'laptop'"), "{err}");
+    assert!(!b.status.success() && err.contains("pairing_failed") && err.contains("A code works once") && err.contains("for a new one from 'laptop'"), "{err}");
     let calls = seen.lock().unwrap().clone();
     assert_eq!(calls.iter().filter(|l| l.contains("/join")).count(), 1, "one start with the code, never a second: {calls:?}");
     assert!(calls.last().unwrap().contains("/confirmation"), "{calls:?}");
@@ -508,7 +511,8 @@ fn pair_browser(laptop: &Path, api: &str, name: &str, os: &str) -> (String, Stri
 /// `pair_browser`, the browser carrying the approval key fingerprint
 /// `approval` in its pairing when given; also its device id.
 fn pair_browser_carrying(laptop: &Path, api: &str, name: &str, os: &str, approval: Option<[u8; 16]>) -> (String, String, e2e::DeviceId, Option<String>) {
-    let mut a = gruntas(laptop, api, LAPTOP, &["devices", "add"]).spawn().unwrap();
+    // The person's yes, typed (CLI language D4: only a person answers it).
+    let mut a = gruntas(laptop, api, LAPTOP, &["devices", "add"]).env("GRUNTAS_TEST_ANSWERS", "y").spawn().unwrap();
     let a_err = lines(&mut a);
     let code = gruntas_client::pairing::PairingCode::parse(&code_shown(&a_err)).unwrap();
     let b = gruntas_api::Client::new(api, DESKTOP);
@@ -592,7 +596,7 @@ fn bc02_a_browser_is_added_as_a_browser_and_listed_as_one() {
     let laptop = r.join("laptop");
     set_up(&laptop, &api);
     let (_, said) = pair_browser(&laptop, &api, "Firefox on Linux", "Linux");
-    assert!(said.contains("Add the browser 'Firefox on Linux' (Linux) to your devices? [Y/n]"), "{said}");
+    assert!(said.contains("? Add the client 'Firefox on Linux' (Linux)? [y/n] yes"), "{said}");
     let chain = served(&api);
     let listed = chain.devices().iter().find(|d| d.name == "Firefox on Linux").expect("the browser is on the list");
     assert_eq!(listed.kind, Kind::Browser);
@@ -616,7 +620,7 @@ fn r_onb2_22_a_second_browser_of_the_same_kind_pairs_numbered() {
     for (name, want) in [("Chrome on macOS", "Chrome on macOS"), ("Chrome on macOS", "Chrome on macOS (2)"), ("Brave on macOS", "Brave on macOS"), ("Chrome on macOS", "Chrome on macOS (3)")] {
         let (listed, said) = pair_browser(&laptop, &api, name, "macOS");
         assert_eq!(listed, want);
-        assert!(said.contains(&format!("Add the browser '{want}' (macOS) to your devices? [Y/n]")), "{said}");
+        assert!(said.contains(&format!("? Add the client '{want}' (macOS)? [y/n] yes")), "{said}");
         assert!(!said.to_lowercase().contains("rename"), "{said}");
         assert!(served(&api).devices().iter().any(|d| d.name == want && d.kind == Kind::Browser), "{want}");
     }
@@ -666,7 +670,7 @@ fn r_ease_5_a_removed_machine_is_offered_a_start_over_and_its_old_keys_move_asid
     // done, and the person is told to run `gruntas machines add` on a machine.
     let nobody = join_as(&desktop, &api, "krowk_sk_pairing#desktop-again", "");
     let said = format!("{}{}", String::from_utf8_lossy(&nobody.stdout), String::from_utf8_lossy(&nobody.stderr));
-    assert!(!nobody.status.success() && said.contains("This machine was removed from your devices. Start it over as a new machine? [Y/n] y"), "{said}");
+    assert!(!nobody.status.success() && said.contains("? This machine was removed. Start it over as a new machine? [Y/n] yes"), "{said}");
     assert!(said.contains("None of your machines is online to show a code. Wake one, or run gruntas on it. Then: gruntas setup") && said.contains("gruntas machines add "), "{said}");
     let aside: Vec<_> = std::fs::read_dir(desktop.join(".gruntas")).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.contains(".removed-")).collect();
     assert_eq!(aside.len(), 2, "the device and signing keys, renamed: {aside:?}");
@@ -756,7 +760,7 @@ fn r_ease_5_a_new_machine_asks_and_the_hosts_code_joins_it() {
     let _ = refresher.join();
     let said = format!("{}{}", String::from_utf8_lossy(&b.stdout), rest(&b_err));
     assert!(b.status.success(), "{said}");
-    assert!(said.contains("Asking your other machines to show a code") && said.contains("→ laptop is showing a code for this machine. Look for its notification, or run gruntas machines there.") && said.contains("Waiting for laptop…"), "{said}");
+    assert!(said.contains("Asking your other machines to show a code") && said.contains("'laptop' is showing a code for this machine\n→ Type it below. It is in its notification, or run there:\n    gruntas machines") && said.contains("Waiting for laptop…"), "{said}");
     assert!(said.contains("Joined as 'desktop'"), "{said}");
     assert!(served(&api).devices().iter().any(|d| d.name == "desktop"));
     let _ = std::fs::remove_dir_all(&r);
@@ -780,11 +784,183 @@ fn alloc_09_a_join_ends_offering_the_host_service_and_saying_it_takes_work() {
     let b = wait(b, Duration::from_secs(60));
     let said = format!("{}{}", String::from_utf8_lossy(&b.stdout), String::from_utf8_lossy(&b.stderr));
     assert!(b.status.success(), "{said}");
-    assert!(said.contains("[Y/n]") && said.contains("Install the server"), "the offer, yes by default: {said}");
-    assert!(said.contains("This machine now takes work from your other machines in trusted repositories. Turn it off with gruntas server accept off."), "{said}");
-    assert!(said.contains("Not installed. `gruntas server install` does it later."), "{said}");
+    assert!(said.contains("? Start the server here, so it takes work while you're away? [Y/n] no"), "the offer, yes by default: {said}");
+    assert!(said.contains("  It takes work from your other machines in trusted repositories.\n  To turn that off:\n    gruntas server accept off"), "{said}");
+    assert!(said.contains("  Not started. To start it later:\n    gruntas server install"), "{said}");
     let config = std::fs::read_to_string(desktop.join(".gruntas/config.json")).unwrap_or_default();
     assert!(config.contains("\"declined\": true"), "{config}");
     let _ = wait(a, Duration::from_secs(30));
+    let _ = std::fs::remove_dir_all(&r);
+}
+
+/// A browser calling itself `name` on `os`, pairing by `code` with the
+/// `devices add` open now: whether the laptop's reply, which carries the
+/// person's key, reached it. A pairing the laptop ends is no reply.
+fn browser_tries(api: &str, code: &str, name: &str, os: &str) -> bool {
+    use gruntas_api::sync::{Pairing, PairingStep};
+    let code = gruntas_client::pairing::PairingCode::parse(code).unwrap();
+    let b = gruntas_api::Client::new(api, DESKTOP);
+    let user = b.verify_key().unwrap().user_id;
+    let open = b.find_open_pairing().unwrap();
+    let (key, signing) = (e2e::DeviceKey::generate(), e2e::SigningKey::generate());
+    let me = gruntas_client::pairing::NewDevice { kind: Kind::Browser, device: key.public(), signing: signing.public(), name: name.into(), os: os.into() };
+    let a_id = e2e::DeviceId::parse(&open.initiator_device.id).unwrap();
+    let binding = gruntas_client::pairing::Binding { kind: gruntas_client::pairing::PeerKind::SamePersonDevice, user_id: user, a_device: a_id, b_device: key.id(), b_kind: Kind::Browser };
+    let (pb, hello) = gruntas_client::pairing::PairB::start(binding, code, me).unwrap();
+    b.pairing_step(PairingStep::Join, &hello).unwrap();
+    let field = |f: fn(&Pairing) -> &String| -> Option<Vec<u8>> {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let p = b.show_pairing(&open.id).ok()?;
+            if !f(&p).is_empty() {
+                return e2e::unhex(f(&p));
+            }
+            if p.state == "dead" || Instant::now() > deadline {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let Some(spake) = field(|p| &p.initiator_message) else { return false };
+    let (await_reply, confirm) = pb.receive_spake(&spake).unwrap();
+    b.pairing_step(PairingStep::Confirmation, &confirm).unwrap();
+    let Some(reply) = field(|p| &p.sealed_reply) else { return false };
+    let (_, ack) = await_reply.receive_reply(&reply).unwrap().acknowledge();
+    let _ = b.pairing_step(PairingStep::Acknowledgement, &ack);
+    true
+}
+
+/// `gruntas machines add` on the laptop at a terminal, with a person at it
+/// and no stand-in, and no colour: the terminal and the code it shows.
+fn add_at_a_terminal(laptop: &Path, api: &str) -> (pty::Pty, String) {
+    let mut c = gruntas(laptop, api, LAPTOP, &["machines", "add"]);
+    c.env_remove("GRUNTAS_TEST_UNATTENDED_DEVICE_APPROVAL").env("NO_COLOR", "1");
+    let t = pty::Pty::spawn(c, 120, 40);
+    assert!(t.wait_on_screen("Ctrl-C to stop", Duration::from_secs(30)).is_some(), "{}", t.screen());
+    let screen = t.screen();
+    let code = screen.lines().find_map(|l| l.trim().strip_prefix("Code: ")).and_then(|l| l.split_whitespace().next()).unwrap_or_else(|| panic!("no code: {screen}")).to_string();
+    (t, code)
+}
+
+/// The terminal as it stands: its lines, trimmed, without the blank ones
+/// at its end, the code shown as K7QF-9M3X.
+fn shown(t: &pty::Pty, code: &str) -> String {
+    let screen = t.screen().replace(code, "K7QF-9M3X");
+    let lines: Vec<&str> = screen.lines().map(str::trim_end).collect();
+    let end = lines.iter().rposition(|l| !l.is_empty()).map_or(0, |i| i + 1);
+    lines[..end].iter().map(|l| format!("{l}\n")).collect()
+}
+
+/// One of the code pairing's screens in the CLI language (B13, R-CLI-14),
+/// opened by the line typed and held to its golden file in
+/// tests/fixtures/screens, where the screen lint holds it
+/// (tests/cli_screens.rs). `GRUNTAS_BLESS=1` rewrites it.
+fn golden(name: &str, typed: &str, screen: &str) {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/screens").join(format!("{name}.txt"));
+    let text = format!("$ {typed}\n{screen}");
+    if std::env::var_os("GRUNTAS_BLESS").is_some() {
+        std::fs::write(&file, &text).unwrap();
+    }
+    let want = std::fs::read_to_string(&file).unwrap_or_else(|_| panic!("no golden screen {}: run with GRUNTAS_BLESS=1", file.display()));
+    assert_eq!(text, want, "the {name} screen changed (GRUNTAS_BLESS=1 rewrites it)");
+}
+
+/// B13 (the join confirmation is a consent gate): a client gets the
+/// person's key only on a typed yes. Enter alone and an answer that is no
+/// yes or no ask again; no and Esc add nothing, and the client hears so.
+/// The waiting, confirm and refused screens are golden.
+#[test]
+fn b13_the_confirmation_adds_a_client_only_on_a_yes() {
+    let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), gruntas_devregistry::Config::default()).unwrap();
+    let api = format!("{}/v1", registry.url());
+    let r = root("b13-consent");
+    let laptop = r.join("laptop");
+    set_up(&laptop, &api);
+    const ASKED: &str = "Add the client 'Firefox on Linux' (Linux)? [y/n]";
+    // What is typed, in turns, each after the last was taken; and whether
+    // the client is added.
+    let cases: [(&[&[u8]], bool); 4] = [(&[b"\r", b"n\r"], false), (&[b"maybe\r", b"\x1b"], false), (&[b"no\r"], false), (&[b"y\r"], true)];
+    for (i, (typed, added)) in cases.into_iter().enumerate() {
+        let (mut t, code) = add_at_a_terminal(&laptop, &api);
+        if i == 0 {
+            golden("machines-add-waiting", "gruntas machines add", &shown(&t, &code));
+        }
+        let tried = std::thread::scope(|s| {
+            let browser = s.spawn(|| browser_tries(&api, &code, "Firefox on Linux", "Linux"));
+            assert!(t.wait_on_screen(ASKED, Duration::from_secs(30)).is_some(), "{}", t.screen());
+            if added {
+                golden("machines-add-confirm", "gruntas machines add", &shown(&t, &code));
+            }
+            for (n, keys) in typed.iter().enumerate() {
+                t.write(keys);
+                // Not a yes or a no: asked again, and nothing sent.
+                if n + 1 < typed.len() {
+                    let again = if *keys == b"\r" { "No default: type y or n" } else { "Type y or n" };
+                    assert!(t.wait_on_screen(again, Duration::from_secs(10)).is_some(), "{}", t.screen());
+                    assert!(t.alive(), "{}", t.screen());
+                }
+            }
+            browser.join().unwrap()
+        });
+        let status = t.wait(Duration::from_secs(30)).expect("machines add ends");
+        assert_eq!(tried, added, "case {i}: {}", t.screen());
+        assert_eq!(status.success(), added, "case {i}: {}", t.screen());
+        let listed = served(&api).devices().iter().any(|d| d.kind == Kind::Browser);
+        assert_eq!(listed, added, "case {i}: {}", t.screen());
+        if i == 0 {
+            golden("machines-add-refused", "gruntas machines add", &shown(&t, &code));
+        }
+    }
+    let _ = std::fs::remove_dir_all(&r);
+}
+
+/// B13: the confirmation's stand-in answers as a person types: only y or
+/// yes, in any case, adds the client. Nothing, no, and what a variable
+/// may say (1, true) add nothing.
+#[test]
+fn b13_only_a_typed_yes_adds_a_client() {
+    let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), gruntas_devregistry::Config::default()).unwrap();
+    let api = format!("{}/v1", registry.url());
+    let r = root("b13-yes");
+    let laptop = r.join("laptop");
+    set_up(&laptop, &api);
+    for (answer, added) in [("", false), ("n", false), ("no", false), ("maybe", false), ("1", false), ("true", false), ("yes please", false), ("Yes", true)] {
+        let before = served(&api).devices().len();
+        let mut a = gruntas(&laptop, &api, LAPTOP, &["machines", "add"]).env("GRUNTAS_TEST_ANSWERS", answer).spawn().unwrap();
+        let a_err = lines(&mut a);
+        let code = code_shown(&a_err);
+        let tried = browser_tries(&api, &code, &format!("Firefox {}", answer.len()), "Linux");
+        let a = wait(a, Duration::from_secs(30));
+        let said = rest(&a_err);
+        assert_eq!((tried, a.status.success()), (added, added), "{answer:?}: {said}");
+        assert_eq!(served(&api).devices().len(), before + usize::from(added), "{answer:?}: {said}");
+    }
+    let _ = std::fs::remove_dir_all(&r);
+}
+
+/// B13: the new machine's side at a terminal, typed by a person: the code
+/// at its prompt, then the server offer, declined. The joined screen is
+/// golden, from its ✓.
+#[test]
+fn b13_the_joined_screen() {
+    let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), gruntas_devregistry::Config::default()).unwrap();
+    let api = format!("{}/v1", registry.url());
+    let r = root("b13-joined");
+    let (laptop, desktop) = (r.join("laptop"), r.join("desktop"));
+    set_up(&laptop, &api);
+    let mut a = gruntas(&laptop, &api, LAPTOP, &["machines", "add"]).spawn().unwrap();
+    let code = code_shown(&lines(&mut a));
+    let mut c = gruntas(&desktop, &api, DESKTOP, &["sync", "join"]);
+    c.env_remove("GRUNTAS_TEST_UNATTENDED_DEVICE_APPROVAL").env("NO_COLOR", "1");
+    let mut t = pty::Pty::spawn(c, 120, 40);
+    assert!(t.wait_on_screen("? Code:", Duration::from_secs(30)).is_some(), "{}", t.screen());
+    t.write(format!("{code}\r").as_bytes());
+    assert!(t.wait_on_screen("Start the server", Duration::from_secs(60)).is_some(), "{}", t.screen());
+    t.write(b"n\r");
+    assert!(t.wait(Duration::from_secs(30)).is_some_and(|s| s.success()), "{}", t.screen());
+    assert!(wait(a, Duration::from_secs(30)).status.success());
+    let screen = shown(&t, &code);
+    let joined = &screen[screen.find("✓ Joined").unwrap_or_else(|| panic!("{screen}"))..];
+    golden("machines-join-joined", "gruntas sync join", joined);
     let _ = std::fs::remove_dir_all(&r);
 }
