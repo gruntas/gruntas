@@ -447,7 +447,8 @@ export class FirstMachine {
         // Transferred to the worker, which wipes it; wiped here too, for a port that copies.
         await this.p.port.call("pairBegin", { name: this.p.me.name, os: this.p.me.os, userId: claimed.userId, aDevice: machine, code: normalizeCode(fragment.code), approvalSeed }, [approvalSeed.buffer as ArrayBuffer]);
       } finally {
-        approvalSeed.fill(0);
+        // A transferred buffer is detached: nothing left here to wipe.
+        if (approvalSeed.byteLength > 0) approvalSeed.fill(0);
       }
       const account = await done;
       this.p.paired(claimed.userId, account);
@@ -456,7 +457,7 @@ export class FirstMachine {
     } catch {
       this.p.show({ kind: "failed", why: UNPAIRED });
     } finally {
-      seed?.fill(0);
+      if (seed && seed.byteLength > 0) seed.fill(0);
       this.busy = false;
     }
   }
