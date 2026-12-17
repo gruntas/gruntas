@@ -281,6 +281,21 @@ export interface Approval {
   signature: string;
 }
 
+/**
+ * The `AddMachine` act (the onboarding-link spec, D7 step 3), as the approval key signs it: the person, the add
+ * link's request (its route), the kind (only a machine is signed), the link's key hash (16 symbols), the new
+ * machine's proposed name and OS, and when it lapses, RFC 3339 in UTC in whole seconds, at most 10 minutes ahead.
+ */
+export interface AddMachine {
+  person: string;
+  request: string;
+  kind: "machine";
+  keyHash: string;
+  name: string;
+  os: string;
+  expires: string;
+}
+
 /** A browser's write of the assistant record (Telegram spec, D11, D14). Step-up writes (approvePlan, acceptRule, deleteRule, renewLease, resume) are made with the approval key; times are `HH:MM`, 24-hour. */
 export type RecordWrite =
   | { type: "approvePlan"; plan: string; steps: string[] }

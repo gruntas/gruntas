@@ -23,6 +23,7 @@
 //!   plaintext go out.
 
 use gruntas_core::Zeroizing;
+use gruntas_core::add_machine::{self, AddMachine, Order};
 use gruntas_core::assistant::attributed;
 use gruntas_core::assistant::{RecordKind, StoredRecommendation};
 pub use gruntas_core::assistant::attributed::BrowserWrite;
@@ -649,15 +650,16 @@ impl Browser {
 
     // ------------------------------------------------------------- signing
 
-    /// Signs a GET of one of the routes `allowed` names, as this browser. A
-    /// request outside them is refused; a POST is made only by
-    /// `seal_host_command`.
+    /// Signs a GET of one of the routes `allowed` names, as this browser, or
+    /// the bodiless POST that claims an add link's request. A request
+    /// outside them is refused; any other POST is made only by
+    /// `seal_host_command` and `seal_add_machine`.
     pub fn sign_request(&mut self, method: &str, target: &str, now_ms: i64) -> Result<SignedRequest, String> {
         let me = self.ready()?.device.id().to_string();
-        if method != "GET" || !allowed(method, target, &me) {
-            return Err(format!("the key origin signs no {method} {target}: it signs only a GET of the device list, this browser's own wrapped key, a machine's status board, a command's answer and its answer record, the assistant's records, the approval keys and the ring preferences"));
+        if !allowed(method, target, &me) {
+            return Err(format!("the key origin signs no {method} {target}: it signs only a GET of the device list, this browser's own wrapped key, a machine's status board, a command's answer and its answer record, the assistant's records, the approval keys, the ring preferences and an add link's request, and the POST that claims that request"));
         }
-        self.sign("GET", target.to_string(), None, now_ms)
+        self.sign(if method == "GET" { "GET" } else { "POST" }, target.to_string(), None, now_ms)
     }
 
     /// A command to host `to`, built from typed fields with the person as its
@@ -699,6 +701,43 @@ impl Browser {
     /// one's, and held here only for the call.
     pub fn approve(&self, seed: &[u8], act: &gruntas_core::approval::Act, epoch: u64) -> Result<gruntas_core::approval::Approval, String> {
         gruntas_core::approval::ApprovalKey::from_seed(&Zeroizing::new(seed.to_vec()))?.approve(act, epoch)
+    }
+
+    /// The `AddMachine` act approved by the approval key from `seed` (the
+    /// onboarding-link spec, D7 step 3): a seed only an unlock of its own
+    /// derived, held here only for the call. Only a machine's request, and
+    /// only one that lapses after `now_ms` and at most
+    /// `add_machine::MAX_LIFETIME` past it, whatever the page asked.
+    pub fn approve_add_machine(&self, seed: &[u8], act: &AddMachine, now_ms: i64) -> Result<gruntas_core::approval::Approval, String> {
+        let expires: jiff::Timestamp = act.expires.parse().map_err(|_| "the act's expiry is not a time")?;
+        let (now, at) = (now_ms.div_euclid(1000), expires.as_second());
+        if at <= now {
+            return Err("the request has expired: on the new machine, run gruntas again for a new link".into());
+        }
+        if at > now + add_machine::MAX_LIFETIME {
+            return Err("an add is approved for at most 10 minutes".into());
+        }
+        act.approve(&gruntas_core::approval::ApprovalKey::from_seed(&Zeroizing::new(seed.to_vec()))?)
+    }
+
+    /// An add's order, the act, its approval and B's `code`, sealed to the
+    /// machine `to` and signed as the POST that carries it, as
+    /// `seal_host_command` carries a command (D7 step 4): only from this
+    /// browser, only to a machine on the verified list, only for the act's
+    /// own person. The registry reads neither the act nor the code.
+    pub fn seal_add_machine(&mut self, user_id: &str, to: &str, act: &AddMachine, approval: &gruntas_core::approval::Approval, code: &str, now_ms: i64) -> Result<CommandPost, String> {
+        if !user_shaped(user_id) || act.person != user_id {
+            return Err("an add is sealed for the person its act names".into());
+        }
+        let to = device_id(to)?;
+        let code = PairingCode::parse(code).ok_or("that is not the new machine's pairing code")?;
+        let id = uuid();
+        let l = self.ready()?;
+        let sealed = Order::new(act.clone(), approval.clone(), code).seal(&id, &l.device.id(), &to, &l.chain, &l.keys)?;
+        let body = serde_json::json!({ "command": { "id": id, "sealed": e2e::hex(&sealed) } }).to_string();
+        let target = format!("{API_PREFIX}/users/{user_id}/devices/{to}/commands");
+        let request = self.sign("POST", target, Some(body), now_ms)?;
+        Ok(CommandPost { command_id: id, to: to.to_string(), request })
     }
 
     /// The approval key from `seed`, its public half signed by this
@@ -1053,15 +1092,24 @@ pub fn signing_input(method: &str, target: &str, timestamp: &str, body: &[u8], d
 /// device list (a page of it, by `after`), this browser's own wrapped key,
 /// the answer and answer record of a command sent to a device, the
 /// person's assistant record and notebook, their machine names record, and
-/// their ring preferences. Every
+/// their ring preferences; and an add link's request by its route, which a
+/// POST of no body also claims. Every
 /// other target, any other method and any other query is refused; the
 /// person's id is a slug, never a path of its own.
 pub fn allowed(method: &str, target: &str, me: &str) -> bool {
+    let (path, query) = target.split_once('?').map_or((target, None), |(p, q)| (p, Some(q)));
+    let segs: Vec<&str> = path.split('/').collect();
+    // An add link's request, by its route (the onboarding-link spec, D7):
+    // read, and claimed for the person with a POST of no body.
+    if let (["", prefix, "pairing_links", route, rest @ ..], None) = (&segs[..], query)
+        && *prefix == API_PREFIX.trim_start_matches('/')
+        && gruntas_core::add_link::Route::parse(route).is_some()
+    {
+        return matches!((method, rest), ("GET", []) | ("POST", ["claim"]));
+    }
     if method != "GET" {
         return false;
     }
-    let (path, query) = target.split_once('?').map_or((target, None), |(p, q)| (p, Some(q)));
-    let segs: Vec<&str> = path.split('/').collect();
     if segs.len() < 5 || segs[..3] != ["", API_PREFIX.trim_start_matches('/'), "users"] || !user_shaped(segs[3]) {
         return false;
     }

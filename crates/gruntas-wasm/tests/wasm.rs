@@ -134,6 +134,15 @@ impl Api for Wasm {
     fn names_retry(&mut self, user: &str, now: i64) -> Result<Value, String> {
         self.0.names_retry(user, now as f64).map(json).map_err(words)
     }
+    fn approve_add_machine(&mut self, seed: &[u8], act: Value, now: i64) -> Result<Value, String> {
+        let mut copy = seed.to_vec();
+        let r = self.0.approve_add_machine(&mut copy, to_js(&act), now as f64).map(json).map_err(words);
+        assert!(copy.iter().all(|b| *b == 0), "the seed is wiped");
+        r
+    }
+    fn seal_add_machine(&mut self, user: &str, to: &str, act: Value, approval: Value, code: &str, now: i64) -> Result<Value, String> {
+        self.0.seal_add_machine(user, to, to_js(&act), to_js(&approval), code, now as f64).map(json).map_err(words)
+    }
     fn lock(&mut self) {
         self.0.lock()
     }
@@ -160,6 +169,8 @@ scenarios!(
     a_removed_browser_is_told_so,
     a_reply_that_does_not_check_is_refused_and_kept_nowhere,
     a_pairing_is_ended_by_what_changes_under_it,
+    b05_the_add_act_signs_as_the_shared_vectors_say,
+    b05_an_add_is_sealed_to_a_machine_only,
     approves_as_the_shared_vectors_say,
     hashes_a_permission_input_as_the_shared_vectors_say,
     publishes_its_approval_key_signed_by_its_device,

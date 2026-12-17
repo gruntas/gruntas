@@ -56,18 +56,12 @@ fn b03_the_toast_shows_and_r_removes_b_and_rotates_the_key() {
 }
 
 // ------------------------------------------------ B05: the browser's wasm
-
-#[test]
-#[ignore = "pending B05: the wasm module signs an AddMachine act as fixtures/add_machine_vectors.json says"]
-fn b05_the_wasm_module_signs_as_the_vectors_say() {
-    pending("B05")
-}
-
-#[test]
-#[ignore = "pending B05: the wasm module seals an add's order to a machine only, and the allowlist test names the new act and command and nothing else"]
-fn b05_the_wasm_module_seals_the_order_to_a_machine_only() {
-    pending("B05")
-}
+//
+// Made pass by B06, which took B05 in, where the module's tests live:
+// `crates/gruntas-wasm/tests/common/mod.rs` (`b05_the_add_act_signs_as_the_
+// shared_vectors_say`, `b05_an_add_is_sealed_to_a_machine_only`), run
+// natively and in WebAssembly (`make wasm-test`), and the allowlist,
+// `crates/gruntas-wasm/tests/exports.rs` and `scripts/check_wasm.mjs`.
 
 // ---------------------------------------------------- B04: the new machine
 

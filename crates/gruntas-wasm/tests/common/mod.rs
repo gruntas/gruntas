@@ -51,6 +51,8 @@ pub trait Api: Sized {
     fn names_open(&mut self, user: &str, kept: Option<(&[u8], u64)>, record: Option<(&[u8], u64)>, tailscale: Value, now: i64) -> Result<Value, String>;
     fn names_write(&mut self, user: &str, device: &str, change: Value, now: i64) -> Result<Value, String>;
     fn names_retry(&mut self, user: &str, now: i64) -> Result<Value, String>;
+    fn approve_add_machine(&mut self, seed: &[u8], act: Value, now: i64) -> Result<Value, String>;
+    fn seal_add_machine(&mut self, user: &str, to: &str, act: Value, approval: Value, code: &str, now: i64) -> Result<Value, String>;
     fn lock(&mut self);
 }
 
@@ -1085,4 +1087,86 @@ pub fn mn05_the_record_is_held_to_its_pin_and_a_conflict_is_made_again_once<A: A
     assert!(b.names_write("someone-else", &host, json!({"op": "clear"}), NOW).is_err());
     b.lock();
     assert!(b.names_write(USER, &host, json!({"op": "clear"}), NOW).is_err());
+}
+
+// ------------------------------------------------- adding a machine by link
+
+fn add_vectors() -> Value {
+    serde_json::from_str(include_str!("../../../gruntas-core/tests/fixtures/add_machine_vectors.json")).unwrap()
+}
+
+/// An RFC 3339 time in UTC, whole seconds, `ms` after the Unix epoch.
+fn at(ms: i64) -> String {
+    jiff::Timestamp::from_second(ms.div_euclid(1000)).unwrap().to_string()
+}
+
+/// B05 (the onboarding-link spec, D7 step 3): the module signs the
+/// `AddMachine` act as the shared vectors say, under the approval key from
+/// the vectors' seed; and never one that lapses more than 10 minutes ahead,
+/// one already lapsed, or a browser's.
+pub fn b05_the_add_act_signs_as_the_shared_vectors_say<A: Api>() {
+    let v = add_vectors();
+    let seed = e2e::unhex(v["seed"].as_str().unwrap()).unwrap();
+    let mut b = A::new(ORIGIN).unwrap();
+    for c in v["acts"].as_array().unwrap() {
+        let expires: jiff::Timestamp = c["act"]["expires"].as_str().unwrap().parse().unwrap();
+        let lapses = expires.as_millisecond();
+        // Exactly ten minutes ahead, and a moment before it lapses.
+        for now in [lapses - 600_000, lapses - 1_000] {
+            let a = b.approve_add_machine(&seed, c["act"].clone(), now).unwrap();
+            assert_eq!(a["key"], v["key"]);
+            assert_eq!(a["signature"], c["signature"]);
+        }
+        assert!(b.approve_add_machine(&seed, c["act"].clone(), lapses - 601_000).unwrap_err().contains("at most 10 minutes"), "past ten minutes");
+        assert!(b.approve_add_machine(&seed, c["act"].clone(), lapses).unwrap_err().contains("expired"));
+        let mut browser = c["act"].clone();
+        browser["kind"] = json!("browser");
+        assert!(b.approve_add_machine(&seed, browser, lapses - 60_000).is_err(), "only a machine is added by a link");
+        let mut long = c["act"].clone();
+        long["keyHash"] = json!("6bfc2d4420fbe02900e15982d647826ccdb6246da31b9b5fb09cc181f7aeab5b");
+        assert!(b.approve_add_machine(&seed, long, lapses - 60_000).is_err(), "the key hash is the link's 16 symbols");
+    }
+}
+
+/// B05 (D7 step 4): the order, the act, its approval and the code, is
+/// sealed to a machine on the list as the POST that carries a host
+/// command, opens only there as `add_machine::Order`, and carries the act
+/// and the code nowhere in the clear; never to this browser, the recovery
+/// kit, a stranger or for another person. The add link's request is signed
+/// for its GET and its claim's POST, and nothing else under its route.
+pub fn b05_an_add_is_sealed_to_a_machine_only<A: Api>() {
+    let mut w = World::new();
+    let (mut b, _, id) = paired::<A>(&mut w);
+    let (host, me) = (w.host.id(), DeviceId::parse(&id).unwrap());
+    let seed = [7u8; 32];
+    let act = json!({"person": USER, "request": "7k2m9x4hq3n8d", "kind": "machine", "keyHash": "bjy552dv0q9pbbhj", "name": "studio-mac", "os": "macOS", "expires": at(NOW + 600_000)});
+    let approval = b.approve_add_machine(&seed, act.clone(), NOW).unwrap();
+    let post = b.seal_add_machine(USER, &host.to_string(), act.clone(), approval.clone(), "ab3dk7pq", NOW).unwrap();
+    let cid = post["commandId"].as_str().unwrap().to_string();
+    let r = &post["request"];
+    assert_eq!((r["method"].as_str().unwrap(), r["target"].as_str().unwrap()), ("POST", format!("/v1/users/{USER}/devices/{host}/commands").as_str()));
+    let body = r["body"].as_str().unwrap();
+    for clear in ["ab3dk7pq", "AB3DK7PQ", "bjy552dv0q9pbbhj", "studio-mac", "7k2m9x4hq3n8d", approval["signature"].as_str().unwrap()] {
+        assert!(!body.contains(clear), "{clear} in the clear");
+    }
+    let parsed: Value = serde_json::from_str(body).unwrap();
+    assert_eq!(parsed["command"]["id"], cid.as_str());
+    let sealed = e2e::unhex(parsed["command"]["sealed"].as_str().unwrap()).unwrap();
+    let opened = gruntas_core::add_machine::Order::open(&sealed, &cid, &me, &host, &w.keys, &w.chain).unwrap();
+    assert_eq!(serde_json::to_value(opened.act()).unwrap(), act);
+    assert!(e2e::open_from_person(&sealed, Label::HostCommand, &host_command::binding(&cid, &me, &host), &w.keys).is_err(), "an order is no host command of another kind");
+    // To a machine only, and for the act's own person.
+    for to in [me.to_string(), w.kit.id().to_string(), "00112233445566778899aabbccddeeff".to_string(), "nope".to_string()] {
+        assert!(b.seal_add_machine(USER, &to, act.clone(), approval.clone(), "ab3dk7pq", NOW).is_err(), "{to}");
+    }
+    assert!(b.seal_add_machine("u_other", &host.to_string(), act.clone(), approval.clone(), "ab3dk7pq", NOW).is_err());
+    assert!(b.seal_add_machine(USER, &host.to_string(), act.clone(), approval.clone(), "ab3dk7p1", NOW).is_err(), "not a code");
+    assert!(b.seal_add_machine(USER, &w.second.id().to_string(), act, approval, "ab3dk7pq", NOW).is_ok());
+    // The request's read and its claim, and nothing else by its route.
+    let claim = b.sign_request("POST", "/v1/pairing_links/7k2m9x4hq3n8d/claim", NOW).unwrap();
+    assert_eq!((claim["method"].as_str().unwrap(), claim["body"].clone()), ("POST", Value::Null));
+    assert!(b.sign_request("GET", "/v1/pairing_links/7k2m9x4hq3n8d", NOW).is_ok());
+    for (m, t) in [("POST", "/v1/pairing_links/7k2m9x4hq3n8d"), ("GET", "/v1/pairing_links/7k2m9x4hq3n8d/claim"), ("PUT", "/v1/pairing_links/7k2m9x4hq3n8d"), ("GET", "/v1/pairing_links/7K2M9X4HQ3N8D"), ("GET", "/v1/pairing_links/7k2m9x4hq3n8d?x=1"), ("GET", "/v1/pairing_mailboxes/7k2m9x4hq3n8d"), ("POST", "/v1/pairing_links")] {
+        assert!(b.sign_request(m, t, NOW).is_err(), "{m} {t}");
+    }
 }

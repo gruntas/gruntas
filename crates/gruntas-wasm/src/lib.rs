@@ -13,6 +13,9 @@
 //! (`sealHostCommand`), approve a step-up act with the approval key and
 //! publish that key (`approve`, `publishApprovalKey`, Telegram spec D10;
 //! the desktop's into the person's `approvalKeys` record, `approvalKeyPut`),
+//! approve a machine's add and seal it to a machine as the `addMachine`
+//! command (`approveAddMachine`, `sealAddMachine`, the onboarding-link
+//! spec D7),
 //! write the assistant record (`recordWrite`, D14), open it and the
 //! notebook for the Mini App's Gruntas tab (`openAssistant`, D9), sign the
 //! ring preferences (`signPreferences`, D8), hash a permission prompt's
@@ -162,8 +165,9 @@ impl BrowserDevice {
         out(&self.0.open_answer_record(command, host, sealed).map_err(js)?)
     }
 
-    /// Signs a GET of the device list, this browser's own wrapped key, or a
-    /// command's answer or answer record; refuses any other request.
+    /// Signs a GET of the device list, this browser's own wrapped key, a
+    /// command's answer or answer record, or an add link's request, or the
+    /// POST that claims that request; refuses any other request.
     #[wasm_bindgen(js_name = signRequest, unchecked_return_type = "SignedRequest")]
     pub fn sign_request(&mut self, method: &str, target: &str, #[wasm_bindgen(js_name = nowMs)] now_ms: f64) -> Result<JsValue, JsError> {
         out(&self.0.sign_request(method, target, millis(now_ms)?).map_err(js)?)
@@ -192,6 +196,31 @@ impl BrowserDevice {
         })();
         approval_seed.fill(0);
         out(&approved?)
+    }
+
+    /// The `AddMachine` act (the onboarding-link spec, D7 step 3) approved
+    /// with the approval key its own unlock derived (`approvalSeed`, wiped
+    /// by the call as `approve` wipes it): refused unless it lapses after
+    /// `nowMs` and at most 10 minutes past it.
+    #[wasm_bindgen(js_name = approveAddMachine, unchecked_return_type = "Approval")]
+    pub fn approve_add_machine(&mut self, #[wasm_bindgen(js_name = approvalSeed)] approval_seed: &mut [u8], #[wasm_bindgen(unchecked_param_type = "AddMachine")] act: JsValue, #[wasm_bindgen(js_name = nowMs)] now_ms: f64) -> Result<JsValue, JsError> {
+        let approved = (|| {
+            let act: gruntas_core::add_machine::AddMachine = from(act)?;
+            self.0.approve_add_machine(approval_seed, &act, millis(now_ms)?).map_err(js)
+        })();
+        approval_seed.fill(0);
+        out(&approved?)
+    }
+
+    /// The add's order, the act, its approval and the new machine's code,
+    /// sealed to the machine `to` as the `addMachine` host command and
+    /// signed as the POST that carries it (D7 step 4): to a machine on the
+    /// verified list only.
+    #[wasm_bindgen(js_name = sealAddMachine, unchecked_return_type = "CommandPost")]
+    pub fn seal_add_machine(&mut self, #[wasm_bindgen(js_name = userId)] user_id: &str, to: &str, #[wasm_bindgen(unchecked_param_type = "AddMachine")] act: JsValue, #[wasm_bindgen(unchecked_param_type = "Approval")] approval: JsValue, code: &str, #[wasm_bindgen(js_name = nowMs)] now_ms: f64) -> Result<JsValue, JsError> {
+        let act: gruntas_core::add_machine::AddMachine = from(act)?;
+        let approval: gruntas_core::approval::Approval = from(approval)?;
+        out(&self.0.seal_add_machine(user_id, to, &act, &approval, code, millis(now_ms)?).map_err(js)?)
     }
 
     /// The approval key from `approvalSeed`, published: its public half

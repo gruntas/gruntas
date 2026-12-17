@@ -106,6 +106,15 @@ impl Api for Native {
     fn names_retry(&mut self, user: &str, now: i64) -> Result<Value, String> {
         v(self.0.names_retry(user, now))
     }
+    fn approve_add_machine(&mut self, seed: &[u8], act: Value, now: i64) -> Result<Value, String> {
+        let act = serde_json::from_value(act).map_err(|e| e.to_string())?;
+        v(self.0.approve_add_machine(seed, &act, now))
+    }
+    fn seal_add_machine(&mut self, user: &str, to: &str, act: Value, approval: Value, code: &str, now: i64) -> Result<Value, String> {
+        let act = serde_json::from_value(act).map_err(|e| e.to_string())?;
+        let approval = serde_json::from_value(approval).map_err(|e| e.to_string())?;
+        v(self.0.seal_add_machine(user, to, &act, &approval, code, now))
+    }
     fn lock(&mut self) {
         self.0.lock()
     }
@@ -128,6 +137,8 @@ scenarios!(
     a_removed_browser_is_told_so,
     a_reply_that_does_not_check_is_refused_and_kept_nowhere,
     a_pairing_is_ended_by_what_changes_under_it,
+    b05_the_add_act_signs_as_the_shared_vectors_say,
+    b05_an_add_is_sealed_to_a_machine_only,
     approves_as_the_shared_vectors_say,
     hashes_a_permission_input_as_the_shared_vectors_say,
     publishes_its_approval_key_signed_by_its_device,
@@ -193,6 +204,12 @@ fn the_allowlist_is_the_routes_the_key_origin_reads() {
     assert!(!allowed("PUT", "/v1/users/u1/ring_preferences", me), "a PUT is made by sign_preferences alone");
     assert!(!allowed("PUT", "/v1/users/u1/telegram_binding", me), "a PUT is made by sign_telegram_binding alone");
     assert!(!allowed("GET", "/v1/users/u1/sessions", me));
+    // An add link's request (the onboarding-link spec, D7): read, and claimed by a POST.
+    assert!(allowed("GET", "/v1/pairing_links/7k2m9x4hq3n8d", me));
+    assert!(allowed("POST", "/v1/pairing_links/7k2m9x4hq3n8d/claim", me));
+    assert!(!allowed("POST", "/v1/pairing_links/7k2m9x4hq3n8d", me));
+    assert!(!allowed("GET", "/v1/pairing_links/7k2m9x4hq3n8", me), "a route is 13 symbols");
+    assert!(!allowed("GET", "/v1/pairing_mailboxes/7k2m9x4hq3n8d", me), "a mailbox is the new machine's alone");
 }
 
 // ------------------------------------------------------------- the store
