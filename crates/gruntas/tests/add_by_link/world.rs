@@ -412,7 +412,7 @@ impl NewMachine {
 
     pub fn key_hash(&self) -> String {
         let store = self.store();
-        add_machine::key_hash(&store.device_key().unwrap().public(), &store.signing_key().unwrap().public())
+        add_machine::key_hash(&store.device_key().unwrap().public(), &store.signing_key().unwrap().public()).to_string()
     }
 
     /// The pairing a machine opened for B's request, as B reads it.
