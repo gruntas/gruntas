@@ -453,7 +453,7 @@ fn r_roll_5_gruntas_p_resolves_rollover_per_session_repo_and_global() {
         let v: Value = serde_json::from_str(&stdout).unwrap_or_else(|e| panic!("{e}: {stdout}{err}"));
         assert_eq!(v["error"]["code"].as_str(), Some("rate_limited"), "{stdout}");
         let offer = !v["switchOffer"].is_null();
-        assert_eq!(offer, v["error"]["message"].as_str().unwrap_or_default().contains("continue on"), "the hint and the offer go together: {stdout}");
+        assert_eq!(offer, v["error"]["message"].as_str().unwrap_or_default().contains("Continue on"), "the hint and the offer go together: {stdout}");
         (offer, v["sessionId"].as_str().unwrap_or_default().to_string())
     };
 

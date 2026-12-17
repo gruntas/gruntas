@@ -1098,7 +1098,7 @@ async fn r_switch_4_a_switch_b_asks_for_an_instance_a_lacks_is_refused_and_the_s
     let nope = gruntas_harness::protocol::ModelRef { instance: "nope".into(), model: "x".into() };
     v.commands.send(Command::SwitchModel { session_id: Some(session.clone()), model: nope, origin: None }).unwrap();
     let error = ack(&mut v, &mut frames).await.expect("refused");
-    let stays = format!("— the session stays on {}/{}", was["instance"].as_str().unwrap(), was["model"].as_str().unwrap());
+    let stays = format!(". The session stays on {}/{}", was["instance"].as_str().unwrap(), was["model"].as_str().unwrap());
     assert!(error.ends_with(&stays), "{error}");
     assert_eq!(a_log(&w, &session).len(), before.len(), "nothing is logged");
 
@@ -1163,7 +1163,7 @@ async fn r_switch_4_a_remote_prompts_model_is_checked_like_a_local_one() {
     }
     v.commands.send(p).unwrap();
     let error = ack(&mut v, &mut frames).await.expect("refused");
-    assert!(error.contains("nope") && error.contains("— the session stays on"), "the fix names the instance: {error}");
+    assert!(error.contains("nope") && error.contains(". The session stays on"), "the fix names the instance: {error}");
     let after = a_log(&w, &session);
     assert_eq!(after.iter().filter(|e| e["type"] == "turn.started").count(), before.iter().filter(|e| e["type"] == "turn.started").count(), "no turn starts: {error}");
 }

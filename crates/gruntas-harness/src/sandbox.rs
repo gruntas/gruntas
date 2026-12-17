@@ -534,7 +534,7 @@ impl Unfenced {
             // contents are removed without following the links in it.
             match if m.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) } {
                 Ok(()) => out.push(p),
-                Err(e) => eprintln!("gruntas: a sandboxed command left {} and it could not be removed ({e}) — it may hold hooks git would run: remove it yourself before running git there", p.display()),
+                Err(e) => eprintln!("gruntas: a sandboxed command left {} and it could not be removed ({e}). It may hold hooks git would run, so remove it yourself before running git there", p.display()),
             }
         }
         out
@@ -659,7 +659,7 @@ impl WalkCache {
                 seen += s.entries;
                 if seen > WALK_BUDGET {
                     return Err(format!(
-                        "the workspace holds more than {seen} files and directories, over the {WALK_BUDGET} the sandbox searches for repositories to fence, so it cannot fence them all — run gruntas in a smaller directory, or pass --sandbox off to run without the sandbox"
+                        "the workspace holds more than {seen} files and directories, over the {WALK_BUDGET} the sandbox searches for repositories to fence, so it cannot fence them all. Run gruntas in a smaller directory, or pass --sandbox off to run without the sandbox"
                     ));
                 }
                 stack.extend(s.subdirs.iter().cloned());
@@ -1106,7 +1106,7 @@ fn probe() -> Result<PathBuf, String> {
 #[cfg(target_os = "linux")]
 fn probe_in(path: &str) -> Result<PathBuf, String> {
     let Some(bwrap) = crate::instances::find_binary("bwrap", path) else {
-        return Err("the sandbox needs bubblewrap, which is not installed — install it (`apt install bubblewrap`, `dnf install bubblewrap`, `pacman -S bubblewrap`), or run without --sandbox".into());
+        return Err("the sandbox needs bubblewrap, which is not installed. Install it (apt install bubblewrap, dnf install bubblewrap or pacman -S bubblewrap), or run without --sandbox".into());
     };
     // The flags every profile uses, so a kernel that forbids one (a user
     // or network namespace) is found here and not on the first call.
@@ -1119,22 +1119,22 @@ fn probe_in(path: &str) -> Result<PathBuf, String> {
     match out {
         Ok(o) if o.status.success() => Ok(bwrap),
         Ok(o) => Err(format!(
-            "bubblewrap ({}) is installed but cannot make a sandbox here: {} — unprivileged user namespaces are off (on Ubuntu 24.04, AppArmor's `kernel.apparmor_restrict_unprivileged_userns`); allow them for bwrap, or run without --sandbox",
+            "bubblewrap ({}) is installed but cannot make a sandbox here: {}. Unprivileged user namespaces are off (on Ubuntu 24.04, AppArmor's kernel.apparmor_restrict_unprivileged_userns). Allow them for bwrap, or run without --sandbox",
             bwrap.display(),
             String::from_utf8_lossy(&o.stderr).trim()
         )),
-        Err(e) => Err(format!("bubblewrap ({}) could not be run: {e} — reinstall it, or run without --sandbox", bwrap.display())),
+        Err(e) => Err(format!("bubblewrap ({}) could not be run: {e}. Reinstall it, or run without --sandbox", bwrap.display())),
     }
 }
 
 #[cfg(target_os = "macos")]
 fn probe() -> Result<PathBuf, String> {
-    Err("the macOS sandbox (Seatbelt) is not built yet, so a sandboxed run cannot start here — run without --sandbox, or on Linux with bubblewrap".into())
+    Err("the macOS sandbox (Seatbelt) is not built yet, so a sandboxed run cannot start here. Run without --sandbox, or on Linux with bubblewrap".into())
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn probe() -> Result<PathBuf, String> {
-    Err("gruntas has no sandbox on this platform yet, so a sandboxed run cannot start here — run without --sandbox, or on Linux with bubblewrap".into())
+    Err("gruntas has no sandbox on this platform yet, so a sandboxed run cannot start here. Run without --sandbox, or on Linux with bubblewrap".into())
 }
 
 /// The program and arguments that run `bash -c <command>` inside `plan`,

@@ -427,7 +427,7 @@ pub trait Engine: Send + Sync {
     /// as its events say. A backend that cannot answers `not_stoppable`,
     /// with why.
     fn stop_task<'a>(&'a self, task_id: &'a str) -> BoxFuture<'a, Result<(), EngineError>> {
-        Box::pin(async move { Err(EngineError::new("not_stoppable", format!("this backend cannot stop one of its agents ({task_id}) alone — interrupt the session that started it to stop it with that turn"))) })
+        Box::pin(async move { Err(EngineError::new("not_stoppable", format!("this backend cannot stop one of its agents ({task_id}) alone. Interrupt the session that started it to stop it with that turn"))) })
     }
 }
 

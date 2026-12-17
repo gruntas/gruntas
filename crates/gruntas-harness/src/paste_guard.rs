@@ -58,7 +58,7 @@ pub fn refusal(command: &str, cwd: &Path) -> Option<String> {
 fn message(link: &str) -> String {
     format!(
         "gruntas did not run this: the body carries a bare gruntas card link ({link}), and GitHub shows a bare card link as a plain link that tells the reader nothing. \
-         Put the artifact's gruntas block there instead — `paste.markdown` from `gruntas uploads show <link> --json`, the `markdown` form on a publish result, or what `gruntas push FILE --destination github` prints — and run the command again with it. \
+         Put the artifact's gruntas block there instead: paste.markdown from gruntas uploads show <link> --json, the markdown form on a publish result, or what gruntas push FILE --destination github prints. Then run the command again with it. \
          A card link inside a gruntas block is fine."
     )
 }
@@ -326,7 +326,7 @@ fn bare_link(text: &str) -> Option<String> {
     let mut fenced = false;
     for line in text.lines() {
         let t = line.trim_start();
-        if t.starts_with("```") || t.starts_with("~~~") {
+        if t.as_bytes().starts_with(&[b'`'; 3]) || t.starts_with("~~~") {
             fenced = !fenced;
         } else if !fenced
             && line.contains(ARTIFACT_PATH)

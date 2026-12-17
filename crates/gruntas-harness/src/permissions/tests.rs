@@ -166,7 +166,7 @@ fn r_perm_1_only_the_person_puts_a_session_in_unhinged() {
             assert!(why.contains("--permission-mode unhinged") && !why.contains("allow rule"), "{cmd} in {m:?}, where no allow rule helps: {why}");
         }
     }
-    let why = gate(&policy(&d, &[]), PermissionMode::Default).nobody_to_ask(&bash("npm test"), "Bash `npm test`", "it runs a command", &[]);
+    let why = gate(&policy(&d, &[]), PermissionMode::Default).nobody_to_ask(&bash("npm test"), "Bash npm test", "it runs a command", &[]);
     assert!(why.contains("--permission-mode bypassPermissions"), "what bypassPermissions runs, it is still pointed at: {why}");
     let _ = std::fs::remove_dir_all(&d);
 }
@@ -208,7 +208,7 @@ fn r_perm_1_an_untrusted_repository_narrows_but_never_widens() {
     assert_eq!(letter(&g.verdict(&bash("curl https://x"))), '?', "its allow rule is not taken");
     assert_eq!(letter(&g.verdict(&read(d.join("src/.env")))), 'N', "its deny rule is");
     assert_eq!(letter(&g.verdict(&read(d.join("src/secrets/k")))), '?', "and its ask rule");
-    let why = g.nobody_to_ask(&bash("curl https://x"), "Bash `curl https://x`", "it runs a command", &[]);
+    let why = g.nobody_to_ask(&bash("curl https://x"), "Bash curl https://x", "it runs a command", &[]);
     assert!(why.contains("apply only once it is trusted") && why.contains("Bash(curl:*)"), "the refusal says why the repository's rule did not count: {why}");
 
     let cfg = Config { trusted: Some(Arc::new(|_: &Path| true)), ..Config::default() };
@@ -364,7 +364,7 @@ async fn r_perm_2_an_asked_call_is_an_approval_request_any_client_answers_and_gr
     assert!(opens.fences, "a person's yes is for exactly this call");
     let seen = client.await.unwrap();
     let EngineEvent::Approval(req) = &seen[0] else { panic!("{seen:?}") };
-    assert_eq!((req.session_id.as_str(), req.turn_id.as_str(), req.tool.as_str(), req.summary.as_str()), ("s1", "t1", "bash", "Bash `npm test`"));
+    assert_eq!((req.session_id.as_str(), req.turn_id.as_str(), req.tool.as_str(), req.summary.as_str()), ("s1", "t1", "bash", "Bash npm test"));
     assert_eq!(req.remember, ["Bash(npm test)"]);
     assert!(matches!(&seen[1], EngineEvent::ApprovalResolved { decision: ApprovalDecision::AllowSession, .. }));
     // Remembered for the session: asked no more, and only that command.
@@ -430,7 +430,7 @@ async fn r_perm_2_with_nobody_to_ask_a_call_is_refused_at_once_with_what_would_a
     let t = std::time::Instant::now();
     let why = g.check(&bash("npm test"), "bash", &json!({}), &tx, &cancel).await.unwrap_err();
     assert!(t.elapsed() < std::time::Duration::from_secs(1), "never waits");
-    assert!(why.contains("nobody is here to give it") && why.contains("`Bash(npm test)`") && why.contains("--permission-mode bypassPermissions"), "{why}");
+    assert!(why.contains("nobody is here to give it") && why.contains("such as Bash(npm test) in") && why.contains("--permission-mode bypassPermissions"), "{why}");
     let why = g.check(&edit(d.join("src/a.rs")), "write", &json!({}), &tx, &cancel).await.unwrap_err();
     assert!(why.contains("--permission-mode acceptEdits"), "an edit inside the working directory names acceptEdits: {why}");
     let _ = std::fs::remove_dir_all(&d);

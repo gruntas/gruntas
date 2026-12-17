@@ -147,7 +147,7 @@ fn a_second_pauses(m: &Machine, feed: &mut Feed, harnesses: &Path) {
     assert_eq!(shown["state"].as_str(), Some("paused"), "{shown}");
     let human = m.run(&["server", "status", "--format", "human"]);
     let flat = human.split_whitespace().collect::<Vec<_>>().join(" ");
-    assert!(flat.contains("paused: 2099.1.5 failed its first start") && flat.contains("until `gruntas upgrade` runs"), "{human}");
+    assert!(flat.contains("paused: 2099.1.5 failed its first start") && flat.contains("until gruntas upgrade runs"), "{human}");
     feed.restarted();
     feed.look(m, "2099.1.3");
     assert_eq!(feed.since(NOON_2), [(Staged, "2099.1.5"), (RolledBack, "2099.1.5"), (Paused, "2099.1.5")].map(event));

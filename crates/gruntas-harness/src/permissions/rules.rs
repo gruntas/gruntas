@@ -121,7 +121,7 @@ pub fn parse(text: &str, source: &str, root: &Path) -> Result<Rule, String> {
     let (tool, spec) = match t.find('(') {
         Some(open) => {
             if !t.ends_with(')') {
-                return Err(format!("the rule {t:?} opens a `(` it does not close at its end"));
+                return Err(format!("the rule {t:?} opens a parenthesis it does not close at its end"));
             }
             let spec = t[open + 1..t.len() - 1].trim();
             (&t[..open], (!spec.is_empty() && spec != "*").then(|| spec.to_string()))
@@ -616,7 +616,7 @@ fn lex(cmd: &str, out: &mut Parsed, depth: usize) {
                     out.opaque = true;
                 }
                 lex(&inner, out, depth + 1);
-                w.text.push_str("`…`");
+                w.text.extend(['`', '…', '`']);
                 w.started = true;
                 w.dynamic = true;
                 i = end.map_or(chars.len(), |e| e + 1);
@@ -745,7 +745,7 @@ fn double_quoted(chars: &[char], mut i: usize, w: &mut Word, out: &mut Parsed, d
                 let end = chars[i + 1..].iter().position(|x| *x == '`').map(|e| i + 1 + e);
                 let inner: String = chars[i + 1..end.unwrap_or(chars.len())].iter().collect();
                 lex(&inner, out, depth + 1);
-                w.text.push_str("`…`");
+                w.text.extend(['`', '…', '`']);
                 w.dynamic = true;
                 i = end.map_or(chars.len(), |e| e + 1);
             }
