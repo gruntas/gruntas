@@ -115,14 +115,14 @@ pub fn answered(s: &mut SyncStore, person: &str, now: Timestamp) {
 
 /// One text field of the body's `pairing_request`, as the registry reads it
 /// before anything else: a string, trimmed of ASCII whitespace.
-fn raw_text(given: &Value, field: &str) -> Result<String, Resp> {
+pub(crate) fn raw_text(given: &Value, field: &str) -> Result<String, Resp> {
     let Some(Value::Str(s)) = given.get(field).map(|m| &m.value) else { return Err(invalid(field, "must be a string")) };
     Ok(s.trim_matches(|c| matches!(c, ' ' | '\t' | '\n' | '\x0b' | '\x0c' | '\r')).to_owned())
 }
 
 /// Not blank, within its length, with no control characters (they are
 /// printed on other devices' terminals) and none of the invisible ones.
-fn check_text(s: &str, field: &str, max: usize) -> Result<(), Resp> {
+pub(crate) fn check_text(s: &str, field: &str, max: usize) -> Result<(), Resp> {
     if s.chars().all(char::is_whitespace) {
         return Err(invalid(field, "can't be blank"));
     }
