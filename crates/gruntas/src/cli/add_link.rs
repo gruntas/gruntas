@@ -178,6 +178,11 @@ fn link(ctx: &Ctx, w: &Wait) -> Result<String, Error> {
     Ok(add_link::link(&route, &code, &add_link::key_hash(&device.public(), &signing.public())).to_string())
 }
 
+/// `at` (Unix ms) as an instant on this process's clock; one past is now.
+fn instant_at(at: i64) -> Instant {
+    Instant::now() + Duration::from_millis(u64::try_from(at - now_ms()).unwrap_or(0))
+}
+
 fn now_ms() -> i64 {
     jiff::Timestamp::now().as_millisecond()
 }
@@ -243,8 +248,17 @@ pub(super) enum Outcome {
     Waiting,
     /// A first-ever machine (D12): its own sign-in approved in the browser
     /// that claimed the link, and its key kept; registering it is the
-    /// caller's. `account` as `Joined`'s.
-    SignedIn { token: String, account: Option<String> },
+    /// caller's. `account` as `Joined`'s. `browser`, when the browser that
+    /// claimed the link pairs as the person's first approver once this one
+    /// is registered: the link's code, which it pairs under, and the end of
+    /// the code's life (Unix ms).
+    SignedIn { token: String, account: Option<String>, browser: Option<(String, i64)> },
+    /// A first-ever machine's sign-in, cancelled in the browser: nothing
+    /// is kept, and the link is spent.
+    Denied,
+    /// A first-ever machine's sign-in, gone from the registry: collected
+    /// already, or lapsed. Nothing is kept, and the link is spent.
+    Spent,
 }
 
 /// A name the registry gave, as it is printed: control and invisible
@@ -327,19 +341,27 @@ pub(super) fn hold(ctx: &mut Ctx, _held: Held, w: &mut Wait, limit: Duration, ha
                 said(ctx, Said::FirstMachine);
                 told_first = true;
             }
+            let approver = mb.as_ref().is_some_and(|m| m.approver);
             match keyless.read_cli_authorization_once(&w.sign_in) {
                 Ok(g) if g.state == "approved" && !g.token.is_empty() => {
                     clear(ctx);
-                    return signed_in(ctx, &g);
+                    let browser = approver.then(|| (w.code.clone(), bound(ctx, w)));
+                    return signed_in(ctx, &g, browser);
                 }
-                // Denied, collected elsewhere, or lapsed: nothing is kept.
+                // Approved with no key to collect: handed to another
+                // reader already, so nothing can be kept here.
+                Ok(g) if g.state == "approved" => {
+                    clear(ctx);
+                    return Outcome::Spent;
+                }
                 Ok(g) if g.state == "denied" => {
                     clear(ctx);
-                    return Outcome::Expired;
+                    return Outcome::Denied;
                 }
+                // Collected elsewhere, or lapsed: nothing is kept.
                 Err(e) if e.status == 404 || e.status == 410 => {
                     clear(ctx);
-                    return Outcome::Expired;
+                    return Outcome::Spent;
                 }
                 _ => {}
             }
@@ -370,7 +392,7 @@ pub(super) fn hold(ctx: &mut Ctx, _held: Held, w: &mut Wait, limit: Duration, ha
 
 /// A first-ever machine's sign-in, collected: its key kept, and whose
 /// account it is, by the key's verified email (D10, D12).
-fn signed_in(ctx: &Ctx, granted: &CliAuthorization) -> Outcome {
+fn signed_in(ctx: &Ctx, granted: &CliAuthorization, browser: Option<(String, i64)>) -> Outcome {
     let id = Identity { key_id: granted.key_id.clone(), workspace: granted.workspace.clone(), workspace_name: granted.workspace_name.clone() };
     if creds::save_credentials(&granted.token, &id).is_err() {
         return Outcome::Unkept;
@@ -378,7 +400,7 @@ fn signed_in(ctx: &Ctx, granted: &CliAuthorization) -> Outcome {
     let key = Client::new(&api(ctx), &granted.token).verify_key().unwrap_or_default();
     // "✓ Signed in as " + account + ".", within 72 columns.
     let account = [key.email.as_str(), key.workspace_name.as_str()].into_iter().find(|s| !s.trim().is_empty()).map(|s| clean(s, 40)).filter(|s| !s.is_empty());
-    Outcome::SignedIn { token: granted.token.clone(), account }
+    Outcome::SignedIn { token: granted.token.clone(), account, browser }
 }
 
 /// The one pairing: `started` kept before the hello, then B's side of it
@@ -542,9 +564,11 @@ pub(super) fn serve(flags: super::flags::Flags) {
                 }
                 let Some(held) = take(ctx) else { return };
                 if let Some(mut w) = load(ctx)
-                    && let Outcome::SignedIn { token, .. } = hold(ctx, held, &mut w, Duration::from_secs(20 * 60), false, &mut |_, _| {})
+                    && let Outcome::SignedIn { token, browser, .. } = hold(ctx, held, &mut w, Duration::from_secs(20 * 60), false, &mut |_, _| {})
+                    && super::first_run::after_link_sign_in(ctx, &token, false)
+                    && let Some((code, until)) = browser
                 {
-                    super::first_run::after_link_sign_in(ctx, &token, false);
+                    let _ = super::pairing::first_browser(ctx, &token, &code, instant_at(until));
                 }
             });
             std::thread::sleep(Duration::from_secs(2));
@@ -692,11 +716,10 @@ pub(super) fn step(ctx: &mut Ctx, person: bool) -> Ended {
             out(ctx, &[format!("{} {}", Glyph::Warn.paint(colour), waiting_for(&names)), format!("{arrow} To see where it stands:"), "    gruntas status".into()]);
         }
         Said::Machines(_) => {}
-        // The spec's screen (D12): the link alone, as the one thing to do.
-        Said::FirstMachine => {
-            let lead = if opened { "Sign in or create your account in the browser that just opened:" } else { "Sign in or create your account in a browser, with this link:" };
-            out(ctx, &[lead.into(), format!("    {link}")]);
-        }
+        // The spec's screen (D12), as the one thing to do: the link is on
+        // the screen already, above, and open in the browser that claimed
+        // it, so it is not printed again.
+        Said::FirstMachine => out(ctx, &["Sign in or create your account in that browser to finish.".into()]),
     };
     match hold(ctx, held, &mut w, Duration::from_secs(20 * 60), true, &mut said) {
         Outcome::Joined { name, account, from } => {
@@ -723,11 +746,33 @@ pub(super) fn step(ctx: &mut Ctx, person: bool) -> Ended {
             out(ctx, &[format!("{} Added, but this machine could not keep its sign-in. Start again:", Glyph::Fail.paint(colour)), "    gruntas setup".into()]);
             Ended::Said
         }
-        Outcome::SignedIn { token, account } => {
+        Outcome::SignedIn { token, account, browser } => {
             let line = account.map_or_else(|| "Signed in.".to_string(), |a| format!("Signed in as {a}."));
             out(ctx, &[format!("{} {line}", Glyph::Ok.paint(colour))]);
-            super::first_run::after_link_sign_in(ctx, &token, true);
+            if super::first_run::after_link_sign_in(ctx, &token, true)
+                && let Some((code, until)) = browser
+            {
+                // The browser that signed this machine in, paired as the
+                // person's first approver (D12); ✓ only once it is.
+                match super::pairing::first_browser(ctx, &token, &code, instant_at(until)) {
+                    Ok((client, true)) => out(ctx, &[format!("{} '{}' can approve your new machines.", Glyph::Ok.paint(colour), clean(&client, 32))]),
+                    Ok((_, false)) => {}
+                    Err(_) => out(ctx, &[
+                        format!("{} The browser didn't finish, so it can't approve new machines yet.", Glyph::Warn.paint(colour)),
+                        format!("{arrow} To pair it, run:"),
+                        "    gruntas machines add".into(),
+                    ]),
+                }
+            }
             Ended::SignedIn
+        }
+        Outcome::Denied => {
+            out(ctx, &[format!("{} The sign-in was cancelled in the browser. Start again:", Glyph::Fail.paint(colour)), "    gruntas setup".into()]);
+            Ended::Said
+        }
+        Outcome::Spent => {
+            out(ctx, &[format!("{} This link's sign-in was used or has lapsed. Start again:", Glyph::Fail.paint(colour)), "    gruntas setup".into()]);
+            Ended::Said
         }
         Outcome::Waiting => Ended::Said,
     }

@@ -329,8 +329,9 @@ pub(super) fn after_sign_in(ctx: &mut Ctx, token: &str, person: bool) {
 /// A first-ever machine signed in through the add link (the onboarding-link
 /// spec, D12), its key `token` kept: registered as `after_sign_in`
 /// registers one, owed first. Its "Signed in" line was the link's, so the
-/// registration says only what went wrong.
-pub(super) fn after_link_sign_in(ctx: &mut Ctx, token: &str, person: bool) {
+/// registration says only what went wrong. True once this machine is the
+/// list's first, so the browser that signed it in may pair with it.
+pub(super) fn after_link_sign_in(ctx: &mut Ctx, token: &str, person: bool) -> bool {
     let mut state = load(ctx);
     state.local = false;
     state.pending = true;
@@ -340,17 +341,25 @@ pub(super) fn after_link_sign_in(ctx: &mut Ctx, token: &str, person: bool) {
         Ok(Registered::New { .. } | Registered::Already) => {
             state.pending = false;
             save(ctx, &state);
+            true
         }
         // The registry said first, and the list says otherwise: today's
         // hand-off, at a terminal; off one it stays owed.
-        Ok(Registered::OthersExist) if person => add_a_machine(ctx, client, &mut state),
-        Ok(Registered::OthersExist) => {}
+        Ok(Registered::OthersExist) if person => {
+            add_a_machine(ctx, client, &mut state);
+            false
+        }
+        Ok(Registered::OthersExist) => false,
         Err(e) if e.status == 401 || e.status == 403 => {
             state.pending = false;
             save(ctx, &state);
             warn_then(ctx, &format!("This machine is not set up to sync: {}", e.fix()), "Sign in again", "gruntas login");
+            false
         }
-        Err(e) => warn_then(ctx, &format!("Signed in, but this machine is not set up to sync yet: {}", e.fix()), "To try again", "gruntas setup"),
+        Err(e) => {
+            warn_then(ctx, &format!("Signed in, but this machine is not set up to sync yet: {}", e.fix()), "To try again", "gruntas setup");
+            false
+        }
     }
 }
 

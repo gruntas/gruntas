@@ -558,6 +558,9 @@ pub struct PairA {
     /// An approved add's machine (`with_code`): B's MAC'd keys, name and
     /// OS must be these.
     expect: Option<Expected>,
+    /// A first-ever machine's first browser (`first_browser`): only a
+    /// browser's hello is answered.
+    browser_only: bool,
 }
 
 /// The new machine an add's act approved (`add_machine::Taken`): the hash
@@ -581,7 +584,7 @@ impl PairA {
         if kind != PeerKind::SamePersonDevice {
             return Err(Error("a workspace invite is opened by PairA::invite".into()));
         }
-        Ok(PairA { code: PairingCode::generate(), kind, user_id, a_device, invite: None, expect: None })
+        Ok(PairA { code: PairingCode::generate(), kind, user_id, a_device, invite: None, expect: None, browser_only: false })
     }
 
     /// A pairing with the new machine's own code, which an approved add
@@ -592,6 +595,18 @@ impl PairA {
         let mut a = PairA::new(PeerKind::SamePersonDevice, user_id, a_device)?;
         a.code = code;
         a.expect = Some(expect);
+        Ok(a)
+    }
+
+    /// A first-ever machine's pairing of the browser that signed it in
+    /// (the onboarding-link spec, D12): the same SPAKE2 pairing, under the
+    /// code the machine's own add link carried, which only that browser
+    /// read from the fragment, so the code is the consent. Only a
+    /// browser's hello is answered: a machine is never added by it.
+    pub fn first_browser(user_id: impl Into<String>, a_device: DeviceId, code: PairingCode) -> Result<PairA, Error> {
+        let mut a = PairA::new(PeerKind::SamePersonDevice, user_id, a_device)?;
+        a.code = code;
+        a.browser_only = true;
         Ok(a)
     }
 
@@ -609,6 +624,7 @@ impl PairA {
             a_device,
             invite: Some((workspace.into(), invitee.into())),
             expect: None,
+            browser_only: false,
         })
     }
 
@@ -621,7 +637,7 @@ impl PairA {
     pub fn receive_hello(self, hello: &[u8]) -> Result<(AwaitConfirm, Vec<u8>), Error> {
         // v1 is a machine's hello; v2 names the kind it binds, a browser.
         let (b_kind, mut r) = match hello {
-            [V1, HELLO, rest @ ..] => (Kind::Device, Reader(rest)),
+            [V1, HELLO, rest @ ..] if !self.browser_only => (Kind::Device, Reader(rest)),
             [V2, HELLO, k, rest @ ..] if *k == Kind::Browser as u8 && self.invite.is_none() && self.expect.is_none() => (Kind::Browser, Reader(rest)),
             _ => return Err(failed()),
         };

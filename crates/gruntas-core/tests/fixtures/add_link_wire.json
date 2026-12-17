@@ -107,6 +107,24 @@
         "body": { "pairing_link": { "route": "7k2m9x4hq3n8d", "state": "claimed", "name": "studio-mac", "os": "macOS", "created_at": "2026-12-16T10:00:00Z", "expires_at": "2026-12-16T10:10:00Z", "first_machine": false, "sign_in": "<the sign-in's code>" } }
       }
     },
+    "fetch_first": {
+      "rule": "`fetch` by a listless session (D12): as `fetch`, with `first_machine`, whether claiming it would add the person's first machine, so the page says so before the claim and a person with machines never spends a link by reading it (their session alone is refused as `fetch` refuses it: signature_required).",
+      "auth": "browser",
+      "request": { "method": "GET", "path": "/v1/pairing_links/7k2m9x4hq3n8d" },
+      "response": {
+        "status": 200,
+        "body": { "pairing_link": { "route": "7k2m9x4hq3n8d", "state": "open", "name": "studio-mac", "os": "macOS", "created_at": "2026-12-16T10:00:00Z", "expires_at": "2026-12-16T10:10:00Z", "first_machine": true } }
+      }
+    },
+    "claim_first": {
+      "rule": "`claim` by a listless session (D12), with a body: `claim.approver`, whether this browser will pair as the person's first approver once the new machine is signed in (false, or no body, when the person skipped the passkey); the new machine reads it in its mailbox, and waits for the browser's pairing only when it is true. Answered with `user_id`, the person's own id, which the browser's pairing with the new machine names (its path, and its SPAKE2 identities), and `approver` as claimed. The session's call is cross-origin from the key origin, so it is accepted only with that Origin and the custom header the page sends (`X-Gruntas-Add: claim`), which a form or a simple request can't carry: a same-site page can't claim on the person's cookie.",
+      "auth": "browser",
+      "request": { "method": "POST", "path": "/v1/pairing_links/7k2m9x4hq3n8d/claim", "body": { "claim": { "approver": true } } },
+      "response": {
+        "status": 200,
+        "body": { "pairing_link": { "route": "7k2m9x4hq3n8d", "state": "claimed", "name": "studio-mac", "os": "macOS", "created_at": "2026-12-16T10:00:00Z", "expires_at": "2026-12-16T10:10:00Z", "first_machine": true, "user_id": "<user id>", "approver": true, "sign_in": "<the sign-in's code>" } }
+      }
+    },
     "machine_claim": {
       "rule": "D7 step 5's signed claim record (B03): one of the claimer's machines, signing, claims the add it was ordered (gruntas_core::add_machine::Claim: the machine's device id, the SHA-256 of the act's signed message, and its Ed25519 signature, in hex). The first claim a request is kept and every claim is answered with the kept one, so each machine reads whether it is its own, and acts only on its own. Only once the request is claimed, by the caller's person; anyone else reads not_found. `machine` must be the signing device (device_mismatch); a browser is refused (not_a_machine). Counted with fetches.",
       "auth": "claimer's machine",
@@ -126,12 +144,12 @@
       }
     },
     "mailbox_claimed": {
-      "rule": "After the claim and for `lifetime_seconds` from it, the mailbox names the person's machines (the names on their device list, untrusted text the new machine cleans before printing) and whether each is online, and whether the new machine is their first (D10, D12, D14). Then `machines` is empty: a claim grants the names for the wait, not as a standing feed.",
+      "rule": "After the claim and for `lifetime_seconds` from it, the mailbox names the person's machines (the names on their device list, untrusted text the new machine cleans before printing) and whether each is online, and whether the new machine is their first (D10, D12, D14), and for a first, `approver`: whether the browser that claimed it will pair as the person's first approver once the new machine is signed in (D12; false for any other claim). Then `machines` is empty: a claim grants the names for the wait, not as a standing feed.",
       "auth": "none",
       "request": { "method": "GET", "path": "/v1/pairing_mailboxes/<64 hex>" },
       "response": {
         "status": 200,
-        "body": { "pairing_mailbox": { "state": "claimed", "expires_at": "2026-12-16T10:10:00Z", "poll_interval": 2, "first_machine": false, "machines": [ { "name": "laptop", "online": true } ] } }
+        "body": { "pairing_mailbox": { "state": "claimed", "expires_at": "2026-12-16T10:10:00Z", "poll_interval": 2, "first_machine": false, "approver": false, "machines": [ { "name": "laptop", "online": true } ] } }
       }
     },
     "pairing_open_link": {
@@ -149,7 +167,7 @@
       "request": { "method": "GET", "path": "/v1/pairing_mailboxes/<64 hex>" },
       "response": {
         "status": 200,
-        "body": { "pairing_mailbox": { "state": "claimed", "expires_at": "2026-12-16T10:10:00Z", "poll_interval": 2, "first_machine": false, "machines": [ { "name": "laptop", "online": true } ], "pairing": { "id": "<pairing id>", "state": "open", "initiator_device": { "id": "<device id>", "name": "laptop" }, "initiator_message": null, "joiner_message": null, "joiner_confirmation": null, "sealed_reply": null, "joiner_ack": null, "approval_key": null, "expires_at": "2026-12-16T10:12:00Z", "poll_interval": 2, "user_id": "<user id>" } } }
+        "body": { "pairing_mailbox": { "state": "claimed", "expires_at": "2026-12-16T10:10:00Z", "poll_interval": 2, "first_machine": false, "approver": false, "machines": [ { "name": "laptop", "online": true } ], "pairing": { "id": "<pairing id>", "state": "open", "initiator_device": { "id": "<device id>", "name": "laptop" }, "initiator_message": null, "joiner_message": null, "joiner_confirmation": null, "sealed_reply": null, "joiner_ack": null, "approval_key": null, "expires_at": "2026-12-16T10:12:00Z", "poll_interval": 2, "user_id": "<user id>" } } }
       }
     },
     "mailbox_step": {

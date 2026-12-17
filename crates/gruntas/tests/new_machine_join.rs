@@ -804,7 +804,8 @@ fn b08_a_first_ever_machine_signs_in_through_the_link_and_names_its_account() {
     let status = t.wait(WAIT).expect("setup ends once signed in");
     let text = t.text();
     assert_eq!(status.code(), Some(0), "{text}");
-    assert!(text.contains("Sign in or create your account in the browser that just opened:"), "{text}");
+    assert!(text.contains("Sign in or create your account in that browser to finish."), "{text}");
+    assert_eq!(text.matches("https://gruntas.com/add#").count(), 1, "the link once, one instruction: {text}");
     let list = Keystore::new(&b.home().join(".gruntas")).device_list().unwrap().expect("registered");
     assert_eq!(list.devices().len(), 1, "the first machine on a new list");
     // B's screen: the link, through the account it signed in as; setup's

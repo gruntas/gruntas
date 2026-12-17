@@ -105,6 +105,10 @@ pub struct Claim {
     pub claimed_at: Timestamp,
     /// Whether the person had no machine on their list when it was claimed.
     pub first_machine: bool,
+    /// A first-ever machine's claim only (D12): whether the browser that
+    /// claimed it will pair as the person's first approver, once the
+    /// machine has signed in, or skipped its passkey.
+    pub approver: bool,
 }
 
 impl PairingLink {
@@ -187,6 +191,12 @@ fn serialize_for(l: &PairingLink, now: Timestamp, machine: Option<(&Hostile, Opt
     ];
     if let Some(c) = &l.claim {
         f.push(("first_machine", Json::Raw(c.first_machine.to_string())));
+        if c.first_machine {
+            // Whose list the new machine starts, for the browser's pairing
+            // with it (its path and its SPAKE2 identities): the claimer's own.
+            f.push(("user_id", Json::str(&c.person)));
+            f.push(("approver", Json::Raw(c.approver.to_string())));
+        }
         let sign_in = machine.and_then(|(h, _)| h.sign_in.as_deref()).unwrap_or(&l.sign_in);
         f.push(("sign_in", Json::str(sign_in)));
     }
@@ -277,6 +287,16 @@ pub fn show(app: &App, req: &Req, route: &str) -> Resp {
             Some(_) => Ok(Resp::json(200, &serialize(l, now))),
             None if matches!(v, Viewer::Machine(..)) => Err(not_a_browser()),
             None if l.expires_at <= now => Err(expired()),
+            // A listless session is told before it claims that it would add
+            // a first machine (D12), so a person with machines never spends
+            // a link by reading it; their session alone reads nothing.
+            None if matches!(v, Viewer::Session(..)) => {
+                let Json::Obj(mut outer) = serialize(l, now) else { unreachable!("a link serializes to an object") };
+                if let Some((_, Json::Obj(fields))) = outer.first_mut() {
+                    fields.push(("first_machine".into(), Json::Raw(first_machine(&s.sync, v.person()).to_string())));
+                }
+                Ok(Resp::json(200, &Json::Obj(outer)))
+            }
             None => Ok(Resp::json(200, &serialize(l, now))),
         }
     };
@@ -297,7 +317,9 @@ pub fn claim(app: &App, req: &mut Req, route: &str) -> Resp {
         burst_under(&mut s.sync, &v.bucket(), "pairing_link_fetches", now, FETCHES_PER_MINUTE)?;
         sweep(&mut s.sync, now);
         let person = v.person().to_owned();
-        let first_machine = !s.sync.people.get(&person).is_some_and(|p| p.devices.iter().any(|d| d.kind == "device" && d.active()));
+        let first_machine = first_machine(&s.sync, &person);
+        // `{"claim": {"approver": bool}}`, a session's alone: no body is no.
+        let approver = matches!(v, Viewer::Session(..)) && first_machine && approver_of(&body)?;
         let l = s.sync.pairing_links.get_mut(route).ok_or_else(not_found)?;
         // Claimed by someone else reads as not there, as a fetch does.
         match &l.claim {
@@ -308,10 +330,28 @@ pub fn claim(app: &App, req: &mut Req, route: &str) -> Resp {
         if l.expires_at <= now {
             return Err(expired());
         }
-        l.claim = Some(Claim { person, claimed_at: now, first_machine });
+        l.claim = Some(Claim { person, claimed_at: now, first_machine, approver });
         Ok(Resp::json(200, &serialize(l, now)))
     };
     run().unwrap_or_else(|r| r)
+}
+
+/// Whether `person` has no machine on their list: a first-ever machine's.
+fn first_machine(s: &SyncStore, person: &str) -> bool {
+    !s.people.get(person).is_some_and(|p| p.devices.iter().any(|d| d.kind == "device" && d.active()))
+}
+
+/// A claim body's `claim.approver`: absent (no body) is false.
+fn approver_of(body: &[u8]) -> Result<bool, Resp> {
+    if body.iter().all(u8::is_ascii_whitespace) {
+        return Ok(false);
+    }
+    let v = crate::json::parse(body).ok_or_else(crate::errors::bad_request)?;
+    match v.get("claim").and_then(|c| c.value.get("approver")).map(|m| &m.value) {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(_) => Err(invalid("approver", "must be true or false")),
+    }
 }
 
 /// One `machine_claim` field, lowercase hex of `len` bytes.
@@ -420,6 +460,7 @@ pub fn mailbox(app: &App, req: &Req, slug: &str) -> Resp {
             .map(|d| Json::map([("name", Json::str(&d.name)), ("online", Json::Raw(s.sync.presences.get(&d.id).is_some_and(|p| p.expires_at > now).to_string()))]))
             .collect();
         f.push(("first_machine", Json::Raw(c.first_machine.to_string())));
+        f.push(("approver", Json::Raw(c.approver.to_string())));
         f.push(("machines", Json::Arr(machines)));
     }
     // The pairing a claimer's machine opened for this request (D7 step 5),
