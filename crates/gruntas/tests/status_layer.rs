@@ -772,7 +772,7 @@ fn sl06_status_shows_the_tree_across_machines() {
     let want = "\
 3 sessions · 2 machines
 ! the gruntas daemon is not running here, so this machine's agents can't
-  be read — start it: gruntas server start
+  be read. Start it with gruntas server start
 
 Needs you 1
   ? 1m    app         waiting on a permission
@@ -798,7 +798,7 @@ server needs updating to show here live
 1 session · 2 machines · showing site (github.com/acme/site)
 gruntas status --all for every project
 ! the gruntas daemon is not running here, so this machine's agents can't
-  be read — start it: gruntas server start
+  be read. Start it with gruntas server start
 
 Ready 1
   ✓ 1h    site        \"github.com/acme/site\" · shipped
@@ -1394,7 +1394,7 @@ fn pj05_inside_a_repo_status_and_lists_show_only_that_project_with_the_hint_and_
 
     // The board (W1-05): the app's rows, the site's, and what is said
     // under them, desk's own daemon not running among it.
-    let daemon = "! the gruntas daemon is not running here, so this machine's agents can't\n  be read — start it: gruntas server start\n";
+    let daemon = "! the gruntas daemon is not running here, so this machine's agents can't\n  be read. Start it with gruntas server start\n";
     let app_rows = "Needs you 1\n  ? 1m    app         waiting on a permission\n\nQuiet 1\n\n→ Show every row:\n    gruntas status --detail\n";
     let site_rows = "Ready 1\n  ✓ 1h    site        \"github.com/acme/site\" · shipped\n";
     let said = "laptop needs updating to show here live\nserver needs updating to show here live\n";
@@ -1661,7 +1661,7 @@ fn w1_04_no_daemon_is_an_empty_board_and_a_line_not_an_error() {
     let want = "\
 0 sessions · 1 machine
 ! the gruntas daemon is not running here, so this machine's agents can't
-  be read — start it: gruntas server start
+  be read. Start it with gruntas server start
 
 No sessions on this machine yet. Start Claude Code or Codex.
 

@@ -134,7 +134,7 @@ pub enum Source {
 /// Picks a turn's preset. An override that names no preset is an error,
 /// never a silent fallback: somebody asked for it by name.
 pub fn choose(prompt: Option<&str>, config: Option<&str>, catalog_family: Option<&str>, model: &str) -> Result<(&'static Preset, Source), String> {
-    let named = |n: &str, what: &str| by_name(n.trim()).ok_or_else(|| format!("{what} {n:?} is not a toolset — one of {}", names().join(", ")));
+    let named = |n: &str, what: &str| by_name(n.trim()).ok_or_else(|| format!("{what} {n:?} is not a toolset. It is one of {}", names().join(", ")));
     if let Some(n) = prompt.filter(|n| !n.trim().is_empty()) {
         return Ok((named(n, "--toolset")?, Source::Prompt));
     }

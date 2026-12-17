@@ -97,7 +97,7 @@ pub fn invoked(list: &[Skill], prompt: &str) -> Option<String> {
 fn load(list: &[Skill], name: &str) -> (String, bool) {
     let Some(k) = list.iter().find(|k| k.name == name.trim()) else {
         let names: Vec<&str> = list.iter().map(|k| k.name.as_str()).collect();
-        return (format!("there is no skill named {name:?} — the skills are {}", names.join(", ")), true);
+        return (format!("there is no skill named {name:?}. The skills are {}", names.join(", ")), true);
     };
     let text = match std::fs::read_to_string(k.dir.join("SKILL.md")) {
         Ok(t) => t,

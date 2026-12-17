@@ -57,7 +57,7 @@ pub struct DaemonRead {
 }
 
 /// What the board says when this machine's daemon is not running.
-pub const NOT_SERVING: &str = "the gruntas daemon is not running here, so this machine's agents can't be read — start it: gruntas server start";
+pub const NOT_SERVING: &str = "the gruntas daemon is not running here, so this machine's agents can't be read. Start it with gruntas server start";
 
 #[cfg(unix)]
 impl LocalRead for DaemonRead {
