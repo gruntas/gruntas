@@ -64,6 +64,8 @@ export const KEPT = "gruntas-add-first";
 export const KEPT_MS = 10 * 60 * 1000;
 /** The header every session call carries, so none is a simple request. */
 export const SESSION_HEADER = "X-Gruntas-Add";
+/** Its value, on every session call: add_link_wire.json's `session_header`. */
+export const SESSION_HEADER_VALUE = "1";
 
 /** The key origin's own address, as `location` gives it. */
 export interface Place {
@@ -155,6 +157,9 @@ const AGAIN = "That didn't go through. On the new machine, run gruntas setup aga
 const HAS_MACHINES = "Your account has machines already, so one of them adds this one. Open the link in a browser you use gruntas on, or on your phone.";
 const SIGNED_OUT = "You're not signed in here. Open the link from the new machine again.";
 const UNPAIRED = "This browser didn't become an approver. Its sign-in still counts. To pair it later, run gruntas machines add on the new machine.";
+// The machine opens its pairing only once it has signed in, so a pairing
+// never opened says nothing about a sign-in: most often it wasn't approved.
+const NOT_SIGNED_IN = "The new machine didn't finish signing in in time. On it, run gruntas setup again.";
 
 /** The person's session, on the registry's API: JSON, the cookie, the custom header, no referrer. */
 async function session(d: FirstDeps, method: "GET" | "POST" | "PUT" | "DELETE", target: string, body?: unknown): Promise<{ status: number; json: Record<string, unknown> | null }> {
@@ -163,7 +168,7 @@ async function session(d: FirstDeps, method: "GET" | "POST" | "PUT" | "DELETE", 
     credentials: "include",
     cache: "no-store",
     referrerPolicy: "no-referrer",
-    headers: { [SESSION_HEADER]: "1", ...(body === undefined ? {} : { "content-type": "application/json" }) },
+    headers: { [SESSION_HEADER]: SESSION_HEADER_VALUE, ...(body === undefined ? {} : { "content-type": "application/json" }) },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
   const json = (await r.json().catch(() => null)) as Record<string, unknown> | null;
@@ -420,6 +425,7 @@ export class FirstMachine {
     if (!this.fragment || this.busy) return;
     this.busy = true;
     let seed: Uint8Array | undefined;
+    let relaying = false;
     try {
       this.p.show({ kind: "working", message: "Creating this browser's passkey…" });
       try {
@@ -437,8 +443,13 @@ export class FirstMachine {
       try {
         machine = await relay.opened(deadline);
       } catch {
-        return this.p.show({ kind: "failed", why: UNPAIRED });
+        return this.p.show({ kind: "failed", why: NOT_SIGNED_IN });
       }
+      // This page relays the pairing only while it runs one: registered
+      // now, and dropped at its end, so a dashboard's /pair in the same
+      // worker is never handed this page's frames, or this one its.
+      await this.p.port.call("pairRelay");
+      relaying = true;
       const done = carry(relay, this.p.port, deadline);
       const fragment = this.fragment;
       const approvalSeed = seed;
@@ -458,6 +469,7 @@ export class FirstMachine {
       this.p.show({ kind: "failed", why: UNPAIRED });
     } finally {
       if (seed && seed.byteLength > 0) seed.fill(0);
+      if (relaying) await this.p.port.call("pairUnrelay").catch(() => {});
       this.busy = false;
     }
   }

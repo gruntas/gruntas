@@ -19,7 +19,9 @@
 //    machine's browser on the person's session (the onboarding-link spec,
 //    D12), where no dashboard is. Its port then gets the messages for the
 //    machine, and hands the machine's back with `pairingMessage`, as a key
-//    frame does; only a port that said `pairRelay` may.
+//    frame does; only a port that said `pairRelay` may. It says it just
+//    before `pairBegin` and `pairUnrelay` once that pairing ends, so it
+//    never takes a dashboard's frames while it isn't pairing.
 //  - **popup**: the confirmation's, which the confirmation gate answers
 //    (`popup/confirmations.ts`). The gate also takes every `hostCommand`:
 //    a steer or a decision answer is signed only on a popup port's
@@ -214,6 +216,11 @@ async function pairing(k: Keys, m: Incoming, port: MessagePort): Promise<unknown
   if (m.op === "pairRelay") {
     relays.add(port);
     port.addEventListener("close", () => relays.delete(port));
+    return null;
+  }
+  // The page's pairing has ended: a dashboard relays the next one.
+  if (m.op === "pairUnrelay") {
+    relays.delete(port);
     return null;
   }
   if (m.op === "pairingMessage") {

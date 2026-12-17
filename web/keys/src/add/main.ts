@@ -161,7 +161,7 @@ for (const [button, way] of [[firstButton, "firstMachine"], [restoreButton, "res
   });
 }
 
-/** The worker's pairing port, for a first machine's browser: this page relays it (`pairRelay`). */
+/** The worker's pairing port, for a first machine's browser: this page relays its pairing while one runs (`pairRelay`). */
 function pairingPort(): PairingPort {
   const p = connectWorker() as unknown as { postMessage(m: unknown, transfer?: Transferable[]): void; onmessage: ((e: { data: unknown }) => void) | null };
   const answers = new Map<string, (r: Reply) => void>();
@@ -184,7 +184,7 @@ function pairingPort(): PairingPort {
     } else port.onEvent(m);
   };
   p.postMessage({ hello: "pairing" });
-  void port.call("pairRelay");
+  // Not a relay yet: `FirstMachine` says `pairRelay` once a pairing runs, and `pairUnrelay` at its end.
   return port;
 }
 

@@ -10,9 +10,10 @@
 // (b08_a_first_browser_pairs_under_the_links_code_and_only_a_browser_does).
 
 import { test } from "node:test";
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { readFragment } from "./add.ts";
-import { begin, FirstMachine, firstCopy, KEPT, KEPT_MS, kept, machineSignInAddress, SESSION_HEADER, signInAddress, waiting, type FirstDeps, type FirstPage, type FirstView, type PairingPort } from "./first.ts";
+import { begin, FirstMachine, firstCopy, KEPT, KEPT_MS, kept, machineSignInAddress, SESSION_HEADER, SESSION_HEADER_VALUE, signInAddress, waiting, type FirstDeps, type FirstPage, type FirstView, type PairingPort } from "./first.ts";
 import { unpaired } from "./seam.ts";
 
 const API = "https://api.gruntas.localhost";
@@ -213,7 +214,8 @@ test("B08: the browser that signed a first machine in is paired as its first, pi
   assert.deepEqual({ ...begun.fields, approvalSeed: undefined }, { name: "Chrome on Linux", os: "Linux", userId: USER, aDevice: MACHINE, code: CODE.toUpperCase(), approvalSeed: undefined });
   assert.equal(x.w.seedAtBegin, "5a".repeat(32));
   assert.ok((begun.fields.approvalSeed as Uint8Array).every((b) => b === 0), "the seed wiped once handed on");
-  assert.deepEqual(x.w.calls.map((c) => c.op), ["enroll", "pairBegin", "pairingMessage", "pairingMessage"]);
+  // A pairing relay only while it pairs: from just before the hello to the end.
+  assert.deepEqual(x.w.calls.map((c) => c.op), ["enroll", "pairRelay", "pairBegin", "pairingMessage", "pairingMessage", "pairUnrelay"]);
   // Every step relayed, in turn, on the person's own pairing.
   assert.equal(x.r.pairing.state, "done");
   assert.deepEqual([x.r.pairing.joiner_message, x.r.pairing.joiner_confirmation, x.r.pairing.joiner_ack], ["0102", "03", "04"]);
@@ -221,7 +223,7 @@ test("B08: the browser that signed a first machine in is paired as its first, pi
   // The network rule: the session alone, its header on every call, and neither the code nor the key hash anywhere.
   for (const c of x.r.calls) {
     assert.equal(c.init.credentials, "include", c.url);
-    assert.equal((c.init.headers as Record<string, string>)[SESSION_HEADER], "1", c.url);
+    assert.equal((c.init.headers as Record<string, string>)[SESSION_HEADER], SESSION_HEADER_VALUE, c.url);
     const all = `${c.url}\n${String(c.init.body ?? "")}`;
     for (const secret of [CODE, CODE.toUpperCase(), KEY]) assert.ok(!all.includes(secret), `${secret} in ${c.url}`);
   }
@@ -253,16 +255,39 @@ test("B08: a passkey that didn't finish claims nothing, and skipping is still op
   assert.ok(waiting(x.page), "the fragment is still kept");
 });
 
-test("B08: the machine never opening its pairing leaves the sign-in standing, and says how to pair later", async () => {
+test("B08: the machine never opening its pairing claims no sign-in happened, and says to start again", async () => {
   const x = run({ machineOpens: false });
   await signedInAndBack(x);
   x.flow.confirm();
+  await x.flow.usePasskey();
+  const last = x.page.views.at(-1)!;
+  assert.equal(last.kind, "failed");
+  const why = (last as { why: string }).why;
+  assert.doesNotMatch(why, /sign-in still counts/);
+  assert.match(why, /didn't finish signing in in time\. On it, run gruntas setup again\./);
+  // Never a pairing relay: nothing to relay.
+  assert.deepEqual(x.w.calls.map((c) => c.op), ["enroll"]);
+});
+
+test("B08: a pairing that fails after the machine opened it says the sign-in counts, and stops relaying", async () => {
+  const x = run();
+  await signedInAndBack(x);
+  x.flow.confirm();
   x.r.signedIn = true;
+  const refuse = x.w.port.call.bind(x.w.port);
+  x.w.port.call = async (op, fields) => {
+    if (op === "pairBegin") {
+      x.w.calls.push({ op, fields: fields ?? {} });
+      queueMicrotask(() => x.w.port.onEvent({ kind: "pairing", state: "failed", error: { message: "the code didn't match" } }));
+      return null;
+    }
+    return refuse(op, fields);
+  };
   await x.flow.usePasskey();
   const last = x.page.views.at(-1)!;
   assert.equal(last.kind, "failed");
   assert.match((last as { why: string }).why, /sign-in still counts/);
-  assert.ok(!x.w.calls.some((c) => c.op === "pairBegin"));
+  assert.deepEqual(x.w.calls.map((c) => c.op), ["enroll", "pairRelay", "pairBegin", "pairUnrelay"]);
 });
 
 test("B08: the return address can't be changed", async () => {
@@ -338,4 +363,28 @@ test("B08: the kept fragment lives ten minutes, and is forgotten at every end", 
   assert.equal(z.page.views.at(-1)!.kind, "cancelled");
   assert.equal(z.page.storage.items.size, 0);
   assert.ok(!z.r.claimed);
+});
+
+test("B08: the page's session header is the wire's, and the wire states it for every session call the page makes", () => {
+  const wire = JSON.parse(readFileSync(new URL("../../../../crates/gruntas-core/tests/fixtures/add_link_wire.json", import.meta.url), "utf8"));
+  const h = wire.session_header as { name: string; value: string; on: string[] };
+  assert.deepEqual([h.name, h.value], [SESSION_HEADER, SESSION_HEADER_VALUE]);
+  // The read, the claim and the pairing's steps: every call the page makes on the session.
+  assert.deepEqual(h.on, ["fetch_first", "claim_first", "first_browser_pairing"]);
+  for (const e of h.on) {
+    const endpoint = wire.endpoints[e];
+    assert.ok(endpoint, e);
+    assert.equal(endpoint.request.headers?.[SESSION_HEADER], SESSION_HEADER_VALUE, e);
+    assert.match(endpoint.rule, /session_header/, `${e} states the rule`);
+  }
+  assert.ok(!JSON.stringify(wire).includes(`${SESSION_HEADER}: claim`), "no other value named");
+  // And the page's calls are exactly those: a run's every path is one of them.
+  return (async () => {
+    const x = run();
+    await signedInAndBack(x);
+    x.flow.confirm();
+    x.r.signedIn = true;
+    await x.flow.usePasskey();
+    for (const c of x.r.calls) assert.match(new URL(c.url).pathname, /^\/v1\/(pairing_links\/[^/]+(\/claim)?|users\/[^/]+\/pairing(\/(join|confirmation|acknowledgement))?)$/, c.url);
+  })();
 });
