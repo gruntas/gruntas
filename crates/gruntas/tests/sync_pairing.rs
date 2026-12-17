@@ -501,13 +501,13 @@ fn a_new_device_that_never_acknowledges_is_listed_so_it_can_be_removed() {
 /// A browser calling itself `name`, paired by the code of a `devices add`
 /// on `laptop`: the name it is listed under, and what the laptop said.
 fn pair_browser(laptop: &Path, api: &str, name: &str, os: &str) -> (String, String) {
-    let (listed, said, _) = pair_browser_carrying(laptop, api, name, os, None);
+    let (listed, said, _, _) = pair_browser_carrying(laptop, api, name, os, None);
     (listed, said)
 }
 
 /// `pair_browser`, the browser carrying the approval key fingerprint
 /// `approval` in its pairing when given; also its device id.
-fn pair_browser_carrying(laptop: &Path, api: &str, name: &str, os: &str, approval: Option<[u8; 16]>) -> (String, String, e2e::DeviceId) {
+fn pair_browser_carrying(laptop: &Path, api: &str, name: &str, os: &str, approval: Option<[u8; 16]>) -> (String, String, e2e::DeviceId, Option<String>) {
     let mut a = gruntas(laptop, api, LAPTOP, &["devices", "add"]).spawn().unwrap();
     let a_err = lines(&mut a);
     let code = gruntas_client::pairing::PairingCode::parse(&code_shown(&a_err)).unwrap();
@@ -542,7 +542,7 @@ fn pair_browser_carrying(laptop: &Path, api: &str, name: &str, os: &str, approva
     let said = rest(&a_err);
     assert!(a.status.success(), "{said}");
     let listed = checked.chain.devices().iter().find(|d| d.id() == key.id()).unwrap().name.clone();
-    (listed, said, key.id())
+    (listed, said, key.id(), checked.account)
 }
 
 /// The signed approver pins `home`'s global config keeps.
@@ -562,10 +562,14 @@ fn b06_the_machine_pairing_a_browser_pins_the_approval_key_its_pairing_carried()
     let r = root("approver-pin");
     let laptop = r.join("laptop");
     set_up(&laptop, &api);
-    let (_, said, bare) = pair_browser_carrying(&laptop, &api, "Firefox on Linux", "Linux", None);
+    let (_, said, bare, account) = pair_browser_carrying(&laptop, &api, "Firefox on Linux", "Linux", None);
     assert!(approver_pins(&laptop).is_empty(), "a pairing that carried no key pins none: {said}");
+    // R-ONB2-13: the reply names the account the laptop is signed in as, for /add's title.
+    let email = gruntas_api::Client::new(&api, LAPTOP).verify_key().unwrap().email;
+    assert!(!email.is_empty());
+    assert_eq!(account.as_deref(), Some(email.as_str()));
     let fp = [0x5Au8; 16];
-    let (_, said, browser) = pair_browser_carrying(&laptop, &api, "Chrome on Linux", "Linux", Some(fp));
+    let (_, said, browser, _) = pair_browser_carrying(&laptop, &api, "Chrome on Linux", "Linux", Some(fp));
     assert!(!said.contains("can't approve"), "{said}");
     let pins = approver_pins(&laptop);
     assert_eq!(pins.len(), 1, "{pins:?}");

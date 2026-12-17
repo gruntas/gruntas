@@ -302,15 +302,17 @@ export class Keys {
    * reply fails, the keys it brought are removed from storage and memory, so
    * the browser is not left holding keys A never added it for.
    */
-  completePairing(reply: Uint8Array, deliver: (acknowledgement: Uint8Array) => void): Promise<void> {
+  /** Resolves with the account the pairing machine named (null when none). */
+  completePairing(reply: Uint8Array, deliver: (acknowledgement: Uint8Array) => void): Promise<string | null> {
     return this.serial(async () => {
       await this.expire();
       const held = this.held;
       if (!held) throw new KeyError("not_paired", "this browser's keys are locked: pair it again");
       try {
-        held.device.pairReceiveReply(reply);
+        const paired = held.device.pairReceiveReply(reply);
         await this.keep(held);
         deliver(held.device.pairAcknowledge());
+        return typeof paired?.account === "string" ? paired.account : null;
       } catch (e) {
         this.forget();
         await this.store

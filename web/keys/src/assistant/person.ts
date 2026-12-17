@@ -14,6 +14,12 @@ export interface Person {
   fingerprint: string | null;
   /** When this phone paired (RFC 3339), which the Mini App's Settings says (the chat-first Telegram spec, D10); absent from an older pairing. */
   pairedAt?: string | null;
+  /**
+   * The account this browser joined, as the machine pairing it named it
+   * inside the pairing (onboarding spec R-ONB2-13): what /add's title says.
+   * Never taken from a registry answer. Absent from an older pairing.
+   */
+  account?: string | null;
 }
 
 export function remember(p: Person, storage: Storage = localStorage, key: string = PHONE_KEY): void {
@@ -24,7 +30,8 @@ export function remembered(storage: Storage = localStorage, key: string = PHONE_
   try {
     const p = JSON.parse(storage.getItem(key) ?? "null") as Partial<Person> | null;
     if (typeof p?.userId !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(p.userId)) return null;
-    return { userId: p.userId, fingerprint: typeof p.fingerprint === "string" ? p.fingerprint : null, pairedAt: typeof p.pairedAt === "string" ? p.pairedAt : null };
+    const account = typeof p.account === "string" && p.account.length > 0 && p.account.length <= 254 && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(p.account) ? p.account : null;
+    return { userId: p.userId, fingerprint: typeof p.fingerprint === "string" ? p.fingerprint : null, pairedAt: typeof p.pairedAt === "string" ? p.pairedAt : null, account };
   } catch {
     return null;
   }

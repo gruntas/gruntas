@@ -330,6 +330,11 @@ pub struct Paired {
     pub seq: u64,
     pub generation: u32,
     pub devices: Vec<DeviceSummary>,
+    /// The account the machine that paired this browser is signed in as,
+    /// as the pairing authenticated it (`pairing_payload::Checked::account`):
+    /// what the /add page names (R-ONB2-13). None from a machine that sent
+    /// none.
+    pub account: Option<String>,
 }
 
 /// Everything the operations need once the browser is paired, loaded and
@@ -561,7 +566,7 @@ impl Browser {
         }
         let (_, ack) = received.acknowledge();
         self.ack = Some(ack);
-        Ok(Paired { seq: checked.chain.head().seq, generation: checked.chain.generation(), devices: summaries(&checked.chain, &device.id()) })
+        Ok(Paired { seq: checked.chain.head().seq, generation: checked.chain.generation(), devices: summaries(&checked.chain, &device.id()), account: checked.account.clone() })
     }
 
     /// B's acknowledgement of the reply it kept, once: refused while the

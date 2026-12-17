@@ -364,7 +364,9 @@ export type PairingPageRequest = { id: string } & (
 );
 
 export type PairingPageEvent =
-  | { kind: "pairing"; state: "waiting" | "paired" }
+  | { kind: "pairing"; state: "waiting" }
+  /** Paired: `account` is the one the pairing machine named, as the pairing authenticated it (R-ONB2-13); null when it named none. */
+  | { kind: "pairing"; state: "paired"; account?: string | null }
   /**
    * D24: the pairing ended before A answered the hello: no pairing was open,
    * or the one the dashboard joined had ended. No code is waiting; the code

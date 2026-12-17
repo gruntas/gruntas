@@ -120,7 +120,9 @@ function heard(e: PairingPageEvent): void {
   } else if (e.state === "waiting") message.textContent = "Waiting for the machine to confirm this browser's name and finish…";
   else if (e.state === "paired") {
     // Whose browser it is, for the inbox at /inbox (TG10): not a secret.
-    if (link) remember({ userId: link.userId, fingerprint: null }, localStorage, BROWSER_KEY);
+    // And the account it joined, as the machine named it inside the pairing:
+    // what /add asks to add a machine to (R-ONB2-13).
+    if (link) remember({ userId: link.userId, fingerprint: null, account: typeof e.account === "string" ? e.account : null }, localStorage, BROWSER_KEY);
     message.textContent = "This browser is paired. You can close this tab.";
     form.hidden = true;
     void navigator.storage?.persist?.().catch(() => false);

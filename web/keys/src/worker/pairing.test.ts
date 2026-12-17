@@ -40,6 +40,7 @@ function setup(options: { frames?: boolean; reply?: "ok" | "refuse"; kept?: () =
         device.pairReceiveReply(reply);
         log.push("kept");
         deliver(device.pairAcknowledge());
+        return "ada@example.com";
       },
     } as never,
     outgoing: (m) => (out.push(m), options.frames !== false),
@@ -63,7 +64,7 @@ test("a pairing runs hello, confirmation, then keeps the keys and only then ackn
   assert.deepEqual(t.out[2], { step: "acknowledgement", message: bytes(3) });
   // The writes were kept (`use` resolved) before the acknowledgement was asked for.
   assert.ok(t.log.indexOf("kept", t.log.indexOf("reply")) < t.log.indexOf("ack"), t.log.join());
-  assert.deepEqual(t.page, [{ kind: "pairing", state: "waiting" }, { kind: "pairing", state: "paired" }]);
+  assert.deepEqual(t.page, [{ kind: "pairing", state: "waiting" }, { kind: "pairing", state: "paired", account: "ada@example.com" }]);
   assert.equal(t.paired(), 1);
 });
 

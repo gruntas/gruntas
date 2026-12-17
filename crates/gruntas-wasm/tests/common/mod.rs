@@ -129,9 +129,12 @@ impl World {
         let (next, batch) = self.chain.batch(self.keys.newest(), vec![Change::Add(browser)], self.host.id(), &self.host.signing, T + 1).unwrap();
         let all = [self.entries.clone(), batch.entries.clone()].concat();
         let wrap = &batch.wraps.iter().find(|(d, _)| *d == new.id()).unwrap().1;
-        let payload = pairing_payload::seal(&all, &self.keys, next.generation(), wrap, &self.host.signing.public());
+        // A browser carrying its approval key is told the account, as `devices add` tells it.
+        let account = seed.map(|_| "ada@example.com");
+        let payload = pairing_payload::seal_naming(&all, &self.keys, next.generation(), wrap, &self.host.signing.public(), account);
         let (await_ack, reply) = confirmed.approve(&payload).map_err(|e| e.0)?;
-        b.pair_receive_reply(&reply)?;
+        let paired = b.pair_receive_reply(&reply)?;
+        assert_eq!(paired["account"], json!(account), "the module hands on the account the pairing named");
         // The ack waits for the writes that keep the keys: asked before they
         // are taken it is refused, and after, it is the ack A checks.
         assert!(b.pair_acknowledge().unwrap_err().contains("take the writes"));

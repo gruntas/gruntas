@@ -47,11 +47,53 @@ export type View =
   | { kind: "unpaired" }
   | { kind: "locked" }
   | { kind: "no-account" }
-  | { kind: "request"; name: string; os: string; askedSeconds: number }
+  | { kind: "request"; name: string; os: string; askedSeconds: number; account: string | null }
   | { kind: "working" }
   | { kind: "done"; name: string }
   | { kind: "cancelled" }
   | { kind: "failed"; why: string };
+
+/** What a view says: the title, the request's line, the message, and the Add button's words when it shows. */
+export interface Copy {
+  title: string;
+  detail: string | null;
+  message: string;
+  add: string | null;
+}
+
+const WARNING = "It will read every session on your machines. Only continue if you just installed gruntas on it yourself. Nobody at Gruntas will send you this link.";
+
+/**
+ * The page's words for `v` (the spec's approved copy, R-ONB2-13). The
+ * account is the one this browser's pairing named (`Person.account`), never
+ * the registry's answer; a browser paired before it was kept says "your
+ * account".
+ */
+export function copy(v: View): Copy {
+  const plain = (message: string, title = "Gruntas"): Copy => ({ title, detail: null, message, add: null });
+  switch (v.kind) {
+    case "opening":
+      return plain("Opening…");
+    case "bad-link":
+      return plain("This isn't a whole add link. Copy it again from the new machine.");
+    case "unpaired":
+      return plain("This browser isn't one of your devices yet.", "Add a machine");
+    case "locked":
+      return plain("Unlock this browser's keys with your passkey to add the machine.");
+    case "no-account":
+      return plain("This browser doesn't know your account yet. Open your inbox once, then the link again.");
+    case "request":
+      return { title: `Add a machine to ${v.account ?? "your account"}?`, detail: `${v.name} · ${v.os} · asked ${v.askedSeconds} seconds ago`, message: WARNING, add: `Add ${v.name}` };
+    case "working":
+      return plain("Adding…");
+    case "done":
+      return plain(`Done. ${v.name} is joining.`);
+    case "cancelled":
+      return plain("Cancelled. Nothing was added.");
+    case "failed":
+      return plain(v.why);
+  }
+}
 
 /** A button arms this long after it shows (as /inbox's and the popup's do). */
 export const ARM_MS = 800;
@@ -70,6 +112,8 @@ export interface Deps {
   api: string;
   /** The person, as pairing kept them; null when nothing is kept. */
   userId: string | null;
+  /** The account this browser's pairing named (`Person.account`); null for a browser paired before it was kept. */
+  account?: string | null;
   /** The approval ceremony: a passkey asked with user verification, and the seed it derives. */
   stepUp(): Promise<Uint8Array>;
   /** Takes the fragment out of the address bar and the history entry. */
@@ -143,7 +187,7 @@ export class AddPage {
       if (!name || !os || !Number.isFinite(Date.parse(createdAt)) || !Number.isFinite(Date.parse(expiresAt))) throw new Refused("The request didn't read. Try the link again.");
       this.request = { name, os, createdAt, expiresAt };
       this.shownAt = this.now();
-      this.d.show({ kind: "request", name, os, askedSeconds: Math.max(0, Math.round((this.now() - Date.parse(createdAt)) / 1000)) });
+      this.d.show({ kind: "request", name, os, askedSeconds: Math.max(0, Math.round((this.now() - Date.parse(createdAt)) / 1000)), account: this.d.account ?? null });
     } catch (e) {
       this.d.show({ kind: "failed", why: e instanceof Refused ? e.message : "The request didn't load. Try the link again." });
     }

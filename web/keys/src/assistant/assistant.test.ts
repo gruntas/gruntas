@@ -124,9 +124,13 @@ test("whose phone it is, remembered at pairing", () => {
   const storage = { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => void kept.set(k, v) } as Storage;
   assert.equal(remembered(storage), null);
   remember({ userId: "usr_1", fingerprint: "ab12" }, storage);
-  assert.deepEqual(remembered(storage), { userId: "usr_1", fingerprint: "ab12", pairedAt: null });
+  assert.deepEqual(remembered(storage), { userId: "usr_1", fingerprint: "ab12", pairedAt: null, account: null });
   remember({ userId: "usr_1", fingerprint: "ab12", pairedAt: "2026-12-06T15:00:00Z" }, storage);
   assert.equal(remembered(storage)?.pairedAt, "2026-12-06T15:00:00Z", "when it paired, for Settings");
+  remember({ userId: "usr_1", fingerprint: null, account: "ada@example.com" }, storage);
+  assert.equal(remembered(storage)?.account, "ada@example.com", "the account the pairing named, for /add");
+  remember({ userId: "usr_1", fingerprint: null, account: "ada\u202e@example.com" }, storage);
+  assert.equal(remembered(storage)?.account, null, "a label that isn't one printable line is not drawn");
   kept.set("gruntas-telegram-person", JSON.stringify({ userId: "../x" }));
   assert.equal(remembered(storage), null, "an id that would be a path is not taken");
 });

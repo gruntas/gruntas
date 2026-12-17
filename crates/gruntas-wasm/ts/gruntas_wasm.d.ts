@@ -49,6 +49,8 @@ export interface Paired {
     seq: number;
     generation: number;
     devices: DeviceSummary[];
+    /** The account the pairing machine is signed in as, as the pairing authenticated it; null when it sent none. */
+    account: string | null;
 }
 
 /** One entry of the registry's device list, as it serves it (hex). */

@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import type { AddMachine, Approval, BrowserDevice, CommandPost, SignedRequest, State } from "gruntas-wasm";
 import type { Status } from "gruntas-protocol";
-import { AddPage, ARM_MS, readFragment, type View } from "./add.ts";
+import { AddPage, ARM_MS, copy, readFragment, type View } from "./add.ts";
 import { AddGate, addTarget, lapse, MAX_LIFETIME_MS } from "./gate.ts";
 import { unpaired } from "./seam.ts";
 
@@ -75,7 +75,7 @@ interface Sent {
 }
 
 /** A page with the real gate in front of the module double, a fake passkey, a registry that answers, and every request captured. */
-function world(o: { status?: Partial<Status>; link?: Record<string, unknown> | number; claim?: number | string; userId?: string | null } = {}) {
+function world(o: { status?: Partial<Status>; link?: Record<string, unknown> | number; claim?: number | string; userId?: string | null; account?: string | null } = {}) {
   const module = new Module();
   let now = NOW;
   const gate = new AddGate({ use: async <T>(f: (d: BrowserDevice) => T) => f(module as unknown as BrowserDevice) }, () => now);
@@ -111,6 +111,7 @@ function world(o: { status?: Partial<Status>; link?: Record<string, unknown> | n
     call,
     api: API,
     userId: o.userId === undefined ? USER : o.userId,
+    account: o.account === undefined ? "ada@example.com" : o.account,
     stepUp: async () => {
       passkeys++;
       const s = new Uint8Array(32).fill(9);
@@ -128,7 +129,7 @@ function world(o: { status?: Partial<Status>; link?: Record<string, unknown> | n
 test("B06: with a fake passkey, /add shows the request, signs and seals the act, and shows Done", async () => {
   const w = world();
   await w.page.open(HASH);
-  assert.deepEqual(w.last(), { kind: "request", name: "studio-mac", os: "macOS", askedSeconds: 30 });
+  assert.deepEqual(w.last(), { kind: "request", name: "studio-mac", os: "macOS", askedSeconds: 30, account: "ada@example.com" });
   w.tick(ARM_MS);
   await w.page.add();
   assert.equal(w.passkeys(), 1, "one passkey ceremony");
@@ -145,6 +146,28 @@ test("B06: with a fake passkey, /add shows the request, signs and seals the act,
   // Claimed once, then each order sent.
   const posts = w.sent.filter((s) => s.method === "POST").map((s) => s.url.slice(API.length));
   assert.deepEqual(posts, [`/v1/pairing_links/${ROUTE}/claim`, `/v1/users/${USER}/devices/${HOST}/commands`, `/v1/users/${USER}/devices/${LAPTOP}/commands`]);
+});
+
+test("R-ONB2-13: the request reads as the approved copy, naming the account this browser's pairing kept", async () => {
+  const w = world({ link: { name: "studio-mac", os: "macOS", account: "mallory@evil.example", email: "mallory@evil.example" } });
+  await w.page.open(HASH);
+  assert.deepEqual(copy(w.last()), {
+    title: "Add a machine to ada@example.com?",
+    detail: "studio-mac · macOS · asked 30 seconds ago",
+    message: "It will read every session on your machines. Only continue if you just installed gruntas on it yourself. Nobody at Gruntas will send you this link.",
+    add: "Add studio-mac",
+  });
+  assert.ok(!JSON.stringify(copy(w.last())).includes("mallory"), "never the registry's word for the account");
+  // A browser paired before the account was kept says "your account".
+  const old = world({ account: null });
+  await old.page.open(HASH);
+  assert.equal(copy(old.last()).title, "Add a machine to your account?");
+  // Done, in the approved words.
+  w.tick(ARM_MS);
+  await w.page.add();
+  assert.deepEqual(copy(w.last()), { title: "Gruntas", detail: null, message: "Done. studio-mac is joining.", add: null });
+  // main.ts draws `copy` and nothing of its own.
+  assert.match(readFileSync(new URL("./main.ts", import.meta.url), "utf8"), /const c = copy\(v\);/);
 });
 
 test("B06: the fragment never appears in a request, and is cleared from history afterwards", async () => {

@@ -261,7 +261,8 @@ pub(super) fn add_with(ctx: &mut Ctx, tg: Option<&Telegram>) -> Result<Added, Er
         return Err(fail("device_removed", "this machine is not on your device list — it was removed; run `gruntas` here to pair it again"));
     }
 
-    let user = client.verify_key()?.user_id;
+    let verified = client.verify_key()?;
+    let (user, account) = (verified.user_id, verified.email);
     let a = PairA::new(PeerKind::SamePersonDevice, user.clone(), device.id()).map_err(|e| fail("pairing_failed", e.0))?;
     let opened = match tg {
         Some(t) => client.open_telegram_pairing(&t.session, &t.taken)?,
@@ -270,7 +271,7 @@ pub(super) fn add_with(ctx: &mut Ctx, tg: Option<&Telegram>) -> Result<Added, Er
     let id = opened.id.clone();
     // Up to the reply, anything that goes wrong ends the pairing on the
     // registry too, so the new machine hears it at once, and adds nothing.
-    let sealed = match seal_reply(ctx, &client, &id, a, (&chain, served_entries), &keys, (&device, &signing), tg) {
+    let sealed = match seal_reply(ctx, &client, &id, a, (&chain, served_entries), (&keys, &account), (&device, &signing), tg) {
         Ok(sealed) => sealed,
         Err(e) => {
             let _ = client.end_pairing();
@@ -481,7 +482,7 @@ struct Sealed {
 /// else, a browser's added only once the person says yes (a machine's with
 /// no question: the code was the consent), then the reply sealed and sent.
 #[allow(clippy::too_many_arguments)]
-fn seal_reply(ctx: &mut Ctx, client: &Client, id: &str, a: PairA, (chain, mut all): Verified<'_>, keys: &UserKeys, (device, signing): (&DeviceKey, &SigningKey), tg: Option<&Telegram>) -> Result<Sealed, Error> {
+fn seal_reply(ctx: &mut Ctx, client: &Client, id: &str, a: PairA, (chain, mut all): Verified<'_>, (keys, account): (&UserKeys, &str), (device, signing): (&DeviceKey, &SigningKey), tg: Option<&Telegram>) -> Result<Sealed, Error> {
     match tg {
         // The link carries the session's id alone: the code is typed.
         Some(t) => {
@@ -532,7 +533,10 @@ fn seal_reply(ctx: &mut Ctx, client: &Client, id: &str, a: PairA, (chain, mut al
     let (next, batch) = chain.batch(keys.newest(), vec![Change::Add(subject)], device.id(), signing, now()).map_err(|e| fail("device_list_refused", e.0))?;
     let wrapped = batch.wraps.iter().find(|(d, _)| *d == new.id()).map(|(_, w)| w.clone()).ok_or_else(|| fail("device_list_refused", "the new device's entry carried no wrap for it"))?;
     all.extend(batch.entries.iter().cloned());
-    let bytes = pairing_payload::seal(&all, keys, next.generation(), &wrapped, &signing.public());
+    // A browser shows the account it joined on its approval page (onboarding
+    // spec R-ONB2-13), as this pairing authenticated it.
+    let account = (new.kind == Kind::Browser && !account.is_empty()).then_some(account);
+    let bytes = pairing_payload::seal_naming(&all, keys, next.generation(), &wrapped, &signing.public(), account);
     let (await_ack, reply) = confirmed.approve(&bytes).map_err(|_| a_failed(None))?;
     send_reply(client, id, &reply)?;
     Ok(Sealed { batch, entries: all, next, await_ack, device: new.id(), name, os })
