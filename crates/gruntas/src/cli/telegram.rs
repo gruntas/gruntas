@@ -74,12 +74,12 @@ fn day(t: Option<u64>) -> String {
 
 pub(super) fn telegram(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     if !args.is_empty() {
-        return Err(fail("bad_argument", "`gruntas telegram` takes no arguments — it shows a QR and a code for your phone"));
+        return Err(fail("bad_argument", "gruntas telegram takes no arguments. It shows a QR and a code for your phone"));
     }
     // Refused off a terminal before anything is read or opened.
-    pairing::terminal(ctx, "`gruntas telegram` hands your key to your phone once a person has said yes to it, so it needs a person at a terminal — run it in one")?;
+    pairing::terminal(ctx, "gruntas telegram hands your key to your phone once a person has said yes to it, so it needs a person at a terminal. Run it in one")?;
     let me = Me::load(ctx)?;
-    let before = chain::verified(ctx, &keyed_client(ctx, "`gruntas telegram`")?, &me)?;
+    let before = chain::verified(ctx, &keyed_client(ctx, "gruntas telegram")?, &me)?;
     let old: Vec<(String, String)> = before.chain.devices().iter().filter(|d| is_telegram(d)).map(|d| (d.id().to_string(), day(entry_time(&before.entries, d.added)))).collect();
     for d in before.chain.devices().iter().filter(|d| is_telegram(d)) {
         let _ = writeln!(ctx.io.stderr, "'{}' has been paired since {}. A page that asks you to pair again without your doing anything may be fake.", printable(&d.name), day(entry_time(&before.entries, d.added)));
@@ -93,7 +93,7 @@ pub(super) fn telegram(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     }
     // The yes, recorded by the registry before the QR: without it the
     // registry binds no Telegram account and delivers nothing to one.
-    record_consent(&me.sign(&keyed_client(ctx, "`gruntas telegram`")?), me.device.id())?;
+    record_consent(&me.sign(&keyed_client(ctx, "gruntas telegram")?), me.device.id())?;
 
     let session = e2e::hex(&e2e::random::<16>());
     let link = format!("{BOT_LINK}{session}");
@@ -116,7 +116,7 @@ pub(super) fn telegram(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
                 let _ = writeln!(ctx.io.stderr, "remote is full here, and this phone's approval key {} is pinned.", gruntas_client::approval::grouped(&p.fingerprint));
             }
             None => {
-                let _ = writeln!(ctx.io.stderr, "remote is full here, but your phone sent no approval key that checks, so none is pinned: step-up acts stay refused until `gruntas remote full` pins it.");
+                let _ = writeln!(ctx.io.stderr, "remote is full here, but your phone sent no approval key that checks, so none is pinned: step-up acts stay refused until gruntas remote full pins it.");
             }
         }
         pinned = pin;
@@ -125,7 +125,7 @@ pub(super) fn telegram(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     // Then the older Telegram devices, each offered for removal.
     let mut removed = Vec::new();
     for (id, since) in &old {
-        let v = chain::verified(ctx, &keyed_client(ctx, "`gruntas telegram`")?, &me)?;
+        let v = chain::verified(ctx, &keyed_client(ctx, "gruntas telegram")?, &me)?;
         let Some(d) = v.chain.devices().iter().find(|d| d.id().to_string() == *id) else { continue };
         let q = crate::output::problem::Question::yes_no("remove", format!("Remove '{}' (paired {since})?", printable(&d.name))).default("y").person_only();
         if after_pairing(super::input::confirm(ctx, &q, None), &added.name, full, removed.len())? {

@@ -51,6 +51,7 @@
 
 use super::{own_worktree, prompt, Ctx};
 use crate::output::Format;
+use crate::output::problem::Problem;
 use gruntas_api::{fail, Error};
 use gruntas_harness::instances::Registry;
 use gruntas_harness::trust;
@@ -63,7 +64,7 @@ use std::time::SystemTime;
 
 /// Where gruntas's worktrees are.
 fn root(ctx: &Ctx) -> Result<PathBuf, Error> {
-    gruntas_api::home::worktrees_root(ctx.io.env).ok_or_else(|| fail("no_home", "gruntas found no home directory to look for its worktrees under — set HOME or XDG_DATA_HOME"))
+    gruntas_api::home::worktrees_root(ctx.io.env).ok_or_else(|| fail("no_home", "gruntas found no home directory to look for its worktrees under. Set HOME or XDG_DATA_HOME"))
 }
 
 fn now_ms() -> i64 {
@@ -177,7 +178,7 @@ pub(super) fn list(ctx: &mut Ctx) -> Result<(), Error> {
 
 pub(super) fn add(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     if let Some(extra) = args.first() {
-        return Err(fail("bad_argument", format!("`gruntas worktrees add` takes no `{extra}`: it chooses the directory itself, and starts from a ref with --from <ref>")));
+        return Err(Problem::new("bad_argument", format!("gruntas worktrees add takes no {extra}")).why("It chooses the directory itself").fix("To start from a ref", "gruntas worktrees add --from <ref>").into());
     }
     let from = ctx.f.from.trim().to_string();
     if from.is_empty() && ctx.f.given.contains("from") {
@@ -194,7 +195,7 @@ pub(super) fn add(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let owner = ["GRUNTAS_SESSION", "CLAUDE_CODE_SESSION_ID"].iter().map(|k| ctx.env(k)).find(|s| !s.trim().is_empty()).unwrap_or_else(gruntas_store::new_id);
     let (in_use, notes) = own_worktree::make(ctx, &root, &cwd, &permissions, &registry, &owner, Some(from.as_str()).filter(|f| !f.is_empty())).map_err(|mut e| {
         if e.code() == "not_a_repository" {
-            e.body.insert("fix".into(), "`gruntas worktrees add` makes a worktree of the repository you are in, and this directory is in none — run it from inside a repository".into());
+            e.body.insert("fix".into(), "gruntas worktrees add makes a worktree of the repository you are in, and this directory is in none. Run it from inside a repository".into());
         }
         e
     })?;
@@ -211,7 +212,7 @@ pub(super) fn add(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         return super::sessions::emit_data(ctx, data, summary);
     }
     let out = &mut *ctx.io.stdout;
-    let _ = writeln!(out, "{}\nBranch {}. It stays until `{apply}` or `gruntas worktrees remove {}`.", wt.path.display(), wt.branch(), wt.hex);
+    let _ = writeln!(out, "{}\nBranch {}. It stays until you apply or remove it:\n  {apply}\n  gruntas worktrees remove {}", wt.path.display(), wt.branch(), wt.hex);
     for n in &notes {
         let _ = writeln!(out, "{n}");
     }
@@ -219,7 +220,7 @@ pub(super) fn add(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
 }
 
 pub(super) fn remove(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
-    let key = args.first().map(|a| a.trim()).filter(|a| !a.is_empty()).ok_or_else(|| fail("missing_argument", "name the worktree to remove: `gruntas worktrees remove <hex|path>` — `gruntas worktrees` lists them"))?;
+    let key = args.first().map(|a| a.trim()).filter(|a| !a.is_empty()).ok_or_else(|| Error::from(Problem::new("missing_argument", "Name the worktree to remove, by its hex or its path").fix("To list them", "gruntas worktrees")))?;
     let root = root(ctx)?;
     let human = ctx.format == Format::Human;
     let removed = manage::remove(&root, key, ctx.f.force).map_err(|r| refused(r, now_ms(), !human))?;
@@ -242,9 +243,9 @@ pub(super) fn remove(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
 
 pub(super) fn apply(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     if let Some(extra) = args.get(1) {
-        return Err(fail("bad_argument", format!("`gruntas worktrees apply` takes one worktree, not `{extra}` too — quote a --to path that has spaces")));
+        return Err(Problem::new("bad_argument", format!("gruntas worktrees apply takes one worktree, not {extra} too")).why("Quote a --to path that has spaces").into());
     }
-    let key = args.first().map(|a| a.trim()).filter(|a| !a.is_empty()).ok_or_else(|| fail("missing_argument", "name the worktree to apply: `gruntas worktrees apply <hex|path>` — `gruntas worktrees` lists them"))?;
+    let key = args.first().map(|a| a.trim()).filter(|a| !a.is_empty()).ok_or_else(|| Error::from(Problem::new("missing_argument", "Name the worktree to apply, by its hex or its path").fix("To list them", "gruntas worktrees")))?;
     let root = root(ctx)?;
     let human = ctx.format == Format::Human;
     let to = match ctx.f.to.trim() {
@@ -265,12 +266,12 @@ pub(super) fn apply(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         Applied::AppliedLeft(files, why) => (files, Some(why)),
         // A person's command applies fenced files; never one of these.
         Applied::Protected(files) => {
-            let fix = format!("{} changes protected files ({}) — nothing was changed; the worktree and its branch {} are kept", l.path.display(), named(&files), l.own_branch());
+            let fix = format!("{} changes protected files ({}), so nothing was changed. The worktree and its branch {} are kept", l.path.display(), named(&files), l.own_branch());
             return Err(kept(fail("worktree_protected", fix), &files));
         }
         Applied::Conflicts(files) => {
             let fix = format!(
-                "{}'s changes do not apply cleanly to {} (conflicts in {}) — nothing was changed. The worktree and its branch {} are kept: merge that branch, or copy what you need from the worktree",
+                "{}'s changes do not apply cleanly to {} (conflicts in {}), so nothing was changed. The worktree and its branch {} are kept: merge that branch, or copy what you need from the worktree",
                 l.path.display(),
                 target.display(),
                 named(&files),
@@ -279,14 +280,14 @@ pub(super) fn apply(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
             return Err(kept(fail("worktree_conflicts", fix), &files));
         }
         Applied::Submodules(paths) => {
-            let fix = format!("{} changed submodules ({}), which gruntas does not apply — nothing was changed. The worktree and its branch {} are kept: bring those changes over by hand", l.path.display(), named(&paths), l.own_branch());
+            let fix = format!("{} changed submodules ({}), which gruntas does not apply, so nothing was changed. The worktree and its branch {} are kept: bring those changes over by hand", l.path.display(), named(&paths), l.own_branch());
             return Err(kept(fail("worktree_submodules", fix), &paths));
         }
     };
     let n = files.len();
     let summary = match (&left, n) {
         (Some(why), _) => format!(
-            "Applied {n} changed file{} from {} to {}, but could not remove it afterwards ({why}) — do not apply it again; `gruntas worktrees remove {} --force` removes it",
+            "Applied {n} changed file{} from {} to {}, but could not remove it afterwards ({why}). Do not apply it again. Remove it with gruntas worktrees remove {} --force",
             if n == 1 { "" } else { "s" },
             l.path.display(),
             target.display(),
@@ -321,11 +322,11 @@ fn refused(r: Refusal, now: i64, details: bool) -> Error {
         Refusal::NotFound(key) => crate::output::errors::no_worktree(&key),
         Refusal::Ambiguous(paths) => {
             let paths: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
-            fail("ambiguous_worktree", format!("more than one gruntas worktree is called that: {} — name it by its path", paths.join(", ")))
+            fail("ambiguous_worktree", format!("More than one gruntas worktree is called that: {}. Name it by its path", paths.join(", ")))
         }
         Refusal::Live(l) => {
             let session = l.session.as_deref().unwrap_or("a session");
-            with(fail("worktree_live", format!("{} is in use by {session}, which is still running — try again once that session ends", l.path.display())), &l)
+            with(fail("worktree_live", format!("{} is in use by {session}, which is still running. Try again once that session ends", l.path.display())), &l)
         }
         Refusal::Changed(l) => {
             let mut what = Vec::new();
@@ -340,7 +341,7 @@ fn refused(r: Refusal, now: i64, details: bool) -> Error {
             // A squash merge leaves no patch on origin to match its commits.
             let squash = if l.ahead.is_some_and(|n| n > 0) { " (a squash-merged branch still reads as ahead)" } else { "" };
             let fix = format!(
-                "{} has {}{squash} — nothing was removed. `--force` removes it anyway, saving uncommitted changes as refs/gruntas/snapshots/{} first; its branch {} is kept either way",
+                "{} has {}{squash}, so nothing was removed. --force removes it anyway, saving uncommitted changes as refs/gruntas/snapshots/{} first. Its branch {} is kept either way",
                 l.path.display(),
                 what.join(" and "),
                 l.hex,
@@ -348,7 +349,7 @@ fn refused(r: Refusal, now: i64, details: bool) -> Error {
             );
             with(fail("worktree_has_changes", fix), &l)
         }
-        Refusal::Failed(gruntas_harness::worktree::Error::OtherRepository(why)) => fail("worktree_other_repository", format!("{why} — name a checkout of that repository with --to")),
+        Refusal::Failed(gruntas_harness::worktree::Error::OtherRepository(why)) => fail("worktree_other_repository", format!("{why}. Name a checkout of that repository with --to")),
         Refusal::Failed(e) => fail("worktree_failed", e.to_string()),
     }
 }

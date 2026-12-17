@@ -4,6 +4,7 @@
 //! refresh prices.
 
 use super::{interactive, Ctx};
+use crate::output::problem::Problem;
 use crate::output::{self, Envelope, Format};
 use crate::pricing;
 use crate::termclean;
@@ -160,7 +161,7 @@ const FREE_ARCHIVE: &str = "On Free, archived sessions stay on this machine; the
 pub fn archive(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     check_os()?;
     if !args.is_empty() {
-        return Err(fail("bad_flag", format!("`gruntas sessions archive` takes no arguments, got {}", args.join(" "))));
+        return Err(fail("bad_flag", format!("gruntas sessions archive takes no arguments, got {}", args.join(" "))));
     }
     let days = idle_days(ctx)?;
     let dir = gruntas_harness::log::sessions_dir(ctx.io.env)?;
@@ -236,7 +237,7 @@ pub fn vintage(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         _ => {
             let id = native_arg(ctx, args, "vintage")?;
             let dir = gruntas_harness::log::sessions_dir(ctx.io.env)?;
-            let stub = gruntas_harness::vintage::read_stub(&dir, &id).ok_or_else(|| fail("not_archived", format!("session {id} is not archived on this machine, so it is in no vintage — `gruntas sessions vintage <week>` lists a week's")))?;
+            let stub = gruntas_harness::vintage::read_stub(&dir, &id).ok_or_else(|| Error::from(Problem::new("not_archived", format!("Session {id} is not archived on this machine, so it is in no vintage")).fix("To list a week's vintages", "gruntas sessions vintage <week>")))?;
             (Some(vec![stub.week.clone()]), Some((id, stub)))
         }
     };
@@ -298,7 +299,7 @@ pub fn vintage(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         let _ = writeln!(ctx.io.stdout, "{}  {}  {}  {}{mark}", cell(&v.week), cell(&v.slug), output::human_bytes(v.byte_size as i64), state);
     }
     if let Some((id, _)) = &stub {
-        let _ = writeln!(ctx.io.stdout, "\n`gruntas sessions restore {id} --from <vintage>` restores it from one of them");
+        let _ = writeln!(ctx.io.stdout, "\nTo restore it from one of them:\n  gruntas sessions restore {id} --from <vintage>");
     }
     Ok(())
 }
@@ -336,7 +337,7 @@ fn native_arg(ctx: &Ctx, args: &[String], verb: &str) -> Result<String, Error> {
     let id = resolve_arg(ctx, &conn, args, verb)?;
     let d = load_by_id(ctx, &conn, &id)?;
     if d.session.harness != gruntas_harness::project::HARNESS {
-        return Err(fail("no_session", format!("{id} is a {} session — only gruntas's own sessions are archived", d.session.harness)));
+        return Err(fail("no_session", format!("{id} is a {} session, and only gruntas's own sessions are archived", d.session.harness)));
     }
     Ok(d.session.foreign_session_id)
 }
@@ -350,7 +351,7 @@ pub(super) fn check_os() -> Result<(), Error> {
 fn sanitize_store_err(msg: &str, store_path: &str) -> String {
     let lower = msg.to_lowercase();
     if lower.contains("database is locked") || lower.contains("database table is locked") || lower.contains("database is busy") {
-        return format!("the store at {store_path} is busy — another process is writing to it");
+        return format!("the store at {store_path} is busy: another process is writing to it");
     }
     msg.to_string()
 }
@@ -619,7 +620,7 @@ fn named(arg: &str, projects: &Projects, home: &str, here: impl Fn(&Path) -> Res
         match hits.len() {
             0 => continue,
             1 => return Ok(hits.into_iter().next()),
-            _ => return Err(fail("ambiguous_project", format!("{arg:?} matches {} projects: {} — name one", hits.len(), hits.iter().map(line).collect::<Vec<_>>().join(", ")))),
+            _ => return Err(fail("ambiguous_project", format!("{arg:?} matches {} projects: {}. Name one", hits.len(), hits.iter().map(line).collect::<Vec<_>>().join(", ")))),
         }
     }
     let close: Vec<String> = projects.iter().filter(|(_, (_, alias, _))| { let a = alias.to_lowercase(); !lower.is_empty() && (a.contains(&lower) || lower.contains(&a)) }).map(|(k, _)| line(k)).collect();
@@ -810,7 +811,7 @@ pub(super) fn is_observed(t: &TurnDetail) -> bool {
 /// what — means.
 fn cost_footnote(bases: &BTreeSet<pricing::Basis>, dashes: bool) -> String {
     let note = pricing::basis_note(bases);
-    let dash = "— has no price for its model";
+    let dash = "- has no price for its model";
     match (note.is_empty(), dashes) {
         (true, true) => dash.into(),
         (true, false) => String::new(),
@@ -854,7 +855,7 @@ fn cost_display(p: &Priced) -> String {
     if p.elsewhere {
         return "counted elsewhere".into();
     }
-    p.total().map_or("—".to_string(), format_cost)
+    p.total().map_or("-".to_string(), format_cost)
 }
 
 /// Cents from a cent up; below that, three significant digits, so $0.00007
@@ -958,7 +959,7 @@ fn short_id(id: &str) -> String {
 
 fn human_sessions_list(rows: &[SessionRow], priced: &[Priced], colour: bool, now: i64) -> String {
     if rows.is_empty() {
-        return "No sessions yet — `gruntas sessions import --from all` brings in the ones your agents keep.".into();
+        return "No sessions yet. gruntas sessions import --from all brings in the ones your agents keep.".into();
     }
     const MAX_TITLE: usize = 60;
     const MAX_SOURCE: usize = 40;
@@ -980,7 +981,7 @@ fn human_sessions_list(rows: &[SessionRow], priced: &[Priced], colour: bool, now
         let (cost, code) = match priced[i].total() {
             Some(_) if priced[i].elsewhere => ("elsewhere".into(), "2"),
             Some(p) => (human_cost(p), if p == 0.0 { "2" } else { "32" }),
-            None => ("—".into(), "2"),
+            None => ("-".into(), "2"),
         };
         let short = short_id(&r.id);
         let id = if short.is_empty() { String::new() } else { paint(colour, "2", &format!("#{short}")) };
@@ -1017,7 +1018,7 @@ fn elsewhere_text(other: &Elsewhere, colour: bool, now: i64, gap: &str) -> Strin
 fn human_synced_list(rows: &[SyncedRow], colour: bool, now: i64) -> String {
     const MAX_TITLE: usize = 60;
     let titles: Vec<String> = rows.iter().map(|r| truncate_chars(&display_title(&cell(&r.title)), MAX_TITLE)).collect();
-    let machines: Vec<String> = rows.iter().map(|r| cell(r.machine.as_deref().unwrap_or("—"))).collect();
+    let machines: Vec<String> = rows.iter().map(|r| cell(r.machine.as_deref().unwrap_or("-"))).collect();
     let tw = titles.iter().map(|t| width(t)).max().unwrap_or(0).max(width("Title"));
     let mw = machines.iter().map(|m| width(m)).max().unwrap_or(0).max(width("Machine"));
     let mut lines = vec![[pad_right(colour, "2", "Title", tw), pad_right(colour, "2", "Machine", mw), pad_right(colour, "2", "State", 7), paint(colour, "2", "Updated")].join("  ")];
@@ -1059,7 +1060,7 @@ pub(super) fn pick_session(rows: &[SessionRow], now: i64, archived: &BTreeSet<St
             let hm = if width(&hm) > 32 { hm.chars().take(29).collect::<String>() + "..." } else { hm };
             let mut label = title;
             if !hm.is_empty() {
-                label += &format!("  —  {hm}");
+                label += &format!("  ·  {hm}");
             }
             label += &format!("  ·  {:<13}  ·  {}", relative_time(r.time_updated, now), short_id(&r.id));
             if archived.contains(&r.id) {
@@ -1095,7 +1096,7 @@ pub(super) fn resolve_arg(ctx: &Ctx, conn: &Connection, args: &[String], verb: &
         return Err(crate::output::errors::session_needed(verb));
     };
     if args.len() > 1 {
-        return Err(fail("bad_flag", format!("`gruntas sessions {verb}` takes one session id, got extra {}", args[1..].join(" "))));
+        return Err(fail("bad_flag", format!("gruntas sessions {verb} takes one session id, got extra {}", args[1..].join(" "))));
     }
     match gruntas_store::resolve_session_id(conn, reference) {
         Ok(id) => Ok(id),
@@ -1199,7 +1200,7 @@ fn lock_store_waiting(store_path: &str, wait: Duration) -> Result<std::fs::File,
             None => {
                 return Err(fail(
                     "import_locked",
-                    format!("another import held the store for {}s, so the session could not be brought up to date — retry once it finishes", wait.as_secs()),
+                    format!("another import held the store for {}s, so the session could not be brought up to date. Retry once it finishes", wait.as_secs()),
                 ));
             }
         }
@@ -1250,8 +1251,8 @@ pub fn show(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
             text += &format!("\nfirst asked  {}\n", cell(&stub.summary));
         }
         let id = &d.session.foreign_session_id;
-        let again = if matches!(e.code().as_str(), "not_set_up" | "not_authenticated") { String::new() } else { format!(" (`gruntas sessions restore {id}` tries again)") };
-        ctx.warn(&format!("session {id} is archived and only its stub is here, so this is its summary — {}{again}", e.fix()));
+        let again = if matches!(e.code().as_str(), "not_set_up" | "not_authenticated") { String::new() } else { format!(" gruntas sessions restore {id} tries again.") };
+        ctx.warn(&format!("session {id} is archived and only its stub is here, so this is its summary. {}{again}", output::fix::sentence(&e.fix())));
     }
     let _ = write!(ctx.io.stdout, "{text}");
     Ok(())
@@ -1377,7 +1378,7 @@ fn session_show_json(ctx: &Ctx, d: &SessionDetail) -> (Value, String) {
     if !s.foreign_session_id.is_empty() {
         out.insert("foreign_session_id".into(), json!(s.foreign_session_id));
     }
-    let summary = format!("{} — {} turns, {} messages", display_title(&cell(&s.title)), turns.len(), messages.len());
+    let summary = format!("{} · {} turns, {} messages", display_title(&cell(&s.title)), turns.len(), messages.len());
     out.insert("turns".into(), Value::Array(turns));
     out.insert("messages".into(), Value::Array(messages));
     out.insert("cost_usd".into(), json!(total.total()));
@@ -1408,7 +1409,7 @@ fn human_session_show(ctx: &Ctx, d: &SessionDetail, show_thinking: bool, now: i6
         meta += &format!("  {model}");
     }
     let (costs, total) = price_turns(ctx, d);
-    meta += &format!("  {}", if total.elsewhere { "counted elsewhere".to_string() } else { total.total().map_or("—".to_string(), format_cost_precise) });
+    meta += &format!("  {}", if total.elsewhere { "counted elsewhere".to_string() } else { total.total().map_or("-".to_string(), format_cost_precise) });
     meta += &format!("  {}", relative_time(s.time_updated, now));
     for extra in [cell(&s.worktree_path), cell(&s.directory)] {
         if !extra.is_empty() {
@@ -1431,7 +1432,7 @@ fn human_session_show(ctx: &Ctx, d: &SessionDetail, show_thinking: bool, now: i6
         b += &match (is_observed(t), costs[i]) {
             (true, _) => "  counted elsewhere".to_string(),
             (false, Some(c)) => format!("  {}{}", format_cost_precise(c.usd), if c.basis.is_none() { " reported" } else { "" }),
-            (false, None) => "  —".to_string(),
+            (false, None) => "  -".to_string(),
         };
         b += "\n";
     }
@@ -1616,13 +1617,13 @@ fn selected_sources(from: &str) -> Result<Vec<Box<dyn Source>>, Error> {
     let names: Vec<&str> = all.iter().map(|s| s.name()).collect();
     let choices = format!("{}|all", names.join("|"));
     match from {
-        "" => Err(fail("bad_flag", format!("`gruntas sessions import` needs --from <{choices}> — it says which agent's transcripts to read"))),
+        "" => Err(fail("bad_flag", format!("gruntas sessions import needs --from <{choices}>, which says which agent's transcripts to read"))),
         "all" => Ok(all),
         _ => all
             .into_iter()
             .find(|s| s.name() == from)
             .map(|s| vec![s])
-            .ok_or_else(|| fail("bad_flag", format!("--from {from} is not a source gruntas can read — one of {choices}"))),
+            .ok_or_else(|| fail("bad_flag", format!("--from {from} is not a source gruntas can read. Use one of {choices}"))),
     }
 }
 
@@ -1632,7 +1633,7 @@ pub fn import(ctx: &mut Ctx) -> Result<(), Error> {
     check_os()?;
     let sources = selected_sources(&ctx.f.from)?;
     if ctx.f.limit < 0 {
-        return Err(fail("bad_flag", "--limit is a maximum, so it cannot be negative — use 0 for no limit"));
+        return Err(fail("bad_flag", "--limit is a maximum, so it cannot be negative. Use 0 for no limit"));
     }
     let store_path = resolve_store_path(ctx)?;
     if ctx.f.dry_run {
@@ -1652,7 +1653,7 @@ pub fn rebuild(ctx: &mut Ctx) -> Result<(), Error> {
         return Err(fail(
             "confirmation_required",
             format!(
-                "rebuilding deletes {store_path} and re-imports every transcript — run `gruntas sessions rebuild --yes` to confirm when nobody is at a terminal to ask"
+                "rebuilding deletes {store_path} and re-imports every transcript. With nobody at a terminal to ask, confirm it with gruntas sessions rebuild --yes"
             ),
         ));
     }
@@ -1716,7 +1717,7 @@ fn sync_prices_from(env: &dyn Fn(&str) -> String, no_network: bool, url: &str, n
         Ok(pricing::Outcome::Refreshed) => SyncPricing { status: "refreshed", warning: String::new() },
         Ok(pricing::Outcome::Unchanged) => SyncPricing { status: "unchanged", warning: String::new() },
         Ok(pricing::Outcome::Unreachable(why)) => {
-            failed(format!("prices were not refreshed: {why} — the cache or the snapshot still prices everything"))
+            failed(format!("prices were not refreshed: {why}. The cache or the snapshot still prices everything"))
         }
     }
 }
@@ -1757,7 +1758,7 @@ fn import_into(ctx: &mut Ctx, conn: Option<&Connection>, store_path: &str, sourc
     report.duration_ms = started.elapsed().as_millis();
     emit_import_report(ctx, &report)?;
     if !broken.is_empty() {
-        return Err(fail("import_failed", format!("{} — the reasons are in `errors` in the report above", broken.join("; "))));
+        return Err(fail("import_failed", format!("{}. The reasons are in errors in the report above", broken.join(", "))));
     }
     Ok(())
 }
@@ -1868,7 +1869,7 @@ fn emit_import_report(ctx: &mut Ctx, report: &ImportReport) -> Result<(), Error>
         }
     }
     if !report.unpriced_models.is_empty() {
-        out += &format!("! No price for {} — their costs show as —; `gruntas pricing refresh` may know them\n", report.unpriced_models.join(", "));
+        out += &format!("! No price for {}, so their costs show as -. gruntas pricing refresh may know them\n", report.unpriced_models.join(", "));
     }
     if let Some(l) = &report.ledger {
         out += &format!("reconciled {} ledger rows a transcript saw, {} only the provider saw", l.observed, l.unobserved);
@@ -1925,7 +1926,7 @@ fn lock_store(store_path: &str) -> Result<std::fs::File, Error> {
         fail(
             "import_locked",
             format!(
-                "another `gruntas sessions import` or `rebuild` is running on this store — wait for it to finish, or check {} if you think it is not",
+                "another gruntas sessions import or rebuild is running on this store. Wait for it to finish, or check {} if you think it is not",
                 path.display()
             ),
         )
@@ -2022,7 +2023,7 @@ pub fn pricing_refresh(ctx: &mut Ctx) -> Result<(), Error> {
     }
     let _ = match &outcome {
         pricing::Outcome::Refreshed => writeln!(ctx.io.stdout, "prices refreshed from {}", pricing::MODELS_URL),
-        pricing::Outcome::Unchanged => writeln!(ctx.io.stdout, "prices unchanged — models.dev confirmed the cache"),
+        pricing::Outcome::Unchanged => writeln!(ctx.io.stdout, "prices unchanged: models.dev confirmed the cache"),
         pricing::Outcome::Unreachable(why) => writeln!(ctx.io.stdout, "prices not refreshed: {why}"),
     };
     let _ = writeln!(ctx.io.stdout, "cache: {}", path.display());

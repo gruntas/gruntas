@@ -14,7 +14,7 @@ What teammates spent on this machine's shared keys:
   Dana  work-api  2 sessions  57,400 tokens  $0.37
   Lee   gateway   1 session       55 tokens  no price
   Lee   work-api  1 session    1,000 tokens  $0.01
-At least $0.38 in all — some calls have no price. Who and how much, never what: their sessions are sealed to them.
+At least $0.38 in all, as some calls have no price. Who and how much, never what: their sessions are sealed to them.
 exit: 0
 
 $ gruntas budget --json
@@ -28,9 +28,10 @@ stderr:
   "ok": false,
   "error": {
     "error": "bad_argument",
-    "fix": "`gruntas budget` takes no argument, got \"extra\" — for one session's spend: gruntas sessions budget extra",
-    "fix_command": null,
-    "message": "`gruntas budget` takes no argument, got \"extra\" — for one session's spend: gruntas sessions budget extra",
+    "fix": "gruntas sessions budget extra",
+    "fix_command": "gruntas sessions budget extra",
+    "hint": "For one session's spend",
+    "message": "gruntas budget takes no argument, got \"extra\"",
     "question": null,
     "retryable": false
   }

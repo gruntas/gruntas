@@ -49,7 +49,7 @@ fn the_zen_demo_prices_per_turn_and_an_unknown_model_reads_as_a_dash() {
     let by_title = |t: &str| sessions.iter().find(|s| s["title"].as_str().unwrap().contains(t)).unwrap().clone();
     let (zen, mystery) = (by_title("(zen)"), by_title("(mystery)"));
     // opencode writes cost 0 for a model it cannot price; a stated 0 is no price.
-    assert_eq!((mystery["cost_usd"].clone(), mystery["cost_display"].as_str()), (Value::Null, Some("—")), "a missing price is missing, not free");
+    assert_eq!((mystery["cost_usd"].clone(), mystery["cost_display"].as_str()), (Value::Null, Some("-")), "a missing price is missing, not free");
     assert_eq!(mystery["unpriced"], serde_json::json!(["opencode/mystery-model"]));
     assert_eq!(listed["data"]["priced_with"], "priced at current rates (models.dev prices fetched 2026-09-10), not the rates in force at the time");
     close(zen["cost_usd"].as_f64().unwrap(), 0.000_123_284 + 0.001_195 + 0.006_422_8 + 0.0041);

@@ -26,6 +26,7 @@
 
 use super::chain::{self, ask, ask_words, describe, is_kit, kit_subject, need_person, now, post_of, say, show_kit, this_subject, Me};
 use super::reseal::{self, Old};
+use crate::output::problem::Problem;
 use super::Ctx;
 use gruntas_api::{fail, Client, Error, LoginAction};
 use gruntas_client::device_chain::{Batch, Change, Chain, Device, Kind, SignedEntry, Subject};
@@ -38,11 +39,11 @@ use serde_json::json;
 /// What skipping the kit risks, said where the person decides and on every
 /// device until there is one. A second device is no backup: it's another
 /// thing to lose.
-pub(super) const NO_KIT: &str = "no recovery kit: if you lose every device you lose every session, and a stolen device that removes the others first can lock you out — `gruntas machines recovery new` makes one";
+pub(super) const NO_KIT: &str = "no recovery kit: if you lose every machine you lose every session, and a stolen machine that removes the others first can lock you out. Make one with gruntas machines recovery new";
 
 /// What to do with a lost kit and working devices: start over from one of
 /// them, which brings their sessions along.
-const LOST_KIT: &str = "a kit on your list is replaced only with its words; if they are lost, start over from this device with `gruntas sync init --start-over`, which makes a new kit and keeps the sessions this device can open";
+const LOST_KIT: &str = "a kit on your list is replaced only with its words. If they are lost, start over from this machine with gruntas sync init --start-over, which makes a new kit and keeps the sessions this machine can open";
 
 /// What the recovery kit is, said where the first machine's setup offers it
 /// (D5).
@@ -121,7 +122,7 @@ fn hand_over_kit(ctx: &mut Ctx, kit: &RecoveryKit, skippable: bool, offered: boo
         };
         let later = !saved;
         if later {
-            let _ = writeln!(ctx.io.stderr, "Later: `gruntas machines recovery` makes one when you want it.");
+            let _ = writeln!(ctx.io.stderr, "Later: gruntas machines recovery makes one when you want it.");
         }
         return Ok(!later);
     }
@@ -145,7 +146,7 @@ fn discard_kit(ctx: &mut Ctx, handed: bool) {
     if !ctx.f.save.is_empty() {
         let _ = std::fs::remove_file(&ctx.f.save);
     }
-    let _ = writeln!(ctx.io.stderr, "That recovery kit is not on your list — discard it; nothing was changed.");
+    let _ = writeln!(ctx.io.stderr, "That recovery kit is not on your list. Discard it. Nothing was changed.");
 }
 
 /// Refused before the sign-in, which would replace this device's key with
@@ -188,10 +189,10 @@ fn post_init(client: Client, me: &Me, batch: &Batch, start_over: bool) -> Result
 }
 
 pub(super) fn init(ctx: &mut Ctx) -> Result<(), Error> {
-    need_person(ctx, "`gruntas machines recovery` shows your recovery kit", false)?;
+    need_person(ctx, "gruntas machines recovery shows your recovery kit", false)?;
     let home = chain::home(ctx)?;
     if !ctx.f.start_over {
-        refuse_if_set_up(ctx, "sync is set up on this machine already — `gruntas machines` shows its device list. Only if every device and the kit are lost, or the kit alone: `gruntas sync init --start-over`")?;
+        refuse_if_set_up(ctx, "sync is set up on this machine already, and gruntas machines shows your list of machines. Only if every machine and the kit are lost, or the kit alone, start over with gruntas sync init --start-over")?;
     }
     let old = if ctx.f.start_over { held_old(ctx)? } else { None };
     let action = if ctx.f.start_over { LoginAction::StartOver } else { LoginAction::Login };
@@ -200,7 +201,7 @@ pub(super) fn init(ctx: &mut Ctx) -> Result<(), Error> {
         return finish_start_over(ctx, client, aside, served);
     }
     if !served.is_empty() && !ctx.f.start_over {
-        return Err(fail("chain_exists", "you already have a device list — add this machine from one of your devices (`gruntas machines add` there, then `gruntas` here), or back in with the kit's words with `gruntas sync recover`. Only if every device and the kit are lost: `gruntas sync init --start-over`"));
+        return Err(fail("chain_exists", "you already have a list of machines. Add this machine from one of your machines (gruntas machines add there, then gruntas here), or come back in with the kit's words with gruntas sync recover. Only if every machine and the kit are lost, start over with gruntas sync init --start-over"));
     }
     let start_over = ctx.f.start_over && !served.is_empty();
     if start_over {
@@ -275,7 +276,7 @@ fn keep_list(ctx: &Ctx, entries: &[SignedEntry]) -> Result<(), Error> {
 /// A re-seal the network or the registry cut short: the device syncs, and
 /// running the start-over again goes on from where this stopped.
 fn unfinished(e: Error) -> Error {
-    fail(&e.code(), format!("{} — the new list is in place and this device syncs; run `gruntas sync init --start-over` again to go on sealing your old sessions under it", e.fix()))
+    fail(&e.code(), format!("{}. The new list is in place and this machine syncs. Run gruntas sync init --start-over again to go on sealing your old sessions under it", e.fix()))
 }
 
 /// A start-over run again, the new list already posted: this device on it
@@ -283,9 +284,9 @@ fn unfinished(e: Error) -> Error {
 /// what the old keys open sealed again under it.
 fn finish_start_over(ctx: &mut Ctx, client: Client, old: Old, served: Vec<SignedEntry>) -> Result<(), Error> {
     let me = Me::load(ctx)?;
-    let new = Chain::verify(&served, None).map_err(|e| fail("device_list_refused", format!("{} — nothing was changed", e.0)))?;
+    let new = Chain::verify(&served, None).map_err(|e| fail("device_list_refused", format!("{}. Nothing was changed", e.0)))?;
     if !new.devices().iter().any(|d| d.id() == me.device.id()) {
-        return Err(fail("device_removed", "this device is not on the list the registry serves — it was not the one that started over"));
+        return Err(fail("device_removed", "this machine is not on the list the server holds, so it was not the one that started over"));
     }
     let store = super::sync::keystore(ctx)?;
     if store.device_list().map_err(|e| fail("keys_unreadable", e))?.map(|c| c.root()) != Some(new.root()) {
@@ -296,14 +297,14 @@ fn finish_start_over(ctx: &mut Ctx, client: Client, old: Old, served: Vec<Signed
     let count = reseal::run(ctx, &client, &me, &old, &keys, &new).map_err(unfinished)?;
     // While the old keys are kept, every `--start-over` lands here: said, so
     // a person who meant to start over again knows nothing new was started.
-    let summary = format!("{}. This went on with the start-over already made; nothing new was started — a new start-over needs `gruntas machines recovery discard-old` first", resealed(&count));
+    let summary = format!("{}. This went on with the start-over already made, and nothing new was started. A new start-over needs gruntas machines recovery discard-old first", resealed(&count));
     say(ctx, json!({ "resealed": count.sealed, "already": count.already, "left": count.left, "continued": true }), summary)
 }
 
 fn resealed(c: &reseal::Count) -> String {
     let left = match c.left {
         0 => String::new(),
-        _ => " — run `gruntas sync init --start-over` again under that workspace's key to finish, and `gruntas machines recovery discard-old` once none is left".to_string(),
+        _ => ". Run gruntas sync init --start-over again under that workspace's key to finish, and gruntas machines recovery discard-old once none is left".to_string(),
     };
     format!("{} re-sealed, {} left (other workspaces or refused){left}", c.sealed, c.left)
 }
@@ -314,7 +315,7 @@ fn init_summary(name: &str, start_over: bool, kept: bool, count: Option<&reseal:
     let sessions = count.map(|c| format!("; old sessions: {}", resealed(c))).unwrap_or_default();
     let with_kit = if kept { " and your recovery kit" } else { "" };
     match (start_over, kept) {
-        (true, _) => format!("started over: a new device list with '{name}'{with_kit}; pair your other devices again with `gruntas` on each and `gruntas machines add` here{sessions}"),
+        (true, _) => format!("started over: a new list of machines with '{name}'{with_kit}. Add your other machines again with gruntas on each and gruntas machines add here{sessions}"),
         (false, true) => format!("sync is set up: '{name}' is your first device, and your recovery kit is on the list"),
         (false, false) => format!("sync is set up: '{name}' is your first device"),
     }
@@ -324,13 +325,13 @@ fn init_summary(name: &str, start_over: bool, kept: bool, count: Option<&reseal:
 /// aside, once the person says so — after being told how many sessions in
 /// this workspace only they still open.
 pub(super) fn discard_old(ctx: &mut Ctx) -> Result<(), Error> {
-    need_person(ctx, "`gruntas machines recovery discard-old` throws away the keys that open your old sessions", false)?;
+    need_person(ctx, "gruntas machines recovery discard-old throws away the keys that open your old sessions", false)?;
     let home = chain::home(ctx)?;
     let Some(old) = reseal::set_aside(&home)? else {
-        return say(ctx, json!({ "discarded": false }), "nothing is set aside here — no start-over left old keys behind".into());
+        return say(ctx, json!({ "discarded": false }), "nothing is set aside here, as no start-over left old keys behind".into());
     };
     let me = Me::load(ctx)?;
-    let client = super::sync::keyed_client(ctx, "`gruntas machines recovery discard-old`")?;
+    let client = super::sync::keyed_client(ctx, "gruntas machines recovery discard-old")?;
     let v = chain::verified(ctx, &client, &me)?;
     let keys = chain::held_keys(ctx)?.ok_or_else(chain::not_set_up)?;
     let left = reseal::still_left(ctx, &client, &me, &old, &keys, &v.chain)?;
@@ -345,7 +346,7 @@ pub(super) fn discard_old(ctx: &mut Ctx) -> Result<(), Error> {
 pub(super) fn status(ctx: &mut Ctx) -> Result<(), Error> {
     let kept = super::sync::keystore(ctx)?.device_list().map_err(|e| fail("keys_unreadable", e))?.ok_or_else(chain::not_set_up)?;
     let me = Me::load(ctx)?;
-    let client = super::sync::keyed_client(ctx, "`gruntas machines`")?;
+    let client = super::sync::keyed_client(ctx, "gruntas machines")?;
     let v = match chain::verified(ctx, &client, &me) {
         Ok(v) => v,
         // Only the network or the registry's own failure reads as offline:
@@ -470,7 +471,7 @@ impl AutoSync {
         // environment it was started with, and keeps a bridge it started
         // until it exits.
         if let (Err(_), Some(n @ 1..)) = (&self.on, self.bridged) {
-            lines.push(format!("! the running host daemon still syncs {n} session(s): it reads the environment it was started with, and keeps what it started until it exits — `gruntas server stop` ends them"));
+            lines.push(format!("! the running gruntas server still syncs {n} session(s): it reads the environment it was started with, and keeps what it started until it exits. End them with gruntas server stop"));
         }
         lines.join("\n")
     }
@@ -495,7 +496,7 @@ fn status_lines(v: &chain::Verified, me: &Me, revoked: &[&Device]) -> Vec<String
     }
     for r in revoked {
         let name = super::sync::printable(&r.name);
-        lines.push(format!("'{name}' was revoked on the dashboard but is still on your device list — finish removing it with `gruntas machines remove '{name}'`, which rotates your key away from it"));
+        lines.push(format!("'{name}' was revoked on the dashboard but is still on your list of machines. Finish removing it with gruntas machines remove '{name}', which rotates your key away from it"));
     }
     lines
 }
@@ -507,8 +508,8 @@ pub(super) fn check(ctx: &mut Ctx) -> Result<(), Error> {
         return say(ctx, json!({ "matches": true }), "these words are your recovery kit, as your device list last verified here holds it".into());
     }
     let why = match kept.recovery() {
-        Some(_) => "these words are not the recovery kit on your device list — check each word against where you wrote it down; a kit replaced since is no longer yours",
-        None => "your device list has no recovery kit to check against — `gruntas machines recovery new` makes one",
+        Some(_) => "these words are not the recovery kit on your list of machines. Check each word against where you wrote it down. A kit replaced since is no longer yours",
+        None => "your list of machines has no recovery kit to check against. Make one with gruntas machines recovery new",
     };
     Err(fail("kit_not_on_list", why))
 }
@@ -527,7 +528,7 @@ fn read_kit(ctx: &mut Ctx, prompt: &str) -> Result<Option<RecoveryKit>, Error> {
 /// its key is on the list already.
 fn joining(ctx: &Ctx, chain: &Chain, me: &Me) -> Result<Subject, Error> {
     if chain.devices().iter().any(|d| d.id() == me.device.id()) {
-        return Err(fail("already_on_list", "this machine's device key is already on your list — run `gruntas machines` here instead"));
+        return Err(Problem::new("already_on_list", "This machine's key is already on your list").fix("Run this here instead", "gruntas machines").into());
     }
     Ok(this_subject(ctx, &me.device, &me.signing))
 }
@@ -539,7 +540,7 @@ fn joining(ctx: &Ctx, chain: &Chain, me: &Me) -> Result<Subject, Error> {
 fn final_name(chain: &Chain, changes: &[Change<'_>], subject: &Subject) -> Result<String, Error> {
     let removed = |id: DeviceId| changes.iter().any(|c| matches!(c, Change::Remove(s) if s.id() == id));
     let left: Vec<_> = chain.devices().iter().filter(|d| !removed(d.id())).map(|d| (d.id(), d.name.clone())).collect();
-    gruntas_client::enrol::final_name(subject.kind, &subject.name, subject.id(), &left).ok_or_else(|| fail("device_name_taken", format!("'{}' reads like a hundred names on your list already — give this machine another name with --name", subject.name)))
+    gruntas_client::enrol::final_name(subject.kind, &subject.name, subject.id(), &left).ok_or_else(|| fail("device_name_taken", format!("'{}' looks like a hundred names on your list already. Give this machine another name with --name", subject.name)))
 }
 
 /// Every device by name, kept or removed by the person, with nothing
@@ -547,10 +548,10 @@ fn final_name(chain: &Chain, changes: &[Change<'_>], subject: &Subject) -> Resul
 /// kept.
 fn review(ctx: &mut Ctx, chain: &Chain, entries: &[SignedEntry], revoked: &[&Device]) -> Result<(Vec<Change<'static>>, Vec<String>), Error> {
     let devices: Vec<_> = chain.devices().iter().filter(|d| d.kind != Kind::Recovery).collect();
-    let _ = writeln!(ctx.io.stderr, "Your device list has {} device(s). Keep only the ones you still have — a device you lost, or don't recognise, is removed and gets none of your keys from now on.", devices.len());
+    let _ = writeln!(ctx.io.stderr, "Your list has {} machine(s). Keep only the ones you still have. A machine you lost, or don't recognise, is removed and gets none of your keys from now on.", devices.len());
     let (mut changes, mut kept) = (Vec::new(), Vec::new());
     for d in devices {
-        let note = if revoked.iter().any(|r| r.id() == d.id()) { " — revoked on the dashboard" } else { "" };
+        let note = if revoked.iter().any(|r| r.id() == d.id()) { " (revoked on the dashboard)" } else { "" };
         if ask(ctx, &format!("Keep {}{note}?", describe(d, entries)))? {
             kept.push(d.name.clone());
         } else {
@@ -562,17 +563,17 @@ fn review(ctx: &mut Ctx, chain: &Chain, entries: &[SignedEntry], revoked: &[&Dev
 
 pub(super) fn recover(ctx: &mut Ctx) -> Result<(), Error> {
     let piped = !ctx.io.stdin_tty;
-    need_person(ctx, "`gruntas sync recover` goes through every device on your list with you", piped)?;
-    refuse_if_set_up(ctx, "this machine is already set up for sync — `gruntas sync recover` is for a new machine; `gruntas machines remove` takes a lost device off from here")?;
+    need_person(ctx, "gruntas sync recover goes through every machine on your list with you", piped)?;
+    refuse_if_set_up(ctx, "this machine is already set up for sync, and gruntas sync recover is for a new machine. Take a lost machine off from here with gruntas machines remove")?;
     let rdev = read_kit(ctx, "Recovery kit (12 words):")?.ok_or_else(|| fail("bad_recovery_kit", "no words were entered, so nothing was done"))?.device();
     let (client, entries) = chain::signed_in_list(ctx, LoginAction::Login)?;
     if entries.is_empty() {
-        return Err(fail("no_device_list", "you have no device list to recover — `gruntas` sets sync up"));
+        return Err(Problem::new("no_device_list", "You have no list of machines to recover").fix("Set sync up", "gruntas").into());
     }
     // A new machine keeps no list yet: the whole of it, verified from seq 0.
-    let chain = Chain::verify(&entries, None).map_err(|e| fail("device_list_refused", format!("{} — nothing was changed", e.0)))?;
+    let chain = Chain::verify(&entries, None).map_err(|e| fail("device_list_refused", format!("{}. Nothing was changed", e.0)))?;
     if !is_kit(&chain, &rdev) {
-        return Err(fail("kit_not_on_list", "these words are not the recovery kit on your device list — check each word against where you wrote it down. A kit replaced since, or a list started over, no longer takes them. Nothing was changed"));
+        return Err(fail("kit_not_on_list", "these words are not the recovery kit on your list of machines. Check each word against where you wrote it down. A kit replaced since, or a list started over, no longer takes them. Nothing was changed"));
     }
     let me = Me::load(ctx)?;
     let mut subject = joining(ctx, &chain, &me)?;
@@ -604,7 +605,7 @@ fn old_kit(ctx: &mut Ctx, chain: &Chain) -> Result<Option<RecoveryDevice>, Error
     }
     let old = read_kit(ctx, "Your current kit's 12 words:")?.ok_or_else(|| fail("kit_required", LOST_KIT))?.device();
     if !is_kit(chain, &old) {
-        return Err(fail("kit_not_on_list", format!("these words are not the recovery kit on your device list — nothing was changed. {LOST_KIT}")));
+        return Err(fail("kit_not_on_list", format!("these words are not the recovery kit on your list of machines. Nothing was changed. {LOST_KIT}")));
     }
     Ok(Some(old))
 }
@@ -614,7 +615,7 @@ pub(super) fn new_kit(ctx: &mut Ctx) -> Result<(), Error> {
 }
 
 fn make_kit(ctx: &mut Ctx, offered: bool) -> Result<bool, Error> {
-    need_person(ctx, "`gruntas machines recovery new` shows a new recovery kit", false)?;
+    need_person(ctx, "gruntas machines recovery new shows a new recovery kit", false)?;
     let me = Me::load(ctx)?;
     let client = chain::signed_in(ctx, LoginAction::ReplaceKit)?;
     let v = chain::verified(ctx, &client, &me)?;
