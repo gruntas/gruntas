@@ -16,7 +16,8 @@
 //! for the request's ten minutes, as the device keys are, so the server
 //! can hold the wait while setup returns; the file goes once the wait ends.
 //! Whoever holds `add-link.lock` runs the wait: setup at a terminal, or the
-//! server. `started` is written durably before B's hello, so no process
+//! server. It is taken before the wait is read or opened, so a server that
+//! checks for a kept wait never takes one from the setup that opened it. `started` is written durably before B's hello, so no process
 //! ever starts a second pairing with one code.
 //!
 //! **Names are the registry's** (D10): the person's machines, and the one
@@ -101,7 +102,7 @@ fn clear(ctx: &Ctx) {
 
 /// The wait's lock, held while a process runs it; let go when dropped or
 /// when the process ends.
-struct Held(#[allow(dead_code)] std::fs::File);
+pub(super) struct Held(#[allow(dead_code)] std::fs::File);
 
 fn take(ctx: &Ctx) -> Option<Held> {
     use std::os::fd::AsRawFd;
@@ -213,8 +214,8 @@ pub(super) enum Outcome {
     /// Nobody added it in its ten minutes, or a step was withheld or
     /// failed: nothing is kept, and the code is spent.
     Expired,
-    /// Still waiting, now for the server: `limit` passed, or another
-    /// process holds the wait.
+    /// Still waiting, now for the server: `limit` passed, or none of the
+    /// person's machines is online.
     Waiting,
 }
 
@@ -252,13 +253,9 @@ fn machines(list: &[MailboxMachine]) -> Vec<(String, bool)> {
 /// it, the pairing joined once, the sign-in collected. `said` hears each
 /// change; `limit` is how long this process waits before the server takes
 /// over (setup returns), and a claim with none of the machines online ends
-/// this process's wait at once when `hand_over` is set.
-pub(super) fn hold(ctx: &mut Ctx, w: &mut Wait, limit: Duration, hand_over: bool, said: &mut dyn FnMut(&mut Ctx, Said)) -> Outcome {
-    let Some(_held) = take(ctx) else { return Outcome::Waiting };
-    // Read again under the lock: another process may have started it.
-    if let Some(now) = load(ctx) {
-        *w = now;
-    }
+/// this process's wait at once when `hand_over` is set. `_held` is the
+/// wait's lock, taken before `w` was read or opened, and kept to the end.
+pub(super) fn hold(ctx: &mut Ctx, _held: Held, w: &mut Wait, limit: Duration, hand_over: bool, said: &mut dyn FnMut(&mut Ctx, Said)) -> Outcome {
     // A pairing started and never finished here spent the code.
     if w.started {
         clear(ctx);
@@ -409,8 +406,10 @@ pub(super) fn serve(flags: super::flags::Flags) {
     std::thread::spawn(move || {
         loop {
             super::host::own_ctx(&flags, |ctx| {
+                // The lock first: a wait read before it may be another's.
+                let Some(held) = take(ctx) else { return };
                 if let Some(mut w) = load(ctx) {
-                    hold(ctx, &mut w, Duration::from_secs(20 * 60), false, &mut |_, _| {});
+                    hold(ctx, held, &mut w, Duration::from_secs(20 * 60), false, &mut |_, _| {});
                 }
             });
             std::thread::sleep(Duration::from_secs(2));
@@ -460,13 +459,17 @@ pub(super) fn waiting_for(names: &[String]) -> String {
 /// joins, lapses, or is left to the server.
 pub(super) fn step(ctx: &mut Ctx, person: bool) -> Ended {
     use crate::output::Format;
-    // A pairing under way in another process (the server's): its link is
-    // spent, and that process finishes it.
-    if load(ctx).is_some_and(|w| w.started) && take(ctx).is_none() {
+    // The wait's lock before the wait is read or opened: the server, which
+    // looks for a kept wait every 2 seconds, never takes this one from
+    // setup. Held by another process (the server's), the wait is that
+    // process's to finish: a pairing under way has spent the link.
+    let Some(held) = take(ctx) else {
         let colour = ctx.colour;
-        out(ctx, &[format!("{} This machine is being added to your others.", Glyph::Warn.paint(colour)), "To see where it stands:".into(), "    gruntas status".into()]);
+        let arrow = crate::output::paint(colour, crate::output::BOLD, "→");
+        let first = if load(ctx).is_some_and(|w| w.started) { "This machine is being added to your others." } else { "Your server is waiting for it." };
+        out(ctx, &[format!("{} {first}", Glyph::Warn.paint(colour)), format!("{arrow} To see where it stands:"), "    gruntas status".into()]);
         return Ended::Said;
-    }
+    };
     let mut w = match load(ctx).filter(|w| !w.started && !lapsed(ctx, w)) {
         Some(w) => w,
         None => {
@@ -525,7 +528,7 @@ pub(super) fn step(ctx: &mut Ctx, person: bool) -> Ended {
         }
         Said::Machines(_) => {}
     };
-    match hold(ctx, &mut w, Duration::from_secs(20 * 60), true, &mut said) {
+    match hold(ctx, held, &mut w, Duration::from_secs(20 * 60), true, &mut said) {
         Outcome::Joined { name, account, from } => {
             out(ctx, &[format!("{} {}", Glyph::Ok.paint(colour), joined_line(&name, account.as_deref()))]);
             let repositories = super::ready::offered_by(ctx, &from);

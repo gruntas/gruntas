@@ -532,3 +532,60 @@ fn b04_hostile_registry_never_expires_the_request() {
         assert!(b.keys().user_keys().unwrap().is_none() && !b.signed_in(), "nothing kept");
     }
 }
+
+/// `add-link.lock` held by another process, as the server holds it while
+/// it runs a wait.
+fn hold_the_lock(home: &Path) -> std::fs::File {
+    use std::os::fd::AsRawFd;
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(home.join(".gruntas/add-link.lock")).unwrap();
+    // SAFETY: flock on a descriptor this function owns.
+    assert_eq!(unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, 0);
+    file
+}
+
+/// What setup said from the wait's line on.
+fn from_warning(text: &str) -> String {
+    let text = plain(text);
+    text[text.find("! ").expect("a warning line")..].to_owned()
+}
+
+/// D14: the server holds the wait (its lock taken). Setup neither reads,
+/// opens nor reprints it: it says the server is waiting, or, once a
+/// pairing is under way, that this machine is being added.
+#[test]
+fn b04_setup_leaves_the_servers_wait_to_it() {
+    let (_r, api, _) = registry();
+
+    // Nothing kept yet: setup opens nothing of its own.
+    let b = Home::new("server-holds");
+    let _p = person(&b.root, &api, true);
+    let lock = hold_the_lock(&b.home());
+    let mut t = pty::Pty::spawn(b.setup(&api), 100, 40);
+    let status = t.wait(WAIT).expect("setup returns");
+    let text = t.text();
+    assert_eq!(status.code(), Some(3), "{text}");
+    assert!(!text.contains("https://gruntas.com/add#"), "{text}");
+    assert!(!b.home().join(".gruntas/add-link.json").exists(), "setup opened no wait of its own");
+    golden("setup-link-server-waiting", "gruntas setup", &from_warning(&text));
+
+    // A wait the server holds, not yet started: setup leaves it as it is.
+    let kept = b.home().join(".gruntas/add-link.json");
+    std::fs::write(&kept, "{\"route\": \"r\", \"mailbox\": \"m\", \"code\": \"C\", \"opened_at\": 1, \"started\": false}\n").unwrap();
+    let before = std::fs::read(&kept).unwrap();
+    let mut t = pty::Pty::spawn(b.setup(&api), 100, 40);
+    let status = t.wait(WAIT).expect("setup returns");
+    let text = t.text();
+    assert_eq!(status.code(), Some(3), "{text}");
+    assert!(plain(&text).contains("! Your server is waiting for it.\n→ To see where it stands:\n    gruntas status"), "{text}");
+    assert_eq!(std::fs::read(&kept).unwrap(), before, "the server's wait is left as it was");
+
+    // Its pairing under way: the link is spent, this machine is being added.
+    std::fs::write(&kept, "{\"route\": \"r\", \"started\": true}\n").unwrap();
+    let mut t = pty::Pty::spawn(b.setup(&api), 100, 40);
+    let status = t.wait(WAIT).expect("setup returns");
+    let text = t.text();
+    assert_eq!(status.code(), Some(3), "{text}");
+    golden("setup-link-being-added", "gruntas setup", &from_warning(&text));
+    assert!(kept.exists(), "the server's wait is left to it");
+    drop(lock);
+}
