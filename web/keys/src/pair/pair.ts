@@ -131,3 +131,58 @@ export async function approvalSeedOf(prf: Uint8Array<ArrayBuffer> | undefined, d
     if (prf && prf.byteLength > 0) prf.fill(0);
   }
 }
+
+/** How many times the pairing page offers the restore blob, and how long it waits between. */
+export const PUBLISH_TRIES = 30;
+export const PUBLISH_WAIT_MS = 2000;
+
+/** A signed request, as the worker hands it out (`gruntas-wasm`'s `SignedRequest`). */
+interface Signed {
+  target: string;
+  method: string;
+  body: string | null;
+  headers: Record<string, string>;
+}
+
+/**
+ * D11: once paired, the restore blob the pairing sealed, kept by the
+ * registry. `sign` is the worker's PUT of it (`restorePublish`), with the
+ * module's own body, signed afresh each try; null under lock mode (the
+ * pairing machine said so), and then nothing is sent. The machine adds this
+ * browser to the list only once the pairing's acknowledgement reaches it,
+ * so a refusal of the device (401, 403) or a busy registry is waited out;
+ * any other refusal, `restore_locked` among them, ends it.
+ */
+export async function publishRestoreBlob(d: { sign(): Promise<Signed | null>; send(r: Signed): Promise<Response>; wait(ms: number): Promise<void> }): Promise<"kept" | "none" | "failed"> {
+  for (let i = 0; i < PUBLISH_TRIES; i++) {
+    const request = await d.sign();
+    if (!request) return "none";
+    const r = await d.send(request).catch(() => null);
+    if (r?.ok) return "kept";
+    if (r) {
+      const code = ((await r.json().catch(() => null)) as { error?: { code?: unknown } } | null)?.error?.code;
+      const passing = r.status === 401 || r.status === 429 || r.status >= 500 || (r.status === 403 && code !== "restore_locked");
+      if (!passing) return "failed";
+    }
+    await d.wait(PUBLISH_WAIT_MS);
+  }
+  return "failed";
+}
+
+/** What a pairing did about the restore blob (`Paired.restore`), as the worker says it. */
+export type RestoreBlob = "sealed" | "lockMode" | "noApprovalKey" | "tooLarge";
+
+/**
+ * What /pair says once paired, from what the pairing did about the restore
+ * blob and how its PUT went: a blob not kept is said, never shown as plain
+ * success. One sealed and not yet kept is sealed again at this browser's
+ * next add (`AddPage.add`).
+ */
+export function pairedMessage(restore: RestoreBlob | undefined, outcome: "kept" | "none" | "failed", discoverable: boolean | null = null): string {
+  // The passkey can't be found without its id (`credProps.rk` false): a new computer's browser can't find it to restore from.
+  if (restore === "sealed" && discoverable === false) return "This browser is paired, but your passkey for it can't be found from a new computer, so it won't restore this browser there. You can close this tab.";
+  if (restore === "lockMode") return "This browser is paired. Lock mode is on, so your passkey won't restore it on a new computer. You can close this tab.";
+  if (restore === "tooLarge") return "This browser is paired, but your passkey can't restore it on a new computer: what it would keep is over the size the server holds. You can close this tab.";
+  if (outcome === "failed") return "This browser is paired, but what your passkey restores it from wasn't saved yet. It is saved when you next add a machine from this browser. You can close this tab.";
+  return "This browser is paired. You can close this tab.";
+}

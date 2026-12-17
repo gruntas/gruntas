@@ -130,7 +130,7 @@ impl FakeMailbox {
         let (next, batch) = s.chain.batch(s.keys.newest(), vec![Change::Add(subject)], s.key.id(), &s.signing, TIME).unwrap();
         let wrapped = batch.wraps.iter().find(|(d, _)| *d == id).unwrap().1.clone();
         let all = [s.entries.clone(), batch.entries].concat();
-        seal(&all, &s.keys, next.generation(), &wrapped, &s.signing.public()).to_vec()
+        seal(&all, &s.keys, next.generation(), &wrapped, &s.signing.public(), None, false).to_vec()
     }
 }
 

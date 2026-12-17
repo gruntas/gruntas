@@ -40,7 +40,7 @@ function setup(options: { frames?: boolean; reply?: "ok" | "refuse"; kept?: () =
         device.pairReceiveReply(reply);
         log.push("kept");
         deliver(device.pairAcknowledge());
-        return { account: "ada@example.com", approval: options.approval ?? true };
+        return { account: "ada@example.com", approval: options.approval ?? true, restore: options.approval === false ? "noApprovalKey" : "sealed" };
       },
     } as never,
     outgoing: (m) => (out.push(m), options.frames !== false),
@@ -64,7 +64,7 @@ test("a pairing runs hello, confirmation, then keeps the keys and only then ackn
   assert.deepEqual(t.out[2], { step: "acknowledgement", message: bytes(3) });
   // The writes were kept (`use` resolved) before the acknowledgement was asked for.
   assert.ok(t.log.indexOf("kept", t.log.indexOf("reply")) < t.log.indexOf("ack"), t.log.join());
-  assert.deepEqual(t.page, [{ kind: "pairing", state: "waiting" }, { kind: "pairing", state: "paired", account: "ada@example.com", approval: true }]);
+  assert.deepEqual(t.page, [{ kind: "pairing", state: "waiting" }, { kind: "pairing", state: "paired", account: "ada@example.com", approval: true, restore: "sealed" }]);
   assert.equal(t.paired(), 1);
 });
 
@@ -73,7 +73,7 @@ test("B06: a pairing that carried no approval key tells the page so", async () =
   await t.pairing.begin(begin);
   await t.pairing.incoming({ id: "2", op: "pairingMessage", step: "spake", message: bytes(9) });
   await t.pairing.incoming({ id: "3", op: "pairingMessage", step: "reply", message: bytes(8) });
-  assert.deepEqual(t.page.at(-1), { kind: "pairing", state: "paired", account: "ada@example.com", approval: false });
+  assert.deepEqual(t.page.at(-1), { kind: "pairing", state: "paired", account: "ada@example.com", approval: false, restore: "noApprovalKey" });
 });
 
 test("a reply that does not open ends the pairing with no acknowledgement", async () => {

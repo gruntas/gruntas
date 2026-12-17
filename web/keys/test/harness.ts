@@ -114,7 +114,7 @@ const harness = {
     keys = new Keys(store, recordingDevice, () => clock.now);
     return keys.status();
   },
-  createPasskey: (name: string) => attempt(() => createPasskey(name).then((p) => ({ credentialLength: p.credentialId.length, keyExtractable: p.key.extractable }))),
+  createPasskey: (name: string) => attempt(() => createPasskey(name).then((p) => ({ credentialLength: p.credentialId.length, keyExtractable: p.key.extractable, discoverable: p.discoverable }))),
   async enroll(name: string) {
     return attempt(async () => {
       const p = await createPasskey(name);
@@ -151,6 +151,38 @@ const harness = {
     if (r) await s.commit([{ store: STORES.unlock, key: "unlock", value: { ...r, expiresAt: at } }]);
     s.close();
     return r !== undefined;
+  },
+  /**
+   * D11: a restore opened in `Keys` (`worker.ts`'s `addRestoreOpen`), with a
+   * fresh passkey. `blob`: "garbage" has the real module open bytes that are
+   * no blob, which it refuses; "ok" stands for a blob that opened (the
+   * module's own tests open real ones), so the lifecycle around it is real.
+   */
+  restoreOpen: (blob: "ok" | "garbage") =>
+    attempt(async () => {
+      const p = await createPasskey("Chromium on Linux");
+      const r = await keys!.restoreOpen(p.credentialId, p.key, (d) => (blob === "ok" ? d.state().paired : d.restoreOpen(new Uint8Array(32).fill(7), new Uint8Array(120).fill(1))));
+      return r.token;
+    }),
+  /** The restore `token` names, finished: here the module's `state`, standing for its `restoreFinish`. */
+  restoreFinish: (token: unknown) => attempt(() => keys!.restoreFinish(token, (d) => d.state().paired)),
+  restoreCancel: (token: unknown) => attempt(() => keys!.restoreCancel(token)),
+  setRestoreTimeout(ms: number) {
+    keys!.restoreTimeoutMs = ms;
+  },
+  /** Another tab's pairing, as far as storage goes: its passkey enrolled, then its reply's user keys and list kept. */
+  async pairElsewhere(db: string) {
+    return attempt(async () => {
+      const p = await createPasskey("Chromium on Linux");
+      await keys!.enroll(p.credentialId, p.key);
+      const s = await Store.open(db);
+      await s.commit([
+        { store: STORES.sealed, key: "user-keys", value: { ct: new Uint8Array(8), epk: new Uint8Array(65), iv: new Uint8Array(12) } },
+        { store: STORES.sealed, key: "device-list", value: { ct: new Uint8Array(8), epk: new Uint8Array(65), iv: new Uint8Array(12) } },
+      ]);
+      s.close();
+      return true;
+    });
   },
   /** An unlock with a key from some other passkey's PRF output. */
   unlockWithAnother: () => attempt(async () => keys!.unlockWith(await passkeyKey(crypto.getRandomValues(new Uint8Array(32)).buffer))),

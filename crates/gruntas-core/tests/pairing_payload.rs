@@ -15,7 +15,7 @@ use wasm_bindgen_test::wasm_bindgen_test as test;
 use gruntas_core::device_chain::{Batch, Change, Chain, Kind, SignedEntry, Subject};
 use gruntas_core::e2e::{DeviceKey, SigningKey};
 use gruntas_core::pairing::NewDevice;
-use gruntas_core::pairing_payload::{check, seal, seal_naming};
+use gruntas_core::pairing_payload::{check, seal};
 use gruntas_core::user_key::UserKeys;
 
 const TIME: u64 = 1_790_000_000;
@@ -92,7 +92,7 @@ fn r_e2e_3_a_sealed_payload_checks_on_the_device_it_adds() {
     let a = a();
     let b = Device::new("b-macbook");
     let (next, all, batch) = a.add(&b, &a.device);
-    let payload = seal(&all, &a.keys, next.generation(), &wrap_for(&batch, &b), &a.device.signing.public());
+    let payload = seal(&all, &a.keys, next.generation(), &wrap_for(&batch, &b), &a.device.signing.public(), None, false);
     let checked = check(&payload, a.device.key.id(), &b.me(), &b.key).unwrap();
     assert_eq!(checked.chain, next);
     assert_eq!(checked.chain.head().seq, 3);
@@ -111,7 +111,7 @@ fn r_e2e_3_a_last_entry_adding_another_device_is_refused() {
     // A signs the add and sends its own key; only the subject added is
     // not B, so the entry check is what refuses it.
     let (next, all, batch) = a.add(&other, &a.device);
-    let payload = seal(&all, &a.keys, next.generation(), &wrap_for(&batch, &other), &a.device.signing.public());
+    let payload = seal(&all, &a.keys, next.generation(), &wrap_for(&batch, &other), &a.device.signing.public(), None, false);
     assert!(refused(&payload, &a, &b).contains("does not add exactly this device"));
 }
 
@@ -126,7 +126,7 @@ fn r_e2e_3_a_last_entry_signed_by_a_device_other_than_the_pairing_one_is_refused
     a.entries.extend(batch.entries);
     let b = Device::new("b-macbook");
     let (next, all, batch) = a.add(&b, &d);
-    let payload = seal(&all, &a.keys, next.generation(), &wrap_for(&batch, &b), &a.device.signing.public());
+    let payload = seal(&all, &a.keys, next.generation(), &wrap_for(&batch, &b), &a.device.signing.public(), None, false);
     assert!(refused(&payload, &a, &b).contains("signed by the device that paired it"));
 }
 
@@ -135,9 +135,9 @@ fn r_e2e_3_a_pairing_device_whose_signing_key_differs_from_the_one_sent_is_refus
     let a = a();
     let b = Device::new("b-macbook");
     let (next, all, batch) = a.add(&b, &a.device);
-    let payload = seal(&all, &a.keys, next.generation(), &wrap_for(&batch, &b), &SigningKey::generate().public());
+    let payload = seal(&all, &a.keys, next.generation(), &wrap_for(&batch, &b), &SigningKey::generate().public(), None, false);
     assert!(refused(&payload, &a, &b).contains("not on the chain with the signing key it sent"));
-    let payload = seal(&all, &a.keys, next.generation(), &wrap_for(&batch, &b), &b.signing.public());
+    let payload = seal(&all, &a.keys, next.generation(), &wrap_for(&batch, &b), &b.signing.public(), None, false);
     assert!(refused(&payload, &a, &b).contains("not on the chain with the signing key it sent"));
 }
 
@@ -147,7 +147,7 @@ fn r_e2e_3_a_generation_that_is_not_the_chains_is_refused() {
     let b = Device::new("b-macbook");
     let (next, all, batch) = a.add(&b, &a.device);
     for generation in [next.generation() - 1, next.generation() + 1] {
-        let payload = seal(&all, &a.keys, generation, &wrap_for(&batch, &b), &a.device.signing.public());
+        let payload = seal(&all, &a.keys, generation, &wrap_for(&batch, &b), &a.device.signing.public(), None, false);
         assert!(refused(&payload, &a, &b).contains("not the generation the chain leaves current"));
     }
 }
@@ -157,7 +157,7 @@ fn r_e2e_3_a_wrap_for_another_device_is_refused() {
     let a = a();
     let b = Device::new("b-macbook");
     let (next, all, _) = a.add(&b, &a.device);
-    let payload = seal(&all, &a.keys, next.generation(), &a.own_wrap, &a.device.signing.public());
+    let payload = seal(&all, &a.keys, next.generation(), &a.own_wrap, &a.device.signing.public(), None, false);
     assert!(refused(&payload, &a, &b).contains("wrapped for another device"));
 }
 
@@ -166,7 +166,7 @@ fn r_e2e_3_a_version_2_payload_is_refused() {
     let a = a();
     let b = Device::new("b-macbook");
     let (next, all, batch) = a.add(&b, &a.device);
-    let payload = seal(&all, &a.keys, next.generation(), &wrap_for(&batch, &b), &a.device.signing.public());
+    let payload = seal(&all, &a.keys, next.generation(), &wrap_for(&batch, &b), &a.device.signing.public(), None, false);
     let mut json: serde_json::Value = serde_json::from_slice(&payload).unwrap();
     json["v"] = 2.into();
     assert_eq!(refused(&serde_json::to_vec(&json).unwrap(), &a, &b), "the reply is from a newer gruntas");
@@ -192,7 +192,7 @@ fn bc02_a_payload_adding_a_browser_checks_only_as_a_browser() {
     let me = NewDevice { kind: Kind::Browser, os: "Linux".into(), ..b.me() };
     let (next, batch) = a.chain.batch(a.keys.newest(), vec![Change::Add(as_browser(&b))], a.device.key.id(), &a.device.signing, TIME).unwrap();
     let all = [a.entries.clone(), batch.entries.clone()].concat();
-    let payload = seal(&all, &a.keys, next.generation(), &wrap_for(&batch, &b), &a.device.signing.public());
+    let payload = seal(&all, &a.keys, next.generation(), &wrap_for(&batch, &b), &a.device.signing.public(), None, false);
     let checked = check(&payload, a.device.key.id(), &me, &b.key).unwrap();
     assert_eq!(checked.chain.devices().iter().find(|d| d.id() == b.key.id()).unwrap().kind, Kind::Browser);
     // The same reply, for a device that bound itself as a machine.
@@ -210,12 +210,12 @@ fn b06_a_payload_names_the_account_for_the_browser_to_show() {
     let b = Device::new("b-macbook");
     let (next, all, batch) = a.add(&b, &a.device);
     let named = |account: Option<&str>| {
-        let payload = seal_naming(&all, &a.keys, next.generation(), &wrap_for(&batch, &b), &a.device.signing.public(), account);
+        let payload = seal(&all, &a.keys, next.generation(), &wrap_for(&batch, &b), &a.device.signing.public(), account, false);
         check(&payload, a.device.key.id(), &b.me(), &b.key).unwrap().account
     };
     assert_eq!(named(Some("ada@example.com")).as_deref(), Some("ada@example.com"));
     assert_eq!(named(None), None);
-    let plain = seal(&all, &a.keys, next.generation(), &wrap_for(&batch, &b), &a.device.signing.public());
+    let plain = seal(&all, &a.keys, next.generation(), &wrap_for(&batch, &b), &a.device.signing.public(), None, false);
     assert!(!String::from_utf8_lossy(&plain).contains("account"), "a payload without one is the old format");
     assert_eq!(check(&plain, a.device.key.id(), &b.me(), &b.key).unwrap().account, None);
     assert_eq!(named(Some("a.b+c@sub.example.co")).as_deref(), Some("a.b+c@sub.example.co"));

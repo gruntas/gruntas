@@ -7,20 +7,20 @@
 // reads, claims and pairs on the person's session, with a custom header.
 //
 // The logic is `add.ts`; this file draws it. An unpaired browser goes to
-// the one seam (`seam.ts`).
+// the one seam (`seam.ts`) for a first machine, or is restored from the
+// person's synced passkey here (`AddPage.restore`, D11).
 
 import type { Reply } from "gruntas-protocol";
 import { connectWorker } from "../frame/worker.ts";
-import { unlockKey } from "../passkey/passkey";
+import { restorePasskey, unlockKey, createPasskey } from "../passkey/passkey";
 import { approvalSeedFromPasskey, approvalSeedFromPrf } from "../approval/approval.ts";
-import { createPasskey } from "../passkey/passkey";
-import { approvalSeedOf, deviceName } from "../pair/pair.ts";
+import { approvalSeedOf, deviceName, publishRestoreBlob } from "../pair/pair.ts";
 import { Store } from "../worker/store";
 import { registryOrigin } from "../worker/registry.ts";
 import { BROWSER_KEY, emailShaped, remember, remembered } from "../assistant/person.ts";
 import { AddPage, ARM_MS, copy, readFragment, type View } from "./add.ts";
 import { unpaired } from "./seam.ts";
-import { FirstMachine, firstCopy, forget, waiting as keptForSignIn, type FirstDeps, type FirstView, type PairingPort } from "./first.ts";
+import { FirstMachine, firstCopy, forget, restoreNote, waiting as keptForSignIn, type FirstDeps, type FirstView, type PairingPort } from "./first.ts";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const title = $("title");
@@ -128,7 +128,21 @@ const claimedRoutes = (): string[] => {
   }
 };
 const claimed = { has: (route: string) => claimedRoutes().includes(route), add: (route: string) => sessionStorage.setItem(CLAIMED, JSON.stringify([...claimedRoutes(), route].slice(-8))) };
-const page = new AddPage({ call, api: registryOrigin(), userId: person?.userId ?? null, account: person?.account ?? null, approval: person?.approval === true, fingerprint: person?.fingerprint ?? null, claimed, stepUp, show, clearFragment: () => history.replaceState(null, "", location.pathname + location.search) });
+const page = new AddPage({
+  call,
+  api: registryOrigin(),
+  userId: person?.userId ?? null,
+  account: person?.account ?? null,
+  approval: person?.approval === true,
+  fingerprint: person?.fingerprint ?? null,
+  restore: person?.restore === true,
+  claimed,
+  stepUp,
+  restorePasskey,
+  remember: (p) => remember({ userId: p.userId, fingerprint: null, account: p.account, approval: true, restore: p.restore }, localStorage, BROWSER_KEY),
+  show,
+  clearFragment: () => history.replaceState(null, "", location.pathname + location.search),
+});
 
 addButton.addEventListener("click", () => {
   if (firstFlow) {
@@ -150,16 +164,17 @@ unlockButton.addEventListener("click", async () => {
 // A first machine's sign-in (B08): this tab's session storage, and the
 // registry's fixed addresses, from the key origin's own.
 const first: FirstDeps = { storage: sessionStorage, location, api: registryOrigin(), go: (url) => location.assign(url) };
-for (const [button, way] of [[firstButton, "firstMachine"], [restoreButton, "restore"]] as const) {
-  button.addEventListener("click", async () => {
-    const fragment = readFragment(location.hash);
-    if (fragment) {
-      // Out of the address bar before the page leaves: kept in this tab alone.
-      if (way === "firstMachine") history.replaceState(null, "", location.pathname + location.search);
-      message.textContent = await unpaired[way]({ fragment, first });
-    }
-  });
-}
+firstButton.addEventListener("click", async () => {
+  const fragment = readFragment(location.hash);
+  if (fragment) {
+    // Out of the address bar before the page leaves: kept in this tab alone.
+    history.replaceState(null, "", location.pathname + location.search);
+    message.textContent = await unpaired.firstMachine({ fragment, first });
+  }
+});
+restoreButton.addEventListener("click", () => void page.restore(location.hash));
+// A restore's seed waits for the click in this page only while it is open.
+addEventListener("pagehide", () => page.abandon());
 
 /** The worker's pairing port, for a first machine's browser: this page relays its pairing while one runs (`pairRelay`). */
 function pairingPort(): PairingPort {
@@ -240,9 +255,19 @@ if (location.hash === "" && keptForSignIn(first)) {
         if (prf && prf.byteLength > 0) prf.fill(0);
       }
     },
-    paired(userId, account) {
-      remember({ userId, fingerprint: null, account: emailShaped(account) ? account : null, approval: true }, localStorage, BROWSER_KEY);
+    async paired(userId, { account, restore }) {
+      // And whether it keeps a restore blob, which each add then seals again (D11).
+      remember({ userId, fingerprint: null, account: emailShaped(account) ? account : null, approval: true, restore: restore === "sealed" }, localStorage, BROWSER_KEY);
       void navigator.storage?.persist?.().catch(() => false);
+      if (restore !== "sealed") return restoreNote(restore, "none");
+      // The blob the pairing sealed, kept as /pair keeps it: the worker's signed PUT, on no cookie.
+      const api = registryOrigin();
+      const outcome = await publishRestoreBlob({
+        sign: () => relay.call("restorePublish") as never,
+        send: (r) => fetch(api + r.target, { method: r.method, headers: { ...r.headers, "content-type": "application/json" }, body: r.body ?? undefined, credentials: "omit", cache: "no-store", referrerPolicy: "no-referrer" }),
+        wait: (ms) => new Promise((done) => setTimeout(done, ms)),
+      }).catch(() => "failed" as const);
+      return restoreNote(restore, outcome);
     },
   }));
   passkeyButton.addEventListener("click", () => void flow.usePasskey());

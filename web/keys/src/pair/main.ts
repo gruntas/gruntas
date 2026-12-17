@@ -1,5 +1,6 @@
 // The pairing page (`/pair`): a top-level key-origin tab, device B in the
-// pairing (D2). It makes no network request and has no opener; the person
+// pairing (D2). It has no opener, and makes one network request: once
+// paired, the PUT of this browser's restore blob (below); the person
 // types the code here, never in the dashboard. It creates the passkey, and
 // hands the code and the passkey to the SharedWorker, which pairs by way of
 // the key frame and the dashboard (`worker/pairing.ts`).
@@ -20,11 +21,18 @@
 // browser pins. Only that key ever approves a new machine from here. The
 // module carries it only to a machine that says it reads one (its SPAKE2
 // message); a machine on an older CLI pairs this browser without it.
+//
+// The same seed seals this browser's restore blob (the onboarding-link spec,
+// D11): once paired, the page sends the worker's signed PUT of it, so a
+// fresh browser with the synced passkey can be this one again; under lock
+// mode the pairing machine says so, the module seals none, and nothing is
+// sent.
 
 import type { PairingPageEvent, Reply } from "gruntas-protocol";
 import { createPasskey } from "../passkey/passkey";
 import { connectWorker } from "../frame/worker.ts";
-import { ApprovalUnfinished, approvalSeedOf, cannotPair, watch, deviceName, fromFragment, normalizeCode } from "./pair.ts";
+import { ApprovalUnfinished, approvalSeedOf, cannotPair, watch, deviceName, fromFragment, normalizeCode, pairedMessage, publishRestoreBlob, type RestoreBlob } from "./pair.ts";
+import { registryOrigin } from "../worker/registry.ts";
 import { BROWSER_KEY, remember } from "../assistant/person.ts";
 import { approvalSeedFromPasskey, approvalSeedFromPrf } from "../approval/approval.ts";
 
@@ -124,11 +132,31 @@ function heard(e: PairingPageEvent): void {
     // Whose browser it is, for the inbox at /inbox (TG10): not a secret.
     // And the account it joined, as the machine named it inside the pairing:
     // what /add asks to add a machine to (R-ONB2-13).
-    if (link) remember({ userId: link.userId, fingerprint: null, account: typeof e.account === "string" ? e.account : null, approval: e.approval === true }, localStorage, BROWSER_KEY);
-    message.textContent = "This browser is paired. You can close this tab.";
+    // And whether it keeps a restore blob, which each add then seals again (D11).
+    if (link) remember({ userId: link.userId, fingerprint: null, account: typeof e.account === "string" ? e.account : null, approval: e.approval === true, restore: e.restore === "sealed" }, localStorage, BROWSER_KEY);
+    message.textContent = e.restore === "sealed" ? "This browser is paired. Saving what your passkey restores it from…" : pairedMessage(e.restore, "none");
     form.hidden = true;
     void navigator.storage?.persist?.().catch(() => false);
+    if (e.restore === "sealed") void publish(e.restore);
   }
+}
+
+/** The restore blob kept (D11), and the page says how it went. */
+/** Whether this tab's passkey can be found without its id (`credProps.rk`), as its creation said; null: unsaid. */
+let discoverable: boolean | null = null;
+
+async function publish(restore: RestoreBlob): Promise<void> {
+  const api = registryOrigin();
+  const outcome = await publishRestoreBlob({
+    async sign() {
+      const r = await ask({ op: "restorePublish" });
+      if (!r.ok) throw new Error(r.error.message);
+      return r.result as never;
+    },
+    send: (r) => fetch(api + r.target, { method: r.method, headers: { ...r.headers, "content-type": "application/json" }, body: r.body ?? undefined, credentials: "omit", cache: "no-store", referrerPolicy: "no-referrer" }),
+    wait: (ms) => new Promise((done) => setTimeout(done, ms)),
+  }).catch(() => "failed" as const);
+  message.textContent = pairedMessage(restore, outcome, discoverable);
 }
 
 function idle(): void {
@@ -152,6 +180,7 @@ form.addEventListener("submit", async (event) => {
   try {
     message.textContent = "Creating this browser's passkey…";
     const passkey = await createPasskey(me.name);
+    discoverable = passkey.discoverable;
     approvalPrf = passkey.approvalPrf;
     if (cancelled) return;
     connect();
