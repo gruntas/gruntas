@@ -93,6 +93,9 @@ pub struct Pairing {
     /// The Telegram devices' names A's list already holds, for the Mini App
     /// to name itself apart from them (a re-pair, before the old is removed).
     pub telegram_names: Vec<String>,
+    /// The add link's route it was opened for (B03): B, keyless, steps it
+    /// by that request's mailbox slug (`mailbox_step`), never by a key.
+    pub link: Option<String>,
     /// The Mini App's approval key, as it published it, signed by its new
     /// device key: written once, after the acknowledgement, for A to pin.
     pub approval_key: Option<Vec<u8>>,
@@ -165,6 +168,7 @@ pub fn open(app: &App, req: &mut Req) -> Resp {
     let mut run = || -> Result<Resp, Resp> {
         let body = read_body(req)?;
         let (telegram_session, telegram_names) = session_of(&body)?;
+        let link = link_of(&body)?;
         let mut s = app.lock();
         let now = s.now();
         let who = caller_of(&s.sync, req)?;
@@ -183,6 +187,16 @@ pub fn open(app: &App, req: &mut Req) -> Resp {
         if telegram_session.is_some() && s.sync.pairings.values().any(|p| p.telegram_session == telegram_session) {
             return Err(error(409, "pairing_session_taken", "that pairing session's id is taken — run `gruntas telegram` again", None));
         }
+        // An add link's pairing: opened by the machine whose claim the
+        // request keeps, once.
+        if let Some(route) = &link {
+            if listed.kind != "device" || !crate::pairing_links::claimed_by(&s.sync, route, &who.person, &device) {
+                return Err(not_found());
+            }
+            if s.sync.pairings.values().any(|p| p.link.as_ref() == Some(route)) {
+                return Err(error(409, "pairing_session_taken", "a pairing was already opened for this add link", None));
+            }
+        }
         if s.sync.pairings.values().any(|p| p.person == who.person && p.live()) {
             return Err(error(409, "pairing_open", "a pairing is already open for your account — finish it, or run `gruntas machines add` again after it lapses (10 minutes)", None));
         }
@@ -200,6 +214,7 @@ pub fn open(app: &App, req: &mut Req) -> Resp {
             joiner_key: None,
             telegram_session,
             telegram_names,
+            link,
             approval_key: None,
             expires_at: now + LIFETIME,
             order: s.sync.seq + 1,
@@ -242,7 +257,7 @@ fn find_open(app: &App, req: &Req) -> Resp {
         let s = app.lock();
         let now = s.now();
         let who = caller_of(&s.sync, req)?;
-        let found = s.sync.pairings.values().find(|p| p.person == who.person && p.state == State::Open && p.joiner_message.is_none() && p.expires_at > now);
+        let found = s.sync.pairings.values().find(|p| p.person == who.person && p.link.is_none() && p.state == State::Open && p.joiner_message.is_none() && p.expires_at > now);
         found.map(|p| Resp::json(200, &serialize(p))).ok_or_else(|| {
             error(404, "no_pairing", "none of your devices has a pairing open — run `gruntas machines add` on one of them first", None)
         })
@@ -421,6 +436,76 @@ fn session_of(body: &[u8]) -> Result<(Option<String>, Vec<String>), Resp> {
         Some(_) => return Err(crate::errors::invalid("telegram_names", "must be at most 16 names")),
     };
     Ok((session, names))
+}
+
+/// `pairing[link]` from A's open: an add link's route, when there is one.
+fn link_of(body: &[u8]) -> Result<Option<String>, Resp> {
+    let v = crate::json::parse(body).ok_or_else(crate::errors::bad_request)?;
+    match v.get("pairing").and_then(|p| p.value.get("link")).map(|m| &m.value) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Str(r)) if gruntas_client::add_link::Route::parse(r).is_some() => Ok(Some(r.clone())),
+        Some(_) => Err(crate::errors::invalid("link", "must be an add link's route")),
+    }
+}
+
+/// The live pairing opened for the add link whose mailbox is `slug`.
+fn by_mailbox<'a>(s: &'a mut crate::sync::SyncStore, slug: &str) -> Result<&'a mut Pairing, Resp> {
+    let route = crate::pairing_links::route_of_mailbox(s, slug).ok_or_else(not_found)?;
+    s.pairings.values_mut().find(|p| p.link.as_deref() == Some(route.as_str())).ok_or_else(|| error(404, "no_pairing", "none of your machines has opened this add link's pairing yet", None))
+}
+
+/// GET /v1/pairing_mailboxes/:mailbox/pairing (B03): B's read of the
+/// pairing the claiming machine opened for its request, keyless; the slug
+/// is its capability.
+pub fn mailbox_show(app: &App, req: &Req, slug: &str) -> Resp {
+    let run = || -> Result<Resp, Resp> {
+        let mut s = app.lock();
+        let now = s.now();
+        if crate::pairing_links::route_of_mailbox(&s.sync, slug).is_none() {
+            burst(&mut s.sync, &format!("ip:{}", req.remote), "pairing_mailbox_misses", now)?;
+            return Err(not_found());
+        }
+        let p = by_mailbox(&mut s.sync, slug)?;
+        if p.gone(now) {
+            p.state = State::Dead;
+            return Err(gone(&p.slug));
+        }
+        // The person the pairing binds, which B's SPAKE2 identities name.
+        let Json::Obj(mut fields) = serialize(p) else { unreachable!("a pairing serializes to an object") };
+        fields.push(("user_id".into(), Json::str(&p.person)));
+        Ok(Resp::json(200, &Json::Obj(fields)))
+    };
+    run().unwrap_or_else(|r| r)
+}
+
+/// PUT /v1/pairing_mailboxes/:mailbox/pairing/:step (B03): B's steps,
+/// keyless, in turn as any joiner's; or `end`, its failure.
+pub fn mailbox_step(app: &App, req: &mut Req, slug: &str, step: &str) -> Resp {
+    let mut run = || -> Result<Resp, Resp> {
+        let (field, max) = match step {
+            "join" => ("joiner_message", MAX_MESSAGE_BYTES),
+            "confirmation" => ("joiner_confirmation", MAX_CONFIRMATION_BYTES),
+            "acknowledgement" => ("joiner_ack", MAX_ACK_BYTES),
+            "end" => ("", 0),
+            _ => return Err(not_found()),
+        };
+        let body = if step == "end" { Vec::new() } else { read_body(req)? };
+        let mut s = app.lock();
+        let now = s.now();
+        let p = by_mailbox(&mut s.sync, slug)?;
+        if step == "end" {
+            if p.gone(now) || p.state == State::Done {
+                return Err(gone(&p.slug));
+            }
+            p.state = State::Dead;
+            return Ok(Resp::empty(204));
+        }
+        let bytes = blob(&body, field, max)?;
+        let joiner = format!("mailbox:{slug}");
+        let from_side = field == "joiner_message" || p.joiner_key.as_deref() == Some(joiner.as_str());
+        advance(p, now, from_side, field, bytes, &joiner)
+    };
+    run().unwrap_or_else(|r| r)
 }
 
 fn session_shaped(s: &str) -> bool {

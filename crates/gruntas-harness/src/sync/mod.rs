@@ -30,6 +30,7 @@ pub mod history;
 pub mod host;
 pub mod hosts;
 pub mod introduce;
+pub mod add_link;
 pub mod join_requests;
 pub mod backlog;
 pub mod release;

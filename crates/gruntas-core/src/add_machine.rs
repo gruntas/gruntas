@@ -87,6 +87,14 @@
 //! replays records cannot turn a lock off on a machine that has seen it; a
 //! machine never handed it is not locked, which a withholding registry can
 //! choose.
+//!
+//! **The record** (`Record`, `approver_pins`). The pins and lock-mode
+//! records travel to every machine in a person record of their own,
+//! sealed to the person and signed by its writer. Each entry is signed by
+//! the machine whose word it is, so the record's writer vouches for
+//! nothing: a reader takes from it only what verifies on its own list
+//! (`Record::verified`), and keeps what it took, so a registry that rolls
+//! the record back or withholds it takes away nothing a machine has seen.
 
 use crate::approval::{self, framed, hash32, Approval, ApprovalKey, ApprovalKeys, Listed};
 use crate::device_chain::{Chain, Kind};
@@ -314,6 +322,65 @@ impl Pins<'_> {
                     })
             })
             .collect()
+    }
+}
+
+impl Pin {
+    /// Whether a machine on `chain` now signed this pin, for a browser on it.
+    pub fn verifies(&self, person: &str, chain: &Chain) -> bool {
+        let (Some(device), Some(fp)) = (id(&self.device), e2e::unhex(&self.fingerprint).filter(|f| f.len() == 16 && e2e::hex(f) == self.fingerprint)) else { return false };
+        chain.devices().iter().any(|d| d.id() == device && d.kind == Kind::Browser) && signed_by_machine(chain, &self.machine, &self.signature, |m| pin_message(person, m, &device, &fp))
+    }
+}
+
+// ------------------------------------------------------------- the record
+
+/// The most pins, and the most lock-mode records, the record carries.
+pub const MAX_RECORD_ENTRIES: usize = 256;
+
+/// The approver pins and lock-mode records, as they travel to every
+/// machine (`RecordKind::ApproverPins`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Record {
+    #[serde(default)]
+    pub pins: Vec<Pin>,
+    #[serde(default)]
+    pub locks: Vec<LockMode>,
+}
+
+impl Record {
+    /// What of it verifies on `chain` for `person`: pins by a machine on it
+    /// for a browser on it, and lock-mode records by a machine on it.
+    pub fn verified(&self, person: &str, chain: &Chain) -> Record {
+        Record { pins: self.pins.iter().filter(|p| p.verifies(person, chain)).cloned().collect(), locks: self.locks.iter().filter(|l| l.verifies(person, chain)).cloned().collect() }
+    }
+
+    /// `other`'s entries this lacks, added. Whether any was.
+    pub fn merge(&mut self, other: &Record) -> bool {
+        let before = (self.pins.len(), self.locks.len());
+        for p in &other.pins {
+            if !self.pins.contains(p) {
+                self.pins.push(p.clone());
+            }
+        }
+        for l in &other.locks {
+            if !self.locks.contains(l) {
+                self.locks.push(l.clone());
+            }
+        }
+        (self.pins.len(), self.locks.len()) != before
+    }
+}
+
+impl crate::assistant::Body for Record {
+    const KIND: crate::assistant::RecordKind = crate::assistant::RecordKind::ApproverPins;
+    fn check(&self) -> Result<(), crate::lists::Refusal> {
+        use crate::lists::Refusal;
+        if self.pins.len() > MAX_RECORD_ENTRIES || self.locks.len() > MAX_RECORD_ENTRIES {
+            return Err(Refusal::Cap { what: format!("the approver pins ({}) or lock records ({})", self.pins.len(), self.locks.len()), most: MAX_RECORD_ENTRIES });
+        }
+        Ok(())
     }
 }
 

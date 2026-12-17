@@ -1,0 +1,3 @@
+! studio joined · approved in Safari on laptop
+→ Not you? Remove it:
+    gruntas machines remove studio

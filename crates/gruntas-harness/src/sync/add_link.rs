@@ -1,0 +1,431 @@
+//! A machine adds the new one when an approval arrives (the onboarding-link
+//! spec, D7 steps 4–6, D9, D10; R-ONB2-12, R-ONB2-19). The person approved
+//! the new machine (B) in a browser, whose approval key signed an
+//! `AddMachine` act; the browser sealed the act, its approval and B's code
+//! to each of the person's machines as an `addMachine` order, a host
+//! command of its own seal (`add_machine::Order`). Each machine's presence
+//! refresh carries it here (`Introductions::deliver_orders`).
+//!
+//! **Judged, then remembered.** The order is opened against the list as it
+//! is now, and judged by D9's rule (`add_machine::accept`): the approval
+//! keys the person published (held to the highest revision this machine
+//! took, so a rolled-back record is refused), the pins every machine signed
+//! (the `approver_pins` record, `add_machine::Record`) and this machine's
+//! own terminal pins, its `remote` setting, and lock mode as this machine
+//! holds it (`add_machine::Locks`, kept on disk). A machine whose `remote`
+//! is off, or under lock mode, refuses, and another takes it. The request
+//! it took is written to disk (`FILE`) before anything is sent, and a file
+//! that does not read refuses every add, so neither a replayed order nor a
+//! restart gives anyone a second pairing against B's code here.
+//!
+//! **Claimed.** Each machine that took the order signs a claim on the act
+//! (`add_machine::Claim`); the registry keeps the first and answers it to
+//! every claimer. A machine goes on only under its own valid claim, so of
+//! the person's online machines one adds B; a registry that hands each its
+//! own claim gets two pairings against one code, of which B answers one.
+//!
+//! **Paired and signed on.** The claiming machine opens the pairing for the
+//! request (B steps it, keyless, by its mailbox) and runs today's SPAKE2
+//! pairing as A with B's code (`PairA::with_code`), which fails unless the
+//! keys, name and OS B's MAC covers are the act's. Then B is signed on
+//! under its final name (`introduce::sign_on`, the `-2`, `-3` rule), the
+//! entry posted, and B's keyless sign-in approved (OC01) for B's device
+//! alone, so a sign-in the registry swapped in is collectable by nobody but
+//! B. The add is announced (`joins::announce`, `How::Link`, by the browser
+//! that approved it), and every other machine toasts it (`joins`).
+//!
+//! **Pins travel.** A pin a machine signs (`add_machine::pin`) is published
+//! into the `approver_pins` record (`publish`) and read by every machine,
+//! which keeps what verifies on its own list: a registry that withholds or
+//! rolls the record back takes away nothing a machine has read.
+
+use super::introduce::{a_step, now, post_add, sign_on, Introductions, Introducer, Stopped};
+use super::records::Registry;
+use gruntas_api::sync::{DeliveredCommand, PairingStep};
+use gruntas_client::add_machine::{AddMachine, Claim, Locks, Machine, Order, Pins, Record, Refusal, Seen};
+use gruntas_client::approval::ApprovalKeys;
+use gruntas_client::assistant::{open_record, seal_record, Fetched, OpenRecord, PutError, RecordKind, RecordStore};
+use gruntas_client::device_chain::{Chain, Kind};
+use gruntas_client::e2e::{DeviceId, SigningKey};
+use gruntas_client::pairing::PairA;
+use gruntas_client::pairing_join::Field;
+use gruntas_client::store::joined::{By, How};
+use gruntas_client::user_key::UserKeys;
+use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Instant;
+
+/// The file in gruntas's home what this machine took of adds is kept in.
+pub const FILE: &str = "add-machine.json";
+
+/// How many order ids taken up are remembered in memory; the requests
+/// taken are remembered on disk (`Seen`).
+const KEEP: usize = 256;
+
+/// Where an add reads this machine's settings and keeps what it took.
+#[derive(Clone)]
+pub struct Adding {
+    /// The sessions directory, whose config holds `remote` and the terminal
+    /// pins (`super::remote`).
+    pub sessions: PathBuf,
+    /// gruntas's home, where `FILE` is kept.
+    pub home: PathBuf,
+}
+
+/// What this machine kept of adds by link, across restarts: the requests
+/// it took, lock mode as it holds it, the highest revision of the approval
+/// keys it took, and the pins and lock records it read.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Kept {
+    #[serde(default)]
+    pub seen: Seen,
+    #[serde(default)]
+    pub locks: Locks,
+    #[serde(default)]
+    pub approval_keys: u64,
+    #[serde(default)]
+    pub record: Record,
+}
+
+impl Kept {
+    /// What is kept under `home`; none yet is the default. A file that
+    /// does not read is an error: an add is refused rather than taken
+    /// without the requests already taken.
+    pub fn read(home: &Path) -> Result<Kept, String> {
+        match std::fs::read(home.join(FILE)) {
+            Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("{FILE} does not read ({e}), so no add by link is taken here until it is removed")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Kept::default()),
+            Err(e) => Err(format!("{FILE} could not be read: {e}")),
+        }
+    }
+
+    /// Written and synced to disk.
+    pub fn write(&self, home: &Path) -> Result<(), String> {
+        let bytes = serde_json::to_vec(self).map_err(|e| e.to_string())?;
+        crate::daemon::registry::write_private_synced(home, FILE, &bytes).map_err(|e| format!("{FILE} could not be written: {e}"))
+    }
+}
+
+/// The adds by link this host took up, in memory.
+#[derive(Default)]
+pub struct Adds {
+    /// Order ids taken up, oldest first.
+    handled: VecDeque<String>,
+    busy: bool,
+    /// How each order taken up ended, oldest first: its id and a code.
+    outcomes: VecDeque<(String, String)>,
+}
+
+/// How one order ended.
+#[derive(Debug)]
+enum Outcome {
+    /// B was added, under this name.
+    Added(String),
+    /// D9's rule refused it here.
+    Refused(Refusal),
+    /// Another machine's claim was kept: it adds B.
+    Elsewhere,
+    /// It went wrong after the request was taken.
+    Failed(String),
+    /// It could not be judged yet (the list, the records or the account
+    /// could not be read): delivered again, it is tried again.
+    Retry(String),
+}
+
+impl Outcome {
+    fn code(&self) -> String {
+        match self {
+            Outcome::Added(_) => "added".into(),
+            Outcome::Refused(r) => r.code().into(),
+            Outcome::Elsewhere => "elsewhere".into(),
+            Outcome::Failed(_) => "failed".into(),
+            Outcome::Retry(_) => "retry".into(),
+        }
+    }
+}
+
+/// Whether a delivered command is an add's order: from a browser on
+/// `chain`, and opening as one to `me`. Only these go to
+/// `Introductions::deliver_orders`.
+pub fn is_order(d: &DeliveredCommand, me: &DeviceId, keys: &UserKeys, chain: &Chain) -> bool {
+    let Some(from) = DeviceId::parse(&d.from) else { return false };
+    d.workspace.is_empty() && chain.devices().iter().any(|x| x.id() == from && x.kind == Kind::Browser) && Order::open(&d.sealed, &d.id.to_ascii_lowercase(), &from, me, keys, chain).is_ok()
+}
+
+impl Introductions {
+    /// The orders a presence refresh carried, each judged and, when taken
+    /// and claimed here, run on a thread of their own, one at a time.
+    pub fn deliver_orders(self: &Arc<Self>, orders: Vec<DeliveredCommand>, at: Adding) {
+        let fresh: Vec<DeliveredCommand> = {
+            let mut a = self.adds_lock();
+            if a.busy {
+                return;
+            }
+            let fresh: Vec<DeliveredCommand> = orders.into_iter().filter(|d| !a.handled.contains(&d.id.to_ascii_lowercase())).collect();
+            if fresh.is_empty() {
+                return;
+            }
+            a.busy = true;
+            fresh
+        };
+        let this = self.clone();
+        let spawned = std::thread::Builder::new().name("gruntas-add-link".into()).spawn(move || {
+            for d in &fresh {
+                let id = d.id.to_ascii_lowercase();
+                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| this.add(d, &at))).unwrap_or_else(|_| Outcome::Failed("the add panicked".into()));
+                match &outcome {
+                    Outcome::Added(name) => eprintln!("gruntas: added {name} by a link you approved"),
+                    Outcome::Refused(r) => eprintln!("gruntas: an add by link was not taken here: {r}"),
+                    Outcome::Elsewhere => {}
+                    Outcome::Failed(why) | Outcome::Retry(why) => eprintln!("gruntas: an add by link did not complete here: {why}"),
+                }
+                let mut a = this.adds_lock();
+                if !matches!(outcome, Outcome::Retry(_)) {
+                    a.handled.push_back(id.clone());
+                    while a.handled.len() > KEEP {
+                        a.handled.pop_front();
+                    }
+                }
+                a.outcomes.push_back((id, outcome.code()));
+                while a.outcomes.len() > KEEP {
+                    a.outcomes.pop_front();
+                }
+            }
+            this.adds_lock().busy = false;
+        });
+        if spawned.is_err() {
+            self.adds_lock().busy = false;
+        }
+    }
+
+    /// How each order taken up ended, oldest first: its id and `added`,
+    /// `elsewhere`, `failed`, `retry`, or the refusal's code.
+    pub fn add_outcomes(&self) -> Vec<(String, String)> {
+        self.adds_lock().outcomes.iter().cloned().collect()
+    }
+
+    fn adds_lock(&self) -> std::sync::MutexGuard<'_, Adds> {
+        self.adds.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// One order, from its seal to B signed on and announced.
+    fn add(&self, d: &DeliveredCommand, at: &Adding) -> Outcome {
+        let i = match (self.build)() {
+            Ok(i) => i,
+            Err((code, message)) => return Outcome::Retry(format!("{message} ({code})")),
+        };
+        let id = d.id.to_ascii_lowercase();
+        let Some(from) = DeviceId::parse(&d.from) else { return Outcome::Failed("the order names no sender".into()) };
+        // Opened against the list as it is now: a browser removed since, or
+        // a user key rotated since, opens nothing.
+        let opened = match Order::open(&d.sealed, &id, &from, &i.device, &i.keys, &i.chain) {
+            Ok(o) => o,
+            Err(e) => return Outcome::Failed(format!("the order does not open: {e}")),
+        };
+        let person = match i.api.user_id() {
+            Ok(p) => p,
+            Err(e) => return Outcome::Retry(super::announce::words(&e)),
+        };
+        let mut kept = match Kept::read(&at.home) {
+            Ok(k) => k,
+            Err(e) => return Outcome::Failed(e),
+        };
+        let keys = match approval_keys(&i, &person, &mut kept) {
+            Ok(k) => k,
+            Err(e) => return Outcome::Retry(e),
+        };
+        match read_record(&i.api, &person, &i.keys, &i.chain) {
+            Ok(r) => {
+                kept.record.merge(&r.verified(&person, &i.chain));
+            }
+            Err(e) => return Outcome::Retry(e),
+        }
+        let record = kept.record.verified(&person, &i.chain);
+        kept.locks.take(&person, &i.chain, &record.locks);
+        let terminal = super::remote::pins(&at.sessions);
+        let m = Machine { person: &person, chain: &i.chain, keys: &keys, pins: Pins { signed: &record.pins, terminal: &terminal }, remote: super::remote::level(&at.sessions), locked: kept.locks.on(), now: jiff::Timestamp::now() };
+        let act = opened.act().clone();
+        let judged = opened.accept(&m, &mut kept.seen);
+        // Written whatever came of it, so lock mode taken outlives a
+        // restart; and before anything is sent when it was taken.
+        let written = kept.write(&at.home);
+        let taken = match judged {
+            Ok(t) => t,
+            Err(r) => return Outcome::Refused(r),
+        };
+        if let Err(e) = written {
+            return Outcome::Failed(e);
+        }
+        if !self.claimed(&i, &act) {
+            return Outcome::Elsewhere;
+        }
+        let link = match i.api.pairing_link(&act.request) {
+            Ok(l) => l,
+            Err(e) => return Outcome::Failed(format!("the request could not be read: {}", super::announce::words(&e))),
+        };
+        let pairing = match self.open_pairing(&i, &act.request) {
+            Ok(p) => p,
+            Err(e) => return Outcome::Failed(e),
+        };
+        let a = match PairA::with_code(person.clone(), i.device, taken.code, taken.expect) {
+            Ok(a) => a,
+            Err(e) => return Outcome::Failed(e.0),
+        };
+        let sealed = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.pair(&i, &pairing.id, a))).unwrap_or_else(|_| Err(Stopped::Quiet("the pairing panicked".into()))) {
+            Ok(s) => s,
+            Err(Stopped::Quiet(why) | Stopped::Said(why)) => {
+                let _ = i.api.end_pairing();
+                return Outcome::Failed(why);
+            }
+        };
+        // The reply went out with the user key in it: from here the entry
+        // is posted whatever B does, so a machine that may hold the key is
+        // listed, as a code's add does.
+        let acked = self.wait_for(&i.api, &pairing.id, Field::JoinerAck).and_then(|ack| sealed.await_ack.receive_ack(&ack).map_err(|_| "the new machine's acknowledgement did not check".to_string()));
+        if acked.is_err() {
+            let _ = i.api.end_pairing();
+        }
+        if let Err(e) = post_add(&i.api, &sealed.batch) {
+            return Outcome::Failed(format!("'{}' was sent your key, but could not be listed ({}): check gruntas machines", sealed.name, e.code()));
+        }
+        if let Some(Err(e)) = i.keep.as_ref().map(|k| k(&sealed.entries)) {
+            eprintln!("gruntas: the list could not be kept after adding a machine: {e}");
+        }
+        let (b, _) = sealed.added;
+        // B's keyless sign-in, approved for B's device alone (OC01).
+        if acked.is_ok()
+            && let Err(e) = approve_sign_in(&i, &link.sign_in, b)
+        {
+            eprintln!("gruntas: '{}' was added, and its sign-in could not be approved: {e}", sealed.name);
+        }
+        if let Err(e) = super::joins::announce(&i.api, &i.keys, &i.chain, i.device, &i.signing, sealed.added, How::Link, By::Browser { device: taken.approver.device.to_string() }) {
+            eprintln!("gruntas: the new machine's announcement could not be written; your machines say it joined, how unknown: {e}");
+        }
+        match acked {
+            Ok(_) => Outcome::Added(sealed.name),
+            Err(why) => Outcome::Failed(format!("'{}' was sent your key but never confirmed it: {why}", sealed.name)),
+        }
+    }
+
+    /// Whether the claim the registry keeps for `act` is this machine's own,
+    /// once this machine's is sent.
+    fn claimed(&self, i: &Introducer, act: &AddMachine) -> bool {
+        let Ok(claim) = Claim::new(act, &i.device, &i.signing) else { return false };
+        let Ok(json) = serde_json::to_value(&claim) else { return false };
+        let kept = match i.api.claim_add_link(&act.request, &json) {
+            Ok(l) => l.machine_claim,
+            Err(e) => {
+                eprintln!("gruntas: an add by link could not be claimed here: {}", super::announce::words(&e));
+                return false;
+            }
+        };
+        kept.and_then(|v| serde_json::from_value::<Claim>(v).ok()).is_some_and(|c| c.is_mine(act, &i.device, &i.chain))
+    }
+
+    /// The pairing for the request opened, waiting while another pairing
+    /// of the person's is open, within the window.
+    fn open_pairing(&self, i: &Introducer, route: &str) -> Result<gruntas_api::sync::Pairing, String> {
+        let deadline = Instant::now() + self.timing.wait;
+        loop {
+            match i.api.open_link_pairing(route) {
+                Ok(p) => return Ok(p),
+                Err(e) if e.code() == "pairing_open" && Instant::now() < deadline => std::thread::sleep(self.timing.poll),
+                Err(e) => return Err(format!("the pairing could not be opened: {}", super::announce::words(&e))),
+            }
+        }
+    }
+
+    /// From B's hello to the reply: B's confirmation checked against the
+    /// act (`PairA::with_code`), then B signed on.
+    fn pair(&self, i: &Introducer, id: &str, a: PairA) -> Result<super::introduce::Sealed, Stopped> {
+        let quiet = |why: String| Stopped::Quiet(why);
+        let hello = self.wait_for(&i.api, id, Field::JoinerMessage).map_err(quiet)?;
+        let (await_confirm, spake) = a.receive_hello(&hello).map_err(|_| quiet("the new machine's hello did not read; nothing was added".into()))?;
+        a_step(&i.api, id, PairingStep::Answer, Field::InitiatorMessage, &spake).map_err(|e| quiet(format!("the pairing ended ({}); nothing was added", e.code())))?;
+        let confirmation = self.wait_for(&i.api, id, Field::JoinerConfirmation).map_err(quiet)?;
+        // A wrong code, or keys, a name or an OS other than the approved
+        // ones, fail here: nothing is added.
+        let confirmed = await_confirm.receive_confirm(&confirmation).map_err(|_| quiet("the machine that answered is not the one approved; nothing was added".into()))?;
+        sign_on(i, id, confirmed)
+    }
+}
+
+/// B's keyless sign-in approved for B's device, by this machine.
+fn approve_sign_in(i: &Introducer, sign_in: &str, b: DeviceId) -> Result<(), String> {
+    let workspace = i.api.verify_key().map_err(|e| super::announce::words(&e))?.workspace;
+    let expires_at = now() + gruntas_client::enrol::APPROVAL_LIFETIME;
+    let signature = gruntas_client::enrol::sign_approval(&i.signing, sign_in, b, &workspace, expires_at).map_err(|e| e.0)?;
+    i.api.approve_cli_authorization(sign_in, &b.to_string(), expires_at, &signature).map(|_| ()).map_err(|e| super::announce::words(&e))
+}
+
+/// The person's published approval keys, held to the highest revision this
+/// machine took (`kept.approval_keys`), which it raises.
+fn approval_keys(i: &Introducer, person: &str, kept: &mut Kept) -> Result<ApprovalKeys, String> {
+    let row = match Registry(&i.api).get(RecordKind::ApprovalKeys, 0) {
+        Ok(Fetched::Record(row)) => row,
+        Ok(_) if kept.approval_keys == 0 => return Ok(ApprovalKeys::default()),
+        Ok(_) => return Err("your published approval keys are withheld".into()),
+        Err(e) => return Err(format!("your published approval keys could not be read: {}", e.message)),
+    };
+    let at = OpenRecord { person, keys: &i.keys, chain: &i.chain, seen: Some(kept.approval_keys), pins: &[], epoch: 0, attributed: false, floors: gruntas_client::assistant::attributed::Floors::NONE };
+    let opened = open_record::<ApprovalKeys>(&row.sealed, &at).map_err(|e| format!("your published approval keys are refused: {e}"))?;
+    kept.approval_keys = kept.approval_keys.max(opened.revision);
+    Ok(opened.record)
+}
+
+fn open_at<'a>(person: &'a str, keys: &'a UserKeys, chain: &'a Chain) -> OpenRecord<'a> {
+    OpenRecord { person, keys, chain, seen: None, pins: &[], epoch: 0, attributed: false, floors: gruntas_client::assistant::attributed::Floors::NONE }
+}
+
+/// The `approver_pins` record as the registry serves it, and its revision:
+/// none is empty. Its entries are not yet held to the list
+/// (`Record::verified`).
+fn read_stored(api: &gruntas_api::Client, person: &str, keys: &UserKeys, chain: &Chain) -> Result<(Record, u64), String> {
+    match Registry(api).get(RecordKind::ApproverPins, 0) {
+        Ok(Fetched::Record(row)) => {
+            let opened = open_record::<Record>(&row.sealed, &open_at(person, keys, chain)).map_err(|e| format!("the approver pins are refused: {e}"))?;
+            Ok((opened.record, row.revision))
+        }
+        Ok(_) => Ok((Record::default(), 0)),
+        Err(e) => Err(format!("the approver pins could not be read: {}", e.message)),
+    }
+}
+
+/// The `approver_pins` record as the registry serves it.
+pub fn read_record(api: &gruntas_api::Client, person: &str, keys: &UserKeys, chain: &Chain) -> Result<Record, String> {
+    read_stored(api, person, keys, chain).map(|(r, _)| r)
+}
+
+/// This device's word, what `publish` writes with.
+pub struct Writer<'a> {
+    pub api: &'a gruntas_api::Client,
+    pub person: &'a str,
+    pub keys: &'a UserKeys,
+    pub chain: &'a Chain,
+    pub device: DeviceId,
+    pub signing: &'a SigningKey,
+}
+
+/// `add`'s pins and lock records published into the `approver_pins`
+/// record: merged into what it holds (less what no longer verifies on the
+/// list) and written at the next revision; read again and written once
+/// more when another write landed first.
+pub fn publish(w: &Writer<'_>, add: &Record) -> Result<(), String> {
+    for _ in 0..2 {
+        let (stored, revision) = read_stored(w.api, w.person, w.keys, w.chain)?;
+        let mut record = stored.verified(w.person, w.chain);
+        if !record.merge(add) && record == stored {
+            return Ok(());
+        }
+        let sealed = seal_record(&record, w.person, revision + 1, &w.device, w.signing, w.keys, w.chain.generation()).map_err(|e| e.to_string())?;
+        match Registry(w.api).put(RecordKind::ApproverPins, &sealed, revision + 1, revision) {
+            Ok(_) => return Ok(()),
+            Err(PutError::Conflict { .. }) => continue,
+            Err(PutError::Refused(e)) => return Err(format!("the approver pins could not be written: {}", e.message)),
+        }
+    }
+    Err("the approver pins changed twice while this one was written; run it again".into())
+}

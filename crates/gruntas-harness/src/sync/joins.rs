@@ -19,6 +19,12 @@
 //! line stays for `gruntas status` until it is seen there (`unseen`,
 //! `seen`). The first look on a machine takes the list as it is, so a
 //! machine announces only what joins after it started looking.
+//!
+//! A machine added by a link approved in a browser (the onboarding-link
+//! spec, D10, as the CLI language's D12 words it) is toasted instead as
+//! `! <name> joined · approved in <client> on <machine>`, the browser and
+//! the adding machine as the verified list names them, then `→ Not you?
+//! Remove it:` and the command alone on its line (`link_toast`).
 
 use super::records::Registry;
 use gruntas_api::state::{Kind as Wire, Put, WRITTEN};
@@ -26,7 +32,7 @@ use gruntas_api::Client;
 use gruntas_client::assistant::{Fetched, RecordKind, RecordStore};
 use gruntas_client::device_chain::{Chain, Device, Kind};
 use gruntas_client::e2e::{DeviceId, SigningKey};
-use gruntas_client::store::joined::{open_machine_added, seal_machine_added, By, How, MachineAdded};
+use gruntas_client::store::joined::{open_machine_added_by, seal_machine_added, By, How, MachineAdded};
 use gruntas_client::store::{id_key, IdKey, Kind as StoreKind, Reader, RecordId, Stored, Writer};
 use gruntas_client::user_key::UserKeys;
 use serde::{Deserialize, Serialize};
@@ -70,10 +76,39 @@ pub fn line(name: &str, added: Option<&MachineAdded>) -> String {
         None => "how unknown".to_string(),
         Some(a) => match &a.by {
             By::Agent { harness, session } => format!("{}, by {} in session {}", a.how.word(), harness_shown(harness), session_shown(session)),
-            By::Person | By::Unknown => a.how.word().to_string(),
+            By::Person | By::Unknown | By::Browser { .. } => a.how.word().to_string(),
         },
     };
     format!("{name} joined ({how}). Not you? gruntas machines remove {name}")
+}
+
+/// The toast for `name`, added by a link approved in the browser `client`
+/// by the machine `machine` (D10, CLI language D12): the answer, then the
+/// one next action with its command alone on an indented line.
+pub fn link_toast(name: &str, client: &str, machine: &str) -> String {
+    format!("! {name} joined · approved in {client} on {machine}\n→ Not you? Remove it:\n    gruntas machines remove {}", shell_word(name))
+}
+
+/// A name as a command takes it: quoted when it has a space or a quote,
+/// or starts with `-`, which a notifier or a shell would read otherwise.
+fn shell_word(name: &str) -> String {
+    if name.starts_with('-') || name.chars().any(|c| c.is_whitespace() || c == '\'' || c == '"') { format!("'{}'", name.replace('\'', "")) } else { name.to_string() }
+}
+
+/// The line for the device `d`, as its announcement, signed by `signer`,
+/// says it was added: a link's toast when it names the browser that
+/// approved it, on the list.
+fn line_for(d: &Device, added: Option<&(MachineAdded, DeviceId)>, chain: &Chain) -> String {
+    let name = super::introduce::printable(&d.name);
+    if let Some((a, signer)) = added
+        && let (How::Link, By::Browser { device }) = (a.how, &a.by)
+    {
+        let named = |id: &str| chain.devices().iter().find(|x| x.id().to_string() == *id).map(|x| super::introduce::printable(&x.name));
+        if let (Some(client), Some(machine)) = (named(device), named(&signer.to_string())) {
+            return link_toast(&name, &client, &machine);
+        }
+    }
+    line(&name, added.map(|(a, _)| a))
 }
 
 fn harness_shown(h: &str) -> &'static str {
@@ -199,12 +234,12 @@ impl Watcher {
                 let added = self.ids.as_ref().and_then(|ids| {
                     let r = self.records.get(&ids.machine_added(&d.id()).to_string())?;
                     let stored = Stored { id: RecordId::parse(&r.id)?, kind: StoreKind::MachineAdded, version: r.version, sealed: r.sealed.clone() };
-                    open_machine_added(&stored, ids, &reader, d).ok()
+                    open_machine_added_by(&stored, ids, &reader, d).ok()
                 });
                 if added.is_none() && since.elapsed() < wait {
                     continue;
                 }
-                let line = line(&super::introduce::printable(&d.name), added.as_ref());
+                let line = line_for(d, added.as_ref(), chain);
                 (self.notify)(&line);
                 self.waiting.remove(&id);
                 known.insert(id);

@@ -487,6 +487,42 @@ pub struct Pairing {
     pub expires_at: String,
     #[serde(default, deserialize_with = "nullable")]
     pub poll_interval: u64,
+    /// The person it binds, to the new machine reading an add link's
+    /// pairing by its mailbox (`link_pairing`), which holds no key yet.
+    #[serde(default, deserialize_with = "nullable")]
+    pub user_id: String,
+}
+
+/// The add link's keyless request (B02's wire), as its new machine or one
+/// of the claimer's machines reads it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct PairingLink {
+    #[serde(default, deserialize_with = "nullable")]
+    pub route: String,
+    /// The new machine's alone, on open.
+    #[serde(default, deserialize_with = "nullable")]
+    pub mailbox: String,
+    #[serde(default, deserialize_with = "nullable")]
+    pub state: String,
+    #[serde(default, deserialize_with = "nullable")]
+    pub name: String,
+    #[serde(default, deserialize_with = "nullable")]
+    pub os: String,
+    #[serde(default, deserialize_with = "nullable")]
+    pub expires_at: String,
+    /// The new machine's keyless sign-in, which the adding machine
+    /// approves (OC01): to the claimer's devices.
+    #[serde(default, deserialize_with = "nullable")]
+    pub sign_in: String,
+    /// The kept machine claim (`add_machine::Claim`), to the claimer's
+    /// machines: the registry's word, which each machine checks.
+    #[serde(default)]
+    pub machine_claim: Option<Value>,
+}
+
+#[derive(Deserialize)]
+struct PairingLinkAnswer {
+    pairing_link: PairingLink,
 }
 
 /// A step of a pairing, in the order they are taken after the open: B's
@@ -1253,6 +1289,61 @@ impl Client {
     /// names itself apart from them.
     pub fn open_telegram_pairing(&self, session: &str, taken: &[String]) -> Result<Pairing, Error> {
         Ok(self.call_as_device("POST", &format!("{}/pairing", self.user_path()?), Some(json!({ "pairing": { "telegram_session": session, "telegram_names": taken } })), 1, None)?.0)
+    }
+
+    /// An add link's pairing (B03): opened by the machine whose claim the
+    /// request at `route` keeps, for B to step by its mailbox. Its later
+    /// steps are the person's one pairing's (`pairing_step`).
+    pub fn open_link_pairing(&self, route: &str) -> Result<Pairing, Error> {
+        Ok(self.call_as_device("POST", &format!("{}/pairing", self.user_path()?), Some(json!({ "pairing": { "link": route } })), 1, None)?.0)
+    }
+
+    /// This machine's claim to act on the add at `route` (B03,
+    /// `add_machine::Claim` as JSON), signed: answered with the request as
+    /// the claimer's machines read it, the kept claim in it.
+    pub fn claim_add_link(&self, route: &str, claim: &Value) -> Result<PairingLink, Error> {
+        let (answer, _): (PairingLinkAnswer, u16) = self.call_as_device("POST", &format!("/pairing_links/{}/machine_claim", slug_path(route)), Some(json!({ "machine_claim": claim })), 1, None)?;
+        Ok(answer.pairing_link)
+    }
+
+    /// A browser device's armed click (D7): the request at `route` routed
+    /// to its person, signed. The key origin's page makes this call; the
+    /// client has it for parity and tests.
+    pub fn claim_pairing_link(&self, route: &str) -> Result<PairingLink, Error> {
+        let (answer, _): (PairingLinkAnswer, u16) = self.call_as_device("POST", &format!("/pairing_links/{}/claim", slug_path(route)), Some(json!({})), 1, None)?;
+        Ok(answer.pairing_link)
+    }
+
+    /// The add link's request at `route`, as one of the claimer's machines
+    /// reads it, signed (B03).
+    pub fn pairing_link(&self, route: &str) -> Result<PairingLink, Error> {
+        Ok(self.get_as_device::<PairingLinkAnswer>(&format!("/pairing_links/{}", slug_path(route)))?.pairing_link)
+    }
+
+    /// The new machine's keyless request (D7): its route, proposed name and
+    /// OS, and its keyless sign-in's code. Answered with its mailbox slug.
+    pub fn open_pairing_link(&self, route: &str, name: &str, os: &str, sign_in: &str) -> Result<PairingLink, Error> {
+        let body = json!({ "pairing_link": { "route": route, "name": name, "os": os, "sign_in": sign_in } });
+        let (answer, _): (PairingLinkAnswer, u16) = self.keyless().call("POST", "/pairing_links", Some(body), 1, None)?;
+        Ok(answer.pairing_link)
+    }
+
+    /// The pairing a machine opened for the new machine's request, as the
+    /// new machine reads it, keyless, by its mailbox slug (B03).
+    pub fn link_pairing(&self, mailbox: &str) -> Result<Pairing, Error> {
+        Ok(self.keyless().call("GET", &format!("/pairing_mailboxes/{}/pairing", slug_path(mailbox)), None, 1, None)?.0)
+    }
+
+    /// One of the new machine's steps of that pairing, keyless, sent once.
+    pub fn link_pairing_step(&self, mailbox: &str, step: PairingStep, message: &[u8]) -> Result<Pairing, Error> {
+        let (route, field) = step.route();
+        let body = Some(json!({ "pairing": { field: crate::client::hex(message) } }));
+        Ok(self.keyless().call("PUT", &format!("/pairing_mailboxes/{}/pairing/{route}", slug_path(mailbox)), body, 1, None)?.0)
+    }
+
+    /// The new machine ends that pairing: a check that failed.
+    pub fn end_link_pairing(&self, mailbox: &str) -> Result<(), Error> {
+        self.keyless().call::<Value>("PUT", &format!("/pairing_mailboxes/{}/pairing/end", slug_path(mailbox)), Some(json!({})), 1, None).map(|_| ())
     }
 
     /// The one open pairing of the person this key speaks for, as a new

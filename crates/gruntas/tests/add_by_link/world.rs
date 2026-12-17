@@ -1,0 +1,412 @@
+//! The person, their machines, a browser and a new machine, against the
+//! stand-in registry in this process: what `add_by_link.rs` drives.
+
+#![allow(dead_code)]
+
+use gruntas_api::sync::{ListPost, Pairing, PairingStep};
+use gruntas_api::{Client, Error, LoginAction};
+use gruntas_client::add_link::Route;
+use gruntas_client::add_machine::{self, AddMachine, AtTerminal, Locks, Order, PinWitness, Record, RequestKind};
+use gruntas_client::approval::{self, Approval, ApprovalKey, ApprovalKeys};
+use gruntas_client::assistant::{seal_record, RecordKind, RecordStore};
+use gruntas_client::device_chain::{Batch, Chain, Change, Kind, SignedEntry, Subject};
+use gruntas_client::e2e::{hex, DeviceId, DeviceKey, DeviceSigner, SigningKey};
+use gruntas_client::keystore::{Keystore, MemoryStorage};
+use gruntas_client::pairing::{Binding, NewDevice, PairingCode, PeerKind};
+use gruntas_client::pairing_join::{self, JoinFailed, Joined, Mailbox};
+use gruntas_client::user_key::{UserKey, UserKeys};
+use gruntas_harness::sync::add_link::{self, Adding};
+use gruntas_harness::sync::introduce::{Introducer, Introductions, Timing};
+use gruntas_harness::sync::records::Registry;
+use std::net::TcpListener;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const TOKEN: &str = "krowk_sk_addlink";
+pub const T0: u64 = 1_790_000_000;
+
+pub fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
+}
+
+pub fn until<T>(what: &str, mut f: impl FnMut() -> Option<T>) -> T {
+    let end = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(v) = f() {
+            return v;
+        }
+        assert!(Instant::now() < end, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// How the order `host` took up last ended.
+pub fn outcome(host: &Introductions) -> String {
+    until("the order's outcome", || host.add_outcomes().last().map(|(_, c)| c.clone()))
+}
+
+/// How the order `id` ended at `host`.
+pub fn outcome_of(host: &Introductions, id: &str) -> String {
+    until("the order's outcome", || host.add_outcomes().into_iter().find(|(o, _)| o == id).map(|(_, c)| c))
+}
+
+/// How each order `host` took up ended, once there are `n`.
+pub fn outcomes(host: &Introductions, n: usize) -> Vec<String> {
+    until("the orders' outcomes", || (host.add_outcomes().len() >= n).then(|| host.add_outcomes().into_iter().map(|(_, c)| c).collect()))
+}
+
+/// A golden onboarding screen (`tests/fixtures/journeys`), which the
+/// screens lint holds (`onboarding_screens.rs`); `GRUNTAS_BLESS=1`
+/// rewrites it.
+pub fn golden(name: &str, text: &str) {
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/fixtures/journeys/{name}.txt"));
+    if std::env::var_os("GRUNTAS_BLESS").is_some() {
+        std::fs::write(&file, text).unwrap();
+    }
+    assert_eq!(std::fs::read_to_string(&file).unwrap_or_default(), text, "{} (GRUNTAS_BLESS=1 rewrites it)", file.display());
+}
+
+/// A device's keys, kept as bytes so each use makes its own.
+pub struct Dev {
+    device: [u8; 32],
+    signing: [u8; 32],
+    key: String,
+}
+
+impl Dev {
+    pub fn new(tag: &str) -> Dev {
+        Dev { device: *DeviceKey::generate().secret_bytes(), signing: *SigningKey::generate().secret_bytes(), key: format!("{TOKEN}#{tag}") }
+    }
+
+    pub fn dk(&self) -> DeviceKey {
+        DeviceKey::from_secret(&self.device).unwrap()
+    }
+
+    pub fn sk(&self) -> SigningKey {
+        SigningKey::from_secret(&self.signing).unwrap()
+    }
+
+    pub fn id(&self) -> DeviceId {
+        self.dk().id()
+    }
+
+    fn subject(&self, kind: Kind, name: &str) -> Subject {
+        Subject { kind, name: name.into(), os: "Linux".into(), device: self.dk().public(), signing: self.sk().public() }
+    }
+
+    pub fn client(&self, url: &str) -> Client {
+        Client::new(url, &self.key).signed_by(DeviceSigner::new(self.id(), self.sk()).shared())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Pinned {
+    Yes,
+    No,
+}
+
+/// The person: two machines, `laptop` (0) and `server` (1), each with a
+/// gruntas home of its own, and a browser, `Safari`, whose approval key is
+/// published and, with `Pinned::Yes`, pinned at the laptop's terminal.
+pub struct World {
+    pub registry: gruntas_devregistry::Running,
+    pub url: String,
+    pub machines: Vec<Dev>,
+    pub browser: Dev,
+    pub approver: ApprovalKey,
+    pub person: String,
+    /// The list as the person's machines hold it, current.
+    list: Arc<Mutex<(Chain, Vec<SignedEntry>, UserKey)>>,
+    homes: Vec<PathBuf>,
+}
+
+fn post_of(b: &Batch) -> ListPost {
+    ListPost {
+        entries: b.entries.iter().map(|e| (hex(&e.bytes), hex(&e.signatures_bytes()))).collect(),
+        links: b.links.iter().map(|l| hex(l)).collect(),
+        wraps: b.wraps.iter().map(|(d, w)| (d.to_string(), hex(w))).collect(),
+        start_over: false,
+    }
+}
+
+impl World {
+    pub fn new(pinned: Pinned) -> World {
+        let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), gruntas_devregistry::Config::default()).unwrap();
+        let url = format!("{}/v1", registry.url());
+        let machines = vec![Dev::new("laptop"), Dev::new("server")];
+        let browser = Dev::new("browser");
+        let (chain, start) = Chain::start(machines[0].subject(Kind::Device, "laptop"), &machines[0].sk(), None, T0).unwrap();
+        let user = start.newest.clone();
+        let mut first = post_of(&start);
+        first.wraps = vec![(machines[0].id().to_string(), hex(&user.wrap_to(&machines[0].dk().public()).unwrap()))];
+        machines[0].client(&url).init_device_list(&first).unwrap();
+        let (chain, added) = chain.batch(&user, vec![Change::Add(machines[1].subject(Kind::Device, "server")), Change::Add(browser.subject(Kind::Browser, "Safari"))], machines[0].id(), &machines[0].sk(), T0 + 1).unwrap();
+        machines[0].client(&url).append_device_list(&post_of(&added)).unwrap();
+        machines[1].client(&url).claim_key_device().unwrap();
+        browser.client(&url).claim_key_device().unwrap();
+        let entries: Vec<SignedEntry> = start.entries.iter().chain(added.entries.iter()).cloned().collect();
+        let person = machines[0].client(&url).user_id().unwrap();
+        let keys = UserKeys::new(user.clone(), []).unwrap();
+        // The browser publishes its approval key.
+        let approver = ApprovalKey::from_seed(&[7; 32]).unwrap();
+        let published = approval::publish(&person, &browser.id(), &browser.sk(), &approver).unwrap();
+        let record = ApprovalKeys::default().with(published, &chain);
+        let sealed = seal_record(&record, &person, 1, &browser.id(), &browser.sk(), &keys, chain.generation()).unwrap();
+        Registry(&browser.client(&url)).put(RecordKind::ApprovalKeys, &sealed, 1, 0).unwrap();
+        let homes: Vec<PathBuf> = (0..2)
+            .map(|n| {
+                let home = std::env::temp_dir().join(format!("gruntas-add-by-link-{}-{n}-{}", std::process::id(), hex(&gruntas_client::e2e::random::<8>())));
+                std::fs::create_dir_all(home.join("sessions")).unwrap();
+                std::fs::write(home.join(gruntas_api::home::CONFIG), r#"{"remote":"steer"}"#).unwrap();
+                home
+            })
+            .collect();
+        let w = World { registry, url, machines, browser, approver, person, list: Arc::new(Mutex::new((chain, entries, user))), homes };
+        if pinned == Pinned::Yes {
+            // Pinned at the laptop's terminal, and published to every machine.
+            let (chain, keys) = w.list();
+            let listed = record.listed(&w.person, &chain).remove(0);
+            let pin = add_machine::pin(&w.person, &w.machines[0].id(), &w.machines[0].sk(), &listed, PinWitness::Terminal(AtTerminal::confirm(true, true, false).unwrap())).unwrap();
+            w.publish(0, &Record { pins: vec![pin], locks: Vec::new() }, &chain, &keys);
+        }
+        w
+    }
+
+    /// The list now, and the person's keys.
+    pub fn list(&self) -> (Chain, UserKeys) {
+        let l = self.list.lock().unwrap();
+        (l.0.clone(), UserKeys::new(l.2.clone(), []).unwrap())
+    }
+
+    pub fn user(&self) -> UserKey {
+        self.list.lock().unwrap().2.clone()
+    }
+
+    /// The machines on the list as the registry serves it: id and name.
+    pub fn listed(&self) -> Vec<(DeviceId, String)> {
+        let served = self.machines[0].client(&self.url).device_list_all().unwrap();
+        let entries: Vec<SignedEntry> = served.entries.iter().map(|e| SignedEntry::from_parts(gruntas_client::e2e::unhex(&e.entry).unwrap(), &gruntas_client::e2e::unhex(&e.signatures).unwrap()).unwrap()).collect();
+        Chain::verify(&entries, None).unwrap().devices().iter().map(|d| (d.id(), d.name.clone())).collect()
+    }
+
+    pub fn publish(&self, n: usize, record: &Record, chain: &Chain, keys: &UserKeys) {
+        let api = self.machines[n].client(&self.url);
+        let w = add_link::Writer { api: &api, person: &self.person, keys, chain, device: self.machines[n].id(), signing: &self.machines[n].sk() };
+        add_link::publish(&w, record).unwrap();
+    }
+
+    /// Lock mode turned on at machine `n`'s terminal, and published.
+    pub fn lock(&self, n: usize) {
+        let (chain, keys) = self.list();
+        let lock = Locks::default().lock(&self.person, jiff::Timestamp::now(), &self.machines[n].id(), &self.machines[n].sk(), AtTerminal::confirm(true, true, false).unwrap()).unwrap();
+        self.publish(n, &Record { pins: Vec::new(), locks: vec![lock] }, &chain, &keys);
+    }
+
+    pub fn set_remote(&self, n: usize, level: &str) {
+        std::fs::write(self.homes[n].join(gruntas_api::home::CONFIG), format!(r#"{{"remote":"{level}"}}"#)).unwrap();
+    }
+
+    pub fn adding(&self, n: usize) -> Adding {
+        Adding { sessions: self.homes[n].join("sessions"), home: self.homes[n].clone() }
+    }
+
+    /// Machine `n`'s server, as its daemon builds it: the list read from
+    /// what the person's machines hold now, and kept there once it grows.
+    pub fn host(&self, n: usize) -> Arc<Introductions> {
+        self.host_waiting(n, Duration::from_secs(20))
+    }
+
+    /// As `host`, waiting at most `wait` on B.
+    pub fn host_waiting(&self, n: usize, wait: Duration) -> Arc<Introductions> {
+        let (url, list, key) = (self.url.clone(), self.list.clone(), self.machines[n].key.clone());
+        let (device, signing) = (self.machines[n].device, self.machines[n].signing);
+        let build = move || {
+            let (chain, entries, user) = list.lock().unwrap().clone();
+            let id = DeviceKey::from_secret(&device).unwrap().id();
+            let kept = list.clone();
+            let keep: gruntas_harness::sync::introduce::Keep = Box::new(move |entries: &[SignedEntry]| {
+                let chain = Chain::verify(entries, None).map_err(|e| e.0)?;
+                let mut l = kept.lock().unwrap();
+                (l.0, l.1) = (chain, entries.to_vec());
+                Ok(())
+            });
+            Ok(Introducer {
+                api: Arc::new(Client::new(&url, &key).signed_by(DeviceSigner::new(id, SigningKey::from_secret(&signing).unwrap()).shared())),
+                keys: UserKeys::new(user, []).unwrap(),
+                chain,
+                entries,
+                device: id,
+                key: DeviceKey::from_secret(&device).unwrap(),
+                signing: SigningKey::from_secret(&signing).unwrap(),
+                keep: Some(keep),
+            })
+        };
+        Introductions::with_timing(Box::new(build), Timing { poll: Duration::from_millis(20), wait })
+    }
+
+    /// Machine `n`'s presence refresh: the orders it carries handed to its
+    /// server, as the daemon's publisher hands them.
+    pub fn deliver(&self, n: usize, host: &Arc<Introductions>) {
+        let put = self.machines[n].client(&self.url).put_presence(b"host", 30).unwrap();
+        let (chain, keys) = self.list();
+        let orders: Vec<_> = put.commands.into_iter().filter(|d| add_link::is_order(d, &self.machines[n].id(), &keys, &chain)).collect();
+        host.deliver_orders(orders, self.adding(n));
+    }
+
+    /// A machine that runs `gruntas` with no keys: its sign-in and its
+    /// keyless request, by a route it drew.
+    pub fn new_machine(&self, name: &str, os: &str) -> NewMachine {
+        let storage = Arc::new(MemoryStorage::new());
+        let store = Keystore::with(storage.clone());
+        let (device, signing) = (store.device_key().unwrap(), store.signing_key().unwrap());
+        let id = device.id();
+        let auth = Client::new(&self.url, "").signed_by(DeviceSigner::new(id, signing).shared()).start_cli_authorization(LoginAction::Login, name).unwrap();
+        let route = Route::generate();
+        let link = Client::new(&self.url, "").open_pairing_link(route.as_str(), name, os, &auth.code).unwrap();
+        NewMachine { storage, route: route.as_str().to_string(), mailbox: link.mailbox, sign_in: auth.code, slug: auth.slug, code: PairingCode::generate().to_string(), name: name.into(), os: os.into() }
+    }
+
+    /// The person's armed click: the browser claims B's request, and its
+    /// approval key will sign B's act, as the page shows it.
+    pub fn approve(&self, b: &NewMachine) -> AddMachine {
+        self.browser.client(&self.url).claim_pairing_link(&b.route).unwrap();
+        let expires = (jiff::Timestamp::now() + jiff::SignedDuration::from_mins(10)).to_string();
+        AddMachine { person: self.person.clone(), request: b.route.clone(), kind: RequestKind::Machine, key_hash: b.key_hash(), name: b.name.clone(), os: b.os.clone(), expires }
+    }
+
+    pub fn sign(&self, act: &AddMachine) -> Approval {
+        act.approve(&self.approver).unwrap()
+    }
+
+    /// The order sealed by the browser to each of `to` and sent as a host
+    /// command: the ids it went under.
+    pub fn order(&self, act: &AddMachine, approval: &Approval, code: &str, to: &[usize]) -> Vec<String> {
+        let (chain, keys) = self.list();
+        to.iter()
+            .map(|&n| {
+                let id = uuid();
+                let order = Order::new(act.clone(), approval.clone(), PairingCode::parse(code).unwrap());
+                let sealed = order.seal(&id, &self.browser.id(), &self.machines[n].id(), &chain, &keys).unwrap();
+                self.browser.client(&self.url).send_host_command(&self.machines[n].id().to_string(), &id, &sealed).unwrap();
+                id
+            })
+            .collect()
+    }
+
+    /// A raw call to the stand-in's own routes.
+    pub fn stand_in(&self, method: &str, path: &str) {
+        use std::io::{Read, Write};
+        let mut conn = std::net::TcpStream::connect(self.registry.addr()).unwrap();
+        write!(conn, "{method} {path} HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        let mut answer = String::new();
+        conn.read_to_string(&mut answer).unwrap();
+        assert!(answer.starts_with("HTTP/1.1 2"), "{answer}");
+    }
+}
+
+impl Drop for World {
+    fn drop(&mut self) {
+        for h in &self.homes {
+            let _ = std::fs::remove_dir_all(h);
+        }
+    }
+}
+
+pub fn uuid() -> String {
+    let h = hex(&gruntas_client::e2e::random::<16>());
+    format!("{}-{}-4{}-8{}-{}", &h[..8], &h[8..12], &h[13..16], &h[17..20], &h[20..32])
+}
+
+/// The new machine (B), as far as these tests play it: B04 builds it.
+pub struct NewMachine {
+    storage: Arc<MemoryStorage>,
+    pub route: String,
+    pub mailbox: String,
+    /// Its keyless sign-in's code and slug.
+    pub sign_in: String,
+    slug: String,
+    pub code: String,
+    pub name: String,
+    pub os: String,
+}
+
+struct LinkMail {
+    client: Client,
+    mailbox: String,
+}
+
+impl Mailbox for LinkMail {
+    fn step(&self, step: PairingStep, message: &[u8]) -> Result<(), Error> {
+        self.client.link_pairing_step(&self.mailbox, step, message).map(|_| ())
+    }
+    fn read(&self) -> Result<Pairing, Error> {
+        self.client.link_pairing(&self.mailbox)
+    }
+    fn end(&self) {
+        let _ = self.client.end_link_pairing(&self.mailbox);
+    }
+    fn claim_device(&self) -> Result<(), Error> {
+        Ok(())
+    }
+    fn pause(&self, d: Duration) {
+        std::thread::sleep(d);
+    }
+}
+
+impl NewMachine {
+    fn store(&self) -> Keystore {
+        Keystore::with(self.storage.clone())
+    }
+
+    pub fn id(&self) -> DeviceId {
+        self.store().device_key().unwrap().id()
+    }
+
+    pub fn key_hash(&self) -> String {
+        let store = self.store();
+        add_machine::key_hash(&store.device_key().unwrap().public(), &store.signing_key().unwrap().public())
+    }
+
+    /// The pairing a machine opened for B's request, as B reads it.
+    pub fn pairing(&self, url: &str) -> Result<Pairing, Error> {
+        Client::new(url, "").link_pairing(&self.mailbox)
+    }
+
+    /// B waits for the pairing, then runs its side with its own code.
+    pub fn join(&self, url: &str) -> std::thread::JoinHandle<Result<Joined, JoinFailed>> {
+        self.join_with(url, &self.code.clone(), &self.name.clone())
+    }
+
+    /// As `join`, typing `code` and saying `name`.
+    pub fn join_with(&self, url: &str, code: &str, name: &str) -> std::thread::JoinHandle<Result<Joined, JoinFailed>> {
+        let (url, storage, mailbox, code, name, os) = (url.to_string(), self.storage.clone(), self.mailbox.clone(), code.to_string(), name.to_string(), self.os.clone());
+        std::thread::spawn(move || {
+            let client = Client::new(&url, "");
+            let p = until("a machine opened the pairing", || client.link_pairing(&mailbox).ok());
+            let store = Keystore::with(storage);
+            let device = store.device_key().unwrap();
+            let signing = store.signing_key().unwrap();
+            let me = NewDevice { kind: Kind::Device, device: device.public(), signing: signing.public(), name, os };
+            let binding = Binding { kind: PeerKind::SamePersonDevice, user_id: p.user_id.clone(), a_device: DeviceId::parse(&p.initiator_device.id).unwrap(), b_device: device.id(), b_kind: Kind::Device };
+            let mail = LinkMail { client, mailbox };
+            pairing_join::join(&mail, &store, &device, binding, PairingCode::parse(&code).unwrap(), me, &pairing_join::Timing { poll: Duration::from_millis(20), ..Default::default() })
+        })
+    }
+
+    fn signed(&self, url: &str) -> Client {
+        let store = self.store();
+        let device = store.device_key().unwrap();
+        Client::new(url, "").signed_by(DeviceSigner::new(device.id(), store.signing_key().unwrap()).shared())
+    }
+
+    /// B's key, once its sign-in is approved.
+    pub fn collect(&self, url: &str) -> String {
+        until("B's sign-in approved", || self.collect_now(url))
+    }
+
+    /// B's key if its sign-in is approved for it now.
+    pub fn collect_now(&self, url: &str) -> Option<String> {
+        self.signed(url).collect_cli_authorization(&self.slug).ok().filter(|a| a.state == "approved" && !a.token.is_empty()).map(|a| a.token)
+    }
+}

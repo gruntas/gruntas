@@ -1048,7 +1048,15 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
         && !put.commands.is_empty()
     {
         t.responsive.heard(Instant::now());
-        Commands::take(commands, c, &a, &record.name, put.commands.clone());
+        // An add's order (the onboarding-link spec, D7) is its own seal,
+        // judged and run by `add_link`; the rest are host commands.
+        let (orders, rest): (Vec<_>, Vec<_>) = put.commands.iter().cloned().partition(|d| super::add_link::is_order(d, &a.device, &a.keys, &a.chain));
+        if let (Some(i), Some(home), false) = (&o.introductions, &c.gruntas_home, orders.is_empty()) {
+            i.deliver_orders(orders, super::add_link::Adding { sessions: c.sessions.clone(), home: home.clone() });
+        }
+        if !rest.is_empty() {
+            Commands::take(commands, c, &a, &record.name, rest);
+        }
     }
     if let (Ok(put), Some(i)) = (&sent, &o.introductions)
         && !put.pairing_requests.is_empty()
