@@ -87,12 +87,12 @@
       }
     },
     "fetch_claimed": {
-      "rule": "As `fetch`, once claimed, read by one of the claimer's devices.",
+      "rule": "As `fetch`, once claimed, read by one of the claimer's devices. Read by one of their machines it carries `machine_claim` too (B03): the machine claim the request keeps, null before one.",
       "auth": "claimer",
       "request": { "method": "GET", "path": "/v1/pairing_links/7k2m9x4hq3n8d" },
       "response": {
         "status": 200,
-        "body": { "pairing_link": { "route": "7k2m9x4hq3n8d", "state": "claimed", "name": "studio-mac", "os": "macOS", "created_at": "2026-12-16T10:00:00Z", "expires_at": "2026-12-16T10:10:00Z", "first_machine": false, "sign_in": "<the sign-in's code>" } }
+        "body": { "pairing_link": { "route": "7k2m9x4hq3n8d", "state": "claimed", "name": "studio-mac", "os": "macOS", "created_at": "2026-12-16T10:00:00Z", "expires_at": "2026-12-16T10:10:00Z", "first_machine": false, "sign_in": "<the sign-in's code>", "machine_claim": null } }
       }
     },
     "claim": {
@@ -102,6 +102,15 @@
       "response": {
         "status": 200,
         "body": { "pairing_link": { "route": "7k2m9x4hq3n8d", "state": "claimed", "name": "studio-mac", "os": "macOS", "created_at": "2026-12-16T10:00:00Z", "expires_at": "2026-12-16T10:10:00Z", "first_machine": false, "sign_in": "<the sign-in's code>" } }
+      }
+    },
+    "machine_claim": {
+      "rule": "B03: one of the claimer's machines, signing, claims the add it was ordered (gruntas_core::add_machine::Claim: the machine's device id, the SHA-256 of the act's signed message, and its Ed25519 signature, in hex). The first claim a request is kept and every claim is answered with the kept one, so each machine reads whether it is its own, and acts only on its own. Only once the request is claimed, by the caller's person; anyone else reads not_found. `machine` must be the signing device (device_mismatch); a browser is refused (not_a_machine). Counted with fetches.",
+      "auth": "claimer's machine",
+      "request": { "method": "POST", "path": "/v1/pairing_links/7k2m9x4hq3n8d/machine_claim", "body": { "machine_claim": { "machine": "<32 hex>", "act": "<64 hex>", "signature": "<128 hex>" } } },
+      "response": {
+        "status": 200,
+        "body": { "pairing_link": { "route": "7k2m9x4hq3n8d", "state": "claimed", "name": "studio-mac", "os": "macOS", "created_at": "2026-12-16T10:00:00Z", "expires_at": "2026-12-16T10:10:00Z", "first_machine": false, "sign_in": "<the sign-in's code>", "machine_claim": { "machine": "<32 hex>", "act": "<64 hex>", "signature": "<128 hex>" } } }
       }
     },
     "mailbox_open": {
@@ -152,10 +161,10 @@
     }
   },
   "errors": [
-    { "name": "invalid", "on": ["open", "blob_put"], "response": { "status": 422, "body": { "error": { "code": "invalid", "message": "Route must be 13 symbols of lowercase base32", "details": { "<field>": ["must be 13 symbols of lowercase base32"] } } } }, "rule": "`details` is keyed by the field refused: route, name, os, sign_in, credential_id or sealed." },
+    { "name": "invalid", "on": ["open", "blob_put", "machine_claim"], "response": { "status": 422, "body": { "error": { "code": "invalid", "message": "Route must be 13 symbols of lowercase base32", "details": { "<field>": ["must be 13 symbols of lowercase base32"] } } } }, "rule": "`details` is keyed by the field refused: route, name, os, sign_in, credential_id or sealed." },
     { "name": "route_taken", "on": ["open"], "response": { "status": 409, "body": { "error": { "code": "route_taken", "message": "another add link already uses this route — draw a new one" } } } },
-    { "name": "too_many_requests", "on": ["open", "fetch", "claim", "mailbox_open", "mailbox_claimed", "blob_get"], "response": { "status": 429, "headers": { "Retry-After": "60" }, "body": { "error": { "code": "too_many_requests", "message": "Too many pairing links too quickly. Retry in 60 seconds." } } } },
-    { "name": "not_found", "on": ["fetch", "claim", "mailbox_open", "mailbox_claimed", "blob_get", "blob_delete"], "response": { "status": 404, "body": { "error": { "code": "not_found", "message": "No such record." } } } },
+    { "name": "too_many_requests", "on": ["open", "fetch", "claim", "machine_claim", "mailbox_open", "mailbox_claimed", "blob_get"], "response": { "status": 429, "headers": { "Retry-After": "60" }, "body": { "error": { "code": "too_many_requests", "message": "Too many pairing links too quickly. Retry in 60 seconds." } } } },
+    { "name": "not_found", "on": ["fetch", "claim", "machine_claim", "mailbox_open", "mailbox_claimed", "blob_get", "blob_delete"], "response": { "status": 404, "body": { "error": { "code": "not_found", "message": "No such record." } } } },
     { "name": "expired", "on": ["fetch", "claim"], "response": { "status": 410, "body": { "error": { "code": "expired", "message": "this add link has expired — on the new machine, run `gruntas` again for a new one" } } } },
     { "name": "already_claimed", "on": ["claim"], "response": { "status": 409, "body": { "error": { "code": "already_claimed", "message": "this add link was already approved" } } } },
     { "name": "not_a_browser", "on": ["fetch", "claim", "blob_put", "blob_delete"], "response": { "status": 403, "body": { "error": { "code": "not_a_browser", "message": "only a browser on your device list reads or claims a machine's add link" } } } },
@@ -164,6 +173,8 @@
     { "name": "too_many_blobs", "on": ["blob_put"], "response": { "status": 409, "body": { "error": { "code": "too_many_blobs", "message": "an account keeps at most 8 restore blobs — remove a browser you no longer use first" } } } },
     { "name": "credential_taken", "on": ["blob_put"], "response": { "status": 409, "body": { "error": { "code": "credential_taken", "message": "another account keeps a restore blob under this credential id" } } } },
     { "name": "link_approvals_locked", "on": ["claim"], "stand_in": false, "rule": "The person's lock mode (D9) is on: the registry refuses the claim. Served once lock mode's record exists (B01, C01).", "response": { "status": 403, "body": { "error": { "code": "link_approvals_locked", "message": "link approvals are off for this account — add the machine with a code" } } } },
+    { "name": "not_a_machine", "on": ["machine_claim"], "response": { "status": 403, "body": { "error": { "code": "not_a_machine", "message": "only one of your machines claims an add" } } } },
+    { "name": "device_mismatch", "on": ["machine_claim"], "response": { "status": 403, "body": { "error": { "code": "device_mismatch", "message": "a machine claims an add for itself" } } } },
     { "name": "restore_locked", "on": ["blob_put"], "stand_in": false, "rule": "Lock mode (D9) is on: the registry keeps no restore blob. Served once lock mode's record exists (B01, C03).", "response": { "status": 403, "body": { "error": { "code": "restore_locked", "message": "restoring from a passkey is off for this account" } } } }
   ]
 }

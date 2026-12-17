@@ -234,6 +234,33 @@ fn r_onb2_18_one_open_request_per_route_and_one_claim_per_request() {
     assert_refusal(&mailbox(&s, "nope"), "not_found");
 }
 
+/// B03: one of the claimer's machines claims the add; the first claim is
+/// kept, and every claim is answered with it.
+#[test]
+fn b03_a_machine_claim_is_kept_once_and_answered_to_every_claimer() {
+    let s = Server::new();
+    let (p, other) = (person(&s, "krowk_sk_b03a"), person(&s, "krowk_sk_b03b"));
+    let (route, _, _) = open(&s);
+    let path = format!("/v1/pairing_links/{route}/machine_claim");
+    let me = p.machine.device.id().to_string();
+    let claim = |machine: &str, act: char| json!({ "machine_claim": { "machine": machine, "act": act.to_string().repeat(64), "signature": "c".repeat(128) } }).to_string();
+    let as_machine = |who: &Person, body: &str| signed(&s, "POST", &path, &format!("{}#laptop", who.base), &who.machine, body);
+    // Not yet routed to the person: not there.
+    assert_refusal(&as_machine(&p, &claim(&me, 'a')), "not_found");
+    assert_eq!(p.browser(&s, "POST", &format!("/v1/pairing_links/{route}/claim"), "").status, 200);
+    assert_refusal(&p.browser(&s, "POST", &path, &claim(&p.browser.device.id().to_string(), 'a')), "not_a_machine");
+    assert_refusal(&as_machine(&p, &claim(&"0".repeat(32), 'a')), "device_mismatch");
+    assert_refusal(&as_machine(&p, &claim("nothex", 'a')), "invalid");
+    assert_refusal(&as_machine(&other, &claim(&other.machine.device.id().to_string(), 'a')), "not_found");
+    let r = as_machine(&p, &claim(&me, 'a'));
+    assert_shape(&r, "machine_claim");
+    assert_eq!(r.json()["pairing_link"]["machine_claim"]["act"], "a".repeat(64));
+    // A second claim is answered with the first, which a fetch reads too.
+    let r = as_machine(&p, &claim(&me, 'b'));
+    assert_eq!(r.json()["pairing_link"]["machine_claim"]["act"], "a".repeat(64), "the first claim is kept");
+    assert_eq!(p.machine(&s, "GET", &format!("/v1/pairing_links/{route}")).json()["pairing_link"]["machine_claim"]["act"], "a".repeat(64));
+}
+
 #[test]
 fn r_onb2_18_a_request_lives_ten_minutes_and_its_route_an_hour_more() {
     let s = Server::new();
