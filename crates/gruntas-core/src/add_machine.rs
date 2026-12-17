@@ -359,8 +359,11 @@ impl Record {
     /// The record as sealed to `person`, its writer's signature unread:
     /// each entry is its own machine's word, held to the reader's list by
     /// `verified`, so a record last written by a machine since removed
-    /// still gives what verifies, and nothing else.
-    pub fn open(sealed: &[u8], person: &str, keys: &UserKeys) -> Result<Record, String> {
+    /// still gives what verifies, and nothing else. It must be sealed at
+    /// `revision`, the row's: an old record served under a higher number
+    /// does not open, so a reader's floor is never raised by the
+    /// registry's word alone.
+    pub fn open(sealed: &[u8], person: &str, revision: u64, keys: &UserKeys) -> Result<Record, String> {
         use crate::assistant::{Body as _, SignedRecord, MAX_SEALED};
         if sealed.len() > MAX_SEALED {
             return Err(format!("the approver pins are over {MAX_SEALED} bytes"));
@@ -369,6 +372,9 @@ impl Record {
         let signed: SignedRecord = serde_json::from_slice(&plain).map_err(|_| "the approver pins do not read".to_string())?;
         if signed.kind != crate::assistant::RecordKind::ApproverPins || signed.person != person {
             return Err("it is another record than this person's approver pins".into());
+        }
+        if signed.revision != revision {
+            return Err(format!("the approver pins were sealed at revision {}, and are served as revision {revision}", signed.revision));
         }
         let record: Record = serde_json::from_str(&signed.body).map_err(|_| "the approver pins do not read".to_string())?;
         record.check().map_err(|e| e.to_string())?;

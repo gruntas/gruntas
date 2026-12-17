@@ -97,7 +97,7 @@ impl Kept {
     /// without the requests already taken.
     pub fn read(home: &Path) -> Result<Kept, String> {
         match std::fs::read(home.join(FILE)) {
-            Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("{FILE} does not read ({e}), so no add by link is taken here. It holds the approvals already used and whether lock mode is on: removing it forgets both")),
+            Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("{FILE} does not read ({e}), so no add by link is taken here. It holds the approvals already used and whether lock mode is on; add a machine with a code meanwhile: gruntas machines add")),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Kept::default()),
             Err(e) => Err(format!("{FILE} could not be read: {e}")),
         }
@@ -355,12 +355,15 @@ impl Introductions {
 fn judge<R>(i: &Introducer, person: &str, at: &Adding, f: impl FnOnce(&Machine<'_>, &mut Seen) -> R) -> Result<(R, Result<(), String>), String> {
     let mut kept = Kept::read(&at.home)?;
     let read = approval_keys(i, person, &mut kept).and_then(|keys| {
-        let (stored, revision) = read_stored(&i.api, person, &i.keys)?;
-        if revision < kept.record_revision {
-            return Err(format!("the approver pins the registry serves (revision {revision}) are older than the ones read here (revision {})", kept.record_revision));
+        let stored = read_stored(&i.api, person, &i.keys)?;
+        // Only a record that opened at its row's revision moves the floor.
+        if let Some(revision) = stored.opened {
+            if revision < kept.record_revision {
+                return Err(format!("the approver pins the registry serves (revision {revision}) are older than the ones read here (revision {})", kept.record_revision));
+            }
+            kept.record_revision = revision;
         }
-        kept.record_revision = revision;
-        kept.record.merge(&stored.verified(person, &i.chain));
+        kept.record.merge(&stored.record.verified(person, &i.chain));
         Ok(keys)
     });
     let keys = match read {
@@ -413,30 +416,40 @@ fn approval_keys(i: &Introducer, person: &str, kept: &mut Kept) -> Result<Approv
     Ok(opened.record)
 }
 
-/// The `approver_pins` record as the registry serves it, and its revision:
-/// none is empty. Its entries are not yet held to the list
-/// (`Record::verified`), so its writer is not either: a record last
-/// written by a machine since removed still gives what verifies. One that
-/// does not open (sealed under a generation this machine no longer holds,
-/// or not the person's) is taken as withheld: nothing new is read from it,
-/// and the next `publish` writes the record afresh over it.
-fn read_stored(api: &gruntas_api::Client, person: &str, keys: &UserKeys) -> Result<(Record, u64), String> {
+/// The `approver_pins` record as the registry serves it: what opened of
+/// it, the row's revision (what a write must name), and the revision it
+/// was sealed at when it opened (none is revision 0, opened). Its entries
+/// are not yet held to the list (`Record::verified`), so its writer is not
+/// either: a record last written by a machine since removed still gives
+/// what verifies. One that does not open (sealed under a generation this
+/// machine no longer holds, not the person's, or sealed at another
+/// revision than the row's) is taken as withheld: nothing is read from it,
+/// it raises no floor, and the next `publish` writes the record afresh
+/// over it.
+fn read_stored(api: &gruntas_api::Client, person: &str, keys: &UserKeys) -> Result<Stored, String> {
     match Registry(api).get(RecordKind::ApproverPins, 0) {
-        Ok(Fetched::Record(row)) => match Record::open(&row.sealed, person, keys) {
-            Ok(record) => Ok((record, row.revision)),
+        Ok(Fetched::Record(row)) => match Record::open(&row.sealed, person, row.revision, keys) {
+            Ok(record) => Ok(Stored { record, row: row.revision, opened: Some(row.revision) }),
             Err(e) => {
                 eprintln!("gruntas: the approver pins the registry serves do not open here ({e}); the ones read before still count");
-                Ok((Record::default(), row.revision))
+                Ok(Stored { record: Record::default(), row: row.revision, opened: None })
             }
         },
-        Ok(_) => Ok((Record::default(), 0)),
+        Ok(_) => Ok(Stored { record: Record::default(), row: 0, opened: Some(0) }),
         Err(e) => Err(format!("the approver pins could not be read: {}", e.message)),
     }
 }
 
+/// The `approver_pins` record as `read_stored` read it.
+struct Stored {
+    record: Record,
+    row: u64,
+    opened: Option<u64>,
+}
+
 /// The `approver_pins` record as the registry serves it.
 pub fn read_record(api: &gruntas_api::Client, person: &str, keys: &UserKeys) -> Result<Record, String> {
-    read_stored(api, person, keys).map(|(r, _)| r)
+    read_stored(api, person, keys).map(|s| s.record)
 }
 
 /// This device's word, what `publish` writes with.
@@ -455,7 +468,7 @@ pub struct Writer<'a> {
 /// more when another write landed first.
 pub fn publish(w: &Writer<'_>, add: &Record) -> Result<(), String> {
     for _ in 0..2 {
-        let (stored, revision) = read_stored(w.api, w.person, w.keys)?;
+        let Stored { record: stored, row: revision, .. } = read_stored(w.api, w.person, w.keys)?;
         let mut record = stored.verified(w.person, w.chain);
         if !record.merge(add) && record == stored {
             return Ok(());
