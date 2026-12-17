@@ -189,7 +189,10 @@ fn now_ms() -> i64 {
 /// claim counted no later than that first bound, so however late it is
 /// stamped it never lengthens the code's life past what the opening allowed.
 fn bound(ctx: &Ctx, w: &Wait) -> i64 {
-    let life = i64::try_from(life(ctx).as_millis()).unwrap_or(i64::MAX);
+    bound_of(i64::try_from(life(ctx).as_millis()).unwrap_or(i64::MAX), w)
+}
+
+fn bound_of(life: i64, w: &Wait) -> i64 {
     let own = w.opened_at.saturating_add(life);
     let opening = w.expires_at.parse::<jiff::Timestamp>().map_or(own, |at| own.min(at.as_millisecond()));
     if w.claimed_at > 0 {
@@ -198,9 +201,15 @@ fn bound(ctx: &Ctx, w: &Wait) -> i64 {
     opening
 }
 
-/// Whether the wait's code has lapsed, by B's own clock.
+/// Whether the wait's code has lapsed, by B's own clock. A clock behind
+/// the opening or the claim was stepped back: lapsed too, so a clock moved
+/// never lengthens the wait.
 fn lapsed(ctx: &Ctx, w: &Wait) -> bool {
-    now_ms() >= bound(ctx, w)
+    lapsed_at(now_ms(), i64::try_from(life(ctx).as_millis()).unwrap_or(i64::MAX), w)
+}
+
+fn lapsed_at(now: i64, life: i64, w: &Wait) -> bool {
+    now < w.opened_at || now < w.claimed_at || now >= bound_of(life, w)
 }
 
 /// What the wait says as it goes.
@@ -672,6 +681,27 @@ mod tests {
             assert!(gruntas_client::board::width(&line(email, "", n)) <= 72, "{}", line(email, "", n));
         }
         assert!(!line("\u{1b}[2Jada@example.com\n", "", "studio").contains('\u{1b}'));
+    }
+
+    /// D14, D21: the code's life never lengthens: a claim counts no later
+    /// than the opening's bound, and a clock stepped back is lapsed.
+    #[test]
+    fn the_codes_life_never_lengthens() {
+        const MIN: i64 = 60_000;
+        let life = 10 * MIN;
+        let w = |claimed_at: i64, expires_at: &str| Wait { route: "r".into(), opened_at: 1_000 * MIN, claimed_at, expires_at: expires_at.into(), ..Default::default() };
+        let opened = 1_000 * MIN;
+        // Unclaimed: ten minutes from the opening, or the registry's sooner word.
+        assert!(!lapsed_at(opened + 9 * MIN, life, &w(0, "")));
+        assert!(lapsed_at(opened + 10 * MIN, life, &w(0, "")));
+        assert!(lapsed_at(opened + 9 * MIN, life, &w(0, &jiff::Timestamp::from_millisecond(opened + 5 * MIN).unwrap().to_string())));
+        assert!(lapsed_at(opened + 11 * MIN, life, &w(0, "2999-01-01T00:00:00Z")));
+        // Claimed: ten minutes from the claim, counted no later than the opening's bound.
+        assert!(!lapsed_at(opened + 15 * MIN, life, &w(opened + 8 * MIN, "")));
+        assert!(lapsed_at(opened + 21 * MIN, life, &w(opened + 12 * MIN, "")), "a late claim restarts nothing");
+        // A clock stepped back, behind the opening or the claim: lapsed.
+        assert!(lapsed_at(opened - 1, life, &w(0, "")));
+        assert!(lapsed_at(opened + 2 * MIN, life, &w(opened + 3 * MIN, "")));
     }
 
     #[test]
