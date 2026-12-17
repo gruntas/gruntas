@@ -25,7 +25,7 @@ use gruntas_client::add_link::{self, Fragment};
 use gruntas_client::device_chain::{Change, Chain, Kind, Subject};
 use gruntas_client::e2e::{self, DeviceKey, DeviceSigner, SigningKey};
 use gruntas_client::keystore::Keystore;
-use gruntas_client::pairing::{Expected, PairA};
+use gruntas_client::pairing::{Expected, PairA, PairingCode};
 use gruntas_client::pairing_join::Field;
 use gruntas_client::user_key::UserKeys;
 use std::net::TcpListener;
@@ -95,6 +95,9 @@ enum A {
     /// Paired and replied, and the chain never posted nor the sign-in
     /// approved (the chain withheld).
     NoChain,
+    /// A pairing opened by one that does not hold B's code: its answer is
+    /// well formed, and nothing it says can be authenticated.
+    WrongCode,
 }
 
 fn wait_for(a: &Client, id: &str, field: Field) -> Vec<u8> {
@@ -126,11 +129,16 @@ fn adds(p: &Person, api: &str, link: &str, b_home: &Path, how: A) {
     let a_device = p.laptop.device().unwrap().unwrap();
     let a_signing = p.laptop.signing_key().unwrap();
     let user = a.verify_key().unwrap();
-    let pair = PairA::with_code(user.user_id.clone(), a_device.id(), fragment.code, expect).unwrap();
+    let code = if how == A::WrongCode { PairingCode::generate() } else { fragment.code };
+    let pair = PairA::with_code(user.user_id.clone(), a_device.id(), code, expect).unwrap();
     let hello = wait_for(&a, &opened.id, Field::JoinerMessage);
     let (await_confirm, spake) = pair.receive_hello(&hello).unwrap();
     a.pairing_step(PairingStep::Answer, &spake).unwrap();
     let confirmation = wait_for(&a, &opened.id, Field::JoinerConfirmation);
+    if how == A::WrongCode {
+        assert!(await_confirm.receive_confirm(&confirmation).is_err(), "another code's MAC never checks");
+        return;
+    }
     let confirmed = await_confirm.receive_confirm(&confirmation).expect("B's MAC covers the approved keys, name and OS");
     let new = confirmed.device().clone();
     let chain: &Chain = p.people.chain();
@@ -410,7 +418,7 @@ fn b04_closed_stdin_is_never_read() {
 /// nothing, and B says so at expiry.
 #[test]
 fn b11_hostile_withheld_request_order_or_chain() {
-    for how in [None, Some(A::NoPairing), Some(A::NoChain)] {
+    for how in [None, Some(A::NoPairing), Some(A::NoChain), Some(A::WrongCode)] {
         let (_r, api, shift) = registry();
         let b = Home::new(&format!("withheld-{}", how.map_or(0, |h| h as u8 + 1)));
         let p = person(&b.root, &api, true);
@@ -430,6 +438,11 @@ fn b11_hostile_withheld_request_order_or_chain() {
         assert_eq!(status.code(), Some(3), "{text}");
         assert!(text.contains("✗ Nobody approved it in 10 minutes. Start again:\n    gruntas setup"), "{text}");
         assert!(!text.contains("joined"), "{text}");
+        // D18: ✓ only once true. Before A's reply is authenticated, B says
+        // nobody approved anything.
+        if how != Some(A::NoChain) {
+            assert!(!text.contains("Approved"), "{text}");
+        }
         assert!(b.keys().user_keys().unwrap().is_none(), "nothing kept");
         assert!(!b.signed_in(), "no key collected");
         assert_eq!(p.a(&api).device_list_all().unwrap().entries.len(), before, "no device added");

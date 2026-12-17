@@ -203,7 +203,8 @@ fn lapsed(ctx: &Ctx, w: &Wait) -> bool {
 pub(super) enum Said {
     /// Claimed: the person's machines, cleaned, and whether each is online.
     Machines(Vec<(String, bool)>),
-    /// A pairing is open: the machine adding this one, cleaned.
+    /// A's sealed reply checked (its MAC proves A holds the code, so the
+    /// person approved): the machine adding this one, cleaned.
     Adding(String),
 }
 
@@ -284,8 +285,7 @@ pub(super) fn hold(ctx: &mut Ctx, _held: Held, w: &mut Wait, limit: Duration, ha
         }
         if let Some(mb) = &mb {
             if let Some(p) = mb.pairing.as_ref().filter(|p| p.pairing.state == "open" && p.pairing.joiner_message.is_empty()) {
-                said(ctx, Said::Adding(clean(&p.pairing.initiator_device.name, 24)));
-                return join(ctx, w, &p.pairing, &p.user_id);
+                return join(ctx, w, &p.pairing, &p.user_id, said);
             }
             let now = machines(&mb.machines);
             if state == "claimed" && last.as_ref() != Some(&now) {
@@ -310,7 +310,7 @@ pub(super) fn hold(ctx: &mut Ctx, _held: Held, w: &mut Wait, limit: Duration, ha
 /// The one pairing: `started` kept before the hello, then B's side of it
 /// through the mailbox, and the key collected once A has added this
 /// machine and approved its sign-in.
-fn join(ctx: &mut Ctx, w: &mut Wait, open: &Pairing, user_id: &str) -> Outcome {
+fn join(ctx: &mut Ctx, w: &mut Wait, open: &Pairing, user_id: &str, said: &mut dyn FnMut(&mut Ctx, Said)) -> Outcome {
     let spent = |ctx: &Ctx| {
         clear(ctx);
         Outcome::Expired
@@ -333,17 +333,23 @@ fn join(ctx: &mut Ctx, w: &mut Wait, open: &Pairing, user_id: &str) -> Outcome {
     let signer = || SigningKey::from_secret(&*signing.secret_bytes()).ok().map(|k| DeviceSigner::new(device.id(), k).shared());
     let Some(shared) = signer() else { return spent(ctx) };
     let api = api(ctx);
-    let mailbox = LinkMailbox { keyless: Client::new(&api, "").signed_by(shared.clone()), api: api.clone(), slug: w.mailbox.clone(), sign_in: w.sign_in.clone(), user_id: user_id.to_string(), signer: shared, granted: RefCell::new(None), keyed: RefCell::new(None), claimed: Cell::new(false), kept: Cell::new(false) };
     // A's messages, and its post, are waited for within what is left of
     // the code's life; a withheld one ends the join with nothing kept.
     let within = Duration::from_millis(u64::try_from(bound(ctx, w) - now_ms()).unwrap_or(0));
     let timing = pairing_join::Timing { poll: poll(ctx, 1).min(Duration::from_millis(500)), wait: within, posted: within.min(Duration::from_secs(60)) };
-    let joined = pairing_join::join(&mailbox, &store, &device, binding, code, me, &timing);
+    let from = clean(&open.initiator_device.name, 24);
+    let (joined, keyed) = {
+        // "Approved" only once A's reply proves it holds the code (D18).
+        let mut approved = || said(&mut *ctx, Said::Adding(from.clone()));
+        let mailbox = LinkMailbox { keyless: Client::new(&api, "").signed_by(shared.clone()), api: api.clone(), slug: w.mailbox.clone(), sign_in: w.sign_in.clone(), user_id: user_id.to_string(), signer: shared, approved: RefCell::new(Some(&mut approved)), granted: RefCell::new(None), keyed: RefCell::new(None), claimed: Cell::new(false), kept: Cell::new(false) };
+        let joined = pairing_join::join(&mailbox, &store, &device, binding, code, me, &timing);
+        // Signed in only once this device is claimed on the list and its
+        // credentials kept: a join that fails before that wrote nothing.
+        let kept = mailbox.kept.get();
+        (joined, mailbox.keyed.into_inner().filter(|_| kept))
+    };
     clear(ctx);
-    // Signed in only once this device is claimed on the list and its
-    // credentials kept: a join that fails before that wrote nothing.
-    let kept = mailbox.kept.get();
-    match (joined, mailbox.keyed.into_inner().filter(|_| kept)) {
+    match (joined, keyed) {
         (Ok(j), Some(keyed)) => {
             super::first_run::joined(ctx);
             let key = keyed.verify_key().unwrap_or_default();
@@ -359,13 +365,15 @@ fn join(ctx: &mut Ctx, w: &mut Wait, open: &Pairing, user_id: &str) -> Outcome {
 /// this device and held to A's person, then the device claimed, and only
 /// then the credentials kept: a machine whose entry is never listed is
 /// never signed in.
-struct LinkMailbox {
+struct LinkMailbox<'a> {
     keyless: Client,
     api: String,
     slug: String,
     sign_in: String,
     user_id: String,
     signer: std::sync::Arc<dyn gruntas_api::client::RequestSigner>,
+    /// Told once, as B's acknowledgement goes: A's reply checked.
+    approved: RefCell<Option<&'a mut dyn FnMut()>>,
     /// The sign-in as collected, held from the moment it arrives: the
     /// registry hands it over once.
     granted: RefCell<Option<CliAuthorization>>,
@@ -377,8 +385,16 @@ struct LinkMailbox {
     kept: Cell<bool>,
 }
 
-impl Mailbox for LinkMailbox {
+impl Mailbox for LinkMailbox<'_> {
     fn step(&self, step: PairingStep, message: &[u8]) -> Result<(), Error> {
+        // B acknowledges only once A's reply opened under the code's key
+        // with A's MAC, and its chain checked: the first word from A that
+        // B authenticates. (A's SPAKE2 answer alone proves nothing.)
+        if step == PairingStep::Acknowledgement {
+            if let Some(told) = self.approved.borrow_mut().take() {
+                told();
+            }
+        }
         self.keyless.pairing_mailbox_step(&self.slug, step, message)
     }
 
@@ -515,7 +531,8 @@ pub(super) fn step(ctx: &mut Ctx, person: bool) -> Ended {
             match open(ctx) {
                 Ok(w) => w,
                 Err(e) => {
-                    ctx.warn(&format!("Could not open a link to add this machine: {}", e.fix()));
+                    // The fix is the registry's text: cleaned (D10).
+                    ctx.warn(&format!("Could not open a link to add this machine: {}", sanitise(&e.fix(), 72)));
                     return Ended::Failed;
                 }
             }
@@ -525,7 +542,7 @@ pub(super) fn step(ctx: &mut Ctx, person: bool) -> Ended {
         Ok(l) => l,
         Err(e) => {
             clear(ctx);
-            ctx.warn(&format!("Could not open a link to add this machine: {}", e.fix()));
+            ctx.warn(&format!("Could not open a link to add this machine: {}", sanitise(&e.fix(), 72)));
             return Ended::Failed;
         }
     };
