@@ -979,7 +979,7 @@ fn r_sync_3_a_daemon_session_is_listed_elsewhere_with_no_sync_command() {
     // environment — syncs: said, rather than left as a plain "off".
     let human = a.command(&["sync", "status", "--format", "human"]).env("GRUNTAS_SYNC_AUTO", "0").stdin(Stdio::null()).output().unwrap();
     let human = String::from_utf8_lossy(&human.stdout);
-    assert!(human.contains("auto-sync: off (GRUNTAS_SYNC_AUTO)") && human.contains("the running host daemon still syncs 1 session(s)"), "{human}");
+    assert!(human.contains("auto-sync: off (GRUNTAS_SYNC_AUTO)") && human.contains("the running gruntas server still syncs 1 session(s)"), "{human}");
 
     let again = a.command(&["sync", "host", &session]).stdin(Stdio::null()).output().unwrap();
     let said = String::from_utf8_lossy(&again.stdout);

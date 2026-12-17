@@ -17,6 +17,7 @@
 
 use super::Ctx;
 use crate::output::Format;
+use crate::output::problem::Problem;
 use gruntas_api::{Error, fail};
 use gruntas_client::project::Resolver;
 use gruntas_client::status::Health;
@@ -67,7 +68,7 @@ fn read(ctx: &Ctx) -> Result<Read, Error> {
             super::store_lists()
         }
         Err(_) => {
-            seen.notes.push("Only this machine was read: sync isn't set up here — run gruntas to set it up".into());
+            seen.notes.push("Only this machine was read: sync isn't set up here. Run gruntas to set it up".into());
             None
         }
     };
@@ -241,7 +242,7 @@ fn shown(ctx: &mut Ctx, (text, data): (String, Value), summary: String) -> Resul
 /// `gruntas projects`.
 pub(super) fn projects(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     if !args.is_empty() {
-        return Err(fail("unexpected_argument", format!("`gruntas projects` takes no arguments, and got `{}` — one project's page: gruntas project <name>", args.join(" "))));
+        return Err(Problem::new("unexpected_argument", format!("gruntas projects takes no arguments, and got {:?}", args.join(" "))).fix("One project's page", "gruntas project <name>").into());
     }
     let r = read(ctx)?;
     super::say_notices(ctx);
@@ -259,10 +260,10 @@ pub(super) fn project(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
             Some(p) => (Some(p), true),
             None => (None, false),
         },
-        [_] if ctx.f.all => return Err(fail("unexpected_argument", "`gruntas project` takes a project or --all, not both — every project: gruntas project --all")),
+        [_] if ctx.f.all => return Err(Problem::new("unexpected_argument", "gruntas project takes a project or --all, not both").fix("Every project", "gruntas project --all").into()),
         [p] => (Some(p.clone()), false),
         _ => {
-            return Err(fail("unexpected_argument", format!("`gruntas project` takes one project, and got `{}` — e.g. gruntas project gruntas", args.join(" "))));
+            return Err(Problem::new("unexpected_argument", format!("gruntas project takes one project, and got {:?}", args.join(" "))).fix("Like this", "gruntas project gruntas").into());
         }
     };
     super::project_share::show_notices(ctx);
@@ -319,9 +320,9 @@ pub(super) fn activity(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
             Some(p) => (Some(p), true),
             None => (None, false),
         },
-        [_] if ctx.f.all => return Err(fail("unexpected_argument", "`gruntas project activity` takes a project or --all, not both")),
+        [_] if ctx.f.all => return Err(fail("unexpected_argument", "gruntas project activity takes a project or --all, not both")),
         [p] => (Some(p.clone()), false),
-        _ => return Err(fail("unexpected_argument", format!("`gruntas project activity` takes one project, and got `{}` — e.g. gruntas project activity gruntas --since 1d", args.join(" ")))),
+        _ => return Err(Problem::new("unexpected_argument", format!("gruntas project activity takes one project, and got {:?}", args.join(" "))).fix("Like this", "gruntas project activity gruntas --since 1d").into()),
     };
     let since_all = since.to_string();
     let read = super::changes_every(|_| since_all.clone())?;

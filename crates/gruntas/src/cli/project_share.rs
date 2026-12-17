@@ -9,6 +9,7 @@ use super::people::{held, now, refusal, Held};
 use super::sync::keystore;
 use super::Ctx;
 use crate::output::Format;
+use crate::output::problem::Problem;
 use gruntas_api::{fail, Error};
 use gruntas_client::e2e::DeviceKey;
 use gruntas_client::project::{self, Resolution};
@@ -33,7 +34,7 @@ fn target(p: Option<&str>) -> Result<Target, Error> {
             // holds yet is taken as given.
             let env = |k: &str| std::env::var(k).unwrap_or_default();
             return match super::named(&env, None, origin.trim(), Vec::new()) {
-                Ok(k) if k.is_local() => Err(fail("local_project", "a repo with no remote stays on this machine and can't be shared — add an origin first: git remote add origin <url>")),
+                Ok(k) if k.is_local() => Err(local_project()),
                 Ok(k) => Ok(Target { origin: k.origin, name: k.name, alias: k.alias, also: Vec::new() }),
                 Err(e) => Err(e),
             };
@@ -41,10 +42,15 @@ fn target(p: Option<&str>) -> Result<Target, Error> {
     };
     match project::resolve(&dir) {
         Resolution::Project(p) => Ok(Target { origin: p.origin, name: p.alias.clone(), alias: p.alias, also: Vec::new() }),
-        Resolution::Local(_) => Err(fail("local_project", "a repo with no remote stays on this machine and can't be shared — add an origin first: git remote add origin <url>")),
-        Resolution::Unresolved(_) => Err(fail("unresolved", "This repo has several remotes and none is origin — pick one: gruntas project remote <name>")),
-        Resolution::NotARepo => Err(fail("not_a_repo", "not in a git repository — run this in the project's repo, or name it: gruntas project share github.com/acme/app")),
+        Resolution::Local(_) => Err(local_project()),
+        Resolution::Unresolved(_) => Err(Problem::new("unresolved", "This repo has several remotes and none is origin").fix("Pick one", "gruntas project remote <name>").into()),
+        Resolution::NotARepo => Err(Problem::new("not_a_repo", "Not in a git repository").why("Run this in the project's repo, or name the project").fix("Name it", "gruntas project share github.com/acme/app").into()),
     }
+}
+
+/// A repo with no remote: it stays on this machine.
+fn local_project() -> Error {
+    Problem::new("local_project", "A repo with no remote stays on this machine and can't be shared").fix("Add an origin first", "git remote add origin <url>").into()
 }
 
 /// After an admin's invite: the workspace key wrapped to the newcomer, when
@@ -90,7 +96,7 @@ fn ask_renames(ctx: &mut Ctx, home: &std::path::Path) {
         // the person's lists of it go to their own store.
         let personal = (!renamed).then(|| super::synced::shared_lists(ctx).ok()).flatten();
         if !renamed && personal.is_none() {
-            let _ = writeln!(ctx.io.stderr, "gruntas: {}'s rename is still waiting: your lists can't be reached to take them back — try again later", r.alias);
+            let _ = writeln!(ctx.io.stderr, "gruntas: {}'s rename is still waiting: your lists can't be reached to take them back. Try again later", r.alias);
             continue;
         }
         let answered = held(ctx, "a shared project's rename").and_then(|h| {
@@ -132,7 +138,7 @@ pub(super) fn share(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         return Err(fail("bad_argument", "usage: gruntas project share [<project>] [--yes]"));
     }
     let mut t = target(p)?;
-    let h = held(ctx, "`gruntas project share`")?;
+    let h = held(ctx, "gruntas project share")?;
     let (state, _, name) = h.open()?;
     let me = h.me(&name);
     let admin = matches!(&state, gruntas_harness::sync::people::State::Pinned(l) if l.is_admin(&h.chain.root()));
@@ -143,8 +149,8 @@ pub(super) fn share(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let (grouped, suggested) = gruntas_harness::daemon::dir(ctx.io.env).map(|d| gruntas_harness::sync::suggestions::to_share(&d, crate::cli::store_lists().as_ref(), &t.origin)).unwrap_or_default();
     // An agent never shares a project (D17): a person at a terminal says yes.
     if admin && !yes {
-        super::chain::need_person(ctx, "`gruntas project share` lets everyone in your workspace see this project's lists, decisions and who is working on what", false)?;
-        let question = format!("Share {} with {}? Everyone in {} will see its lists, decisions and who is working on what — never transcripts.", t.alias, h.workspace_name, h.workspace_name);
+        super::chain::need_person(ctx, "gruntas project share lets everyone in your workspace see this project's lists, decisions and who is working on what", false)?;
+        let question = format!("Share {} with {}? Everyone in {} will see its lists, decisions and who is working on what, never transcripts.", t.alias, h.workspace_name, h.workspace_name);
         if !super::input::confirm(ctx, &crate::output::problem::Question::yes_no("share", question).default("y").person_only(), None)? {
             return Err(crate::output::errors::cancelled());
         }
@@ -167,7 +173,7 @@ pub(super) fn share(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
             move_lists(ctx, &h, &me, &dk, &t.origin);
             format!("Shared {} with {} (open). Only some people: gruntas project restrict <cluster>", t.alias, h.workspace_name)
         }
-        Shared::Requested { .. } => format!("Asked {}'s admins to share {} — it shows in gruntas projects when one says yes.", h.workspace_name, t.alias),
+        Shared::Requested { .. } => format!("Asked {}'s admins to share {}. It shows in gruntas projects when one says yes.", h.workspace_name, t.alias),
     };
     if ctx.format == Format::Human {
         let _ = writeln!(ctx.io.stdout, "{summary}");
@@ -193,7 +199,7 @@ fn move_lists(ctx: &mut Ctx, h: &Held, me: &gruntas_harness::sync::people::Me, d
 /// `gruntas project requests`: members' share requests, for an admin.
 pub(super) fn requests(ctx: &mut Ctx) -> Result<(), Error> {
     show_notices(ctx);
-    let h = held(ctx, "`gruntas project requests`")?;
+    let h = held(ctx, "gruntas project requests")?;
     let (_, _, name) = h.open()?;
     let open = share::requests(&h.me(&name), &device_key(ctx)?, &h.workspace).map_err(refusal)?;
     if ctx.format == Format::Human {
@@ -202,7 +208,7 @@ pub(super) fn requests(ctx: &mut Ctx) -> Result<(), Error> {
         }
         for r in &open {
             let short = r.id.trim_start_matches("shr_");
-            let _ = writeln!(ctx.io.stdout, "{} asks to share {} ({}{}) — yes: gruntas project approve {short}", r.who, r.target.alias, r.target.origin, also(&r.target.also));
+            let _ = writeln!(ctx.io.stdout, "{} asks to share {} ({}{}) · yes: gruntas project approve {short}", r.who, r.target.alias, r.target.origin, also(&r.target.also));
         }
         return Ok(());
     }
@@ -214,8 +220,8 @@ pub(super) fn requests(ctx: &mut Ctx) -> Result<(), Error> {
 pub(super) fn approve(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     show_notices(ctx);
     let [id] = args else { return Err(fail("bad_argument", "usage: gruntas project approve <request>")) };
-    super::chain::need_person(ctx, "`gruntas project approve` shares a project with everyone in your workspace", false)?;
-    let h = held(ctx, "`gruntas project approve`")?;
+    super::chain::need_person(ctx, "gruntas project approve shares a project with everyone in your workspace", false)?;
+    let h = held(ctx, "gruntas project approve")?;
     let (_, _, name) = h.open()?;
     let (r, _) = share::approve(&h.me(&name), &device_key(ctx)?, &h.workspace, &h.workspace_name, id, now()).map_err(refusal)?;
     let summary = format!("Shared {} ({}{}) with {} (open), as {} asked.", r.target.alias, r.target.origin, also(&r.target.also), h.workspace_name, r.who);
@@ -236,9 +242,9 @@ fn also(origins: &[String]) -> String {
 /// alias.
 fn shared(ctx: &Ctx, p: Option<&str>) -> Result<(String, String), Error> {
     let t = target(p)?;
-    let h = held(ctx, "`gruntas project`")?;
+    let h = held(ctx, "gruntas project")?;
     let w = workspace(ctx, &h)?;
-    let found = w.find(&t.origin).ok_or_else(|| fail("not_shared", format!("{} isn't shared with {} — an admin shares it: gruntas project share", t.alias, h.workspace_name)))?;
+    let found = w.find(&t.origin).ok_or_else(|| Error::from(Problem::new("not_shared", format!("{} isn't shared with {}", t.alias, h.workspace_name)).fix("An admin shares it", "gruntas project share")))?;
     Ok((found.hex(), t.alias))
 }
 
@@ -295,9 +301,9 @@ pub(super) fn restrict(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     };
     gruntas_client::people_list::check_cluster(cluster).map_err(|why| fail("bad_argument", format!("{cluster:?} {why}")))?;
     // An agent never changes who can read a project (D17).
-    super::chain::need_person(ctx, "`gruntas project restrict` changes who can read a project", false)?;
+    super::chain::need_person(ctx, "gruntas project restrict changes who can read a project", false)?;
     let t = target(p)?;
-    let h = held(ctx, "`gruntas project restrict`")?;
+    let h = held(ctx, "gruntas project restrict")?;
     let (_, _, name) = h.open()?;
     let readers = share::restrict(&h.me(&name), &device_key(ctx)?, &h.workspace, &h.workspace_name, &t.origin, cluster, now()).map_err(refusal)?;
     let summary = format!("Restricted {} to {cluster}: {readers} {} can read it; everyone in {} still sees its name. Open it again: gruntas project open", t.alias, if readers == 1 { "person" } else { "people" }, h.workspace_name);
@@ -314,9 +320,9 @@ pub(super) fn open(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     if args.len() > 1 {
         return Err(fail("bad_argument", "usage: gruntas project open [<project>]"));
     }
-    super::chain::need_person(ctx, "`gruntas project open` changes who can read a project", false)?;
+    super::chain::need_person(ctx, "gruntas project open changes who can read a project", false)?;
     let t = target(args.first().map(String::as_str))?;
-    let h = held(ctx, "`gruntas project open`")?;
+    let h = held(ctx, "gruntas project open")?;
     let (_, _, name) = h.open()?;
     let readers = share::open(&h.me(&name), &device_key(ctx)?, &h.workspace, &t.origin, now()).map_err(refusal)?;
     let summary = format!("Opened {} to everyone in {} ({readers} {}).", t.alias, h.workspace_name, if readers == 1 { "person" } else { "people" });
@@ -335,9 +341,9 @@ pub(super) fn leave(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     if args.len() > 1 {
         return Err(fail("bad_argument", "usage: gruntas project leave [<project>]"));
     }
-    super::chain::need_person(ctx, "`gruntas project leave` takes you out of a project, and only an admin lets you back", false)?;
+    super::chain::need_person(ctx, "gruntas project leave takes you out of a project, and only an admin lets you back", false)?;
     let t = target(args.first().map(String::as_str))?;
-    let h = held(ctx, "`gruntas project leave`")?;
+    let h = held(ctx, "gruntas project leave")?;
     let (_, _, name) = h.open()?;
     let lists = gruntas_harness::daemon::dir(ctx.io.env).ok();
     let personal = super::synced::shared_lists(ctx).ok();
@@ -364,7 +370,7 @@ pub(super) fn use_here(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         _ => return Err(fail("bad_argument", "usage: gruntas workspace use --here [<workspace>]")),
     };
     let t = target(None)?;
-    let h = held(ctx, "`gruntas workspace use --here`")?;
+    let h = held(ctx, "gruntas workspace use --here")?;
     let ws = ws.unwrap_or_else(|| h.workspace.clone());
     let home = super::chain::home(ctx)?;
     let mut prefs = Prefs::load(&home);

@@ -4,6 +4,7 @@
 //! around them — flags, the prompt from stdin, the config, the exit code.
 
 use super::{own_worktree, sessions, Ctx};
+use crate::output::problem::Problem;
 use crate::pricing;
 use gruntas_api::{fail, Error};
 use gruntas_harness::headless::{self, OutputFormat};
@@ -25,14 +26,14 @@ use std::sync::Arc;
 pub(super) fn run(ctx: &mut Ctx, positionals: &[String]) -> Result<(), Error> {
     sessions::check_os()?;
     if ctx.filter.is_some() || !ctx.f.format.is_empty() || ctx.f.json {
-        return Err(fail("bad_flag", "-p prints its own output — pick it with --output-format text|json|stream-json instead of --format, --json or --jq"));
+        return Err(fail("bad_flag", "-p prints its own output. Pick it with --output-format text|json|stream-json instead of --format, --json or --jq"));
     }
     let format = OutputFormat::parse(&ctx.f.output_format).ok_or_else(|| {
-        fail("bad_flag", format!("--output-format {} is not one gruntas -p writes — one of {}", ctx.f.output_format, OutputFormat::NAMES.join(", ")))
+        fail("bad_flag", format!("--output-format {} is not one gruntas -p writes. It takes one of {}", ctx.f.output_format, OutputFormat::NAMES.join(", ")))
     })?;
     for name in ["strict", "detach"] {
         if ctx.f.given.contains(name) && !ctx.f.given.contains("on") {
-            return Err(fail("bad_flag", format!("`--{name}` is only a flag of `gruntas -p --on`")));
+            return Err(fail("bad_flag", format!("--{name} is only a flag of gruntas -p --on")));
         }
     }
     let flag_mode = permission_flag(ctx)?;
@@ -113,10 +114,10 @@ pub(super) fn run(ctx: &mut Ctx, positionals: &[String]) -> Result<(), Error> {
     }
     #[cfg(unix)]
     if ctx.f.daemon && ctx.f.trust {
-        return Err(fail("bad_flag", "--trust holds for one run in this process, and --daemon runs the turn in the host daemon — trust the repository for good (`gruntas trust`), or drop --daemon"));
+        return Err(Problem::new("bad_flag", "--trust holds for one run in this process, and --daemon runs the turn on the host server").why("Drop --daemon, or trust the repository for good").fix("Trust it for good", "gruntas trust").into());
     }
     if ctx.f.daemon && (ctx.f.own_worktree || resumed.is_some()) {
-        return Err(fail("bad_flag", "a session in a worktree of its own runs in this process, which holds the worktree and finishes it when the run ends, and --daemon runs the turn in the host daemon — drop --daemon"));
+        return Err(fail("bad_flag", "a session in a worktree of its own runs in this process, which holds the worktree and finishes it when the run ends, and --daemon runs the turn on the host server. Drop --daemon"));
     }
     // A bare --model, or none on a session with no model yet, is routed to
     // an instance ready here now — before the trust prompt, which names the
@@ -152,7 +153,7 @@ pub(super) fn run(ctx: &mut Ctx, positionals: &[String]) -> Result<(), Error> {
     // with --daemon, as the flag is, never quietly run in the checkout.
     ctx.f.own_worktree = own_worktree::wanted(ctx, resume.is_none(), &cwd, &permissions, &registry);
     if ctx.f.daemon && ctx.f.own_worktree {
-        return Err(fail("bad_flag", "worktrees.default starts a new session in a worktree of its own, which this process holds, and --daemon runs the turn in the host daemon — drop --daemon, or pass --worktree=false to run in place"));
+        return Err(fail("bad_flag", "worktrees.default starts a new session in a worktree of its own, which this process holds, and --daemon runs the turn on the host server. Drop --daemon, or pass --worktree=false to run in place"));
     }
     let (worktree, session) = match resumed {
         Some(w) => {
@@ -237,7 +238,7 @@ fn turn(ctx: &mut Ctx, cfg: HostConfig, opts: headless::Options) -> Result<(), E
     if let Some(id) = &outcome.session_id
         && let Err(e) = sessions::project_native(ctx.io.env, id)
     {
-        ctx.warn(&format!("the session is saved, but gruntas.db was not updated: {} — `gruntas sessions sync` retries it", e.fix()));
+        ctx.warn(&format!("the session is saved, but gruntas.db was not updated: {}. Retry with gruntas sessions sync", e.fix()));
     }
     if let Some(e) = outcome.error {
         return Err(engine_error(&e.code, &e.message, e.status));
@@ -248,13 +249,13 @@ fn turn(ctx: &mut Ctx, cfg: HostConfig, opts: headless::Options) -> Result<(), E
             None => fail("turn_failed", "the turn failed"),
         }),
         Some(r) if r.status == TurnStatus::Interrupted => {
-            Err(fail("interrupted", format!("the turn was interrupted; what it produced is kept — continue with `gruntas -p --resume {} …`", r.session_id)))
+            Err(Problem::new("interrupted", "The turn was interrupted").why("What it produced is kept").fix("Continue it", format!("gruntas -p --resume {} …", r.session_id)).into())
         }
         // An early offer (D9): the turn succeeded, and the next one can run elsewhere.
         Some(r) => {
             if let Some(o) = r.switch_offer.as_ref().filter(|o| o.early) {
                 let room = o.room.as_ref().map(|r| format!(" ({r})")).unwrap_or_default();
-                ctx.warn(&format!("{} is running low — continue on {}{room} with `gruntas -p --resume {} --model {}`", o.from, o.to, r.session_id, o.to));
+                ctx.warn(&format!("{} is running low. Continue on {}{room} with gruntas -p --resume {} --model {}", o.from, o.to, r.session_id, o.to));
             }
             Ok(())
         }
@@ -334,7 +335,7 @@ pub(super) fn permission_flag(ctx: &Ctx) -> Result<Option<PermissionMode>, Error
         "" => Ok(None),
         m => PermissionMode::parse(m)
             .map(Some)
-            .ok_or_else(|| fail("bad_flag", format!("--permission-mode {m} is not a mode — one of {}", PermissionMode::NAMES.join(", ")))),
+            .ok_or_else(|| fail("bad_flag", format!("--permission-mode {m} is not a mode. It takes one of {}", PermissionMode::NAMES.join(", ")))),
     }
 }
 
@@ -344,8 +345,8 @@ pub(super) fn permission_flag(ctx: &Ctx) -> Result<Option<PermissionMode>, Error
 fn sandbox_flag(flag: &str) -> Result<(), Error> {
     match flag {
         "" | "off" => Ok(()),
-        s if Profile::parse(s).is_some() => Err(fail("sandbox_unsupported", "Claude Code and Codex run their own tools outside gruntas's sandbox — drop --sandbox")),
-        s => Err(fail("bad_flag", format!("--sandbox {s} is not a profile — one of {}, or off", Profile::NAMES.join(", ")))),
+        s if Profile::parse(s).is_some() => Err(fail("sandbox_unsupported", "Claude Code and Codex run their own tools outside gruntas's sandbox. Drop --sandbox")),
+        s => Err(fail("bad_flag", format!("--sandbox {s} is not a profile. It takes one of {}, or off", Profile::NAMES.join(", ")))),
     }
 }
 
@@ -366,7 +367,7 @@ pub(super) fn resolve_mode(flag: Option<PermissionMode>, cfg: &permissions::Conf
 
 /// A settings file that does not load, as the command's error.
 pub(super) fn bad_settings(e: String) -> Error {
-    fail("bad_settings", format!("{e} — fix the file and run again"))
+    fail("bad_settings", format!("{e}. Fix the file and run again"))
 }
 
 /// What the harness reads permission rules, instructions, skills and hooks
@@ -400,7 +401,7 @@ fn prompt_text(positionals: &[String]) -> Result<String, Error> {
         let _ = stdin.lock().take(8 << 20).read_to_string(&mut prompt);
     }
     if prompt.trim().is_empty() {
-        return Err(fail("empty_prompt", "-p needs a prompt: `gruntas -p \"what does this repo do?\"`, or pipe one in"));
+        return Err(Problem::new("empty_prompt", "-p needs a prompt").why("Give one, or pipe one in").fix("Like this", "gruntas -p \"what does this repo do?\"").into());
     }
     Ok(prompt.trim_end().to_string())
 }
@@ -424,7 +425,7 @@ fn image_flags(ctx: &Ctx, prompt: String) -> Result<(Vec<gruntas_harness::protoc
 pub(super) fn effort_flag(ctx: &Ctx) -> Result<Option<Effort>, Error> {
     match ctx.f.effort.trim() {
         "" => Ok(None),
-        e => Ok(Some(Effort::parse(e).ok_or_else(|| fail("bad_flag", format!("--effort {e} is not a rung of the ladder — one of {}", Effort::names().join(", "))))?)),
+        e => Ok(Some(Effort::parse(e).ok_or_else(|| fail("bad_flag", format!("--effort {e} is not a rung of the ladder. It takes one of {}", Effort::names().join(", "))))?)),
     }
 }
 
@@ -480,7 +481,7 @@ pub(super) fn toolset_flag(ctx: &Ctx) -> Result<Option<String>, Error> {
     match ctx.f.toolset.trim() {
         "" => Ok(None),
         t if gruntas_harness::toolset::by_name(t).is_some() => Ok(Some(t.to_string())),
-        t => Err(fail("bad_flag", format!("--toolset {t} is not a toolset — one of {}", gruntas_harness::toolset::names().join(", ")))),
+        t => Err(fail("bad_flag", format!("--toolset {t} is not a toolset. It takes one of {}", gruntas_harness::toolset::names().join(", ")))),
     }
 }
 
@@ -544,7 +545,7 @@ pub(super) fn resolve_resume(ctx: &mut Ctx, sessions_dir: &std::path::Path, refe
     if d.session.harness != gruntas_harness::project::HARNESS {
         return Err(fail(
             "no_session",
-            format!("{reference:?} is a {} session — `gruntas -p --resume` continues gruntas's own sessions only", if d.session.harness.is_empty() { "foreign" } else { &d.session.harness }),
+            format!("{reference:?} is a {} session, and gruntas -p --resume continues gruntas's own sessions only", if d.session.harness.is_empty() { "foreign" } else { &d.session.harness }),
         ));
     }
     #[cfg(unix)]
@@ -567,10 +568,10 @@ fn trust_gate(flag: bool, ask: bool, dir: std::path::PathBuf, home: Option<std::
             return Ok(());
         }
         if let Some(why) = store.refuses(root) {
-            return Err(trust::untrusted(root, &format!("It cannot be trusted for good — {why}. Pass --trust to run there this once, or run gruntas -p from a repository of its own.")));
+            return Err(trust::untrusted(root, &format!("It cannot be trusted for good: {why}. Pass --trust to run there this once, or run gruntas -p from a repository of its own.")));
         }
         if !ask {
-            return Err(store.untrusted(root, "Look at what it would run, then pass --trust to run it anyway, or run `gruntas trust` there to trust it for good."));
+            return Err(store.untrusted(root, "Look at what it would run, then pass --trust to run it anyway, or run gruntas trust there to trust it for good."));
         }
         if ask_trust(&store, root, vendor) { Ok(()) } else { Err(store.untrusted(root, "Nothing was run.")) }
     })
