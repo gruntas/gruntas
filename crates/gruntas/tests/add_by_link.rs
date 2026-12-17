@@ -13,7 +13,6 @@ mod world;
 #[path = "common/plugins.rs"]
 mod plugins;
 #[path = "common/pty.rs"]
-#[allow(dead_code)]
 mod pty;
 
 use gruntas_api::sync::DeliveredCommand;
@@ -143,7 +142,7 @@ fn b03_a_refresh_hands_the_order_to_the_add_and_answers_it() {
     let sealed = gruntas_client::host_command::seal_command(&gruntas_client::host_command::HostCommand::Ping { session: None }, &ping, &w.browser.id(), &w.machines[0].id(), &keys, chain.generation()).unwrap();
     w.browser.client(&w.url).send_host_command(&w.machines[0].id().to_string(), &ping, &sealed).unwrap();
     let rest = w.deliver(0, &host);
-    assert_eq!(rest.iter().map(|d| d.id.to_ascii_lowercase()).collect::<Vec<_>>(), [ping.clone()], "the host's commands get the ping alone");
+    assert_eq!(rest.iter().map(|d| d.id.to_ascii_lowercase()).collect::<Vec<_>>(), std::slice::from_ref(&ping), "the host's commands get the ping alone");
     assert_eq!(world::outcome_of(&host, &ids[0]), "added");
     joining.join().unwrap().unwrap();
     world::until("the order answered", || (!w.waiting(0).contains(&ids[0])).then_some(()));
