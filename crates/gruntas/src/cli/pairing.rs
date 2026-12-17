@@ -95,6 +95,13 @@ fn shell_quoted(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
+/// The command that removes the machine `name`: after `--` when the name
+/// starts with `-`, which the parser would otherwise read as a flag.
+fn remove_command(name: &str) -> String {
+    let dashes = if name.starts_with('-') { "-- " } else { "" };
+    format!("gruntas machines remove {dashes}{}", shell_quoted(name))
+}
+
 /// This machine is not one of the person's yet: nothing to add with.
 fn set_up_first() -> Error {
     Problem::new("no_user_key", "This machine is not one of your machines yet").why("Set it up, or add it from one of your machines").fix("To set it up", "gruntas").into()
@@ -324,7 +331,7 @@ pub(super) fn add_with(ctx: &mut Ctx, tg: Option<&Telegram>) -> Result<Added, Er
             let _ = store.save_device_list(&sealed.entries);
             return Err(Problem::new("pairing_unconfirmed", format!("'{name}' was sent your key, and never said it got it"))
                 .why("It is listed, so you can remove it and change your key")
-                .fix("To remove it", format!("gruntas machines remove {}", shell_quoted(&name)))
+                .fix("To remove it", remove_command(&name))
                 .into());
         }
         (_, Err(e)) => {
@@ -369,7 +376,7 @@ pub(super) fn adder(ctx: &Ctx) -> Result<Adder, Error> {
 }
 
 /// `gruntas telegram` off a terminal: what and why.
-const TELEGRAM_OFF_TERMINAL: (&str, &str) = ("gruntas telegram", "It hands your key to your phone, so run it in one");
+const TELEGRAM_OFF_TERMINAL: (&str, &str) = ("gruntas telegram", "It hands your key to a client, so run it in one");
 
 /// What the host daemon opens a pairing for a new machine with: this
 /// machine's keys and its list, read as `gruntas machines add` reads them — a
@@ -541,7 +548,7 @@ fn seal_reply(ctx: &mut Ctx, client: &Client, id: &str, a: PairA, (chain, mut al
     let (shown, os_shown) = (gruntas_client::board::sanitise(&name, pairing::MAX_NAME), gruntas_client::board::sanitise(&os, 16));
     if tg.is_some() {
         if !ask(ctx, &format!("Add the client \"{shown}\" ({os_shown})?"))? {
-            return Err(Problem::new("selection_cancelled", "Not added, nothing changed").why("Your phone got no key").into());
+            return Err(Problem::new("selection_cancelled", "Not added, nothing changed").why("The client got no key").into());
         }
     } else if new.kind == Kind::Browser {
         let _ = writeln!(ctx.io.stderr, "{}", browser_warning(ctx.colour, chain, device.id()).join("\n"));
@@ -617,8 +624,9 @@ fn ask(ctx: &mut Ctx, question: &str) -> Result<bool, Error> {
 /// What the host daemon opened for a new machine that signed in
 /// (R-EASE-5), shown by `gruntas machines`: its code beside the new
 /// machine's name and OS (R-ONB-13), then how it ended. A machine is added
-/// with no question once its code checks (D5); the `Confirm` arm is an
-/// older daemon's. Only a person at a terminal is shown the code. Nothing
+/// with no question once its code checks (D5); a server older than that,
+/// which asks, is never answered from here: the person is told to restart
+/// it, and it adds nothing. Only a person at a terminal is shown the code. Nothing
 /// is shown when the daemon holds no offer, or none runs.
 #[cfg(unix)]
 pub(super) fn show_offer(ctx: &mut Ctx) {
@@ -655,29 +663,9 @@ pub(super) fn show_offer(ctx: &mut Ctx) {
                 }
             }
             OfferStage::Confirm => {
-                if !ask_here {
-                    let _ = writeln!(ctx.io.stdout, "A new machine is waiting to be added.\n  To answer, in a terminal:\n    gruntas machines");
-                    return;
-                }
-                // Only a yes adds it: no, Esc or Ctrl-C answer no.
-                let question = format!("Add the machine '{}' ({})?", gruntas_client::board::sanitise(&printable(&offer.name), 32), printable(&offer.os));
-                let yes = super::chain::ask(ctx, &question).unwrap_or(false);
-                if let Err(e) = gruntas_harness::daemon::pairing_answer(ctx.io.env, super::VERSION, &offer.pairing, yes) {
-                    let _ = writeln!(ctx.io.stderr, "{}", printable(&e.message));
-                    return;
-                }
-                // The answer is carried out on the daemon's side: its
-                // outcome follows.
-                let _waited = super::journey::waiting();
-                for _ in 0..40 {
-                    std::thread::sleep(POLL);
-                    if let Ok(Some(o)) = gruntas_harness::daemon::pairing_offer(ctx.io.env, super::VERSION)
-                        && matches!(o.stage, OfferStage::Added | OfferStage::Failed)
-                    {
-                        let _ = writeln!(ctx.io.stdout, "{}", printable(&o.note));
-                        return;
-                    }
-                }
+                // Only a server older than D5 asks: it is not answered, so
+                // it adds nothing, and the person is sent to restart it.
+                let _ = writeln!(ctx.io.stdout, "{}", STALE_OFFER);
                 return;
             }
             OfferStage::Added | OfferStage::Failed => {
@@ -691,6 +679,11 @@ pub(super) fn show_offer(ctx: &mut Ctx) {
         }
     }
 }
+
+/// What `gruntas machines` says when the server here still asks before it
+/// adds a machine: a release older than D5's, which this CLI never answers.
+#[cfg(unix)]
+const STALE_OFFER: &str = "A new machine is waiting, and the server here runs an older gruntas.\n  Restart it, then add the machine again:\n    gruntas server restart";
 
 /// No host daemon where there is no unix socket: nothing to show.
 #[cfg(not(unix))]
@@ -1205,5 +1198,19 @@ mod tests {
         assert_eq!(shell_quoted("studio"), "'studio'");
         assert_eq!(shell_quoted("x'; id; '"), r"'x'\''; id; '\'''");
         assert_eq!(shell_quoted("$(id)"), "'$(id)'");
+    }
+
+    /// A name that starts with `-` is put after `--`, and the parser reads
+    /// it there as the name, not a flag.
+    #[test]
+    fn b13_a_name_starting_with_a_dash_is_removed_after_dashes() {
+        assert_eq!(remove_command("studio"), "gruntas machines remove 'studio'");
+        assert_eq!(remove_command("-rf"), "gruntas machines remove -- '-rf'");
+        let words: Vec<String> = ["machines", "remove", "--", "--json"].map(String::from).to_vec();
+        let (f, positionals, parsed) = crate::cli::flags::parse(&words);
+        assert!(parsed.is_ok() && !f.json, "{parsed:?}");
+        assert_eq!(positionals, ["machines", "remove", "--json"]);
+        let (_, _, without) = crate::cli::flags::parse(&words[..2].iter().cloned().chain(["-rf".to_string()]).collect::<Vec<_>>());
+        assert!(without.is_err(), "without --, a leading dash is read as a flag");
     }
 }
