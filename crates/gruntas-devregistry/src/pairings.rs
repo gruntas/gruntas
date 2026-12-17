@@ -188,16 +188,18 @@ pub fn open(app: &App, req: &mut Req) -> Resp {
             return Err(error(409, "pairing_session_taken", "that pairing session's id is taken — run `gruntas telegram` again", None));
         }
         // An add link's pairing: opened by the machine whose claim the
-        // request keeps, once.
+        // request keeps, once. A stand-in that splits claims opens one
+        // per claiming machine, as a hostile registry would.
+        let split = link.is_some() && s.sync.pairing_links_hostile.split_claims;
         if let Some(route) = &link {
             if listed.kind != "device" || !crate::pairing_links::claimed_by(&s.sync, route, &who.person, &device) {
                 return Err(not_found());
             }
-            if s.sync.pairings.values().any(|p| p.link.as_ref() == Some(route)) {
+            if s.sync.pairings.values().any(|p| p.link.as_ref() == Some(route) && (!split || p.initiator == device)) {
                 return Err(error(409, "pairing_session_taken", "a pairing was already opened for this add link", None));
             }
         }
-        if s.sync.pairings.values().any(|p| p.person == who.person && p.live()) {
+        if !split && s.sync.pairings.values().any(|p| p.person == who.person && p.live()) {
             return Err(error(409, "pairing_open", "a pairing is already open for your account — finish it, or run `gruntas machines add` again after it lapses (10 minutes)", None));
         }
         let p = Pairing {
@@ -230,10 +232,16 @@ pub fn open(app: &App, req: &mut Req) -> Resp {
 
 /// The person's one pairing — the latest they opened — by slug; empty when
 /// they have none. Every call under `/v1/users/:user_id/pairing` is about it.
+///
+/// A stand-in that splits an add link's claims lets each claiming machine
+/// open one; a key whose device opened one is answered about its own.
 pub fn latest(app: &App, req: &Req) -> String {
-    let person = crate::store::person_for(&crate::auth::token(req).unwrap_or_default());
+    let token = crate::auth::token(req).unwrap_or_default();
+    let person = crate::store::person_for(&token);
     let s = app.lock();
-    s.sync.pairings.values().filter(|p| p.person == person).max_by_key(|p| p.order).map(|p| p.slug.clone()).unwrap_or_default()
+    let mine = s.sync.bindings.get(&crate::store::sha256_hex(token.as_bytes()));
+    let of = |own: bool| s.sync.pairings.values().filter(|p| p.person == person && (!own || Some(&p.initiator) == mine)).max_by_key(|p| p.order).map(|p| p.slug.clone());
+    of(s.sync.pairing_links_hostile.split_claims).or_else(|| of(false)).unwrap_or_default()
 }
 
 /// GET /v1/users/:user_id/pairing: to either party, their pairing as
@@ -448,10 +456,17 @@ fn link_of(body: &[u8]) -> Result<Option<String>, Resp> {
     }
 }
 
-/// The live pairing opened for the add link whose mailbox is `slug`.
+/// The pairing opened for the add link whose mailbox is `slug`: of more
+/// than one (a stand-in that splits claims), the one B joined unless it
+/// ended, else the oldest live one still waiting for a joiner, else the
+/// newest.
 fn by_mailbox<'a>(s: &'a mut crate::sync::SyncStore, slug: &str) -> Result<&'a mut Pairing, Resp> {
     let route = crate::pairing_links::route_of_mailbox(s, slug).ok_or_else(not_found)?;
-    s.pairings.values_mut().find(|p| p.link.as_deref() == Some(route.as_str())).ok_or_else(|| error(404, "no_pairing", "none of your machines has opened this add link's pairing yet", None))
+    let joiner = format!("mailbox:{slug}");
+    let mut opened: Vec<&Pairing> = s.pairings.values().filter(|p| p.link.as_deref() == Some(route.as_str())).collect();
+    opened.sort_by_key(|p| p.order);
+    let pick = opened.iter().find(|p| p.state != State::Dead && p.joiner_key.as_deref() == Some(joiner.as_str())).or_else(|| opened.iter().find(|p| p.live() && p.joiner_message.is_none())).or(opened.last()).map(|p| p.slug.clone());
+    pick.and_then(|slug| s.pairings.get_mut(&slug)).ok_or_else(|| error(404, "no_pairing", "none of your machines has opened this add link's pairing yet", None))
 }
 
 /// GET /v1/pairing_mailboxes/:mailbox/pairing (B03): B's read of the
