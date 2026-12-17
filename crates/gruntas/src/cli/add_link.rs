@@ -219,6 +219,9 @@ pub(super) enum Said {
     /// A's sealed reply checked (its MAC proves A holds the code, so the
     /// person approved): the machine adding this one, cleaned.
     Adding(String),
+    /// Claimed by a person with no machines yet (D12): this one signs in
+    /// through the link, in the browser that claimed it.
+    FirstMachine,
 }
 
 /// How a wait ended, or stopped being this process's.
@@ -238,6 +241,10 @@ pub(super) enum Outcome {
     /// Still waiting, now for the server: `limit` passed, or none of the
     /// person's machines is online.
     Waiting,
+    /// A first-ever machine (D12): its own sign-in approved in the browser
+    /// that claimed the link, and its key kept; registering it is the
+    /// caller's. `account` as `Joined`'s.
+    SignedIn { token: String, account: Option<String> },
 }
 
 /// A name the registry gave, as it is printed: control and invisible
@@ -287,6 +294,7 @@ pub(super) fn hold(ctx: &mut Ctx, _held: Held, w: &mut Wait, limit: Duration, ha
     let keyless = Client::new(&api(ctx), "");
     let until = Instant::now() + limit;
     let mut last: Option<Vec<(String, bool)>> = None;
+    let mut told_first = false;
     loop {
         let mb = match keyless.pairing_mailbox(&w.mailbox) {
             Ok(mb) => Some(mb),
@@ -299,7 +307,6 @@ pub(super) fn hold(ctx: &mut Ctx, _held: Held, w: &mut Wait, limit: Duration, ha
             Err(_) => None,
         };
         let state = mb.as_ref().map_or("", |m| m.state.as_str());
-        // B08: `first_machine` (a brand-new account, nothing to approve the link) is read here and not yet acted on.
         if state == "claimed" && w.claimed_at == 0 {
             // A claim counts only within the opening's ten minutes: first
             // seen past them, the code has lapsed, and its clock never
@@ -311,6 +318,31 @@ pub(super) fn hold(ctx: &mut Ctx, _held: Held, w: &mut Wait, limit: Duration, ha
             w.claimed_at = now_ms();
             // Kept best effort: unkept, this process still holds it.
             let _ = save(ctx, w);
+        }
+        // A first-ever machine (D12): no machine of theirs can add this
+        // one, so the browser that claimed the link approves its sign-in,
+        // and it is collected here, keyless, as setup collects one.
+        if state == "claimed" && mb.as_ref().is_some_and(|m| m.first_machine) {
+            if !told_first {
+                said(ctx, Said::FirstMachine);
+                told_first = true;
+            }
+            match keyless.read_cli_authorization_once(&w.sign_in) {
+                Ok(g) if g.state == "approved" && !g.token.is_empty() => {
+                    clear(ctx);
+                    return signed_in(ctx, &g);
+                }
+                // Denied, collected elsewhere, or lapsed: nothing is kept.
+                Ok(g) if g.state == "denied" => {
+                    clear(ctx);
+                    return Outcome::Expired;
+                }
+                Err(e) if e.status == 404 || e.status == 410 => {
+                    clear(ctx);
+                    return Outcome::Expired;
+                }
+                _ => {}
+            }
         }
         if let Some(mb) = &mb {
             if let Some(p) = mb.pairing.as_ref().filter(|p| p.pairing.state == "open" && p.pairing.joiner_message.is_empty()) {
@@ -334,6 +366,19 @@ pub(super) fn hold(ctx: &mut Ctx, _held: Held, w: &mut Wait, limit: Duration, ha
         }
         std::thread::sleep(poll(ctx, mb.map_or(2, |m| m.poll_interval)));
     }
+}
+
+/// A first-ever machine's sign-in, collected: its key kept, and whose
+/// account it is, by the key's verified email (D10, D12).
+fn signed_in(ctx: &Ctx, granted: &CliAuthorization) -> Outcome {
+    let id = Identity { key_id: granted.key_id.clone(), workspace: granted.workspace.clone(), workspace_name: granted.workspace_name.clone() };
+    if creds::save_credentials(&granted.token, &id).is_err() {
+        return Outcome::Unkept;
+    }
+    let key = Client::new(&api(ctx), &granted.token).verify_key().unwrap_or_default();
+    // "✓ Signed in as " + account + ".", within 72 columns.
+    let account = [key.email.as_str(), key.workspace_name.as_str()].into_iter().find(|s| !s.trim().is_empty()).map(|s| clean(s, 40)).filter(|s| !s.is_empty());
+    Outcome::SignedIn { token: granted.token.clone(), account }
 }
 
 /// The one pairing: `started` kept before the hello, then B's side of it
@@ -496,8 +541,10 @@ pub(super) fn serve(flags: super::flags::Flags) {
                     return;
                 }
                 let Some(held) = take(ctx) else { return };
-                if let Some(mut w) = load(ctx) {
-                    hold(ctx, held, &mut w, Duration::from_secs(20 * 60), false, &mut |_, _| {});
+                if let Some(mut w) = load(ctx)
+                    && let Outcome::SignedIn { token, .. } = hold(ctx, held, &mut w, Duration::from_secs(20 * 60), false, &mut |_, _| {})
+                {
+                    super::first_run::after_link_sign_in(ctx, &token, false);
                 }
             });
             std::thread::sleep(Duration::from_secs(2));
@@ -510,6 +557,8 @@ pub(super) fn serve(flags: super::flags::Flags) {
 /// How setup's link step ended.
 pub(super) enum Ended {
     Joined,
+    /// A first-ever machine, signed in through the link and said so.
+    SignedIn,
     /// The link shown, the wait the server's now.
     Waiting,
     /// What became of it was said, with how to go on.
@@ -643,6 +692,8 @@ pub(super) fn step(ctx: &mut Ctx, person: bool) -> Ended {
             out(ctx, &[format!("{} {}", Glyph::Warn.paint(colour), waiting_for(&names)), format!("{arrow} To see where it stands:"), "    gruntas status".into()]);
         }
         Said::Machines(_) => {}
+        // The spec's screen (D12): the link alone, as the one thing to do.
+        Said::FirstMachine => out(ctx, &["Sign in or create your account in the browser that just opened:".into(), format!("    {link}")]),
     };
     match hold(ctx, held, &mut w, Duration::from_secs(20 * 60), true, &mut said) {
         Outcome::Joined { name, account, from } => {
@@ -668,6 +719,12 @@ pub(super) fn step(ctx: &mut Ctx, person: bool) -> Ended {
         Outcome::Unkept => {
             out(ctx, &[format!("{} Added, but this machine could not keep its sign-in. Start again:", Glyph::Fail.paint(colour)), "    gruntas setup".into()]);
             Ended::Said
+        }
+        Outcome::SignedIn { token, account } => {
+            let line = account.map_or_else(|| "Signed in.".to_string(), |a| format!("Signed in as {a}."));
+            out(ctx, &[format!("{} {line}", Glyph::Ok.paint(colour))]);
+            super::first_run::after_link_sign_in(ctx, &token, true);
+            Ended::SignedIn
         }
         Outcome::Waiting => Ended::Said,
     }

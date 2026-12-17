@@ -326,6 +326,34 @@ pub(super) fn after_sign_in(ctx: &mut Ctx, token: &str, person: bool) {
     }
 }
 
+/// A first-ever machine signed in through the add link (the onboarding-link
+/// spec, D12), its key `token` kept: registered as `after_sign_in`
+/// registers one, owed first. Its "Signed in" line was the link's, so the
+/// registration says only what went wrong.
+pub(super) fn after_link_sign_in(ctx: &mut Ctx, token: &str, person: bool) {
+    let mut state = load(ctx);
+    state.local = false;
+    state.pending = true;
+    save(ctx, &state);
+    let client = Client::new(&gruntas_api::base_url_for(ctx.f.dev, ctx.io.env), token);
+    match register_first_device(ctx, &client) {
+        Ok(Registered::New { .. } | Registered::Already) => {
+            state.pending = false;
+            save(ctx, &state);
+        }
+        // The registry said first, and the list says otherwise: today's
+        // hand-off, at a terminal; off one it stays owed.
+        Ok(Registered::OthersExist) if person => add_a_machine(ctx, client, &mut state),
+        Ok(Registered::OthersExist) => {}
+        Err(e) if e.status == 401 || e.status == 403 => {
+            state.pending = false;
+            save(ctx, &state);
+            warn_then(ctx, &format!("This machine is not set up to sync: {}", e.fix()), "Sign in again", "gruntas login");
+        }
+        Err(e) => warn_then(ctx, &format!("Signed in, but this machine is not set up to sync yet: {}", e.fix()), "To try again", "gruntas setup"),
+    }
+}
+
 /// `finish` with no one to ask: a first machine is registered; one whose
 /// account has machines already stays owed, for its pairing.
 fn finish_unattended(ctx: &mut Ctx, client: &Client, state: &mut State) {
