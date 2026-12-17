@@ -7,6 +7,9 @@
 // is offered the level a machine has and the narrower ones, and raising one
 // takes `gruntas remote` on that machine. An older machine's ping names no
 // level, so its row says it needs an update.
+//
+// Below them, "Scan a new machine's QR" opens the scan route (`add.ts`,
+// onboarding spec R-ONB2-14): a new machine's add link, approved with Face ID.
 
 import type { RingPreferences } from "gruntas-wasm";
 import type { Bridge } from "./bridge.ts";
@@ -16,7 +19,7 @@ import { clean } from "../popup/confirmations.ts";
 import type { Gruntas } from "../assistant/gruntas.ts";
 import { defaultPreferences } from "../assistant/model.ts";
 import { budgets, budgetWord, clockWord, grouped, isLevel, levelWord, lowerLevels, RING_ROWS, rowOn, shortDay, type Level } from "./words.ts";
-import { chevronIcon, el, mono, row, toggle } from "./ui.ts";
+import { button, chevronIcon, el, mono, qrIcon, row, toggle } from "./ui.ts";
 
 export interface SettingsDeps {
   root: HTMLElement;
@@ -26,6 +29,8 @@ export interface SettingsDeps {
   /** This phone: its name, when it was paired, and its approval key's fingerprint, each when known. */
   phone: { name: string; pairedAt: string | null; fingerprint: string | null };
   alive(): boolean;
+  /** The scan route: Telegram's scanner, for a new machine's add link; `said` takes the line a scan is refused with. */
+  addMachine(said: (line: string) => void): void;
 }
 
 /** How long a machine's ping is waited on before its row says it is offline. */
@@ -123,6 +128,10 @@ export async function openSettings(d: SettingsDeps): Promise<void> {
   const key = phone.fingerprint ? ["approval key ", mono(grouped(phone.fingerprint))] : [];
   const sub = paired ? [`Paired ${paired}`, ...(key.length ? [" · ", ...key] : [])] : key.length ? ["Approval key ", mono(grouped(phone.fingerprint!))] : [];
 
+  // ------------------------------------------------------- add a machine
+  const scanAdd = button("plain", [qrIcon(), "Scan a new machine's QR"], () => d.addMachine((line) => (said.textContent = line)), { id: "scan-add", arm: false });
+  scanAdd.classList.add("scan");
+
   d.root.replaceChildren(
     el(
       "section",
@@ -140,6 +149,7 @@ export async function openSettings(d: SettingsDeps): Promise<void> {
         remote,
         el("p", { cls: "footnote" }, "Your phone can only lower these. To raise one, run ", mono("gruntas remote"), " on that machine."),
         el("div", { cls: "device", id: "device" }, el("p", { cls: "text" }, phone.name), sub.length ? el("p", { cls: "detail", id: "fingerprint" }, ...sub) : null),
+        scanAdd,
       ),
     ),
   );

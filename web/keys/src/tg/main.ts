@@ -14,7 +14,8 @@
 // parameter is the pairing session's id), asks for the code, and pairs as
 // its eighth character is typed; opened otherwise, Telegram's scanner reads
 // the QR for the session. The code goes to the worker alone, never into a
-// URL. Agent-written text is drawn with textContent only.
+// URL. Agent-written text is drawn with textContent only. Paired, Settings
+// scans a new machine's add link and approves it with Face ID (`add.ts`).
 //
 // Paired, it puts its approval key into the person's `approvalKeys` record
 // (D1, D10), as the desktop inbox does (TG10), so `gruntas remote full` on
@@ -40,6 +41,7 @@ import { Gruntas, Registry, RegistryError, unhex } from "../assistant/gruntas.ts
 import type { ApprovalRecordPut, SignedRequest } from "gruntas-wasm";
 import { openConfirm } from "./confirm.ts";
 import { openSettings } from "./settings.ts";
+import { scanToAdd } from "./add.ts";
 import { button, closeApp, el, head, lockIcon, mono, qrIcon, screen } from "./ui.ts";
 import { CODE_LEN, codeOf, schemeOf, sessionFromScan } from "./words.ts";
 
@@ -167,7 +169,11 @@ async function route(userId: string, fingerprint: string | null, pairedAt: strin
   const gruntas = new Gruntas(vault, new Registry(registryOrigin()), userId, stepUp);
   try {
     if (ring) await openConfirm({ root, bridge, link, gruntas, stepUp, alive }, ring);
-    else await openSettings({ root, bridge, link, gruntas, alive, phone: { name: device?.name ?? "This phone", pairedAt, fingerprint } });
+    else {
+      // The scan route (onboarding spec R-ONB2-14): a new machine's QR, approved here with Face ID.
+      const addMachine = (said: (line: string) => void) => scanToAdd({ root, bridge, call: (op, fields, transfer) => vault.call(op, fields, transfer), userId, account: remembered()?.account ?? null, stepUp, alive, said });
+      await openSettings({ root, bridge, link, gruntas, alive, addMachine, phone: { name: device?.name ?? "This phone", pairedAt, fingerprint } });
+    }
   } catch (e) {
     if (alive()) say("Gruntas", `It didn't open: ${e instanceof Error ? e.message : String(e)}`, [button("secondary", "Back to the chat", () => closeApp(bridge), { id: "back", arm: false })]);
   }

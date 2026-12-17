@@ -32,6 +32,20 @@ export function readFragment(hash: string): Fragment | null {
   return ROUTE.test(route) && CODE.test(code) && KEY_HASH.test(keyHash) ? { route, code, keyHash } : null;
 }
 
+/** The one link the new machine prints and shows as its QR (`add_link::LINK_BASE`). */
+export const LINK_BASE = "https://gruntas.com/add";
+
+/**
+ * The fragment, `#<route>-<code>-<key>`, of what a scanner read (the Mini
+ * App's scan route, R-ONB2-14), when it is exactly an add link as the new
+ * machine prints it; null for anything else.
+ */
+export function addLinkFromScan(text: unknown): string | null {
+  if (typeof text !== "string" || !text.startsWith(`${LINK_BASE}#`)) return null;
+  const hash = text.slice(LINK_BASE.length);
+  return readFragment(hash) ? hash : null;
+}
+
 /** The registry's request, as `GET /v1/pairing_links/:route` gives it (add_link_wire.json, `fetch`). */
 export interface Request {
   name: string;
