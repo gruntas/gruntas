@@ -96,6 +96,8 @@ interface Sent {
 /** A restore's fakes (D11): the blob the registry serves (hex, or a status), and what the worker's open and finish refuse with. */
 interface RestoreWorld {
   blob?: string | number;
+  /** What the registry serves for this browser's key wraps. */
+  key?: unknown;
   open?: string;
   finish?: string;
 }
@@ -127,6 +129,7 @@ function world(o: { restore?: RestoreWorld; status?: Partial<Status>; link?: Rec
       const b = o.restore?.blob ?? BLOB;
       return typeof b === "number" ? respond(b, { error: { code: "not_found" } }) : respond(200, { browser_blob: { credential_id: CREDENTIAL_NAME, sealed: b, updated_at: "2026-12-16T09:00:00Z" } });
     }
+    if (path === `/v1/users/${USER}/devices/${ME}/key` && o.restore?.key !== undefined) return respond(200, o.restore.key);
     if (path === `/v1/users/${USER}/devices/${ME}/key`) return respond(200, { generations: [{ generation: 1, key_id: "00", wrapped_previous: null }, { generation: 2, key_id: "01", wrapped_previous: "aa" }], wraps: [{ generation: 1, wrapped_key: "b1" }, { generation: 2, wrapped_key: "b2" }] });
     if (path === `/v1/pairing_links/${ROUTE}`) {
       if (typeof o.link === "number") return respond(o.link, { error: { code: o.link === 410 ? "expired" : o.link === 404 ? "not_found" : "internal" } });
@@ -686,6 +689,26 @@ test("B06 (D9): the first add publishes this browser's approval key, from the sa
 });
 
 // ------------------------------------------------------------------- B09
+
+test("B09 (review): a restore hands on only the links the CLI reads: never generation 1's, never an empty one", async () => {
+  // The stand-in's shape after two rotations: generation 1 wraps nothing
+  // ("" or null), each later one its predecessor.
+  const key = {
+    generations: [
+      { generation: 1, key_id: "00", wrapped_previous: "" },
+      { generation: 2, key_id: "01", wrapped_previous: "a2" },
+      { generation: 3, key_id: "02", wrapped_previous: "a3" },
+      { generation: 4, key_id: "03", wrapped_previous: "" },
+      { key_id: "04", wrapped_previous: "ff" },
+    ],
+    wraps: [{ generation: 3, wrapped_key: "b3" }, { generation: 4, wrapped_key: "b4" }, { generation: 1, wrapped_key: "b1" }],
+  };
+  const w = world({ status: { paired: false, locked: true }, userId: null, account: null, restore: { key } });
+  await w.page.open(HASH);
+  await w.page.restore(HASH);
+  assert.equal(w.last().kind, "request");
+  assert.deepEqual(w.restoreCalls[1]!.fields.wraps, { generation: 4, wrappedKey: "b4", links: ["a2", "a3"] });
+});
 
 test("B09: restore and approve with exactly one passkey prompt", async () => {
   const w = world({ status: { paired: false, locked: true }, userId: null, account: null });

@@ -517,11 +517,17 @@ export class AddPage {
    */
   private async ownWraps(userId: string, me: string): Promise<{ generation: number; wrappedKey: string; links: string[] } | null> {
     const r = await this.signed("GET", `/v1/users/${userId}/devices/${me}/key`).catch(() => null);
-    const body = r?.ok ? ((await r.json().catch(() => null)) as { generations?: { wrapped_previous?: unknown }[]; wraps?: { generation?: unknown; wrapped_key?: unknown }[] } | null) : null;
+    const body = r?.ok ? ((await r.json().catch(() => null)) as { generations?: { generation?: unknown; wrapped_previous?: unknown }[]; wraps?: { generation?: unknown; wrapped_key?: unknown }[] } | null) : null;
     const wraps = Array.isArray(body?.wraps) ? body.wraps : [];
     const newest = wraps.reduce<{ generation: number; wrappedKey: string } | null>((best, w) => (typeof w.generation === "number" && typeof w.wrapped_key === "string" && (!best || w.generation > best.generation) ? { generation: w.generation, wrappedKey: w.wrapped_key } : best), null);
     if (!newest) return null;
-    const links = (Array.isArray(body?.generations) ? body.generations : []).map((g) => g.wrapped_previous).filter((l): l is string => typeof l === "string");
+    // Each generation's wrap of the one before, as the CLI reads them
+    // (`links_of`): generation 1 wraps none, and an empty one is none, so
+    // neither is handed on as a link that would not open.
+    const links = (Array.isArray(body?.generations) ? body.generations : [])
+      .filter((g) => typeof g.generation === "number" && g.generation > 1)
+      .map((g) => g.wrapped_previous)
+      .filter((l): l is string => typeof l === "string" && l !== "");
     return { ...newest, links };
   }
 
