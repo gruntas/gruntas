@@ -7,6 +7,6 @@ Found on this machine · 0 sessions in 0 projects
   Codex         plugin current
   pi            plugin current
 ✓ Running in the background
-✓ Joined as '<name>'. It syncs in every workspace you're in.
+✓ Joined as '<name>'
 ✓ Ready for work · Claude Code signed in
 ✓ This machine is set up

@@ -271,7 +271,7 @@ pub(super) fn setup_lines(ctx: &mut Ctx, person: bool) -> Result<(Outcome, Vec<S
             if (person || mode.is_none())
                 && let Err(e) = super::server::decline(true)
             {
-                ctx.warn(&format!("could not record the no: {}", e.fix()));
+                ctx.warn(&format!("Could not keep the no, the next setup asks again: {}", e.fix()));
             }
             // The person who said no knows; off a terminal, say how.
             let lines = if person { Vec::new() } else { vec![edge.not_started().into(), format!("  {}", edge.command())] };

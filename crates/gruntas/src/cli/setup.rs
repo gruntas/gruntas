@@ -248,10 +248,12 @@ fn say(state: State) -> Words {
         State::NeedsCode => Words::new(Some("This machine is not added to your others yet".into()), "To finish it", "gruntas setup", DONE),
         // Two ways on, in 12 lines with what was found: what is wrong is
         // said in the label, and the other way in place of the agent's line.
+        // A hostname that is no single safe word is no command to run.
         State::NeedsMachineOnline => {
-            let host = gruntas_client::board::sanitise(&super::machine::host_name(), 40);
+            let host = super::machine::host_name();
+            let safe = (1..=40).contains(&host.len()) && host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
             Words {
-                also: Some(("Or, on a machine that can reach this one".into(), format!("gruntas machines add {host}"))),
+                also: safe.then(|| ("Or, on a machine that can reach this one".into(), format!("gruntas machines add {host}"))),
                 ..Words::new(None, "None of your machines is online. Wake one, then", "gruntas setup", "")
             }
         }
@@ -496,6 +498,9 @@ enum SignIn {
     Done,
     /// A link shown, still waiting on a person.
     Waiting,
+    /// A link shown, then lapsed or refused, and that said with how to go
+    /// on: the screen's one `→` was the link's (CLI language D1).
+    Said,
     /// No link could be opened.
     Failed,
 }
@@ -587,7 +592,7 @@ fn sign_in_step(ctx: &mut Ctx, person: bool) -> SignIn {
             None => match auth::start_authorization_within(ctx, LoginAction::Login, (!person).then_some(OPEN_LIMIT)).and_then(|(_, a, _)| checked(&a, client.insecure()).map(|()| a)) {
                 Ok(a) => a,
                 Err(e) => {
-                    ctx.warn(&format!("could not open a sign-in: {}", e.fix()));
+                    first_run::warn_then(ctx, &format!("Could not open a sign-in: {}", e.fix()), "To try again", "gruntas setup");
                     return SignIn::Failed;
                 }
             },
@@ -601,7 +606,7 @@ fn sign_in_step(ctx: &mut Ctx, person: bool) -> SignIn {
             ..Default::default()
         };
         if let Err(e) = save_pending(ctx, &pending) {
-            ctx.warn(&format!("could not keep the sign-in link: {}", e.fix()));
+            ctx.warn(&format!("Could not keep the sign-in link, the next run opens a new one: {}", e.fix()));
         }
         // Confirmed since the last run: collected, not shown again.
         let early = if was_resumed {
@@ -634,7 +639,7 @@ fn sign_in_step(ctx: &mut Ctx, person: bool) -> SignIn {
                         SignIn::Done
                     }
                     Err(e) => {
-                        ctx.warn(&format!("could not sign in: {}", e.fix()));
+                        first_run::warn_then(ctx, &format!("Could not sign in: {}", e.fix()), "To try again", "gruntas setup");
                         SignIn::Failed
                     }
                 };
@@ -662,15 +667,15 @@ fn sign_in_step(ctx: &mut Ctx, person: bool) -> SignIn {
                     clear_pending(ctx);
                 }
                 if ctx.format != Format::Json {
-                    let _ = writeln!(ctx.io.stdout, "{} That link expired", Glyph::Warn.paint(ctx.colour));
+                    let _ = writeln!(ctx.io.stdout, "{} That link expired. For a new one:\n    gruntas setup", Glyph::Warn.paint(ctx.colour));
                 }
-                return SignIn::Done;
+                return SignIn::Said;
             }
             // Denied, or spent: let go; the next run asks again.
             Answer::Refused(e) => {
                 clear_pending(ctx);
                 first_run::warn_then(ctx, &format!("Could not sign in: {}", e.fix()), "To try again", "gruntas setup");
-                return SignIn::Done;
+                return if waited { SignIn::Said } else { SignIn::Done };
             }
         }
     }
@@ -816,7 +821,7 @@ pub(super) fn bare(ctx: &mut Ctx) -> Option<i32> {
         return None;
     }
     match steps(ctx, true) {
-        Ok((true, SignIn::Done | SignIn::Waiting)) => first_run::mark_completed(ctx),
+        Ok((true, SignIn::Done | SignIn::Waiting | SignIn::Said)) => first_run::mark_completed(ctx),
         Ok(_) => {}
         Err(e) => return Some(cancelled(ctx, &e)),
     }
@@ -868,6 +873,10 @@ pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> i32 {
     if now == State::NeedsSignIn && matches!(signed, SignIn::Waiting) {
         return now.exit_code();
     }
+    // What became of it was said under it, with how to go on.
+    if now == State::NeedsSignIn && matches!(signed, SignIn::Said) && ctx.format != Format::Json {
+        return now.exit_code();
+    }
     let words = own.unwrap_or_else(|| say(now));
     if ctx.format == Format::Json {
         let e = Event::State {
@@ -884,7 +893,10 @@ pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> i32 {
         // At a terminal, setup ends on the same screen bare `gruntas` does.
         let _ = writeln!(ctx.io.stdout, "{}\n\n{}", words.human(ctx.colour, false).join("\n"), first_run::end_screen(ctx).join("\n"));
     } else {
-        let _ = writeln!(ctx.io.stdout, "{}", words.human(ctx.colour, !person).join("\n"));
+        let lines = words.human(ctx.colour, !person);
+        if !lines.is_empty() {
+            let _ = writeln!(ctx.io.stdout, "{}", lines.join("\n"));
+        }
     }
     now.exit_code()
 }
@@ -943,7 +955,7 @@ fn status(ctx: &mut Ctx) -> i32 {
             plugins::Standing::Missing if ctx.f.no_plugins => ("missing", "--no-plugins leaves it"),
             plugins::Standing::Missing => ("missing", "gruntas setup adds it"),
             // Not known to be there, so not current; and not guessed at.
-            plugins::Standing::Unknown => ("missing", "its plugin list could not be read; gruntas setup tries again"),
+            plugins::Standing::Unknown => ("missing", "its plugin list could not be read, gruntas setup tries again"),
         };
         ready &= state == "current";
         items.push((format!("plugin:{}", h.bin), h.name, state, fix));

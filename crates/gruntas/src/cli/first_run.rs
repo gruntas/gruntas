@@ -52,7 +52,7 @@ fn load(ctx: &Ctx) -> State {
 
 fn save(ctx: &mut Ctx, s: &State) {
     if let Err(e) = path(ctx).and_then(|p| creds::write(&p, s).map_err(|e| gruntas_api::fail("first_run_unwritable", e))) {
-        ctx.warn(&format!("could not keep where setup is: {}", e.fix()));
+        ctx.warn(&format!("Could not keep where setup is, the next run asks again: {}", e.fix()));
     }
 }
 
