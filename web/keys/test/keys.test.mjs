@@ -53,14 +53,14 @@ async function launch(dir) {
 }
 
 /** A tab on the harness, with a virtual authenticator unless `prf` is null. */
-async function tab(context, prf = true) {
+async function tab(context, prf = true, resident = true) {
   const page = await context.newPage();
   const cdp = await context.newCDPSession(page);
   let authenticatorId;
   if (prf !== null) {
     await cdp.send("WebAuthn.enable");
     ({ authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", {
-      options: { protocol: "ctap2", ctap2Version: "ctap2_1", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true, hasPrf: prf },
+      options: { protocol: "ctap2", ctap2Version: "ctap2_1", transport: "internal", hasResidentKey: resident, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true, hasPrf: prf },
     }));
   }
   page.on("pageerror", (e) => console.error("page error:", e));
@@ -329,6 +329,20 @@ test("a restore: a wrong or stale token is refused and wipes nothing; a pairing 
     assert.equal((await h("restoreFinish", fifth.value)).ok, false, "timed out");
     const gone = await h("dump", "restore-5");
     assert.deepEqual([gone.passkey, gone.sealed], [{}, {}], "its passkey and keys gone");
+  } finally {
+    await context.close();
+  }
+});
+
+test("D11: a passkey a fresh browser couldn't find (not discoverable) is refused at pairing, not discovered missing at restore", { timeout: 60_000 }, async () => {
+  const context = await launch(profile());
+  try {
+    const { h } = await tab(context, true, false);
+    const r = await h("createPasskey", "Chromium on Linux");
+    assert.equal(r.ok, false, JSON.stringify(r));
+    assert.equal(r.error.reason, "cancelled");
+    const ok = await tab(context, true, true);
+    assert.ok((await ok.h("createPasskey", "Chromium on Linux")).ok, "a discoverable one is made");
   } finally {
     await context.close();
   }

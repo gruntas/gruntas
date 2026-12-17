@@ -836,7 +836,7 @@ test("B09: a restore that fails after the blob opened cancels it in the worker, 
 test("B09: a rolled-back list is refused", async () => {
   const w = world({ status: { paired: false, locked: true }, userId: null, restore: { finish: "device_list_refused: the machine list ends at entry 3, older than entry 4 this machine last verified" } });
   await w.page.restore(HASH);
-  assert.deepEqual(w.last(), { kind: "failed", why: "Your devices list didn't match what this passkey's browser last saw, so nothing was restored. Try again." });
+  assert.deepEqual(w.last(), { kind: "failed", why: "Your list of machines didn't match what this passkey's browser last saw, so nothing was restored. Try again." });
   assert.ok(!w.sent.some((s) => s.url.includes("pairing_links")), "no request is fetched");
   assert.deepEqual(w.remembered, []);
   assert.ok(w.restoreSeeds.every(wiped), "the seed is wiped");
@@ -846,10 +846,30 @@ test("B09: a rolled-back list is refused", async () => {
   assert.equal(w.module.approved.length, 0);
 });
 
+test("B09 (review): a restore's refusals in the page's words: no device, the command alone after a colon, and a started-over list told apart from a retry", async () => {
+  const said = async (finish: string): Promise<string> => {
+    const w = world({ status: { paired: false, locked: true }, userId: null, restore: { finish } });
+    await w.page.restore(HASH);
+    return copy(w.last()).message;
+  };
+  const reset = await said("device_list_reset: the device list was started over — this browser is not on a list it was paired to");
+  assert.match(reset, /started over/);
+  assert.doesNotMatch(reset, /Try again/, "a retry can't help it");
+  const stale = await said("device_list_refused: older than the head");
+  assert.match(stale, /Try again\.$/);
+  const removed = await said("device_removed: no longer listed");
+  const none = world({ status: { paired: false, locked: true }, userId: null, restore: { blob: 404 } });
+  await none.page.restore(HASH);
+  for (const m of [reset, stale, removed, copy(none.last()).message]) {
+    assert.doesNotMatch(m, /\bdevices?\b(?! add)/i, m);
+    if (m.includes("gruntas")) assert.match(m, /: gruntas devices add$/, `the command alone, after a colon: ${m}`);
+  }
+});
+
 test("B09: a removed browser's blob restores nothing", async () => {
   const w = world({ status: { paired: false, locked: true }, userId: null, restore: { finish: "device_removed: the browser this passkey restores is no longer on the device list" } });
   await w.page.restore(HASH);
-  assert.match(copy(w.last()).message, /^The browser this passkey restores was removed from your devices, so nothing was restored\./);
+  assert.match(copy(w.last()).message, /^The browser this passkey restores was removed from your list, so nothing was restored\./);
   assert.ok(!w.sent.some((s) => s.url.includes("pairing_links")));
   assert.deepEqual(w.remembered, []);
 });

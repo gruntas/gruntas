@@ -199,9 +199,11 @@ class Refused extends Error {
 const EXPIRED = "This link has expired. On the new machine, run gruntas again for a new one.";
 const USED = "This link was already used. If the new machine isn't joining, run gruntas on it again for a new link.";
 const TRY_AGAIN = "The request didn't go through. Try the link again.";
-const NO_BLOB = "This passkey has no browser to restore. Add this machine with a code from one of your machines: gruntas devices add.";
-const REMOVED = "The browser this passkey restores was removed from your devices, so nothing was restored. Add this machine with a code from one of your machines.";
-const STALE = "Your devices list didn't match what this passkey's browser last saw, so nothing was restored. Try again.";
+const NO_BLOB = "This passkey has no browser to restore. Add this machine with a code instead, from one of your machines: gruntas devices add";
+const REMOVED = "The browser this passkey restores was removed from your list, so nothing was restored. Add this machine with a code instead, from one of your machines: gruntas devices add";
+const STALE = "Your list of machines didn't match what this passkey's browser last saw, so nothing was restored. Try again.";
+/** The list was started over since this browser was paired (or is another person's): a retry can't help. */
+const RESET = "Your list of machines was started over since this passkey's browser was paired, so it can't be restored. Pair this browser again, from one of your machines: gruntas devices add";
 const NOT_RESTORED = "This browser wasn't restored. Try again.";
 
 /** A restore's refusal in the page's words: the worker's codes, never its text. */
@@ -209,6 +211,7 @@ function restoreRefusal(e: unknown): Refused {
   if (e instanceof Refused) return e;
   const m = e instanceof Error ? e.message : "";
   if (m.includes("device_removed")) return new Refused(REMOVED, false);
+  if (m.includes("device_list_reset")) return new Refused(RESET, false);
   if (m.includes("device_list")) return new Refused(STALE, false);
   return new Refused(NOT_RESTORED, false);
 }

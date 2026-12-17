@@ -112,7 +112,10 @@ export async function createPasskey(name: string): Promise<{ credentialId: Uint8
           { type: "public-key", alg: -7 },
           { type: "public-key", alg: -257 },
         ],
-        authenticatorSelection: { residentKey: "preferred", userVerification: "required" },
+        // Discoverable: a fresh browser's restore (D11) finds the passkey
+        // with no credential id to name it by, so one that can't be found
+        // would restore nothing, and the person would learn it only then.
+        authenticatorSelection: { residentKey: "required", requireResidentKey: true, userVerification: "required" },
         extensions: { prf: { eval: { first: PRF_SALT, second: APPROVAL_PRF_SALT } } },
       },
     });
