@@ -59,6 +59,8 @@ export interface Paired {
 export interface Restored {
     userId: string;
     account: string | null;
+    /** The browser it restores: its own key wrap is the other read the restore signs. */
+    device: string;
 }
 
 /** One entry of the registry's device list, as it serves it (hex). */
@@ -669,9 +671,11 @@ export class BrowserDevice {
     recordWrite(userId: string, sealed: Uint8Array | null | undefined, revision: number, write: RecordWrite, approvalSeed: Uint8Array, nowMs: number): RecordPut;
     /**
      * The registry's device list, held to the opened blob's head and
-     * listing this browser; only then the restored keys kept.
+     * listing this browser, and the user key brought up to it with this
+     * browser's wrap (`wraps`, from its own `…/key`; null when the list
+     * names the generation the blob holds); only then the keys kept.
      */
-    restoreFinish(entries: ListEntry[]): State;
+    restoreFinish(entries: ListEntry[], wraps: KeyWraps | null): State;
     /**
      * A restore blob opened with the approval seed of the passkey prompt
      * that found it (wiped by the call): who it says this browser is.
@@ -789,7 +793,7 @@ export interface InitOutput {
     readonly browserdevice_permissionInputHash: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
     readonly browserdevice_publishApprovalKey: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
     readonly browserdevice_recordWrite: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => void;
-    readonly browserdevice_restoreFinish: (a: number, b: number, c: number) => void;
+    readonly browserdevice_restoreFinish: (a: number, b: number, c: number, d: number) => void;
     readonly browserdevice_restoreOpen: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
     readonly browserdevice_sealAddMachine: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => void;
     readonly browserdevice_sealHostCommand: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;

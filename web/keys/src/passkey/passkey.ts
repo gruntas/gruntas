@@ -172,8 +172,17 @@ export async function restorePasskey(): Promise<{ credentialId: Uint8Array<Array
   }
   if (!(credential instanceof PublicKeyCredential)) throw new PasskeyError("cancelled", "The passkey prompt ended without a passkey.");
   const results = credential.getClientExtensionResults().prf?.results;
-  if (!results?.first || !results.second) throw new PasskeyError("no_prf", NO_PRF_MESSAGE);
-  const second = new Uint8Array(copy(results.second));
-  return { credentialId: new Uint8Array(credential.rawId).slice(), key: await passkeyKey(copy(results.first), ["wrapKey", "unwrapKey"]), seed: await approvalSeedFromPrf(second) };
+  const view = (b: BufferSource): Uint8Array => (b instanceof ArrayBuffer ? new Uint8Array(b) : new Uint8Array(b.buffer, b.byteOffset, b.byteLength));
+  const second = results?.second ? new Uint8Array(copy(results.second)) : null;
+  try {
+    if (!results?.first || !second) throw new PasskeyError("no_prf", NO_PRF_MESSAGE);
+    const key = await passkeyKey(copy(results.first), ["wrapKey", "unwrapKey"]);
+    return { credentialId: new Uint8Array(credential.rawId).slice(), key, seed: await approvalSeedFromPrf(second) };
+  } finally {
+    // The authenticator's own outputs, and the copy a failure left unspent.
+    if (results?.first) view(results.first).fill(0);
+    if (results?.second) view(results.second).fill(0);
+    second?.fill(0);
+  }
 }
 

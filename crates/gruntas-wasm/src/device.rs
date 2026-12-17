@@ -378,6 +378,8 @@ struct Restoring {
 pub struct Restored {
     pub user_id: String,
     pub account: Option<String>,
+    /// The browser it restores, whose own key wrap the page reads next.
+    pub device: String,
 }
 
 /// This browser's approval key put into the person's `approvalKeys` record
@@ -655,7 +657,7 @@ impl Browser {
             return Err("the restore blob names no person".into());
         }
         let signer = DeviceSigner::new(contents.device.id(), gruntas_core::e2e::SigningKey::from_secret(&contents.signing.secret_bytes()[..]).map_err(|e| e.0)?);
-        let restored = Restored { user_id: contents.person.clone(), account: contents.account.clone() };
+        let restored = Restored { user_id: contents.person.clone(), account: contents.account.clone(), device: contents.device.id().to_string() };
         self.restoring = Some(Restoring { contents, signer });
         Ok(restored)
     }

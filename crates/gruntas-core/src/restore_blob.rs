@@ -27,11 +27,20 @@
 //! machine that pairs a browser under lock mode says so inside the pairing
 //! (`pairing_payload::Checked::restore_off`), and the browser seals no blob.
 //!
-//! What a registry can still do, and what stops it: serve a list rolled back
-//! to the sealed head itself, so a browser removed since looks listed. The
-//! restored browser can then sign, but the person's machines judge an add by
-//! their own list (`add_machine::accept`), on which it is not, so nothing
-//! opens.
+//! What a registry can still do: serve a list rolled back to the sealed head
+//! itself, hiding every removal since the pairing. The blob's head is the
+//! pairing's and is never refreshed.
+//! - A browser removed since looks listed. It can then sign, but the person's
+//!   machines judge an add by their own list (`add_machine::accept`), on
+//!   which it is not, so nothing opens.
+//! - A machine removed since looks listed too. The restored browser then
+//!   seals an add's order (the link's code and the signed act) to that
+//!   machine as well, under the user key it held at the pairing, which the
+//!   removed machine still holds. That machine can read the order; the
+//!   person's other machines, on their own list, never sealed to it.
+//!   Re-sealing the blob at each add would narrow this, not close it, and
+//!   would need lock mode known after the pairing; it is left open, and
+//!   lock mode turns restore off.
 
 use crate::device_chain::{Chain, Head, Kind, SignedEntry};
 use crate::e2e::{self, DeviceKey, SigningKey};

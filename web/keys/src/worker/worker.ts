@@ -35,7 +35,8 @@
 //    add link's request read and claimed, the device list, and the
 //    `AddMachine` act approved with a passkey ceremony's seed (wiped) and
 //    sealed to each machine; and a fresh browser's restore from the person's
-//    synced passkey (`addRestoreOpen`, `addRestoreFinish`, D11). It hears
+//    synced passkey (`addRestoreOpen`, then `addRestoreFinish` or
+//    `addRestoreCancel` with the token the open gave, D11). It hears
 //    `locked` and `unlocked`.
 //
 // Only same-origin documents can reach a SharedWorker, so a port is always a
@@ -267,17 +268,21 @@ async function add(k: Keys, m: Incoming, gate: AddGate): Promise<unknown> {
       const { credentialId, key, seed, sealed } = m;
       try {
         if (!bytes(credentialId) || credentialId.length === 0 || !bytes(seed) || seed.length !== 32 || !bytes(sealed)) bad("a restore takes the passkey's credential id and key, the approval seed and the blob");
-        return await k.restoreOpen(credentialId, key, (d) => d.restoreOpen(seed, sealed));
+        const { opened, token } = await k.restoreOpen(credentialId, key, (d) => d.restoreOpen(seed, sealed));
+        return { ...opened, token };
       } finally {
         if (bytes(seed)) seed.fill(0);
       }
     }
     case "addRestoreFinish": {
-      if (!Array.isArray(m.entries)) bad("a restore takes the device list's entries");
-      const state = await k.restoreFinish((d) => d.restoreFinish(m.entries as never));
+      if (!Array.isArray(m.entries) || (m.wraps !== null && (typeof m.wraps !== "object" || m.wraps === undefined))) bad("a restore takes the device list's entries, and this browser's key wraps or null");
+      const state = await k.restoreFinish(m.token, (d) => d.restoreFinish(m.entries as never, m.wraps as never));
       void k.status().then((status) => broadcast({ kind: "event", event: "unlocked", status }));
       return state;
     }
+    case "addRestoreCancel":
+      await k.restoreCancel(m.token);
+      return null;
     default:
       if ((ADD_OPS as readonly unknown[]).includes(m.op)) return gate.answer(m);
       throw new KeyError("refused", `${String(m.op)} is not an operation the add page has`);

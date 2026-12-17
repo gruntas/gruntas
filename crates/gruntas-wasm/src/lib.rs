@@ -165,7 +165,7 @@ impl BrowserDevice {
     #[wasm_bindgen(js_name = restoreFinish, unchecked_return_type = "State")]
     pub fn restore_finish(&mut self, #[wasm_bindgen(unchecked_param_type = "ListEntry[]")] entries: JsValue, #[wasm_bindgen(unchecked_param_type = "KeyWraps | null")] wraps: JsValue) -> Result<JsValue, JsError> {
         let entries: Vec<ListEntry> = from(entries)?;
-        let wraps: Option<KeyWraps> = if wraps.is_null() || wraps.is_undefined() { None } else { Some(from(wraps)?) };
+        let wraps: Option<KeyWraps> = from(wraps)?;
         out(&self.0.restore_finish(&entries, wraps.as_ref()).map_err(js)?)
     }
 

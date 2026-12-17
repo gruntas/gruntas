@@ -97,8 +97,6 @@ interface RestoreWorld {
   blob?: string | number;
   open?: string;
   finish?: string;
-  /** The restored keys are a user key generation behind the list. */
-  behind?: boolean;
 }
 const CREDENTIAL = new Uint8Array(16).fill(0xab);
 const CREDENTIAL_NAME = "q6urq6urq6urq6urq6urqw";
@@ -156,17 +154,18 @@ function world(o: { restore?: RestoreWorld; status?: Partial<Status>; link?: Rec
   const call = async <T>(op: string, fields: Record<string, unknown> = {}, transfer: Transferable[] = []): Promise<T> => {
     if (op === "status") return status as T;
     // The worker's restore (worker.ts, keys.ts): the module's rules are crates/gruntas-wasm's to test.
-    if (op === "addRestoreOpen" || op === "addRestoreFinish") {
+    if (op === "addRestoreOpen" || op === "addRestoreFinish" || op === "addRestoreCancel") {
       const cloned = structuredClone(fields, { transfer });
       restoreCalls.push({ op, fields: cloned });
       if (op === "addRestoreOpen") {
         if (o.restore?.open) throw new Error(o.restore.open);
-        return { userId: USER, account: "ada@example.com" } as T;
+        return { userId: USER, account: "ada@example.com", device: ME, token: "t0ken" } as T;
       }
+      if (op === "addRestoreCancel") return null as T;
+      if (cloned.token !== "t0ken") throw new Error("no such restore is under way");
       if (o.restore?.finish) throw new Error(o.restore.finish);
       status = { locked: false, paired: true, unlockedUntil: NOW + 1, state: null };
-      const state = module.state();
-      return (o.restore?.behind ? { ...state, heldGeneration: 1, listGeneration: 2 } : state) as T;
+      return module.state() as T;
     }
     // What crosses to the worker is cloned, as postMessage clones it, and what is transferred is detached here.
     return (await gate.answer(structuredClone({ ...fields, op }, { transfer }))) as T;
@@ -609,11 +608,14 @@ test("B09: restore and approve with exactly one passkey prompt", async () => {
   assert.deepEqual(w.last(), { kind: "request", name: "studio-mac", os: "macOS", askedSeconds: 30, account: "ada@example.com" });
   // The blob read keyless by the prompt's credential id; the list read as the restored browser; then the request.
   const reads = w.sent.map((s) => `${s.method} ${s.url.slice(API.length)}`);
-  assert.deepEqual(reads, [`GET /v1/browser_blobs/${CREDENTIAL_NAME}`, `GET /v1/users/${USER}/devices`, `GET /v1/pairing_links/${ROUTE}`]);
+  assert.deepEqual(reads, [`GET /v1/browser_blobs/${CREDENTIAL_NAME}`, `GET /v1/users/${USER}/devices`, `GET /v1/users/${USER}/devices/${ME}/key`, `GET /v1/pairing_links/${ROUTE}`]);
   assert.deepEqual(w.sent[0]!.headers, {}, "the blob's read carries no key and no signature");
   assert.equal(w.sent[1]!.headers["X-Krowk-Device"], ME);
   // The worker had the credential id, the seed and the blob's bytes; the list's entries finished it.
   assert.deepEqual(w.restoreCalls.map((c) => c.op), ["addRestoreOpen", "addRestoreFinish"]);
+  assert.equal(w.restoreCalls[1]!.fields.token, "t0ken", "finished by the token its open gave");
+  // This browser's own wrap of the newest generation, for the worker to take up before it keeps anything.
+  assert.deepEqual(w.restoreCalls[1]!.fields.wraps, { generation: 2, wrappedKey: "b2", links: ["aa"] });
   const opened = w.restoreCalls[0]!.fields;
   assert.deepEqual([...(opened.credentialId as Uint8Array)], [...CREDENTIAL]);
   assert.deepEqual([...(opened.seed as Uint8Array)], new Array(32).fill(7));
@@ -630,12 +632,26 @@ test("B09: restore and approve with exactly one passkey prompt", async () => {
   assert.ok(w.restoreSeeds.every(wiped), "the seed is wiped once used");
 });
 
-test("B09: a restored browser a user key generation behind takes up its wrap before the request", async () => {
-  const w = world({ status: { paired: false, locked: true }, userId: null, restore: { behind: true } });
+test("B09: a restore's seed is wiped when the keys lock, the page goes, or the person cancels", async () => {
+  for (const end of ["locked", "pagehide", "cancel"] as const) {
+    const w = world({ status: { paired: false, locked: true }, userId: null });
+    await w.page.restore(HASH);
+    assert.equal(w.last().kind, "request");
+    const held = (w.page as unknown as { held: Uint8Array | null }).held!;
+    assert.ok(held && !wiped(held), "held for the click");
+    if (end === "locked") await w.page.locked(HASH);
+    else if (end === "pagehide") w.page.wipeHeld();
+    else w.page.cancel();
+    assert.ok(wiped(held), end);
+  }
+});
+
+test("B09: a restore that fails after the blob opened cancels it in the worker, by its token", async () => {
+  const w = world({ status: { paired: false, locked: true }, userId: null, devices: [500] });
   await w.page.restore(HASH);
-  assert.equal(w.last().kind, "request");
-  assert.ok(w.sent.some((s) => s.url === `${API}/v1/users/${USER}/devices/${ME}/key` && s.headers["X-Krowk-Device"] === ME));
-  assert.deepEqual(w.module.adopted, [{ generation: 2, wrappedKey: "b2", links: ["aa"] }]);
+  assert.equal(w.last().kind, "failed");
+  assert.deepEqual(w.restoreCalls.map((c) => [c.op, c.fields.token ?? null]), [["addRestoreOpen", null], ["addRestoreCancel", "t0ken"]]);
+  assert.ok(w.restoreSeeds.every(wiped));
 });
 
 test("B09: a rolled-back list is refused", async () => {

@@ -71,8 +71,8 @@ export class Keys {
   private held: Held | null = null;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private queue: Promise<unknown>;
-  /** A restore is under way (`restoreOpen`), which only `restoreFinish` ends. */
-  private restoring = false;
+  /** The restore under way (`restoreOpen`), by the token its page holds: only that page's `restoreFinish` or `restoreCancel` ends it. */
+  private restoring: string | null = null;
 
   /**
    * @param makeDevice a fresh module, holding nothing.
@@ -123,6 +123,7 @@ export class Keys {
     return this.serial(async () => {
       if (!passkeyShaped(passkey, "wrapKey") || !(credentialId instanceof Uint8Array) || credentialId.length === 0) throw new KeyError("bad_request", "pairing takes the passkey's credential id and the key its PRF output derives");
       if (pairedIn(await this.store.sealed())) throw new KeyError("refused", "this browser is paired already — remove it from Settings, then pair it again");
+      this.restoring = null;
       // Nothing is sealed yet: the pairing's writes are sealed to the rest key's public half.
       const enrollment = await newRestKey(passkey, credentialId);
       const wrap = await newWrapKey();
@@ -169,30 +170,54 @@ export class Keys {
    * A fresh browser restored from the person's synced passkey (the
    * onboarding-link spec, D11): the passkey's key enrolled as pairing's is
    * (refused while paired), then `open`, the blob opened in the module with
-   * nothing kept. A failure leaves this browser holding nothing.
+   * nothing kept. Resolves with what `open` gave and the restore's token,
+   * which only the page that holds it finishes or cancels with. A failure
+   * leaves this browser holding nothing.
    */
-  async restoreOpen<T>(credentialId: Uint8Array, passkey: unknown, open: (device: BrowserDevice) => T): Promise<T> {
+  async restoreOpen<T>(credentialId: Uint8Array, passkey: unknown, open: (device: BrowserDevice) => T): Promise<{ opened: T; token: string }> {
     await this.enroll(credentialId, passkey);
     try {
       const opened = await this.use(open);
-      this.restoring = true;
-      return opened;
+      const token = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+      this.restoring = token;
+      return { opened, token };
     } catch (e) {
-      await this.forgetAll();
+      await this.forgetUnpaired();
       throw e;
     }
   }
 
-  /** The restore `restoreOpen` began, finished by `finish`, which keeps the keys; a failure leaves this browser holding nothing. Only after `restoreOpen`. */
-  async restoreFinish<T>(finish: (device: BrowserDevice) => T): Promise<T> {
-    if (!this.restoring) throw new KeyError("refused", "no restore is under way");
-    this.restoring = false;
+  /** The restore `token` names, finished by `finish`, which keeps the keys; a failure leaves this browser holding nothing. */
+  async restoreFinish<T>(token: unknown, finish: (device: BrowserDevice) => T): Promise<T> {
+    if (this.restoring === null || token !== this.restoring) throw new KeyError("refused", "no such restore is under way");
+    this.restoring = null;
     try {
       return await this.use(finish);
     } catch (e) {
-      await this.forgetAll();
+      await this.forgetUnpaired();
       throw e;
     }
+  }
+
+  /** The restore `token` names, ended with nothing kept: the opened blob leaves memory. Nothing when no such restore is under way. */
+  async restoreCancel(token: unknown): Promise<void> {
+    if (this.restoring === null || token !== this.restoring) return;
+    this.restoring = null;
+    await this.forgetUnpaired();
+  }
+
+  /** Everything forgotten, unless this browser is paired (a pairing in another tab finished meanwhile): a restore's way out never wipes a paired browser. */
+  private forgetUnpaired(): Promise<void> {
+    return this.serial(async () => {
+      if (pairedIn(await this.store.sealed())) return;
+      this.forget();
+      await this.store.commit([
+        { store: STORES.sealed, clear: true },
+        { store: STORES.unlocked, clear: true },
+        { store: STORES.passkey, clear: true },
+        { store: STORES.unlock, clear: true },
+      ]);
+    });
   }
 
   // --------------------------------------------------------------- unlock
@@ -272,6 +297,7 @@ export class Keys {
   }
 
   private async lockNow(): Promise<void> {
+    this.restoring = null;
     this.forget();
     await this.wipe();
   }

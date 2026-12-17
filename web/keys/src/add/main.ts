@@ -149,5 +149,7 @@ firstButton.addEventListener("click", async () => {
   if (fragment) message.textContent = await unpaired.firstMachine({ fragment });
 });
 restoreButton.addEventListener("click", () => void page.restore(location.hash));
+// A restore's seed waits for the click in this page only while it is open.
+addEventListener("pagehide", () => page.wipeHeld());
 
 void page.open(location.hash).catch(() => show({ kind: "failed", why: "Something went wrong. Open the link again." }));

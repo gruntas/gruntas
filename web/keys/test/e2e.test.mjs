@@ -474,6 +474,7 @@ test("B09: pairing publishes the restore blob; a browser with the synced passkey
     assert.equal(puts.at(-1)?.status, 200, JSON.stringify(puts.map((x) => x.status)));
     assert.ok(puts.every((x) => x.headers["x-krowk-device"] && x.headers["x-krowk-signature"]), "signed as this browser");
     const credential = new URL(puts.at(-1).url).pathname.split("/").at(-1);
+    const me = puts.at(-1).headers["x-krowk-device"];
     const kept = await keyless(info, "GET", `/v1/browser_blobs/${credential}`);
     assert.match(kept.json.browser_blob.sealed, /^01[0-9a-f]+$/, "sealed, its format byte first");
     for (const word of [info.user, "@"]) assert.ok(!kept.json.browser_blob.sealed.includes(Buffer.from(word).toString("hex")), "nothing in the clear");
@@ -504,7 +505,7 @@ test("B09: pairing publishes the restore blob; a browser with the synced passkey
     assert.match(await keysTab.textContent("#detail"), /^studio-mac · macOS · asked \d+ seconds ago$/);
     assert.equal((await s.ceremonies()) - before, 1, "one passkey prompt restored it");
     const reads = sent.map((x) => `${x.method} ${new URL(x.url).pathname}`);
-    assert.deepEqual(reads, [`GET /v1/browser_blobs/${credential}`, `GET /v1/users/${info.user}/devices`, `GET /v1/pairing_links/${route}`], "prompt, restore, fetch the request");
+    assert.deepEqual(reads, [`GET /v1/browser_blobs/${credential}`, `GET /v1/users/${info.user}/devices`, `GET /v1/users/${info.user}/devices/${me}/key`, `GET /v1/pairing_links/${route}`], "prompt, restore, fetch the request");
     assert.deepEqual(sent[0].headers, {}, "the blob is read keyless");
     await evidence(keysTab, "restore-3-request", [`title: ${title}`, `detail: ${await keysTab.textContent("#detail")}`, `passkey prompts so far: 1`, `requests: ${JSON.stringify(reads)}`]);
     await keysTab.waitForFunction(() => document.getElementById("add")?.disabled === false, null, { timeout: 5000 });

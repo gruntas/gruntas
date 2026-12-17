@@ -57,6 +57,8 @@ export interface Paired {
 export interface Restored {
   userId: string;
   account: string | null;
+  /** The browser it restores: its own key wrap is the other read the restore signs. */
+  device: string;
 }
 
 /** One entry of the registry's device list, as it serves it (hex). */

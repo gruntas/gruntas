@@ -212,6 +212,7 @@ export class AddPage {
   private account: string | null;
   /** The approval seed a restore's one prompt gave, for the armed click (D11); wiped when the page forgets the link. */
   private held: Uint8Array | null = null;
+  private wipeTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(d: Deps) {
     this.d = d;
@@ -240,6 +241,7 @@ export class AddPage {
 
   /** Says `e` in fixed words; one the link can't come back from also takes the fragment out of history. */
   private failed(e: unknown, otherwise: string): void {
+    this.wipeHeld();
     const final = e instanceof Refused && e.final;
     if (final) {
       this.ended = true;
@@ -255,6 +257,7 @@ export class AddPage {
    */
   async locked(hash: string): Promise<void> {
     if (this.busy || this.ended) return;
+    this.wipeHeld();
     await this.open(hash);
   }
 
@@ -366,24 +369,26 @@ export class AddPage {
   private forget(): void {
     this.request = null;
     this.fragment = null;
-    this.held?.fill(0);
-    this.held = null;
+    this.wipeHeld();
     this.d.clearFragment();
   }
 
   /**
    * D11: this unpaired browser restored from the person's synced passkey, in
-   * one prompt. The blob kept by the prompt's credential id is read keyless,
-   * opened with the prompt's approval seed and held to the person's list in
-   * the worker (a list rolled back from the head it sealed, or one this
-   * browser was removed from, restores nothing), a rotated user key taken up,
-   * and who this browser is kept; then the request is fetched and shown, and
-   * the seed waits for the armed click.
+   * one prompt. The blob kept by the prompt's credential id is read keyless
+   * and opened with the prompt's approval seed in the worker, whose restoring
+   * keys sign the person's list and their own key wrap; the worker holds the
+   * list to the blob (a list rolled back from the head it sealed, or one this
+   * browser was removed from, restores nothing) and takes up a rotated key
+   * before it keeps anything. Then who this browser is is kept, the request
+   * fetched and shown, and the seed waits for the armed click. Any failure
+   * cancels the restore in the worker and wipes the seed.
    */
   async restore(hash: string): Promise<void> {
     if (this.busy || this.ended || !this.d.restorePasskey) return;
     this.busy = true;
     let seed: Uint8Array | null = null;
+    let token: string | null = null;
     try {
       let passkey: Awaited<ReturnType<NonNullable<Deps["restorePasskey"]>>>;
       try {
@@ -398,16 +403,19 @@ export class AddPage {
       const blob = r.ok ? ((await r.json().catch(() => null)) as { browser_blob?: { sealed?: unknown } } | null)?.browser_blob?.sealed : null;
       if (typeof blob !== "string" || !HEX.test(blob)) throw new Refused(NOT_RESTORED, false);
       const copy = seed.slice();
-      const opened = await this.d.call<Restored>("addRestoreOpen", { credentialId: passkey.credentialId, key: passkey.key, seed: copy, sealed: unhex(blob) }, [copy.buffer as ArrayBuffer]);
+      const opened = await this.d.call<Restored & { token: string }>("addRestoreOpen", { credentialId: passkey.credentialId, key: passkey.key, seed: copy, sealed: unhex(blob) }, [copy.buffer as ArrayBuffer]);
+      token = opened.token;
       const entries = await this.list(opened.userId);
-      const state = await this.d.call<State>("addRestoreFinish", { entries });
-      if (state.heldGeneration !== null && state.listGeneration !== null && state.heldGeneration < state.listGeneration && state.device) await this.takeUpKey(opened.userId, state.device.id);
+      const wraps = await this.ownWraps(opened.userId, opened.device);
+      await this.d.call<State>("addRestoreFinish", { token, entries, wraps });
+      token = null;
       this.userId = opened.userId;
       this.account = opened.account;
       this.d.remember?.({ userId: opened.userId, account: opened.account });
       this.held = seed;
       seed = null;
     } catch (e) {
+      if (token !== null) await this.d.call("addRestoreCancel", { token }).catch(() => null);
       this.busy = false;
       this.failed(restoreRefusal(e), NOT_RESTORED);
       return;
@@ -416,25 +424,28 @@ export class AddPage {
     }
     this.busy = false;
     await this.open(hash);
+    if (this.request) {
+      // The seed waits no longer than the request it is for.
+      const left = Date.parse(this.request.expiresAt) - this.now();
+      this.wipeTimer = setTimeout(() => this.wipeHeld(), Math.max(0, left));
+    } else {
+      this.wipeHeld();
+    }
   }
 
-  /** This browser's wrap of the user key generation its list names, taken up (a rotation since the blob was sealed). */
-  private async takeUpKey(userId: string, me: string): Promise<void> {
-    const r = await this.signed("GET", `/v1/users/${userId}/devices/${me}/key`);
-    const body = r.ok ? ((await r.json().catch(() => null)) as { generations?: { generation?: unknown; wrapped_previous?: unknown }[]; wraps?: { generation?: unknown; wrapped_key?: unknown }[] } | null) : null;
-    const wraps = Array.isArray(body?.wraps) ? body.wraps : [];
-    const newest = wraps.reduce<{ generation: number; wrappedKey: string } | null>((best, w) => (typeof w.generation === "number" && typeof w.wrapped_key === "string" && (!best || w.generation > best.generation) ? { generation: w.generation, wrappedKey: w.wrapped_key } : best), null);
-    if (!newest) throw new Refused(NOT_RESTORED, false);
-    const links = (Array.isArray(body?.generations) ? body.generations : []).map((g) => g.wrapped_previous).filter((l): l is string => typeof l === "string");
-    await this.d.call<State>("addAdoptKeyGeneration", { wraps: { ...newest, links } });
+  /** The seed a restore's prompt gave, wiped: the page went away, the keys locked, or its request ended. */
+  wipeHeld(): void {
+    clearTimeout(this.wipeTimer);
+    this.held?.fill(0);
+    this.held = null;
   }
 
   /**
    * This browser's approval key, from `seed` (wiped), in the person's
    * `approvalKeys` record, where the machines take approvers from (D9): a
-   * browser pinned at its pairing publishes it here, at its first add, since
-   * /pair makes no network request. A record that holds it already is left
-   * as it is. Any failure fails the add before anything is signed.
+   * browser pinned at its pairing publishes it here, at its first add. A
+   * record that holds it already is left as it is. Any failure fails the add
+   * before anything is signed.
    */
   private async publish(userId: string, seed: Uint8Array): Promise<void> {
     const unpublished = new Refused("This browser's approval key couldn't be published, so nothing was added. Try the link again.", false);
@@ -454,6 +465,21 @@ export class AddPage {
       // Handed to the worker, it is detached here, and filling it would throw.
       if (seed.byteLength > 0) seed.fill(0);
     }
+  }
+
+  /**
+   * This browser's own wrap of the newest user key generation, as
+   * `GET …/devices/<me>/key` gives it, for a restore to take up when the
+   * list names a generation the blob is behind: null when it doesn't read.
+   */
+  private async ownWraps(userId: string, me: string): Promise<{ generation: number; wrappedKey: string; links: string[] } | null> {
+    const r = await this.signed("GET", `/v1/users/${userId}/devices/${me}/key`).catch(() => null);
+    const body = r?.ok ? ((await r.json().catch(() => null)) as { generations?: { wrapped_previous?: unknown }[]; wraps?: { generation?: unknown; wrapped_key?: unknown }[] } | null) : null;
+    const wraps = Array.isArray(body?.wraps) ? body.wraps : [];
+    const newest = wraps.reduce<{ generation: number; wrappedKey: string } | null>((best, w) => (typeof w.generation === "number" && typeof w.wrapped_key === "string" && (!best || w.generation > best.generation) ? { generation: w.generation, wrappedKey: w.wrapped_key } : best), null);
+    if (!newest) return null;
+    const links = (Array.isArray(body?.generations) ? body.generations : []).map((g) => g.wrapped_previous).filter((l): l is string => typeof l === "string");
+    return { ...newest, links };
   }
 
   /** The device list brought up to date, so the order goes to every machine on it now. */
