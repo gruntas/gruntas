@@ -67,6 +67,11 @@ use std::time::Instant;
 /// The file in gruntas's home what this machine took of adds is kept in.
 pub const FILE: &str = "add-machine.json";
 
+/// Beside it and the keys, written once before `FILE` first is: that this
+/// machine has kept `FILE`, so `FILE` gone reads as an error, never as
+/// nothing taken and no lock.
+pub const WRITTEN: &str = "add-machine.written";
+
 /// How many order ids taken up are remembered in memory; the requests
 /// taken are remembered on disk (`Seen`).
 const KEEP: usize = 256;
@@ -103,19 +108,25 @@ pub struct Kept {
 }
 
 impl Kept {
-    /// What is kept under `home`; none yet is the default. A file that
-    /// does not read is an error: an add is refused rather than taken
-    /// without the requests already taken.
+    /// What is kept under `home`; none yet, on a machine that never kept
+    /// any (`WRITTEN`), is the default. A file that does not read, or is
+    /// gone once kept, is an error: an add is refused rather than taken
+    /// without the requests already taken and lock mode.
     pub fn read(home: &Path) -> Result<Kept, String> {
+        let held = "It holds the approvals already used here and whether lock mode is on, so this machine takes no add by link without it; restore it from a backup of this machine, and add a machine with a code meanwhile: gruntas machines add";
         match std::fs::read(home.join(FILE)) {
-            Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("{FILE} does not read ({e}), so no add by link is taken here. It holds the approvals already used and whether lock mode is on; add a machine with a code meanwhile: gruntas machines add")),
+            Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("{FILE} does not read ({e}). {held}")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && home.join(WRITTEN).exists() => Err(format!("{FILE} is gone from {}, though this machine kept it. {held}", home.display())),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Kept::default()),
             Err(e) => Err(format!("{FILE} could not be read: {e}")),
         }
     }
 
-    /// Written and synced to disk.
+    /// Written and synced to disk; `WRITTEN` first, the first time.
     pub fn write(&self, home: &Path) -> Result<(), String> {
+        if !home.join(WRITTEN).exists() {
+            crate::daemon::registry::write_private_synced(home, WRITTEN, b"").map_err(|e| format!("{WRITTEN} could not be written: {e}"))?;
+        }
         let bytes = serde_json::to_vec(self).map_err(|e| e.to_string())?;
         crate::daemon::registry::write_private_synced(home, FILE, &bytes).map_err(|e| format!("{FILE} could not be written: {e}"))
     }
@@ -586,6 +597,23 @@ mod tests {
         let kept = Kept { locks: Locks { machines: vec![Default::default()] }, ..Kept::default() };
         kept.write(&home).unwrap();
         assert_eq!(Kept::read(&home).unwrap().locks, kept.locks, "what is written reads back");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// The security review: once this machine kept the file, its loss
+    /// (a stray rm, a home restored without it) is an error, never
+    /// nothing taken and no lock; and the error suggests no deletion.
+    #[test]
+    fn a_kept_file_gone_is_an_error_never_a_fresh_start() {
+        let home = std::env::temp_dir().join(format!("gruntas-kept-{}-{}", std::process::id(), line!()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        assert!(Kept::read(&home).is_ok(), "never kept: none yet");
+        Kept::default().write(&home).unwrap();
+        assert!(home.join(WRITTEN).exists(), "the marker is written with it");
+        std::fs::remove_file(home.join(FILE)).unwrap();
+        let said = Kept::read(&home).unwrap_err();
+        assert!(said.contains("is gone") && said.contains("restore it") && !said.contains("remove") && !said.contains("delete"), "{said}");
         let _ = std::fs::remove_dir_all(&home);
     }
 }
