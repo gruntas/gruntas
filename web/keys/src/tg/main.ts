@@ -171,7 +171,7 @@ async function route(userId: string, fingerprint: string | null, pairedAt: strin
     if (ring) await openConfirm({ root, bridge, link, gruntas, stepUp, alive }, ring);
     else {
       // The scan route (onboarding spec R-ONB2-14): a new machine's QR, approved here with Face ID.
-      const addMachine = (said: (line: string) => void) => scanToAdd({ root, bridge, call: (op, fields, transfer) => vault.call(op, fields, transfer), userId, account: remembered()?.account ?? null, stepUp, alive, said });
+      const addMachine = (said: (line: string) => void) => scanToAdd({ root, bridge, call: (op, fields, transfer) => vault.call(op, fields, transfer), userId, account: remembered()?.account ?? null, fingerprint: remembered()?.fingerprint ?? fingerprint, stepUp, alive, said });
       await openSettings({ root, bridge, link, gruntas, alive, addMachine, phone: { name: device?.name ?? "This phone", pairedAt, fingerprint } });
     }
   } catch (e) {

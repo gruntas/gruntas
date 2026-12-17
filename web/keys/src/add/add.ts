@@ -182,6 +182,8 @@ class Refused extends Error {
 const EXPIRED = "This link has expired. On the new machine, run gruntas again for a new one.";
 const USED = "This link was already used. If the new machine isn't joining, run gruntas on it again for a new link.";
 const TRY_AGAIN = "The request didn't go through. Try the link again.";
+/** The approval ceremony didn't finish (the Mini App says it with Face ID's name). */
+export const PASSKEY_DIDNT_FINISH = "The passkey didn't finish, so nothing was added. Try the link again.";
 
 /** The registry's refusals of a read or a claim, in the page's words: never its status or its text. */
 function refusal(status: number, code: string): Refused {
@@ -320,7 +322,7 @@ export class AddPage {
       try {
         seed = await this.d.stepUp();
       } catch {
-        throw new Refused("The passkey didn't finish, so nothing was added. Try the link again.", false);
+        throw new Refused(PASSKEY_DIDNT_FINISH, false);
       }
       this.d.show({ kind: "working" });
       await this.machines(userId);

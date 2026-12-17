@@ -1300,6 +1300,52 @@ test("B07: with the fake Telegram bridge, a scanned link shows the request, and 
   }
 });
 
+test("B07: a Face ID that doesn't finish adds nothing, says so with Face ID's name, and the person can scan again", async () => {
+  const info = await startWorld();
+  let s;
+  try {
+    s = await telegramScenario(info, { asPerson: true });
+    await pairedPhone(info, s);
+    const { link } = await addRequest(info);
+    const sent = capture(s);
+    const page = await s.open(IOS);
+    await page.waitForSelector('[data-screen="settings"]', { timeout: 60000 });
+    await page.waitForFunction((id) => document.querySelector(`[data-machine="${id}"]`)?.dataset.level === "full", info.host, { timeout: 30000 });
+    const before = sent.length;
+    s.tg.native.qr = link;
+    await page.click("#scan-add");
+    await page.waitForSelector('[data-screen="add"] #add', { timeout: 30000 });
+
+    // Face ID refused at the act: nothing signed, claimed or sent.
+    await armed(page);
+    const auths = s.tg.native.auths;
+    s.tg.native.granted = false;
+    await page.click("#add");
+    await page.waitForSelector("#scan-again", { timeout: 30000 });
+    s.tg.native.granted = true;
+    assert.equal(s.tg.native.auths, auths + 1, "one Face ID asked");
+    const message = await page.textContent("#message");
+    assert.equal(message, "Face ID didn't finish, so nothing was added. Scan the QR again.");
+    assert.ok(await page.isVisible("#back"), "and Back to the chat");
+    const writes = sent.slice(before).filter((x) => x.method !== "GET" && !x.url.endsWith("/ring_preferences") && !x.url.endsWith("/telegram_binding"));
+    assert.deepEqual(writes.map((x) => `${x.method} ${new URL(x.url).pathname}`), [], "no claim, no command");
+    await evidence(page, "b07-scan-faceid-failed", [`message: ${message}`, `buttons: ${(await page.$$eval("button", (bs) => bs.map((b) => b.textContent.trim()))).join(" | ")}`, `writes: []`]);
+
+    // Scan again: anything else is refused on this screen; the link opens its request again.
+    s.tg.native.qr = "hello";
+    await page.click("#scan-again");
+    await page.waitForFunction((line) => document.getElementById("message")?.textContent === line, "That QR isn't a new machine's add link, so nothing was opened.", { timeout: 10000 });
+    s.tg.native.qr = link;
+    await page.click("#scan-again");
+    await page.waitForSelector('[data-screen="add"] #add', { timeout: 30000 });
+    assert.match(await page.textContent("#detail"), /^studio-mac · macOS · asked \d+ seconds ago$/);
+    assert.deepEqual(s.errors, []);
+  } finally {
+    info.quit();
+    await s?.close();
+  }
+});
+
 test("B07: a scan of anything else is refused, with one line", async () => {
   const info = await startWorld();
   let s;
