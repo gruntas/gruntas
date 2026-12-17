@@ -128,6 +128,11 @@ impl People {
     }
 
     #[allow(dead_code)]
+    pub fn entries(&self) -> &[SignedEntry] {
+        &self.entries
+    }
+
+    #[allow(dead_code)]
     pub fn user(&self) -> &UserKey {
         self.user.as_ref().expect("a device first")
     }

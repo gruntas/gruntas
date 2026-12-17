@@ -589,6 +589,7 @@ pub fn catalog(version: &str) -> Catalog {
             Command {
                 args: vec![arg("status|remove", "status: each harness's plugin, the server and the account, as current or missing; remove: take away what setup installed", false)],
                 flags: vec![
+                    flag("code", BOOL, "Join your other machines with a code one of them shows, not by a link"),
                     flag("code-stdin", BOOL, "Join your other machines with the code one of them shows, read as one line on stdin: never an argument. An agent asks the person for it"),
                     flag("no-plugins", BOOL, "Leave the harnesses' plugins as they are: no gruntas plugin is added"),
                     flag("dry-run", BOOL, "Show what setup would change, as gruntas setup status does, and change nothing"),

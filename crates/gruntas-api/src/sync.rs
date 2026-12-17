@@ -489,6 +489,68 @@ pub struct Pairing {
     pub poll_interval: u64,
 }
 
+/// An add link's request as its new machine opened it: the mailbox slug
+/// is its only way back to it, and a secret.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct PairingLinkOpened {
+    #[serde(default, deserialize_with = "nullable")]
+    pub route: String,
+    #[serde(default, deserialize_with = "nullable")]
+    pub mailbox: String,
+    #[serde(default, deserialize_with = "nullable")]
+    pub state: String,
+    #[serde(default, deserialize_with = "nullable")]
+    pub expires_at: String,
+    #[serde(default, deserialize_with = "nullable")]
+    pub poll_interval: u64,
+}
+
+#[derive(Deserialize)]
+struct PairingLinkAnswer {
+    pairing_link: PairingLinkOpened,
+}
+
+/// The new machine's mailbox: its request's state, and once claimed the
+/// person's machines (untrusted names, cleaned before printing) and the
+/// pairing one of them opened for it.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct PairingMailbox {
+    #[serde(default, deserialize_with = "nullable")]
+    pub state: String,
+    #[serde(default, deserialize_with = "nullable")]
+    pub expires_at: String,
+    #[serde(default, deserialize_with = "nullable")]
+    pub poll_interval: u64,
+    #[serde(default, deserialize_with = "nullable")]
+    pub first_machine: bool,
+    #[serde(default, deserialize_with = "nullable")]
+    pub machines: Vec<MailboxMachine>,
+    #[serde(default)]
+    pub pairing: Option<LinkPairing>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct MailboxMachine {
+    #[serde(default, deserialize_with = "nullable")]
+    pub name: String,
+    #[serde(default, deserialize_with = "nullable")]
+    pub online: bool,
+}
+
+/// The pairing opened for an add link, and the person it is for.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct LinkPairing {
+    #[serde(flatten)]
+    pub pairing: Pairing,
+    #[serde(default, deserialize_with = "nullable")]
+    pub user_id: String,
+}
+
+#[derive(Deserialize)]
+struct PairingMailboxAnswer {
+    pairing_mailbox: PairingMailbox,
+}
+
 /// A step of a pairing, in the order they are taken after the open: B's
 /// hello, A's SPAKE2 message, B's confirmation, A's sealed reply, B's ack.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1253,6 +1315,52 @@ impl Client {
     /// names itself apart from them.
     pub fn open_telegram_pairing(&self, session: &str, taken: &[String]) -> Result<Pairing, Error> {
         Ok(self.call_as_device("POST", &format!("{}/pairing", self.user_path()?), Some(json!({ "pairing": { "telegram_session": session, "telegram_names": taken } })), 1, None)?.0)
+    }
+
+    /// A's open for an add link a browser of this person claimed (the
+    /// onboarding-link spec, D7 step 5): the pairing the new machine joins
+    /// keyless, through its mailbox, by the request's `route`.
+    pub fn open_link_pairing(&self, route: &str) -> Result<Pairing, Error> {
+        Ok(self.call_as_device("POST", &format!("{}/pairing", self.user_path()?), Some(json!({ "pairing": { "link": route } })), 1, None)?.0)
+    }
+
+    /// A browser device's claim of an add link by its route (D7): the key
+    /// origin's `/add` page makes it in the browser; this is the same call
+    /// for a Rust client, signed by the browser device.
+    pub fn claim_pairing_link(&self, route: &str) -> Result<Value, Error> {
+        Ok(self.call_as_device("POST", &format!("/pairing_links/{}/claim", slug_path(route)), None, 1, None)?.0)
+    }
+
+    /// The new machine's keyless request for an add link (D7 steps 1–2):
+    /// the route it drew, its proposed name and OS, and the code of its
+    /// keyless sign-in. Only it is handed the mailbox slug. Sent once: a
+    /// retry of a request that landed is `route_taken`.
+    pub fn open_pairing_link(&self, route: &str, name: &str, os: &str, sign_in: &str) -> Result<PairingLinkOpened, Error> {
+        let body = json!({ "pairing_link": { "route": route, "name": name, "os": os, "sign_in": sign_in } });
+        let (answer, _): (PairingLinkAnswer, u16) = self.call("POST", "/pairing_links", Some(body), 1, None)?;
+        Ok(answer.pairing_link)
+    }
+
+    /// The new machine's poll of its mailbox, keyless, by the slug only it
+    /// holds: open, claimed or expired; after the claim, the person's
+    /// machines and the pairing one of them opened for it.
+    pub fn pairing_mailbox(&self, slug: &str) -> Result<PairingMailbox, Error> {
+        let (answer, _): (PairingMailboxAnswer, u16) = self.call("GET", &format!("/pairing_mailboxes/{}", slug_path(slug)), None, 1, None)?;
+        Ok(answer.pairing_mailbox)
+    }
+
+    /// One of the new machine's steps of its link's pairing, keyless, sent
+    /// once and never retried (`pairing_step`'s rule).
+    pub fn pairing_mailbox_step(&self, slug: &str, step: PairingStep, message: &[u8]) -> Result<(), Error> {
+        let (route, field) = step.route();
+        let body = Some(json!({ "pairing": { field: crate::client::hex(message) } }));
+        self.call::<Value>("PUT", &format!("/pairing_mailboxes/{}/{route}", slug_path(slug)), body, 1, None).map(|_| ())
+    }
+
+    /// Ends the link's pairing for good, from the new machine.
+    pub fn end_pairing_mailbox(&self, slug: &str) -> Result<(), Error> {
+        let url = format!("{}/pairing_mailboxes/{}/pairing", self.base_url, slug_path(slug));
+        self.request_raw("DELETE", &url, None, 1, None).map(|_| ())
     }
 
     /// The one open pairing of the person this key speaks for, as a new
