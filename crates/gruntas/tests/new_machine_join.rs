@@ -760,3 +760,49 @@ fn b04_setup_leaves_the_servers_wait_to_it() {
     assert!(kept.exists(), "the server's wait is left to it");
     drop(lock);
 }
+
+/// One request to the stand-in on the person's session: the stand-in's is
+/// a key that speaks for no device. Its status and body.
+fn on_session(r: &gruntas_devregistry::Running, method: &str, path: &str, session: &str) -> (u16, serde_json::Value) {
+    use std::io::{Read, Write};
+    let mut s = std::net::TcpStream::connect(r.addr()).unwrap();
+    write!(s, "{method} {path} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {session}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+    let mut answer = String::new();
+    s.read_to_string(&mut answer).unwrap();
+    let status = answer.get(9..12).and_then(|c| c.parse().ok()).unwrap_or(0);
+    (status, answer.split_once("\r\n\r\n").and_then(|(_, b)| serde_json::from_str(b).ok()).unwrap_or_default())
+}
+
+/// B08 (D12, R-ONB2-16): a person with no machine yet opens the link in
+/// the browser it opened, signs in there (the stand-in's session, as the
+/// identity provider leaves them) and claims it; B is told it is their
+/// first and says to sign in, then, once its own sign-in is approved on
+/// that session, registers as the first machine of that account and names
+/// it. Its screen is held to the golden the screens lint reads.
+#[test]
+fn b08_a_first_ever_machine_signs_in_through_the_link_and_names_its_account() {
+    let (r, api, _) = registry();
+    let b = Home::new("first-ever");
+    let mut t = pty::Pty::spawn(b.setup(&api), 100, 40);
+    let link = link_on(&t);
+    let route: String = link[link.find('#').unwrap() + 1..].chars().take(13).collect();
+    let session = "krowk_sk_b08first#browser";
+    let (status, claimed) = on_session(&r, "POST", &format!("/v1/pairing_links/{route}/claim"), session);
+    assert_eq!((status, claimed["pairing_link"]["first_machine"].as_bool()), (200, Some(true)), "{claimed}");
+    t.wait_for("Sign in or create your account", WAIT).unwrap_or_else(|| panic!("B never said to sign in:\n{}", t.text()));
+    let code = claimed["pairing_link"]["sign_in"].as_str().unwrap();
+    assert_eq!(on_session(&r, "POST", &format!("/_approve/cli/authorizations/{code}/approval"), session).0, 200);
+    let email = on_session(&r, "GET", "/v1/key", session).1["email"].as_str().unwrap().to_owned();
+    t.wait_for(&format!("✓ Signed in as {email}."), WAIT).unwrap_or_else(|| panic!("B never said it signed in:\n{}", t.text()));
+    let status = t.wait(WAIT).expect("setup ends once signed in");
+    let text = t.text();
+    assert_eq!(status.code(), Some(0), "{text}");
+    assert!(text.contains("Sign in or create your account in the browser that just opened:"), "{text}");
+    let list = Keystore::new(&b.home().join(".gruntas")).device_list().unwrap().expect("registered");
+    assert_eq!(list.devices().len(), 1, "the first machine on a new list");
+    // B's screen: the link, through the account it signed in as; setup's
+    // end screen follows as it does after any sign-in.
+    let part = link_part(&text);
+    let end = part.find("Signed in as").map(|at| at + part[at..].find('\n').unwrap() + 1).unwrap();
+    golden("setup-link-first-machine", "gruntas setup", &part[..end]);
+}
