@@ -114,7 +114,7 @@ const harness = {
     keys = new Keys(store, recordingDevice, () => clock.now);
     return keys.status();
   },
-  createPasskey: (name: string) => attempt(() => createPasskey(name).then((p) => ({ credentialLength: p.credentialId.length, keyExtractable: p.key.extractable }))),
+  createPasskey: (name: string) => attempt(() => createPasskey(name).then((p) => ({ credentialLength: p.credentialId.length, keyExtractable: p.key.extractable, discoverable: p.discoverable }))),
   async enroll(name: string) {
     return attempt(async () => {
       const p = await createPasskey(name);

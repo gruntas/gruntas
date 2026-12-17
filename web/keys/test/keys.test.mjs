@@ -334,15 +334,15 @@ test("a restore: a wrong or stale token is refused and wipes nothing; a pairing 
   }
 });
 
-test("D11: a passkey a fresh browser couldn't find (not discoverable) is refused at pairing, not discovered missing at restore", { timeout: 60_000 }, async () => {
+test("D11: a passkey made at pairing says whether a fresh browser can find it (credProps), so /pair can say when it can't", { timeout: 60_000 }, async () => {
   const context = await launch(profile());
   try {
-    const { h } = await tab(context, true, false);
-    const r = await h("createPasskey", "Chromium on Linux");
-    assert.equal(r.ok, false, JSON.stringify(r));
-    assert.equal(r.error.reason, "cancelled");
-    const ok = await tab(context, true, true);
-    assert.ok((await ok.h("createPasskey", "Chromium on Linux")).ok, "a discoverable one is made");
+    for (const resident of [true, false]) {
+      const { h } = await tab(context, true, resident);
+      const r = await h("createPasskey", "Chromium on Linux");
+      assert.ok(r.ok, JSON.stringify(r));
+      assert.equal(r.value.discoverable, resident, `resident ${resident}`);
+    }
   } finally {
     await context.close();
   }

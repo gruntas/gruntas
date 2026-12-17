@@ -142,6 +142,9 @@ function heard(e: PairingPageEvent): void {
 }
 
 /** The restore blob kept (D11), and the page says how it went. */
+/** Whether this tab's passkey can be found without its id (`credProps.rk`), as its creation said; null: unsaid. */
+let discoverable: boolean | null = null;
+
 async function publish(restore: RestoreBlob): Promise<void> {
   const api = registryOrigin();
   const outcome = await publishRestoreBlob({
@@ -153,7 +156,7 @@ async function publish(restore: RestoreBlob): Promise<void> {
     send: (r) => fetch(api + r.target, { method: r.method, headers: { ...r.headers, "content-type": "application/json" }, body: r.body ?? undefined, credentials: "omit", cache: "no-store", referrerPolicy: "no-referrer" }),
     wait: (ms) => new Promise((done) => setTimeout(done, ms)),
   }).catch(() => "failed" as const);
-  message.textContent = pairedMessage(restore, outcome);
+  message.textContent = pairedMessage(restore, outcome, discoverable);
 }
 
 function idle(): void {
@@ -177,6 +180,7 @@ form.addEventListener("submit", async (event) => {
   try {
     message.textContent = "Creating this browser's passkey…";
     const passkey = await createPasskey(me.name);
+    discoverable = passkey.discoverable;
     approvalPrf = passkey.approvalPrf;
     if (cancelled) return;
     connect();

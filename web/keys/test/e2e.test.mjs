@@ -426,9 +426,13 @@ test("B06: a browser paired by `devices add` is pinned inside its pairing, and a
     // The registry took the claim and the order. (The dashboard's frame can't
     // read the link: only /add's gate signs it.)
     assert.deepEqual(sent.filter((x) => x.method === "POST").map((x) => x.status), [200, 201]);
-    // D9: the first add published this browser's approval key, the one its pairing pinned, before the claim.
+    // D9: the first add published this browser's approval key, the one its pairing pinned, before the claim;
+    // D11: once the add went through, its restore blob sealed again at the list the add took.
+    for (let i = 0; i < 50 && !sent.some((x) => x.method === "PUT" && x.url.includes("/v1/browser_blobs/") && x.status); i++) await sleep(100);
     const writes = sent.filter((x) => x.method !== "GET").map((x) => `${x.method} ${new URL(x.url).pathname} ${x.status}`);
-    assert.deepEqual(writes, [`PUT /v1/users/${info.user}/records/approvalKeys 200`, `POST /v1/pairing_links/${route}/claim 200`, `POST /v1/users/${info.user}/devices/${info.host}/commands 201`]);
+    assert.deepEqual(writes.slice(0, 3), [`PUT /v1/users/${info.user}/records/approvalKeys 200`, `POST /v1/pairing_links/${route}/claim 200`, `POST /v1/users/${info.user}/devices/${info.host}/commands 201`]);
+    assert.match(writes[3] ?? "", /^PUT \/v1\/browser_blobs\/[A-Za-z0-9_-]{22,} 200$/);
+    assert.equal(writes.length, 4);
     const browser = done.listed.find(([, kind]) => kind === "browser")?.[0];
     const published = await info.ask("pin", { name: browser });
     assert.equal(published.fingerprint, pins[0].fingerprint, "the key published is the key pinned at pairing");
@@ -479,7 +483,11 @@ test("B09: pairing publishes the restore blob; a browser with the synced passkey
     assert.match(kept.json.browser_blob.sealed, /^01[0-9a-f]+$/, "sealed, its format byte first");
     const person = JSON.parse(await keysTab.evaluate(() => localStorage.getItem("gruntas-browser-person")));
     for (const word of [info.user, person.account]) assert.ok(!kept.json.browser_blob.sealed.includes(Buffer.from(word).toString("hex")), `nothing in the clear: ${word}`);
+    assert.equal(person.restore, true, "it keeps a blob, which each add seals again");
     await evidence(keysTab, "restore-1-paired", [`message: ${await keysTab.textContent("#message")}`, `blob PUTs: ${JSON.stringify(puts.map((x) => `${x.method} ${new URL(x.url).pathname} ${x.status}`))}`, `kept: ${kept.json.browser_blob.sealed.length / 2} sealed bytes under ${credential}`]);
+
+    // A machine removed since the pairing (the review's rotation case): the user key moves to generation 2, past the blob's.
+    assert.equal((await info.ask("rotate")).generation, 2);
 
     // A fresh browser: the key origin's storage gone and its worker with it; the passkey, synced, stays.
     await dash.close();
@@ -514,8 +522,40 @@ test("B09: pairing publishes the restore blob; a browser with the synced passkey
     await keysTab.waitForFunction(() => /^Done\./.test(document.getElementById("message")?.textContent ?? ""), null, { timeout: 20000 });
     assert.equal((await s.ceremonies()) - before, 1, "and the armed click asked for no second one");
     const writes = sent.filter((x) => x.method !== "GET").map((x) => `${x.method} ${new URL(x.url).pathname} ${x.status}`);
-    assert.deepEqual(writes, [`PUT /v1/users/${info.user}/records/approvalKeys 200`, `POST /v1/pairing_links/${route}/claim 200`, `POST /v1/users/${info.user}/devices/${info.host}/commands 201`]);
-    await evidence(keysTab, "restore-4-done", [`message: ${await keysTab.textContent("#message")}`, `passkey prompts from Restore to Done: ${(await s.ceremonies()) - before}`, `writes: ${JSON.stringify(writes)}`]);
+    // The add went through, and then the blob was sealed again over the list it took (generation 2), as the restored browser.
+    for (let i = 0; i < 50 && !sent.some((x) => x.method === "PUT" && x.url.includes("/v1/browser_blobs/") && x.status); i++) await sleep(100);
+    const resealed = sent.filter((x) => x.method === "PUT" && x.url.includes("/v1/browser_blobs/"));
+    assert.deepEqual(writes.slice(0, 3), [`PUT /v1/users/${info.user}/records/approvalKeys 200`, `POST /v1/pairing_links/${route}/claim 200`, `POST /v1/users/${info.user}/devices/${info.host}/commands 201`]);
+    assert.equal(resealed.length, 1, JSON.stringify(writes));
+    assert.equal(resealed[0].status, 200);
+    assert.equal(resealed[0].headers["x-krowk-device"], me, "signed as the restored browser");
+    const now = await keyless(info, "GET", `/v1/browser_blobs/${credential}`);
+    assert.notEqual(now.json.browser_blob.sealed, kept.json.browser_blob.sealed, "sealed again, at the list's head now");
+    await evidence(keysTab, "restore-4-done", [`message: ${await keysTab.textContent("#message")}`, `passkey prompts from Restore to Done: ${(await s.ceremonies()) - before}`, `writes: ${JSON.stringify(sent.filter((x) => x.method !== "GET").map((x) => `${x.method} ${new URL(x.url).pathname} ${x.status}`))}`, `user key generation at restore: 2 (rotated after the pairing)`]);
+    assert.deepEqual(s.errors, []);
+  } finally {
+    await s.close();
+  }
+});
+
+test("B09 (review): under lock mode at the machine, a real devices add pairs the browser with no restore blob, and /pair says so", async () => {
+  const s = await scenario();
+  try {
+    const { info, keysTab } = s;
+    const sent = await proxyApi(keysTab.context(), info);
+    assert.equal((await info.ask("lock")).locked, true);
+    const added = await info.ask("add", { answers: "y" });
+    info.machine = added.machine;
+    await pair(s, added.code);
+    assert.equal(await relay(s), "acknowledged");
+    assert.ok((await info.ask("added")).ok);
+    const said = "This browser is paired. Lock mode is on, so your passkey won't restore it on a new computer. You can close this tab.";
+    await keysTab.waitForFunction((t) => document.getElementById("message")?.textContent === t, said, { timeout: 30000 });
+    await sleep(1500);
+    assert.deepEqual(sent.filter((x) => x.url.includes("/v1/browser_blobs/")), [], "no blob sealed, so none sent");
+    const person = JSON.parse(await keysTab.evaluate(() => localStorage.getItem("gruntas-browser-person")));
+    assert.equal(person.restore, false, "and no add seals one later");
+    await evidence(keysTab, "lock-mode-paired", [`message: ${await keysTab.textContent("#message")}`, `blob requests: 0`, `Person.restore: ${person.restore}`]);
     assert.deepEqual(s.errors, []);
   } finally {
     await s.close();

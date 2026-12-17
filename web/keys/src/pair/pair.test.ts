@@ -122,6 +122,10 @@ test("B09 (review): /pair says what became of the restore blob: lock mode and a 
   assert.match(pairedMessage("tooLarge", "none"), /can't restore it on a new computer/);
   assert.match(pairedMessage("sealed", "failed"), /wasn't saved yet\. It is saved when you next add a machine/);
   for (const r of ["lockMode", "tooLarge"] as const) assert.notEqual(pairedMessage(r, "none"), plain, r);
+  // A passkey that can't be found without its id (credProps.rk false) is said at pairing, not found out at restore.
+  assert.match(pairedMessage("sealed", "kept", false), /can't be found from a new computer/);
+  assert.equal(pairedMessage("sealed", "kept", true), plain);
+  assert.equal(pairedMessage("sealed", "kept", null), plain, "a browser that doesn't say is taken at its word");
   for (const r of ["sealed", "lockMode", "noApprovalKey", "tooLarge"] as const) for (const o of ["kept", "none", "failed"] as const) assert.doesNotMatch(pairedMessage(r, o), /device/i);
   const main = readFileSync(new URL("./main.ts", import.meta.url), "utf8");
   assert.match(main, /restore: e\.restore === "sealed"/, "only a sealed blob is kept as one an add seals again");

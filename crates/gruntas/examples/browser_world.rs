@@ -21,6 +21,12 @@
 //!                        `gruntas remote full` lists and pins it (the desktop
 //!                        inbox, TG10, and the Mini App after pairing, TG08):
 //!                        {"pins", "fingerprint"} (none until it is there)
+//!   ← {"cmd":"lock"}     lock mode on at the studio, as it keeps it
+//!                        (`add_link::Kept`), so the next `devices add`
+//!                        tells the browser it pairs: {"locked"}
+//!   ← {"cmd":"rotate"}   a spare machine added and removed by the studio,
+//!                        rotating the user key, which the studio takes up:
+//!                        {"generation"}
 //!   ← {"cmd":"quit"}
 //!
 //! The host publishes a presence and a status board, and answers what a
@@ -158,6 +164,10 @@ fn main() {
     // The host: a presence and a board, refreshed, and every command a
     // browser may send answered as a host answers it.
     let world = Arc::new(Mutex::new(Host { heard: Vec::new(), lists: fixture() }));
+    // Held by the host for each round, and by a rotation while the list
+    // and the studio's keys disagree.
+    let pause = Arc::new(Mutex::new(()));
+    let host_pause = Arc::clone(&pause);
     let host_api = api.clone();
     let host_world = Arc::clone(&world);
     let host_config = config.clone();
@@ -196,6 +206,7 @@ fn main() {
             load_history: vec![status::LoadSample { at: "2026-11-30T05:50:00Z".into(), in_use: 1, total: 4, percent: 25 }, status::LoadSample { at: "2026-11-30T06:00:00Z".into(), in_use: 2, total: 4, percent: 50 }],
         };
         loop {
+            let round = host_pause.lock().unwrap();
             let chain = Chain::verify(&entries(&host_api, LAPTOP), None).unwrap();
             let keys = store.user_keys().unwrap().unwrap();
             let generation = chain.generation();
@@ -226,6 +237,7 @@ fn main() {
             }
             *following.lock().unwrap() = designated.follow(&keys, &chain, &pins, remote);
             drop(chain);
+            drop(round);
             std::thread::sleep(Duration::from_millis(300));
         }
     });
@@ -289,6 +301,46 @@ fn main() {
                 raw.insert(PINS_KEY.into(), serde_json::to_value(&pins).unwrap());
                 std::fs::write(&config, serde_json::to_vec_pretty(&raw).unwrap()).unwrap();
                 out(serde_json::json!({ "pins": pins.len(), "fingerprint": key.fingerprint }));
+            }
+            Some("lock") => {
+                use gruntas_client::add_machine::AtTerminal;
+                use gruntas_harness::sync::add_link::Kept;
+                let gruntas_home = home.join(".gruntas");
+                let keystore = Keystore::new(&gruntas_home);
+                let chain = Chain::verify(&entries(&api, LAPTOP), None).unwrap();
+                let mut kept = Kept::read(&gruntas_home).unwrap();
+                let lock = kept.locks.lock(&user, jiff::Timestamp::now(), &host, &keystore.signing_key().unwrap(), AtTerminal::confirm(true, true, false).unwrap()).unwrap();
+                kept.locks.take(&user, &chain, &[lock]);
+                kept.write(&gruntas_home).unwrap();
+                out(serde_json::json!({ "locked": kept.locks.on() }));
+            }
+            Some("rotate") => {
+                use gruntas_client::device_chain::Change;
+                let _held = pause.lock().unwrap();
+                let keystore = Keystore::new(&home.join(".gruntas"));
+                let (device, signing) = (keystore.device_key().unwrap(), keystore.signing_key().unwrap());
+                let client = gruntas_api::Client::new(&api, LAPTOP).signed_by(DeviceSigner::new(host, keystore.signing_key().unwrap()).shared());
+                let post = |b: &gruntas_client::device_chain::Batch| gruntas_api::sync::ListPost {
+                    entries: b.entries.iter().map(|e| (e2e::hex(&e.bytes), e2e::hex(&e.signatures_bytes()))).collect(),
+                    links: b.links.iter().map(|l| e2e::hex(l)).collect(),
+                    wraps: b.wraps.iter().map(|(d, w)| (d.to_string(), e2e::hex(w))).collect(),
+                    start_over: false,
+                };
+                let mut all = entries(&api, LAPTOP);
+                let chain = Chain::verify(&all, None).unwrap();
+                let keys = keystore.user_keys().unwrap().unwrap();
+                let spare = Subject { kind: Kind::Device, name: "spare".into(), os: "Linux".into(), device: e2e::DeviceKey::generate().public(), signing: e2e::SigningKey::generate().public() };
+                let (chain, added) = chain.batch(keys.newest(), vec![Change::Add(spare.clone())], host, &signing, now()).unwrap();
+                client.append_device_list(&post(&added)).unwrap();
+                all.extend(added.entries.iter().cloned());
+                let (chain, removed) = chain.batch(keys.newest(), vec![Change::Remove(spare)], host, &signing, now()).unwrap();
+                client.append_device_list(&post(&removed)).unwrap();
+                all.extend(removed.entries.iter().cloned());
+                let mine = &removed.wraps.iter().find(|(d, _)| *d == host).unwrap().1;
+                let adopted = UserKeys::adopt(keys.newest(), mine, chain.generation(), chain.key_id(), &device, removed.links.clone()).unwrap();
+                keystore.save_user_keys(&adopted).unwrap();
+                keystore.save_device_list(&all).unwrap();
+                out(serde_json::json!({ "generation": chain.generation() }));
             }
             Some("added") => {
                 let (mut a, rx) = adding.take().expect("add first");

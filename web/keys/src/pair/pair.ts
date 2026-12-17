@@ -178,7 +178,9 @@ export type RestoreBlob = "sealed" | "lockMode" | "noApprovalKey" | "tooLarge";
  * success. One sealed and not yet kept is sealed again at this browser's
  * next add (`AddPage.add`).
  */
-export function pairedMessage(restore: RestoreBlob | undefined, outcome: "kept" | "none" | "failed"): string {
+export function pairedMessage(restore: RestoreBlob | undefined, outcome: "kept" | "none" | "failed", discoverable: boolean | null = null): string {
+  // The passkey can't be found without its id (`credProps.rk` false): a new computer's browser can't find it to restore from.
+  if (restore === "sealed" && discoverable === false) return "This browser is paired, but your passkey for it can't be found from a new computer, so it won't restore this browser there. You can close this tab.";
   if (restore === "lockMode") return "This browser is paired. Lock mode is on, so your passkey won't restore it on a new computer. You can close this tab.";
   if (restore === "tooLarge") return "This browser is paired, but your passkey can't restore it on a new computer: what it would keep is over the size the server holds. You can close this tab.";
   if (outcome === "failed") return "This browser is paired, but what your passkey restores it from wasn't saved yet. It is saved when you next add a machine from this browser. You can close this tab.";

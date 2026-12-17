@@ -98,7 +98,7 @@ function copy(b: BufferSource): ArrayBuffer {
  * pairing can carry the approval key without a second prompt; where it
  * gives none, the caller asks for it in a ceremony of its own.
  */
-export async function createPasskey(name: string): Promise<{ credentialId: Uint8Array; key: CryptoKey; approvalPrf?: Uint8Array<ArrayBuffer> }> {
+export async function createPasskey(name: string): Promise<{ credentialId: Uint8Array; key: CryptoKey; approvalPrf?: Uint8Array<ArrayBuffer>; discoverable: boolean | null }> {
   supported();
   let credential: Credential | null;
   try {
@@ -112,29 +112,33 @@ export async function createPasskey(name: string): Promise<{ credentialId: Uint8
           { type: "public-key", alg: -7 },
           { type: "public-key", alg: -257 },
         ],
-        // Discoverable: a fresh browser's restore (D11) finds the passkey
-        // with no credential id to name it by, so one that can't be found
-        // would restore nothing, and the person would learn it only then.
-        authenticatorSelection: { residentKey: "required", requireResidentKey: true, userVerification: "required" },
-        extensions: { prf: { eval: { first: PRF_SALT, second: APPROVAL_PRF_SALT } } },
+        // Discoverable where the authenticator can: a fresh browser's
+        // restore (D11) finds the passkey with no credential id to name it
+        // by. Not required, which some authenticators refuse outright;
+        // `credProps` says whether it is, and /pair says when it isn't.
+        authenticatorSelection: { residentKey: "preferred", userVerification: "required" },
+        extensions: { prf: { eval: { first: PRF_SALT, second: APPROVAL_PRF_SALT } }, credProps: true },
       },
     });
   } catch (e) {
     throw new PasskeyError("cancelled", `The passkey prompt ended without a passkey: ${String(e)}`);
   }
   if (!(credential instanceof PublicKeyCredential)) throw new PasskeyError("cancelled", "The passkey prompt ended without a passkey.");
-  const prf = credential.getClientExtensionResults().prf;
+  const results = credential.getClientExtensionResults() as AuthenticationExtensionsClientOutputs & { credProps?: { rk?: boolean } };
+  const prf = results.prf;
   const credentialId = new Uint8Array(credential.rawId);
+  // Whether a fresh browser's restore can find it (D11): null when the browser doesn't say.
+  const discoverable = typeof results.credProps?.rk === "boolean" ? results.credProps.rk : null;
   // Some authenticators evaluate the PRF only on an assertion: enabled, with
   // no results yet, means one more prompt.
   const uses: KeyUsage[] = ["wrapKey", "unwrapKey"];
   if (prf?.results?.first) {
     const second = prf.results.second;
     const approvalPrf = second ? new Uint8Array(copy(second)) : undefined;
-    return { credentialId, key: await passkeyKey(copy(prf.results.first), uses), ...(approvalPrf ? { approvalPrf } : {}) };
+    return { credentialId, key: await passkeyKey(copy(prf.results.first), uses), ...(approvalPrf ? { approvalPrf } : {}), discoverable };
   }
   if (prf?.enabled !== true) throw new PasskeyError("no_prf", NO_PRF_MESSAGE);
-  return { credentialId, key: await passkeyKey(await prfOutput(credentialId), uses) };
+  return { credentialId, key: await passkeyKey(await prfOutput(credentialId), uses), discoverable };
 }
 
 /** Asks for this browser's passkey, to unlock: the key the worker's `unlockWith` takes. */
