@@ -18,6 +18,7 @@
 // anything, so pairing refuses it, and says why.
 
 import { LABEL, Store } from "../worker/store";
+import { APPROVAL_PRF_SALT } from "../approval/approval";
 
 /** The PRF input, the same for every browser device (D6). */
 export const PRF_SALT = new TextEncoder().encode(LABEL);
@@ -92,8 +93,12 @@ function copy(b: BufferSource): ArrayBuffer {
 /**
  * Creates this browser's passkey, at pairing, and returns what the worker's
  * `enroll` takes. Refused, with `NO_PRF_MESSAGE`, when the passkey has no PRF.
+ * Where the authenticator evaluates the PRF at creation it also asks for the
+ * approval salt's output (`approvalPrf`, the caller's to wipe), so the
+ * pairing can carry the approval key without a second prompt; where it
+ * gives none, the caller asks for it in a ceremony of its own.
  */
-export async function createPasskey(name: string): Promise<{ credentialId: Uint8Array; key: CryptoKey }> {
+export async function createPasskey(name: string): Promise<{ credentialId: Uint8Array; key: CryptoKey; approvalPrf?: Uint8Array<ArrayBuffer> }> {
   supported();
   let credential: Credential | null;
   try {
@@ -108,7 +113,7 @@ export async function createPasskey(name: string): Promise<{ credentialId: Uint8
           { type: "public-key", alg: -257 },
         ],
         authenticatorSelection: { residentKey: "preferred", userVerification: "required" },
-        extensions: { prf: { eval: { first: PRF_SALT } } },
+        extensions: { prf: { eval: { first: PRF_SALT, second: APPROVAL_PRF_SALT } } },
       },
     });
   } catch (e) {
@@ -120,7 +125,11 @@ export async function createPasskey(name: string): Promise<{ credentialId: Uint8
   // Some authenticators evaluate the PRF only on an assertion: enabled, with
   // no results yet, means one more prompt.
   const uses: KeyUsage[] = ["wrapKey", "unwrapKey"];
-  if (prf?.results?.first) return { credentialId, key: await passkeyKey(copy(prf.results.first), uses) };
+  if (prf?.results?.first) {
+    const second = prf.results.second;
+    const approvalPrf = second ? new Uint8Array(copy(second)) : undefined;
+    return { credentialId, key: await passkeyKey(copy(prf.results.first), uses), ...(approvalPrf ? { approvalPrf } : {}) };
+  }
   if (prf?.enabled !== true) throw new PasskeyError("no_prf", NO_PRF_MESSAGE);
   return { credentialId, key: await passkeyKey(await prfOutput(credentialId), uses) };
 }

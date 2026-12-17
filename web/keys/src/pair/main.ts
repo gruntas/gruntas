@@ -12,12 +12,19 @@
 // whether one has opened; when one does, it asks for that pairing's code, on
 // the machine the dashboard names, with no reload. Once paired, and here
 // where a browser may ask the person, it asks to keep its storage (D23).
+//
+// The pairing carries this browser's approval key (onboarding spec D9): the
+// passkey's PRF under the approval salt, at its creation where the
+// authenticator gives it, else in a prompt of its own, becomes the seed the
+// worker hands the module, whose fingerprint the machine pairing this
+// browser pins. Only that key ever approves a new machine from here.
 
 import type { PairingPageEvent, Reply } from "gruntas-protocol";
 import { createPasskey } from "../passkey/passkey";
 import { connectWorker } from "../frame/worker.ts";
 import { cannotPair, watch, deviceName, fromFragment, normalizeCode } from "./pair.ts";
 import { BROWSER_KEY, remember } from "../assistant/person.ts";
+import { approvalSeedFromPasskey, approvalSeedFromPrf } from "../approval/approval.ts";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const message = $("message");
@@ -51,11 +58,11 @@ let cancelled = false;
 /** Stops the `pairCheck`s while no code is waiting; undefined when none run. */
 let watching: (() => void) | undefined;
 
-function ask(request: Record<string, unknown>): Promise<Reply> {
+function ask(request: Record<string, unknown>, transfer: Transferable[] = []): Promise<Reply> {
   const id = String(++n);
   return new Promise((resolve) => {
     waiting.set(id, resolve);
-    port!.postMessage({ ...request, id });
+    port!.postMessage({ ...request, id }, transfer);
   });
 }
 
@@ -144,7 +151,13 @@ form.addEventListener("submit", async (event) => {
     const enrolled = await ask({ op: "enroll", credentialId: passkey.credentialId, key: passkey.key });
     if (!enrolled.ok) throw new Error(enrolled.error.message);
     if (cancelled) return;
-    const begun = await ask({ op: "pairBegin", name: me.name, os: me.os, userId: link.userId, aDevice: link.aDevice, code: typed });
+    if (!passkey.approvalPrf) message.textContent = "Use your passkey once more, for the key that approves new machines…";
+    const approvalSeed = passkey.approvalPrf ? await approvalSeedFromPrf(passkey.approvalPrf) : await approvalSeedFromPasskey(new Uint8Array(passkey.credentialId));
+    if (cancelled) {
+      approvalSeed.fill(0);
+      return;
+    }
+    const begun = await ask({ op: "pairBegin", name: me.name, os: me.os, userId: link.userId, aDevice: link.aDevice, code: typed, approvalSeed }, [approvalSeed.buffer as ArrayBuffer]);
     if (!begun.ok) throw new Error(begun.error.message);
   } catch (e) {
     message.textContent = `It didn't pair: ${e instanceof Error ? e.message : String(e)}`;

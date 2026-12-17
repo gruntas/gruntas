@@ -352,7 +352,12 @@ export type PairingIncoming = Extract<Request, { op: "pairingMessage" }>;
 export type PairingPageRequest = { id: string } & (
   /** The new passkey's credential id and the key its PRF output derives: the first message, before the worker keeps anything. */
   | { op: "enroll"; credentialId: Uint8Array; key: CryptoKey }
-  | { op: "pairBegin"; name: string; os: string; userId: string; aDevice: string; code: string }
+  /**
+   * `approvalSeed`: this browser's approval key's seed (the passkey's PRF
+   * under the approval salt), whose fingerprint rides in the pairing for the
+   * machine to pin (onboarding spec D9). Wiped once the hello is made.
+   */
+  | { op: "pairBegin"; name: string; os: string; userId: string; aDevice: string; code: string; approvalSeed?: Uint8Array }
   | { op: "pairCancel" }
   /** D24: after `none`, asks the dashboard whether a pairing has opened (`PairingOutgoing` `check`). */
   | { op: "pairCheck" }

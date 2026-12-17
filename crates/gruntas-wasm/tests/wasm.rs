@@ -53,7 +53,10 @@ impl Api for Wasm {
         self.0.state().map(json).map_err(words)
     }
     fn pair_start(&mut self, name: &str, os: &str, user: &str, a: &str, code: &str) -> Result<Vec<u8>, String> {
-        self.0.pair_start(name, os, user, a, code).map_err(words)
+        self.0.pair_start(name, os, user, a, code, None).map_err(words)
+    }
+    fn pair_start_with_approval(&mut self, name: &str, os: &str, user: &str, a: &str, code: &str, seed: &[u8]) -> Result<Vec<u8>, String> {
+        self.0.pair_start(name, os, user, a, code, Some(seed.to_vec())).map_err(words)
     }
     fn pair_receive_spake(&mut self, m: &[u8]) -> Result<Vec<u8>, String> {
         self.0.pair_receive_spake(m).map_err(words)
@@ -171,6 +174,7 @@ scenarios!(
     a_pairing_is_ended_by_what_changes_under_it,
     b05_the_add_act_signs_as_the_shared_vectors_say,
     b05_an_add_is_sealed_to_a_machine_only,
+    b06_a_browsers_pairing_carries_its_approval_key_for_the_machine_to_pin,
     approves_as_the_shared_vectors_say,
     hashes_a_permission_input_as_the_shared_vectors_say,
     publishes_its_approval_key_signed_by_its_device,

@@ -286,7 +286,7 @@ pub(super) fn add_with(ctx: &mut Ctx, tg: Option<&Telegram>) -> Result<Added, Er
     let posted = post_add(&client, &sealed.batch);
     drop(interrupts);
     let (name, os) = (sealed.name, sealed.os);
-    match (acked, posted) {
+    match (&acked, posted) {
         (Ok(_), Ok(())) => {}
         (Err(_), Ok(())) => {
             let _ = store.save_device_list(&sealed.entries);
@@ -303,7 +303,34 @@ pub(super) fn add_with(ctx: &mut Ctx, tg: Option<&Telegram>) -> Result<Added, Er
         }
     }
     store.save_device_list(&sealed.entries).map_err(|e| fail("sync_setup_failed", e))?;
+    if let Ok(paired) = &acked {
+        keep_approver_pin(ctx, &user, &device, &signing, paired);
+    }
     Ok(Added { client, pairing: id, user, device: sealed.device, name, os, next: sealed.next })
+}
+
+/// A browser this machine paired, that carried its approval key in the
+/// pairing (onboarding spec D9): the key pinned, signed by this machine
+/// with the pairing as its witness, and kept in the global config
+/// (`add_machine::SIGNED_PINS_KEY`) beside the pins kept, replacing an
+/// earlier one of that browser. Nothing for a machine, or a browser that
+/// carried no key. The pin is the browser's only way to approve an add, so
+/// a pin that can't be kept is said, and the pairing stands.
+fn keep_approver_pin(ctx: &mut Ctx, user: &str, device: &DeviceKey, signing: &SigningKey, paired: &pairing::Paired) {
+    use gruntas_client::add_machine::{self, Pin, PinWitness, SIGNED_PINS_KEY};
+    let (Some(fingerprint), Kind::Browser) = (paired.approval(), paired.device().kind) else { return };
+    let listed = gruntas_client::approval::Listed { device: paired.device().id(), name: paired.device().name.clone(), fingerprint };
+    let kept = add_machine::pin(user, &device.id(), signing, &listed, PinWitness::Paired(paired)).and_then(|pin| {
+        let path = crate::config::global_path().map_err(|e| e.to_string())?;
+        crate::config::edit(&path, |raw| {
+            let mut pins: Vec<Pin> = Pin::read(raw.get(SIGNED_PINS_KEY)).into_iter().filter(|p| p.device != pin.device).collect();
+            pins.push(pin);
+            raw.insert(SIGNED_PINS_KEY.into(), serde_json::to_value(pins).unwrap_or_default());
+        })
+    });
+    if kept.is_err() {
+        let _ = writeln!(ctx.io.stderr, "This browser can't approve new machines yet: this machine couldn't keep its key.");
+    }
 }
 
 /// What a listed machine adds another with: its keys, its keyed and

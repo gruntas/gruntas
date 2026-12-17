@@ -12,11 +12,12 @@ const bytes = (...b: number[]) => new Uint8Array(b);
 
 function setup(options: { frames?: boolean; reply?: "ok" | "refuse"; kept?: () => void } = {}) {
   const log: string[] = [];
+  const seeds: unknown[] = [];
   const out: PairingOutgoing[] = [];
   const page: PairingPageEvent[] = [];
   let paired = 0;
   const device = {
-    pairStart: (...a: unknown[]) => (log.push(`start ${a.slice(0, 5).join("|")}`), bytes(1)),
+    pairStart: (...a: unknown[]) => (log.push(`start ${a.slice(0, 5).join("|")}`), seeds.push(a[5] instanceof Uint8Array ? [...a[5]] : a[5]), bytes(1)),
     pairReceiveSpake: () => (log.push("spake"), bytes(2)),
     pairReceiveReply: () => {
       log.push("reply");
@@ -48,7 +49,7 @@ function setup(options: { frames?: boolean; reply?: "ok" | "refuse"; kept?: () =
     timeout: (f) => timers.push(f),
     clear: () => {},
   });
-  return { pairing, log, out, page, timers, paired: () => paired };
+  return { pairing, log, out, page, timers, seeds, paired: () => paired };
 }
 
 test("a pairing runs hello, confirmation, then keeps the keys and only then acknowledges", async () => {
@@ -130,4 +131,18 @@ test("D24: an end before A answered is no code waiting, not a failure; a check a
   await t.pairing.incoming({ id: "5", op: "pairingMessage", step: "spake", message: bytes(9) });
   await t.pairing.incoming({ id: "6", op: "pairingMessage", step: "ended" });
   assert.equal(t.page.at(-1)?.state, "failed");
+});
+
+test("D9: the approval seed goes to the module with the hello, and is wiped; a seed that is not 32 bytes is refused, and wiped", async () => {
+  const t = setup();
+  const seed = new Uint8Array(32).fill(7);
+  await t.pairing.begin({ ...begin, approvalSeed: seed });
+  assert.deepEqual(t.seeds, [Array(32).fill(7)], "the module got the seed");
+  assert.ok(seed.every((b) => b === 0), "and the worker's copy is wiped");
+  const short = new Uint8Array(31).fill(7);
+  await assert.rejects(t.pairing.begin({ ...begin, approvalSeed: short }), /approval seed/);
+  assert.ok(short.every((b) => b === 0));
+  const plain = setup();
+  await plain.pairing.begin(begin);
+  assert.deepEqual(plain.seeds, [undefined], "a pairing without one carries none");
 });

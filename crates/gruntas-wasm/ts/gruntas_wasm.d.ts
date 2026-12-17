@@ -626,9 +626,11 @@ export class BrowserDevice {
      */
     pairReceiveSpake(message: Uint8Array): Uint8Array;
     /**
-     * Pairing as device B, a browser: the hello for A.
+     * Pairing as device B, a browser: the hello for A. With `approvalSeed`
+     * (wiped here), the approval key's fingerprint rides in the pairing
+     * for the machine to pin (onboarding spec D9).
      */
-    pairStart(name: string, os: string, userId: string, aDevice: string, code: string): Uint8Array;
+    pairStart(name: string, os: string, userId: string, aDevice: string, code: string, approvalSeed?: Uint8Array | null): Uint8Array;
     /**
      * A permission prompt's input hash (Telegram spec D12): SHA-256 over
      * `session`, `tool` and `input`'s RFC 8785 canonical form, lowercase
@@ -754,7 +756,7 @@ export interface InitOutput {
     readonly browserdevice_pairCancel: (a: number) => void;
     readonly browserdevice_pairReceiveReply: (a: number, b: number, c: number, d: number) => void;
     readonly browserdevice_pairReceiveSpake: (a: number, b: number, c: number, d: number) => void;
-    readonly browserdevice_pairStart: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => void;
+    readonly browserdevice_pairStart: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number) => void;
     readonly browserdevice_permissionInputHash: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
     readonly browserdevice_publishApprovalKey: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
     readonly browserdevice_recordWrite: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => void;

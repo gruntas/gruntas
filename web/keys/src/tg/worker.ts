@@ -109,7 +109,9 @@ async function answer(k: Keys, m: Incoming): Promise<unknown> {
     case "unlock":
       return k.unlockWith(m.key);
     case "pairBegin":
-      return pairingOf(k).begin(m as never);
+      // The approval key the reset holds rides in the pairing, for the
+      // machine pairing this phone to pin (onboarding spec D9).
+      return pairingOf(k).begin({ ...m, ...(approvalSeed ? { approvalSeed: approvalSeed.slice() } : {}) } as never);
     case "pairingMessage":
       return pairingOf(k).incoming(m as never);
     case "pairCancel":

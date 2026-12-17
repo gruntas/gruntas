@@ -29,6 +29,7 @@ pub trait Api: Sized {
     fn take_writes(&mut self) -> Vec<(String, Option<Vec<u8>>)>;
     fn state(&mut self) -> Result<Value, String>;
     fn pair_start(&mut self, name: &str, os: &str, user: &str, a: &str, code: &str) -> Result<Vec<u8>, String>;
+    fn pair_start_with_approval(&mut self, name: &str, os: &str, user: &str, a: &str, code: &str, seed: &[u8]) -> Result<Vec<u8>, String>;
     fn pair_receive_spake(&mut self, m: &[u8]) -> Result<Vec<u8>, String>;
     fn pair_receive_reply(&mut self, m: &[u8]) -> Result<Value, String>;
     fn pair_acknowledge(&mut self) -> Result<Vec<u8>, String>;
@@ -107,9 +108,19 @@ impl World {
     /// the whole exchange, with the module's writes kept as the key origin
     /// would, and A acknowledged. Returns the browser's new device id.
     pub fn pair<A: Api>(&mut self, b: &mut A, code_typed: Option<&str>, kept: &mut Kept) -> Result<String, String> {
+        self.pair_carrying(b, code_typed, kept, None).map(|(id, _)| id)
+    }
+
+    /// `pair`, the browser carrying the approval key from `seed` when
+    /// given; also returns A's `Paired`.
+    pub fn pair_carrying<A: Api>(&mut self, b: &mut A, code_typed: Option<&str>, kept: &mut Kept, seed: Option<&[u8]>) -> Result<(String, gruntas_core::pairing::Paired), String> {
         let a = PairA::new(PeerKind::SamePersonDevice, USER, self.host.id()).unwrap();
         let code = a.code().to_string();
-        let hello = b.pair_start("Firefox", "linux", USER, &self.host.id().to_string(), code_typed.unwrap_or(&code))?;
+        let (host, typed) = (self.host.id().to_string(), code_typed.unwrap_or(&code).to_string());
+        let hello = match seed {
+            Some(seed) => b.pair_start_with_approval("Firefox", "linux", USER, &host, &typed, seed)?,
+            None => b.pair_start("Firefox", "linux", USER, &host, &typed)?,
+        };
         let (await_confirm, spake) = a.receive_hello(&hello).map_err(|e| e.0)?;
         let confirm = b.pair_receive_spake(&spake)?;
         let confirmed = await_confirm.receive_confirm(&confirm).map_err(|e| e.0)?;
@@ -127,10 +138,10 @@ impl World {
         kept.keep(b.take_writes());
         let ack = b.pair_acknowledge()?;
         assert!(b.pair_acknowledge().is_err(), "an ack is handed out once");
-        await_ack.receive_ack(&ack).map_err(|e| e.0)?;
+        let paired = await_ack.receive_ack(&ack).map_err(|e| e.0)?;
         self.chain = next;
         self.entries = all;
-        Ok(new.id().to_string())
+        Ok((new.id().to_string(), paired))
     }
 
     pub fn announcement(&self) -> Announcement {
@@ -1169,4 +1180,35 @@ pub fn b05_an_add_is_sealed_to_a_machine_only<A: Api>() {
     for (m, t) in [("POST", "/v1/pairing_links/7k2m9x4hq3n8d"), ("GET", "/v1/pairing_links/7k2m9x4hq3n8d/claim"), ("PUT", "/v1/pairing_links/7k2m9x4hq3n8d"), ("GET", "/v1/pairing_links/7K2M9X4HQ3N8D"), ("GET", "/v1/pairing_links/7k2m9x4hq3n8d?x=1"), ("GET", "/v1/pairing_mailboxes/7k2m9x4hq3n8d"), ("POST", "/v1/pairing_links")] {
         assert!(b.sign_request(m, t, NOW).is_err(), "{m} {t}");
     }
+}
+
+/// B06 (onboarding spec D9): a browser that pairs with its approval seed
+/// carries that key's fingerprint to the machine pairing it, which pins it
+/// with the pairing as its witness; one that pairs without carries none,
+/// and a key published after the pairing is never pinned by it.
+pub fn b06_a_browsers_pairing_carries_its_approval_key_for_the_machine_to_pin<A: Api>() {
+    use gruntas_core::add_machine::{self, PinWitness};
+    use gruntas_core::approval::{ApprovalKey, Listed};
+    let seed = [0x42u8; 32];
+    let key = ApprovalKey::from_seed(&seed).unwrap();
+    let mut w = World::new();
+    let mut b = A::new(ORIGIN).unwrap();
+    let (id, paired) = w.pair_carrying(&mut b, None, &mut Kept::default(), Some(&seed)).unwrap();
+    assert_eq!(paired.approval(), Some(key.fingerprint()), "the pairing carried the key the seed makes");
+    let device = DeviceId::parse(&id).unwrap();
+    let listed = Listed { device, name: "Firefox".into(), fingerprint: key.fingerprint() };
+    let pin = add_machine::pin(USER, &w.host.id(), &w.host.signing, &listed, PinWitness::Paired(&paired)).unwrap();
+    assert_eq!((pin.device.as_str(), pin.fingerprint.as_str()), (id.as_str(), key.fingerprint().as_str()));
+    let later = Listed { fingerprint: ApprovalKey::from_seed(&[0x43; 32]).unwrap().fingerprint(), ..listed.clone() };
+    assert!(add_machine::pin(USER, &w.host.id(), &w.host.signing, &later, PinWitness::Paired(&paired)).is_err(), "a key published later");
+
+    let mut w = World::new();
+    let mut b = A::new(ORIGIN).unwrap();
+    let (id, bare) = w.pair_carrying(&mut b, None, &mut Kept::default(), None).unwrap();
+    assert_eq!(bare.approval(), None);
+    let listed = Listed { device: DeviceId::parse(&id).unwrap(), ..listed };
+    assert!(add_machine::pin(USER, &w.host.id(), &w.host.signing, &listed, PinWitness::Paired(&bare)).is_err(), "nothing carried, nothing pinned");
+    // A seed that makes no key is refused before anything goes out.
+    let mut b = A::new(ORIGIN).unwrap();
+    assert!(b.pair_start_with_approval("Firefox", "linux", USER, &w.host.id().to_string(), "ABCD-EFGH", &[1; 31]).is_err());
 }

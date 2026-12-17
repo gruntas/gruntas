@@ -49,8 +49,9 @@
 //!
 //! **Pinning** (`pin`). A machine signs a pin for a browser device's
 //! approval key with its own device key, only with a witness: its own
-//! pairing of that browser (`pairing::Paired`) with the fingerprint that
-//! pairing carried — the first browser when it pairs, a later one by the
+//! pairing of that browser (`pairing::Paired`), for the fingerprint that
+//! pairing carried under B's MAC (`Paired::approval`), so a key the
+//! browser publishes later is never pinned by it — the first browser when it pairs, a later one by the
 //! machine that adds it — or a person at its terminal. A terminal pin of this machine's own (`approval::Pin`,
 //! `approvalPins`) counts as its pin. A pin from a device that is not a
 //! machine on the list counts for nothing, so a registry can withhold a
@@ -268,9 +269,9 @@ fn pin_message(person: &str, machine: &DeviceId, device: &DeviceId, fingerprint:
 /// Why a machine may pin a browser's approval key.
 pub enum PinWitness<'a> {
     /// It paired that browser itself (the first browser, or a later one it
-    /// adds), and `fingerprint` is the approval key's as that pairing's
-    /// authenticated payload carried it, never as read off the record.
-    Paired { paired: &'a Paired, fingerprint: &'a str },
+    /// adds), and the key is the one that pairing carried under B's MAC
+    /// (`Paired::approval`), never one read off the record.
+    Paired(&'a Paired),
     /// A person at its terminal pinned it.
     Terminal(AtTerminal),
 }
@@ -281,14 +282,29 @@ pub enum PinWitness<'a> {
 /// the key that pairing carried, so a key read off the record alone is
 /// never pinned unasked.
 pub fn pin(person: &str, machine: &DeviceId, signing: &SigningKey, listed: &Listed, witness: PinWitness<'_>) -> Result<Pin, String> {
-    if let PinWitness::Paired { paired: p, fingerprint } = witness
-        && (p.binding().a_device != *machine || p.binding().user_id != person || p.device().kind != Kind::Browser || p.device().id() != listed.device || fingerprint != listed.fingerprint)
+    if let PinWitness::Paired(p) = witness
+        && (p.binding().a_device != *machine || p.binding().user_id != person || p.device().kind != Kind::Browser || p.device().id() != listed.device || p.approval().as_deref() != Some(listed.fingerprint.as_str()))
     {
         return Err("a machine pins only a browser it paired itself".into());
     }
     let fp = e2e::unhex(&listed.fingerprint).filter(|f| f.len() == 16).ok_or("the fingerprint is not 16 bytes of hex")?;
     let signature = signing.sign_add_machine(&pin_message(person, machine, &listed.device, &fp)).map_err(|e| e.0)?;
     Ok(Pin { machine: machine.to_string(), device: listed.device.to_string(), fingerprint: listed.fingerprint.clone(), signature: e2e::hex(&signature) })
+}
+
+/// Where a machine keeps the pins it signed at a browser's pairing, in its
+/// global config, until they travel to the person's other machines in a
+/// record of their own (B03). Apart from `approval::PINS_KEY`: a pin from a
+/// pairing approves adds only, never a step-up act.
+pub const SIGNED_PINS_KEY: &str = "approverPins";
+
+impl Pin {
+    /// The pins a config's `approverPins` holds; none when it is absent or
+    /// does not read. A pin read here still counts only where it verifies
+    /// (`Pins::approvers`).
+    pub fn read(value: Option<&serde_json::Value>) -> Vec<Pin> {
+        value.and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default()
+    }
 }
 
 /// The pins a machine reads: the person's machines' signed pins, and its

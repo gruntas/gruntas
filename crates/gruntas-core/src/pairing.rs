@@ -48,6 +48,15 @@
 //! Failures read alike, "the pairing failed", and never say which check it
 //! was, which is all an attacker should learn.
 //!
+//! **A browser's approval key.** A browser pairing (v2) may carry the
+//! fingerprint of the browser's approval key (`approval::fingerprint`,
+//! 16 bytes) after its OS in B's confirmation, and the transcript binds it
+//! (`PairB::start_with_approval`). A sees it in `Paired::approval` only
+//! once B's MAC and ack checked, and pins that key, and no other, for the
+//! browser it paired (`add_machine::pin`, onboarding spec D9). A
+//! confirmation without it encodes exactly as before; a registry that adds,
+//! strips or changes it makes B's MAC fail at A.
+//!
 //! **What is not wiped.** The code, the derived keys, the payload and the
 //! states' own secrets are zeroized on drop. What the `spake2` crate holds
 //! is not: its `Password` copy of the code and its two scalars have no
@@ -104,6 +113,8 @@ const ACK: u8 = 5;
 /// A SPAKE2 message on the Ed25519 group: a side byte and a point.
 const SPAKE_MSG: usize = 33;
 const MAC: usize = 32;
+/// An approval key's fingerprint, a browser's pairing may carry.
+pub const APPROVAL: usize = 16;
 const NONCE: usize = 24;
 const TAG: usize = 16;
 
@@ -453,7 +464,9 @@ impl Keys {
 
 /// SHA-256 over everything both sides said and bound: the identities, both
 /// SPAKE2 messages, and B's keys, name and OS; v2 adds B's kind.
-fn transcript(identities: &[u8], msg_a: &[u8], msg_b: &[u8], me: &NewDevice) -> Result<[u8; 32], Error> {
+/// A browser's approval key, when it carries one, adds `1 ‖ fingerprint`
+/// after its kind; without one, v2's bytes are unchanged.
+fn transcript(identities: &[u8], msg_a: &[u8], msg_b: &[u8], me: &NewDevice, approval: Option<&[u8; APPROVAL]>) -> Result<[u8; 32], Error> {
     let version = version_of(me.kind)?;
     let mut v = Vec::new();
     v.extend_from_slice(label_of(version));
@@ -466,6 +479,12 @@ fn transcript(identities: &[u8], msg_a: &[u8], msg_b: &[u8], me: &NewDevice) -> 
     put_str(&mut v, &me.os, MAX_OS)?;
     if version == V2 {
         v.push(me.kind as u8);
+        if let Some(fp) = approval {
+            v.push(1);
+            v.extend_from_slice(fp);
+        }
+    } else if approval.is_some() {
+        return Err(failed());
     }
     Ok(Sha256::digest(&v).into())
 }
@@ -634,10 +653,11 @@ impl AwaitConfirm {
         let signing = SigningPublic(r.array()?);
         let name = r.string(MAX_NAME)?;
         let os = r.string(MAX_OS)?;
+        let approval = if self.binding.b_kind == Kind::Browser && r.0.len() == APPROVAL + MAC { Some(r.array::<APPROVAL>()?) } else { None };
         let tag = r.array::<MAC>()?;
         r.end()?;
         let new = NewDevice { kind: self.binding.b_kind, device, signing, name, os };
-        let keys = Keys::derive(version_of(new.kind)?, &self.shared, transcript(&self.identities, &self.msg_a, &self.msg_b, &new)?);
+        let keys = Keys::derive(version_of(new.kind)?, &self.shared, transcript(&self.identities, &self.msg_a, &self.msg_b, &new, approval.as_ref())?);
         keys.verify(MAC_B_CONFIRM, &[], &tag)?;
         if new.id() != self.binding.b_device {
             return Err(failed());
@@ -647,7 +667,7 @@ impl AwaitConfirm {
         {
             return Err(failed());
         }
-        Ok(Confirmed { binding: self.binding, member: self.member, new, keys })
+        Ok(Confirmed { binding: self.binding, member: self.member, new, approval, keys })
     }
 }
 
@@ -657,6 +677,7 @@ pub struct Confirmed {
     binding: Binding,
     member: Option<Member>,
     new: NewDevice,
+    approval: Option<[u8; APPROVAL]>,
     keys: Keys,
 }
 
@@ -687,7 +708,7 @@ impl Confirmed {
             .map_err(|_| failed())?;
         let reply = [&[self.keys.version, REPLY][..], &nonce, &sealed].concat();
         let reply_hash: [u8; 32] = Sha256::digest(&reply).into();
-        Ok((AwaitAck { binding: self.binding, member: self.member, new: self.new, keys: self.keys, reply_hash }, reply))
+        Ok((AwaitAck { binding: self.binding, member: self.member, new: self.new, approval: self.approval, keys: self.keys, reply_hash }, reply))
     }
 }
 
@@ -696,6 +717,7 @@ pub struct AwaitAck {
     binding: Binding,
     member: Option<Member>,
     new: NewDevice,
+    approval: Option<[u8; APPROVAL]>,
     keys: Keys,
     reply_hash: [u8; 32],
 }
@@ -708,7 +730,7 @@ impl AwaitAck {
         let tag = r.array::<MAC>()?;
         r.end()?;
         self.keys.verify(MAC_B_ACK, &self.reply_hash, &tag)?;
-        Ok(Paired { binding: self.binding, member: self.member, device: self.new })
+        Ok(Paired { binding: self.binding, member: self.member, device: self.new, approval: self.approval })
     }
 }
 
@@ -719,6 +741,7 @@ pub struct Paired {
     binding: Binding,
     member: Option<Member>,
     device: NewDevice,
+    approval: Option<[u8; APPROVAL]>,
 }
 
 impl Paired {
@@ -734,6 +757,14 @@ impl Paired {
     pub fn member(&self) -> Option<&Member> {
         self.member.as_ref()
     }
+
+    /// The fingerprint of the approval key a browser's pairing carried, in
+    /// lowercase hex, as B's MAC covered it: the only key this pairing
+    /// lets A pin (`add_machine::pin`). None for a machine, or a browser
+    /// that carried none.
+    pub fn approval(&self) -> Option<String> {
+        self.approval.map(|fp| crate::e2e::hex(&fp))
+    }
 }
 
 // ------------------------------------------------------ B, the new device
@@ -744,6 +775,7 @@ pub struct PairB {
     binding: Binding,
     member: Option<Member>,
     me: NewDevice,
+    approval: Option<[u8; APPROVAL]>,
     identities: Vec<u8>,
     msg_b: Vec<u8>,
     state: Spake2<Ed25519Group>,
@@ -762,7 +794,18 @@ impl PairB {
     /// A one more guess, since B's confirmation MAC lets it test one code
     /// offline. The caller must not keep the typed string to parse again.
     pub fn start(binding: Binding, code: PairingCode, me: NewDevice) -> Result<(PairB, Vec<u8>), Error> {
-        PairB::begin(binding, None, code, me)
+        PairB::begin(binding, None, code, me, None)
+    }
+
+    /// `start` for a browser that carries its approval key's fingerprint
+    /// (`approval::fingerprint`, 16 bytes) in its confirmation, for the
+    /// machine pairing it to pin (onboarding spec D9). Refused for any kind
+    /// but a browser. The same rules: the code is consumed.
+    pub fn start_with_approval(binding: Binding, code: PairingCode, me: NewDevice, approval: [u8; APPROVAL]) -> Result<(PairB, Vec<u8>), Error> {
+        if me.kind != Kind::Browser {
+            return Err(Error("only a browser's pairing carries an approval key".into()));
+        }
+        PairB::begin(binding, None, code, me, Some(approval))
     }
 
     /// `start` for a workspace invite (kind 2): `member` names the
@@ -770,10 +813,10 @@ impl PairB {
     /// `binding.user_id` the inviting admin. The same rules: the code is
     /// consumed, and never started again.
     pub fn join_workspace(binding: Binding, member: Member, code: PairingCode, me: NewDevice) -> Result<(PairB, Vec<u8>), Error> {
-        PairB::begin(binding, Some(member), code, me)
+        PairB::begin(binding, Some(member), code, me, None)
     }
 
-    fn begin(binding: Binding, member: Option<Member>, code: PairingCode, me: NewDevice) -> Result<(PairB, Vec<u8>), Error> {
+    fn begin(binding: Binding, member: Option<Member>, code: PairingCode, me: NewDevice, approval: Option<[u8; APPROVAL]>) -> Result<(PairB, Vec<u8>), Error> {
         if binding.b_device != me.id() || binding.b_kind != me.kind || !printable(&me.name, MAX_NAME) || !printable(&me.os, MAX_OS) {
             return Err(Error("the new device's name or OS cannot be sent: use printable text, 64 and 32 bytes at most".into()));
         }
@@ -784,7 +827,7 @@ impl PairB {
             (V1, None) => [&[V1, HELLO][..], &binding.b_device.0, &msg_b].concat(),
             (v, _) => [&[v, HELLO, binding.b_kind as u8][..], &binding.b_device.0, &msg_b].concat(),
         };
-        Ok((PairB { binding, member, me, identities, msg_b, state }, hello))
+        Ok((PairB { binding, member, me, approval, identities, msg_b, state }, hello))
     }
 
     /// Takes A's SPAKE2 message, and answers with B's confirmation.
@@ -794,12 +837,15 @@ impl PairB {
         let msg_a = r.array::<SPAKE_MSG>()?;
         r.end()?;
         let shared = spake_key(self.state, &msg_a)?;
-        let keys = Keys::derive(version, &shared, transcript(&self.identities, &msg_a, &self.msg_b, &self.me)?);
+        let keys = Keys::derive(version, &shared, transcript(&self.identities, &msg_a, &self.msg_b, &self.me, self.approval.as_ref())?);
         let mut out = vec![version, CONFIRM];
         out.extend_from_slice(&self.me.device.0);
         out.extend_from_slice(&self.me.signing.0);
         put_str(&mut out, &self.me.name, MAX_NAME)?;
         put_str(&mut out, &self.me.os, MAX_OS)?;
+        if let Some(fp) = &self.approval {
+            out.extend_from_slice(fp);
+        }
         out.extend_from_slice(&keys.mac(MAC_B_CONFIRM, &[]));
         Ok((AwaitReply { binding: self.binding, member: self.member, keys }, out))
     }
@@ -894,17 +940,21 @@ mod tests {
         let id_a = v1.identity(None, &v1.a_device).unwrap();
         assert_eq!(hex(&id_a), format!("{}01{:04x}{}{}", hex(LABEL), 6, hex(b"user-1"), "a1".repeat(16)), "v1 is unchanged: label, peer kind, user id, device id");
         let (_, _, both1) = v1.identities(None).unwrap();
-        let t1 = transcript(&both1, &msg_a, &msg_b, &me1).unwrap();
+        let t1 = transcript(&both1, &msg_a, &msg_b, &me1, None).unwrap();
         let (v2, me2) = fixed(Kind::Browser);
         let id_a = v2.identity(None, &v2.a_device).unwrap();
         assert_eq!(hex(&id_a), format!("{}0103{:04x}{}{}", hex(LABEL_V2), 6, hex(b"user-1"), "a1".repeat(16)), "v2 binds the new device's kind after the peer kind");
         let (_, _, both2) = v2.identities(None).unwrap();
-        let t2 = transcript(&both2, &msg_a, &msg_b, &me2).unwrap();
+        let t2 = transcript(&both2, &msg_a, &msg_b, &me2, None).unwrap();
+        let t3 = transcript(&both2, &msg_a, &msg_b, &me2, Some(&[0x33; APPROVAL])).unwrap();
+        assert!(transcript(&both1, &msg_a, &msg_b, &me1, Some(&[0x33; APPROVAL])).is_err(), "v1 carries no approval key");
         assert_ne!(t1, t2);
+        assert_eq!(hex(&t3), V2_APPROVAL_TRANSCRIPT, "v2 transcript with an approval key");
         assert_eq!(hex(&t1), V1_TRANSCRIPT, "v1 transcript");
         assert_eq!(hex(&t2), V2_TRANSCRIPT, "v2 transcript");
     }
 
     const V1_TRANSCRIPT: &str = "19ff6d2d5e65a20dff30ac4d8cdb19e969f3a88c919b284d1e9a4375584b3048";
     const V2_TRANSCRIPT: &str = "7d884baf017ea6353931ee5bd49be6802e75caf6fd12c1b7248d4bc420570256";
+    const V2_APPROVAL_TRANSCRIPT: &str = "132592b58efb2049f7f85451c17b9619fdcf8db7615da4412762a4c84287fa46";
 }

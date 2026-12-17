@@ -96,10 +96,21 @@ impl BrowserDevice {
         out(&self.0.state().map_err(js)?)
     }
 
-    /// Pairing as device B, a browser: the hello for A.
+    /// Pairing as device B, a browser: the hello for A. With `approvalSeed`
+    /// (wiped here), the approval key's fingerprint rides in the pairing
+    /// for the machine to pin (onboarding spec D9).
     #[wasm_bindgen(js_name = pairStart)]
-    pub fn pair_start(&mut self, name: &str, os: &str, #[wasm_bindgen(js_name = userId)] user_id: &str, #[wasm_bindgen(js_name = aDevice)] a_device: &str, code: &str) -> Result<Vec<u8>, JsError> {
-        self.0.pair_start(name, os, user_id, a_device, code).map_err(js)
+    pub fn pair_start(
+        &mut self,
+        name: &str,
+        os: &str,
+        #[wasm_bindgen(js_name = userId)] user_id: &str,
+        #[wasm_bindgen(js_name = aDevice)] a_device: &str,
+        code: &str,
+        #[wasm_bindgen(js_name = approvalSeed)] approval_seed: Option<Vec<u8>>,
+    ) -> Result<Vec<u8>, JsError> {
+        let seed = approval_seed.map(gruntas_core::Zeroizing::new);
+        self.0.pair_start(name, os, user_id, a_device, code, seed.as_deref().map(|s| s.as_slice())).map_err(js)
     }
 
     /// A's SPAKE2 message in, B's confirmation out.

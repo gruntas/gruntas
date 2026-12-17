@@ -488,7 +488,13 @@ impl Browser {
     ///
     /// `a_device` is the machine showing the code, as the registry routes
     /// it; a registry that lies makes the pairing fail at A.
-    pub fn pair_start(&mut self, name: &str, os: &str, user_id: &str, a_device: &str, code: &str) -> Result<Vec<u8>, String> {
+    ///
+    /// `approval_seed`, when given, is this browser's approval key's seed
+    /// (the passkey's PRF under the approval salt): its fingerprint rides
+    /// in the confirmation, under B's MAC, for the machine pairing this
+    /// browser to pin (onboarding spec D9). The seed is wiped here, and the
+    /// key is not published: that stays `approval_key_put`'s.
+    pub fn pair_start(&mut self, name: &str, os: &str, user_id: &str, a_device: &str, code: &str, approval_seed: Option<&[u8]>) -> Result<Vec<u8>, String> {
         if self.pairing.is_some() {
             self.pairing = None;
             return Err("a pairing was already open — it is ended, and its code is used up; ask for a new one".into());
@@ -498,11 +504,23 @@ impl Browser {
         }
         let a = DeviceId::parse(a_device).ok_or("that is not a device id")?;
         let code = PairingCode::parse(code).ok_or("that is not a pairing code")?;
+        let approval = match approval_seed {
+            Some(seed) => {
+                let key = gruntas_core::approval::ApprovalKey::from_seed(&Zeroizing::new(seed.to_vec()))?;
+                let fp: [u8; gruntas_core::pairing::APPROVAL] = gruntas_core::e2e::unhex(&key.fingerprint()).and_then(|f| f.try_into().ok()).ok_or("the approval key's fingerprint is not 16 bytes")?;
+                Some(fp)
+            }
+            None => None,
+        };
         let device = self.keystore.device_key()?;
         let signing = self.keystore.signing_key()?;
         let me = NewDevice { kind: Kind::Browser, device: device.public(), signing: signing.public(), name: name.into(), os: os.into() };
         let binding = Binding { kind: PeerKind::SamePersonDevice, user_id: user_id.into(), a_device: a, b_device: device.id(), b_kind: Kind::Browser };
-        let (b, hello) = PairB::start(binding, code, me.clone()).map_err(|e| e.0)?;
+        let (b, hello) = match approval {
+            Some(fp) => PairB::start_with_approval(binding, code, me.clone(), fp),
+            None => PairB::start(binding, code, me.clone()),
+        }
+        .map_err(|e| e.0)?;
         self.pairing = Some(Pairing::Started { b: Box::new(b), me, a });
         Ok(hello)
     }

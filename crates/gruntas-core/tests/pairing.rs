@@ -581,6 +581,60 @@ fn bc02_b_starts_only_as_the_kind_it_binds() {
     assert!(PairB::start(Binding { b_kind: Kind::Recovery, ..binding(&s) }, PairingCode::generate(), kit).is_err());
 }
 
+/// B06 (onboarding spec D9): a browser's pairing carries its approval key's
+/// fingerprint under B's MAC, and A reads it only from a pairing that
+/// completed; one added, stripped or changed in transit fails at A, a
+/// machine carries none, and a pairing without one reads as before.
+#[test]
+fn b06_a_browsers_pairing_carries_its_approval_key() {
+    let fp = [0x5Au8; 16];
+    let s = browser_sides();
+    let start = |a: &PairA| PairB::start_with_approval(browser_binding(&s), typed(a), s.b.clone(), fp).unwrap();
+    // Carried: A reads it once B acked, and the confirmation is 16 bytes longer.
+    let a = PairA::new(PeerKind::SamePersonDevice, USER, s.a_device).unwrap();
+    let (b, hello) = start(&a);
+    let (a, spake) = a.receive_hello(&hello).unwrap();
+    let (b, confirm) = b.receive_spake(&spake).unwrap();
+    let (a, reply) = a.receive_confirm(&confirm).unwrap().approve(PAYLOAD).unwrap();
+    let (_, ack) = b.receive_reply(&reply).unwrap().acknowledge();
+    assert_eq!(a.receive_ack(&ack).unwrap().approval().as_deref(), Some("5a".repeat(16).as_str()));
+
+    // Without one, a browser's pairing reads as before, and carries none.
+    let a = PairA::new(PeerKind::SamePersonDevice, USER, s.a_device).unwrap();
+    let (b, hello) = PairB::start(browser_binding(&s), typed(&a), s.b.clone()).unwrap();
+    let (a, spake) = a.receive_hello(&hello).unwrap();
+    let (b, plain) = b.receive_spake(&spake).unwrap();
+    let (a, reply) = a.receive_confirm(&plain).unwrap().approve(PAYLOAD).unwrap();
+    let (_, ack) = b.receive_reply(&reply).unwrap().acknowledge();
+    assert_eq!(a.receive_ack(&ack).unwrap().approval(), None);
+    assert_eq!(confirm.len(), plain.len() + 16);
+
+    // Changed, stripped or added by the registry: B's MAC fails at A.
+    let at = confirm.len() - 32 - 16;
+    let changed = |c: &[u8]| flip(c, at);
+    let stripped = |c: &[u8]| [&c[..at], &c[at + 16..]].concat();
+    for (what, tamper) in [("changed", &changed as &dyn Fn(&[u8]) -> Vec<u8>), ("stripped", &stripped)] {
+        let a = PairA::new(PeerKind::SamePersonDevice, USER, s.a_device).unwrap();
+        let (b, hello) = start(&a);
+        let (a, spake) = a.receive_hello(&hello).unwrap();
+        let (_, confirm) = b.receive_spake(&spake).unwrap();
+        assert!(a.receive_confirm(&tamper(&confirm)).is_err(), "{what}");
+    }
+    let a = PairA::new(PeerKind::SamePersonDevice, USER, s.a_device).unwrap();
+    let (b, hello) = PairB::start(browser_binding(&s), typed(&a), s.b.clone()).unwrap();
+    let (a, spake) = a.receive_hello(&hello).unwrap();
+    let (_, confirm) = b.receive_spake(&spake).unwrap();
+    let at = confirm.len() - 32;
+    assert!(a.receive_confirm(&[&confirm[..at], &fp[..], &confirm[at..]].concat()).is_err(), "added");
+
+    // A machine carries none: refused at B, and 16 more bytes refused at A.
+    let m = sides();
+    assert!(PairB::start_with_approval(binding(&m), PairingCode::generate(), m.b.clone(), fp).is_err());
+    let (a, _, confirm) = to_confirm(&m);
+    let at = confirm.len() - 32;
+    assert!(a.receive_confirm(&[&confirm[..at], &fp[..], &confirm[at..]].concat()).is_err(), "a machine's confirmation with a key");
+}
+
 // ------------------------------------------------- kind 2, a workspace invite
 
 const ADMIN: &str = "usr_admin";
