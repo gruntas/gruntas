@@ -1,0 +1,10 @@
+$ gruntas sync join
+✓ Joined as 'desktop'
+? Start the server here, so it takes work while you're away? [Y/n] no
+  Not started
+  It takes work from your other machines in trusted repositories.
+  To turn that off:
+    gruntas server accept off
+! Not ready for work yet: its server isn't running
+→ Start it:
+    gruntas server install

@@ -7,7 +7,9 @@
 //! without knowing any of the above:
 //!
 //!   → (on start)  {"api", "user", "token", "reader", "host"}  (`token` is the browser's key, `reader` the session's)
-//!   ← {"cmd":"add"}      `gruntas devices add` starts: {"code", "machine"}
+//!   ← {"cmd":"add", "answers"}  `gruntas devices add` starts, its yes to the
+//!                        new client given by `answers` (`y`, as the person
+//!                        types it; none is a no): {"code", "machine"}
 //!   ← {"cmd":"telegram", "answers"}  `gruntas telegram` starts, its questions
 //!                        answered by `answers` (`y|y|y`…): {"code", "session", "machine"}
 //!   ← {"cmd":"added"}    waits for either to end: {"ok", "said", "listed": [[name, kind]…], "config"}
