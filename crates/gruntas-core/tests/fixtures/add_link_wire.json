@@ -149,7 +149,7 @@
     }
   },
   "errors": [
-    { "name": "invalid", "on": ["open", "blob_put"], "response": { "status": 422, "body": { "error": { "code": "invalid", "message": "Route must be 13 symbols of lowercase base32", "details": { "route": ["must be 13 symbols of lowercase base32"] } } } } },
+    { "name": "invalid", "on": ["open", "blob_put"], "response": { "status": 422, "body": { "error": { "code": "invalid", "message": "Route must be 13 symbols of lowercase base32", "details": { "<field>": ["must be 13 symbols of lowercase base32"] } } } }, "rule": "`details` is keyed by the field refused: route, name, os, sign_in, credential_id or sealed." },
     { "name": "route_taken", "on": ["open"], "response": { "status": 409, "body": { "error": { "code": "route_taken", "message": "another add link already uses this route — draw a new one" } } } },
     { "name": "too_many_requests", "on": ["open", "fetch"], "response": { "status": 429, "headers": { "Retry-After": "60" }, "body": { "error": { "code": "too_many_requests", "message": "Too many pairing links too quickly. Retry in 60 seconds." } } } },
     { "name": "not_found", "on": ["fetch", "claim", "mailbox_open", "blob_get", "blob_delete"], "response": { "status": 404, "body": { "error": { "code": "not_found", "message": "No such record." } } } },
