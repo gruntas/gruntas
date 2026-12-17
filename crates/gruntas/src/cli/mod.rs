@@ -55,6 +55,8 @@ mod god;
 #[cfg(all(feature = "harness", unix))]
 mod host;
 #[cfg(all(feature = "harness", unix))]
+mod add_link;
+#[cfg(all(feature = "harness", unix))]
 mod accept;
 #[cfg(all(feature = "harness", unix))]
 mod server;

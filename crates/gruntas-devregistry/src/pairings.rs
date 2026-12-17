@@ -96,6 +96,10 @@ pub struct Pairing {
     /// The Mini App's approval key, as it published it, signed by its new
     /// device key: written once, after the acknowledgement, for A to pin.
     pub approval_key: Option<Vec<u8>>,
+    /// The add link's route a claimer's machine opened it for (the
+    /// onboarding-link spec, D7): the new machine joins it keyless, through
+    /// the mailbox only it holds (`pairing_links`), and no key finds it.
+    pub link: Option<String>,
     pub expires_at: Timestamp,
     /// When it was opened among the registry's records, so the person's
     /// latest is the one a later open made, whatever the clock says.
@@ -165,6 +169,7 @@ pub fn open(app: &App, req: &mut Req) -> Resp {
     let mut run = || -> Result<Resp, Resp> {
         let body = read_body(req)?;
         let (telegram_session, telegram_names) = session_of(&body)?;
+        let link = link_of(&body)?;
         let mut s = app.lock();
         let now = s.now();
         let who = caller_of(&s.sync, req)?;
@@ -182,6 +187,17 @@ pub fn open(app: &App, req: &mut Req) -> Resp {
         // A session's id routes one pairing, ever: a second open under it is refused.
         if telegram_session.is_some() && s.sync.pairings.values().any(|p| p.telegram_session == telegram_session) {
             return Err(error(409, "pairing_session_taken", "that pairing session's id is taken — run `gruntas telegram` again", None));
+        }
+        // An add link's pairing: for a request this person claimed, within
+        // its ten minutes from the claim, once.
+        if let Some(route) = &link {
+            let claimed = s.sync.pairing_links.get(route).and_then(|l| l.claim.as_ref()).is_some_and(|c| c.person == who.person && c.claimed_at + LIFETIME > now);
+            if !claimed {
+                return Err(not_found());
+            }
+            if s.sync.pairings.values().any(|p| p.link.as_deref() == Some(route.as_str())) {
+                return Err(error(409, "pairing_session_taken", "that add link has had its pairing — on the new machine, run `gruntas setup` again", None));
+            }
         }
         if s.sync.pairings.values().any(|p| p.person == who.person && p.live()) {
             return Err(error(409, "pairing_open", "a pairing is already open for your account — finish it, or run `gruntas machines add` again after it lapses (10 minutes)", None));
@@ -201,6 +217,7 @@ pub fn open(app: &App, req: &mut Req) -> Resp {
             telegram_session,
             telegram_names,
             approval_key: None,
+            link,
             expires_at: now + LIFETIME,
             order: s.sync.seq + 1,
         };
@@ -242,7 +259,7 @@ fn find_open(app: &App, req: &Req) -> Resp {
         let s = app.lock();
         let now = s.now();
         let who = caller_of(&s.sync, req)?;
-        let found = s.sync.pairings.values().find(|p| p.person == who.person && p.state == State::Open && p.joiner_message.is_none() && p.expires_at > now);
+        let found = s.sync.pairings.values().find(|p| p.person == who.person && p.link.is_none() && p.state == State::Open && p.joiner_message.is_none() && p.expires_at > now);
         found.map(|p| Resp::json(200, &serialize(p))).ok_or_else(|| {
             error(404, "no_pairing", "none of your devices has a pairing open — run `gruntas machines add` on one of them first", None)
         })
@@ -340,6 +357,10 @@ pub fn step(app: &App, req: &mut Req, slug: &str, side: Side, field: &'static st
         };
         let bytes = blob(&body, field, max)?;
         let p = if field == "joiner_message" { find(&mut s.sync, &who, slug)? } else { find_as_party(&mut s.sync, &who, slug)? };
+        // An add link's pairing is joined through its mailbox alone.
+        if side == Side::Joiner && p.link.is_some() {
+            return Err(not_found());
+        }
         let from_side = match side {
             Side::Initiator => signer.as_deref() == Some(p.initiator.as_str()),
             Side::Joiner => field == "joiner_message" || p.joiner_key.as_deref() == Some(who.key.as_str()),
@@ -421,6 +442,16 @@ fn session_of(body: &[u8]) -> Result<(Option<String>, Vec<String>), Resp> {
         Some(_) => return Err(crate::errors::invalid("telegram_names", "must be at most 16 names")),
     };
     Ok((session, names))
+}
+
+/// `pairing[link]` from A's open, when there is one: an add link's route.
+fn link_of(body: &[u8]) -> Result<Option<String>, Resp> {
+    let v = crate::json::parse(body).ok_or_else(crate::errors::bad_request)?;
+    match v.get("pairing").and_then(|p| p.value.get("link")).map(|m| &m.value) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Str(r)) if gruntas_client::add_link::Route::parse(r).is_some() => Ok(Some(r.clone())),
+        Some(_) => Err(crate::errors::invalid("link", "must be 13 symbols of lowercase base32")),
+    }
 }
 
 fn session_shaped(s: &str) -> bool {
