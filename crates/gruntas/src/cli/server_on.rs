@@ -252,15 +252,20 @@ pub(super) fn setup_lines(ctx: &mut Ctx, person: bool) -> Result<(Outcome, Vec<S
     }
     // The person's stop holds against setup off a terminal, an agent's or an
     // upgrade's (D3); their own setup at the terminal starts it again.
-    if gruntas_api::home::dir(ctx.io.env).ok().and_then(|h| server_state::read(&h)).is_some_and(|s| s.off == Some(server_state::Off::Stopped)) {
-        if !person {
-            return Ok((Outcome::NotStarted, vec!["! The server is stopped, as you left it. To start it:".into(), "  gruntas server start".into()]));
-        }
-        note(ctx, |s| s.off = s.off.filter(|o| *o != server_state::Off::Stopped));
+    let stopped = gruntas_api::home::dir(ctx.io.env).ok().and_then(|h| server_state::read(&h)).is_some_and(|s| s.off == Some(server_state::Off::Stopped));
+    if stopped && !person {
+        return Ok((Outcome::NotStarted, vec!["! The server is stopped, as you left it. To start it:".into(), "  gruntas server start".into()]));
     }
     let edge = edge(ctx);
+    // A question cancelled leaves the person's stop as it was.
+    let yes = match edge {
+        Some(_) => person && super::input::confirm(ctx, &question(), None)?,
+        None => true,
+    };
+    if stopped {
+        note(ctx, |s| s.off = s.off.filter(|o| *o != server_state::Off::Stopped));
+    }
     if let Some(edge) = edge {
-        let yes = person && super::input::confirm(ctx, &question(), None)?;
         if !yes {
             // Off a terminal, never a decline while a server answers.
             if (person || mode.is_none())

@@ -490,7 +490,7 @@ fn signed_in_owing(name: &str, api: &str) -> Sandbox {
 /// What the new machine says while the laptop shows its code (R-ONB-12).
 const SHOWING: &str = "→ laptop is showing a code for this machine. Look for its notification, or run gruntas machines there.";
 /// The same, as setup says it off a terminal.
-const SHOWING_OFF: &str = "→ Pipe in the code laptop shows:";
+const SHOWING_OFF: &str = "! The code is in laptop's notification, or gruntas machines there";
 
 /// An account that already has machines is not given a device list of its
 /// own: this machine asks the others for a pairing (R-EASE-5, D6), the
@@ -2339,7 +2339,7 @@ fn way_b_one_code() {
     let said = String::from_utf8_lossy(&out.stdout);
     assert_eq!(out.status.code(), Some(3), "{said}{}", String::from_utf8_lossy(&out.stderr));
     assert!(said.contains(SHOWING_OFF), "{said}");
-    assert!(said.contains("→ Pipe in the code laptop shows:\n    gruntas setup --code-stdin\nAgent: ask the person for the code, then pipe it to the command above"), "{said}");
+    assert!(said.contains("→ Pipe it in, as one line:\n    gruntas setup --code-stdin\nAgent: ask the person for the code, then pipe it to the command above"), "{said}");
     let mut stages = Vec::new();
     let (_, code) = laptop.code(None, &mut stages);
     assert!(!said.contains(&code) && !String::from_utf8_lossy(&out.stderr).contains(&code), "the new machine never shows the code");
@@ -2394,6 +2394,13 @@ fn a_wrong_piped_code_is_spent_and_the_next_run_asks_again() {
     };
     let (status, said) = run(None);
     assert!(status == Some(3) && said.contains(SHOWING_OFF), "{said}");
+    // What is no code at all is said in the language (B12): one next
+    // action, 72 columns, and nothing sent.
+    let (status, said) = run(Some("not a code"));
+    assert_eq!(status, Some(3), "{said}");
+    assert!(said.contains("✗ That is not a code, nothing was sent"), "{said}");
+    assert_eq!(said.matches('→').count(), 1, "{said}");
+    assert!(said.lines().all(|l| l.chars().count() <= 72), "{said}");
     let mut stages = Vec::new();
     let (pairing, code) = laptop.code(None, &mut stages);
     let (status, said) = run(Some(&wrong(&code)));
@@ -3374,6 +3381,27 @@ fn r_onb2_2_unattended_setup_leaves_the_persons_stop_alone() {
     assert!(!told_to_start(&b.service_log()), "{}", b.service_log());
     assert_eq!(b.server_state().and_then(|s| s.off), Some(Off::Stopped), "{said}");
     assert!(said.lines().any(|l| l.trim() == "gruntas server start"), "{said}");
+}
+
+/// B12, CLI language D3: Esc at the edge case's server question cancels
+/// setup (exit 1, "Cancelled, nothing changed"), and leaves the person's
+/// stop and the decline as they were.
+#[test]
+fn b12_esc_at_the_server_question_changes_nothing() {
+    let (_r, api) = registry(Default::default());
+    let b = Sandbox::new("b12-esc");
+    b.claude_signed_in();
+    b.set_server_state(|s| s.off = Some(Off::Stopped));
+    let mut c = b.command(&api, &[]);
+    c.env("GRUNTAS_TEST_ROOT", "1");
+    let mut t = wide(c);
+    says(&t, "Start the gruntas server here? [y/N]");
+    types(&mut t, b"\x1b");
+    says(&t, "Cancelled, nothing changed");
+    assert_eq!(t.wait(WAIT).expect("setup ended").code(), Some(1), "{:?}", t.text());
+    assert_eq!(b.server_state().and_then(|s| s.off), Some(Off::Stopped), "{:?}", t.text());
+    assert!(!told_to_start(&b.service_log()), "{}", b.service_log());
+    assert!(!b.root.join("home/.gruntas/first-run.json").exists() || b.state()["completed"] != true, "{:?}", t.text());
 }
 
 /// R-ONB2-2, D3: a bootstrap that fails is tried again until the server

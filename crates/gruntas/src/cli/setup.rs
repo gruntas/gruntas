@@ -187,11 +187,17 @@ struct Words {
     run: String,
     /// The agent's line, after `Agent:`.
     agent: String,
+    /// The other way on, a label and its command, said under the `→` one
+    /// in place of the agent's line.
+    also: Option<(String, String)>,
+    /// Nothing more to say: a failure printed above said it, with its own
+    /// next action (D1's one `→`).
+    quiet: bool,
 }
 
 impl Words {
     fn new(note: Option<String>, label: &str, run: &str, agent: &str) -> Words {
-        Words { note, label: label.into(), run: run.into(), agent: agent.into() }
+        Words { note, label: label.into(), run: run.into(), agent: agent.into(), also: None, quiet: false }
     }
 
     /// The words as one sentence: the `--json` event's `human.say`, and the
@@ -203,18 +209,28 @@ impl Words {
             (None, true) => self.label.clone(),
             (None, false) => format!("{}: {}", self.label, self.run),
         };
+        let said = match &self.also {
+            Some((label, command)) => format!("{}. {label}: {command}", said.trim_end_matches('.')),
+            None => said,
+        };
         if said.ends_with('.') { said } else { format!("{said}.") }
     }
 
     /// The lines a person reads, `agent` adding the agent's line.
     fn human(&self, colour: bool, agent: bool) -> Vec<String> {
         use crate::output::ui::{hint_lines, Glyph};
+        if self.quiet {
+            return Vec::new();
+        }
         if self.run.is_empty() {
             return vec![format!("{} {}", Glyph::Ok.paint(colour), self.label)];
         }
         let mut lines: Vec<String> = self.note.iter().map(|n| format!("{} {n}", Glyph::Warn.paint(colour))).collect();
         lines.extend(hint_lines(colour, &self.label, &self.run));
-        if agent && !self.agent.is_empty() {
+        if let Some((label, command)) = &self.also {
+            lines.push(format!("  {label}:"));
+            lines.push(format!("    {command}"));
+        } else if agent && !self.agent.is_empty() {
             lines.push(format!("Agent: {}", self.agent));
         }
         lines
@@ -223,7 +239,7 @@ impl Words {
 
 /// The words for `state`.
 fn say(state: State) -> Words {
-    const DONE: &str = "show the person the line above as printed. When they say it is done, run the command";
+    const DONE: &str = "show the person this, then run the command once they say so";
     match state {
         State::Ready => Words::new(None, "This machine is set up", "", ""),
         State::NeedsSignIn => Words::new(None, "Sign in to see these from every machine", "gruntas setup", DONE),
@@ -247,9 +263,8 @@ fn join_off_terminal(ctx: &mut Ctx) -> (State, Option<Words>) {
         match gruntas_client::pairing::PairingCode::parse(&line) {
             Some(code) => Some(code),
             None => {
-                let e = Problem::new("bad_pairing_code", "That is not a code, nothing was sent")
-                    .why("A code is the 8 characters your other machine shows, like K7QF-9M3X, as one line")
-                    .fix("For a new one", "gruntas setup");
+                // No fix of its own: the screen's one next action follows.
+                let e = Problem::new("bad_pairing_code", "That is not a code, nothing was sent").why("A code is 8 characters, like K7QF-9M3X, on one line");
                 return failed(ctx, State::NeedsCode, e.into());
             }
         }
@@ -266,17 +281,23 @@ fn join_off_terminal(ctx: &mut Ctx) -> (State, Option<Words>) {
             (State::Ready, None)
         }
         Ok(OffTerminal::Showing(from)) => {
-            let from = gruntas_client::board::sanitise(&from, 40);
-            // No `!` line of its own: the screen keeps to 12 lines.
-            let words = Words::new(None, &format!("Pipe in the code {from} shows"), "gruntas setup --code-stdin", "ask the person for the code, then pipe it to the command above");
+            let from = gruntas_client::board::sanitise(&from, 20);
+            let note = format!("The code is in {from}'s notification, or gruntas machines there");
+            let words = Words::new(Some(note), "Pipe it in, as one line", "gruntas setup --code-stdin", "ask the person for the code, then pipe it to the command above");
             (State::NeedsCode, Some(words))
         }
         Err(e) if e.code() == "already_joined" => {
             first_run::joined(ctx);
             (State::Ready, None)
         }
+        // Two ways on, in 12 lines with what was found: the `!` line is
+        // said in the label, and the other way in place of the agent's line.
         Err(e) if e.code() == "no_host_online" => {
-            let words = Words { agent: "run the command once one of the person's machines is online".into(), ..say(State::NeedsMachineOnline) };
+            let host = gruntas_client::board::sanitise(&super::machine::host_name(), 40);
+            let words = Words {
+                also: Some(("Or, on a machine that can reach this one".into(), format!("gruntas machines add {host}"))),
+                ..Words::new(None, "None of your machines is online. Wake one, then", "gruntas setup", "")
+            };
             (State::NeedsMachineOnline, Some(words))
         }
         // A code spent or lapsed waits on the person for a new one.
@@ -286,10 +307,13 @@ fn join_off_terminal(ctx: &mut Ctx) -> (State, Option<Words>) {
 }
 
 /// `e` printed as any failure is; setup then stands at `state`.
+/// A failure that brings its own next action is the screen's one `→`, and
+/// nothing is said after it.
 fn failed(ctx: &mut Ctx, state: State, e: Error) -> (State, Option<Words>) {
     let colour = crate::output::colour_for(ctx.io.err_tty, ctx.io.env);
     super::report(ctx.io, &e, Format::Human, ctx.f.quiet, colour, None);
-    (state, None)
+    let fixed = Problem::from_error(&e).is_some_and(|p| p.fix_command().is_some());
+    (state, fixed.then(|| Words { quiet: true, ..say(state) }))
 }
 
 /// The longest any run off a terminal waits on a person (D10, D14).
