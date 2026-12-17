@@ -207,7 +207,9 @@ pub(super) enum Said {
 
 /// How a wait ended, or stopped being this process's.
 pub(super) enum Outcome {
-    Joined { name: String, account: String, from: DeviceId },
+    /// `account` is whose machines it joined, cleaned; None when the
+    /// registry named nobody.
+    Joined { name: String, account: Option<String>, from: DeviceId },
     /// Nobody added it in its ten minutes, or a step was withheld or
     /// failed: nothing is kept, and the code is spent.
     Expired,
@@ -220,6 +222,26 @@ pub(super) enum Outcome {
 /// characters gone, one line, at most `width` columns (D10).
 pub(super) fn clean(name: &str, width: usize) -> String {
     sanitise(name, width)
+}
+
+/// Whose machines this one joined, as the joined line names them (D10):
+/// by the registry's verified email, which B confirms nothing against,
+/// so the one signal on B of whose list it joined; the workspace's name,
+/// which its owner chooses, only when there is no email. Cleaned, in what
+/// the line leaves of 72 columns beside `name`, at most 40.
+pub(super) fn account(email: &str, workspace_name: &str, name: &str) -> Option<String> {
+    let said = [email, workspace_name].into_iter().find(|s| !s.trim().is_empty())?;
+    // "✓ '" + name + "' joined " + account + "'s machines."
+    let room = 72usize.saturating_sub(3 + gruntas_client::board::width(name) + 9 + 12).min(40);
+    Some(clean(said, room)).filter(|s| !s.is_empty())
+}
+
+/// The joined line, a sentence for each case.
+pub(super) fn joined_line(name: &str, account: Option<&str>) -> String {
+    match account {
+        Some(account) => format!("'{name}' joined {account}'s machines."),
+        None => format!("'{name}' joined your machines."),
+    }
 }
 
 fn machines(list: &[MailboxMachine]) -> Vec<(String, bool)> {
@@ -324,8 +346,8 @@ fn join(ctx: &mut Ctx, w: &mut Wait, open: &Pairing, user_id: &str) -> Outcome {
         (Ok(j), Some(keyed)) => {
             super::first_run::joined(ctx);
             let key = keyed.verify_key().unwrap_or_default();
-            let account = [key.workspace_name.as_str(), key.email.as_str()].into_iter().find(|s| !s.is_empty()).unwrap_or("your");
-            Outcome::Joined { name: clean(&j.name, 24), account: clean(account, 20), from: a_device }
+            let name = clean(&j.name, 24);
+            Outcome::Joined { account: account(&key.email, &key.workspace_name, &name), name, from: a_device }
         }
         (Err(JoinFailed::NotAdded), _) | (Err(JoinFailed::CodeUsedUp), _) | (Ok(_), None) => Outcome::Expired,
     }
@@ -505,7 +527,7 @@ pub(super) fn step(ctx: &mut Ctx, person: bool) -> Ended {
     };
     match hold(ctx, &mut w, Duration::from_secs(20 * 60), true, &mut said) {
         Outcome::Joined { name, account, from } => {
-            out(ctx, &[format!("{} '{name}' joined {account}'s machines.", Glyph::Ok.paint(colour))]);
+            out(ctx, &[format!("{} {}", Glyph::Ok.paint(colour), joined_line(&name, account.as_deref()))]);
             let repositories = super::ready::offered_by(ctx, &from);
             let ready = super::ready::lines(&super::ready::here(ctx, repositories, began), &name, None);
             // Cleaned as a line, its command's indent kept.
@@ -551,6 +573,24 @@ mod tests {
         let m = machines(&[MailboxMachine { name: hostile.clone(), online: false }]);
         assert!(m[0].0.chars().count() <= 20 && m[0].0.chars().all(|c| !c.is_control()), "{m:?}");
         assert!(waiting_for(&[m[0].0.clone()]).chars().count() <= 72);
+    }
+
+    /// D10: the joined line names the account by its verified email, the
+    /// workspace's chosen name only without one, and fits 72 columns.
+    #[test]
+    fn the_joined_line_names_the_account_by_its_email() {
+        let line = |email: &str, ws: &str, name: &str| format!("✓ {}", joined_line(name, account(email, ws, name).as_deref()));
+        assert_eq!(line("ada@example.com", "Ada's workspace", "studio"), "✓ 'studio' joined ada@example.com's machines.");
+        assert_eq!(line("", "Ada's workspace", "studio"), "✓ 'studio' joined Ada's workspace's machines.");
+        assert_eq!(line("", "", "studio"), "✓ 'studio' joined your machines.");
+        // A long email keeps its domain in about 40 columns.
+        let long = "ada.lovelace.analytical@engines.example.com";
+        assert!(line(long, "", "studio").contains("ada.lovelace.analytical@engines.example"), "{}", line(long, "", "studio"));
+        let name = clean(&"n".repeat(60), 24);
+        for (email, n) in [(long, "studio"), (long, name.as_str()), (&"e".repeat(200), name.as_str())] {
+            assert!(gruntas_client::board::width(&line(email, "", n)) <= 72, "{}", line(email, "", n));
+        }
+        assert!(!line("\u{1b}[2Jada@example.com\n", "", "studio").contains('\u{1b}'));
     }
 
     #[test]
