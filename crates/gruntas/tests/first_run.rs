@@ -1054,7 +1054,7 @@ fn notified(sandbox: &Sandbox, line: &str) {
 #[test]
 fn code_notified() {
     let relay = relay("notified");
-    let line = format!("first ({}) wants to join — code {}", os_shown(), relay.code);
+    let line = format!("first ({}) wants to join · code {}", os_shown(), relay.code);
     notified(&relay.laptop, &line);
     notified(&relay.desk, &line);
     assert_eq!(relay.laptop.notifications(), std::slice::from_ref(&line), "once");
@@ -1071,7 +1071,7 @@ fn code_sealed_to_machine_keys_only() {
     use gruntas_client::e2e::{hex, unhex, SigningKey};
     use gruntas_client::pairing_code::{seal, Notice};
     let relay = relay("sealed");
-    let line = format!("first ({}) wants to join — code {}", os_shown(), relay.code);
+    let line = format!("first ({}) wants to join · code {}", os_shown(), relay.code);
     notified(&relay.desk, &line);
     let held: serde_json::Value = serde_json::from_str(&stand_in(&relay.r, "GET", "/_pairing_codes", "")).unwrap();
     let held = held["pairing_codes"].as_array().unwrap().clone();
@@ -1107,7 +1107,7 @@ fn code_sealed_to_machine_keys_only() {
     // planted.
     let later = Notice { pairing: "pai_later".into(), name: "first".into(), os: os_shown().into(), code: "EEEE-FFFF".into(), expires_at: unix_now() + 300 };
     plant(&hex(&seal(&later, (laptop, &relay.laptop_machine.signing()), &desk).unwrap()));
-    let later = format!("first ({}) wants to join — code EEEE-FFFF", os_shown());
+    let later = format!("first ({}) wants to join · code EEEE-FFFF", os_shown());
     notified(&relay.desk, &later);
     assert_eq!(relay.desk.notifications(), [line, later], "the genuine records, each once; never the expired or the forged one");
 }
@@ -1475,8 +1475,10 @@ fn teammate_code_on_every_admin_machine() {
         assert!(Instant::now() < deadline, "the laptop showed no code");
         std::thread::sleep(Duration::from_millis(20));
     };
-    notified(&desk, &line);
-    let code = line.rsplit_once(" — tell them: ").unwrap().1.to_string();
+    // The screen's line is the harness's, the notification gruntas-core's.
+    let notice = line.replace(" — tell them: ", ". Tell them: ");
+    notified(&desk, &notice);
+    let code = line.rsplit_once(": ").unwrap().1.to_string();
 
     // Held sealed, for the desk alone.
     let held: serde_json::Value = serde_json::from_str(&stand_in(&r, "GET", "/_pairing_codes", "")).unwrap();
@@ -1492,7 +1494,7 @@ fn teammate_code_on_every_admin_machine() {
     assert!(out.status.success(), "{}", said(&out));
     stop.store(true, std::sync::atomic::Ordering::SeqCst);
     host.join().unwrap();
-    assert_eq!(desk.notifications(), [line], "once");
+    assert_eq!(desk.notifications(), [notice], "once");
 }
 
 /// A person's first machine, set up as `gruntas sync init` does, under
@@ -1526,7 +1528,7 @@ fn person_machine(name: &str, api: &str, token: &str) -> Sandbox {
 /// end screen says whom to ask; a code as an argument is refused with the
 /// stdin form; `gruntas workspace join` asks, the admin's running server
 /// opens the invite pairing and notifies `<person> (<email>) wants to join
-/// <workspace> — tell them: <code>`, and the code piped in joins the list.
+/// <workspace>. Tell them: <code>`, and the code piped in joins the list.
 #[test]
 fn teammate_join_line() {
     use gruntas_harness::sync::join_requests::{Admin, Joins};
@@ -2340,7 +2342,7 @@ fn way_b_one_code() {
     let mut stages = Vec::new();
     let (_, code) = laptop.code(None, &mut stages);
     assert!(!said.contains(&code) && !String::from_utf8_lossy(&out.stderr).contains(&code), "the new machine never shows the code");
-    notified(&laptop.sandbox, &format!("first ({}) wants to join — code {code}", os_shown()));
+    notified(&laptop.sandbox, &format!("first ({}) wants to join · code {code}", os_shown()));
 
     let mut second = b.command(&laptop.api, &["setup", "--code-stdin", "--format", "human"]);
     second.env("GRUNTAS_TEST_JOURNEY_LOG", &log).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
@@ -2439,7 +2441,7 @@ fn pairing_name_mismatch_aborts() {
     let mut stages = Vec::new();
     let (_, code) = laptop.code(None, &mut stages);
     let mut t = wide(b.command(&laptop.api, &[]));
-    notified(&laptop.sandbox, &format!("studio ({}) wants to join — code {code}", os_shown()));
+    notified(&laptop.sandbox, &format!("studio ({}) wants to join · code {code}", os_shown()));
     says(&t, SHOWING);
     types(&mut t, format!("{code}\r").as_bytes());
     let stopped = format!("Pairing stopped: the machine that typed the code isn't 'studio ({})'. Nothing was added.", os_shown());

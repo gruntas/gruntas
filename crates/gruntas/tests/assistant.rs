@@ -796,7 +796,7 @@ fn as12_gruntas_ok_shows_the_stored_steps_cleaned_and_refuses_off_a_terminal() {
     let (said, ok) = w.on_terminal("desktop", &["ok", "p1"], "Run these steps? Each runs once, within 30 minutes. [y/N]", "n");
     assert!(!ok && w.record().unwrap().0.plans.is_empty(), "a no approves nothing: {said}");
     let on = format!("on desktop ({})", &w.device("desktop").to_string()[..8]);
-    let lines: [&str; 9] = ["Plan p1 — 3 steps:", &format!("1. Message session 01a0ec7b-0000-7000-8000-0000000000a1 {on}:"), "Ship billinggnillib pihs today[31m; the rest waits.", &format!("2. Interrupt session 01a0ec7b-0000-7000-8000-0000000000a2 {on}"), &format!("3. Start new work {on}"), "repository github.com/acme/app", "directory  /src/app", "harness claude, account claude:work, model claude-opus-5-5", "prompt: Write the release notes."];
+    let lines: [&str; 9] = ["Plan p1 · 3 steps:", &format!("1. Message session 01a0ec7b-0000-7000-8000-0000000000a1 {on}:"), "Ship billinggnillib pihs today[31m; the rest waits.", &format!("2. Interrupt session 01a0ec7b-0000-7000-8000-0000000000a2 {on}"), &format!("3. Start new work {on}"), "repository github.com/acme/app", "directory  /src/app", "harness claude, account claude:work, model claude-opus-5-5", "prompt: Write the release notes."];
     for line in lines {
         assert!(said.contains(line), "{line:?} in {said}");
     }

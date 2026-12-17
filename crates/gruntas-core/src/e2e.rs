@@ -187,7 +187,7 @@ fn err(s: impl Into<String>) -> Error {
 /// open", since only the version byte is looked at to say it. A version
 /// below this gruntas's is not a format that ever existed, and does not open.
 fn newer(what: &str, v: u8) -> Error {
-    err(format!("the wrapped {what} key is format {v}, newer than this gruntas reads — upgrade gruntas"))
+    err(format!("the wrapped {what} key is format {v}, newer than this gruntas reads. Upgrade gruntas"))
 }
 
 /// Random bytes from the operating system. A machine that cannot give them
@@ -436,7 +436,7 @@ impl SessionKeys {
     /// These keys and a new one, the new one current.
     pub fn rotated(&self) -> Result<SessionKeys, Error> {
         if self.0.len() >= MAX_SESSION_KEY_EPOCHS {
-            return Err(err(format!("the session's key has been rotated {} times, the most it may — start a new session", MAX_SESSION_KEY_EPOCHS - 1)));
+            return Err(err(format!("the session's key has been rotated {} times, the most it may. Start a new session", MAX_SESSION_KEY_EPOCHS - 1)));
         }
         // Room for the new key first, so the push never moves the old ones
         // into a buffer that is freed unwiped.
@@ -572,7 +572,7 @@ pub fn open_session_index(blob: &[u8], session: &[u8; 16], key: &SessionKey) -> 
     let refused = || err("the session index does not open with this session's key: it was changed, or belongs to another session");
     if blob.len() < 2 + NONCE + TAG || blob[0] != INDEX_V1 || blob[1] != SUITE_XCHACHA20_POLY1305 {
         return Err(match blob.first() {
-            Some(&v) if v > INDEX_V1 => err(format!("the session index is format {v}, newer than this gruntas reads — upgrade gruntas")),
+            Some(&v) if v > INDEX_V1 => err(format!("the session index is format {v}, newer than this gruntas reads. Upgrade gruntas")),
             _ => refused(),
         });
     }
@@ -603,7 +603,7 @@ pub const VINTAGE_V2: u8 = 2;
 pub fn seal_vintage(keys: &UserKeys, current_generation: u32, week: &str, plaintext: &[u8]) -> Result<Vec<u8>, Error> {
     let user = keys.newest();
     if user.generation() < current_generation {
-        return Err(err(format!("this device holds user key generation {}, but the device list names generation {current_generation} — nothing is sealed under an old key; catch this device up with the device list (`gruntas machines`) and try again", user.generation())));
+        return Err(err(format!("this machine holds user key generation {}, but the machine list names generation {current_generation}. Nothing is sealed under an old key. Catch this machine up with the machine list (gruntas machines) and try again", user.generation())));
     }
     let head = [VINTAGE_V2, SUITE_XCHACHA20_POLY1305];
     let generation = user.generation().to_be_bytes();
@@ -625,7 +625,7 @@ pub fn open_vintage(blob: &[u8], week: &str, keys: &UserKeys) -> Result<Vec<u8>,
     match blob.first() {
         Some(&VINTAGE_V1) => Err(err(format!("the vintage for {week} was sealed under the old account key, from before the user key, which this gruntas no longer reads"))),
         Some(&VINTAGE_V2) => open_vintage_v2(blob, week, keys),
-        Some(&v) if v > VINTAGE_V2 => Err(err(format!("the vintage is format {v}, newer than this gruntas reads — upgrade gruntas"))),
+        Some(&v) if v > VINTAGE_V2 => Err(err(format!("the vintage is format {v}, newer than this gruntas reads. Upgrade gruntas"))),
         _ => Err(err(format!("the vintage for {week} is not one this gruntas reads"))),
     }
 }
@@ -741,7 +741,7 @@ impl Label {
 pub fn seal_to_person(keys: &UserKeys, current_generation: u32, label: Label, binding: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, Error> {
     let user = keys.newest();
     if user.generation() < current_generation {
-        return Err(err(format!("this device holds user key generation {}, but the device list names generation {current_generation} — nothing is sealed under an old key; catch this device up with the device list (`gruntas machines`) and try again", user.generation())));
+        return Err(err(format!("this machine holds user key generation {}, but the machine list names generation {current_generation}. Nothing is sealed under an old key. Catch this machine up with the machine list (gruntas machines) and try again", user.generation())));
     }
     let head = [PERSON_V1, SUITE_XCHACHA20_POLY1305];
     let generation = user.generation().to_be_bytes();
@@ -765,7 +765,7 @@ pub const PERSON_OVERHEAD: usize = 2 + 4 + NONCE + KEY + TAG + NONCE + TAG;
 /// and a device removed since still holds the older generations.
 pub fn person_generation(blob: &[u8]) -> Result<u32, Error> {
     if let Some(&v) = blob.first().filter(|&&v| v > PERSON_V1) {
-        return Err(err(format!("the record is format {v}, newer than this gruntas reads — upgrade gruntas")));
+        return Err(err(format!("the record is format {v}, newer than this gruntas reads. Upgrade gruntas")));
     }
     if blob.len() < PERSON_OVERHEAD || blob[0] != PERSON_V1 || blob[1] != SUITE_XCHACHA20_POLY1305 {
         return Err(err("the record is not one this gruntas reads"));
@@ -782,7 +782,7 @@ pub fn open_from_person(blob: &[u8], label: Label, binding: &[u8], keys: &UserKe
     let refused = || err("the record does not open with your user key: it was changed, or belongs to another device or person");
     match blob.first() {
         Some(&PERSON_V1) => {}
-        Some(&v) if v > PERSON_V1 => return Err(err(format!("the record is format {v}, newer than this gruntas reads — upgrade gruntas"))),
+        Some(&v) if v > PERSON_V1 => return Err(err(format!("the record is format {v}, newer than this gruntas reads. Upgrade gruntas"))),
         _ => return Err(refused()),
     }
     let body = 2 + 4 + NONCE + KEY + TAG;
@@ -864,7 +864,7 @@ pub fn open_from_devices(blob: &[u8], label: &[u8], key_label: &[u8], from: &Dev
     let refused = || err("the record does not open on this device: it was changed, or was not sealed to it");
     match blob.first() {
         Some(&DEVICES_V1) => {}
-        Some(&v) if v > DEVICES_V1 => return Err(err(format!("the record is format {v}, newer than this gruntas reads — upgrade gruntas"))),
+        Some(&v) if v > DEVICES_V1 => return Err(err(format!("the record is format {v}, newer than this gruntas reads. Upgrade gruntas"))),
         _ => return Err(refused()),
     }
     if blob.len() < DEVICES_OVERHEAD || blob[1] != SUITE_HPKE_X25519_SHA256_CHACHA20POLY1305 {
@@ -908,7 +908,7 @@ pub fn open_transport(blob: &[u8], session: &[u8; 16], key: &[u8; KEY]) -> Resul
     let refused = || err("the handoff bundle does not open with the key its host sent: it was changed, or belongs to another session");
     if blob.len() < 2 + NONCE + TAG || blob[0] != TRANSPORT_V1 || blob[1] != SUITE_XCHACHA20_POLY1305 {
         return Err(match blob.first() {
-            Some(&v) if v > TRANSPORT_V1 => err(format!("the handoff bundle is format {v}, newer than this gruntas reads — upgrade gruntas")),
+            Some(&v) if v > TRANSPORT_V1 => err(format!("the handoff bundle is format {v}, newer than this gruntas reads. Upgrade gruntas")),
             _ => refused(),
         });
     }
@@ -955,7 +955,7 @@ pub fn open_history(frame: &[u8], key: &[u8; KEY], way: Way, at: u64) -> Result<
     let refused = || err("a frame of the history does not open with the job's key: it was changed on the way, or is not this job's");
     if frame.len() < 3 + NONCE + TAG || frame[0] != HISTORY_V1 || frame[1] != SUITE_XCHACHA20_POLY1305 || frame[2] > 1 {
         return Err(match frame.first() {
-            Some(&v) if v > HISTORY_V1 => err(format!("the history is sent in format {v}, newer than this gruntas reads — upgrade gruntas")),
+            Some(&v) if v > HISTORY_V1 => err(format!("the history is sent in format {v}, newer than this gruntas reads. Upgrade gruntas")),
             _ => refused(),
         });
     }
@@ -1031,12 +1031,12 @@ pub fn open_image(blob: &[u8], session: &[u8; 16], sha256: &[u8; 32], keys: &Ses
     let refused = || err("the image does not open with this session's key: it was changed, or is another session's or another image's");
     if blob.len() < IMAGE_OVERHEAD || blob[0] != IMAGE_V1 || blob[1] != SUITE_XCHACHA20_POLY1305 {
         return Err(match blob.first() {
-            Some(&v) if v > IMAGE_V1 => err(format!("the image is format {v}, newer than this gruntas reads — upgrade gruntas")),
+            Some(&v) if v > IMAGE_V1 => err(format!("the image is format {v}, newer than this gruntas reads. Upgrade gruntas")),
             _ => refused(),
         });
     }
     let epoch = u32::from_be_bytes(blob[2..IMAGE_HEAD].try_into().expect("four bytes"));
-    let key = keys.at(epoch).ok_or_else(|| err(format!("the image is sealed under session key epoch {epoch}, newer than this device has the key for — {ROTATED_SINCE_OPENED}; open it again")))?;
+    let key = keys.at(epoch).ok_or_else(|| err(format!("the image is sealed under session key epoch {epoch}, newer than this machine has the key for, because {ROTATED_SINCE_OPENED}. Open it again")))?;
     let nonce: [u8; NONCE] = blob[IMAGE_HEAD..IMAGE_HEAD + NONCE].try_into().expect("24 bytes");
     let aad = image_aad(&blob[..IMAGE_HEAD], session, sha256);
     let plain = cipher(&key.0).decrypt(&XNonce::from(nonce), Payload { msg: &blob[IMAGE_HEAD + NONCE..], aad: &aad }).map_err(|_| refused())?;
@@ -1226,7 +1226,7 @@ impl ChunkReader {
         let head = match blob.first() {
             Some(&CHUNK_V1) => CHUNK_HEAD,
             Some(&CHUNK_V2) => CHUNK_HEAD_V2,
-            Some(&v) if v > CHUNK_V2 => return Err(err(format!("the chunk is format {v}, newer than this gruntas reads — upgrade gruntas"))),
+            Some(&v) if v > CHUNK_V2 => return Err(err(format!("the chunk is format {v}, newer than this gruntas reads. Upgrade gruntas"))),
             _ => return Err(refused()),
         };
         if blob.len() < head + NONCE + TAG || blob[1] != SUITE_XCHACHA20_POLY1305 || blob[2] & !CHUNK_FINAL != 0 {
@@ -1251,7 +1251,7 @@ impl ChunkReader {
         if epoch < self.epoch {
             return Err(err(format!("chunk {index} is sealed under session key epoch {epoch}, older than the chunk ahead of it ({}), refused", self.epoch)));
         }
-        let key = self.keys.at(epoch).ok_or_else(|| err(format!("chunk {index} is sealed under session key epoch {epoch}, newer than this device has the key for — {ROTATED_SINCE_OPENED}; open it again")))?;
+        let key = self.keys.at(epoch).ok_or_else(|| err(format!("chunk {index} is sealed under session key epoch {epoch}, newer than this machine has the key for, because {ROTATED_SINCE_OPENED}. Open it again")))?;
         let nonce: [u8; NONCE] = blob[head..head + NONCE].try_into().expect("24 bytes");
         let aad = chunk_aad(&blob[..head], &self.session, &chunk_epoch(key), &self.previous);
         let plain = cipher(&key.0).decrypt(&XNonce::from(nonce), Payload { msg: &blob[head + NONCE..], aad: &aad }).map_err(|_| refused())?;
@@ -1330,7 +1330,7 @@ pub fn seal_session_key(session_key: &SessionKey, session: &[u8; 16], keys: &Use
 pub fn seal_session_keys(ring: &SessionKeys, session: &[u8; 16], keys: &UserKeys, current_generation: u32) -> Result<Vec<u8>, Error> {
     let held = keys.newest().generation();
     if held < current_generation {
-        return Err(err(format!("this device holds user key generation {held}, but the device list names generation {current_generation} — nothing is sealed under an old key; catch this device up with the device list (`gruntas machines`) and try again")));
+        return Err(err(format!("this machine holds user key generation {held}, but the machine list names generation {current_generation}. Nothing is sealed under an old key. Catch this machine up with the machine list (gruntas machines) and try again")));
     }
     Ok(wrap_session_keys(ring, session, keys.newest()))
 }
@@ -1370,7 +1370,7 @@ pub fn unwrap_session_keys(blob: &[u8], session: &[u8; 16], keys: &UserKeys) -> 
     let generation = session_key_generation(blob)?;
     let held = keys.newest().generation();
     if generation > held {
-        return Err(err(format!("the session key is sealed under user key generation {generation}, newer than generation {held} this device holds — it was removed from your devices, or has not taken up the new key yet")));
+        return Err(err(format!("the session key is sealed under user key generation {generation}, newer than generation {held} this machine holds. It was removed from your machines, or has not taken up the new key yet")));
     }
     let user = keys.open(generation)?;
     let refused = || err("the wrapped session key does not open with this user key: it was changed, or belongs to another session or person");
@@ -1888,7 +1888,7 @@ mod tests {
         assert_eq!(open_history(&last, &key, Way::Answer, 4).unwrap(), (Vec::new(), true));
         let mut newer = last.clone();
         newer[0] = HISTORY_V1 + 1;
-        assert!(open_history(&newer, &key, Way::Answer, 4).unwrap_err().0.contains("upgrade gruntas"));
+        assert!(open_history(&newer, &key, Way::Answer, 4).unwrap_err().0.contains("Upgrade gruntas"));
     }
 
     /// R-IMG-9, R-IMG-11: an image object opens only as its own image in its
@@ -1920,7 +1920,7 @@ mod tests {
         let mut relabelled = newer.clone();
         relabelled[5] = 0;
         assert!(open_image(&relabelled, &session, &sha, &rotated).is_err(), "the epoch is bound");
-        assert!(open_image(&[2, 2], &session, &sha, &keys).unwrap_err().0.contains("upgrade gruntas"));
+        assert!(open_image(&[2, 2], &session, &sha, &keys).unwrap_err().0.contains("Upgrade gruntas"));
     }
 
     /// R-RELAY-1: a join's signature verifies only for its own role,
@@ -2083,7 +2083,7 @@ mod tests {
         let blob = wrap_session_key(&SessionKey::generate(), &SESSION, &users[2]);
         for older in &held[..2] {
             let e = unwrap_session_key(&blob, &SESSION, older).unwrap_err().0;
-            assert!(e.contains("generation 3") && e.contains(&format!("generation {} this device holds", older.newest().generation())), "{e}");
+            assert!(e.contains("generation 3") && e.contains(&format!("generation {} this machine holds", older.newest().generation())), "{e}");
         }
         // Relabelled as the older generation it holds, it still does not
         // open: the generation is sealed over, and it is not the key.
@@ -2104,7 +2104,7 @@ mod tests {
         let (_, held) = generations(2);
         let key = SessionKey::generate();
         let e = seal_session_key(&key, &SESSION, &held[0], 2).unwrap_err().0;
-        assert!(e.contains("generation 1") && e.contains("names generation 2") && e.contains("catch this device up"), "{e}");
+        assert!(e.contains("generation 1") && e.contains("names generation 2") && e.contains("Catch this machine up"), "{e}");
         let blob = seal_session_key(&key, &SESSION, &held[1], 2).unwrap();
         assert_eq!(session_key_generation(&blob).unwrap(), 2);
     }
@@ -2138,7 +2138,7 @@ mod tests {
         while full.epoch() + 1 < MAX_SESSION_KEY_EPOCHS as u32 {
             full = full.rotated().unwrap();
         }
-        assert!(full.rotated().unwrap_err().0.contains("start a new session"));
+        assert!(full.rotated().unwrap_err().0.contains("Start a new session"));
         assert!(unwrap_session_keys(&wrap_session_keys(&full, &SESSION, &users[1]), &SESSION, &held[1]).is_ok());
     }
 
@@ -2165,7 +2165,7 @@ mod tests {
         }
         let mut stale = ChunkReader::new(&old, SESSION);
         stale.open(&zero).unwrap();
-        assert!(stale.open(&one).unwrap_err().0.contains("open it again"));
+        assert!(stale.open(&one).unwrap_err().0.contains("Open it again"));
 
         // Chunk 2 sealed under epoch 0 after chunk 1 under epoch 1.
         let mut thief = ChunkSealer::new(&old, SESSION, 2, chunk_digest(&one), 2);
@@ -2311,7 +2311,7 @@ mod tests {
         assert!(open_session_index(&changed, &SESSION, &key).is_err());
         let mut newer = sealed;
         newer[0] = INDEX_V1 + 1;
-        assert!(open_session_index(&newer, &SESSION, &key).unwrap_err().0.contains("upgrade gruntas"));
+        assert!(open_session_index(&newer, &SESSION, &key).unwrap_err().0.contains("Upgrade gruntas"));
     }
 
     #[test]
@@ -2353,7 +2353,7 @@ mod tests {
         assert!(ChunkReader::new(&key, SESSION).open(&refenced).is_err(), "the fence is bound");
         let mut newer = a;
         newer[0] = CHUNK_V2 + 1;
-        assert!(ChunkReader::new(&key, SESSION).open(&newer).unwrap_err().0.contains("upgrade gruntas"));
+        assert!(ChunkReader::new(&key, SESSION).open(&newer).unwrap_err().0.contains("Upgrade gruntas"));
     }
 
     /// R-SYNC-2: a holder taking up a log chains onto it as it stands, and a

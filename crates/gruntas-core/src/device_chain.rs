@@ -223,7 +223,7 @@ impl Entry {
         let mut r = Reader { b: bytes, seq: 0 };
         let version = r.u8()?;
         if version != ENTRY_V1 {
-            return Err(Error(format!("the device list entry is format {version}, which this gruntas does not read — upgrade gruntas")));
+            return Err(Error(format!("the machine list entry is format {version}, which this gruntas does not read. Upgrade gruntas")));
         }
         r.seq = u64::from_be_bytes(r.array()?);
         let entry = r.entry_after_seq()?;
@@ -550,7 +550,7 @@ impl Chain {
         if let Some(p) = pin
             && (entries.len() as u64) <= p.seq
         {
-            return Err(Error(format!("the device list ends at entry {}, older than entry {} this device last verified — the registry served an old list", entries.len() - 1, p.seq)));
+            return Err(Error(format!("the machine list ends at entry {}, older than entry {} this machine last verified. The server sent an old list", entries.len() - 1, p.seq)));
         }
         let mut chain = Chain::genesis(first)?;
         chain.check_pin(pin)?;
@@ -563,7 +563,7 @@ impl Chain {
 
     fn check_pin(&self, pin: Option<Head>) -> Result<(), Error> {
         match pin {
-            Some(p) if self.head.seq == p.seq && self.head.hash != p.hash => Err(Error(format!("the device list differs at entry {} from the one this device last verified — the registry served a forked list", p.seq))),
+            Some(p) if self.head.seq == p.seq && self.head.hash != p.hash => Err(Error(format!("the machine list differs at entry {} from the one this machine last verified. The server sent a forked list", p.seq))),
             _ => Ok(()),
         }
     }
@@ -600,7 +600,7 @@ impl Chain {
             return Err(refuse(e.seq, format!("it does not follow entry {}", self.head.seq)));
         }
         if e.prev != self.head.hash {
-            return Err(refuse(e.seq, format!("it does not extend entry {} as this device verified it — a forked list", self.head.seq)));
+            return Err(refuse(e.seq, format!("it does not extend entry {} as this machine verified it, so the list forked", self.head.seq)));
         }
         if e.subjects.len() != 1 {
             return Err(refuse(e.seq, "only entry 0 is about two devices"));
@@ -878,7 +878,7 @@ impl Building {
         if action == Action::Add
             && let Some(d) = self.chain.devices.iter().find(|d| confusable_names(&d.name, &subject.name))
         {
-            return Err(Error(format!("{:?} reads like {:?}, already on your device list — name this device something that doesn't look like another", subject.name, d.name)));
+            return Err(Error(format!("{:?} looks like {:?}, already on your machine list. Give this machine a name that doesn't look like another", subject.name, d.name)));
         }
         let mut entry = self.chain.next_entry(action, subject.clone(), time);
         let next = if action.rotates() { Some(self.current.next()?) } else { None };
@@ -1316,7 +1316,7 @@ mod tests {
             let mut s = Dev::new("x").subject();
             s.name = alike.into();
             let e = chain(&entries).batch(&g1, vec![Change::Add(s)], laptop.id(), &laptop.signing, T).err().expect("refused").0;
-            assert!(e.contains("reads like"), "{alike:?}: {e}");
+            assert!(e.contains("looks like"), "{alike:?}: {e}");
         }
         for different in ["laptop 2", "lapdog", "phones"] {
             let mut s = Dev::new("x").subject();

@@ -159,7 +159,7 @@ impl Entry {
                 "unknown_version",
                 None,
                 format!(
-                    "the entry is version {version}, which this gruntas does not read — upgrade gruntas"
+                    "the entry is version {version}, which this gruntas does not read. Upgrade gruntas"
                 ),
             ));
         }
@@ -674,7 +674,7 @@ fn check(
             format!("v{at} does not extend v{}", at - 1),
         ));
     }
-    let key = keys.iter().find(|k| k.id == r.signed.key_id).ok_or_else(|| refuse("unknown_key", Some(at), format!("v{at} is signed under {}, a ledger key this gruntas does not pin — upgrade gruntas", r.signed.key_id)))?;
+    let key = keys.iter().find(|k| k.id == r.signed.key_id).ok_or_else(|| refuse("unknown_key", Some(at), format!("v{at} is signed under {}, a ledger key this gruntas does not pin. Upgrade gruntas", r.signed.key_id)))?;
     let verifies = VerifyingKey::from_bytes(&key.public).is_ok_and(|k| {
         k.verify_strict(
             &[LABEL, &r.signed.hash()].concat(),

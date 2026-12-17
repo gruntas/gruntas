@@ -382,7 +382,7 @@ impl Rollover {
             "auto" => Ok(Rollover::Auto),
             "offer" => Ok(Rollover::Offer),
             "off" => Ok(Rollover::Off),
-            other => Err(format!("rollover {other:?} is not a value — one of {}", Self::NAMES.join(", "))),
+            other => Err(format!("rollover {other:?} is not a value. Use one of {}", Self::NAMES.join(", "))),
         }
     }
 }

@@ -398,7 +398,7 @@ fn tc08_the_chat_end_to_end_on_the_registry() {
     w.person(LAPTOP, 4, json!({ "kind": "button", "to": 505, "reference": "option:b", "item": { "what": "decision", "decision": d2 } }));
     let refusal = w.message(LAPTOP, "the refusal", |s| matches!(s, ChatSend::Message { text, .. } if text.contains("gruntas remote")));
     let ChatSend::Message { text, .. } = refusal else { unreachable!() };
-    assert_eq!(text, "laptop doesn't take this from your phone. On laptop, run `gruntas remote answer`.");
+    assert_eq!(text, "laptop doesn't take this from your phone. On laptop, run gruntas remote answer.");
     assert_eq!(w.decision(&d2).state, DecisionState::Open, "nothing answered");
 
     eprintln!("== 8. a restart: an update taken before, delivered again, is acknowledged and not taken twice");
