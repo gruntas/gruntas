@@ -578,6 +578,67 @@ fn b08_a_browser_that_never_pairs_is_waited_for_briefly_and_said() {
     assert!(!t.text().contains("can approve your new machines"), "{:?}", t.text());
 }
 
+/// R-ONB2-19, D20 (B08 security r2 #2): a registry that says `approver`
+/// and then has a browser's hello join under a code that isn't the link's
+/// gets nothing. The first machine's one confirmation fails, the pairing
+/// ends, nothing is listed but B, no pin is kept, and the screen says the
+/// browser didn't finish, with the one way on.
+#[test]
+fn b11_hostile_a_first_browsers_hello_under_a_wrong_code() {
+    use gruntas_api::sync::PairingStep;
+    use gruntas_client::device_chain::Kind;
+    use gruntas_client::pairing::{Binding, NewDevice, PairB, PairingCode, PeerKind};
+    let (r, api) = registry(Default::default());
+    let b = Sandbox::new("b11-wrong-code");
+    b.claude_signed_in();
+    let mut t = wide(b.by_link(&api, &["setup"]));
+    let (route, code, _) = fragment_shown(&t);
+    let session = "krowk_sk_b11wrong#browser";
+    let claimed = claims_first(&r, &route, session, true);
+    let user = claimed["pairing_link"]["user_id"].as_str().unwrap().to_string();
+    says(&t, "Sign in or create your account in that browser to finish.");
+    let sign_in = claimed["pairing_link"]["sign_in"].as_str().unwrap().to_string();
+    assert_eq!(session_call(&r, "POST", &format!("/_approve/cli/authorizations/{sign_in}/approval"), session).0, 200);
+    says(&t, "Waiting for that browser to become an approver");
+    // Another code of the same shape: one symbol changed.
+    let wrong: String = code.chars().enumerate().map(|(i, c)| if i == 0 { if c == 'a' { 'b' } else { 'a' } } else { c }).collect();
+    assert_ne!(wrong, code);
+    let c = gruntas_api::Client::new(&api, session);
+    let deadline = Instant::now() + WAIT;
+    let open = loop {
+        match c.find_open_pairing() {
+            Ok(p) => break p,
+            Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(100)),
+            Err(e) => panic!("B opened no pairing for its first browser: {e:?}"),
+        }
+    };
+    let (key, signing) = (gruntas_client::e2e::DeviceKey::generate(), gruntas_client::e2e::SigningKey::generate());
+    let me = NewDevice { kind: Kind::Browser, device: key.public(), signing: signing.public(), name: "Chrome on Linux".into(), os: "Linux".into() };
+    let a_id = gruntas_client::e2e::DeviceId::parse(&open.initiator_device.id).unwrap();
+    let binding = Binding { kind: PeerKind::SamePersonDevice, user_id: user, a_device: a_id, b_device: key.id(), b_kind: Kind::Browser };
+    let (pb, hello) = PairB::start_with_approval(binding, PairingCode::parse(&wrong).unwrap(), me, [0x66u8; 16]).unwrap();
+    c.pairing_step(PairingStep::Join, &hello).unwrap();
+    let spake = loop {
+        let p = c.show_pairing(&open.id).unwrap();
+        if !p.initiator_message.is_empty() {
+            break gruntas_client::e2e::unhex(&p.initiator_message).unwrap();
+        }
+        assert!(Instant::now() < deadline, "B never answered the hello");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    if let Ok((_, confirm)) = pb.receive_spake(&spake) {
+        let _ = c.pairing_step(PairingStep::Confirmation, &confirm);
+    }
+    says(&t, "The browser didn't finish, so it can't approve new machines yet.");
+    ends(&mut t);
+    let list = b.keystore().device_list().unwrap().expect("registered");
+    assert_eq!(list.devices().len(), 1, "the first machine alone");
+    assert!(approver_pins(&b.root.join("home")).is_empty(), "no pin");
+    assert!(c.find_open_pairing().is_err(), "the pairing is ended");
+    assert!(c.show_pairing(&open.id).map_or(true, |p| p.sealed_reply.is_empty()), "no reply sealed");
+    assert!(!t.text().contains("can approve your new machines"), "{:?}", t.text());
+}
+
 /// A first machine's sign-in collected by another reader before B reads
 /// it (or lapsed) says so, and keeps nothing.
 #[test]
