@@ -210,7 +210,7 @@ fn b06_a_payload_names_the_account_for_the_browser_to_show() {
     let b = Device::new("b-macbook");
     let (next, all, batch) = a.add(&b, &a.device);
     let named = |account: Option<&str>| {
-        let payload = seal_naming(&all, &a.keys, next.generation(), &wrap_for(&batch, &b), &a.device.signing.public(), account);
+        let payload = seal_naming(&all, &a.keys, next.generation(), &wrap_for(&batch, &b), &a.device.signing.public(), account, false);
         check(&payload, a.device.key.id(), &b.me(), &b.key).unwrap().account
     };
     assert_eq!(named(Some("ada@example.com")).as_deref(), Some("ada@example.com"));

@@ -159,11 +159,14 @@ impl BrowserDevice {
     }
 
     /// The registry's device list, held to the opened blob's head and
-    /// listing this browser; only then the restored keys kept.
+    /// listing this browser, and the user key brought up to it with this
+    /// browser's wrap (`wraps`, from its own `…/key`; null when the list
+    /// names the generation the blob holds); only then the keys kept.
     #[wasm_bindgen(js_name = restoreFinish, unchecked_return_type = "State")]
-    pub fn restore_finish(&mut self, #[wasm_bindgen(unchecked_param_type = "ListEntry[]")] entries: JsValue) -> Result<JsValue, JsError> {
+    pub fn restore_finish(&mut self, #[wasm_bindgen(unchecked_param_type = "ListEntry[]")] entries: JsValue, #[wasm_bindgen(unchecked_param_type = "KeyWraps | null")] wraps: JsValue) -> Result<JsValue, JsError> {
         let entries: Vec<ListEntry> = from(entries)?;
-        out(&self.0.restore_finish(&entries).map_err(js)?)
+        let wraps: Option<KeyWraps> = if wraps.is_null() || wraps.is_undefined() { None } else { Some(from(wraps)?) };
+        out(&self.0.restore_finish(&entries, wraps.as_ref()).map_err(js)?)
     }
 
     /// The registry's device list, verified and kept.

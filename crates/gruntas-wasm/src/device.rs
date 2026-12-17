@@ -539,6 +539,9 @@ impl Browser {
             self.pairing = None;
             return Err("a pairing was already open — it is ended, and its code is used up; ask for a new one".into());
         }
+        if self.restoring.is_some() {
+            return Err("this browser is being restored from a passkey, so it does not pair".into());
+        }
         if self.keystore.holds(Slot::UserKeys)? || self.keystore.holds(Slot::DeviceList)? {
             return Err("this browser is paired already — remove it from Settings, then pair it again".into());
         }
@@ -624,6 +627,9 @@ impl Browser {
         if !(22..=1364).contains(&credential_id.len()) || !credential_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
             return Err("that is not a passkey credential id in unpadded base64url".into());
         }
+        if self.restoring.is_some() {
+            return Err("a browser being restored publishes no restore blob".into());
+        }
         let Some(sealed) = self.restore_blob.as_ref().map(|b| e2e::hex(b)) else { return Ok(None) };
         let body = serde_json::json!({ "browser_blob": { "sealed": sealed } }).to_string();
         self.sign("PUT", format!("{API_PREFIX}/browser_blobs/{credential_id}"), Some(body), now_ms).map(Some)
@@ -640,6 +646,9 @@ impl Browser {
                 return Err("this browser holds keys already, so it is not restored over them".into());
             }
         }
+        if self.pairing.is_some() || self.ack.is_some() {
+            return Err("a pairing is under way in this browser, so it is not restored".into());
+        }
         self.restoring = None;
         let contents = restore_blob::Contents::open(&restore_blob::BlobKey::from_seed(seed)?, sealed)?;
         if !user_shaped(&contents.person) {
@@ -653,18 +662,35 @@ impl Browser {
 
     /// The registry's device list, held to the opened blob
     /// (`restore_blob::Contents::chain`: from its root, reaching its head,
-    /// listing this browser), and only then the browser's keys, user keys
-    /// and that list kept. Any refusal ends the restore, keeping nothing.
-    pub fn restore_finish(&mut self, entries: &[ListEntry]) -> Result<State, String> {
+    /// listing this browser), the user key brought up to the generation
+    /// that list names with this browser's wrap of it (`wraps`, needed only
+    /// when a rotation came after the blob was sealed, held as
+    /// `adopt_key_generation` holds it), and only then the browser's keys,
+    /// user keys and that list kept. Any refusal ends the restore, keeping
+    /// nothing.
+    pub fn restore_finish(&mut self, entries: &[ListEntry], wraps: Option<&KeyWraps>) -> Result<State, String> {
         let r = self.restoring.take().ok_or("no restore is under way")?;
         let bad = || "the registry served the device list in a shape gruntas does not read".to_string();
         let signed = entries
             .iter()
             .map(|e| SignedEntry::from_parts(e2e::unhex(&e.entry).ok_or_else(bad)?, &e2e::unhex(&e.signatures).ok_or_else(bad)?).map_err(|_| bad()))
             .collect::<Result<Vec<_>, _>>()?;
-        r.contents.chain(&signed)?;
+        let chain = r.contents.chain(&signed)?;
+        let held = r.contents.keys.newest();
+        let keys = if held.generation() >= chain.generation() {
+            UserKeys::new(held.clone(), r.contents.keys.wraps().map(|(_, w)| w.to_vec()).collect::<Vec<_>>()).and_then(|k| k.verified_by(&chain)).map_err(|e| format!("user_key_refused: {}", e.0))?
+        } else {
+            let wraps = wraps.ok_or_else(|| format!("user_key_behind: the device list names user key generation {}, and the restore blob holds {} — this browser's wrap of it is needed", chain.generation(), held.generation()))?;
+            if wraps.generation != chain.generation() {
+                return Err(format!("the wrap is of generation {}, and the device list names {}", wraps.generation, chain.generation()));
+            }
+            let bad = || "the registry served a key wrap in a shape gruntas does not read".to_string();
+            let blob = e2e::unhex(&wraps.wrapped_key).ok_or_else(bad)?;
+            let links = wraps.links.iter().map(|l| e2e::unhex(l).ok_or_else(bad)).collect::<Result<Vec<_>, _>>()?;
+            UserKeys::adopt(held, &blob, wraps.generation, chain.key_id(), &r.contents.device, links).and_then(|k| k.verified_by(&chain)).map_err(|e| format!("user_key_refused: {}", e.0))?
+        };
         self.loaded = None;
-        let kept = self.keystore.restore_identity(&r.contents.device, &r.contents.signing).and_then(|()| self.keystore.save_user_keys(&r.contents.keys)).and_then(|()| self.keystore.save_device_list(&signed).map(|_| ()));
+        let kept = self.keystore.restore_identity(&r.contents.device, &r.contents.signing).and_then(|()| self.keystore.save_user_keys(&keys)).and_then(|()| self.keystore.save_device_list(&signed).map(|_| ()));
         kept?;
         self.state()
     }
@@ -781,11 +807,13 @@ impl Browser {
     /// `seal_host_command` and `seal_add_machine`.
     pub fn sign_request(&mut self, method: &str, target: &str, now_ms: i64) -> Result<SignedRequest, String> {
         if let Some(r) = &self.restoring {
-            // A restore under way signs the reads of its person's device list, and nothing else.
+            // A restore under way signs the reads of its person's device
+            // list and of its own wrap of their user key, and nothing else.
             let list = format!("{API_PREFIX}/users/{}/devices", r.contents.person);
+            let own_key = format!("{list}/{}/key", r.contents.device.id());
             let page = target.strip_prefix(list.as_str()).is_some_and(|q| q.is_empty() || q.strip_prefix("?after=").is_some_and(|n| (1..=18).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit())));
-            if method != "GET" || !page {
-                return Err("a browser being restored signs only the reads of its device list".into());
+            if method != "GET" || !(page || target == own_key) {
+                return Err("a browser being restored signs only the reads of its device list and of its own key".into());
             }
             return self.sign("GET", target.to_string(), None, now_ms);
         }

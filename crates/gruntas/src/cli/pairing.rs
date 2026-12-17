@@ -615,7 +615,10 @@ fn seal_reply(ctx: &mut Ctx, client: &Client, id: &str, a: PairA, (chain, mut al
     // A browser shows the account it joined on its approval page (onboarding
     // spec R-ONB2-13), as this pairing authenticated it.
     let account = (new.kind == Kind::Browser && !account.is_empty()).then_some(account);
-    let bytes = pairing_payload::seal_naming(&all, keys, next.generation(), &wrapped, &signing.public(), account);
+    // Lock mode at this machine turns a browser's restore blob off (D11):
+    // no machine holds lock mode yet (B03 keeps it, B10 sets it), so none
+    // is said here until they pass `Locks::on`.
+    let bytes = pairing_payload::seal_naming(&all, keys, next.generation(), &wrapped, &signing.public(), account, false);
     let (await_ack, reply) = confirmed.approve(&bytes).map_err(|_| a_failed(None))?;
     send_reply(client, id, &reply)?;
     Ok(Sealed { batch, entries: all, next, await_ack, device: new.id(), name, os })

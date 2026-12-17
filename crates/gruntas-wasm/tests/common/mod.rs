@@ -36,7 +36,7 @@ pub trait Api: Sized {
     fn pair_cancel(&mut self);
     fn sign_restore_blob(&mut self, credential_id: &str, now: i64) -> Result<Value, String>;
     fn restore_open(&mut self, seed: &[u8], sealed: &[u8]) -> Result<Value, String>;
-    fn restore_finish(&mut self, entries: &[SignedEntry]) -> Result<Value, String>;
+    fn restore_finish(&mut self, entries: &[SignedEntry], wraps: Option<Value>) -> Result<Value, String>;
     fn adopt_device_list(&mut self, entries: &[SignedEntry]) -> Result<Value, String>;
     fn adopt_key_generation(&mut self, wraps: Value) -> Result<Value, String>;
     fn open_presence(&mut self, host: &str, sealed: &[u8]) -> Result<Value, String>;
@@ -141,7 +141,7 @@ impl World {
         let wrap = &batch.wraps.iter().find(|(d, _)| *d == new.id()).unwrap().1;
         // A browser carrying its approval key is told the account, as `devices add` tells it.
         let account = seed.map(|_| "ada@example.com");
-        let payload = pairing_payload::seal_for_browser(&all, &self.keys, next.generation(), wrap, &self.host.signing.public(), account, self.lock_mode);
+        let payload = pairing_payload::seal_naming(&all, &self.keys, next.generation(), wrap, &self.host.signing.public(), account, self.lock_mode);
         let (await_ack, reply) = confirmed.approve(&payload).map_err(|e| e.0)?;
         let paired = b.pair_receive_reply(&reply)?;
         assert_eq!(paired["account"], json!(account), "the module hands on the account the pairing named");
@@ -1259,7 +1259,7 @@ fn paired_with_blob<A: Api>(w: &mut World, seed: &[u8]) -> (A, String, Vec<u8>) 
 fn restore<A: Api>(seed: &[u8], sealed: &[u8], entries: &[SignedEntry]) -> (A, Result<Value, String>) {
     let mut f = A::new(ORIGIN).unwrap();
     let opened = f.restore_open(seed, sealed);
-    let r = opened.and_then(|_| f.restore_finish(entries));
+    let r = opened.and_then(|_| f.restore_finish(entries, None));
     (f, r)
 }
 
@@ -1289,7 +1289,7 @@ pub fn b09_a_fresh_browser_restores_from_the_blob_and_approves<A: Api>() {
         assert!(f.sign_request(m, &t, NOW).is_err(), "{m} {t}");
     }
     assert!(f.take_writes().is_empty(), "nothing is kept before the list is held to the blob");
-    let state = f.restore_finish(&w.entries).unwrap();
+    let state = f.restore_finish(&w.entries, None).unwrap();
     assert_eq!((state["paired"].as_bool(), state["device"]["id"].as_str()), (Some(true), Some(id.as_str())));
     assert_eq!(state["listSeq"].as_u64(), Some(w.chain.head().seq));
     // The keys are the keystore's writes, kept and restored as any pairing's.
@@ -1377,8 +1377,57 @@ pub fn b09_a_swapped_forged_or_withheld_blob_restores_nothing<A: Api>() {
     for (why, seed, blob) in [("another passkey's blob", &seed, &theirs[..]), ("this blob under another passkey", &[0x99; 32], &sealed[..]), ("a changed byte", &seed, &flipped[..]), ("another format", &seed, &newer[..]), ("cut short", &seed, &sealed[..30]), ("withheld", &seed, &[][..])] {
         let mut f = A::new(ORIGIN).unwrap();
         assert!(f.restore_open(seed, blob).is_err(), "{why}");
-        assert!(f.restore_finish(&w.entries).is_err(), "{why}: nothing to finish");
+        assert!(f.restore_finish(&w.entries, None).is_err(), "{why}: nothing to finish");
         assert!(f.sign_request("GET", &format!("/v1/users/{USER}/devices"), NOW).is_err(), "{why}: signs nothing");
         assert!(f.take_writes().is_empty(), "{why}: keeps nothing");
     }
+}
+
+/// D11 after a rotation (the advisor's finding): a device removed since the
+/// blob was sealed rotated the user key, so the restore reads this
+/// browser's own wrap as it restores, and takes it up before anything is
+/// kept. Without it, or with another device's wrap, nothing is kept.
+pub fn b09_a_restore_after_a_rotation_takes_up_the_wrap_before_keeping_anything<A: Api>() {
+    let seed = [0x42u8; 32];
+    let mut w = World::new();
+    let (_, id, sealed) = paired_with_blob::<A>(&mut w, &seed);
+    let me = DeviceId::parse(&id).unwrap();
+    let second = w.second.subject();
+    let (next, batch) = w.chain.batch(w.keys.newest(), vec![Change::Remove(second)], w.host.id(), &w.host.signing, T + 5).unwrap();
+    assert_eq!(next.generation(), 2);
+    let all = [w.entries.clone(), batch.entries.clone()].concat();
+    let links: Vec<String> = batch.links.iter().map(|l| e2e::hex(l)).collect();
+    let mine = json!({"generation": 2, "wrappedKey": e2e::hex(&batch.wraps.iter().find(|(d, _)| *d == me).unwrap().1), "links": links});
+    let theirs = json!({"generation": 2, "wrappedKey": e2e::hex(&batch.wraps.iter().find(|(d, _)| *d == w.host.id()).unwrap().1), "links": links});
+    for (why, wraps) in [("no wrap", None), ("another device's wrap", Some(theirs)), ("no links back down", Some(json!({"generation": 2, "wrappedKey": mine["wrappedKey"], "links": []})))] {
+        let mut f = A::new(ORIGIN).unwrap();
+        f.restore_open(&seed, &sealed).unwrap();
+        assert!(f.restore_finish(&all, wraps).is_err(), "{why}");
+        assert!(f.take_writes().is_empty(), "{why}: nothing kept");
+    }
+    let mut f = A::new(ORIGIN).unwrap();
+    f.restore_open(&seed, &sealed).unwrap();
+    // Its own wrap is a read the restoring keys sign; another device's is not.
+    assert!(f.sign_request("GET", &format!("/v1/users/{USER}/devices/{id}/key"), NOW).is_ok());
+    assert!(f.sign_request("GET", &format!("/v1/users/{USER}/devices/{}/key", w.host.id()), NOW).is_err());
+    let state = f.restore_finish(&all, Some(mine)).unwrap();
+    assert_eq!((state["paired"].as_bool(), state["heldGeneration"].as_u64(), state["listGeneration"].as_u64()), (Some(true), Some(2), Some(2)));
+    // Restored, it signs as any paired browser does.
+    assert!(f.sign_request("GET", &format!("/v1/users/{USER}/devices"), NOW).is_ok());
+}
+
+/// A restore and a pairing never interleave in one module: the restoring
+/// keys would sign the pairing's blob, and a pairing's keys a restore's reads.
+pub fn b09_a_restore_and_a_pairing_do_not_interleave<A: Api>() {
+    let seed = [0x42u8; 32];
+    let mut w = World::new();
+    let (_, _, sealed) = paired_with_blob::<A>(&mut w, &seed);
+    let mut f = A::new(ORIGIN).unwrap();
+    f.restore_open(&seed, &sealed).unwrap();
+    assert!(f.pair_start_with_approval("Firefox", "linux", USER, &w.host.id().to_string(), "ABCD-EFGH", &seed).is_err());
+    assert!(f.sign_restore_blob(CREDENTIAL, NOW).is_err());
+    let mut g = A::new(ORIGIN).unwrap();
+    let a = gruntas_core::pairing::PairA::new(PeerKind::SamePersonDevice, USER, w.host.id()).unwrap();
+    g.pair_start_with_approval("Firefox", "linux", USER, &w.host.id().to_string(), &a.code().to_string(), &seed).unwrap();
+    assert!(g.restore_open(&seed, &sealed).is_err(), "a pairing under way");
 }
