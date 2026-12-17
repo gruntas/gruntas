@@ -652,6 +652,10 @@ fn seal_reply(ctx: &mut Ctx, client: &Client, id: &str, a: PairA, (chain, all): 
     exchange(ctx, client, id, a, (chain, all), (keys, account), (device, signing), Instant::now() + WAIT, &mut consent)
 }
 
+/// What a pairing asks before B gets the key: B as its MAC covered it,
+/// and the name and OS it will be listed under; an error adds nothing.
+type Consent<'a> = dyn FnMut(&mut Ctx, &NewDevice, &str, &str) -> Result<(), Error> + 'a;
+
 /// From B's hello to the reply, for any A: B's confirmation checked before
 /// anything else, then `consent` asked with what B's MAC covered and the
 /// name and OS it will be listed under, then the reply sealed and sent.
@@ -666,7 +670,7 @@ fn exchange(
     (keys, account): (&UserKeys, &str),
     (device, signing): (&DeviceKey, &SigningKey),
     deadline: Instant,
-    consent: &mut dyn FnMut(&mut Ctx, &NewDevice, &str, &str) -> Result<(), Error>,
+    consent: &mut Consent<'_>,
 ) -> Result<Sealed, Error> {
     let hello = wait_until(client, id, Field::JoinerMessage, &a_failed, deadline)?;
     let (await_confirm, spake) = a.receive_hello(&hello).map_err(|_| a_failed(None))?;
