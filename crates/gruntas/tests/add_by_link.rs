@@ -32,9 +32,41 @@ fn b03_two_online_machines_add_b_once() {
 }
 
 #[test]
+#[ignore = "pending B03: the person's machines' signed approver pins travel in a record of their own, sealed to the person, and every machine reads them into add_machine::Pins"]
+fn b03_pins_travel_to_every_machine() {
+    pending("B03")
+}
+
+#[test]
+#[ignore = "pending B03: a machine writes Seen durably before it answers B's hello, so an order replayed after a failed pairing or a restart gives no second pairing"]
+fn b03_seen_is_durable_before_the_pairing() {
+    pending("B03")
+}
+
+#[test]
+#[ignore = "pending B03: A approves only the keyless sign-in bound to the keys B's MAC covered; a sign-in request the registry swapped is not approved"]
+fn b03_a_swapped_sign_in_is_not_approved() {
+    pending("B03")
+}
+
+#[test]
 #[ignore = "pending B03: every other machine toasts '<name> joined · approved in <browser> on <machine>  [r] remove', and r removes B and rotates the user key"]
 fn b03_the_toast_shows_and_r_removes_b_and_rotates_the_key() {
     pending("B03")
+}
+
+// ------------------------------------------------ B05: the browser's wasm
+
+#[test]
+#[ignore = "pending B05: the wasm module signs an AddMachine act as fixtures/add_machine_vectors.json says"]
+fn b05_the_wasm_module_signs_as_the_vectors_say() {
+    pending("B05")
+}
+
+#[test]
+#[ignore = "pending B05: the wasm module seals an add's order to a machine only, and the allowlist test names the new act and command and nothing else"]
+fn b05_the_wasm_module_seals_the_order_to_a_machine_only() {
+    pending("B05")
 }
 
 // ---------------------------------------------------- B04: the new machine
@@ -116,6 +148,36 @@ fn b11_hostile_a_moved_sealed_order() {
 #[test]
 #[ignore = "pending B11: a restore blob swapped, or sealing a rolled-back list head, restores nothing"]
 fn b11_hostile_a_swapped_or_rolled_back_blob() {
+    pending("B11")
+}
+
+#[test]
+#[ignore = "pending B11: a withheld request, order or chain adds nothing, and B says so at expiry"]
+fn b11_hostile_withheld_request_order_or_chain() {
+    pending("B11")
+}
+
+#[test]
+#[ignore = "pending B11: a pin replayed from a removed machine, for a key since republished, or for another person pins nothing; an approvalKeys record swapped for an unpinned browser's approves nothing"]
+fn b11_hostile_pins() {
+    pending("B11")
+}
+
+#[test]
+#[ignore = "pending B11: lock mode survives a daemon restart and its signer's removal, a future-dated record is refused, and a machine never handed it is the stated limit"]
+fn b11_hostile_lock_mode() {
+    pending("B11")
+}
+
+#[test]
+#[ignore = "pending B11: an order sealed under an older user-key generation, or said to be from a removed browser, does not open"]
+fn b11_hostile_stale_orders() {
+    pending("B11")
+}
+
+#[test]
+#[ignore = "pending B11: a claim signed by a removed or unlisted machine, or a machine's own claim for another act, acts on nothing"]
+fn b11_hostile_claims() {
     pending("B11")
 }
 

@@ -7,6 +7,10 @@ test.todo("B06: with a fake passkey, /add shows the request, signs and seals the
 test.todo("B06: the fragment never appears in a request, and is cleared from history afterwards");
 test.todo("B06: the Add button is inert for 800 ms");
 test.todo("B06: the CSP test passes for /add");
+test.todo("B06: the act and the code leave the page only inside the order's seal (network capture)");
+test.todo("B06: the page refuses when the request's keys do not match the link's key hash prefix");
+test.todo("B06: the page never signs an expiry more than 10 minutes ahead");
+test.todo("B06: a browser's approval key reaches the machine pairing it inside that pairing, which pins it; a key published later by the daily device key is not auto-pinned");
 
 // B07: the Mini App's scan route.
 test.todo("B07: with the fake Telegram bridge, a scanned link shows the request, and Face ID signs and seals");

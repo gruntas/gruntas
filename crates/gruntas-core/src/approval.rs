@@ -90,13 +90,13 @@ impl Act {
     }
 }
 
-fn framed(m: &mut Vec<u8>, b: &[u8]) {
+pub(crate) fn framed(m: &mut Vec<u8>, b: &[u8]) {
     m.extend_from_slice(&(b.len() as u32).to_be_bytes());
     m.extend_from_slice(b);
 }
 
 /// 32 bytes from 64 lowercase hex characters, the one spelling taken.
-fn hash32(what: &str, s: &str) -> Result<[u8; 32], String> {
+pub(crate) fn hash32(what: &str, s: &str) -> Result<[u8; 32], String> {
     e2e::unhex(s).filter(|b| e2e::hex(b) == s).and_then(|b| b.try_into().ok()).ok_or_else(|| format!("{what} is not 64 lowercase hex characters"))
 }
 
@@ -202,12 +202,15 @@ impl ApprovalKey {
         fingerprint(&self.public())
     }
 
-    /// The key's signature over `m`, for `add_machine::AddMachine::approve`,
-    /// whose message starts with its own label.
-    pub(crate) fn sign(&self, m: &[u8]) -> [u8; 64] {
+    /// The key's signature over an add's message
+    /// (`add_machine::AddMachine::approve`), refused for any message not
+    /// under the add's label, so it is never a step-up act's.
+    pub(crate) fn sign_add(&self, m: &[u8]) -> Result<[u8; 64], String> {
         use ed25519_dalek::Signer as _;
-        debug_assert!(m.starts_with(crate::add_machine::LABEL_ACT));
-        self.0.sign(m).to_bytes()
+        if !m.starts_with(crate::add_machine::LABEL_ACT) {
+            return Err("an add's approval signs an add's message".into());
+        }
+        Ok(self.0.sign(m).to_bytes())
     }
 
     /// `act` approved under `epoch`: the key and its signature over

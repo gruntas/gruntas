@@ -116,8 +116,8 @@ pub const LABEL_MACHINE_NAMES_V1: &[u8] = b"gruntas/machine-names/v1";
 pub const LABEL_MACHINE_NAMES_V1_KEY: &[u8] = b"gruntas/machine-names/v1-key";
 /// An add's order — the act, its approval and the new machine's code —
 /// sealed by a browser to one of the person's machines (`add_machine`).
-pub const LABEL_ADD_MACHINE_V1: &[u8] = b"gruntas/add-machine-order/v1";
-pub const LABEL_ADD_MACHINE_V1_KEY: &[u8] = b"gruntas/add-machine-order/v1-key";
+pub const LABEL_ADD_MACHINE_ORDER_V1: &[u8] = b"gruntas/add-machine-order/v1";
+pub const LABEL_ADD_MACHINE_ORDER_V1_KEY: &[u8] = b"gruntas/add-machine-order/v1-key";
 /// A shared machine's announcement to its teammates (the clusters spec,
 /// R-CLU-10): sealed to each teammate device and signed by the machine
 /// (`seal_to_devices`). The `-key` label wraps the content key to each.
@@ -691,7 +691,7 @@ pub enum Label {
     /// The names the person gave their machines (`machine_names`).
     MachineNames,
     /// An add's order (`add_machine::Order`).
-    AddMachine,
+    AddMachineOrder,
 }
 
 impl Label {
@@ -710,7 +710,7 @@ impl Label {
             Label::AssistantRecordV2 => LABEL_ASSISTANT_RECORD_V2,
             Label::PeoplePins => LABEL_PEOPLE_PINS_V1,
             Label::MachineNames => LABEL_MACHINE_NAMES_V1,
-            Label::AddMachine => LABEL_ADD_MACHINE_V1,
+            Label::AddMachineOrder => LABEL_ADD_MACHINE_ORDER_V1,
         }
     }
 
@@ -729,7 +729,7 @@ impl Label {
             Label::AssistantRecordV2 => LABEL_ASSISTANT_RECORD_V2_KEY,
             Label::PeoplePins => LABEL_PEOPLE_PINS_V1_KEY,
             Label::MachineNames => LABEL_MACHINE_NAMES_V1_KEY,
-            Label::AddMachine => LABEL_ADD_MACHINE_V1_KEY,
+            Label::AddMachineOrder => LABEL_ADD_MACHINE_ORDER_V1_KEY,
         }
     }
 }
@@ -1765,6 +1765,18 @@ impl SigningPublic {
     pub fn verify_record_entry(&self, signature: &[u8], message: &[u8]) -> Result<(), Error> {
         let bad = || err("the signature does not verify");
         if !message.starts_with(LABEL_RECORD_ENTRY_V1) {
+            return Err(bad());
+        }
+        let key = ed25519_dalek::VerifyingKey::from_bytes(&self.0).map_err(|_| bad())?;
+        let sig: [u8; 64] = signature.try_into().map_err(|_| bad())?;
+        key.verify_strict(message, &ed25519_dalek::Signature::from_bytes(&sig)).map_err(|_| bad())
+    }
+
+    /// Checks a machine's word on an add (`SigningKey::sign_add_machine`), strictly.
+    pub fn verify_add_machine(&self, signature: &[u8], message: &[u8]) -> Result<(), Error> {
+        use crate::add_machine::{LABEL_CLAIM, LABEL_LOCK, LABEL_PIN};
+        let bad = || err("the signature does not verify");
+        if ![LABEL_CLAIM, LABEL_PIN, LABEL_LOCK].iter().any(|l| message.starts_with(l)) {
             return Err(bad());
         }
         let key = ed25519_dalek::VerifyingKey::from_bytes(&self.0).map_err(|_| bad())?;
