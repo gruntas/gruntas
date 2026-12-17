@@ -22,25 +22,47 @@
 //! here: a removed browser's blob restores nothing. A list newer than the
 //! head is taken: the head is where trust starts, not where it ends.
 //!
-//! **The trade, as D11 states it.** The passkey provider and the registry
-//! together hold what rebuilds an approver. Lock mode turns this off: the
-//! machine that pairs a browser under lock mode says so inside the pairing
-//! (`pairing_payload::Checked::restore_off`), and the browser seals no blob.
+//! **Sealed again at each add.** A browser whose pairing sealed one seals
+//! it again after each add it approves (`gruntas-wasm`'s
+//! `sign_restore_reseal`): over the list and user keys that add's ceremony
+//! took, under the same ceremony's approval seed, sent once the registry
+//! took the add's claim. So the head a restore holds the list to moves on.
 //!
-//! What a registry can still do: serve a list rolled back to the sealed head
-//! itself, hiding every removal since the pairing. The blob's head is the
-//! pairing's and is never refreshed.
-//! - A browser removed since looks listed. It can then sign, but the person's
-//!   machines judge an add by their own list (`add_machine::accept`), on
-//!   which it is not, so nothing opens.
+//! **The trade, as D11 states it.** The passkey provider and the registry
+//! together hold what rebuilds an approver.
+//!
+//! **Lock mode.** A machine with lock mode on says so inside the pairing of
+//! a browser (`pairing_payload::Checked::restore_off`, read from what it
+//! keeps of lock mode, failing closed), and that browser seals no blob and
+//! never seals one at an add. Under lock mode the registry refuses an add
+//! link's claim and the machines refuse its approval, so no add re-seals
+//! one either. Lock mode does not reach a blob published before it was
+//! turned on: that blob still opens with the passkey and rebuilds a listed
+//! browser holding the user keys, which reads what they open; its approvals
+//! are refused while lock mode is on. Only removing that browser (which
+//! rotates the user key and leaves its blob restoring nothing), or the
+//! registry dropping the blob, ends it. A machine that hasn't yet read a
+//! lock another machine set pairs a browser as if lock mode were off.
+//!
+//! **What a registry can still do.** Serve a restoring browser its list
+//! rolled back to the head of a blob it holds, hiding every removal after
+//! it. That head is the browser's last add, or its pairing if it made none.
+//! And the registry keeps every blob it was sent: one that serves an older
+//! blob in place of the latest takes the window back to that blob's head,
+//! the pairing's at worst. In that window:
+//! - A browser removed since looks listed. It can then sign, but the
+//!   person's machines judge an add by their own list
+//!   (`add_machine::accept`), on which it is not, so nothing opens.
 //! - A machine removed since looks listed too. The restored browser then
 //!   seals an add's order (the link's code and the signed act) to that
-//!   machine as well, under the user key it held at the pairing, which the
-//!   removed machine still holds. That machine can read the order; the
-//!   person's other machines, on their own list, never sealed to it.
-//!   Re-sealing the blob at each add would narrow this, not close it, and
-//!   would need lock mode known after the pairing; it is left open, and
-//!   lock mode turns restore off.
+//!   machine as well, under the user key of that head, which the removed
+//!   machine still holds. That machine can read the order; the person's
+//!   other machines, on their own list, never sealed to it.
+//!
+//! Re-sealing narrows the window against a registry that serves the latest
+//! blob, not against one that keeps and replays an older one, which needs
+//! the registry and the removed machine both. Lock mode turns restore off
+//! for browsers paired after it.
 
 use crate::device_chain::{Chain, Head, Kind, SignedEntry};
 use crate::e2e::{self, DeviceKey, SigningKey};
