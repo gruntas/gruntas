@@ -303,8 +303,9 @@ fn b01_the_act_travels_only_sealed_to_machines() {
     let again = Order::open(&sealed, "cmd-1", &browser, &arch, &w.keys, &w.chain).unwrap();
     assert_eq!(again.accept(&w.machine(&pins, Remote::Steer, false), &mut seen).unwrap_err().code(), "seen", "replayed");
     // Another act under the same request, approved by nobody: no code.
-    let junk = Order::new(AddMachine { key_hash: "ab".repeat(32), ..act() }, act().approve(&approver()).unwrap(), PairingCode::parse("K7QF9M3X").unwrap());
+    let junk = Order::new(AddMachine { key_hash: "abcdefghjkmnpqrs".into(), ..act() }, act().approve(&approver()).unwrap(), PairingCode::parse("K7QF9M3X").unwrap());
     let junk = Order::open(&junk.seal("cmd-1", &browser, &arch, &w.chain, &w.keys).unwrap(), "cmd-1", &browser, &arch, &w.keys, &w.chain).unwrap();
+    assert!(junk.act().message().is_ok(), "a well-formed act, so it is refused for its approval, not its form");
     assert_eq!(junk.accept(&w.machine(&pins, Remote::Steer, false), &mut Seen::default()).unwrap_err().code(), "approval_invalid");
     assert!(order().seal("cmd-1", &browser, &browser, &w.chain, &w.keys).is_err(), "never to a browser");
     assert!(order().seal("cmd-1", &w.studio.0.id(), &arch, &w.chain, &w.keys).is_err(), "never from a machine");
