@@ -361,6 +361,8 @@ export type PairingPageRequest = { id: string } & (
   | { op: "pairCancel" }
   /** D24: after `none`, asks the dashboard whether a pairing has opened (`PairingOutgoing` `check`). */
   | { op: "pairCheck" }
+  /** Once paired: the signed PUT of the restore blob the pairing sealed (the onboarding-link spec, D11), or null when it sealed none (lock mode). */
+  | { op: "restorePublish" }
 );
 
 export type PairingPageEvent =

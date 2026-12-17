@@ -18,7 +18,7 @@
 // anything, so pairing refuses it, and says why.
 
 import { LABEL, Store } from "../worker/store";
-import { APPROVAL_PRF_SALT } from "../approval/approval";
+import { APPROVAL_PRF_SALT, approvalSeedFromPrf } from "../approval/approval";
 
 /** The PRF input, the same for every browser device (D6). */
 export const PRF_SALT = new TextEncoder().encode(LABEL);
@@ -146,3 +146,34 @@ export async function unlockKey(store?: Store): Promise<CryptoKey> {
     if (!store) s.close();
   }
 }
+
+/**
+ * A fresh browser's one prompt (the onboarding-link spec, D11): any of the
+ * person's synced passkeys for this origin, with user verification, its PRF
+ * under both salts. What it gives is all a restore takes: the credential id
+ * the blob is kept by, the key a new rest key is wrapped under (as pairing's
+ * is), and the approval seed, which opens the blob and signs the add, so the
+ * armed click asks for nothing more. The seed is the caller's to wipe.
+ */
+export async function restorePasskey(): Promise<{ credentialId: Uint8Array<ArrayBuffer>; key: CryptoKey; seed: Uint8Array }> {
+  supported();
+  let credential: Credential | null;
+  try {
+    credential = await navigator.credentials.get({
+      publicKey: {
+        challenge: random(32),
+        rpId: location.hostname,
+        userVerification: "required",
+        extensions: { prf: { eval: { first: PRF_SALT, second: APPROVAL_PRF_SALT } } },
+      },
+    });
+  } catch (e) {
+    throw new PasskeyError("cancelled", `The passkey prompt ended without a passkey: ${String(e)}`);
+  }
+  if (!(credential instanceof PublicKeyCredential)) throw new PasskeyError("cancelled", "The passkey prompt ended without a passkey.");
+  const results = credential.getClientExtensionResults().prf?.results;
+  if (!results?.first || !results.second) throw new PasskeyError("no_prf", NO_PRF_MESSAGE);
+  const second = new Uint8Array(copy(results.second));
+  return { credentialId: new Uint8Array(credential.rawId).slice(), key: await passkeyKey(copy(results.first), ["wrapKey", "unwrapKey"]), seed: await approvalSeedFromPrf(second) };
+}
+

@@ -1,5 +1,6 @@
 // The pairing page (`/pair`): a top-level key-origin tab, device B in the
-// pairing (D2). It makes no network request and has no opener; the person
+// pairing (D2). It has no opener, and makes one network request: once
+// paired, the PUT of this browser's restore blob (below); the person
 // types the code here, never in the dashboard. It creates the passkey, and
 // hands the code and the passkey to the SharedWorker, which pairs by way of
 // the key frame and the dashboard (`worker/pairing.ts`).
@@ -20,11 +21,18 @@
 // browser pins. Only that key ever approves a new machine from here. The
 // module carries it only to a machine that says it reads one (its SPAKE2
 // message); a machine on an older CLI pairs this browser without it.
+//
+// The same seed seals this browser's restore blob (the onboarding-link spec,
+// D11): once paired, the page sends the worker's signed PUT of it, so a
+// fresh browser with the synced passkey can be this one again; under lock
+// mode the pairing machine says so, the module seals none, and nothing is
+// sent.
 
 import type { PairingPageEvent, Reply } from "gruntas-protocol";
 import { createPasskey } from "../passkey/passkey";
 import { connectWorker } from "../frame/worker.ts";
-import { ApprovalUnfinished, approvalSeedOf, cannotPair, watch, deviceName, fromFragment, normalizeCode } from "./pair.ts";
+import { ApprovalUnfinished, approvalSeedOf, cannotPair, watch, deviceName, fromFragment, normalizeCode, publishRestoreBlob } from "./pair.ts";
+import { registryOrigin } from "../worker/registry.ts";
 import { BROWSER_KEY, remember } from "../assistant/person.ts";
 import { approvalSeedFromPasskey, approvalSeedFromPrf } from "../approval/approval.ts";
 
@@ -125,10 +133,29 @@ function heard(e: PairingPageEvent): void {
     // And the account it joined, as the machine named it inside the pairing:
     // what /add asks to add a machine to (R-ONB2-13).
     if (link) remember({ userId: link.userId, fingerprint: null, account: typeof e.account === "string" ? e.account : null }, localStorage, BROWSER_KEY);
-    message.textContent = "This browser is paired. You can close this tab.";
+    message.textContent = "This browser is paired. Saving what your passkey restores it from…";
     form.hidden = true;
     void navigator.storage?.persist?.().catch(() => false);
+    void publish();
   }
+}
+
+/** The restore blob kept (D11), and the page says how it went. */
+async function publish(): Promise<void> {
+  const api = registryOrigin();
+  const outcome = await publishRestoreBlob({
+    async sign() {
+      const r = await ask({ op: "restorePublish" });
+      if (!r.ok) throw new Error(r.error.message);
+      return r.result as never;
+    },
+    send: (r) => fetch(api + r.target, { method: r.method, headers: { ...r.headers, "content-type": "application/json" }, body: r.body ?? undefined, credentials: "omit", cache: "no-store", referrerPolicy: "no-referrer" }),
+    wait: (ms) => new Promise((done) => setTimeout(done, ms)),
+  }).catch(() => "failed" as const);
+  message.textContent =
+    outcome === "failed"
+      ? "This browser is paired, but what your passkey restores it from wasn't saved, so a new computer's browser can't be restored from it. You can close this tab."
+      : "This browser is paired. You can close this tab.";
 }
 
 function idle(): void {

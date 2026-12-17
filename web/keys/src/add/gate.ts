@@ -4,7 +4,8 @@
 // - `addSign`: a GET of the person's device list (to seal to each of their
 //   machines), a GET of the add link's request by its route, and the POST
 //   that claims it. The module refuses any other target as well.
-// - `addAdoptDeviceList`, `addState`: the list brought up to date, verified.
+// - `addAdoptDeviceList`, `addState`: the list brought up to date, verified;
+//   `addAdoptKeyGeneration`: a rotated user key taken up, after a restore.
 // - `addApprove`: the `AddMachine` act built here from the link's route and
 //   key hash and the request's name, OS and lapse, never ending more than
 //   10 minutes from now, approved by the approval key from `seed` (wiped),
@@ -18,7 +19,7 @@
 //   first add, since /pair makes no network request. Nothing to send when
 //   the record holds it already.
 
-import type { AddMachine, ApprovalRecordPut, BrowserDevice, CommandPost, ListEntry, SignedRequest } from "gruntas-wasm";
+import type { AddMachine, ApprovalRecordPut, BrowserDevice, CommandPost, KeyWraps, ListEntry, SignedRequest } from "gruntas-wasm";
 import type { ErrorCode } from "gruntas-protocol";
 
 type Incoming = { op?: unknown; [field: string]: unknown };
@@ -47,7 +48,7 @@ const text = (v: unknown, most: number): v is string => typeof v === "string" &&
 const bytes = (v: unknown): v is Uint8Array => v instanceof Uint8Array;
 
 /** The ops the gate answers. */
-export const ADD_OPS = ["addSign", "addState", "addAdoptDeviceList", "addApprove", "addPublish"] as const;
+export const ADD_OPS = ["addSign", "addState", "addAdoptDeviceList", "addAdoptKeyGeneration", "addApprove", "addPublish"] as const;
 
 /** An add link's parts (`gruntas_core::add_link`): route and key hash in base32, the code lowercase. */
 export const ROUTE = /^[0-9a-hjkmnp-tv-z]{13}$/;
@@ -62,6 +63,8 @@ export const MAX_LIFETIME_MS = 10 * 60 * 1000;
 export function addTarget(method: string, target: string): boolean {
   if (method === "GET" && /^\/v1\/users\/[A-Za-z0-9_-]{1,64}\/devices(\?after=\d{1,18})?$/.test(target)) return true;
   if (method === "GET" && /^\/v1\/users\/[A-Za-z0-9_-]{1,64}\/records\/approvalKeys$/.test(target)) return true;
+  // This browser's wrap of a rotated user key, after a restore (D11): the module signs only its own.
+  if (method === "GET" && /^\/v1\/users\/[A-Za-z0-9_-]{1,64}\/devices\/[0-9a-f]{32}\/key$/.test(target)) return true;
   const m = /^\/v1\/pairing_links\/([^/?]+)(\/claim)?$/.exec(target);
   return m !== null && ROUTE.test(m[1]!) && (method === "GET" ? m[2] === undefined : method === "POST" && m[2] === "/claim");
 }
@@ -100,6 +103,9 @@ export class AddGate {
       case "addAdoptDeviceList":
         if (!Array.isArray(m.entries)) bad("the device list's entries, please");
         return this.keys.use((d) => d.adoptDeviceList(m.entries as ListEntry[]));
+      case "addAdoptKeyGeneration":
+        if (typeof m.wraps !== "object" || m.wraps === null) bad("the key's wraps, please");
+        return this.keys.use((d) => d.adoptKeyGeneration(m.wraps as KeyWraps));
       case "addApprove":
         return this.approve(m);
       case "addPublish":

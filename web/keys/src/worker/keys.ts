@@ -71,6 +71,8 @@ export class Keys {
   private held: Held | null = null;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private queue: Promise<unknown>;
+  /** A restore is under way (`restoreOpen`), which only `restoreFinish` ends. */
+  private restoring = false;
 
   /**
    * @param makeDevice a fresh module, holding nothing.
@@ -151,6 +153,46 @@ export class Keys {
         { store: STORES.unlock, clear: true },
       ]);
     });
+  }
+
+  /** The credential id this browser's passkey has; null when it has none. */
+  credential(): Promise<Uint8Array | null> {
+    return this.serial(async () => {
+      const e = await this.store.enrollment();
+      return e ? new Uint8Array(e.credentialId) : null;
+    });
+  }
+
+  // -------------------------------------------------------------- restore
+
+  /**
+   * A fresh browser restored from the person's synced passkey (the
+   * onboarding-link spec, D11): the passkey's key enrolled as pairing's is
+   * (refused while paired), then `open`, the blob opened in the module with
+   * nothing kept. A failure leaves this browser holding nothing.
+   */
+  async restoreOpen<T>(credentialId: Uint8Array, passkey: unknown, open: (device: BrowserDevice) => T): Promise<T> {
+    await this.enroll(credentialId, passkey);
+    try {
+      const opened = await this.use(open);
+      this.restoring = true;
+      return opened;
+    } catch (e) {
+      await this.forgetAll();
+      throw e;
+    }
+  }
+
+  /** The restore `restoreOpen` began, finished by `finish`, which keeps the keys; a failure leaves this browser holding nothing. Only after `restoreOpen`. */
+  async restoreFinish<T>(finish: (device: BrowserDevice) => T): Promise<T> {
+    if (!this.restoring) throw new KeyError("refused", "no restore is under way");
+    this.restoring = false;
+    try {
+      return await this.use(finish);
+    } catch (e) {
+      await this.forgetAll();
+      throw e;
+    }
   }
 
   // --------------------------------------------------------------- unlock

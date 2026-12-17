@@ -12,7 +12,8 @@
 //    `names.ts`'s.
 //  - **pairing**: `enroll`, with the new passkey's credential id and key,
 //    then `pairBegin` and `pairCancel`, and `pairCheck` while no code is
-//    waiting (`pairing.ts`). The frames carry
+//    waiting (`pairing.ts`); once paired, `restorePublish`, the signed PUT
+//    of the restore blob the pairing sealed (D11), or null under lock mode. The frames carry
 //    the pairing's messages to the dashboard and A's back (`pairingMessage`);
 //    the page hears `PairingPageEvent`s.
 //  - **popup**: the confirmation's, which the confirmation gate answers
@@ -33,7 +34,9 @@
 //    `unlock` as the inbox's, and the add gate's ops (`add/gate.ts`): the
 //    add link's request read and claimed, the device list, and the
 //    `AddMachine` act approved with a passkey ceremony's seed (wiped) and
-//    sealed to each machine. It hears `locked` and `unlocked`.
+//    sealed to each machine; and a fresh browser's restore from the person's
+//    synced passkey (`addRestoreOpen`, `addRestoreFinish`, D11). It hears
+//    `locked` and `unlocked`.
 //
 // Only same-origin documents can reach a SharedWorker, so a port is always a
 // key-origin page's; what the dashboard sends arrives through the frame.
@@ -47,6 +50,7 @@ import { ConfirmationError, Confirmations } from "../popup/confirmations.ts";
 import { INBOX_OPS, InboxGate } from "../inbox/gate.ts";
 import { ADD_OPS, AddError, AddGate } from "../add/gate.ts";
 import { gruntasOp } from "../assistant/ops.ts";
+import { credentialName } from "../passkey/credential.ts";
 import { idbNames, namesConflict, namesOpen, namesWrite } from "./names.ts";
 
 type Role = "frame" | "popup" | "pairing" | "inbox" | "add";
@@ -210,6 +214,12 @@ async function pairing(k: Keys, m: Incoming): Promise<unknown> {
   if (m.op === "pairBegin") return pairingOf(k).begin(m as never);
   if (m.op === "pairCancel") return pairingOf(k).cancel();
   if (m.op === "pairCheck") return pairingOf(k).check();
+  if (m.op === "restorePublish") {
+    // The restore blob the pairing sealed (D11), as the signed PUT that keeps it: null when none was (lock mode).
+    const id = await k.credential();
+    if (!id) throw new KeyError("not_paired", "this browser has no passkey");
+    return k.use((d) => d.signRestoreBlob(credentialName(id), Date.now()));
+  }
   throw new KeyError("refused", `${String(m.op)} is not an operation the pairing page has`);
 }
 
@@ -250,6 +260,23 @@ async function add(k: Keys, m: Incoming, gate: AddGate): Promise<unknown> {
       const status = await k.unlockWith(m.key);
       broadcast({ kind: "event", event: "unlocked", status });
       return status;
+    }
+    // A fresh browser restored from its passkey (D11): the blob opened with
+    // the prompt's approval seed (wiped), then the person's list held to it.
+    case "addRestoreOpen": {
+      const { credentialId, key, seed, sealed } = m;
+      try {
+        if (!bytes(credentialId) || credentialId.length === 0 || !bytes(seed) || seed.length !== 32 || !bytes(sealed)) bad("a restore takes the passkey's credential id and key, the approval seed and the blob");
+        return await k.restoreOpen(credentialId, key, (d) => d.restoreOpen(seed, sealed));
+      } finally {
+        if (bytes(seed)) seed.fill(0);
+      }
+    }
+    case "addRestoreFinish": {
+      if (!Array.isArray(m.entries)) bad("a restore takes the device list's entries");
+      const state = await k.restoreFinish((d) => d.restoreFinish(m.entries as never));
+      void k.status().then((status) => broadcast({ kind: "event", event: "unlocked", status }));
+      return state;
     }
     default:
       if ((ADD_OPS as readonly unknown[]).includes(m.op)) return gate.answer(m);

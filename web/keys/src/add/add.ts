@@ -10,13 +10,21 @@
 // machines as the `addMachine` command; the page claims the request and
 // sends the sealed POSTs, says Done, and takes the fragment out of history.
 //
+// An unpaired browser with the person's synced passkey is restored here
+// (D11), in one prompt: the prompt gives the credential id, the key a rest
+// key is wrapped under and the approval seed; the blob kept by that id is
+// read keyless, opened in the worker and held to the person's list; then the
+// request is fetched and shown, and the armed click signs with the seed the
+// prompt gave, asking for no passkey again.
+//
 // What leaves the page: the route, in the path of the request's read and its
 // claim; the device list's reads; and the sealed commands. The code, the key
 // hash and the act travel only inside the seal.
 
-import type { CommandPost, ListEntry, SignedRequest, State } from "gruntas-wasm";
+import type { CommandPost, ListEntry, Restored, SignedRequest, State } from "gruntas-wasm";
 import type { Status } from "gruntas-protocol";
 import { CODE, KEY_HASH, ROUTE } from "./gate.ts";
+import { credentialName } from "../passkey/credential.ts";
 
 /** A link's fragment, read: exact lengths and lowercase alphabets, or nothing (`add_link::Fragment`). */
 export interface Fragment {
@@ -48,6 +56,7 @@ export type View =
   | { kind: "locked" }
   | { kind: "no-account" }
   | { kind: "request"; name: string; os: string; askedSeconds: number; account: string | null }
+  | { kind: "restoring" }
   | { kind: "working" }
   | { kind: "done"; name: string }
   | { kind: "cancelled" }
@@ -85,6 +94,8 @@ export function copy(v: View): Copy {
       return plain("This browser doesn't know your account yet. Open your inbox once, then the link again.");
     case "request":
       return { title: `Add a machine to ${v.account ?? "your account"}?`, detail: `${v.name} · ${v.os} · asked ${v.askedSeconds} seconds ago`, message: WARNING, add: `Add ${v.name}` };
+    case "restoring":
+      return plain("Restoring this browser from your passkey…");
     case "working":
       return plain("Adding…");
     case "done":
@@ -117,6 +128,10 @@ export interface Deps {
   account?: string | null;
   /** The approval ceremony: a passkey asked with user verification, and the seed it derives. */
   stepUp(): Promise<Uint8Array>;
+  /** A restore's one prompt (D11, `passkey.ts`'s `restorePasskey`): the credential id, the passkey's key, and the approval seed. */
+  restorePasskey?(): Promise<{ credentialId: Uint8Array; key: CryptoKey; seed: Uint8Array }>;
+  /** Keeps who this browser is now, once restored (`assistant/person.ts`). */
+  remember?(p: { userId: string; account: string | null }): void;
   /** Takes the fragment out of the address bar and the history entry. */
   clearFragment(): void;
   /** Draws a view. */
@@ -146,6 +161,22 @@ class Refused extends Error {
 const EXPIRED = "This link has expired. On the new machine, run gruntas again for a new one.";
 const USED = "This link was already used. If the new machine isn't joining, run gruntas on it again for a new link.";
 const TRY_AGAIN = "The request didn't go through. Try the link again.";
+const NO_BLOB = "This passkey has no browser to restore. Add this machine with a code from one of your machines: gruntas devices add.";
+const REMOVED = "The browser this passkey restores was removed from your devices, so nothing was restored. Add this machine with a code from one of your machines.";
+const STALE = "Your devices list didn't match what this passkey's browser last saw, so nothing was restored. Try again.";
+const NOT_RESTORED = "This browser wasn't restored. Try again.";
+
+/** A restore's refusal in the page's words: the worker's codes, never its text. */
+function restoreRefusal(e: unknown): Refused {
+  if (e instanceof Refused) return e;
+  const m = e instanceof Error ? e.message : "";
+  if (m.includes("device_removed")) return new Refused(REMOVED, false);
+  if (m.includes("device_list")) return new Refused(STALE, false);
+  return new Refused(NOT_RESTORED, false);
+}
+
+const HEX = /^(?:[0-9a-f]{2}){1,4096}$/;
+const unhex = (h: string): Uint8Array => Uint8Array.from(h.match(/../g)!, (x) => parseInt(x, 16));
 
 /** The registry's refusals of a read or a claim, in the page's words: never its status or its text. */
 function refusal(status: number, code: string): Refused {
@@ -177,10 +208,16 @@ export class AddPage {
   /** Done, cancelled, or failed for good: nothing re-opens it. */
   private ended = false;
   private readonly claimed: NonNullable<Deps["claimed"]>;
+  private userId: string | null;
+  private account: string | null;
+  /** The approval seed a restore's one prompt gave, for the armed click (D11); wiped when the page forgets the link. */
+  private held: Uint8Array | null = null;
 
   constructor(d: Deps) {
     this.d = d;
     this.claimed = d.claimed ?? claimedHere();
+    this.userId = d.userId;
+    this.account = d.account ?? null;
   }
 
   private now(): number {
@@ -234,7 +271,7 @@ export class AddPage {
     const status = await this.d.call<Status>("status");
     if (!status.paired) return this.d.show({ kind: "unpaired" });
     if (status.locked) return this.d.show({ kind: "locked" });
-    if (!this.d.userId) return this.d.show({ kind: "no-account" });
+    if (!this.userId) return this.d.show({ kind: "no-account" });
     try {
       const r = await this.signed("GET", `/v1/pairing_links/${this.fragment.route}`);
       if (!r.ok) await this.refused(r);
@@ -249,7 +286,7 @@ export class AddPage {
       if (!name || !os || !Number.isFinite(Date.parse(createdAt)) || !Number.isFinite(Date.parse(expiresAt))) throw new Refused("The request didn't read. Try the link again.", false);
       this.request = { name, os, createdAt, expiresAt };
       this.shownAt = this.now();
-      this.d.show({ kind: "request", name, os, askedSeconds: Math.max(0, Math.round((this.now() - Date.parse(createdAt)) / 1000)), account: this.d.account ?? null });
+      this.d.show({ kind: "request", name, os, askedSeconds: Math.max(0, Math.round((this.now() - Date.parse(createdAt)) / 1000)), account: this.account });
     } catch (e) {
       this.failed(e, "The request didn't load. Try the link again.");
     }
@@ -273,15 +310,17 @@ export class AddPage {
 
   /** The Add button. Inert until armed; then the passkey, the act sealed to each machine, the claim and the commands sent. */
   async add(): Promise<void> {
-    if (!this.armed() || !this.fragment || !this.request || !this.d.userId) return;
+    if (!this.armed() || !this.fragment || !this.request || !this.userId) return;
     this.busy = true;
     const { route, code, keyHash } = this.fragment;
     const { name, os, expiresAt } = this.request;
-    const userId = this.d.userId;
-    let seed: Uint8Array | null = null;
+    const userId = this.userId;
+    // A restore's prompt gave the seed already (D11): the click asks for no passkey.
+    let seed: Uint8Array | null = this.held;
+    this.held = null;
     try {
       try {
-        seed = await this.d.stepUp();
+        seed ??= await this.d.stepUp();
       } catch {
         throw new Refused("The passkey didn't finish, so nothing was added. Try the link again.", false);
       }
@@ -327,7 +366,67 @@ export class AddPage {
   private forget(): void {
     this.request = null;
     this.fragment = null;
+    this.held?.fill(0);
+    this.held = null;
     this.d.clearFragment();
+  }
+
+  /**
+   * D11: this unpaired browser restored from the person's synced passkey, in
+   * one prompt. The blob kept by the prompt's credential id is read keyless,
+   * opened with the prompt's approval seed and held to the person's list in
+   * the worker (a list rolled back from the head it sealed, or one this
+   * browser was removed from, restores nothing), a rotated user key taken up,
+   * and who this browser is kept; then the request is fetched and shown, and
+   * the seed waits for the armed click.
+   */
+  async restore(hash: string): Promise<void> {
+    if (this.busy || this.ended || !this.d.restorePasskey) return;
+    this.busy = true;
+    let seed: Uint8Array | null = null;
+    try {
+      let passkey: Awaited<ReturnType<NonNullable<Deps["restorePasskey"]>>>;
+      try {
+        passkey = await this.d.restorePasskey();
+      } catch {
+        throw new Refused("The passkey didn't finish, so nothing was restored. Try again.", false);
+      }
+      seed = passkey.seed;
+      this.d.show({ kind: "restoring" });
+      const r = await (this.d.fetch ?? fetch.bind(globalThis))(`${this.d.api}/v1/browser_blobs/${credentialName(passkey.credentialId)}`, { method: "GET", credentials: "omit", cache: "no-store", referrerPolicy: "no-referrer" });
+      if (r.status === 404) throw new Refused(NO_BLOB, false);
+      const blob = r.ok ? ((await r.json().catch(() => null)) as { browser_blob?: { sealed?: unknown } } | null)?.browser_blob?.sealed : null;
+      if (typeof blob !== "string" || !HEX.test(blob)) throw new Refused(NOT_RESTORED, false);
+      const copy = seed.slice();
+      const opened = await this.d.call<Restored>("addRestoreOpen", { credentialId: passkey.credentialId, key: passkey.key, seed: copy, sealed: unhex(blob) }, [copy.buffer as ArrayBuffer]);
+      const entries = await this.list(opened.userId);
+      const state = await this.d.call<State>("addRestoreFinish", { entries });
+      if (state.heldGeneration !== null && state.listGeneration !== null && state.heldGeneration < state.listGeneration && state.device) await this.takeUpKey(opened.userId, state.device.id);
+      this.userId = opened.userId;
+      this.account = opened.account;
+      this.d.remember?.({ userId: opened.userId, account: opened.account });
+      this.held = seed;
+      seed = null;
+    } catch (e) {
+      this.busy = false;
+      this.failed(restoreRefusal(e), NOT_RESTORED);
+      return;
+    } finally {
+      if (seed && seed.byteLength > 0) seed.fill(0);
+    }
+    this.busy = false;
+    await this.open(hash);
+  }
+
+  /** This browser's wrap of the user key generation its list names, taken up (a rotation since the blob was sealed). */
+  private async takeUpKey(userId: string, me: string): Promise<void> {
+    const r = await this.signed("GET", `/v1/users/${userId}/devices/${me}/key`);
+    const body = r.ok ? ((await r.json().catch(() => null)) as { generations?: { generation?: unknown; wrapped_previous?: unknown }[]; wraps?: { generation?: unknown; wrapped_key?: unknown }[] } | null) : null;
+    const wraps = Array.isArray(body?.wraps) ? body.wraps : [];
+    const newest = wraps.reduce<{ generation: number; wrappedKey: string } | null>((best, w) => (typeof w.generation === "number" && typeof w.wrapped_key === "string" && (!best || w.generation > best.generation) ? { generation: w.generation, wrappedKey: w.wrapped_key } : best), null);
+    if (!newest) throw new Refused(NOT_RESTORED, false);
+    const links = (Array.isArray(body?.generations) ? body.generations : []).map((g) => g.wrapped_previous).filter((l): l is string => typeof l === "string");
+    await this.d.call<State>("addAdoptKeyGeneration", { wraps: { ...newest, links } });
   }
 
   /**
@@ -359,6 +458,11 @@ export class AddPage {
 
   /** The device list brought up to date, so the order goes to every machine on it now. */
   private async machines(userId: string): Promise<State> {
+    return this.d.call<State>("addAdoptDeviceList", { entries: await this.list(userId) });
+  }
+
+  /** Every page of the person's device list, signed as this browser. */
+  private async list(userId: string): Promise<ListEntry[]> {
     const entries: ListEntry[] = [];
     let after: number | null = null;
     // Every page read, or the add fails: an order sealed to a list known to
@@ -375,6 +479,6 @@ export class AddPage {
       after = page.next;
     }
     if (entries.length === 0) throw unread;
-    return this.d.call<State>("addAdoptDeviceList", { entries });
+    return entries;
   }
 }

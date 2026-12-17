@@ -5,15 +5,16 @@
 // API alone, and every request signed by the worker as this browser.
 //
 // The logic is `add.ts`; this file draws it. An unpaired browser goes to
-// the one seam (`seam.ts`).
+// the one seam (`seam.ts`) for a first machine, or is restored from the
+// person's synced passkey here (`AddPage.restore`, D11).
 
 import type { Reply } from "gruntas-protocol";
 import { connectWorker } from "../frame/worker.ts";
-import { unlockKey } from "../passkey/passkey";
+import { restorePasskey, unlockKey } from "../passkey/passkey";
 import { approvalSeedFromPasskey } from "../approval/approval.ts";
 import { Store } from "../worker/store";
 import { registryOrigin } from "../worker/registry.ts";
-import { BROWSER_KEY, remembered } from "../assistant/person.ts";
+import { BROWSER_KEY, remember, remembered } from "../assistant/person.ts";
 import { AddPage, ARM_MS, copy, readFragment, type View } from "./add.ts";
 import { unpaired } from "./seam.ts";
 
@@ -117,7 +118,18 @@ const claimedRoutes = (): string[] => {
   }
 };
 const claimed = { has: (route: string) => claimedRoutes().includes(route), add: (route: string) => sessionStorage.setItem(CLAIMED, JSON.stringify([...claimedRoutes(), route].slice(-8))) };
-const page = new AddPage({ call, api: registryOrigin(), userId: person?.userId ?? null, account: person?.account ?? null, claimed, stepUp, show, clearFragment: () => history.replaceState(null, "", location.pathname + location.search) });
+const page = new AddPage({
+  call,
+  api: registryOrigin(),
+  userId: person?.userId ?? null,
+  account: person?.account ?? null,
+  claimed,
+  stepUp,
+  restorePasskey,
+  remember: (p) => remember({ userId: p.userId, fingerprint: null, account: p.account }, localStorage, BROWSER_KEY),
+  show,
+  clearFragment: () => history.replaceState(null, "", location.pathname + location.search),
+});
 
 addButton.addEventListener("click", () => void page.add());
 cancelButton.addEventListener("click", () => page.cancel());
@@ -132,11 +144,10 @@ unlockButton.addEventListener("click", async () => {
     unlockButton.disabled = false;
   }
 });
-for (const [button, way] of [[firstButton, "firstMachine"], [restoreButton, "restore"]] as const) {
-  button.addEventListener("click", async () => {
-    const fragment = readFragment(location.hash);
-    if (fragment) message.textContent = await unpaired[way]({ fragment });
-  });
-}
+firstButton.addEventListener("click", async () => {
+  const fragment = readFragment(location.hash);
+  if (fragment) message.textContent = await unpaired.firstMachine({ fragment });
+});
+restoreButton.addEventListener("click", () => void page.restore(location.hash));
 
 void page.open(location.hash).catch(() => show({ kind: "failed", why: "Something went wrong. Open the link again." }));

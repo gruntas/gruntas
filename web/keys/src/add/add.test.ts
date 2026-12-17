@@ -54,6 +54,11 @@ class Module {
   adoptDeviceList(): State {
     return this.state();
   }
+  adopted: unknown[] = [];
+  adoptKeyGeneration(wraps: unknown): State {
+    this.adopted.push(wraps);
+    return this.state();
+  }
   signRequest(method: string, target: string): SignedRequest {
     return { method, target, body: null, headers: { "X-Krowk-Device": ME, "X-Krowk-Timestamp": "1", "X-Krowk-Signature": "00", "X-Krowk-Signature-Version": "2" } } as SignedRequest;
   }
@@ -87,7 +92,19 @@ interface Sent {
 }
 
 /** A page with the real gate in front of the module double, a fake passkey, a registry that answers, and every request captured. */
-function world(o: { status?: Partial<Status>; link?: Record<string, unknown> | number; claim?: number | string; userId?: string | null; account?: string | null; devices?: number[]; commands?: number; claimed?: Set<string>; keys?: number | { sealed: string; revision: number }; holdsKey?: boolean; keysPut?: number } = {}) {
+/** A restore's fakes (D11): the blob the registry serves (hex, or a status), and what the worker's open and finish refuse with. */
+interface RestoreWorld {
+  blob?: string | number;
+  open?: string;
+  finish?: string;
+  /** The restored keys are a user key generation behind the list. */
+  behind?: boolean;
+}
+const CREDENTIAL = new Uint8Array(16).fill(0xab);
+const CREDENTIAL_NAME = "q6urq6urq6urq6urq6urqw";
+const BLOB = "01" + "5e".repeat(80);
+
+function world(o: { restore?: RestoreWorld; status?: Partial<Status>; link?: Record<string, unknown> | number; claim?: number | string; userId?: string | null; account?: string | null; devices?: number[]; commands?: number; claimed?: Set<string>; keys?: number | { sealed: string; revision: number }; holdsKey?: boolean; keysPut?: number } = {}) {
   const module = new Module();
   module.holdsKey = o.holdsKey ?? false;
   let now = NOW;
@@ -97,12 +114,21 @@ function world(o: { status?: Partial<Status>; link?: Record<string, unknown> | n
   let cleared = 0;
   let passkeys = 0;
   const seeds: Uint8Array[] = [];
-  const status: Status = { locked: false, paired: true, unlockedUntil: NOW + 1, state: null, ...o.status };
+  let status: Status = { locked: false, paired: true, unlockedUntil: NOW + 1, state: null, ...o.status };
+  let restorePrompts = 0;
+  const restoreSeeds: Uint8Array[] = [];
+  const restoreCalls: { op: string; fields: Record<string, unknown> }[] = [];
+  const remembered: { userId: string; account: string | null }[] = [];
   const respond = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
   const fetcher = (async (url: string, init: RequestInit) => {
     const s: Sent = { url, method: String(init.method), headers: { ...(init.headers as Record<string, string>) }, body: (init.body as string | undefined) ?? null, referrerPolicy: init.referrerPolicy };
     sent.push(s);
     const path = url.slice(API.length);
+    if (path === `/v1/browser_blobs/${CREDENTIAL_NAME}`) {
+      const b = o.restore?.blob ?? BLOB;
+      return typeof b === "number" ? respond(b, { error: { code: "not_found" } }) : respond(200, { browser_blob: { credential_id: CREDENTIAL_NAME, sealed: b, updated_at: "2026-12-16T09:00:00Z" } });
+    }
+    if (path === `/v1/users/${USER}/devices/${ME}/key`) return respond(200, { generations: [{ generation: 1, key_id: "00", wrapped_previous: null }, { generation: 2, key_id: "01", wrapped_previous: "aa" }], wraps: [{ generation: 1, wrapped_key: "b1" }, { generation: 2, wrapped_key: "b2" }] });
     if (path === `/v1/pairing_links/${ROUTE}`) {
       if (typeof o.link === "number") return respond(o.link, { error: { code: o.link === 410 ? "expired" : o.link === 404 ? "not_found" : "internal" } });
       return respond(200, { pairing_link: { route: ROUTE, state: "open", name: "studio-mac", os: "macOS", created_at: "2026-12-16T10:00:00Z", expires_at: "2026-12-16T10:10:00Z", ...o.link } });
@@ -129,6 +155,19 @@ function world(o: { status?: Partial<Status>; link?: Record<string, unknown> | n
   }) as unknown as typeof fetch;
   const call = async <T>(op: string, fields: Record<string, unknown> = {}, transfer: Transferable[] = []): Promise<T> => {
     if (op === "status") return status as T;
+    // The worker's restore (worker.ts, keys.ts): the module's rules are crates/gruntas-wasm's to test.
+    if (op === "addRestoreOpen" || op === "addRestoreFinish") {
+      const cloned = structuredClone(fields, { transfer });
+      restoreCalls.push({ op, fields: cloned });
+      if (op === "addRestoreOpen") {
+        if (o.restore?.open) throw new Error(o.restore.open);
+        return { userId: USER, account: "ada@example.com" } as T;
+      }
+      if (o.restore?.finish) throw new Error(o.restore.finish);
+      status = { locked: false, paired: true, unlockedUntil: NOW + 1, state: null };
+      const state = module.state();
+      return (o.restore?.behind ? { ...state, heldGeneration: 1, listGeneration: 2 } : state) as T;
+    }
     // What crosses to the worker is cloned, as postMessage clones it, and what is transferred is detached here.
     return (await gate.answer(structuredClone({ ...fields, op }, { transfer }))) as T;
   };
@@ -144,12 +183,19 @@ function world(o: { status?: Partial<Status>; link?: Record<string, unknown> | n
       seeds.push(s);
       return s;
     },
+    restorePasskey: async () => {
+      restorePrompts++;
+      const seed = new Uint8Array(32).fill(7);
+      restoreSeeds.push(seed);
+      return { credentialId: CREDENTIAL.slice(), key: {} as CryptoKey, seed };
+    },
+    remember: (p) => void remembered.push(p),
     clearFragment: () => void cleared++,
     show: (v) => void views.push(v),
     fetch: fetcher,
     now: () => now,
   });
-  return { page, module, sent, views, seeds, last: () => views.at(-1)!, cleared: () => cleared, passkeys: () => passkeys, tick: (ms: number) => void (now += ms) };
+  return { page, module, sent, views, seeds, restorePrompts: () => restorePrompts, restoreSeeds, restoreCalls, remembered, last: () => views.at(-1)!, cleared: () => cleared, passkeys: () => passkeys, tick: (ms: number) => void (now += ms) };
 }
 
 test("B06: with a fake passkey, /add shows the request, signs and seals the act, and shows Done", async () => {
@@ -346,18 +392,15 @@ test("B06: the gate signs only the add link's read and claim, the device list an
   for (const bad of [{ code: "ab3dk7p1" }, { keyHash: "6bfc2d4420fbe029" + "00".repeat(24) }, { route: "x" }, { userId: "../u" }]) await assert.rejects(gate.answer({ ...fields, ...bad, seed: new Uint8Array(32) }), JSON.stringify(bad));
 });
 
-test("an unpaired browser reaches the seam, and both stubs say so in one line", async () => {
+test("an unpaired browser is offered the seam and the restore, and the seam's stub says so in one line", async () => {
   const w = world({ status: { paired: false, locked: true } });
   await w.page.open(HASH);
   assert.deepEqual(w.last(), { kind: "unpaired" });
   assert.equal(w.sent.length, 0);
   const fragment = readFragment(HASH)!;
-  for (const way of ["firstMachine", "restore"] as const) {
-    const line = await unpaired[way]({ fragment });
-    assert.ok(line.length > 0 && line.length <= 120 && !line.includes("\n") && !line.includes("—"), line);
-  }
-  assert.match(await unpaired.firstMachine({ fragment }), /first machine/);
-  assert.match(await unpaired.restore({ fragment }), /passkey/);
+  const line = await unpaired.firstMachine({ fragment });
+  assert.ok(line.length > 0 && line.length <= 120 && !line.includes("\n") && !line.includes("—"), line);
+  assert.match(line, /first machine/);
   // Locked, it asks for the passkey; paired but with no account kept, it says so; neither fetches.
   for (const [o, kind] of [[{ status: { locked: true } }, "locked"], [{ userId: null }, "no-account"]] as const) {
     const x = world(o);
@@ -551,4 +594,91 @@ test("B06 (D9): the first add publishes this browser's approval key, from the sa
     assert.ok(!x.sent.some((r) => r.url.endsWith("/claim") || r.url.endsWith("/commands")), "nothing claimed or sent");
     assert.ok(x.seeds.every(wiped), "the seed wiped");
   }
+});
+
+// ------------------------------------------------------------------- B09
+
+test("B09: restore and approve with exactly one passkey prompt", async () => {
+  const w = world({ status: { paired: false, locked: true }, userId: null, account: null });
+  await w.page.open(HASH);
+  assert.deepEqual(w.last(), { kind: "unpaired" });
+  await w.page.restore(HASH);
+  // The order D11 names: prompt, restore, fetch the request, show it.
+  const kinds = w.views.map((v) => v.kind);
+  assert.deepEqual(kinds.slice(kinds.indexOf("restoring")), ["restoring", "opening", "request"]);
+  assert.deepEqual(w.last(), { kind: "request", name: "studio-mac", os: "macOS", askedSeconds: 30, account: "ada@example.com" });
+  // The blob read keyless by the prompt's credential id; the list read as the restored browser; then the request.
+  const reads = w.sent.map((s) => `${s.method} ${s.url.slice(API.length)}`);
+  assert.deepEqual(reads, [`GET /v1/browser_blobs/${CREDENTIAL_NAME}`, `GET /v1/users/${USER}/devices`, `GET /v1/pairing_links/${ROUTE}`]);
+  assert.deepEqual(w.sent[0]!.headers, {}, "the blob's read carries no key and no signature");
+  assert.equal(w.sent[1]!.headers["X-Krowk-Device"], ME);
+  // The worker had the credential id, the seed and the blob's bytes; the list's entries finished it.
+  assert.deepEqual(w.restoreCalls.map((c) => c.op), ["addRestoreOpen", "addRestoreFinish"]);
+  const opened = w.restoreCalls[0]!.fields;
+  assert.deepEqual([...(opened.credentialId as Uint8Array)], [...CREDENTIAL]);
+  assert.deepEqual([...(opened.seed as Uint8Array)], new Array(32).fill(7));
+  assert.equal((opened.sealed as Uint8Array).length, BLOB.length / 2);
+  assert.deepEqual(w.remembered, [{ userId: USER, account: "ada@example.com" }], "who this browser is, kept for the next visit");
+  // The armed click signs with the seed the prompt gave: no second passkey.
+  w.tick(ARM_MS);
+  await w.page.add();
+  assert.deepEqual(w.last(), { kind: "done", name: "studio-mac" });
+  assert.equal(w.restorePrompts() + w.passkeys(), 1, "exactly one passkey prompt");
+  assert.deepEqual(w.module.approved[0]!.seed, new Array(32).fill(7));
+  assert.deepEqual(w.module.published[0]!.seed, new Array(32).fill(7), "and it publishes that approval key, as a first add does");
+  assert.deepEqual(w.module.sealed.map((x) => x.to), [HOST, LAPTOP]);
+  assert.ok(w.restoreSeeds.every(wiped), "the seed is wiped once used");
+});
+
+test("B09: a restored browser a user key generation behind takes up its wrap before the request", async () => {
+  const w = world({ status: { paired: false, locked: true }, userId: null, restore: { behind: true } });
+  await w.page.restore(HASH);
+  assert.equal(w.last().kind, "request");
+  assert.ok(w.sent.some((s) => s.url === `${API}/v1/users/${USER}/devices/${ME}/key` && s.headers["X-Krowk-Device"] === ME));
+  assert.deepEqual(w.module.adopted, [{ generation: 2, wrappedKey: "b2", links: ["aa"] }]);
+});
+
+test("B09: a rolled-back list is refused", async () => {
+  const w = world({ status: { paired: false, locked: true }, userId: null, restore: { finish: "device_list_refused: the machine list ends at entry 3, older than entry 4 this machine last verified" } });
+  await w.page.restore(HASH);
+  assert.deepEqual(w.last(), { kind: "failed", why: "Your devices list didn't match what this passkey's browser last saw, so nothing was restored. Try again." });
+  assert.ok(!w.sent.some((s) => s.url.includes("pairing_links")), "no request is fetched");
+  assert.deepEqual(w.remembered, []);
+  assert.ok(w.restoreSeeds.every(wiped), "the seed is wiped");
+  // Nothing armed: the Add button does nothing.
+  w.tick(ARM_MS);
+  await w.page.add();
+  assert.equal(w.module.approved.length, 0);
+});
+
+test("B09: a removed browser's blob restores nothing", async () => {
+  const w = world({ status: { paired: false, locked: true }, userId: null, restore: { finish: "device_removed: the browser this passkey restores is no longer on the device list" } });
+  await w.page.restore(HASH);
+  assert.match(copy(w.last()).message, /^The browser this passkey restores was removed from your devices, so nothing was restored\./);
+  assert.ok(!w.sent.some((s) => s.url.includes("pairing_links")));
+  assert.deepEqual(w.remembered, []);
+});
+
+test("B09 (B11's hostile cases): a forged, swapped or withheld blob restores nothing and opens no request", async () => {
+  for (const [restore, why] of [
+    [{ blob: 404 }, /^This passkey has no browser to restore\./],
+    [{ blob: 503 }, /^This browser wasn't restored\./],
+    [{ blob: "not hex" }, /^This browser wasn't restored\./],
+    [{ open: "the restore blob does not open with this passkey: it is another's, or it was changed" }, /^This browser wasn't restored\./],
+  ] as const) {
+    const w = world({ status: { paired: false, locked: true }, userId: null, restore });
+    await w.page.restore(HASH);
+    assert.match(copy(w.last()).message, why, JSON.stringify(restore));
+    assert.ok(!w.sent.some((s) => s.url.includes("pairing_links")), "no request is fetched");
+    assert.ok(!w.restoreCalls.some((c) => c.op === "addRestoreFinish"), "nothing is kept");
+    assert.ok(w.restoreSeeds.every(wiped));
+    assert.ok(!JSON.stringify(w.views).includes("blob does not open"), "never the worker's words");
+  }
+  // A prompt that ends without a passkey restores nothing and reads nothing.
+  const w = world({ status: { paired: false, locked: true }, userId: null });
+  const page = w.page as unknown as { d: { restorePasskey: () => Promise<never> } };
+  page.d.restorePasskey = async () => Promise.reject(new Error("NotAllowedError"));
+  await w.page.restore(HASH);
+  assert.match(copy(w.last()).message, /passkey didn't finish/);
+  assert.equal(w.sent.length, 0);
 });
