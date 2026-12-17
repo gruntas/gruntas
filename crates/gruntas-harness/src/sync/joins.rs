@@ -89,10 +89,15 @@ pub fn link_toast(name: &str, client: &str, machine: &str) -> String {
     format!("! {name} joined · approved in {client} on {machine}\n→ Not you? Remove it:\n    gruntas machines remove {}", shell_word(name))
 }
 
-/// A name as a command takes it: quoted when it has a space or a quote,
-/// or starts with `-`, which a notifier or a shell would read otherwise.
+/// A name as one shell word: as it is when every character is plain, else
+/// single-quoted with its own quotes escaped, so a name the new machine
+/// chose never runs as a command when the line is pasted. The command
+/// line's rule (`machines_view::shell_word`), which this crate cannot reach.
 fn shell_word(name: &str) -> String {
-    if name.starts_with('-') || name.chars().any(|c| c.is_whitespace() || c == '\'' || c == '"') { format!("'{}'", name.replace('\'', "")) } else { name.to_string() }
+    if !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || "._:/@+=-".contains(c)) && !name.starts_with('-') {
+        return name.to_string();
+    }
+    format!("'{}'", name.replace('\'', "'\\''"))
 }
 
 /// The line for the device `d`, as its announcement, signed by `signer`,
@@ -103,8 +108,10 @@ fn line_for(d: &Device, added: Option<&(MachineAdded, DeviceId)>, chain: &Chain)
     if let Some((a, signer)) = added
         && let (How::Link, By::Browser { device }) = (a.how, &a.by)
     {
-        let named = |id: &str| chain.devices().iter().find(|x| x.id().to_string() == *id).map(|x| super::introduce::printable(&x.name));
-        if let (Some(client), Some(machine)) = (named(device), named(&signer.to_string())) {
+        // The client named must be a browser, and the machine a machine: a
+        // listed machine cannot word a toast that blames another kind.
+        let named = |id: &str, kind: Kind| chain.devices().iter().find(|x| x.id().to_string() == *id && x.kind == kind).map(|x| super::introduce::printable(&x.name));
+        if let (Some(client), Some(machine)) = (named(device, Kind::Browser), named(&signer.to_string(), Kind::Device)) {
             return link_toast(&name, &client, &machine);
         }
     }
@@ -316,5 +323,15 @@ mod tests {
         let agent = By::Agent { harness: "claude".into(), session: "ab-1\u{202e}; rm".into() };
         assert_eq!(line("studio", Some(&a(How::Ssh, agent))), "studio joined (ssh, by Claude Code in session ab-1rm). Not you? gruntas machines remove studio");
         assert!(line("-x", None).starts_with("'-x' joined"));
+    }
+
+    #[test]
+    fn a_hostile_name_stays_one_word_in_the_toast() {
+        let removal = |name| link_toast(name, "Safari", "laptop").lines().last().unwrap().trim().to_string();
+        assert_eq!(removal("studio-2"), "gruntas machines remove studio-2");
+        assert_eq!(removal("a b"), "gruntas machines remove 'a b'");
+        assert_eq!(removal("x$(reboot)"), "gruntas machines remove 'x$(reboot)'");
+        assert_eq!(removal("x;reboot"), "gruntas machines remove 'x;reboot'");
+        assert_eq!(removal("it's"), "gruntas machines remove 'it'\\''s'");
     }
 }

@@ -595,6 +595,8 @@ pub struct Taken {
     pub approver: Listed,
     pub code: PairingCode,
     pub expect: Expected,
+    /// The rule again, before the user key goes out.
+    pub recheck: Recheck,
 }
 
 impl Opened {
@@ -613,7 +615,27 @@ impl Opened {
     pub fn accept(self, m: &Machine<'_>, seen: &mut Seen) -> Result<Taken, Refusal> {
         let Order { act, approval, code } = self.order;
         let approver = accept(m, seen, &self.from, &act, &approval)?;
-        Ok(Taken { approver, code, expect: Expected { key_hash: act.key_hash, name: act.name, os: act.os } })
+        let recheck = Recheck { from: self.from, act: act.clone(), approval };
+        Ok(Taken { approver, code, expect: Expected { key_hash: act.key_hash, name: act.name, os: act.os }, recheck })
+    }
+}
+
+/// A taken order, to be judged again by D9's rule just before B is sent
+/// the user key: the pairing's waits can outlast the act, the approving
+/// browser's place on the list, or remote control and lock mode as the
+/// person left them.
+#[derive(Debug, Clone)]
+pub struct Recheck {
+    from: DeviceId,
+    act: AddMachine,
+    approval: Approval,
+}
+
+impl Recheck {
+    /// The rule again, against `m` as it is now. The request is already in
+    /// this machine's `Seen`, which is not asked again.
+    pub fn again(&self, m: &Machine<'_>) -> Result<(), Refusal> {
+        accept(m, &mut Seen::default(), &self.from, &self.act, &self.approval).map(|_| ())
     }
 }
 

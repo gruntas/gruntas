@@ -42,7 +42,7 @@
 use super::introduce::{a_step, now, post_add, sign_on, Introductions, Introducer, Stopped};
 use super::records::Registry;
 use gruntas_api::sync::{DeliveredCommand, PairingStep};
-use gruntas_client::add_machine::{AddMachine, Claim, Locks, Machine, Order, Pins, Record, Refusal, Seen};
+use gruntas_client::add_machine::{AddMachine, Claim, Locks, Machine, Order, Pins, Recheck, Record, Refusal, Seen};
 use gruntas_client::approval::ApprovalKeys;
 use gruntas_client::assistant::{open_record, seal_record, Fetched, OpenRecord, PutError, RecordKind, RecordStore};
 use gruntas_client::device_chain::{Chain, Kind};
@@ -88,6 +88,10 @@ pub struct Kept {
     pub approval_keys: u64,
     #[serde(default)]
     pub record: Record,
+    /// The highest revision of the approver pins record read: one served
+    /// older is a rollback, and the add waits.
+    #[serde(default)]
+    pub record_revision: u64,
 }
 
 impl Kept {
@@ -96,7 +100,7 @@ impl Kept {
     /// without the requests already taken.
     pub fn read(home: &Path) -> Result<Kept, String> {
         match std::fs::read(home.join(FILE)) {
-            Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("{FILE} does not read ({e}), so no add by link is taken here until it is removed")),
+            Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("{FILE} does not read ({e}), so no add by link is taken here. It holds the approvals already used and whether lock mode is on: removing it forgets both")),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Kept::default()),
             Err(e) => Err(format!("{FILE} could not be read: {e}")),
         }
@@ -229,38 +233,29 @@ impl Introductions {
             Ok(p) => p,
             Err(e) => return Outcome::Retry(super::announce::words(&e)),
         };
-        let mut kept = match Kept::read(&at.home) {
-            Ok(k) => k,
-            Err(e) => return Outcome::Failed(e),
-        };
-        let keys = match approval_keys(&i, &person, &mut kept) {
-            Ok(k) => k,
-            Err(e) => return Outcome::Retry(e),
-        };
-        match read_record(&i.api, &person, &i.keys) {
-            Ok(r) => {
-                kept.record.merge(&r.verified(&person, &i.chain));
-            }
-            Err(e) => return Outcome::Retry(e),
-        }
-        let record = kept.record.verified(&person, &i.chain);
-        kept.locks.take(&person, &i.chain, &record.locks);
-        let terminal = super::remote::pins(&at.sessions);
-        let m = Machine { person: &person, chain: &i.chain, keys: &keys, pins: Pins { signed: &record.pins, terminal: &terminal }, remote: super::remote::level(&at.sessions), locked: kept.locks.on(), now: jiff::Timestamp::now() };
         let act = opened.act().clone();
-        let judged = opened.accept(&m, &mut kept.seen);
-        // Written whatever came of it, so lock mode taken outlives a
-        // restart; and before anything is sent when it was taken.
-        let written = kept.write(&at.home);
+        // Written whatever came of it, so lock mode and the floors taken
+        // outlive a restart; and before anything is sent when it was taken.
+        let (judged, written) = match judge(&i, &person, at, |m, seen| opened.accept(m, seen)) {
+            Ok(j) => j,
+            Err(e) => return Outcome::Retry(e),
+        };
         let taken = match judged {
             Ok(t) => t,
-            Err(r) => return Outcome::Refused(r),
+            Err(r) => {
+                if let Err(e) = written {
+                    eprintln!("gruntas: {e}");
+                }
+                return Outcome::Refused(r);
+            }
         };
         if let Err(e) = written {
             return Outcome::Failed(e);
         }
-        if !self.claimed(&i, &act) {
-            return Outcome::Elsewhere;
+        match self.claimed(&i, &act) {
+            Ok(true) => {}
+            Ok(false) => return Outcome::Elsewhere,
+            Err(e) => return Outcome::Failed(e),
         }
         let link = match i.api.pairing_link(&act.request) {
             Ok(l) => l,
@@ -274,7 +269,8 @@ impl Introductions {
             Ok(a) => a,
             Err(e) => return Outcome::Failed(e.0),
         };
-        let sealed = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.pair(&i, &pairing.id, a))).unwrap_or_else(|_| Err(Stopped::Quiet("the pairing panicked".into()))) {
+        let paired = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.pair(&i, &pairing.id, a, |i: &Introducer| recheck(i, &person, at, &taken.recheck)))).unwrap_or_else(|_| Err(Stopped::Quiet("the pairing panicked".into())));
+        let (sealed, i) = match paired {
             Ok(s) => s,
             Err(Stopped::Quiet(why) | Stopped::Said(why)) => {
                 let _ = i.api.end_pairing();
@@ -311,18 +307,13 @@ impl Introductions {
     }
 
     /// Whether the claim the registry keeps for `act` is this machine's own,
-    /// once this machine's is sent.
-    fn claimed(&self, i: &Introducer, act: &AddMachine) -> bool {
-        let Ok(claim) = Claim::new(act, &i.device, &i.signing) else { return false };
-        let Ok(json) = serde_json::to_value(&claim) else { return false };
-        let kept = match i.api.claim_add_link(&act.request, &json) {
-            Ok(l) => l.machine_claim,
-            Err(e) => {
-                eprintln!("gruntas: an add by link could not be claimed here: {}", super::announce::words(&e));
-                return false;
-            }
-        };
-        kept.and_then(|v| serde_json::from_value::<Claim>(v).ok()).is_some_and(|c| c.is_mine(act, &i.device, &i.chain))
+    /// once this machine's is sent; an error when that could not be told,
+    /// so it is not taken for another machine's add.
+    fn claimed(&self, i: &Introducer, act: &AddMachine) -> Result<bool, String> {
+        let claim = Claim::new(act, &i.device, &i.signing).map_err(|e| format!("the claim could not be signed: {e:?}"))?;
+        let json = serde_json::to_value(&claim).map_err(|e| e.to_string())?;
+        let kept = i.api.claim_add_link(&act.request, &json).map_err(|e| format!("the add could not be claimed: {}", super::announce::words(&e)))?.machine_claim;
+        Ok(kept.and_then(|v| serde_json::from_value::<Claim>(v).ok()).is_some_and(|c| c.is_mine(act, &i.device, &i.chain)))
     }
 
     /// The pairing for the request opened, waiting while another pairing
@@ -339,8 +330,9 @@ impl Introductions {
     }
 
     /// From B's hello to the reply: B's confirmation checked against the
-    /// act (`PairA::with_code`), then B signed on.
-    fn pair(&self, i: &Introducer, id: &str, a: PairA) -> Result<super::introduce::Sealed, Stopped> {
+    /// act (`PairA::with_code`), the add judged again on the list as it is
+    /// then (`recheck`), and B signed on to that list, which is returned.
+    fn pair(&self, i: &Introducer, id: &str, a: PairA, recheck: impl Fn(&Introducer) -> Result<(), String>) -> Result<(super::introduce::Sealed, Introducer), Stopped> {
         let quiet = |why: String| Stopped::Quiet(why);
         let hello = self.wait_for(&i.api, id, Field::JoinerMessage).map_err(quiet)?;
         let (await_confirm, spake) = a.receive_hello(&hello).map_err(|_| quiet("the new machine's hello did not read; nothing was added".into()))?;
@@ -349,7 +341,55 @@ impl Introductions {
         // A wrong code, or keys, a name or an OS other than the approved
         // ones, fail here: nothing is added.
         let confirmed = await_confirm.receive_confirm(&confirmation).map_err(|_| quiet("the machine that answered is not the one approved; nothing was added".into()))?;
-        sign_on(i, id, confirmed)
+        // The waits can outlast the act, the browser's place on the list,
+        // or the person's settings: judged again, on the list as it is now,
+        // before the user key goes out.
+        let now = (self.build)().map_err(|(code, message)| quiet(format!("the add could not be judged again ({message}, {code}); nothing was added")))?;
+        recheck(&now).map_err(|why| quiet(format!("{why}; nothing was added")))?;
+        sign_on(&now, id, confirmed).map(|s| (s, now))
+    }
+}
+
+/// D9's rule run by `f` on this machine as it is now: the approval keys
+/// held to the highest revision taken, the approver pins to the highest
+/// revision read, lock records taken into lock mode. What changed is
+/// written whatever `f` decided, and how that went is returned with it.
+/// An error is an add that cannot be judged yet.
+fn judge<R>(i: &Introducer, person: &str, at: &Adding, f: impl FnOnce(&Machine<'_>, &mut Seen) -> R) -> Result<(R, Result<(), String>), String> {
+    let mut kept = Kept::read(&at.home)?;
+    let read = approval_keys(i, person, &mut kept).and_then(|keys| {
+        let (stored, revision) = read_stored(&i.api, person, &i.keys)?;
+        if revision < kept.record_revision {
+            return Err(format!("the approver pins the registry serves (revision {revision}) are older than the ones read here (revision {})", kept.record_revision));
+        }
+        kept.record_revision = revision;
+        kept.record.merge(&stored.verified(person, &i.chain));
+        Ok(keys)
+    });
+    let keys = match read {
+        Ok(k) => k,
+        Err(e) => {
+            // A floor raised before the error still holds.
+            if let Err(w) = kept.write(&at.home) {
+                eprintln!("gruntas: {w}");
+            }
+            return Err(e);
+        }
+    };
+    let record = kept.record.verified(person, &i.chain);
+    kept.locks.take(person, &i.chain, &record.locks);
+    let terminal = super::remote::pins(&at.sessions);
+    let m = Machine { person, chain: &i.chain, keys: &keys, pins: Pins { signed: &record.pins, terminal: &terminal }, remote: super::remote::level(&at.sessions), locked: kept.locks.on(), now: jiff::Timestamp::now() };
+    let decided = f(&m, &mut kept.seen);
+    Ok((decided, kept.write(&at.home)))
+}
+
+/// A taken add judged again (`Recheck`) on `i`, this machine as it is now.
+fn recheck(i: &Introducer, person: &str, at: &Adding, r: &Recheck) -> Result<(), String> {
+    match judge(i, person, at, |m, _| r.again(m))? {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(refused), _) => Err(format!("it is no longer allowed here: {refused}")),
+        (Ok(()), Err(e)) => Err(e),
     }
 }
 
@@ -423,8 +463,9 @@ pub fn publish(w: &Writer<'_>, add: &Record) -> Result<(), String> {
         if !record.merge(add) && record == stored {
             return Ok(());
         }
-        let sealed = seal_record(&record, w.person, revision + 1, &w.device, w.signing, w.keys, w.chain.generation()).map_err(|e| e.to_string())?;
-        match Registry(w.api).put(RecordKind::ApproverPins, &sealed, revision + 1, revision) {
+        let next = revision.checked_add(1).ok_or("the approver pins are at a revision that cannot be raised")?;
+        let sealed = seal_record(&record, w.person, next, &w.device, w.signing, w.keys, w.chain.generation()).map_err(|e| e.to_string())?;
+        match Registry(w.api).put(RecordKind::ApproverPins, &sealed, next, revision) {
             Ok(_) => return Ok(()),
             Err(PutError::Conflict { .. }) => continue,
             Err(PutError::Refused(e)) => return Err(format!("the approver pins could not be written: {}", e.message)),
