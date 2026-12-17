@@ -701,8 +701,10 @@ impl Locks {
 
     /// Takes every record in `read` that a machine on `chain` now signed
     /// for `person`: locks first, then unlocks, each lift held to the lock
-    /// taken, so no record lifts a lock before it exists. What it took
-    /// before stays, whoever is listed now.
+    /// taken, so no record lifts a lock before it exists. Pass every record
+    /// read each time, not only new ones: an unlock read before its lock
+    /// lifts it only when both come together. What it took before stays,
+    /// whoever is listed now.
     pub fn take(&mut self, person: &str, chain: &Chain, read: &[LockMode]) {
         let read: Vec<&LockMode> = read.iter().filter(|l| l.verifies(person, chain)).collect();
         for l in read.iter().filter(|l| l.on) {
@@ -710,7 +712,10 @@ impl Locks {
                 own.signed = own.signed.max(l.seq);
                 own.locked = own.locked.max(l.seq);
             }
-            for n in l.names.iter().filter(|n| n.machine != l.machine) {
+            // A carry counts only for a machine removed from the list: it
+            // never signs again, so no listed key can set the number a
+            // listed machine's next lock must pass.
+            for n in l.names.iter().filter(|n| n.machine != l.machine && machine(chain, &n.machine).is_none()) {
                 if let Some(h) = self.held(chain, &n.machine) {
                     h.locked = h.locked.max(n.seq);
                 }

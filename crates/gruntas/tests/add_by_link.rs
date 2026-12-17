@@ -164,7 +164,7 @@ fn b11_hostile_pins() {
 }
 
 #[test]
-#[ignore = "pending B11: lock mode survives a daemon restart (Locks kept on disk) and its signer's removal (Locks::carry on removal, also by a remover the registry withheld the lock from), a removed machine's records never count, a carry taken after its unlock re-locks once (fail-safe, the stated limit), and a machine never handed it is the stated limit"]
+#[ignore = "pending B11: lock mode survives a daemon restart (Locks kept on disk) and its signer's removal (Locks::carry on removal, also by a remover the registry withheld the lock from), a removed machine's records never count, a carry taken after its unlock re-locks once (fail-safe, the stated limit), take is fed every record read so delivery order can't hold a lock, a machine whose Locks file is lost and its records withheld is the stated limit, and a machine never handed it is the stated limit"]
 fn b11_hostile_lock_mode() {
     pending("B11")
 }

@@ -512,6 +512,12 @@ fn b01_a_hostile_listed_machine_cannot_defeat_lock_mode() {
     arch.take(PERSON, &w.chain, &[forge(true, 2, vec![Named { machine: w.arch.0.id().to_string(), seq: u64::MAX }]), forge(false, 3, every(u64::MAX))]);
     let again = arch.lock(PERSON, now(), &w.arch.0.id(), &w.arch.1, t()).unwrap();
     assert_eq!(again.seq, 2);
+    arch.take(PERSON, &w.chain, std::slice::from_ref(&again));
+    assert!(arch.on(), "a forged carry and lift of a listed machine leave its next lock standing");
+    let mut third = Locks::default();
+    third.take(PERSON, &w.chain, &[forge(true, 2, vec![Named { machine: w.arch.0.id().to_string(), seq: u64::MAX }]), forge(false, 3, every(u64::MAX))]);
+    third.take(PERSON, &w.chain, std::slice::from_ref(&again));
+    assert!(third.on(), "on another machine, too");
     // Names the list never held make no entry.
     let junk: Vec<_> = (0..20u8).map(|i| forge(true, 4 + u64::from(i), vec![Named { machine: DeviceId([i; 16]).to_string(), seq: 1 }])).collect();
     let mut fresh = Locks::default();
