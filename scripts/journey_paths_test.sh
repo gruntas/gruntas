@@ -28,6 +28,9 @@ expect true "install" scripts/install.sh
 expect true "upgrade" crates/gruntas/src/cli/upgrade/auto.rs
 expect true "upgrade: the policy" crates/gruntas-api/src/autoupgrade/policy.rs
 expect true "the journey itself" scripts/journey_run.sh
+expect true "the add link on the new machine" crates/gruntas/src/cli/add_link.rs
+expect true "the add link on the adding machine" crates/gruntas-harness/src/sync/add_link.rs
+expect true "the journey's browser" crates/gruntas/examples/journey_browser.rs
 expect true "one onboarding file among others" README.md web/package.json crates/gruntas/src/cli/doctor.rs
 expect false "docs only" README.md CHANGELOG.md docs/setup.md
 expect false "elsewhere in the CLI" crates/gruntas/src/cli/billing.rs

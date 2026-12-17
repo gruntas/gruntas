@@ -30,6 +30,13 @@ harness = ["sessions", "dep:gruntas-harness", "dep:gruntas-client", "dep:qrcodeg
 name = "browser_world"
 required-features = ["harness"]
 
+# The person's browser in the owner's run (scripts/journey_run.sh, the
+# onboarding-link spec's D19): paired as the first machine's approver, it
+# approves the new machine's add link once.
+[[example]]
+name = "journey_browser"
+required-features = ["harness"]
+
 # W1's seeded machine for the intuition test (R-BRD-10).
 [[example]]
 name = "board_fixture"

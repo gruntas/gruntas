@@ -124,7 +124,7 @@ jobs:
       # The journey's binaries carry 2099.1.1, so its staged release
       # (2099.1.2) is newer; the script stamps each copy itself.
       - name: Build gruntas, gruntas-mcp and the stand-in registry
-        run: GRUNTAS_VERSION=2099.1.1 cargo build --locked -p gruntas --features harness --bin gruntas --bin gruntas-mcp -p gruntas-devregistry --bin devregistry
+        run: GRUNTAS_VERSION=2099.1.1 cargo build --locked -p gruntas --features harness --bin gruntas --bin gruntas-mcp --example journey_browser -p gruntas-devregistry --bin devregistry
 
       - name: The owner's run
         run: JOURNEY_BIN="$PWD/target/debug" scripts/${{ matrix.script }}

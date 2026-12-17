@@ -94,7 +94,7 @@ B_RC=".bashrc .bash_profile .profile .zshenv"
 cleanup() {
   set +e
   for p in "${HARNESS_PID:-}" "${A_SERVER_PID:-}"; do [ -n "$p" ] && sudo kill "$p" 2>/dev/null; done
-  for p in "${REGISTRY_PID:-}" "${CLOCK_PID:-}" "${TAKE_PID:-}"; do [ -n "$p" ] && kill "$p" 2>/dev/null; done
+  for p in "${REGISTRY_PID:-}" "${CLOCK_PID:-}" "${TAKE_PID:-}" "${BROWSER_PID:-}"; do [ -n "$p" ] && kill "$p" 2>/dev/null; done
   for f in $B_RC; do [ -f "$WORK/rc$f" ] && mv "$WORK/rc$f" "$B_HOME/$f"; done
   for kv in $B_ENV; do launchctl unsetenv "${kv%%=*}"; done
 }

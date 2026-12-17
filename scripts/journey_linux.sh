@@ -109,6 +109,7 @@ cleanup() {
   set +e
   [ -n "${HARNESS_PID:-}" ] && sudo kill "$HARNESS_PID" 2>/dev/null
   [ -n "${REGISTRY_PID:-}" ] && kill "$REGISTRY_PID" 2>/dev/null
+  [ -n "${BROWSER_PID:-}" ] && kill "$BROWSER_PID" 2>/dev/null
   [ -n "${CLOCK_PID:-}" ] && kill "$CLOCK_PID" 2>/dev/null
   [ -n "${TAKE_PID:-}" ] && kill "$TAKE_PID" 2>/dev/null
   [ -f "$WORK/etc-environment" ] && sudo cp "$WORK/etc-environment" /etc/environment
