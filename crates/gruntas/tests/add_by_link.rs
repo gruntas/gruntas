@@ -104,7 +104,7 @@ fn b10_an_unattended_agent_gets_the_link() {
 }
 
 #[test]
-#[ignore = "pending B10: gruntas config set join code at a terminal turns lock mode on (Locks::lock) and back off (Locks::unlock); off a terminal it is refused; under it an approval is refused in one line; removing a machine carries its locks (Locks::carry)"]
+#[ignore = "pending B10: gruntas config set join code at a terminal turns lock mode on (Locks::lock) and back off (Locks::unlock); off a terminal it is refused; under it an approval is refused in one line; removing a machine carries its open locks (Locks::carry), also when the remover never saw them"]
 fn b10_lock_mode_is_set_at_a_terminal_and_refuses_approvals() {
     pending("B10")
 }
@@ -164,7 +164,7 @@ fn b11_hostile_pins() {
 }
 
 #[test]
-#[ignore = "pending B11: lock mode survives a daemon restart (Locks kept on disk) and its signer's removal (Locks::carry on removal), a removed machine's records never count, and a machine never handed it is the stated limit"]
+#[ignore = "pending B11: lock mode survives a daemon restart (Locks kept on disk) and its signer's removal (Locks::carry on removal, also by a remover the registry withheld the lock from), a removed machine's records never count, and a machine never handed it is the stated limit"]
 fn b11_hostile_lock_mode() {
     pending("B11")
 }

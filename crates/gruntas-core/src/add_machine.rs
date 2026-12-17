@@ -71,17 +71,18 @@
 //!
 //! **Lock mode** (`LockMode`, `Locks`). A record a machine signs with its
 //! device key, only from a person at a terminal (`AtTerminal`), that turns
-//! link approvals and passkey restore off on every machine. A lock is
-//! lifted only by an unlock that names it, by the hash of its message, so
-//! no clock decides it: a lock dated far ahead is lifted like any other. A
-//! machine counts a record signed by a machine on the list now, and keeps
-//! every record it took (`Locks::take`), so a lock it saw outlives its
-//! signer's removal, and one its signer signs once removed never counts.
-//! So a registry that withholds or replays records cannot turn a lock off
-//! on a machine that has seen it; a machine never handed it is not locked,
-//! which a withholding registry can choose. A machine that removes another
-//! signs again the locks it holds (`Locks::carry`), so a machine that never
-//! saw the removed machine's lock still reads it.
+//! link approvals and passkey restore off on every machine. Each machine
+//! numbers its locks, and an unlock lifts each machine's locks up to the
+//! number it names, so no clock decides it and a replayed record changes
+//! nothing. A machine counts a record signed by a machine on the list now,
+//! and keeps, per machine, the highest lock and the highest lift it took
+//! (`Locks::take`): bounded by the list, a lock it saw outlives its
+//! signer's removal, and a removed machine's later word never counts. A
+//! machine that removes another signs again its open locks (`Locks::carry`)
+//! for the machines that never saw them. So a registry that withholds or
+//! replays records cannot turn a lock off on a machine that has seen it; a
+//! machine never handed it is not locked, which a withholding registry can
+//! choose.
 
 use crate::approval::{self, framed, hash32, Approval, ApprovalKey, ApprovalKeys, Listed};
 use crate::device_chain::{Chain, Kind};
@@ -594,63 +595,66 @@ impl AtTerminal {
     }
 }
 
-/// Lock mode as a machine set it, signed by its device key: `on` turns link
-/// approvals and passkey restore off on every machine; an unlock (`on`
-/// false) lifts the locks it names.
+/// Lock mode as a machine set it, signed by its device key. A lock (`on`)
+/// is the machine's `seq`th, and names the locks it carries for a machine
+/// being removed; an unlock lifts, for each machine it names, its locks up
+/// to that number.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct LockMode {
     pub on: bool,
+    pub machine: String,
+    /// The signing machine's own count of the records it signed.
+    pub seq: u64,
     /// When it was set, for people to read: RFC 3339 in UTC. Nothing is
     /// ordered by it.
     pub at: String,
-    pub machine: String,
-    /// An unlock's: the hashes (`LockMode::hash`) of the locks it lifts.
+    /// A lock's: the locks it carries; an unlock's: the locks it lifts.
     #[serde(default)]
-    pub lifts: Vec<String>,
+    pub names: Vec<Named>,
     pub signature: String,
 }
 
-/// The most locks one unlock names, and the most records a machine keeps.
-pub const MAX_LOCKS: usize = 64;
+/// A machine's locks up to `seq`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Named {
+    pub machine: String,
+    pub seq: u64,
+}
 
-/// `LABEL_LOCK ‖ on (1) ‖ machine (16) ‖ at ‖ count (4) ‖ lifted (32 each) ‖
-/// person`, `at` length-prefixed.
-fn lock_message(person: &str, on: bool, machine: &DeviceId, at: &str, lifts: &[[u8; 32]]) -> Vec<u8> {
-    let mut m = LABEL_LOCK.to_vec();
-    m.push(u8::from(on));
-    m.extend_from_slice(&machine.0);
-    framed(&mut m, at.as_bytes());
-    m.extend_from_slice(&(lifts.len() as u32).to_be_bytes());
-    for h in lifts {
-        m.extend_from_slice(h);
-    }
-    m.extend_from_slice(person.as_bytes());
-    m
+/// The most machines one record names.
+pub const MAX_NAMED: usize = 256;
+
+fn id(hex: &str) -> Option<DeviceId> {
+    DeviceId::parse(hex).filter(|d| d.to_string() == hex)
 }
 
 impl LockMode {
-    fn lifted(&self) -> Option<Vec<[u8; 32]>> {
-        if self.lifts.len() > MAX_LOCKS || (self.on && !self.lifts.is_empty()) {
+    /// `LABEL_LOCK ‖ on (1) ‖ machine (16) ‖ seq (8) ‖ at ‖ count (4) ‖
+    /// (machine (16) ‖ seq (8))… ‖ person`, `at` length-prefixed. None for
+    /// a record that is not well formed.
+    fn message(&self, person: &str, machine: &DeviceId) -> Option<Vec<u8>> {
+        if self.names.len() > MAX_NAMED || self.seq == 0 {
             return None;
         }
-        self.lifts.iter().map(|h| hash32("", h).ok()).collect()
+        let mut m = LABEL_LOCK.to_vec();
+        m.push(u8::from(self.on));
+        m.extend_from_slice(&machine.0);
+        m.extend_from_slice(&self.seq.to_be_bytes());
+        framed(&mut m, self.at.as_bytes());
+        m.extend_from_slice(&(self.names.len() as u32).to_be_bytes());
+        for n in &self.names {
+            m.extend_from_slice(&id(&n.machine)?.0);
+            m.extend_from_slice(&n.seq.to_be_bytes());
+        }
+        m.extend_from_slice(person.as_bytes());
+        Some(m)
     }
 
-    fn message(&self, person: &str, machine: &DeviceId) -> Option<Vec<u8>> {
-        Some(lock_message(person, self.on, machine, &self.at, &self.lifted()?))
-    }
-
-    /// SHA-256 of its message, which an unlock names. None for one that is
-    /// not well formed.
-    pub fn hash(&self, person: &str) -> Option<String> {
-        let machine = DeviceId::parse(&self.machine).filter(|d| d.to_string() == self.machine)?;
-        Some(e2e::hex(&e2e::labelled_hash(&[], &self.message(person, &machine)?)))
-    }
-
-    fn sign(person: &str, on: bool, at: jiff::Timestamp, lifts: Vec<String>, machine: &DeviceId, signing: &SigningKey) -> Result<LockMode, String> {
-        let mut l = LockMode { on, at: at.to_string(), machine: machine.to_string(), lifts, signature: String::new() };
-        let m = l.message(person, machine).ok_or("an unlock names at most 64 locks")?;
+    fn sign(person: &str, on: bool, seq: u64, at: jiff::Timestamp, names: Vec<Named>, machine: &DeviceId, signing: &SigningKey) -> Result<LockMode, String> {
+        let mut l = LockMode { on, machine: machine.to_string(), seq, at: at.to_string(), names, signature: String::new() };
+        let m = l.message(person, machine).ok_or_else(|| format!("a lock record names at most {MAX_NAMED} machines"))?;
         l.signature = e2e::hex(&signing.sign_add_machine(&m).map_err(|e| e.0)?);
         Ok(l)
     }
@@ -661,55 +665,91 @@ impl LockMode {
     }
 }
 
-/// The lock records a machine took, kept across restarts: whether lock
-/// mode is on is whether one of its locks is named by none of its unlocks.
+/// What a machine took of lock mode, kept across restarts: per machine,
+/// the highest lock (`locked`) and the highest lift (`lifted`) it saw, and
+/// the highest record it signed itself. Lock mode is on while some
+/// machine's highest lock is above its lift.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Locks {
     #[serde(default)]
-    pub taken: Vec<LockMode>,
+    pub machines: Vec<Held>,
+}
+
+/// A machine's locks as another holds them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Held {
+    pub machine: String,
+    pub locked: u64,
+    pub lifted: u64,
+    /// The highest `seq` of a record it signed: the next is one more.
+    pub signed: u64,
 }
 
 impl Locks {
-    /// Takes every record in `read` that a machine on `chain` signed for
-    /// `person`. What it took before stays, whoever is listed now.
+    fn held(&mut self, machine: &str) -> &mut Held {
+        if let Some(i) = self.machines.iter().position(|h| h.machine == machine) {
+            return &mut self.machines[i];
+        }
+        self.machines.push(Held { machine: machine.into(), ..Held::default() });
+        self.machines.last_mut().expect("just pushed")
+    }
+
+    /// Takes every record in `read` that a machine on `chain` now signed
+    /// for `person`. What it took before stays, whoever is listed now.
     pub fn take(&mut self, person: &str, chain: &Chain, read: &[LockMode]) {
-        for l in read {
-            if self.taken.len() < MAX_LOCKS * 2 && !self.taken.contains(l) && l.verifies(person, chain) {
-                self.taken.push(l.clone());
+        for l in read.iter().filter(|l| l.verifies(person, chain)) {
+            let own = self.held(&l.machine);
+            own.signed = own.signed.max(l.seq);
+            if l.on {
+                own.locked = own.locked.max(l.seq);
+            }
+            for n in &l.names {
+                let h = self.held(&n.machine);
+                if l.on {
+                    h.locked = h.locked.max(n.seq);
+                } else {
+                    h.lifted = h.lifted.max(n.seq);
+                }
             }
         }
     }
 
-    fn open_locks<'a>(&'a self, person: &'a str) -> impl Iterator<Item = &'a LockMode> + 'a {
-        let lifted: Vec<&String> = self.taken.iter().filter(|l| !l.on).flat_map(|l| &l.lifts).collect();
-        self.taken.iter().filter(move |l| l.on && l.hash(person).is_none_or(|h| !lifted.contains(&&h)))
-    }
-
     /// Whether lock mode is on.
-    pub fn on(&self, person: &str) -> bool {
-        self.open_locks(person).next().is_some()
+    pub fn on(&self) -> bool {
+        self.machines.iter().any(|h| h.locked > h.lifted)
     }
 
-    /// Lock mode turned on by `machine`, from a terminal.
-    pub fn lock(person: &str, now: jiff::Timestamp, machine: &DeviceId, signing: &SigningKey, _person_at: AtTerminal) -> Result<LockMode, String> {
-        LockMode::sign(person, true, now, Vec::new(), machine, signing)
+    fn open(&self) -> Vec<Named> {
+        self.machines.iter().filter(|h| h.locked > h.lifted).map(|h| Named { machine: h.machine.clone(), seq: h.locked }).collect()
     }
 
-    /// Lock mode turned off by `machine`, from a terminal: an unlock naming
+    fn next(&self, machine: &DeviceId) -> u64 {
+        self.machines.iter().find(|h| h.machine == machine.to_string()).map_or(0, |h| h.signed.max(h.locked)) + 1
+    }
+
+    /// Lock mode turned on by `machine`, from a terminal. The caller takes
+    /// it (`take`) and publishes it.
+    pub fn lock(&self, person: &str, now: jiff::Timestamp, machine: &DeviceId, signing: &SigningKey, _person_at: AtTerminal) -> Result<LockMode, String> {
+        LockMode::sign(person, true, self.next(machine), now, Vec::new(), machine, signing)
+    }
+
+    /// Lock mode turned off by `machine`, from a terminal: an unlock of
     /// every lock this machine holds open.
     pub fn unlock(&self, person: &str, now: jiff::Timestamp, machine: &DeviceId, signing: &SigningKey, _person_at: AtTerminal) -> Result<LockMode, String> {
-        let lifts = self.open_locks(person).filter_map(|l| l.hash(person)).collect();
-        LockMode::sign(person, false, now, lifts, machine, signing)
+        LockMode::sign(person, false, self.next(machine), now, self.open(), machine, signing)
     }
 
-    /// The open locks signed by a machine being removed, signed again by
-    /// `machine`, which removes it: so a machine that never saw them reads
-    /// them from a machine still listed.
+    /// The open locks of `removed`, a machine being removed, signed again
+    /// by `machine`, which removes it: a machine that never saw them reads
+    /// them from a machine still listed, and an unlock of the removed
+    /// machine's locks lifts them there too.
     pub fn carry(&self, person: &str, removed: &DeviceId, now: jiff::Timestamp, machine: &DeviceId, signing: &SigningKey) -> Result<Option<LockMode>, String> {
         let removed = removed.to_string();
-        if !self.open_locks(person).any(|l| l.machine == removed) {
+        let carried: Vec<Named> = self.open().into_iter().filter(|n| n.machine == removed).collect();
+        if carried.is_empty() {
             return Ok(None);
         }
-        LockMode::sign(person, true, now, Vec::new(), machine, signing).map(Some)
+        LockMode::sign(person, true, self.next(machine), now, carried, machine, signing).map(Some)
     }
 }

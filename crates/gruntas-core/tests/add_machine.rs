@@ -7,7 +7,7 @@
 // Under `make wasm-test` these run in WebAssembly, against the core as the browser links it.
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen_test::wasm_bindgen_test as test;
-use gruntas_core::add_machine::{self, AddMachine, AtTerminal, Claim, Locks, Machine, Order, PinWitness, Pins, Refusal, RequestKind, Seen};
+use gruntas_core::add_machine::{self, AddMachine, AtTerminal, Claim, Held, Locks, Machine, Order, PinWitness, Pins, Refusal, RequestKind, Seen};
 use gruntas_core::approval::{self, publish, ApprovalKey, ApprovalKeys, Listed, Target};
 use gruntas_core::device_chain::{Chain, Change, Kind, Subject};
 use gruntas_core::e2e::{self, DeviceId, DeviceKey, SigningKey};
@@ -126,9 +126,9 @@ fn b01_the_act_matches_the_shared_vectors() {
     assert_eq!(serde_json::to_value(Claim::new(&act, &machine, &signing).unwrap()).unwrap(), v["claim"]);
     let listed = Listed { device: DeviceId([0xB2; 16]), name: "Chrome".into(), fingerprint: key.fingerprint() };
     assert_eq!(serde_json::to_value(add_machine::pin(PERSON, &machine, &signing, &listed, terminal()).unwrap()).unwrap(), v["pin"]);
-    let lock = Locks::lock(PERSON, "2026-12-17T09:00:00Z".parse().unwrap(), &machine, &signing, AtTerminal::confirm(true, true, false).unwrap()).unwrap();
+    let lock = Locks::default().lock(PERSON, "2026-12-17T09:00:00Z".parse().unwrap(), &machine, &signing, AtTerminal::confirm(true, true, false).unwrap()).unwrap();
     assert_eq!(serde_json::to_value(&lock).unwrap(), v["lock"]);
-    let held = Locks { taken: vec![lock] };
+    let held = Locks { machines: vec![Held { machine: machine.to_string(), locked: 1, lifted: 0, signed: 1 }] };
     let unlock = held.unlock(PERSON, "2026-12-17T09:05:00Z".parse().unwrap(), &machine, &signing, AtTerminal::confirm(true, true, false).unwrap()).unwrap();
     assert_eq!(serde_json::to_value(&unlock).unwrap(), v["unlock"]);
 }
@@ -400,9 +400,9 @@ fn b01_two_machines_with_valid_claims_add_once() {
 }
 
 /// D9: lock mode is set only with a person at a terminal, counts only
-/// signed by a machine on the list, and is lifted only by an unlock that
-/// names it; a registry that withholds, replays or future-dates records
-/// does not turn it off, nor does its signer leaving the list.
+/// signed by a machine on the list, and is lifted only by an unlock of
+/// that machine's locks up to its number; a registry that withholds,
+/// replays or future-dates records does not turn it off.
 #[test]
 fn b01_lock_mode_is_set_only_at_a_terminal() {
     for (stdin, stderr, ci) in [(false, true, false), (true, false, false), (true, true, true), (false, false, false)] {
@@ -411,70 +411,84 @@ fn b01_lock_mode_is_set_only_at_a_terminal() {
     let w = world();
     let t = || AtTerminal::confirm(true, true, false).unwrap();
     let time = |offset: i64| jiff::Timestamp::from_second(T as i64 + offset).unwrap();
-    let on = Locks::lock(PERSON, time(0), &w.arch.0.id(), &w.arch.1, t()).unwrap();
+    let mut arch = Locks::default();
+    let on = arch.lock(PERSON, time(0), &w.arch.0.id(), &w.arch.1, t()).unwrap();
     assert!(on.verifies(PERSON, &w.chain));
     assert!(!on.verifies("u_other", &w.chain));
-    let by_browser = Locks::lock(PERSON, time(0), &w.browser.0.id(), &w.browser.1, t()).unwrap();
+    let by_browser = Locks::default().lock(PERSON, time(0), &w.browser.0.id(), &w.browser.1, t()).unwrap();
     assert!(!by_browser.verifies(PERSON, &w.chain), "a browser never sets it");
     let mut flipped = on.clone();
     flipped.on = false;
     assert!(!flipped.verifies(PERSON, &w.chain), "a registry can't flip it");
+    arch.take(PERSON, &w.chain, std::slice::from_ref(&on));
 
-    let mut locks = Locks::default();
-    locks.take(PERSON, &w.chain, &[by_browser, flipped]);
-    assert!(!locks.on(PERSON));
-    locks.take(PERSON, &w.chain, std::slice::from_ref(&on));
-    assert!(locks.on(PERSON));
-    // An unlock made before this lock names nothing it lifts.
+    let mut studio = Locks::default();
+    studio.take(PERSON, &w.chain, &[by_browser, flipped]);
+    assert!(!studio.on());
+    // An unlock made before this lock lifts nothing of it, whichever comes first.
     let early = Locks::default().unlock(PERSON, time(-60), &w.studio.0.id(), &w.studio.1, t()).unwrap();
-    locks.take(PERSON, &w.chain, std::slice::from_ref(&early));
-    assert!(locks.on(PERSON), "an unlock that does not name it");
+    studio.take(PERSON, &w.chain, &[early, on.clone()]);
+    assert!(studio.on());
     // Withheld or replayed: what was taken stays.
-    locks.take(PERSON, &w.chain, &[]);
-    assert!(locks.on(PERSON));
-    // Unlocked at a terminal, by any listed machine holding it.
-    let off = locks.unlock(PERSON, time(60), &w.studio.0.id(), &w.studio.1, t()).unwrap();
-    locks.take(PERSON, &w.chain, std::slice::from_ref(&off));
-    assert!(!locks.on(PERSON));
-    // Locked again: a new lock, which the old unlock does not name.
-    let again = Locks::lock(PERSON, time(120), &w.arch.0.id(), &w.arch.1, t()).unwrap();
-    locks.take(PERSON, &w.chain, std::slice::from_ref(&again));
-    assert!(locks.on(PERSON));
+    studio.take(PERSON, &w.chain, std::slice::from_ref(&on));
+    assert!(studio.on());
+    // Unlocked at a terminal by any listed machine holding it, and the
+    // unlock arriving before the lock still lifts it.
+    let off = studio.unlock(PERSON, time(60), &w.studio.0.id(), &w.studio.1, t()).unwrap();
+    studio.take(PERSON, &w.chain, std::slice::from_ref(&off));
+    assert!(!studio.on());
+    let mut late = Locks::default();
+    late.take(PERSON, &w.chain, &[off.clone(), on.clone()]);
+    assert!(!late.on());
+    // Locked again: the next lock, which the old unlock does not lift.
+    arch.take(PERSON, &w.chain, std::slice::from_ref(&off));
+    let again = arch.lock(PERSON, time(0), &w.arch.0.id(), &w.arch.1, t()).unwrap();
+    assert_ne!(again, on, "the same second, the next number");
+    studio.take(PERSON, &w.chain, &[again, off]);
+    assert!(studio.on());
 
     // A lock dated far ahead is lifted like any other.
-    let far = Locks::lock(PERSON, time(10 * 365 * 86_400), &w.studio.0.id(), &w.studio.1, t()).unwrap();
+    let far = Locks::default().lock(PERSON, time(10 * 365 * 86_400), &w.studio.0.id(), &w.studio.1, t()).unwrap();
     let mut fast = Locks::default();
     fast.take(PERSON, &w.chain, std::slice::from_ref(&far));
     let lift = fast.unlock(PERSON, time(0), &w.arch.0.id(), &w.arch.1, t()).unwrap();
     fast.take(PERSON, &w.chain, std::slice::from_ref(&lift));
-    assert!(!fast.on(PERSON));
+    assert!(!fast.on());
 }
 
 /// D9: a lock outlives its signer's removal on a machine that took it, the
-/// removing machine carries it to the others, and a removed machine's word
-/// never counts again.
+/// removing machine carries it to the others, an unlock of it from any of
+/// them lifts it everywhere, and a removed machine's word never counts.
 #[test]
 fn b01_lock_mode_outlives_its_signers_removal() {
     let w = world();
     let t = || AtTerminal::confirm(true, true, false).unwrap();
-    let on = Locks::lock(PERSON, now(), &w.arch.0.id(), &w.arch.1, t()).unwrap();
+    let on = Locks::default().lock(PERSON, now(), &w.arch.0.id(), &w.arch.1, t()).unwrap();
     let mut studio = Locks::default();
     studio.take(PERSON, &w.chain, std::slice::from_ref(&on));
     let (without_arch, _) = w.chain.batch(&w.first, vec![Change::Remove(Subject::of(w.chain.devices().iter().find(|d| d.id() == w.arch.0.id()).unwrap()))], w.studio.0.id(), &w.studio.1, T + 10).unwrap();
-    assert!(studio.on(PERSON), "taken before the removal");
+    assert!(studio.on(), "taken before the removal");
     // A machine that never saw it reads it from the removing machine.
     let carried = studio.carry(PERSON, &w.arch.0.id(), now(), &w.studio.0.id(), &w.studio.1).unwrap().unwrap();
     let mut fresh = Locks::default();
-    fresh.take(PERSON, &without_arch, &[on.clone(), carried]);
-    assert!(fresh.on(PERSON));
+    fresh.take(PERSON, &without_arch, &[on.clone(), carried.clone()]);
+    assert!(fresh.on());
+    studio.take(PERSON, &without_arch, std::slice::from_ref(&carried));
+    // Its unlock lifts the removed machine's lock on the machine that saw it.
+    let lift = fresh.unlock(PERSON, now(), &w.studio.0.id(), &w.studio.1, t());
+    let lift = lift.unwrap();
+    studio.take(PERSON, &without_arch, std::slice::from_ref(&lift));
+    assert!(!studio.on());
     // The removed machine's key signs nothing that counts.
-    let late = Locks::lock(PERSON, now(), &w.arch.0.id(), &w.arch.1, t()).unwrap();
-    let late_off = studio.unlock(PERSON, now(), &w.arch.0.id(), &w.arch.1, t()).unwrap();
     let mut other = Locks::default();
-    other.take(PERSON, &without_arch, &[late, late_off.clone()]);
-    assert!(!other.on(PERSON));
-    studio.take(PERSON, &without_arch, std::slice::from_ref(&late_off));
-    assert!(studio.on(PERSON), "a removed machine can't unlock");
+    let late = Locks::default().lock(PERSON, now(), &w.arch.0.id(), &w.arch.1, t()).unwrap();
+    other.take(PERSON, &without_arch, std::slice::from_ref(&late));
+    assert!(!other.on());
+    let mut kept = Locks::default();
+    kept.take(PERSON, &w.chain, std::slice::from_ref(&on));
+    let late_off = kept.unlock(PERSON, now(), &w.arch.0.id(), &w.arch.1, t()).unwrap();
+    kept.take(PERSON, &without_arch, std::slice::from_ref(&late_off));
+    assert!(kept.on(), "a removed machine can't unlock");
     assert_eq!(Locks::default().carry(PERSON, &w.arch.0.id(), now(), &w.studio.0.id(), &w.studio.1).unwrap(), None, "nothing to carry");
 }
 
@@ -526,8 +540,9 @@ fn print_new_vectors() {
     let machine = DeviceId([0xA1; 16]);
     let signing = SigningKey::from_secret(&[7; 32]).unwrap();
     let listed = Listed { device: DeviceId([0xB2; 16]), name: "Chrome".into(), fingerprint: key.fingerprint() };
-    let lock = Locks::lock(PERSON, "2026-12-17T09:00:00Z".parse().unwrap(), &machine, &signing, AtTerminal::confirm(true, true, false).unwrap()).unwrap();
-    let unlock = Locks { taken: vec![lock.clone()] }.unlock(PERSON, "2026-12-17T09:05:00Z".parse().unwrap(), &machine, &signing, AtTerminal::confirm(true, true, false).unwrap()).unwrap();
+    let lock = Locks::default().lock(PERSON, "2026-12-17T09:00:00Z".parse().unwrap(), &machine, &signing, AtTerminal::confirm(true, true, false).unwrap()).unwrap();
+    let held = Locks { machines: vec![Held { machine: machine.to_string(), locked: 1, lifted: 0, signed: 1 }] };
+    let unlock = held.unlock(PERSON, "2026-12-17T09:05:00Z".parse().unwrap(), &machine, &signing, AtTerminal::confirm(true, true, false).unwrap()).unwrap();
     let v = serde_json::json!({
         "about": "B01: the AddMachine act's signature input (gruntas_core::add_machine::AddMachine::message), its hash and its Ed25519 signature under the approval key from `seed`; the hash of B's keys from X25519 seed 08…08 and Ed25519 seed 09…09; and a claim, a pin, a lock and the unlock naming it, signed by the machine a1…a1 with Ed25519 seed 07…07, for person u_42. Rust and the WebAssembly build are both held to these.",
         "seed": vectors()["seed"],

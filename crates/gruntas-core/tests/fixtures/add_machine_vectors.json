@@ -46,18 +46,23 @@
   },
   "lock": {
     "on": true,
-    "at": "2026-12-17T09:00:00Z",
     "machine": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
-    "lifts": [],
-    "signature": "98a9ed2beaff0851a1233bee8fe475c59c7ac0971b8657a46e199fdddc1b31a0521c90002a5f341283dd77689c48014afe67a7cfcdf9223d9a3aacb3e35b5601"
+    "seq": 1,
+    "at": "2026-12-17T09:00:00Z",
+    "names": [],
+    "signature": "38495563ddb074d393204cc0607ad0969401348a9808b0f5d08ac0bdd4234965e98fc891f873f2563437430e4bc526b8413b4206341d24af5fab30a95f9e9e01"
   },
   "unlock": {
     "on": false,
-    "at": "2026-12-17T09:05:00Z",
     "machine": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
-    "lifts": [
-      "121f29ad644a2c1c73ce11505e0f0085ec9279331d57bed895ad91129ae4468f"
+    "seq": 2,
+    "at": "2026-12-17T09:05:00Z",
+    "names": [
+      {
+        "machine": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "seq": 1
+      }
     ],
-    "signature": "c9a8504d7a113080d1de9d5159c05f5d14f18bc678da1f8f55b70753483761545842037dd1920eba1f1183afd7c7f1d29ac8dcb19ea37bc0908fd1c82de3af00"
+    "signature": "3f35289003df1aeac5a0fe2d45b26b8e5bd27c74eb147ef60ed3e29d4460ca6b6047fdcbb4002e2c4c2c62250ce9c001c976f2b8122e30410f6bfa5433ff9901"
   }
 }
