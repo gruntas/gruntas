@@ -2168,7 +2168,7 @@ fn way_a_rerun_idempotent() {
         assert!(!out.status.success(), "{drop}: {}", said(&out));
         if drop == "hello" {
             assert!(
-                said(&out).contains("Nothing was added; gruntas was removed from studio."),
+                said(&out).contains("studio could not be added, and gruntas was removed from it"),
                 "{drop}: {}",
                 said(&out)
             );
@@ -2178,7 +2178,7 @@ fn way_a_rerun_idempotent() {
             );
         } else {
             assert!(
-                said(&out).contains("Run gruntas machines add studio again to finish it."),
+                said(&out).contains("studio is on your machines, but its setup did not finish") && said(&out).contains("To finish it:\n    gruntas machines add studio"),
                 "{drop}: {}",
                 said(&out)
             );
@@ -4233,7 +4233,7 @@ fn a15_a_join_with_no_account_says_the_one_fix() {
     let out = add_over_ssh(&b, &api, "studio").output().unwrap();
     let text = said(&out);
     assert!(out.status.success(), "{text}");
-    assert_eq!(lines_from(&text, "✓ 'studio' joined", 4)[1..], ["! Not ready for work yet: no account is signed in", "→ Sign one in:", "ssh -t studio .local/bin/gruntas connect"]);
+    assert_eq!(lines_from(&text, "✓ 'studio' joined", 4)[1..], ["! No account is signed in on studio", "→ Sign one in:", "ssh -t studio .local/bin/gruntas connect"]);
     assert!(!text.contains("Ready for work") && !text.contains("can't fetch"), "{text}");
     let row = machine_row(&b, &api, "studio", |m| m["announced"] == true);
     assert_eq!((&row["ready"], &row["readyReason"]), (&serde_json::json!(false), &serde_json::json!("no_account")), "{row}");

@@ -1,5 +1,5 @@
 ✓ gruntas installed on <name> · running
 ✓ '<name>' joined your machines. It came through your ssh.
-! Not ready for work yet: no account is signed in
+! No account is signed in on <name>
 → Sign one in:
     ssh -t <name> .local/bin/gruntas connect

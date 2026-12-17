@@ -653,6 +653,54 @@ fn b10_lock_mode_is_set_and_lifted_at_a_terminal_through_the_command() {
     }
 }
 
+/// D9, D13: under lock mode, an unattended agent's `machines add <host>`
+/// is told links can't add machines, with the command a person runs, and
+/// nothing reaches ssh: no gruntas installed for a link every machine
+/// refuses.
+#[test]
+fn b10_under_lock_mode_an_unattended_agent_gets_no_link() {
+    let w = world::World::new(world::Pinned::Yes);
+    assert!(b10_join_at_terminal(&w, 1, &["code"], false).0);
+    let b = world::SetupHome::new("b10-locked-agent");
+    // A, the machine the agent runs on, holds lock mode as the server did.
+    for f in [add_link::FILE, add_link::WRITTEN] {
+        std::fs::copy(w.adding(1).home.join(f), b.a_home().join(f)).unwrap();
+    }
+    let out = b.agent_on_a(&w.url, &["machines", "add", "ssh://ada@studio"]).output().unwrap();
+    let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(!out.status.success(), "{said}");
+    assert!(said.contains("Links can't add machines now, so nothing was installed") && said.contains("gruntas machines add ada@studio"), "{said}");
+    assert!(!said.contains("https://gruntas.com/add#"), "{said}");
+    assert!(b.ssh_log().is_empty(), "ssh never ran: {}", b.ssh_log());
+}
+
+/// D9, B10 end to end: the real `gruntas machines remove`, at the laptop's
+/// terminal, which never read the lock, removes the server that set lock
+/// mode; the lock it carries holds on the list as it is after the removal.
+#[test]
+fn b10_machines_remove_carries_the_removed_machines_lock() {
+    let w = world::World::new(world::Pinned::Yes);
+    assert!(b10_join_at_terminal(&w, 1, &["code"], false).0);
+    let mut t = pty::Pty::spawn(w.gruntas_on(0, &["machines", "remove", "server"]), 100, 40);
+    t.wait_for("Remove?", world::WAIT).unwrap_or_else(|| panic!("no question:\n{}", t.text()));
+    t.write(b"y\r");
+    let status = t.wait(world::WAIT).unwrap_or_else(|| panic!("`machines remove` never ended:\n{}", t.text()));
+    assert!(status.success(), "{}", t.text());
+    assert!(!t.text().contains("may not hold"), "the carry went through: {}", t.text());
+    // The list as served now, without the server: only the carried lock
+    // can hold lock mode on it.
+    let served = w.machines[0].client(&w.url).device_list_all().unwrap();
+    let entries: Vec<gruntas_client::device_chain::SignedEntry> = served.entries.iter().map(|e| gruntas_client::device_chain::SignedEntry::from_parts(gruntas_client::e2e::unhex(&e.entry).unwrap(), &gruntas_client::e2e::unhex(&e.signatures).unwrap()).unwrap()).collect();
+    let chain = gruntas_client::device_chain::Chain::verify(&entries, None).unwrap();
+    assert!(!chain.devices().iter().any(|d| d.id() == w.machines[1].id()), "the server is removed");
+    let (_, keys) = w.list();
+    let record = add_link::read_record(&w.machines[0].client(&w.url), &w.person, &keys).unwrap();
+    let mut locks = gruntas_client::add_machine::Locks::default();
+    locks.take(&w.person, &chain, &record.verified(&w.person, &chain).locks);
+    assert!(locks.on(), "a machine reading afresh is still locked");
+    assert!(add_link::Kept::read(&w.adding(0).home).unwrap().locks.on(), "the remover holds what it carried");
+}
+
 /// The security review of B10: `config set join` rewrites the kept file
 /// under the lock the server's `judge` and `learn` hold, so the two never
 /// interleave. While the lock is held (here, as the server holds it), the

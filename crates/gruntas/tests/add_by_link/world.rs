@@ -761,6 +761,13 @@ impl SetupHome {
         c
     }
 
+    /// gruntas's home on A, the machine `agent_on_a` runs on.
+    pub fn a_home(&self) -> PathBuf {
+        let home = self.root.join("a/home/.gruntas");
+        std::fs::create_dir_all(&home).unwrap();
+        home
+    }
+
     /// What the fake ssh was given, each run.
     pub fn ssh_log(&self) -> String {
         std::fs::read_to_string(self.root.join("ssh.log")).unwrap_or_default()
