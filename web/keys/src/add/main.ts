@@ -117,7 +117,7 @@ const claimedRoutes = (): string[] => {
   }
 };
 const claimed = { has: (route: string) => claimedRoutes().includes(route), add: (route: string) => sessionStorage.setItem(CLAIMED, JSON.stringify([...claimedRoutes(), route].slice(-8))) };
-const page = new AddPage({ call, api: registryOrigin(), userId: person?.userId ?? null, account: person?.account ?? null, approval: person?.approval === true, claimed, stepUp, show, clearFragment: () => history.replaceState(null, "", location.pathname + location.search) });
+const page = new AddPage({ call, api: registryOrigin(), userId: person?.userId ?? null, account: person?.account ?? null, approval: person?.approval === true, fingerprint: person?.fingerprint ?? null, claimed, stepUp, show, clearFragment: () => history.replaceState(null, "", location.pathname + location.search) });
 
 addButton.addEventListener("click", () => void page.add());
 cancelButton.addEventListener("click", () => page.cancel());

@@ -3,5 +3,6 @@
   its system and how long ago it asked. One click on Add, then your
   passkey, and your machines let it join. The code in the link never
   reaches a server, and nothing is approved without the passkey.
-  A browser paired before this release says it can't approve, and
-  names `gruntas machines add`; pair it again to approve from it.
+  A browser paired before this release whose approval key no machine
+  could have pinned says so; pair it again, or publish its key in
+  Settings and pin it with `gruntas remote full`, to approve from it.

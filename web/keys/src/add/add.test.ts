@@ -14,6 +14,7 @@ import type { Status } from "gruntas-protocol";
 import { AddPage, ARM_MS, copy, readFragment, UNPINNED, type View } from "./add.ts";
 import { AddGate, addTarget, lapse, MAX_LIFETIME_MS } from "./gate.ts";
 import { unpaired } from "./seam.ts";
+import { remember, remembered } from "../assistant/person.ts";
 
 const USER = "u_42";
 const HOST = "0123456789abcdef0123456789abcdef";
@@ -87,7 +88,7 @@ interface Sent {
 }
 
 /** A page with the real gate in front of the module double, a fake passkey, a registry that answers, and every request captured. */
-function world(o: { status?: Partial<Status>; link?: Record<string, unknown> | number; claim?: number | string; userId?: string | null; account?: string | null; devices?: number[]; commands?: number; claimed?: Set<string>; keys?: number | { sealed: string; revision: number }; holdsKey?: boolean; keysPut?: number; approval?: boolean } = {}) {
+function world(o: { status?: Partial<Status>; link?: Record<string, unknown> | number; claim?: number | string; userId?: string | null; account?: string | null; devices?: number[]; commands?: number; claimed?: Set<string>; keys?: number | { sealed: string; revision: number }; holdsKey?: boolean; keysPut?: number; approval?: boolean; fingerprint?: string | null } = {}) {
   const module = new Module();
   module.holdsKey = o.holdsKey ?? false;
   let now = NOW;
@@ -138,6 +139,7 @@ function world(o: { status?: Partial<Status>; link?: Record<string, unknown> | n
     userId: o.userId === undefined ? USER : o.userId,
     account: o.account === undefined ? "ada@example.com" : o.account,
     ...(o.approval === undefined ? {} : { approval: o.approval }),
+    ...(o.fingerprint === undefined ? {} : { fingerprint: o.fingerprint }),
     ...(o.claimed ? { claimed: o.claimed } : {}),
     stepUp: async () => {
       passkeys++;
@@ -160,11 +162,12 @@ function world(o: { status?: Partial<Status>; link?: Record<string, unknown> | n
 // crates/gruntas-core/tests/add_machine.rs,
 // b01_pair_a_with_code_aborts_on_a_key_name_or_os_mismatch).
 test("B06: a browser paired without its approval key says so on /add, and asks for no passkey", async () => {
-  const w = world({ approval: false });
+  const w = world({ approval: false, fingerprint: null });
   await w.page.open(HASH);
-  assert.deepEqual(w.last(), { kind: "unpinned" });
+  assert.deepEqual(w.last(), { kind: "unpinned" }, "unpinned by its pairing and never published");
   assert.deepEqual(copy(w.last()), { title: "Gruntas", detail: null, message: UNPINNED, add: null });
-  assert.match(UNPINNED, /gruntas machines add\.$/, "with the terminal's way in");
+  assert.match(UNPINNED, /pair it again/, "how to make it approve: pair it again");
+  assert.match(UNPINNED, /gruntas remote full\.$/, "or pin it at a terminal, the command alone at the end");
   w.tick(ARM_MS);
   await w.page.add();
   assert.equal(w.passkeys(), 0, "no passkey asked");
@@ -174,6 +177,29 @@ test("B06: a browser paired without its approval key says so on /add, and asks f
   const carried = world({ approval: true });
   await carried.page.open(HASH);
   assert.equal(carried.last().kind, "request", "one that carried it is asked as before");
+});
+
+test("B06: a browser paired without its approval key but that published one is asked as before: a terminal may have pinned it", async () => {
+  const published = world({ approval: false, fingerprint: "ab12cd34" });
+  await published.page.open(HASH);
+  assert.equal(published.last().kind, "request", "approvalPins count as a machine's pin");
+  // An older Person, kept before `approval` was: no flag, a published key.
+  const kept = new Map<string, string>();
+  const storage = { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => void kept.set(k, v) } as Storage;
+  kept.set("older", JSON.stringify({ userId: USER, fingerprint: "ab12cd34" }));
+  const older = remembered(storage, "older")!;
+  assert.equal(older.approval, false);
+  const w = world({ approval: older.approval === true, fingerprint: older.fingerprint });
+  await w.page.open(HASH);
+  assert.equal(w.last().kind, "request", "an older browser that published its key is asked");
+  w.tick(ARM_MS);
+  await w.page.add();
+  assert.deepEqual(w.last(), { kind: "done", name: "studio-mac" });
+  remember({ userId: USER, fingerprint: null, pairedAt: null, account: null }, storage, "never");
+  const never = remembered(storage, "never")!;
+  const u = world({ approval: never.approval === true, fingerprint: never.fingerprint });
+  await u.page.open(HASH);
+  assert.equal(u.last().kind, "unpinned", "an older browser that never published one is told");
 });
 
 test("B06: the signed act's key hash is the fragment's, unchanged, for any key", async () => {

@@ -62,8 +62,12 @@ export interface Copy {
   add: string | null;
 }
 
-/** A browser paired without its approval key: every machine refuses its approvals (D9), so it asks for no passkey. */
-export const UNPINNED = "This browser was paired without its approval key, so your machines won't take its approval. On one of them, run gruntas machines add.";
+/**
+ * A browser paired without its approval key that never published one: no
+ * machine can have pinned it (D9), so it asks for no passkey, and says the
+ * two ways to approve from it.
+ */
+export const UNPINNED = "This browser was paired without its approval key, so your machines won't take its approval yet. To approve from it, remove it in Settings and pair it again, or publish its key in Settings and pin it on one of your machines with gruntas remote full.";
 
 const WARNING = "It will read every session on your machines. Only continue if you just installed gruntas on it yourself. Nobody at Gruntas will send you this link.";
 
@@ -123,10 +127,16 @@ export interface Deps {
   account?: string | null;
   /**
    * Whether this browser's pairing carried its approval key for the machine
-   * to pin (`Person.approval`). False: no machine takes its approval, so the
-   * page says so and asks for no passkey. Absent: taken as carried.
+   * to pin (`Person.approval`). Absent: taken as carried.
    */
   approval?: boolean;
+  /**
+   * The approval key's fingerprint this browser published (`Person.fingerprint`),
+   * null when it never did. A published key may be pinned at a terminal
+   * (`approvalPins`, which the machines count), so only a browser with
+   * neither a carried key nor a published one is told it can't approve.
+   */
+  fingerprint?: string | null;
   /** The approval ceremony: a passkey asked with user verification, and the seed it derives. */
   stepUp(): Promise<Uint8Array>;
   /** Takes the fragment out of the address bar and the history entry. */
@@ -247,7 +257,7 @@ export class AddPage {
     if (!status.paired) return this.d.show({ kind: "unpaired" });
     if (status.locked) return this.d.show({ kind: "locked" });
     if (!this.d.userId) return this.d.show({ kind: "no-account" });
-    if (this.d.approval === false) return this.d.show({ kind: "unpinned" });
+    if (this.d.approval === false && !this.d.fingerprint) return this.d.show({ kind: "unpinned" });
     try {
       const r = await this.signed("GET", `/v1/pairing_links/${this.fragment.route}`);
       if (!r.ok) await this.refused(r);
