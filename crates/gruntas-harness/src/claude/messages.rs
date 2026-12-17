@@ -158,7 +158,7 @@ impl Decoder {
                     "rate_limit_error" => ("rate_limited", 429),
                     _ => ("provider_error", 0),
                 };
-                let message = format!("Anthropic stopped the response ({kind}: {}) — run the prompt again with --resume", str_of(&e, "message"));
+                let message = format!("Anthropic stopped the response ({kind}: {}). Run the prompt again with --resume", str_of(&e, "message"));
                 return Err(EngineError::new(code, message).with_status(status));
             }
             _ => {}
@@ -216,7 +216,7 @@ fn complete(block: Block) -> Result<Option<(String, Item)>, EngineError> {
                 json!({})
             } else {
                 serde_json::from_str(&json).map_err(|e| {
-                    EngineError::new("malformed_response", format!("Anthropic sent tool input for {name} that is not JSON ({e}) — the call may have been cut off by max_tokens"))
+                    EngineError::new("malformed_response", format!("Anthropic sent tool input for {name} that is not JSON ({e}). The call may have been cut off by max_tokens"))
                 })?
             };
             (id, Item::ToolCall { call_id, name, input })

@@ -85,7 +85,7 @@ pub const HOLD: usize = 256;
 pub const WAITING: usize = 32;
 
 /// Why a child still open at its parent's turn's end is no longer followed.
-pub const UNFINISHED: &str = "gruntas stopped following it when the turn that ran it ended, before Codex said it finished — Codex may still be running it; what it does after this is not shown here, and its spend is still counted";
+pub const UNFINISHED: &str = "gruntas stopped following it when the turn that ran it ended, before Codex said it finished. Codex may still be running it. What it does after this is not shown here, and its spend is still counted";
 
 /// How many evicted threads' dropped lines are remembered.
 const LOST: usize = 256;
@@ -475,8 +475,8 @@ impl Children {
         match self.kids.get(thread) {
             None => Err("gruntas does not follow that agent in this turn".into()),
             Some(c) if c.ended => Err("it has ended".into()),
-            Some(Child { turn: None, idle: true, .. }) => Err("no turn of it is running — Codex said its last one completed, so there is nothing to interrupt".into()),
-            Some(Child { turn: None, .. }) => Err("Codex has not said which turn it runs yet — try again in a moment, or interrupt the session that started it".into()),
+            Some(Child { turn: None, idle: true, .. }) => Err("no turn of it is running. Codex said its last one completed, so there is nothing to interrupt".into()),
+            Some(Child { turn: None, .. }) => Err("Codex has not said which turn it runs yet. Try again in a moment, or interrupt the session that started it".into()),
             Some(Child { turn: Some(t), .. }) => Ok(t.clone()),
         }
     }

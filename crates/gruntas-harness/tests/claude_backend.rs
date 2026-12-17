@@ -549,7 +549,7 @@ fn r_back_1_claude_runs_in_gruntas_mode_and_a_looser_one_is_stopped_before_it_ru
         assert_eq!(r.status, TurnStatus::Failed);
         let e = r.error.unwrap();
         assert_eq!(e.code, "backend_permission_mode");
-        assert!(e.message.contains("`acceptEdits`") && e.message.contains("`default`") && e.message.contains("permissions.defaultMode"), "{}", e.message);
+        assert!(e.message.contains("its acceptEdits permission mode") && e.message.contains("gruntas's default for") && e.message.contains("permissions.defaultMode"), "{}", e.message);
         assert!(completed(&lines).iter().all(|i| matches!(i, Item::UserText { .. })), "nothing ran: {:?}", completed(&lines));
         // gruntas in bypassPermissions allows any mode Claude Code reports.
         let (_, r) = run(&host, prompt(None, "hello", "claude:loose/sonnet", PermissionMode::BypassPermissions)).await;

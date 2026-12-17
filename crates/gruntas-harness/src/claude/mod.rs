@@ -158,7 +158,7 @@ pub const SYSTEM_NOTE: &str = "(Claude Code's own system prompt: gruntas sends n
 pub const UNPROMPTED: &str = "<unprompted>";
 
 /// What a limit's error ends with, unless the session's `rollover` is `off`.
-pub const CONTINUE_HINT: &str = " — continue on another instance with --model, or wait";
+pub const CONTINUE_HINT: &str = ". Continue on another account with --model, or wait";
 
 /// The prompt item of a turn Claude Code began by itself: why it began.
 pub fn unprompted(reason: &str) -> String {
@@ -1018,7 +1018,7 @@ impl Answers {
             None => match self.gate.verdict(&call) {
                 Verdict::Allow(_) => Ok(()),
                 Verdict::Deny(m) => Err(m),
-                Verdict::Ask { reason, .. } => Err(format!("{} needs approval — {reason} — and Claude Code asked outside a turn, where nobody can be asked", permissions::summary(&call))),
+                Verdict::Ask { reason, .. } => Err(format!("{} needs approval ({reason}), and Claude Code asked outside a turn, where nobody can be asked", permissions::summary(&call))),
             },
         }
     }
@@ -1292,7 +1292,7 @@ impl Proc {
         }
         let mut child = cmd.spawn().map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
-                EngineError::new("backend_not_found", format!("{} was not found — install Claude Code (https://claude.com/claude-code), or name the binary with `gruntas connect anthropic --method subscription --binary <path>`", b.binary))
+                EngineError::new("backend_not_found", format!("{} was not found. Install Claude Code (https://claude.com/claude-code), or name the binary with gruntas connect anthropic --method subscription --binary <path>", b.binary))
             } else {
                 EngineError::new("backend_failed", format!("{} could not be started: {e}", b.binary))
             }
@@ -1387,7 +1387,7 @@ impl Proc {
         let status = self.child.try_wait().ok().flatten().map(|s| format!(" ({s})")).unwrap_or_default();
         let said = tail(&self.stderr.lock().unwrap_or_else(|e| e.into_inner()));
         let said = if said.is_empty() { String::new() } else { format!(": {said}") };
-        EngineError::new("backend_exited", format!("claude exited{status} {while_doing}{said} — the session is kept; continue it with --resume"))
+        EngineError::new("backend_exited", format!("claude exited{status} {while_doing}{said}. The session is kept. Continue it with --resume"))
     }
 
     async fn send(&mut self, v: &Value) -> Result<(), EngineError> {
@@ -1443,7 +1443,7 @@ impl Proc {
             Ok(r) => r,
             Err(_) => {
                 self.terminate().await;
-                Err(EngineError::new("backend_unresponsive", format!("{} did not answer {subtype} within {} seconds — is it Claude Code?", self.binary, within.as_secs())))
+                Err(EngineError::new("backend_unresponsive", format!("{} did not answer {subtype} within {} seconds. Is it Claude Code?", self.binary, within.as_secs())))
             }
         }
     }
@@ -1938,7 +1938,7 @@ impl Proc {
             return Err(EngineError::new(
                 "backend_permission_mode",
                 format!(
-                    "Claude Code on {instance} came up in its `{}` permission mode, looser than gruntas's `{}` for this turn, so gruntas stopped it before it ran anything — check `permissions.defaultMode` in its settings and the instance's `args`, or rerun gruntas with a mode that allows it",
+                    "Claude Code on {instance} came up in its {} permission mode, looser than gruntas's {} for this turn, so gruntas stopped it before it ran anything. Check permissions.defaultMode in its settings and the account's args, or rerun gruntas with a mode that allows it",
                     init.permission_mode,
                     ask.mode.name()
                 ),
@@ -2110,7 +2110,7 @@ fn failed(result: &stream::Outcome, limit: Option<&crate::protocol::LimitStatus>
     }
     if lower.contains("/login") || lower.contains("not logged in") || lower.contains("invalid api key") || result.api_status == Some(401) {
         let add = crate::connect::connect_command(instance, "claude-code");
-        return EngineError::new("not_authenticated", format!("Claude Code is not signed in for the {instance} instance ({said}) — sign in with `{add}`, which runs Claude's own login")).with_status(401);
+        return EngineError::new("not_authenticated", format!("Claude Code is not signed in for the {instance} account ({said}). Sign in with {add}, which runs Claude's own login")).with_status(401);
     }
     EngineError::new("backend_failed", format!("Claude Code could not finish the turn: {said}")).with_status(result.api_status.unwrap_or(0))
 }
