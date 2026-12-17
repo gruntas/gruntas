@@ -25,6 +25,16 @@ fn wire() -> Value {
     serde_json::from_str(include_str!("../../gruntas-core/tests/fixtures/add_link_wire.json")).unwrap()
 }
 
+/// One of the fixture's `limits`: the stand-in is held to the numbers the
+/// registry reads.
+fn limit(name: &str) -> usize {
+    wire()["limits"][name].as_u64().unwrap_or_else(|| panic!("limits.{name}")) as usize
+}
+
+fn mins(seconds: usize) -> SignedDuration {
+    SignedDuration::from_secs(seconds as i64)
+}
+
 /// A value's shape: its keys and their types, all the way down, without the
 /// values the fixture only gives as examples. A refusal's `details` is keyed
 /// by the field refused, which the fixture writes `<field>`.
@@ -194,9 +204,11 @@ fn r_onb2_18_a_request_opens_is_read_claimed_and_tells_its_mailbox() {
     assert_eq!(r.json()["pairing_mailbox"]["machines"], json!([{"name": "laptop", "online": true}]), "the person's machines, by their list's names, with the browser left out");
     assert_eq!(r.json()["pairing_mailbox"]["first_machine"], false);
 
-    // Ten minutes on, a claimed request still reads claimed to B.
-    s.advance(SignedDuration::from_mins(11));
-    assert_eq!(mailbox(&s, &slug).json()["pairing_mailbox"]["state"], "claimed");
+    // Past its lifetime a claimed request still reads claimed to B, but the
+    // names stop: they were for the wait.
+    s.advance(mins(limit("lifetime_seconds")));
+    let m = mailbox(&s, &slug).json();
+    assert_eq!((m["pairing_mailbox"]["state"].as_str(), &m["pairing_mailbox"]["machines"]), (Some("claimed"), &json!([])));
 }
 
 #[test]
@@ -211,7 +223,7 @@ fn r_onb2_18_one_open_request_per_route_and_one_claim_per_request() {
     assert_refusal(&p.machine(&s, "POST", &format!("{path}/claim")), "not_a_browser");
     assert_eq!(p.browser(&s, "POST", &format!("{path}/claim"), "").status, 200);
     assert_refusal(&p.browser(&s, "POST", &format!("{path}/claim"), ""), "already_claimed");
-    assert_refusal(&other.browser(&s, "POST", &format!("{path}/claim"), ""), "already_claimed");
+    assert_refusal(&other.browser(&s, "POST", &format!("{path}/claim"), ""), "not_found");
     assert_refusal(&other.browser(&s, "GET", &path, ""), "not_found");
     assert_refusal(&other.machine(&s, "GET", &path), "not_found");
     assert_refusal(&p.browser(&s, "GET", "/v1/pairing_links/0000000000000", ""), "not_found");
@@ -224,12 +236,12 @@ fn r_onb2_18_a_request_lives_ten_minutes_and_its_route_an_hour_more() {
     let p = person(&s, "krowk_sk_b02d");
     let (route, slug, _) = open(&s);
     let path = format!("/v1/pairing_links/{route}");
-    s.advance(SignedDuration::from_mins(10));
+    s.advance(mins(limit("lifetime_seconds")));
     assert_refusal(&p.browser(&s, "GET", &path, ""), "expired");
     assert_refusal(&p.browser(&s, "POST", &format!("{path}/claim"), ""), "expired");
     assert_eq!(mailbox(&s, &slug).json()["pairing_mailbox"]["state"], "expired");
     assert_refusal(&open_as(&s, &route, "again", &sign_in(&s)), "route_taken");
-    s.advance(SignedDuration::from_mins(60));
+    s.advance(mins(limit("route_kept_seconds") - limit("lifetime_seconds")));
     assert_refusal(&mailbox(&s, &slug), "not_found");
     assert_eq!(open_as(&s, &route, "again", &sign_in(&s)).status, 201, "an hour past its lifetime the route is free");
 }
@@ -252,7 +264,8 @@ fn d12_a_person_with_no_list_reads_and_claims_with_their_session_and_b_is_first(
     let (route, _, _) = open(&s);
     let r = send("GET", &s.at(&format!("/v1/pairing_links/{route}")), &[("Authorization", &format!("Bearer {}#browser", p.base))], b"");
     assert_refusal(&r, "signature_required");
-    assert_eq!(send("GET", &s.at(&format!("/v1/pairing_links/{route}")), &[], b"").status, 401, "keyless reads nothing but the mailbox");
+    assert_refusal(&send("GET", &s.at(&format!("/v1/pairing_links/{route}")), &[], b""), "unauthorized");
+    assert_refusal(&send("POST", &s.at(&format!("/v1/pairing_links/{route}/claim")), &[], b""), "unauthorized");
 }
 
 #[test]
@@ -262,35 +275,68 @@ fn r_onb2_18_an_open_is_checked() {
     let r = open_as(&s, "7K2M9X4HQ3N8D", "desk", &code);
     assert_refusal(&r, "invalid");
     assert_eq!(r.json()["error"]["details"]["route"], json!(["must be 13 symbols of lowercase base32"]));
-    for (route, name, sign_in, field) in [("7k2m9x4hq3n8d", "desk", "NOPE-NOPE", "sign_in"), ("7k2m9x4hq3n8d", "desk\u{202e}", code.as_str(), "name"), ("7k2m9x4hq3n8d", "", code.as_str(), "name"), ("7k2m9x4hq3n8", "desk", code.as_str(), "route")] {
-        let r = open_as(&s, route, name, sign_in);
+    let (long_name, long_os) = ("n".repeat(limit("max_name_chars") + 1), "o".repeat(limit("max_os_chars") + 1));
+    let long_code = "A".repeat(limit("max_sign_in_chars") + 1);
+    for (name, os, sign_in, field) in [
+        ("desk", "macOS", "NOPE NOPE", "sign_in"),
+        ("desk", "macOS", "", "sign_in"),
+        ("desk", "macOS", long_code.as_str(), "sign_in"),
+        ("desk\u{202e}", "macOS", code.as_str(), "name"),
+        ("\u{2028}desk", "macOS", code.as_str(), "name"),
+        ("", "macOS", code.as_str(), "name"),
+        (long_name.as_str(), "macOS", code.as_str(), "name"),
+        ("desk", long_os.as_str(), code.as_str(), "os"),
+    ] {
+        let body = json!({"pairing_link": {"route": "7k2m9x4hq3n8d", "name": name, "os": os, "sign_in": sign_in}}).to_string();
+        let r = send("POST", &s.at("/v1/pairing_links"), &[("Content-Type", "application/json")], body.as_bytes());
         assert_refusal(&r, "invalid");
         assert!(r.json()["error"]["details"].get(field).is_some(), "{field}: {}", r.text());
     }
-    // A sign-in already approved or lapsed is not waiting.
-    s.advance(SignedDuration::from_mins(16));
-    assert_refusal(&open_as(&s, "7k2m9x4hq3n8d", "desk", &code), "invalid");
+    let r = open_as(&s, "7k2m9x4hq3n8", "desk", &code);
+    assert!(r.json()["error"]["details"].get("route").is_some(), "{}", r.text());
+    // A sign-in is checked for its form alone: an open says nothing of
+    // whether one is waiting on a code. (Each open above was counted.)
+    s.advance(SignedDuration::from_mins(1));
+    assert_eq!(open_as(&s, "7k2m9x4hq3n8d", "desk", "ZZZZ-ZZZZ").status, 201);
 }
 
 #[test]
 fn r_onb2_18_opens_and_fetches_are_rate_limited() {
     let s = Server::new();
-    let code = sign_in(&s);
-    for _ in 0..10 {
-        assert_eq!(open_as(&s, Route::generate().as_str(), "desk", &code).status, 201);
+    for _ in 0..limit("opens_per_minute_per_ip") {
+        assert_eq!(open_as(&s, Route::generate().as_str(), "desk", &sign_in(&s)).status, 201);
     }
-    let r = open_as(&s, Route::generate().as_str(), "desk", &code);
+    let r = open_as(&s, Route::generate().as_str(), "desk", &sign_in(&s));
     assert_refusal(&r, "too_many_requests");
     assert_eq!(r.header("Retry-After"), Some("60"));
     s.advance(SignedDuration::from_mins(1));
-    let (route, _, _) = open(&s);
+    let (route, slug, _) = open(&s);
 
+    // Fetches and claims share one count a browser device.
     let p = person(&s, "krowk_sk_b02g");
     let path = format!("/v1/pairing_links/{route}");
-    for _ in 0..30 {
+    for _ in 1..limit("fetches_and_claims_per_minute_per_browser_device") {
         assert_eq!(p.browser(&s, "GET", &path, "").status, 200);
     }
+    assert_refusal(&p.browser(&s, "POST", "/v1/pairing_links/0000000000000/claim", ""), "not_found");
+    assert_refusal(&p.browser(&s, "POST", &format!("{path}/claim"), ""), "too_many_requests");
     assert_refusal(&p.browser(&s, "GET", &path, ""), "too_many_requests");
+
+    // A person with no list is counted as one, however many keys they hold.
+    let (route, _, _) = open(&s);
+    let path = format!("/v1/pairing_links/{route}");
+    for i in 0..limit("fetches_and_claims_per_minute_per_browser_device") {
+        let key = format!("Bearer krowk_sk_b02j#k{}", i % 3);
+        assert_eq!(send("GET", &s.at(&path), &[("Authorization", &key)], b"").status, 200);
+    }
+    assert_refusal(&send("GET", &s.at(&path), &[("Authorization", "Bearer krowk_sk_b02j#another")], b""), "too_many_requests");
+
+    // The keyless reads are counted per IP.
+    for _ in 0..limit("keyless_reads_per_minute_per_ip") {
+        assert_eq!(mailbox(&s, &slug).status, 200);
+    }
+    assert_refusal(&mailbox(&s, &slug), "too_many_requests");
+    assert_refusal(&send("GET", &s.at("/v1/browser_blobs/AbCdEfGhIjKlMnOpQrStUv-_0123"), &[], b""), "not_found");
 }
 
 #[test]
@@ -316,13 +362,35 @@ fn d11_a_browser_keeps_a_restore_blob_by_its_credential_id() {
     assert_refusal(&signed(&s, "PUT", &path, &format!("{}#laptop", p.base), &p.machine, &body("00")), "not_a_browser");
     let machine_key = [("Authorization", "Bearer krowk_sk_b02h#laptop"), ("Content-Type", "application/json")];
     assert_refusal(&send("PUT", &s.at(&path), &machine_key, body("00").as_bytes()), "not_a_browser");
-    let big = "00".repeat(4097);
-    assert_refusal(&p.browser(&s, "PUT", &path, &body(&big)), "invalid");
-    assert_eq!(p.browser(&s, "PUT", &path, &body(&"00".repeat(4096))).status, 200, "4096 bytes fit");
-    assert_refusal(&p.browser(&s, "PUT", "/v1/browser_blobs/short", &body("00")), "invalid");
-    assert_eq!(send("PUT", &s.at(&path), &[], body("00").as_bytes()).status, 401, "a keyless caller writes nothing");
+    let most = limit("max_sealed_bytes");
+    assert_refusal(&p.browser(&s, "PUT", &path, &body(&"00".repeat(most + 1))), "invalid");
+    assert_eq!(p.browser(&s, "PUT", &path, &body(&"00".repeat(most))).status, 200, "{most} bytes fit");
+    assert_refusal(&p.browser(&s, "PUT", &path, &body("")), "invalid");
+    let ids = wire()["limits"]["credential_id_chars"].clone();
+    let (shortest, longest) = (ids[0].as_u64().unwrap() as usize, ids[1].as_u64().unwrap() as usize);
+    for bad in ["a".repeat(shortest - 1), "a".repeat(longest + 1), format!("{}=", "a".repeat(shortest))] {
+        let r = p.browser(&s, "PUT", &format!("/v1/browser_blobs/{bad}"), &body("00"));
+        assert_refusal(&r, "invalid");
+        assert!(r.json()["error"]["details"].get("credential_id").is_some(), "{}", r.text());
+    }
+    assert_eq!(p.browser(&s, "PUT", &format!("/v1/browser_blobs/{}", "a".repeat(longest)), &body("00")).status, 200);
+    assert_refusal(&send("PUT", &s.at(&path), &[], body("00").as_bytes()), "unauthorized");
+
+    // At most so many a person: a new id past it is refused, a kept one replaced.
+    for i in 2..limit("max_blobs_per_person") {
+        assert_eq!(p.browser(&s, "PUT", &format!("/v1/browser_blobs/{}{i:02}", "b".repeat(shortest)), &body("00")).status, 200);
+    }
+    assert_refusal(&p.browser(&s, "PUT", &format!("/v1/browser_blobs/{}", "c".repeat(shortest)), &body("00")), "too_many_blobs");
+    assert_eq!(p.browser(&s, "PUT", &path, &body("0c")).status, 200);
 
     assert_refusal(&other.browser(&s, "DELETE", &path, ""), "not_found");
     assert_shape(&p.browser(&s, "DELETE", &path, ""), "blob_delete");
     assert_refusal(&send("GET", &s.at(&path), &[], b""), "not_found");
+
+    // The keyless read is counted per IP.
+    let s = Server::new();
+    for _ in 0..limit("keyless_reads_per_minute_per_ip") {
+        assert_eq!(send("GET", &s.at(&path), &[], b"").status, 404);
+    }
+    assert_refusal(&send("GET", &s.at(&path), &[], b""), "too_many_requests");
 }

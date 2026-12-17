@@ -507,7 +507,7 @@ pub fn burst(s: &mut SyncStore, key: &str, name: &'static str, now: Timestamp) -
     burst_under(s, key, name, now, KEYED_BURST)
 }
 
-pub fn burst_under(s: &mut SyncStore, key: &str, name: &'static str, now: Timestamp, ceiling: usize) -> Result<(), Resp> {
+pub(crate) fn burst_under(s: &mut SyncStore, key: &str, name: &'static str, now: Timestamp, ceiling: usize) -> Result<(), Resp> {
     let window = s.bursts.entry((key.to_owned(), name)).or_insert((now, 0));
     if now.duration_since(window.0) >= SignedDuration::from_mins(1) {
         *window = (now, 0);

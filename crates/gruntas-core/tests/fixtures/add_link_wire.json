@@ -1,5 +1,5 @@
 {
-  "about": "The add link's shapes (the onboarding-link spec, D7, D10, D11, D12, D14, D21, R-ONB2-18): the link's fragment and the hash of the new machine's keys, which gruntas_core::add_link reads and writes (native and wasm), and the registry's wire for the keyless pairing request, its claim, the new machine's mailbox and a browser's restore blob, which gruntas/cloud (C01, C03) and gruntas-devregistry (its tests/add_link.rs) serve. In `endpoints` and `errors`, values in <angle brackets>, ids, slugs and times are examples; keys, codes, statuses, types and nesting are the contract. `auth` says who may call: `none` is keyless; `browser` is a request signed by a browser device on the person's list (X-Krowk-Device, X-Krowk-Timestamp, X-Krowk-Signature, X-Krowk-Signature-Version: 2, under the person's session), or, for a person with no device list yet, their session alone; `claimer` is any device of the person who claimed. The registry never sees the code or the key hash: they stay in the fragment. No request body is logged.",
+  "about": "The add link's shapes (the onboarding-link spec, D7, D10, D11, D12, D14, D21, R-ONB2-18): the link's fragment and the hash of the new machine's keys, which gruntas_core::add_link reads and writes (native and wasm), and the registry's wire for the keyless pairing request, its claim, the new machine's mailbox and a browser's restore blob, which gruntas/cloud (C01, C03) and gruntas-devregistry (its tests/add_link.rs) serve. In `endpoints` and `errors`, values in <angle brackets>, ids, slugs and times are examples; keys, codes, statuses, types and nesting are the contract. `auth` says who may call: `none` is keyless; `browser` is a request signed by a browser device on the person's list (X-Krowk-Device, X-Krowk-Timestamp, X-Krowk-Signature, X-Krowk-Signature-Version: 2, under the person's session), or, for a person with no device list yet, their session alone; `session_or_browser` is the person's session alone or a browser device of theirs signing, whether or not they have a list; `claimer` is any device of the person who claimed, signing. A machine is never `browser` or `session_or_browser`. The session is the person's signed-in web session, never an API key (the stand-in, having no web session, takes a key that speaks for no device as one), and a call the session alone authorises is accepted same-origin only (a CSRF token or an Origin check), never from a cross-site request. Signed calls are refused as every signed registry call is (crypto.md, Signed registry requests: signature_required, signature_invalid, signature_stale, signature_replayed, device_revoked, device_mismatch, no_device_list), a missing or unknown key is `unauthorized`, and an unreadable body `bad_request`. The registry never sees the code or the key hash: they stay in the fragment. No request body is logged, and the paths of /v1/pairing_mailboxes/* and /v1/browser_blobs/* (whose last segment is the caller's only authority) are redacted from logs.",
   "fragment": {
     "rule": "`<route>-<code>-<key>`, after `https://gruntas.com/add#`. route: 13 symbols of `alphabet` (65 random bits, drawn by the new machine). code: the 8-symbol pairing code, lowercase, no dash. key: `key_hash` of the new machine's device and signing keys, 16 symbols. Every part is exact: length and lowercase alphabet; anything else is not a fragment.",
     "link_base": "https://gruntas.com/add",
@@ -54,15 +54,18 @@
     "route_kept_seconds": 4200,
     "poll_interval": 2,
     "opens_per_minute_per_ip": 10,
-    "fetches_per_minute_per_browser_device": 30,
+    "fetches_and_claims_per_minute_per_browser_device": 30,
+    "keyless_reads_per_minute_per_ip": 60,
+    "max_sign_in_chars": 32,
+    "max_blobs_per_person": 8,
     "max_name_chars": 64,
     "max_os_chars": 32,
     "max_sealed_bytes": 4096,
-    "credential_id_chars": [16, 1364]
+    "credential_id_chars": [22, 1364]
   },
   "endpoints": {
     "open": {
-      "rule": "The new machine, keyless, opens its request by the route it drew, with its proposed name and OS and the code of its keyless sign-in (POST /v1/cli/authorizations), which must still be waiting. It alone gets the mailbox slug: separate from the route, unguessable. A route names one request until an hour after it lapses. Counted per IP.",
+      "rule": "The new machine, keyless, opens its request by the route it drew, with its proposed name and OS and the code of its keyless sign-in (POST /v1/cli/authorizations), checked for its form only: whether a sign-in is waiting on it is for the approval to say, so an open is no oracle for codes. It alone gets the mailbox slug: separate from the route, unguessable. A route names one request until an hour after it lapses. Counted per IP.",
       "auth": "none",
       "request": {
         "method": "POST",
@@ -75,7 +78,7 @@
       }
     },
     "fetch": {
-      "rule": "The /add page reads the request by the fragment's route, to show the name, OS and how long ago it was asked. Open: any browser device (or a listless session). Claimed: the claimer's devices only, browsers and machines, with `first_machine` and `sign_in` (what the adding machine approves, OC01); to anyone else it is not_found. Counted per browser device.",
+      "rule": "The /add page reads the request by the fragment's route, to show the name, OS and how long ago it was asked. Open: any browser device (or a listless session). Claimed: the claimer's devices only, browsers and machines, with `first_machine` and `sign_in` (what the adding machine approves, OC01); to anyone else it is not_found. Counted per browser device (a session per person), with claims.",
       "auth": "browser",
       "request": { "method": "GET", "path": "/v1/pairing_links/7k2m9x4hq3n8d" },
       "response": {
@@ -93,7 +96,7 @@
       }
     },
     "claim": {
-      "rule": "The armed click routes the request to the person: one claim a request, by a browser device of theirs (a listless session for a first-ever machine, D12). `first_machine` is whether the person had no machine on their list then. No body.",
+      "rule": "The armed click routes the request to the person: one claim a request, by a browser device of theirs (a listless session for a first-ever machine, D12). `first_machine` is whether the person had no machine on their list then. Claimed by someone else, it is not_found, as a fetch reads it; claimed by the same person, already_claimed. Counted with fetches. No body.",
       "auth": "browser",
       "request": { "method": "POST", "path": "/v1/pairing_links/7k2m9x4hq3n8d/claim" },
       "response": {
@@ -102,7 +105,7 @@
       }
     },
     "mailbox_open": {
-      "rule": "The new machine's poll, keyless, by the mailbox slug: open, claimed or expired. A claimed request reads claimed past its lifetime.",
+      "rule": "The new machine's poll, keyless, by the mailbox slug: open, claimed or expired. A claimed request reads claimed past its lifetime. Counted per IP.",
       "auth": "none",
       "request": { "method": "GET", "path": "/v1/pairing_mailboxes/<64 hex>" },
       "response": {
@@ -111,7 +114,7 @@
       }
     },
     "mailbox_claimed": {
-      "rule": "After the claim, the mailbox names the person's machines (the names on their device list, untrusted text the new machine cleans before printing) and whether each is online, and whether the new machine is their first (D10, D12, D14).",
+      "rule": "After the claim and until the request's lifetime ends, the mailbox names the person's machines (the names on their device list, untrusted text the new machine cleans before printing) and whether each is online, and whether the new machine is their first (D10, D12, D14). Past the lifetime `machines` is empty: a claim grants the names for the wait, not as a standing feed.",
       "auth": "none",
       "request": { "method": "GET", "path": "/v1/pairing_mailboxes/<64 hex>" },
       "response": {
@@ -120,8 +123,8 @@
       }
     },
     "blob_put": {
-      "rule": "A browser keeps its restore blob under its passkey's credential id (unpadded base64url): sealed under the passkey, over the browser's keys and the device list's head, so a rolled-back list is refused and a removed browser's blob opens nothing. The person's session or a browser device of theirs; a machine never. One person's per credential id; a PUT replaces it.",
-      "auth": "browser",
+      "rule": "A browser keeps its restore blob under its passkey's credential id (unpadded base64url): sealed under the passkey, over the browser's keys and the device list's head, so a rolled-back list is refused and a removed browser's blob opens nothing. The person's session or a browser device of theirs; a machine never. Only the credential id of a passkey registered to the caller (the stand-in has no passkeys, so it can't check this); one person's per credential id; a PUT replaces it; at most `max_blobs_per_person` a person. `sealed` is not empty.",
+      "auth": "session_or_browser",
       "request": {
         "method": "PUT",
         "path": "/v1/browser_blobs/<credential id>",
@@ -133,7 +136,7 @@
       }
     },
     "blob_get": {
-      "rule": "A fresh browser, keyless, reads the blob by the credential id its passkey prompt gave it (D11: one prompt).",
+      "rule": "A fresh browser, keyless, reads the blob by the credential id its passkey prompt gave it (D11: one prompt). Counted per IP.",
       "auth": "none",
       "request": { "method": "GET", "path": "/v1/browser_blobs/<credential id>" },
       "response": {
@@ -143,7 +146,7 @@
     },
     "blob_delete": {
       "rule": "As blob_put's authority; another person's, or none, is not_found.",
-      "auth": "browser",
+      "auth": "session_or_browser",
       "request": { "method": "DELETE", "path": "/v1/browser_blobs/<credential id>" },
       "response": { "status": 204 }
     }
@@ -151,12 +154,14 @@
   "errors": [
     { "name": "invalid", "on": ["open", "blob_put"], "response": { "status": 422, "body": { "error": { "code": "invalid", "message": "Route must be 13 symbols of lowercase base32", "details": { "<field>": ["must be 13 symbols of lowercase base32"] } } } }, "rule": "`details` is keyed by the field refused: route, name, os, sign_in, credential_id or sealed." },
     { "name": "route_taken", "on": ["open"], "response": { "status": 409, "body": { "error": { "code": "route_taken", "message": "another add link already uses this route — draw a new one" } } } },
-    { "name": "too_many_requests", "on": ["open", "fetch"], "response": { "status": 429, "headers": { "Retry-After": "60" }, "body": { "error": { "code": "too_many_requests", "message": "Too many pairing links too quickly. Retry in 60 seconds." } } } },
+    { "name": "too_many_requests", "on": ["open", "fetch", "claim", "mailbox_open", "blob_get"], "response": { "status": 429, "headers": { "Retry-After": "60" }, "body": { "error": { "code": "too_many_requests", "message": "Too many pairing links too quickly. Retry in 60 seconds." } } } },
     { "name": "not_found", "on": ["fetch", "claim", "mailbox_open", "blob_get", "blob_delete"], "response": { "status": 404, "body": { "error": { "code": "not_found", "message": "No such record." } } } },
     { "name": "expired", "on": ["fetch", "claim"], "response": { "status": 410, "body": { "error": { "code": "expired", "message": "this add link has expired — on the new machine, run `gruntas` again for a new one" } } } },
     { "name": "already_claimed", "on": ["claim"], "response": { "status": 409, "body": { "error": { "code": "already_claimed", "message": "this add link was already approved" } } } },
     { "name": "not_a_browser", "on": ["fetch", "claim", "blob_put", "blob_delete"], "response": { "status": 403, "body": { "error": { "code": "not_a_browser", "message": "only a browser on your device list reads or claims a machine's add link" } } } },
     { "name": "signature_required", "on": ["fetch", "claim"], "response": { "status": 401, "body": { "error": { "code": "signature_required", "message": "this call acts as a device and must be signed by its signing key (X-Krowk-Device, X-Krowk-Timestamp, X-Krowk-Signature)" } } } },
+    { "name": "unauthorized", "on": ["fetch", "claim", "blob_put", "blob_delete"], "response": { "status": 401, "body": { "error": { "code": "unauthorized", "message": "Provide a valid API key as `Authorization: Bearer krowk_sk_...`." } } } },
+    { "name": "too_many_blobs", "on": ["blob_put"], "response": { "status": 409, "body": { "error": { "code": "too_many_blobs", "message": "an account keeps at most 8 restore blobs — delete a removed browser's first" } } } },
     { "name": "credential_taken", "on": ["blob_put"], "response": { "status": 409, "body": { "error": { "code": "credential_taken", "message": "another account keeps a restore blob under this credential id" } } } },
     { "name": "link_approvals_locked", "on": ["claim"], "stand_in": false, "rule": "The person's lock mode (D9) is on: the registry refuses the claim. Served once lock mode's record exists (B01, C01).", "response": { "status": 403, "body": { "error": { "code": "link_approvals_locked", "message": "link approvals are off for this account — add the machine with a code" } } } },
     { "name": "restore_locked", "on": ["blob_put"], "stand_in": false, "rule": "Lock mode (D9) is on: the registry keeps no restore blob. Served once lock mode's record exists (B01, C03).", "response": { "status": 403, "body": { "error": { "code": "restore_locked", "message": "restoring from a passkey is off for this account" } } } }

@@ -148,5 +148,10 @@ pub fn fragment(route: &Route, code: &PairingCode, key_hash: &KeyHash) -> Zeroiz
 
 /// The whole link: [`LINK_BASE`], `#`, the fragment.
 pub fn link(route: &Route, code: &PairingCode, key_hash: &KeyHash) -> Zeroizing<String> {
-    Zeroizing::new(format!("{LINK_BASE}#{}", fragment(route, code, key_hash).as_str()))
+    let fragment = fragment(route, code, key_hash);
+    let mut s = Zeroizing::new(String::with_capacity(LINK_BASE.len() + 1 + fragment.len()));
+    s.push_str(LINK_BASE);
+    s.push('#');
+    s.push_str(&fragment);
+    s
 }

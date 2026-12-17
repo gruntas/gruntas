@@ -10,7 +10,11 @@
 //!
 //! The blob is sealed by the browser under its passkey, over the browser's
 //! keys and the device list's head; the registry holds bytes it can't open,
-//! by the credential id, at most 4096 of them, one person's per id.
+//! by the credential id, at most 4096 of them, one person's per id, at most
+//! eight a person. The registry takes only the id of a passkey registered to
+//! the caller; the stand-in has no passkeys, so it can't check that. Its
+//! "session" is a key that speaks for no device: the registry's is the
+//! person's signed-in web session, never an API key, and same-origin only.
 
 use crate::devices::{caller_of, signed_device};
 use crate::encode::Json;
@@ -23,9 +27,11 @@ use jiff::Timestamp;
 
 /// The most sealed bytes a blob holds.
 pub const MAX_SEALED: usize = 4096;
-/// A WebAuthn credential id is at most 1023 bytes: 1364 in base64url.
+/// A WebAuthn credential id is 16 to 1023 bytes: 22 to 1364 in base64url.
 const MAX_CREDENTIAL_ID: usize = 1364;
-const MIN_CREDENTIAL_ID: usize = 16;
+const MIN_CREDENTIAL_ID: usize = 22;
+/// The most blobs one person keeps.
+const MAX_PER_PERSON: usize = 8;
 
 #[derive(Clone)]
 pub struct BrowserBlob {
@@ -69,11 +75,17 @@ fn put(app: &App, req: &mut Req, id: &str) -> Result<Resp, Resp> {
     credential_id(id)?;
     let v = crate::json::parse(&body).ok_or_else(crate::errors::bad_request)?;
     let sealed = match v.get("browser_blob").and_then(|b| b.value.get("sealed")).map(|m| &m.value) {
-        Some(Value::Str(h)) => blob("sealed", h, None, Some(MAX_SEALED))?,
+        Some(Value::Str(h)) if !h.is_empty() => blob("sealed", h, None, Some(MAX_SEALED))?,
+        Some(Value::Str(_)) => return Err(invalid("sealed", "can't be empty")),
         _ => return Err(invalid("sealed", "must be hex")),
     };
-    if s.sync.browser_blobs.get(id).is_some_and(|b| b.person != person) {
-        return Err(error(409, "credential_taken", "another account keeps a restore blob under this credential id", None));
+    match s.sync.browser_blobs.get(id) {
+        Some(b) if b.person != person => return Err(error(409, "credential_taken", "another account keeps a restore blob under this credential id", None)),
+        Some(_) => {}
+        None if s.sync.browser_blobs.values().filter(|b| b.person == person).count() >= MAX_PER_PERSON => {
+            return Err(error(409, "too_many_blobs", &format!("an account keeps at most {MAX_PER_PERSON} restore blobs — delete a removed browser's first"), None));
+        }
+        None => {}
     }
     let b = BrowserBlob { person, sealed, updated_at: now };
     let resp = Resp::json(200, &serialize(id, &b));
@@ -96,8 +108,10 @@ pub fn route(app: &App, req: &mut Req, m: &str, id: &str) -> Option<Resp> {
     let r = match m {
         "PUT" => put(app, req, id),
         "GET" | "HEAD" => {
-            let s = app.lock();
-            s.sync.browser_blobs.get(id).map(|b| Resp::json(200, &serialize(id, b))).ok_or_else(not_found)
+            let mut s = app.lock();
+            let now = s.now();
+            crate::sync::burst_under(&mut s.sync, &format!("ip:{}", req.remote), "browser_blob_reads", now, crate::pairing_links::KEYLESS_READS_PER_MINUTE)
+                .and_then(|()| s.sync.browser_blobs.get(id).map(|b| Resp::json(200, &serialize(id, b))).ok_or_else(not_found))
         }
         "DELETE" => destroy(app, req, id),
         _ => return None,
