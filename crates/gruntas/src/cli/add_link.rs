@@ -356,15 +356,17 @@ fn join(ctx: &mut Ctx, w: &mut Wait, open: &Pairing, user_id: &str, said: &mut d
     let signer = || SigningKey::from_secret(&*signing.secret_bytes()).ok().map(|k| DeviceSigner::new(device.id(), k).shared());
     let Some(shared) = signer() else { return spent(ctx) };
     let api = api(ctx);
-    // A's messages, and its post, are waited for within what is left of
-    // the code's life; a withheld one ends the join with nothing kept.
+    // A's messages are waited for within what is left of the code's life,
+    // both together (the mailbox reads nothing past it); a withheld one ends
+    // the join with nothing kept.
     let within = Duration::from_millis(u64::try_from(bound(ctx, w) - now_ms()).unwrap_or(0));
+    let until = Instant::now() + within;
     let timing = pairing_join::Timing { poll: poll(ctx, 1).min(Duration::from_millis(500)), wait: within, posted: within.min(Duration::from_secs(60)) };
     let from = clean(&open.initiator_device.name, 24);
     let (joined, keyed) = {
         // "Approved" only once A's reply proves it holds the code (D18).
         let mut approved = || said(&mut *ctx, Said::Adding(from.clone()));
-        let mailbox = LinkMailbox { keyless: Client::new(&api, "").signed_by(shared.clone()), api: api.clone(), slug: w.mailbox.clone(), sign_in: w.sign_in.clone(), user_id: user_id.to_string(), signer: shared, approved: RefCell::new(Some(&mut approved)), granted: RefCell::new(None), keyed: RefCell::new(None), claimed: Cell::new(false), kept: Cell::new(false) };
+        let mailbox = LinkMailbox { keyless: Client::new(&api, "").signed_by(shared.clone()), api: api.clone(), slug: w.mailbox.clone(), sign_in: w.sign_in.clone(), user_id: user_id.to_string(), signer: shared, until, approved: RefCell::new(Some(&mut approved)), granted: RefCell::new(None), keyed: RefCell::new(None), claimed: Cell::new(false), kept: Cell::new(false) };
         let joined = pairing_join::join(&mailbox, &store, &device, binding, code, me, &timing);
         // Signed in only once this device is claimed on the list and its
         // credentials kept: a join that fails before that wrote nothing.
@@ -395,6 +397,9 @@ struct LinkMailbox<'a> {
     sign_in: String,
     user_id: String,
     signer: std::sync::Arc<dyn gruntas_api::client::RequestSigner>,
+    /// The end of the code's life: A's messages are read until then, all
+    /// of them together, and not after.
+    until: Instant,
     /// Told once, as B's acknowledgement goes: A's reply checked.
     approved: RefCell<Option<&'a mut dyn FnMut()>>,
     /// The sign-in as collected, held from the moment it arrives: the
@@ -422,6 +427,9 @@ impl Mailbox for LinkMailbox<'_> {
     }
 
     fn read(&self) -> Result<Pairing, Error> {
+        if Instant::now() >= self.until {
+            return Err(fail("pairing_gone", "the code's ten minutes are over"));
+        }
         self.keyless.pairing_mailbox(&self.slug)?.pairing.map(|p| p.pairing).ok_or_else(|| fail("pairing_gone", "the pairing is gone"))
     }
 
