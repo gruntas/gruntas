@@ -295,14 +295,29 @@ fn r_onb2_18_a_request_lives_ten_minutes_and_its_route_an_hour_more() {
 fn d12_a_person_with_no_list_reads_and_claims_with_their_session_and_b_is_first() {
     let s = Server::new();
     let (route, slug, code) = open(&s);
-    let session = |method: &str, path: &str| send(method, &s.at(path), &[("Authorization", "Bearer krowk_sk_b02e#browser")], b"");
+    let session_with = |method: &str, path: &str, body: &[u8]| send(method, &s.at(path), &[("Authorization", "Bearer krowk_sk_b02e#browser")], body);
+    let session = |method: &str, path: &str| session_with(method, path, b"");
     let path = format!("/v1/pairing_links/{route}");
-    assert_shape(&session("GET", &path), "fetch");
-    let r = session("POST", &format!("{path}/claim"));
-    assert_shape(&r, "claim");
+    // Told before the claim that it would be their first machine.
+    let r = session("GET", &path);
+    assert_shape(&r, "fetch_first");
+    assert_eq!(r.json()["pairing_link"]["first_machine"].as_bool(), Some(true));
+    let r = session_with("POST", &format!("{path}/claim"), br#"{"claim": {"approver": true}}"#);
+    assert_shape(&r, "claim_first");
     assert_eq!((r.json()["pairing_link"]["first_machine"].as_bool(), r.json()["pairing_link"]["sign_in"].as_str()), (Some(true), Some(code.as_str())));
+    assert_eq!(r.json()["pairing_link"]["approver"].as_bool(), Some(true));
+    let user = send("GET", &s.at("/v1/key"), &[("Authorization", "Bearer krowk_sk_b02e#browser")], b"").json()["user_id"].as_str().unwrap().to_owned();
+    assert_eq!(r.json()["pairing_link"]["user_id"].as_str(), Some(user.as_str()), "the claimer's own id");
     let m = mailbox(&s, &slug).json();
     assert_eq!((m["pairing_mailbox"]["first_machine"].as_bool(), &m["pairing_mailbox"]["machines"]), (Some(true), &json!([])));
+    assert_eq!(m["pairing_mailbox"]["approver"].as_bool(), Some(true), "B waits for the browser's pairing");
+
+    // Skipped: no body, or `approver: false`, and B waits for none.
+    let (skipped, slug, _) = open(&s);
+    assert_eq!(session_with("POST", &format!("/v1/pairing_links/{skipped}/claim"), br#"{"claim": {"approver": false}}"#).json()["pairing_link"]["approver"].as_bool(), Some(false));
+    assert_eq!(mailbox(&s, &slug).json()["pairing_mailbox"]["approver"].as_bool(), Some(false));
+    let (bad, _, _) = open(&s);
+    assert_eq!(session_with("POST", &format!("/v1/pairing_links/{bad}/claim"), br#"{"claim": {"approver": "yes"}}"#).status, 422);
 
     // Once a person has a list, only a browser device of theirs speaks.
     let p = person(&s, "krowk_sk_b02f");

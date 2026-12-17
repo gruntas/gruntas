@@ -1,0 +1,11 @@
+$ gruntas setup
+Add this machine to your gruntas.
+Open on a phone or browser you use gruntas on:
+    https://gruntas.com/add#<route>-<code>-<key>
+Waiting… works once, for 10 minutes.
+Sign in or create your account in that browser to finish.
+✓ Signed in as <account>.
+Waiting for that browser to become an approver… up to 1 minute.
+! The browser didn't finish, so it can't approve new machines yet.
+→ To pair it, run:
+    gruntas machines add

@@ -821,6 +821,7 @@ fn steps(ctx: &mut Ctx, person: bool, link: bool) -> Result<(bool, SignIn), Erro
         use super::add_link::Ended;
         let ended = match super::add_link::step(ctx, person) {
             Ended::Joined => SignIn::Joined,
+            Ended::SignedIn => SignIn::Done,
             Ended::Waiting => SignIn::Waiting,
             Ended::Said => SignIn::Said,
             Ended::Failed => SignIn::Failed,

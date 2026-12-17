@@ -5,16 +5,20 @@
 // a synced passkey (B09). Each says, in one line, what the page can do now.
 
 import type { Fragment } from "./add.ts";
+import { begin, type FirstDeps } from "./first.ts";
 
 export interface Unpaired {
   /** The link's fragment, as the page read it. */
   fragment: Fragment;
+  /** What a first machine's sign-in needs of the page (`first.ts`). */
+  first?: FirstDeps;
 }
 
 export type Way = "firstMachine" | "restore";
 
 /** Each way, by name: what it does, as one line for the page to say. */
 export const unpaired: Record<Way, (u: Unpaired) => Promise<string>> = {
-  firstMachine: async () => "Adding your first machine from this browser isn't ready yet.",
+  // B08: signed in through the link (`first.ts`).
+  firstMachine: async ({ fragment, first }) => (first ? begin(fragment, first) : "Signing in for your first machine needs the page."),
   restore: async () => "Restoring this browser from your passkey isn't ready yet.",
 };
