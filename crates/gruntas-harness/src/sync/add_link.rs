@@ -76,21 +76,18 @@ pub struct Adding {
 
 /// What this machine kept of adds by link, across restarts: the requests
 /// it took, lock mode as it holds it, the highest revision of the approval
-/// keys it took, and the pins and lock records it read.
+/// keys it took, and the pins and lock records it read. Every field is
+/// required: a file short of one (`{}`, `[]`) does not read, so lock mode
+/// and the requests taken are never read back as none (B01's review).
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Kept {
-    #[serde(default)]
     pub seen: Seen,
-    #[serde(default)]
     pub locks: Locks,
-    #[serde(default)]
     pub approval_keys: u64,
-    #[serde(default)]
     pub record: Record,
     /// The highest revision of the approver pins record read: one served
     /// older is a rollback, and the add waits.
-    #[serde(default)]
     pub record_revision: u64,
 }
 
@@ -472,4 +469,26 @@ pub fn publish(w: &Writer<'_>, add: &Record) -> Result<(), String> {
         }
     }
     Err("the approver pins changed twice while this one was written; run it again".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// B01's review: lock mode kept on disk never reads back as off. A
+    /// file that does not read is an error, not `Kept::default()`.
+    #[test]
+    fn a_kept_file_that_does_not_read_is_an_error_never_no_lock() {
+        let home = std::env::temp_dir().join(format!("gruntas-kept-{}-{}", std::process::id(), line!()));
+        std::fs::create_dir_all(&home).unwrap();
+        assert!(Kept::read(&home).is_ok_and(|k| !k.locks.on()), "none yet is no lock");
+        for damaged in [&b""[..], b"{\"locks\":", b"null", b"[]", b"{}", b"{\"locks\":{\"machines\":7}}", br#"{"seen":{"requests":[]},"locks":{},"approvalKeys":0,"record":{},"recordRevision":0}"#] {
+            std::fs::write(home.join(FILE), damaged).unwrap();
+            assert!(Kept::read(&home).is_err(), "{:?} reads as an error", String::from_utf8_lossy(damaged));
+        }
+        let kept = Kept { locks: Locks { machines: vec![Default::default()] }, ..Kept::default() };
+        kept.write(&home).unwrap();
+        assert_eq!(Kept::read(&home).unwrap().locks, kept.locks, "what is written reads back");
+        let _ = std::fs::remove_dir_all(&home);
+    }
 }

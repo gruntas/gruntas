@@ -515,6 +515,17 @@ fn b11_hostile_lock_mode() {
     let ids = w.order(&act, &w.sign(&act), &b.code, &[0]);
     w.deliver(0, &restarted);
     assert_eq!(world::outcome_of(&restarted, &ids[0]), "locked");
+    // The file that holds it damaged or emptied: never read as no lock.
+    for damaged in [&b""[..], b"{\"locks\":", b"[]"] {
+        std::fs::write(w.adding(0).home.join(add_link::FILE), damaged).unwrap();
+        let restarted = w.host(0);
+        let b = w.new_machine("studio", "macOS");
+        let act = w.approve(&b);
+        let ids = w.order(&act, &w.sign(&act), &b.code, &[0]);
+        w.deliver(0, &restarted);
+        assert_eq!(world::outcome_of(&restarted, &ids[0]), "retry", "a file that does not read takes no add");
+        assert!(b.pairing(&w.url).is_err(), "no pairing opened");
+    }
 }
 
 /// R-ONB2-19 (built by B03): an order sealed under an older user key

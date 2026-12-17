@@ -410,7 +410,6 @@ impl crate::assistant::Body for Record {
 /// durably before the order's pairing answers B.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Seen {
-    #[serde(default)]
     pub requests: Vec<(String, i64)>,
 }
 
@@ -789,7 +788,6 @@ impl LockMode {
 /// machine's highest lock is not lifted.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Locks {
-    #[serde(default)]
     pub machines: Vec<Held>,
 }
 
