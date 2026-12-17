@@ -357,7 +357,7 @@ fn tg07_wrap_sets_and_clears_the_time_and_gruntas_assistant_shows_it() {
     let bad = w.gruntas("laptop", &["assistant", "on", "--wrap", "25:00"]).env("GRUNTAS_TEST_UNATTENDED_DEVICE_APPROVAL", "1").env("GRUNTAS_TEST_ANSWERS", "y").output().unwrap();
     assert!(!bad.status.success() && String::from_utf8_lossy(&bad.stderr).contains("not a wrap time"), "{bad:?}");
     let off_flag = w.gruntas("laptop", &["assistant", "off", "--wrap", "18:30"]).env("GRUNTAS_TEST_UNATTENDED_DEVICE_APPROVAL", "1").output().unwrap();
-    assert!(!off_flag.status.success() && String::from_utf8_lossy(&off_flag.stderr).contains("`--wrap` is only a flag of `gruntas assistant on`"), "{off_flag:?}");
+    assert!(!off_flag.status.success() && String::from_utf8_lossy(&off_flag.stderr).contains("--wrap is only a flag of gruntas assistant on"), "{off_flag:?}");
     assert_eq!(w.record().unwrap().0.wrap_at, None, "nothing was written");
 
     let (said, ok) = w.on_terminal("laptop", &["assistant", "on", "--wrap", "18:30", "--brief", "07:15"], "Keep it on for 30 more days? [y/N]", "y");

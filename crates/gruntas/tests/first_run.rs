@@ -1219,7 +1219,7 @@ fn journey_no_plugins() {
     // And it is setup's flag alone.
     let (code, said) = setup_off_terminal(&b, &api, &["doctor", "--no-plugins"], &[]);
     assert_ne!(code, Some(0));
-    assert!(said.contains("`--no-plugins` is only a flag of") && said.contains("gruntas setup"), "{said}");
+    assert!(said.contains("--no-plugins is only a flag of") && said.contains("gruntas setup"), "{said}");
 }
 
 /// R-ONB-23, D12: `setup status` and `--dry-run` say each item and change

@@ -1349,7 +1349,7 @@ fn r_host_4_sync_new_offers_no_permission_mode() {
     let w = World::new("newmode");
     let b = w.machine("b");
     let err = sync_new_refused(&w, &b, &["--host", "a", "--cwd", "/x", "--permission-mode", "unhinged", "say hi"]);
-    assert!(err.contains("unknown flag --permission-mode for `gruntas sync new`"), "{err}");
+    assert!(err.contains("unknown flag --permission-mode for gruntas sync new"), "{err}");
     let help = b.command(&["help", "sync", "new"]).stdin(Stdio::null()).output().unwrap();
     let help = String::from_utf8_lossy(&help.stdout);
     assert!(help.contains("--host") && help.contains("--cwd") && help.contains("--model") && !help.lines().any(|l| l.trim_start().starts_with("--permission-mode")), "{help}");

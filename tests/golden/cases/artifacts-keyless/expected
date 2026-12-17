@@ -75,11 +75,13 @@ stderr:
   "ok": false,
   "error": {
     "error": "missing_claim",
-    "fix": "taking down an anonymous upload needs the claim token it came back with: `gruntas artifacts delete <art_2> krowk_claim_...` — with an API key, the key is authority enough",
+    "fix": "gruntas artifacts delete <art_2> krowk_claim_...",
     "fix_command": null,
-    "message": "Taking down an anonymous upload needs the claim token it came back with: `gruntas artifacts delete <art_2> krowk_claim_...` — with an API key, the key is authority enough",
+    "hint": "Pass the token",
+    "message": "Taking down an anonymous upload needs the claim token it came back with",
     "question": null,
-    "retryable": false
+    "retryable": false,
+    "why": "With an API key, the key is authority enough"
   }
 }
 exit: 3

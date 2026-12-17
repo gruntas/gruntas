@@ -4,9 +4,9 @@ stderr:
   "ok": false,
   "error": {
     "error": "jq_failed",
-    "fix": "--jq: <jq error>. The command itself succeeded — this is the reading of its result failing, so running it again repeats whatever it did",
+    "fix": "--jq: <jq error>. The command itself succeeded and only reading its result failed, so running it again repeats whatever it did",
     "fix_command": null,
-    "message": "--jq: <jq error>. The command itself succeeded — this is the reading of its result failing, so running it again repeats whatever it did",
+    "message": "--jq: <jq error>. The command itself succeeded and only reading its result failed, so running it again repeats whatever it did",
     "question": null,
     "retryable": false
   }
@@ -19,9 +19,9 @@ stderr:
   "ok": false,
   "error": {
     "error": "jq_unsupported",
-    "fix": "`auth token` prints no JSON, so there is nothing for --jq to read — drop the flag, or ask a command that answers with a record",
+    "fix": "There is no JSON from auth token for --jq to read. Drop the flag, or ask a command that answers with a record",
     "fix_command": null,
-    "message": "`auth token` prints no JSON, so there is nothing for --jq to read — drop the flag, or ask a command that answers with a record",
+    "message": "There is no JSON from auth token for --jq to read. Drop the flag, or ask a command that answers with a record",
     "question": null,
     "retryable": false
   }
@@ -34,9 +34,9 @@ stderr:
   "ok": false,
   "error": {
     "error": "jq_failed",
-    "fix": "--jq: <jq error>. The command itself succeeded — this is the reading of its result failing, so running it again repeats whatever it did",
+    "fix": "--jq: <jq error>. The command itself succeeded and only reading its result failed, so running it again repeats whatever it did",
     "fix_command": null,
-    "message": "--jq: <jq error>. The command itself succeeded — this is the reading of its result failing, so running it again repeats whatever it did",
+    "message": "--jq: <jq error>. The command itself succeeded and only reading its result failed, so running it again repeats whatever it did",
     "question": null,
     "retryable": false
   }

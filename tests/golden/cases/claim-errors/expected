@@ -4,9 +4,10 @@ stderr:
   "ok": false,
   "error": {
     "error": "missing_claim",
-    "fix": "pass both the artifact and its token: `gruntas claim art_... krowk_claim_...`",
+    "fix": "gruntas claim art_... krowk_claim_...",
     "fix_command": null,
-    "message": "Pass both the artifact and its token: `gruntas claim art_... krowk_claim_...`",
+    "hint": "Like this",
+    "message": "Pass both the artifact and its token",
     "question": null,
     "retryable": false
   }
@@ -19,9 +20,10 @@ stderr:
   "ok": false,
   "error": {
     "error": "missing_claim",
-    "fix": "pass both the artifact and its token: `gruntas claim art_... krowk_claim_...`",
+    "fix": "gruntas claim art_... krowk_claim_...",
     "fix_command": null,
-    "message": "Pass both the artifact and its token: `gruntas claim art_... krowk_claim_...`",
+    "hint": "Like this",
+    "message": "Pass both the artifact and its token",
     "question": null,
     "retryable": false
   }
