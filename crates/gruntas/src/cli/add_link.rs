@@ -392,10 +392,10 @@ impl Mailbox for LinkMailbox<'_> {
         // B acknowledges only once A's reply opened under the code's key
         // with A's MAC, and its chain checked: the first word from A that
         // B authenticates. (A's SPAKE2 answer alone proves nothing.)
-        if step == PairingStep::Acknowledgement {
-            if let Some(told) = self.approved.borrow_mut().take() {
-                told();
-            }
+        if step == PairingStep::Acknowledgement
+            && let Some(told) = self.approved.borrow_mut().take()
+        {
+            told();
         }
         self.keyless.pairing_mailbox_step(&self.slug, step, message)
     }

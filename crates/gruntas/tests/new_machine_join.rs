@@ -454,11 +454,11 @@ fn b11_hostile_withheld_request_order_or_chain() {
 /// request stays open as long as the stand-in keeps it.
 fn lying_about_expiry(upstream: &str, said: &'static str) -> String {
     proxy(upstream, move |path, _, body| {
-        if path.contains("/pairing_links") {
-            if let Ok(mut v) = serde_json::from_slice::<serde_json::Value>(body) {
-                lie(&mut v, said);
-                *body = serde_json::to_vec(&v).unwrap();
-            }
+        if path.contains("/pairing_links")
+            && let Ok(mut v) = serde_json::from_slice::<serde_json::Value>(body)
+        {
+            lie(&mut v, said);
+            *body = serde_json::to_vec(&v).unwrap();
         }
     })
 }
