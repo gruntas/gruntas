@@ -295,6 +295,18 @@ fn golden(name: &str, typed: &str, said: &str) {
     assert!(lint.is_empty(), "{name}: {lint:?}");
 }
 
+/// `text` with the QR of `link` in it as a golden holds it: the link's
+/// random parts can't be hidden in its modules, so, once it is checked to
+/// be that link's QR, it is drawn again for a link as long with each of
+/// them an `x`, which a QR the same size holds.
+fn qr_as_held(text: &str, link: &str) -> String {
+    let (text, real) = (plain(text), gruntas::cli::qr(link) + "\n");
+    assert!(text.contains(&real), "the QR is the link's:\n{text}");
+    let (at, random) = link.split_once('#').unwrap();
+    let held = format!("{at}#{}", random.chars().map(|c| if c == '-' { c } else { 'x' }).collect::<String>());
+    text.replace(&real, &(gruntas::cli::qr(&held) + "\n"))
+}
+
 /// What the link part of setup said: from the add line on.
 fn link_part(text: &str) -> String {
     let text = plain(text);
@@ -348,6 +360,8 @@ fn b04_headless_nothing_online_and_expiry_screens() {
     assert!(text.contains("Open on a phone or browser you use gruntas on:"), "{text}");
     assert!(text.contains('▀') || text.contains('▄'), "a QR follows the link:\n{text}");
     assert!(!b.root.join("opened.log").exists(), "no browser is opened headless");
+    // The QR is not counted toward the 12 lines (decision 01a28525).
+    golden("setup-link-headless-qr", "gruntas setup", &link_part(&qr_as_held(&text, &link)));
     t.hang_up();
     drop(t);
     assert!(link.starts_with("https://gruntas.com/add#"));
