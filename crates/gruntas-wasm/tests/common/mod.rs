@@ -828,6 +828,9 @@ pub fn puts_its_approval_key_into_the_persons_record<A: Api>() {
     let record = gruntas_core::assistant::seal_record(&held, USER, 1, &w.host.id(), &w.host.signing, &w.keys, w.chain.generation()).unwrap();
     let second = b.approval_key_put(USER, &[5u8; 32], Some((&record, 1))).unwrap();
     assert_eq!((second["revision"].as_u64(), second["replaces"].as_u64()), (Some(2), Some(1)));
+    assert_eq!((first["unchanged"].as_bool(), second["unchanged"].as_bool()), (Some(false), Some(false)), "a key not there yet, or another key, changes the record");
+    let again = b.approval_key_put(USER, &[5u8; 32], Some((&sealed_of(&second), 2))).unwrap();
+    assert_eq!(again["unchanged"], true, "the same key put again changes nothing");
     let written = open_record::<ApprovalKeys>(&sealed_of(&second), &at).unwrap().record;
     assert_eq!(written.keys.iter().map(|k| k.device.clone()).collect::<Vec<_>>(), vec!["00112233445566778899aabbccddeeff".to_string(), me.clone()]);
     let listed = written.listed(USER, &w.chain);

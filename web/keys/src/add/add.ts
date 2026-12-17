@@ -286,6 +286,7 @@ export class AddPage {
       }
       this.d.show({ kind: "working" });
       await this.machines(userId);
+      await this.publish(userId, seed.slice());
       const posts = await this.d.call<CommandPost[]>("addApprove", { userId, route, code, keyHash, name, os, expires: expiresAt, seed }, [seed.buffer as ArrayBuffer]);
       seed = null;
       // Claimed once. A claim that reads `already_claimed` is taken as made
@@ -325,6 +326,32 @@ export class AddPage {
     this.request = null;
     this.fragment = null;
     this.d.clearFragment();
+  }
+
+  /**
+   * This browser's approval key, from `seed` (wiped), in the person's
+   * `approvalKeys` record, where the machines take approvers from (D9): a
+   * browser pinned at its pairing publishes it here, at its first add, since
+   * /pair makes no network request. A record that holds it already is left
+   * as it is. Any failure fails the add before anything is signed.
+   */
+  private async publish(userId: string, seed: Uint8Array): Promise<void> {
+    const unpublished = new Refused("This browser's approval key couldn't be published, so nothing was added. Try the link again.", false);
+    try {
+      const r = await this.signed("GET", `/v1/users/${userId}/records/approvalKeys`);
+      if (!r.ok && r.status !== 404) throw unpublished;
+      const held = r.ok ? ((await r.json().catch(() => null)) as { record?: { sealed?: unknown; revision?: unknown } } | null) : null;
+      const sealed = typeof held?.record?.sealed === "string" && /^([0-9a-f]{2})+$/.test(held.record.sealed) ? held.record.sealed : null;
+      const revision = typeof held?.record?.revision === "number" ? held.record.revision : null;
+      if (r.ok && (sealed === null || revision === null)) throw unpublished;
+      const record = sealed === null ? null : Uint8Array.from(sealed.match(/../g)!, (h) => parseInt(h, 16));
+      const put = await this.d.call<{ request: SignedRequest | null }>("addPublish", { userId, seed, record, recordRevision: revision ?? 0 }, [seed.buffer as ArrayBuffer]);
+      if (put.request && !(await this.send(put.request).catch(() => null))?.ok) throw unpublished;
+    } catch {
+      throw unpublished;
+    } finally {
+      seed.fill(0);
+    }
   }
 
   /** The device list brought up to date, so the order goes to every machine on it now. */

@@ -363,6 +363,9 @@ pub struct ApprovalRecordPut {
     pub revision: u64,
     pub replaces: u64,
     pub request: SignedRequest,
+    /// The record already holds this key as this device published it: the
+    /// PUT changes nothing, and needn't be sent (the /add page's check).
+    pub unchanged: bool,
 }
 
 /// An approval key published (`Browser::publish_approval_key`).
@@ -796,7 +799,7 @@ impl Browser {
         }
         let key = gruntas_core::approval::ApprovalKey::from_seed(&Zeroizing::new(seed.to_vec()))?;
         let signing = self.keystore.signing_key()?;
-        let (sealed, replaces) = {
+        let (sealed, replaces, unchanged) = {
             let l = self.ready()?;
             let me = l.device.id();
             let published = gruntas_core::approval::publish(user_id, &me, &signing, &key)?;
@@ -813,14 +816,15 @@ impl Browser {
             };
             // Every other device's key kept, even one this browser's device list
             // doesn't hold yet: a machine lists only keys its own list vouches for.
+            let unchanged = current.keys.iter().filter(|k| k.device == published.device).eq([&published]);
             let mut keys: Vec<_> = current.keys.into_iter().filter(|k| k.device != published.device).collect();
             keys.push(published);
             let next = ApprovalKeys { keys };
-            (seal_record(&next, user_id, replaces + 1, &me, &signing, &l.keys, l.chain.generation()).map_err(|e| e.to_string())?, replaces)
+            (seal_record(&next, user_id, replaces + 1, &me, &signing, &l.keys, l.chain.generation()).map_err(|e| e.to_string())?, replaces, unchanged)
         };
         let body = serde_json::json!({ "record": { "sealed": e2e::hex(&sealed), "revision": replaces + 1, "replaces": replaces } }).to_string();
         let request = self.sign("PUT", format!("{API_PREFIX}/users/{user_id}/records/{}", RecordKind::ApprovalKeys.wire()), Some(body), now_ms)?;
-        Ok(ApprovalRecordPut { fingerprint: key.fingerprint(), revision: replaces + 1, replaces, request })
+        Ok(ApprovalRecordPut { fingerprint: key.fingerprint(), revision: replaces + 1, replaces, request, unchanged })
     }
 
     /// The assistant record (`sealed`, as the registry holds it at

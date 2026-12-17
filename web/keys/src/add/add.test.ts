@@ -9,7 +9,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import type { AddMachine, Approval, BrowserDevice, CommandPost, SignedRequest, State } from "gruntas-wasm";
+import type { AddMachine, Approval, ApprovalRecordPut, BrowserDevice, CommandPost, SignedRequest, State } from "gruntas-wasm";
 import type { Status } from "gruntas-protocol";
 import { AddPage, ARM_MS, copy, readFragment, type View } from "./add.ts";
 import { AddGate, addTarget, lapse, MAX_LIFETIME_MS } from "./gate.ts";
@@ -33,6 +33,9 @@ const SEALED = "c0ffee".repeat(40);
 class Module {
   approved: { seed: number[]; act: AddMachine; now: number }[] = [];
   sealed: { userId: string; to: string; act: AddMachine; approval: Approval; code: string }[] = [];
+  published: { userId: string; seed: number[]; record: number[] | null; revision: number }[] = [];
+  /** Whether the record the registry serves holds this browser's key already. */
+  holdsKey = false;
   state(): State {
     return {
       device: { id: ME, devicePublic: "", signingPublic: "" },
@@ -53,6 +56,12 @@ class Module {
   }
   signRequest(method: string, target: string): SignedRequest {
     return { method, target, body: null, headers: { "X-Krowk-Device": ME, "X-Krowk-Timestamp": "1", "X-Krowk-Signature": "00", "X-Krowk-Signature-Version": "2" } } as SignedRequest;
+  }
+  approvalKeyPut(userId: string, seed: Uint8Array, record: Uint8Array | undefined, revision: number): ApprovalRecordPut {
+    this.published.push({ userId, seed: [...seed], record: record ? [...record] : null, revision });
+    seed.fill(0);
+    const request = { method: "PUT", target: `/v1/users/${userId}/records/approvalKeys`, body: JSON.stringify({ record: { sealed: "5ea1", revision: revision + 1, replaces: revision } }), headers: { "X-Krowk-Device": ME } } as SignedRequest;
+    return { fingerprint: "f1".repeat(16), revision: revision + 1, replaces: revision, request, unchanged: this.holdsKey };
   }
   approveAddMachine(seed: Uint8Array, act: AddMachine, now: number): Approval {
     this.approved.push({ seed: [...seed], act, now });
@@ -75,8 +84,9 @@ interface Sent {
 }
 
 /** A page with the real gate in front of the module double, a fake passkey, a registry that answers, and every request captured. */
-function world(o: { status?: Partial<Status>; link?: Record<string, unknown> | number; claim?: number | string; userId?: string | null; account?: string | null; devices?: number[]; commands?: number; claimed?: Set<string> } = {}) {
+function world(o: { status?: Partial<Status>; link?: Record<string, unknown> | number; claim?: number | string; userId?: string | null; account?: string | null; devices?: number[]; commands?: number; claimed?: Set<string>; keys?: number | { sealed: string; revision: number }; holdsKey?: boolean; keysPut?: number } = {}) {
   const module = new Module();
+  module.holdsKey = o.holdsKey ?? false;
   let now = NOW;
   const gate = new AddGate({ use: async <T>(f: (d: BrowserDevice) => T) => f(module as unknown as BrowserDevice) }, () => now);
   const sent: Sent[] = [];
@@ -104,6 +114,12 @@ function world(o: { status?: Partial<Status>; link?: Record<string, unknown> | n
       const at = path.includes("?after=") ? Number(path.split("?after=")[1]) : 0;
       const status = pages[at] ?? 200;
       return status === 200 ? respond(200, { entries: [{ entry: "00", signatures: "00" }], next: at + 1 < pages.length ? at + 1 : null }) : respond(status, { error: { code: "internal" } });
+    }
+    if (path === `/v1/users/${USER}/records/approvalKeys`) {
+      // `keys`: the record the registry holds (none: 404), or its status; `keysPut`: the PUT's status.
+      if (s.method === "PUT") return respond(o.keysPut ?? 200, {});
+      if (o.keys === undefined) return respond(404, { error: { code: "no_record" } });
+      return typeof o.keys === "number" ? respond(o.keys, { error: { code: "internal" } }) : respond(200, { record: { kind: "approvalKeys", ...o.keys } });
     }
     if (/\/commands$/.test(path)) return o.commands ? respond(o.commands, { error: { code: "internal", message: "boom 503" } }) : respond(201, { command: { id: "x" } });
     return respond(404, {});
@@ -309,13 +325,18 @@ test("B06: what the page refuses, and says in one line", async () => {
   assert.equal((w.last() as { name: string }).name, "evil-mac");
 });
 
-test("B06: the gate signs only the add link's read and claim and the device list, and seals to machines only", async () => {
+test("B06: the gate signs only the add link's read and claim, the device list and the approval keys' record, and seals to machines only", async () => {
   assert.ok(addTarget("GET", `/v1/pairing_links/${ROUTE}`));
   assert.ok(addTarget("POST", `/v1/pairing_links/${ROUTE}/claim`));
   assert.ok(addTarget("GET", `/v1/users/${USER}/devices`) && addTarget("GET", `/v1/users/${USER}/devices?after=3`));
-  for (const [m, t] of [["POST", `/v1/pairing_links/${ROUTE}`], ["GET", `/v1/pairing_links/${ROUTE}/claim`], ["GET", `/v1/pairing_mailboxes/${ROUTE}`], ["GET", `/v1/pairing_links/${ROUTE}?code=${CODE}`], ["GET", `/v1/pairing_links/${ROUTE.toUpperCase()}`], ["POST", `/v1/users/${USER}/devices`], ["GET", `/v1/users/${USER}/records/approvalKeys`]] as const) assert.ok(!addTarget(m, t), `${m} ${t}`);
+  for (const [m, t] of [["POST", `/v1/pairing_links/${ROUTE}`], ["GET", `/v1/pairing_links/${ROUTE}/claim`], ["GET", `/v1/pairing_mailboxes/${ROUTE}`], ["GET", `/v1/pairing_links/${ROUTE}?code=${CODE}`], ["GET", `/v1/pairing_links/${ROUTE.toUpperCase()}`], ["POST", `/v1/users/${USER}/devices`], ["PUT", `/v1/users/${USER}/records/approvalKeys`], ["GET", `/v1/users/${USER}/records/assistantV2`], ["GET", `/v1/users/../records/approvalKeys`]] as const) assert.ok(!addTarget(m, t), `${m} ${t}`);
+  assert.ok(addTarget("GET", `/v1/users/${USER}/records/approvalKeys`), "the approval keys' record, read to publish this browser's key");
   const gate = new AddGate({ use: async <T>(f: (d: BrowserDevice) => T) => f(new Module() as unknown as BrowserDevice) }, () => NOW);
-  await assert.rejects(gate.answer({ op: "addSign", method: "GET", target: `/v1/users/${USER}/records/approvalKeys` }), /signs no/);
+  await assert.rejects(gate.answer({ op: "addSign", method: "GET", target: `/v1/users/${USER}/records/assistantV2` }), /signs no/);
+  await assert.rejects(gate.answer({ op: "addPublish", userId: USER, record: null, recordRevision: 0 }), /passkey/, "no seed, nothing published");
+  const wiped = new Uint8Array(32).fill(3);
+  await assert.rejects(gate.answer({ op: "addPublish", userId: "../u", seed: wiped, record: null, recordRevision: 0 }), /names the person/);
+  assert.ok(wiped.every((b) => b === 0), "a refused publish wipes its seed");
   await assert.rejects(gate.answer({ op: "inboxCommand" }), /not an operation/);
   const fields = { op: "addApprove", userId: USER, route: ROUTE, code: CODE, keyHash: KEY, name: "studio-mac", os: "macOS", expires: "2026-12-16T10:10:00Z" };
   await assert.rejects(gate.answer(fields), /passkey/, "no seed, nothing approved");
@@ -484,4 +505,47 @@ test("B06 (review): the page reads every fragment of the shared wire vectors as 
     assert.deepEqual({ route: f.route, code: f.code.toUpperCase(), keyHash: f.keyHash }, { route: v.route, code: v.code, keyHash: v.key_hash }, v.name);
   }
   for (const v of wire.fragment.invalid) assert.equal(readFragment(v.fragment), null, v.name);
+});
+
+test("B06 (D9): the first add publishes this browser's approval key, from the same passkey, before anything is signed", async () => {
+  // No record yet: published as the first, before the claim and the orders.
+  const w = world();
+  await w.page.open(HASH);
+  w.tick(ARM_MS);
+  await w.page.add();
+  assert.deepEqual(w.last(), { kind: "done", name: "studio-mac" });
+  assert.equal(w.passkeys(), 1, "no second passkey for publishing");
+  assert.deepEqual(w.module.published, [{ userId: USER, seed: new Array(32).fill(9), record: null, revision: 0 }]);
+  const order = w.sent.map((r) => `${r.method} ${r.url.slice(API.length)}`);
+  const put = order.indexOf(`PUT /v1/users/${USER}/records/approvalKeys`);
+  assert.ok(put > order.indexOf(`GET /v1/users/${USER}/records/approvalKeys`) && put < order.indexOf(`POST /v1/pairing_links/${ROUTE}/claim`), order.join("\n"));
+  assert.ok(w.seeds.every((s) => s.every((b) => b === 0)), "every seed wiped");
+
+  // A record held: put into it at its revision.
+  const held = world({ keys: { sealed: "abcd", revision: 4 } });
+  await held.page.open(HASH);
+  held.tick(ARM_MS);
+  await held.page.add();
+  assert.deepEqual(held.module.published.map((p) => [p.record, p.revision]), [[[0xab, 0xcd], 4]]);
+  assert.equal(held.last().kind, "done");
+
+  // Holding this key already: nothing written.
+  const again = world({ keys: { sealed: "abcd", revision: 5 }, holdsKey: true });
+  await again.page.open(HASH);
+  again.tick(ARM_MS);
+  await again.page.add();
+  assert.equal(again.last().kind, "done");
+  assert.ok(!again.sent.some((r) => r.method === "PUT"), "the record holds it: no PUT");
+
+  // The record unreadable, or the write refused: nothing approved, claimed or sent, in one fixed sentence.
+  for (const o of [{ keys: 500 }, { keysPut: 409 }, { keys: { sealed: "zz", revision: 1 } }]) {
+    const x = world(o);
+    await x.page.open(HASH);
+    x.tick(ARM_MS);
+    await x.page.add();
+    assert.deepEqual(x.last(), { kind: "failed", why: "This browser's approval key couldn't be published, so nothing was added. Try the link again." }, JSON.stringify(o));
+    assert.equal(x.module.approved.length, 0, "nothing signed");
+    assert.ok(!x.sent.some((r) => r.url.endsWith("/claim") || r.url.endsWith("/commands")), "nothing claimed or sent");
+    assert.ok(x.seeds.every((s) => s.every((b) => b === 0)), "the seed wiped");
+  }
 });

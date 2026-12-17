@@ -330,6 +330,8 @@ export interface ApprovalRecordPut {
     revision: number;
     replaces: number;
     request: SignedRequest;
+    /** The record already holds this key as this device published it: the PUT changes nothing, and needn't be sent. */
+    unchanged: boolean;
 }
 
 /** One step of a plan, exactly what the designated machine sends, to whom. `machine` is a device id. */

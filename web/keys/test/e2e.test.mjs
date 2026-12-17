@@ -388,7 +388,7 @@ test("B06: a browser paired by `devices add` is pinned inside its pairing, and a
       const req = r.request();
       const url = new URL(req.url());
       const cors = { "access-control-allow-origin": keysOrigin };
-      if (req.method() === "OPTIONS") return r.fulfill({ status: 204, headers: { ...cors, "access-control-allow-methods": "GET, POST", "access-control-allow-headers": req.headers()["access-control-request-headers"] ?? "*", "access-control-max-age": "600" } });
+      if (req.method() === "OPTIONS") return r.fulfill({ status: 204, headers: { ...cors, "access-control-allow-methods": "GET, POST, PUT", "access-control-allow-headers": req.headers()["access-control-request-headers"] ?? "*", "access-control-max-age": "600" } });
       const headers = Object.fromEntries(Object.entries(req.headers()).filter(([k]) => k.startsWith("x-krowk-")));
       sent.push({ method: req.method(), url: req.url(), headers, body: req.postData() ?? "" });
       const answer = await registry(info, req.method(), url.pathname + url.search, { body: req.postData() ?? undefined, headers });
@@ -426,6 +426,12 @@ test("B06: a browser paired by `devices add` is pinned inside its pairing, and a
     // The registry took the claim and the order. (The dashboard's frame can't
     // read the link: only /add's gate signs it.)
     assert.deepEqual(sent.filter((x) => x.method === "POST").map((x) => x.status), [200, 201]);
+    // D9: the first add published this browser's approval key, the one its pairing pinned, before the claim.
+    const writes = sent.filter((x) => x.method !== "GET").map((x) => `${x.method} ${new URL(x.url).pathname} ${x.status}`);
+    assert.deepEqual(writes, [`PUT /v1/users/${info.user}/records/approvalKeys 200`, `POST /v1/pairing_links/${route}/claim 200`, `POST /v1/users/${info.user}/devices/${info.host}/commands 201`]);
+    const browser = done.listed.find(([, kind]) => kind === "browser")?.[0];
+    const published = await info.ask("pin", { name: browser });
+    assert.equal(published.fingerprint, pins[0].fingerprint, "the key published is the key pinned at pairing");
     assert.equal((await ask({ op: "signRequest", method: "GET", target: `/v1/pairing_links/${route}` })).ok, false);
     await evidence(keysTab, "add-done", [`message: ${await keysTab.textContent("#message")}`, `url: ${keysTab.url()}`, `requests: ${JSON.stringify(sent.map((x) => `${x.method} ${new URL(x.url).pathname}`))}`, `code or key hash in any request: false`, `approverPins: ${JSON.stringify(pins.map((p) => ({ machine: p.machine, device: p.device, fingerprint: p.fingerprint })))}`]);
     assert.deepEqual(s.errors, []);

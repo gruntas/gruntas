@@ -11,8 +11,14 @@
 //   then sealed with the code to each machine on the list as the
 //   `addMachine` command. The page gets back the POSTs to send and nothing
 //   of the act: no approval, no code, no key hash, only sealed bytes.
+// - `addPublish`: this browser's approval key, from the same ceremony's
+//   `seed` (wiped), put into the person's `approvalKeys` record as the
+//   registry holds it (read with `addSign`), where the machines read it
+//   (D9): a browser pinned at its pairing publishes its key here, at its
+//   first add, since /pair makes no network request. Nothing to send when
+//   the record holds it already.
 
-import type { AddMachine, BrowserDevice, CommandPost, ListEntry, SignedRequest } from "gruntas-wasm";
+import type { AddMachine, ApprovalRecordPut, BrowserDevice, CommandPost, ListEntry, SignedRequest } from "gruntas-wasm";
 import type { ErrorCode } from "gruntas-protocol";
 
 type Incoming = { op?: unknown; [field: string]: unknown };
@@ -41,7 +47,7 @@ const text = (v: unknown, most: number): v is string => typeof v === "string" &&
 const bytes = (v: unknown): v is Uint8Array => v instanceof Uint8Array;
 
 /** The ops the gate answers. */
-export const ADD_OPS = ["addSign", "addState", "addAdoptDeviceList", "addApprove"] as const;
+export const ADD_OPS = ["addSign", "addState", "addAdoptDeviceList", "addApprove", "addPublish"] as const;
 
 /** An add link's parts (`gruntas_core::add_link`): route and key hash in base32, the code lowercase. */
 export const ROUTE = /^[0-9a-hjkmnp-tv-z]{13}$/;
@@ -52,9 +58,10 @@ const USER = /^[A-Za-z0-9_-]{1,64}$/;
 /** The longest an add's act is good for, from when it is signed (D7, `add_machine::MAX_LIFETIME`). */
 export const MAX_LIFETIME_MS = 10 * 60 * 1000;
 
-/** What the page may have the worker sign: the device list's pages, and the request's read and claim. */
+/** What the page may have the worker sign: the device list's pages, the approval keys' record, and the request's read and claim. */
 export function addTarget(method: string, target: string): boolean {
   if (method === "GET" && /^\/v1\/users\/[A-Za-z0-9_-]{1,64}\/devices(\?after=\d{1,18})?$/.test(target)) return true;
+  if (method === "GET" && /^\/v1\/users\/[A-Za-z0-9_-]{1,64}\/records\/approvalKeys$/.test(target)) return true;
   const m = /^\/v1\/pairing_links\/([^/?]+)(\/claim)?$/.exec(target);
   return m !== null && ROUTE.test(m[1]!) && (method === "GET" ? m[2] === undefined : method === "POST" && m[2] === "/claim");
 }
@@ -95,8 +102,24 @@ export class AddGate {
         return this.keys.use((d) => d.adoptDeviceList(m.entries as ListEntry[]));
       case "addApprove":
         return this.approve(m);
+      case "addPublish":
+        return this.publish(m);
       default:
         return refuse(`${String(m.op)} is not an operation the add page has`);
+    }
+  }
+
+  /** This browser's approval key from `seed` (wiped) put into `record` (as the registry holds it at `recordRevision`; null: none): the PUT, or null when the record holds the key already. */
+  private async publish(m: Incoming): Promise<{ request: SignedRequest | null; fingerprint: string }> {
+    const { userId, seed, record, recordRevision } = m;
+    try {
+      if (!text(userId, 64) || !USER.test(userId)) bad("publishing names the person");
+      if (!bytes(seed) || seed.length !== 32) refuse("the approval key is published with your passkey: confirm it first");
+      if (!(record === null || record === undefined || bytes(record)) || typeof recordRevision !== "number") bad("publishing takes the record as the registry holds it, and its revision");
+      const put = await this.keys.use((d) => d.approvalKeyPut(userId as string, seed as Uint8Array, (record as Uint8Array | null) ?? undefined, recordRevision as number, this.now()) as ApprovalRecordPut);
+      return { request: put.unchanged ? null : put.request, fingerprint: put.fingerprint };
+    } finally {
+      if (bytes(seed)) seed.fill(0);
     }
   }
 
