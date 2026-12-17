@@ -514,7 +514,9 @@ pub(super) fn sign_on(i: &Introducer, id: &str, confirmed: gruntas_client::pairi
     // The entries the verified chain was built from, with the new one.
     let mut all = i.entries.clone();
     all.extend(batch.entries.iter().cloned());
-    let bytes = pairing_payload::seal(&all, &i.keys, next.generation(), &wrapped, &i.signing.public());
+    // A machine only (above): no account to show, and no restore blob to
+    // seal, so lock mode has nothing to say.
+    let bytes = pairing_payload::seal(&all, &i.keys, next.generation(), &wrapped, &i.signing.public(), None, false);
     let (await_ack, reply) = confirmed.approve(&bytes).map_err(|_| quiet(ended(None)))?;
     send_reply(&i.api, id, &reply).map_err(|e| quiet(ended(Some(e))))?;
     let added = next.devices().iter().find(|d| d.id() == new.id()).map_or(0, |d| d.added);

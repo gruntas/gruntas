@@ -53,6 +53,22 @@ export interface Paired {
     account: string | null;
     /** Whether the pairing carried this browser's approval key for the machine to pin: false from an older CLI, or the byte stripped. */
     approval: boolean;
+    /**
+     * What the pairing did about the restore blob (onboarding-link spec D11): `sealed`, for `signRestoreBlob` to publish;
+     * else none, and why: `lockMode` (the machine said lock mode is on), `noApprovalKey`, or `tooLarge` (over the registry's 4096 bytes).
+     */
+    restore: RestoreBlob;
+}
+
+/** What a pairing did about this browser's restore blob (`Paired.restore`). */
+export type RestoreBlob = "sealed" | "lockMode" | "noApprovalKey" | "tooLarge";
+
+/** Who a restore blob says this browser is (`restoreOpen`): the person, whose device list to read next, and the account its pairing named. */
+export interface Restored {
+    userId: string;
+    account: string | null;
+    /** The browser it restores: its own key wrap is the other read the restore signs. */
+    device: string;
 }
 
 /** One entry of the registry's device list, as it serves it (hex). */
@@ -663,6 +679,19 @@ export class BrowserDevice {
      */
     recordWrite(userId: string, sealed: Uint8Array | null | undefined, revision: number, write: RecordWrite, approvalSeed: Uint8Array, nowMs: number): RecordPut;
     /**
+     * The registry's device list, held to the opened blob's head and
+     * listing this browser, and the user key brought up to it with this
+     * browser's wrap (`wraps`, from its own `…/key`; null when the list
+     * names the generation the blob holds); only then the keys kept.
+     */
+    restoreFinish(entries: ListEntry[], wraps: KeyWraps | null): State;
+    /**
+     * A restore blob opened with the approval seed of the passkey prompt
+     * that found it (wiped by the call): who it says this browser is.
+     * Nothing is kept until `restoreFinish`.
+     */
+    restoreOpen(approvalSeed: Uint8Array, sealed: Uint8Array): Restored;
+    /**
      * The add's order, the act, its approval and the new machine's code,
      * sealed to the machine `to` as the `addMachine` host command and
      * signed as the POST that carries it (D7 step 4): to a machine on the
@@ -685,6 +714,18 @@ export class BrowserDevice {
      * POST that claims that request; refuses any other request.
      */
     signRequest(method: string, target: string, nowMs: number): SignedRequest;
+    /**
+     * The PUT that keeps this browser's restore blob under its passkey's
+     * credential id (D11), signed, with the module's own body; null when
+     * the pairing sealed none.
+     */
+    signRestoreBlob(credentialId: string, nowMs: number): SignedRequest | null;
+    /**
+     * The restore blob sealed again over what this browser holds now,
+     * under the key from an add ceremony's approval seed (wiped by the
+     * call), as the PUT that keeps it under the passkey's credential id.
+     */
+    signRestoreReseal(userId: string, account: string | null | undefined, approvalSeed: Uint8Array, credentialId: string, nowMs: number): SignedRequest;
     /**
      * This Telegram account bound to the person (Telegram spec D15):
      * Telegram's launch data, signed as the PUT that binds it.
@@ -767,10 +808,14 @@ export interface InitOutput {
     readonly browserdevice_permissionInputHash: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
     readonly browserdevice_publishApprovalKey: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
     readonly browserdevice_recordWrite: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => void;
+    readonly browserdevice_restoreFinish: (a: number, b: number, c: number, d: number) => void;
+    readonly browserdevice_restoreOpen: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
     readonly browserdevice_sealAddMachine: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => void;
     readonly browserdevice_sealHostCommand: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
     readonly browserdevice_signPreferences: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly browserdevice_signRequest: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
+    readonly browserdevice_signRestoreBlob: (a: number, b: number, c: number, d: number, e: number) => void;
+    readonly browserdevice_signRestoreReseal: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => void;
     readonly browserdevice_signTelegramBinding: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
     readonly browserdevice_state: (a: number, b: number) => void;
     readonly browserdevice_storeAnswer: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number) => void;

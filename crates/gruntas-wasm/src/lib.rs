@@ -5,7 +5,10 @@
 //! `BrowserDevice` is the whole surface. Its methods, and `free`, are all the
 //! module exports (`tests/exports.rs` fails when another appears): pair as
 //! device B (`pairStart`, `pairReceiveSpake`, `pairReceiveReply`,
-//! `pairAcknowledge`, `pairCancel`), keep keys through a provided storage (`loadSlot`,
+//! `pairAcknowledge`, `pairCancel`), publish the restore blob a pairing
+//! sealed, seal it again at an add, and restore from one (`signRestoreBlob`,
+//! `signRestoreReseal`, `restoreOpen`,
+//! `restoreFinish`, the onboarding-link spec D11), keep keys through a provided storage (`loadSlot`,
 //! `takeWrites`, `state`), adopt the device list and a rotated key
 //! generation (`adoptDeviceList`, `adoptKeyGeneration`), open what machines
 //! sealed (`openPresence`, `openBoard`, `openAnswer`, `openAnswerRecord`),
@@ -136,6 +139,45 @@ impl BrowserDevice {
     #[wasm_bindgen(js_name = pairCancel)]
     pub fn pair_cancel(&mut self) {
         self.0.pair_cancel();
+    }
+
+    /// The PUT that keeps this browser's restore blob under its passkey's
+    /// credential id (D11), signed, with the module's own body; null when
+    /// the pairing sealed none.
+    #[wasm_bindgen(js_name = signRestoreBlob, unchecked_return_type = "SignedRequest | null")]
+    pub fn sign_restore_blob(&mut self, #[wasm_bindgen(js_name = credentialId)] credential_id: &str, #[wasm_bindgen(js_name = nowMs)] now_ms: f64) -> Result<JsValue, JsError> {
+        out(&self.0.sign_restore_blob(credential_id, millis(now_ms)?).map_err(js)?)
+    }
+
+    /// The restore blob sealed again over what this browser holds now,
+    /// under the key from an add ceremony's approval seed (wiped by the
+    /// call), as the PUT that keeps it under the passkey's credential id.
+    #[wasm_bindgen(js_name = signRestoreReseal, unchecked_return_type = "SignedRequest")]
+    pub fn sign_restore_reseal(&mut self, #[wasm_bindgen(js_name = userId)] user_id: &str, account: Option<String>, #[wasm_bindgen(js_name = approvalSeed)] approval_seed: &mut [u8], #[wasm_bindgen(js_name = credentialId)] credential_id: &str, #[wasm_bindgen(js_name = nowMs)] now_ms: f64) -> Result<JsValue, JsError> {
+        let put = millis(now_ms).and_then(|now| self.0.sign_restore_reseal(user_id, account.as_deref(), approval_seed, credential_id, now).map_err(js));
+        approval_seed.fill(0);
+        out(&put?)
+    }
+
+    /// A restore blob opened with the approval seed of the passkey prompt
+    /// that found it (wiped by the call): who it says this browser is.
+    /// Nothing is kept until `restoreFinish`.
+    #[wasm_bindgen(js_name = restoreOpen, unchecked_return_type = "Restored")]
+    pub fn restore_open(&mut self, #[wasm_bindgen(js_name = approvalSeed)] approval_seed: &mut [u8], sealed: &[u8]) -> Result<JsValue, JsError> {
+        let opened = self.0.restore_open(approval_seed, sealed).map_err(js);
+        approval_seed.fill(0);
+        out(&opened?)
+    }
+
+    /// The registry's device list, held to the opened blob's head and
+    /// listing this browser, and the user key brought up to it with this
+    /// browser's wrap (`wraps`, from its own `…/key`; null when the list
+    /// names the generation the blob holds); only then the keys kept.
+    #[wasm_bindgen(js_name = restoreFinish, unchecked_return_type = "State")]
+    pub fn restore_finish(&mut self, #[wasm_bindgen(unchecked_param_type = "ListEntry[]")] entries: JsValue, #[wasm_bindgen(unchecked_param_type = "KeyWraps | null")] wraps: JsValue) -> Result<JsValue, JsError> {
+        let entries: Vec<ListEntry> = from(entries)?;
+        let wraps: Option<KeyWraps> = from(wraps)?;
+        out(&self.0.restore_finish(&entries, wraps.as_ref()).map_err(js)?)
     }
 
     /// The registry's device list, verified and kept.

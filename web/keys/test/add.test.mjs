@@ -52,8 +52,13 @@ import { test } from "node:test";
 // a browser's only, is crates/gruntas-core/tests/pairing.rs's
 // b08_a_first_browser_pairs_under_the_links_code_and_only_a_browser_does.
 
-// B09: restore from a synced passkey.
-test.todo("B09: restore and approve with exactly one passkey prompt");
-test.todo("B09: a rolled-back list is refused");
-test.todo("B09: a removed browser's blob restores nothing");
-test.todo("B09: lock mode publishes nothing");
+// B09: restore from a synced passkey. Its tests run on node's runner, in
+// make check: src/add/add.test.ts (restore and approve with exactly one
+// passkey prompt; a rolled-back list is refused; a removed browser's blob
+// restores nothing; a forged, swapped or withheld blob restores nothing),
+// src/pair/pair.test.ts (lock mode publishes nothing: the worker signs no
+// PUT and the page sends none), src/headers.test.ts (/pair's one request);
+// the rules themselves in the module, natively and in WebAssembly
+// (crates/gruntas-wasm/tests/common/mod.rs, b09_…: the blob held to the
+// list's head, a removed browser, lock mode, a swapped or forged blob), and
+// the core's seal (crates/gruntas/tests/add_by_link.rs, b11_hostile_a_…_blob).

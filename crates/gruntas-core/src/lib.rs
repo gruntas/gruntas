@@ -108,6 +108,7 @@ pub mod recovery;
 pub mod relay_link;
 pub mod relay_ticket;
 pub mod remote;
+pub mod restore_blob;
 pub mod revision;
 pub mod ring;
 pub mod session_record;

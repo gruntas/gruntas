@@ -22,6 +22,7 @@ const checkedIn = path.join(repo, "crates/gruntas-wasm/ts/gruntas_wasm.d.ts");
 // BRD-2, as methods of the one exported class (and the constructor).
 const OPERATIONS = [
   "constructor", "loadSlot", "takeWrites", "state", "pairStart", "pairReceiveSpake", "pairReceiveReply", "pairAcknowledge", "pairCancel",
+  "signRestoreBlob", "signRestoreReseal", "restoreOpen", "restoreFinish",
   "adoptDeviceList", "adoptKeyGeneration", "openPresence", "openBoard", "openAnswer", "openAnswerRecord", "signRequest",
   "sealHostCommand", "approve", "approveAddMachine", "sealAddMachine", "publishApprovalKey", "approvalKeyPut", "recordWrite", "openAssistant", "signPreferences", "signTelegramBinding", "permissionInputHash",
   "storeOpen", "storeKeys", "storeFeed", "storeView", "storeCache", "storeAnswer", "storeUnsent", "namesOpen", "namesWrite", "namesRetry", "lock",
@@ -34,7 +35,7 @@ const INTERNAL = /^(memory|__wbindgen_\w+|__abort_handler|__instance_terminated|
 // taken off: the language's own built-ins it reads and writes values with, an
 // error to throw, and the browser's random numbers. A new one is a new
 // capability, and fails here until it is read and added. `copy_to_typed_array`
-// writes a `&mut [u8]` back into the caller's array: how `approve`, `approveAddMachine`,
+// writes a `&mut [u8]` back into the caller's array: how `approve`, `approveAddMachine`, `restoreOpen`,
 // `recordWrite` and `publishApprovalKey` wipe the approval seed there too.
 const IMPORT_STEMS = new Set([
   "__wbindgen_object_drop_ref", "__wbindgen_object_clone_ref", "__wbindgen_generic",
