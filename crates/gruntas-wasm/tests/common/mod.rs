@@ -145,7 +145,10 @@ impl World {
         kept.keep(b.take_writes());
         let ack = b.pair_acknowledge()?;
         assert!(b.pair_acknowledge().is_err(), "an ack is handed out once");
+        let carried = paired["approval"].clone();
         let paired = await_ack.receive_ack(&ack).map_err(|e| e.0)?;
+        // B says whether its pairing carried the key exactly when A got one.
+        assert_eq!(carried, json!(paired.approval().is_some()), "the module says whether the key was carried");
         self.chain = next;
         self.entries = all;
         Ok((new.id().to_string(), paired))

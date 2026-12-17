@@ -875,7 +875,7 @@ impl PairB {
             out.extend_from_slice(fp);
         }
         out.extend_from_slice(&keys.mac(MAC_B_CONFIRM, &[]));
-        Ok((AwaitReply { binding: self.binding, member: self.member, keys }, out))
+        Ok((AwaitReply { binding: self.binding, member: self.member, keys, approval: approval.is_some() }, out))
     }
 }
 
@@ -884,9 +884,16 @@ pub struct AwaitReply {
     binding: Binding,
     member: Option<Member>,
     keys: Keys,
+    approval: bool,
 }
 
 impl AwaitReply {
+    /// Whether B's confirmation carried an approval key's fingerprint for A
+    /// to pin: false when B had none, or A didn't say it reads one.
+    pub fn carries_approval(&self) -> bool {
+        self.approval
+    }
+
     /// Opens A's reply and checks A's MAC. The payload is not yet to be
     /// kept: the caller checks the chain adds exactly B's keys, and only
     /// then acknowledges.

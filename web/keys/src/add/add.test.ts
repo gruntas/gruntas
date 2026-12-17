@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import type { AddMachine, Approval, ApprovalRecordPut, BrowserDevice, CommandPost, SignedRequest, State } from "gruntas-wasm";
 import type { Status } from "gruntas-protocol";
-import { AddPage, ARM_MS, copy, readFragment, type View } from "./add.ts";
+import { AddPage, ARM_MS, copy, readFragment, UNPINNED, type View } from "./add.ts";
 import { AddGate, addTarget, lapse, MAX_LIFETIME_MS } from "./gate.ts";
 import { unpaired } from "./seam.ts";
 
@@ -87,7 +87,7 @@ interface Sent {
 }
 
 /** A page with the real gate in front of the module double, a fake passkey, a registry that answers, and every request captured. */
-function world(o: { status?: Partial<Status>; link?: Record<string, unknown> | number; claim?: number | string; userId?: string | null; account?: string | null; devices?: number[]; commands?: number; claimed?: Set<string>; keys?: number | { sealed: string; revision: number }; holdsKey?: boolean; keysPut?: number } = {}) {
+function world(o: { status?: Partial<Status>; link?: Record<string, unknown> | number; claim?: number | string; userId?: string | null; account?: string | null; devices?: number[]; commands?: number; claimed?: Set<string>; keys?: number | { sealed: string; revision: number }; holdsKey?: boolean; keysPut?: number; approval?: boolean } = {}) {
   const module = new Module();
   module.holdsKey = o.holdsKey ?? false;
   let now = NOW;
@@ -137,6 +137,7 @@ function world(o: { status?: Partial<Status>; link?: Record<string, unknown> | n
     api: API,
     userId: o.userId === undefined ? USER : o.userId,
     account: o.account === undefined ? "ada@example.com" : o.account,
+    ...(o.approval === undefined ? {} : { approval: o.approval }),
     ...(o.claimed ? { claimed: o.claimed } : {}),
     stepUp: async () => {
       passkeys++;
@@ -151,6 +152,45 @@ function world(o: { status?: Partial<Status>; link?: Record<string, unknown> | n
   });
   return { page, module, sent, views, seeds, last: () => views.at(-1)!, cleared: () => cleared, passkeys: () => passkeys, tick: (ms: number) => void (now += ms) };
 }
+
+// The registry's request carries no keys (add_link_wire.json, `fetch`), so
+// the page has none to hold to the link's key hash: it signs the fragment's
+// key hash unchanged into the act, and the adding machine's pairing refuses
+// a B whose keys don't hash to it (`PairA::with_code`, B03's hostile case:
+// crates/gruntas-core/tests/add_machine.rs,
+// b01_pair_a_with_code_aborts_on_a_key_name_or_os_mismatch).
+test("B06: a browser paired without its approval key says so on /add, and asks for no passkey", async () => {
+  const w = world({ approval: false });
+  await w.page.open(HASH);
+  assert.deepEqual(w.last(), { kind: "unpinned" });
+  assert.deepEqual(copy(w.last()), { title: "Gruntas", detail: null, message: UNPINNED, add: null });
+  assert.match(UNPINNED, /gruntas machines add\.$/, "with the terminal's way in");
+  w.tick(ARM_MS);
+  await w.page.add();
+  assert.equal(w.passkeys(), 0, "no passkey asked");
+  assert.deepEqual(w.module.approved, [], "nothing signed");
+  assert.deepEqual(w.sent.filter((s) => s.method === "POST"), [], "nothing claimed or sent");
+  assert.equal(w.cleared(), 0, "the link stays, for a machine that can approve it");
+  const carried = world({ approval: true });
+  await carried.page.open(HASH);
+  assert.equal(carried.last().kind, "request", "one that carried it is asked as before");
+});
+
+test("B06: the signed act's key hash is the fragment's, unchanged, for any key", async () => {
+  const alphabet = "0123456789abcdefghjkmnpqrstvwxyz";
+  const keys = ["0000000000000000", "zzzzzzzzzzzzzzzz", "bjy552dv0q9pbbhk"];
+  for (let i = 0; i < 20; i++) keys.push(Array.from({ length: 16 }, () => alphabet[Math.floor(Math.random() * 32)]).join(""));
+  for (const key of keys) {
+    const w = world();
+    await w.page.open(`#${ROUTE}-${CODE}-${key}`);
+    w.tick(ARM_MS);
+    await w.page.add();
+    assert.deepEqual(w.last(), { kind: "done", name: "studio-mac" }, key);
+    assert.equal(w.module.approved.length, 1, key);
+    assert.equal(w.module.approved[0]!.act.keyHash, key, "signed as the fragment gave it");
+    assert.ok(w.module.sealed.every((s) => s.act.keyHash === key), "and sealed so");
+  }
+});
 
 test("B06: with a fake passkey, /add shows the request, signs and seals the act, and shows Done", async () => {
   const w = world();
