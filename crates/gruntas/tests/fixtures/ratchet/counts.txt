@@ -1,4 +1,4 @@
-# Non-test string literals with an em dash or a backtick, per file: 1239 in all.
+# Non-test string literals with an em dash or a backtick, per file: 1153 in all.
 # Only ever lowered; see tests/string_ratchet.rs.
 3 gruntas-api/src/autoupgrade/mod.rs
 2 gruntas-api/src/autoupgrade/place.rs
@@ -38,25 +38,9 @@
 1 gruntas-core/src/store/intent.rs
 10 gruntas-core/src/teammate.rs
 4 gruntas-core/src/user_key.rs
-2 gruntas-harness/src/assistant/caps.rs
-3 gruntas-harness/src/assistant/chat.rs
-1 gruntas-harness/src/assistant/claude.rs
-3 gruntas-harness/src/assistant/mod.rs
-4 gruntas-harness/src/assistant/pi.rs
-3 gruntas-harness/src/assistant/repo.rs
-2 gruntas-harness/src/assistant/request.rs
 1 gruntas-harness/src/attended.rs
-1 gruntas-harness/src/board.rs
 4 gruntas-harness/src/bridge.rs
 4 gruntas-harness/src/budget.rs
-4 gruntas-harness/src/claude/auth.rs
-2 gruntas-harness/src/claude/messages.rs
-7 gruntas-harness/src/claude/mod.rs
-8 gruntas-harness/src/codex/auth.rs
-3 gruntas-harness/src/codex/children.rs
-12 gruntas-harness/src/codex/mod.rs
-1 gruntas-harness/src/codex/stream.rs
-1 gruntas-harness/src/compat/skills.rs
 4 gruntas-harness/src/daemon/client.rs
 1 gruntas-harness/src/daemon/lists.rs
 12 gruntas-harness/src/daemon/mod.rs
@@ -67,15 +51,12 @@
 1 gruntas-harness/src/daemon/upgrade.rs
 5 gruntas-harness/src/daemon/upgrade/trial.rs
 1 gruntas-harness/src/engine.rs
-2 gruntas-harness/src/evidence.rs
 3 gruntas-harness/src/headless.rs
 2 gruntas-harness/src/hook.rs
 16 gruntas-harness/src/host.rs
 9 gruntas-harness/src/keys.rs
 7 gruntas-harness/src/launch.rs
 1 gruntas-harness/src/log.rs
-9 gruntas-harness/src/mcp_oauth.rs
-2 gruntas-harness/src/oauth.rs
 2 gruntas-harness/src/paste_guard.rs
 1 gruntas-harness/src/permissions/glob.rs
 11 gruntas-harness/src/permissions/mod.rs
@@ -83,7 +64,6 @@
 5 gruntas-harness/src/permissions/scope.rs
 1 gruntas-harness/src/permissions/settings.rs
 2 gruntas-harness/src/permissions/tests.rs
-4 gruntas-harness/src/relay/mod.rs
 7 gruntas-harness/src/sandbox.rs
 2 gruntas-harness/src/steer.rs
 1 gruntas-harness/src/sync/announce.rs
@@ -115,14 +95,8 @@
 4 gruntas-harness/src/sync/teammates.rs
 2 gruntas-harness/src/sync/upgrades.rs
 2 gruntas-harness/src/tooling_guard.rs
-1 gruntas-harness/src/toolset.rs
 3 gruntas-harness/src/trust.rs
 3 gruntas-harness/src/vintage.rs
-2 gruntas-harness/src/worktree.rs
-2 gruntas-harness/src/worktree/apply.rs
-1 gruntas-harness/src/worktree/disk.rs
-4 gruntas-harness/src/worktree/manage.rs
-2 gruntas-harness/src/worktree/setup.rs
 1 gruntas/src/cli/accept.rs
 4 gruntas/src/cli/account.rs
 18 gruntas/src/cli/agent.rs
