@@ -27,6 +27,8 @@
 //!   by the writing device, named by HMACs under the id key, chained and
 //!   pinned — the answer intent, the head, and the fold that says each
 //!   decision's effective answer.
+//! - `add_link`: the add link's fragment — the route of the new machine's
+//!   keyless pairing request, its code and the hash of its keys.
 //! - `approval`: a browser device's approval key, the step-up acts it
 //!   signs, the pins a machine keeps, and the check a target runs.
 //! - `add_machine`: adding a machine by link — the `AddMachine` act a
@@ -81,6 +83,7 @@
 //! The design, and what a hostile server can and cannot learn from it, is
 //! `docs/security/crypto.md` (R-OSS-1).
 
+pub mod add_link;
 pub mod add_machine;
 pub mod approval;
 pub mod assistant;

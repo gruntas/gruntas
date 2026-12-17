@@ -1,0 +1,318 @@
+//! The add link's keyless pairing request (the onboarding-link spec, D7,
+//! D10, D12, D14, R-ONB2-18), as `gruntas-core/tests/fixtures/add_link_wire.json`
+//! pins it for the registry (gruntas/cloud C01) and this stand-in alike:
+//!
+//!   POST /v1/pairing_links                 keyless: the new machine (B) opens
+//!                                          a request by the route it drew
+//!   GET  /v1/pairing_links/:route          a browser device reads it; after
+//!                                          the claim, the claimer's devices
+//!   POST /v1/pairing_links/:route/claim    a browser device routes it to its
+//!                                          person, once
+//!   GET  /v1/pairing_mailboxes/:mailbox    keyless: B's poll, by the slug only
+//!                                          B was handed
+//!
+//! The registry never sees the code or B's key hash: they stay in the link's
+//! fragment. A request lives ten minutes; a route names one request for an
+//! hour, so it is never reopened under a page still showing it. A person
+//! with no device list yet (a first-ever machine, D12) reads and claims
+//! with their session alone; anyone with a list signs as a browser device.
+//! The registry's session is the person's signed-in web session, never an
+//! API key, and a call it alone authorises is same-origin only; the
+//! stand-in has no web session, so it takes a key that speaks for no
+//! device as one.
+
+use crate::devices::{Caller, caller_of, signed_device};
+use crate::encode::Json;
+use crate::errors::{error, invalid, not_found};
+use crate::http::{Req, Resp};
+use crate::json::Value;
+use crate::store::{App, rfc3339_nano};
+use crate::sync::{SyncStore, burst_under};
+use gruntas_client::add_link::Route;
+use jiff::{SignedDuration, Timestamp};
+
+const LIFETIME: SignedDuration = SignedDuration::from_mins(10);
+/// How long a request is kept past its lifetime: its route stays taken and
+/// a late poll reads expired.
+const GRACE: SignedDuration = SignedDuration::from_hours(1);
+const POLL_INTERVAL: i64 = 2;
+/// Opens a minute per IP, reads and claims a minute per browser device
+/// (R-ONB2-18), and keyless misses a minute per IP: a poll that finds its
+/// mailbox is never counted, so machines behind one address don't starve
+/// each other. The limit caps what misses cost; what stops guessing is the
+/// slug's 256 bits (and a credential id's length).
+const OPENS_PER_MINUTE: usize = 10;
+const FETCHES_PER_MINUTE: usize = 30;
+pub(crate) const KEYLESS_MISSES_PER_MINUTE: usize = 60;
+/// A sign-in's code, by form only (1 to 32 ASCII letters, digits and `-`):
+/// whether one is waiting is the approval's to say, so a keyless open is
+/// no oracle for codes.
+const MAX_SIGN_IN_CHARS: usize = 32;
+const MAX_NAME_CHARS: usize = 64;
+const MAX_OS_CHARS: usize = 32;
+
+#[derive(Clone)]
+pub struct PairingLink {
+    pub route: String,
+    /// B's poll: separate from the route, which the page and the registry
+    /// see, and handed to B alone.
+    pub mailbox: String,
+    pub name: String,
+    pub os: String,
+    /// The code of B's keyless sign-in (`POST /v1/cli/authorizations`),
+    /// which the machine that adds B approves (OC01). Shown to the
+    /// claimer's devices only.
+    pub sign_in: String,
+    pub created_at: Timestamp,
+    pub expires_at: Timestamp,
+    pub claim: Option<Claim>,
+}
+
+#[derive(Clone)]
+pub struct Claim {
+    pub person: String,
+    pub claimed_at: Timestamp,
+    /// Whether the person had no machine on their list when it was claimed.
+    pub first_machine: bool,
+}
+
+impl PairingLink {
+    fn state(&self, now: Timestamp) -> &'static str {
+        match (&self.claim, self.expires_at <= now) {
+            (Some(_), _) => "claimed",
+            (None, true) => "expired",
+            (None, false) => "open",
+        }
+    }
+}
+
+/// Who reads or claims a request.
+enum Viewer {
+    Browser(Caller, String),
+    /// A signed-in person with no device list: a first-ever machine's.
+    Session(Caller),
+    Machine(Caller),
+}
+
+impl Viewer {
+    fn person(&self) -> &str {
+        match self {
+            Viewer::Browser(c, _) | Viewer::Session(c) | Viewer::Machine(c) => &c.person,
+        }
+    }
+
+    /// What its reads and claims are counted against: the browser device,
+    /// the person for a session (however many keys they hold), else the key.
+    fn bucket(&self) -> String {
+        match self {
+            Viewer::Browser(_, d) => format!("device:{d}"),
+            Viewer::Session(c) => format!("person:{}", c.person),
+            Viewer::Machine(c) => format!("key:{}", c.key),
+        }
+    }
+}
+
+fn viewer(s: &mut SyncStore, req: &Req, body: &[u8]) -> Result<Viewer, Resp> {
+    let who = caller_of(s, req)?;
+    let listed = s.people.get(&who.person).is_some_and(|p| !p.entries.is_empty());
+    if !listed && req.header("X-Krowk-Device").is_none() {
+        return Ok(Viewer::Session(who));
+    }
+    let device = signed_device(s, req, &who, body)?;
+    let kind = s.people.get(&who.person).and_then(|p| p.device(&device)).map(|d| d.kind);
+    match kind {
+        Some("browser") => Ok(Viewer::Browser(who, device)),
+        Some("device") => Ok(Viewer::Machine(who)),
+        _ => Err(not_a_browser()),
+    }
+}
+
+fn not_a_browser() -> Resp {
+    error(403, "not_a_browser", "only a browser on your device list reads or claims a machine's add link", None)
+}
+
+fn expired() -> Resp {
+    error(410, "expired", "this add link has expired — on the new machine, run `gruntas` again for a new one", None)
+}
+
+fn sweep(s: &mut SyncStore, now: Timestamp) {
+    s.pairing_links.retain(|_, l| l.expires_at + GRACE > now);
+}
+
+fn serialize(l: &PairingLink, now: Timestamp) -> Json {
+    let mut f = vec![
+        ("route", Json::str(&l.route)),
+        ("state", Json::str(l.state(now))),
+        ("name", Json::str(&l.name)),
+        ("os", Json::str(&l.os)),
+        ("created_at", Json::str(rfc3339_nano(l.created_at))),
+        ("expires_at", Json::str(rfc3339_nano(l.expires_at))),
+    ];
+    if let Some(c) = &l.claim {
+        f.push(("first_machine", Json::Raw(c.first_machine.to_string())));
+        f.push(("sign_in", Json::str(&l.sign_in)));
+    }
+    Json::map([("pairing_link", Json::map_of(f.into_iter().map(|(k, v)| (k.to_owned(), v)).collect()))])
+}
+
+/// A text field of the body's `pairing_link`, trimmed, not blank, within its
+/// length, with no control or invisible characters: it is shown on the
+/// person's browser and machines.
+fn text(given: &Value, field: &str, max: usize) -> Result<String, Resp> {
+    let s = crate::pairing_requests::raw_text(given, field)?;
+    crate::pairing_requests::check_text(&s, field, max)?;
+    Ok(s)
+}
+
+fn sign_in_code(given: &Value) -> Result<String, Resp> {
+    match given.get("sign_in").map(|m| &m.value) {
+        Some(Value::Str(c)) if (1..=MAX_SIGN_IN_CHARS).contains(&c.len()) && c.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') => Ok(c.clone()),
+        _ => Err(invalid("sign_in", "must be a sign-in's code")),
+    }
+}
+
+/// POST /v1/pairing_links: keyless, so counted by IP.
+pub fn open(app: &App, req: &mut Req) -> Resp {
+    let mut run = || -> Result<Resp, Resp> {
+        let body = req.read_body(1 << 16).map_err(|_| crate::errors::bad_request())?;
+        let mut s = app.lock();
+        let now = s.now();
+        burst_under(&mut s.sync, &format!("ip:{}", req.remote), "pairing_links", now, OPENS_PER_MINUTE)?;
+        let v = crate::json::parse(&body).ok_or_else(crate::errors::bad_request)?;
+        let given = v.get("pairing_link").map(|m| m.value.clone()).filter(|v| matches!(v, Value::Obj(_))).unwrap_or(Value::Null);
+        let route = match given.get("route").map(|m| &m.value) {
+            Some(Value::Str(r)) => Route::parse(r).ok_or_else(|| invalid("route", "must be 13 symbols of lowercase base32"))?,
+            _ => return Err(invalid("route", "must be a string")),
+        };
+        let (name, os) = (text(&given, "name", MAX_NAME_CHARS)?, text(&given, "os", MAX_OS_CHARS)?);
+        let sign_in = sign_in_code(&given)?;
+        sweep(&mut s.sync, now);
+        if s.sync.pairing_links.contains_key(route.as_str()) {
+            return Err(error(409, "route_taken", "another add link already uses this route — draw a new one", None));
+        }
+        let l = PairingLink {
+            route: route.to_string(),
+            mailbox: crate::store::random_token(),
+            name,
+            os,
+            sign_in,
+            created_at: now,
+            expires_at: now + LIFETIME,
+            claim: None,
+        };
+        let body = Json::map([(
+            "pairing_link",
+            Json::map([
+                ("route", Json::str(&l.route)),
+                ("mailbox", Json::str(&l.mailbox)),
+                ("state", Json::str("open")),
+                ("created_at", Json::str(rfc3339_nano(l.created_at))),
+                ("expires_at", Json::str(rfc3339_nano(l.expires_at))),
+                ("poll_interval", Json::Int(POLL_INTERVAL)),
+            ]),
+        )]);
+        s.sync.pairing_links.insert(l.route.clone(), l);
+        Ok(Resp::json(201, &body))
+    };
+    run().unwrap_or_else(|r| r)
+}
+
+/// GET /v1/pairing_links/:route. Open, to a browser device (or a listless
+/// session); claimed, to the claimer's devices alone, with the sign-in and
+/// whether B is the first machine. Anyone else reads it as not there.
+pub fn show(app: &App, req: &Req, route: &str) -> Resp {
+    let run = || -> Result<Resp, Resp> {
+        let mut s = app.lock();
+        let now = s.now();
+        let v = viewer(&mut s.sync, req, b"")?;
+        burst_under(&mut s.sync, &v.bucket(), "pairing_link_fetches", now, FETCHES_PER_MINUTE)?;
+        sweep(&mut s.sync, now);
+        let l = s.sync.pairing_links.get(route).ok_or_else(not_found)?;
+        match &l.claim {
+            Some(c) if c.person != v.person() => Err(not_found()),
+            Some(_) => Ok(Resp::json(200, &serialize(l, now))),
+            None if matches!(v, Viewer::Machine(_)) => Err(not_a_browser()),
+            None if l.expires_at <= now => Err(expired()),
+            None => Ok(Resp::json(200, &serialize(l, now))),
+        }
+    };
+    run().unwrap_or_else(|r| r)
+}
+
+/// POST /v1/pairing_links/:route/claim: one claim a request, by a browser
+/// device of the person's (or their session, before they have a list).
+pub fn claim(app: &App, req: &mut Req, route: &str) -> Resp {
+    let mut run = || -> Result<Resp, Resp> {
+        let body = req.read_body(1 << 16).map_err(|_| crate::errors::bad_request())?;
+        let mut s = app.lock();
+        let now = s.now();
+        let v = viewer(&mut s.sync, req, &body)?;
+        if matches!(v, Viewer::Machine(_)) {
+            return Err(not_a_browser());
+        }
+        burst_under(&mut s.sync, &v.bucket(), "pairing_link_fetches", now, FETCHES_PER_MINUTE)?;
+        sweep(&mut s.sync, now);
+        let person = v.person().to_owned();
+        let first_machine = !s.sync.people.get(&person).is_some_and(|p| p.devices.iter().any(|d| d.kind == "device" && d.active()));
+        let l = s.sync.pairing_links.get_mut(route).ok_or_else(not_found)?;
+        // Claimed by someone else reads as not there, as a fetch does.
+        match &l.claim {
+            Some(c) if c.person != person => return Err(not_found()),
+            Some(_) => return Err(error(409, "already_claimed", "this add link was already approved", None)),
+            None => {}
+        }
+        if l.expires_at <= now {
+            return Err(expired());
+        }
+        l.claim = Some(Claim { person, claimed_at: now, first_machine });
+        Ok(Resp::json(200, &serialize(l, now)))
+    };
+    run().unwrap_or_else(|r| r)
+}
+
+/// GET /v1/pairing_mailboxes/:mailbox: keyless, the slug is B's capability.
+/// After the claim, for ten minutes from it, it carries the person's
+/// machines, by the names their list gives them and whether each is online
+/// (untrusted text: B cleans it before printing); and whether B is their
+/// first. Then the names stop: a claim grants them for the wait, not as a
+/// standing feed. A miss is counted against the caller's IP.
+pub fn mailbox(app: &App, req: &Req, slug: &str) -> Resp {
+    let mut s = app.lock();
+    let now = s.now();
+    sweep(&mut s.sync, now);
+    let Some(l) = s.sync.pairing_links.values().find(|l| !slug.is_empty() && l.mailbox == slug) else {
+        if let Err(r) = burst_under(&mut s.sync, &format!("ip:{}", req.remote), "pairing_mailbox_misses", now, KEYLESS_MISSES_PER_MINUTE) {
+            return r;
+        }
+        return not_found();
+    };
+    let mut f = vec![
+        ("state", Json::str(l.state(now))),
+        ("expires_at", Json::str(rfc3339_nano(l.expires_at))),
+        ("poll_interval", Json::Int(POLL_INTERVAL)),
+    ];
+    if let Some(c) = &l.claim {
+        let live = c.claimed_at + LIFETIME > now;
+        let machines = s.sync.people.get(&c.person).filter(|_| live).map(|p| p.devices.iter().filter(|d| d.kind == "device" && d.active()).collect::<Vec<_>>()).unwrap_or_default();
+        let machines = machines
+            .into_iter()
+            .map(|d| Json::map([("name", Json::str(&d.name)), ("online", Json::Raw(s.sync.presences.get(&d.id).is_some_and(|p| p.expires_at > now).to_string()))]))
+            .collect();
+        f.push(("first_machine", Json::Raw(c.first_machine.to_string())));
+        f.push(("machines", Json::Arr(machines)));
+    }
+    Resp::json(200, &Json::map([("pairing_mailbox", Json::map_of(f.into_iter().map(|(k, v)| (k.to_owned(), v)).collect()))]))
+}
+
+/// What the stand-in routes here, under `/v1`.
+pub fn route(app: &App, req: &mut Req, m: &str, segs: &[&str]) -> Option<Resp> {
+    let get = m == "GET" || m == "HEAD";
+    Some(match (m, segs) {
+        ("POST", ["pairing_links"]) => open(app, req),
+        (_, ["pairing_links", route]) if get => show(app, req, route),
+        ("POST", ["pairing_links", route, "claim"]) => claim(app, req, route),
+        (_, ["pairing_mailboxes", slug]) if get => mailbox(app, req, slug),
+        (_, ["browser_blobs", id]) => crate::browser_blobs::route(app, req, m, id)?,
+        _ => return None,
+    })
+}
