@@ -1806,7 +1806,7 @@ pub(crate) mod cs09 {
         let origin = registry.url().trim_end_matches('/').to_string();
         let mut b = Browser::new(&origin).unwrap();
         let a = PairA::new(PeerKind::SamePersonDevice, &user, desk.device.id()).unwrap();
-        let hello = b.pair_start("Firefox", "linux", &user, &desk.device.id().to_string(), &a.code().to_string()).unwrap();
+        let hello = b.pair_start("Firefox", "linux", &user, &desk.device.id().to_string(), &a.code().to_string(), None).unwrap();
         let (await_confirm, spake) = a.receive_hello(&hello).unwrap();
         let confirmed = await_confirm.receive_confirm(&b.pair_receive_spake(&spake).unwrap()).unwrap();
         let new = confirmed.device().clone();

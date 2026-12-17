@@ -208,7 +208,16 @@ fn the_allowlist_is_the_routes_the_key_origin_reads() {
     assert!(!allowed("PUT", "/v1/users/u1/ring_preferences", me), "a PUT is made by sign_preferences alone");
     assert!(!allowed("PUT", "/v1/users/u1/telegram_binding", me), "a PUT is made by sign_telegram_binding alone");
     assert!(!allowed("GET", "/v1/users/u1/sessions", me));
-    // An add link's request (the onboarding-link spec, D7): read, and claimed by a POST.
+}
+
+/// An add link's request (the onboarding-link spec, D7): read, and claimed
+/// by a POST; and the approval keys' record, which /add reads to publish
+/// this browser's key.
+#[test]
+fn the_allowlist_reads_and_claims_an_add_links_request() {
+    use gruntas_wasm::device::allowed;
+    let me = "0123456789abcdef0123456789abcdef";
+    assert!(allowed("GET", "/v1/users/u1/records/approvalKeys", me));
     assert!(allowed("GET", "/v1/pairing_links/7k2m9x4hq3n8d", me));
     assert!(allowed("POST", "/v1/pairing_links/7k2m9x4hq3n8d/claim", me));
     assert!(!allowed("POST", "/v1/pairing_links/7k2m9x4hq3n8d", me));
