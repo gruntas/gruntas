@@ -139,10 +139,90 @@ fn b11_hostile_a_moved_sealed_order() {
     pending("B11")
 }
 
+/// Built by B09 (D11): the person's list with a machine (`host`) and a
+/// kit, a browser added to it, and the restore blob that browser sealed at
+/// its pairing under the approval seed `seed`, over the list's head then.
+#[cfg(feature = "harness")]
+mod restore {
+    use gruntas_client::device_chain::{Change, Chain, Kind, SignedEntry, Subject};
+    use gruntas_client::e2e::{DeviceKey, SigningKey};
+    use gruntas_client::restore_blob::{BlobKey, Contents};
+    use gruntas_client::user_key::UserKeys;
+
+    pub const T: u64 = 1_790_000_000;
+    pub const PERSON: &str = "u_42";
+
+    pub struct Dev {
+        pub key: DeviceKey,
+        pub signing: SigningKey,
+    }
+
+    impl Dev {
+        pub fn new() -> Dev {
+            Dev { key: DeviceKey::generate(), signing: SigningKey::generate() }
+        }
+        pub fn subject(&self, kind: Kind, name: &str) -> Subject {
+            Subject { kind, name: name.into(), os: "linux".into(), device: self.key.public(), signing: self.signing.public() }
+        }
+    }
+
+    pub struct World {
+        pub host: Dev,
+        pub entries: Vec<SignedEntry>,
+        pub chain: Chain,
+        pub keys: UserKeys,
+        /// The list before the browser was added: a rolled-back one.
+        pub before: Vec<SignedEntry>,
+        pub blob: Vec<u8>,
+    }
+
+    impl World {
+        pub fn new(seed: &[u8]) -> World {
+            let (host, kit, browser) = (Dev::new(), Dev::new(), Dev::new());
+            let (chain, first) = Chain::start(host.subject(Kind::Device, "studio"), &host.signing, Some((kit.subject(Kind::Recovery, "kit"), &kit.signing)), T).unwrap();
+            let (next, added) = chain.batch(&first.newest, vec![Change::Add(browser.subject(Kind::Browser, "Firefox on Linux"))], host.key.id(), &host.signing, T + 1).unwrap();
+            let entries = [first.entries.clone(), added.entries].concat();
+            let keys = UserKeys::new(added.newest, added.links).unwrap();
+            let contents = Contents { person: PERSON.into(), account: None, device: DeviceKey::from_secret(&browser.key.secret_bytes()[..]).unwrap(), signing: SigningKey::from_secret(&browser.signing.secret_bytes()[..]).unwrap(), keys: UserKeys::new(keys.newest().clone(), Vec::new()).unwrap(), root: next.root(), head: next.head() };
+            let blob = contents.seal(&BlobKey::from_seed(seed).unwrap()).unwrap();
+            World { host, chain: next, keys, before: first.entries, entries, blob }
+        }
+
+        /// Whether a fresh browser restores from `blob` with `seed` and the list `entries`, or why not.
+        pub fn restore(seed: &[u8], blob: &[u8], entries: &[SignedEntry]) -> Result<(), String> {
+            Contents::open(&BlobKey::from_seed(seed)?, blob)?.chain(entries).map(|_| ())
+        }
+    }
+}
+
 #[test]
-#[ignore = "pending B11: a restore blob swapped, or sealing a rolled-back list head, restores nothing"]
+#[cfg(feature = "harness")]
 fn b11_hostile_a_swapped_or_rolled_back_blob() {
-    pending("B11")
+    use gruntas_client::device_chain::{Change, Kind};
+    use restore::{Dev, World, T};
+    let seed = [0x42u8; 32];
+    let w = World::new(&seed);
+    assert!(World::restore(&seed, &w.blob, &w.entries).is_ok(), "the honest blob and list restore");
+    // Swapped: another browser's or another person's blob served under this
+    // passkey's credential id opens with nothing this passkey gives.
+    let theirs = World::new(&[0x99; 32]);
+    assert!(World::restore(&seed, &theirs.blob, &theirs.entries).is_err(), "another passkey's blob");
+    assert!(World::restore(&seed, &theirs.blob, &w.entries).is_err());
+    // Its own blob with another person's list: another root.
+    assert!(World::restore(&seed, &w.blob, &theirs.entries).unwrap_err().contains("device_list_reset"));
+    // A list rolled back below the head the blob sealed, or forked at it.
+    assert!(World::restore(&seed, &w.blob, &w.before).unwrap_err().contains("device_list_refused"), "rolled back");
+    let first = gruntas_client::device_chain::Chain::verify(&w.before, None).unwrap();
+    let other = Dev::new();
+    let (_, fork) = first.batch(&w.keys.open(1).unwrap(), vec![Change::Add(other.subject(Kind::Device, "laptop"))], w.host.key.id(), &w.host.signing, T + 1).unwrap();
+    let forked = [w.before.clone(), fork.entries].concat();
+    assert!(World::restore(&seed, &w.blob, &forked).unwrap_err().contains("device_list_refused"), "forked at the sealed head");
+    // A blob sealing an older head, served with today's list where the
+    // browser is gone: restores nothing.
+    let me = w.chain.devices().iter().find(|d| d.kind == Kind::Browser).unwrap().clone();
+    let (_, removed) = w.chain.batch(w.keys.newest(), vec![Change::Remove(gruntas_client::device_chain::Subject::of(&me))], w.host.key.id(), &w.host.signing, T + 2).unwrap();
+    let today = [w.entries.clone(), removed.entries].concat();
+    assert!(World::restore(&seed, &w.blob, &today).unwrap_err().contains("device_removed"));
 }
 
 #[test]
@@ -188,9 +268,38 @@ fn b11_hostile_a_replayed_claim() {
 }
 
 #[test]
-#[ignore = "pending B11: a forged or withheld restore blob restores no approver and opens nothing"]
+#[cfg(feature = "harness")]
 fn b11_hostile_a_forged_or_withheld_blob() {
-    pending("B11")
+    use gruntas_client::add_machine::{AddMachine, Order, RequestKind};
+    use gruntas_client::approval::ApprovalKey;
+    use gruntas_client::device_chain::Kind;
+    use gruntas_client::pairing::PairingCode;
+    use restore::{World, PERSON};
+    let seed = [0x42u8; 32];
+    let w = World::new(&seed);
+    // Forged: any byte changed, the format byte, cut short, or grown past
+    // what the registry keeps: nothing opens, so no approver is rebuilt.
+    let mut tries = Vec::new();
+    for i in [0, 1, 12, 30, w.blob.len() - 1] {
+        let mut b = w.blob.clone();
+        b[i] ^= 0x01;
+        tries.push(b);
+    }
+    tries.push(w.blob[..w.blob.len() - 1].to_vec());
+    tries.push([w.blob.clone(), vec![0; 4096]].concat());
+    // Withheld: the registry serves none (or an empty one).
+    tries.push(Vec::new());
+    for b in &tries {
+        assert!(World::restore(&seed, b, &w.entries).is_err(), "{} bytes", b.len());
+    }
+    // And an approver rebuilt from no blob opens nothing at a machine: an
+    // order sealed by a browser key the list doesn't hold is refused.
+    let act = AddMachine { person: PERSON.into(), request: "7k2m9x4hq3n8d".into(), kind: RequestKind::Machine, key_hash: "bjy552dv0q9pbbhj".into(), name: "studio-mac".into(), os: "macOS".into(), expires: "2026-12-16T10:10:00Z".into() };
+    let approval = act.approve(&ApprovalKey::from_seed(&seed).unwrap()).unwrap();
+    let browser = w.chain.devices().iter().find(|d| d.kind == Kind::Browser).unwrap().id();
+    let order = Order::new(act, approval, PairingCode::parse("ab3dk7pq").unwrap()).seal("c1", &browser, &w.host.key.id(), &w.chain, &w.keys).unwrap();
+    let stranger = gruntas_client::e2e::DeviceKey::generate().id();
+    assert!(Order::open(&order, "c1", &stranger, &w.host.key.id(), &w.keys, &w.chain).is_err(), "not from a browser on the list");
 }
 
 #[test]
