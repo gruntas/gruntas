@@ -98,6 +98,8 @@ enum A {
     /// A pairing opened by one that does not hold B's code: its answer is
     /// well formed, and nothing it says can be authenticated.
     WrongCode,
+    /// Answers B's hello late in the code's life, then never replies.
+    Stalls,
 }
 
 fn wait_for(a: &Client, id: &str, field: Field) -> Vec<u8> {
@@ -133,8 +135,14 @@ fn adds(p: &Person, api: &str, link: &str, b_home: &Path, how: A) {
     let pair = PairA::with_code(user.user_id.clone(), a_device.id(), code, expect).unwrap();
     let hello = wait_for(&a, &opened.id, Field::JoinerMessage);
     let (await_confirm, spake) = pair.receive_hello(&hello).unwrap();
+    if how == A::Stalls {
+        std::thread::sleep(Duration::from_millis(2500));
+    }
     a.pairing_step(PairingStep::Answer, &spake).unwrap();
     let confirmation = wait_for(&a, &opened.id, Field::JoinerConfirmation);
+    if how == A::Stalls {
+        return;
+    }
     if how == A::WrongCode {
         assert!(await_confirm.receive_confirm(&confirmation).is_err(), "another code's MAC never checks");
         return;
@@ -564,6 +572,31 @@ fn b11_hostile_sign_in_approved_entry_never_listed() {
     assert!(!text.contains("joined"), "{text}");
     assert!(!b.signed_in(), "no credentials kept for a key never bound to B");
     assert!(b.keys().user_keys().unwrap().is_none(), "the user key forgotten");
+}
+
+/// D14, D21: the code's life holds A's two messages together. An A that
+/// answers late and never replies is waited for until the code's life is
+/// over, not ten minutes again for the second message.
+#[test]
+fn b04_a_stalling_join_ends_with_the_codes_life() {
+    let (_r, api, _) = registry();
+    let b = Home::new("stalls");
+    let p = person(&b.root, &api, true);
+    let mut setup = b.setup(&api);
+    setup.env("GRUNTAS_TEST_ADD_LINK_SECS", "4");
+    let mut t = pty::Pty::spawn(setup, 100, 40);
+    let link = link_on(&t);
+    let claimed = Instant::now();
+    adds(&p, &api, &link, &b.home(), A::Stalls);
+    let status = t.wait(WAIT).unwrap_or_else(|| panic!("B never gave up:\n{}", t.text()));
+    let took = claimed.elapsed();
+    let text = plain(&t.text());
+    assert_eq!(status.code(), Some(3), "{text}");
+    // Four seconds from the claim, and some to say so; a wait for each of
+    // A's messages would have run past six.
+    assert!(took < Duration::from_millis(5500), "B waited {took:?} past the code's life:\n{text}");
+    assert!(text.contains("✗ Nobody approved it in 10 minutes. Start again:\n    gruntas setup"), "{text}");
+    assert!(b.keys().user_keys().unwrap().is_none() && !b.signed_in(), "nothing kept");
 }
 
 /// D14, D21, R-ONB2-19: a claim first seen after B's own ten minutes (the
