@@ -546,6 +546,37 @@ fn b11_hostile_pins() {
     assert!(b.pairing(&w.url).is_err());
 }
 
+/// The advisor's first finding: a machine reads the approver pins on its
+/// presence refresh, with no order to judge, so a lock set is held before
+/// any add. An order then served with the pre-lock record (rolled back to
+/// its revision, or re-served under a higher one) is refused `locked` at a
+/// machine that has judged no add since the lock.
+#[test]
+fn b11_hostile_a_lock_learned_before_any_order() {
+    for served in ["index=0", "index=0&revision=9"] {
+        let w = world::World::new(world::Pinned::Yes);
+        w.stand_in("POST", "/_records/hostile?act=record");
+        // A record before the lock (a pin), then the lock.
+        w.pin(1, &w.approver, &w.person.clone());
+        w.lock(1);
+        let host = w.host(0);
+        // The refresh: nothing delivered, the records read.
+        host.learn_now(&w.adding(0)).unwrap();
+        let kept = add_link::Kept::read(&w.adding(0).home).unwrap();
+        assert!(kept.locks.on(), "{served}: the lock is held before any order");
+        assert!(kept.record_revision >= 2, "{served}: the floor raised to the lock's revision");
+        // The registry serves the record from before the lock, with an order.
+        w.stand_in("POST", &format!("/_records/hostile?act=serve&kind=approver_pins&{served}"));
+        let b = w.new_machine("studio", "macOS");
+        let act = w.approve(&b);
+        let ids = w.order(&act, &w.sign(&act), &b.code, &[0]);
+        w.deliver(0, &host);
+        assert_eq!(world::outcome_of(&host, &ids[0]), "locked", "{served}");
+        assert!(b.pairing(&w.url).is_err(), "{served}: no pairing opened");
+        assert!(!w.listed().iter().any(|(id, _)| *id == b.id()), "{served}: nothing added");
+    }
+}
+
 /// R-ONB2-19 (built by B03): lock mode a machine took survives its
 /// restart and its signer's removal, whatever the registry serves after.
 /// (Setting it at a terminal and carrying it on removal are B10's.)

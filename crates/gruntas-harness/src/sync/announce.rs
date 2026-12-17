@@ -1060,6 +1060,11 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
             Commands::take(commands, c, &a, &record.name, rest);
         }
     }
+    // Lock mode and the approval floors learned with no order to judge, at
+    // the first refresh and once a minute after (`add_link`).
+    if let (Ok(_), Some(i), Some(home)) = (&sent, &o.introductions, &c.gruntas_home) {
+        i.refresh_adds(super::add_link::Adding { sessions: c.sessions.clone(), home: home.clone() });
+    }
     if let (Ok(put), Some(i)) = (&sent, &o.introductions)
         && !put.pairing_requests.is_empty()
     {

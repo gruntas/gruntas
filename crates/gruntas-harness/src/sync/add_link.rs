@@ -38,6 +38,13 @@
 //! into the `approver_pins` record (`publish`) and read by every machine,
 //! which keeps what verifies on its own list: a registry that withholds or
 //! rolls the record back takes away nothing a machine has read.
+//!
+//! **Learned before an order comes.** The approval keys and the
+//! `approver_pins` record are read at host start and then on the presence
+//! refresh, once a `LEARN_EVERY` (`Introductions::refresh_adds`), not only
+//! when an order is judged: lock mode is taken and both floors raised
+//! while the registry has no add to push, so one it serves later with the
+//! pre-lock record finds this machine locked.
 
 use super::introduce::{a_step, now, post_add, sign_on, Introductions, Introducer, Stopped};
 use super::records::Registry;
@@ -63,6 +70,10 @@ pub const FILE: &str = "add-machine.json";
 /// How many order ids taken up are remembered in memory; the requests
 /// taken are remembered on disk (`Seen`).
 const KEEP: usize = 256;
+
+/// How often the presence refresh reads the approval keys and the approver
+/// pins with no order to judge (`Introductions::refresh_adds`).
+pub const LEARN_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Where an add reads this machine's settings and keeps what it took.
 #[derive(Clone)]
@@ -118,6 +129,10 @@ pub struct Adds {
     busy: bool,
     /// How each order taken up ended, oldest first: its id and a code.
     outcomes: VecDeque<(String, String)>,
+    /// When the records were last read with no order (`refresh_adds`), and
+    /// the last error that said, so a registry that stays down is said once.
+    learned: Option<Instant>,
+    learn_said: Option<String>,
 }
 
 /// How one order ended.
@@ -208,6 +223,50 @@ impl Introductions {
         self.adds_lock().outcomes.iter().cloned().collect()
     }
 
+    /// The presence refresh's word that it went out (and the host's start,
+    /// its first): at most once a `LEARN_EVERY`, and never while an add
+    /// runs (which reads them itself), the approval keys and the approver
+    /// pins are read on a thread of their own (`learn_now`).
+    pub fn refresh_adds(self: &Arc<Self>, at: Adding) {
+        {
+            let a = self.adds_lock();
+            if a.busy || a.learned.is_some_and(|t| t.elapsed() < LEARN_EVERY) {
+                return;
+            }
+        }
+        let this = self.clone();
+        let _ = std::thread::Builder::new().name("gruntas-add-learn".into()).spawn(move || {
+            let said = this.learn_now(&at).err();
+            let mut a = this.adds_lock();
+            if said.is_some() && said != a.learn_said {
+                eprintln!("gruntas: {}", said.as_deref().unwrap_or_default());
+            }
+            a.learn_said = said;
+        });
+    }
+
+    /// The approval keys and the approver pins read now, with no order:
+    /// lock mode taken, both floors raised and kept on disk (`learn`). Not
+    /// while an add runs; an error says what could not be read.
+    pub fn learn_now(&self, at: &Adding) -> Result<(), String> {
+        {
+            let mut a = self.adds_lock();
+            if a.busy {
+                return Err("an add by link is under way".into());
+            }
+            a.busy = true;
+            a.learned = Some(Instant::now());
+        }
+        let learned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let i = (self.build)().map_err(|(code, message)| format!("{message} ({code})"))?;
+            let person = i.api.user_id().map_err(|e| super::announce::words(&e))?;
+            learn(&i, &person, at)
+        }))
+        .unwrap_or_else(|_| Err("reading the approver pins panicked".into()));
+        self.adds_lock().busy = false;
+        learned
+    }
+
     fn adds_lock(&self) -> std::sync::MutexGuard<'_, Adds> {
         self.adds.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -235,6 +294,9 @@ impl Introductions {
         // outlive a restart; and before anything is sent when it was taken.
         let (judged, written) = match judge(&i, &person, at, |m, seen| opened.accept(m, seen)) {
             Ok(j) => j,
+            // Lock mode this machine holds refuses whatever the registry
+            // served or withheld.
+            Err(_) if Kept::read(&at.home).is_ok_and(|k| k.locks.on()) => return Outcome::Refused(Refusal::Locked),
             Err(e) => return Outcome::Retry(e),
         };
         let taken = match judged {
@@ -354,22 +416,10 @@ impl Introductions {
 /// An error is an add that cannot be judged yet.
 fn judge<R>(i: &Introducer, person: &str, at: &Adding, f: impl FnOnce(&Machine<'_>, &mut Seen) -> R) -> Result<(R, Result<(), String>), String> {
     let mut kept = Kept::read(&at.home)?;
-    let read = approval_keys(i, person, &mut kept).and_then(|keys| {
-        let stored = read_stored(&i.api, person, &i.keys)?;
-        // Only a record that opened at its row's revision moves the floor.
-        if let Some(revision) = stored.opened {
-            if revision < kept.record_revision {
-                return Err(format!("the approver pins the registry serves (revision {revision}) are older than the ones read here (revision {})", kept.record_revision));
-            }
-            kept.record_revision = revision;
-        }
-        kept.record.merge(&stored.record.verified(person, &i.chain));
-        Ok(keys)
-    });
-    let keys = match read {
+    let keys = match take(i, person, &mut kept) {
         Ok(k) => k,
         Err(e) => {
-            // A floor raised before the error still holds.
+            // A floor raised, or a lock taken, before the error still holds.
             if let Err(w) = kept.write(&at.home) {
                 eprintln!("gruntas: {w}");
             }
@@ -377,11 +427,45 @@ fn judge<R>(i: &Introducer, person: &str, at: &Adding, f: impl FnOnce(&Machine<'
         }
     };
     let record = kept.record.verified(person, &i.chain);
-    kept.locks.take(person, &i.chain, &record.locks);
     let terminal = super::remote::pins(&at.sessions);
     let m = Machine { person, chain: &i.chain, keys: &keys, pins: Pins { signed: &record.pins, terminal: &terminal }, remote: super::remote::level(&at.sessions), locked: kept.locks.on(), now: jiff::Timestamp::now() };
     let decided = f(&m, &mut kept.seen);
     Ok((decided, kept.write(&at.home)))
+}
+
+/// What a machine learns with no order to judge (the advisor's first
+/// finding): the approval keys and the approver pins read, both floors
+/// raised, lock records taken into lock mode, and kept on disk. A lock set
+/// is so held before any add the registry could push past it.
+pub fn learn(i: &Introducer, person: &str, at: &Adding) -> Result<(), String> {
+    let mut kept = Kept::read(&at.home)?;
+    let read = take(i, person, &mut kept);
+    kept.write(&at.home)?;
+    read.map(|_| ())
+}
+
+/// The approval keys and the approver pins read into `kept`: the floors
+/// raised (only by a record that opened at its row's revision), what
+/// verifies merged in, and the lock records taken into lock mode, also
+/// when a read then fails. The approval keys are returned.
+fn take(i: &Introducer, person: &str, kept: &mut Kept) -> Result<ApprovalKeys, String> {
+    // Each read on its own: approval keys withheld still let the pins and
+    // locks be read, and the other way round.
+    let keys = approval_keys(i, person, kept);
+    let pins = read_stored(&i.api, person, &i.keys).and_then(|stored| {
+        if let Some(revision) = stored.opened {
+            if revision < kept.record_revision {
+                return Err(format!("the approver pins the registry serves (revision {revision}) are older than the ones read here (revision {})", kept.record_revision));
+            }
+            kept.record_revision = revision;
+        }
+        kept.record.merge(&stored.record.verified(person, &i.chain));
+        Ok(())
+    });
+    let record = kept.record.verified(person, &i.chain);
+    kept.locks.take(person, &i.chain, &record.locks);
+    let keys = keys?;
+    pins.map(|_| keys)
 }
 
 /// A taken add judged again (`Recheck`) on `i`, this machine as it is now.
