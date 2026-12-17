@@ -197,7 +197,7 @@ impl PiAdapter {
         cmd.args(["pi", "extension", "--json"]).stdin(std::process::Stdio::null()).kill_on_drop(true);
         let out = tokio::time::timeout(CARRIED_TIMEOUT, cmd.output())
             .await
-            .map_err(|_| RunError::Failed(format!("`gruntas pi extension` took longer than {} s", CARRIED_TIMEOUT.as_secs())))?
+            .map_err(|_| RunError::Failed(format!("gruntas pi extension took longer than {} s", CARRIED_TIMEOUT.as_secs())))?
             .map_err(|e| RunError::Failed(format!("{} could not be started to write pi's gruntas extension: {e}", self.gruntas.display())))?;
         let said: Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
         match said.pointer("/data/extension").and_then(Value::as_str) {
@@ -207,7 +207,7 @@ impl PiAdapter {
                 let carried = std::fs::read_to_string(p).unwrap_or_default();
                 if !(carried.contains(PROVIDER_ONLY) && carried.contains(BEYOND_PI)) {
                     return Err(RunError::Refused(format!(
-                        "pi's gruntas extension at {p} has no provider-only entry: the gruntas on the PATH ({}) is older than the assistant on pi needs — upgrade it",
+                        "pi's gruntas extension at {p} has no provider-only entry: the gruntas on the PATH ({}) is older than the assistant on pi needs. Upgrade it with gruntas upgrade",
                         self.gruntas.display()
                     )));
                 }
@@ -215,7 +215,7 @@ impl PiAdapter {
             }
             _ => {
                 let err = String::from_utf8_lossy(&out.stderr);
-                Err(RunError::Failed(gruntas_client::lists::clean(&format!("pi's gruntas extension could not be written (`gruntas pi extension`): {}", err.trim().chars().take(STDERR_TAIL).collect::<String>()))))
+                Err(RunError::Failed(gruntas_client::lists::clean(&format!("pi's gruntas extension could not be written by gruntas pi extension: {}", err.trim().chars().take(STDERR_TAIL).collect::<String>()))))
             }
         }
     }
@@ -276,7 +276,7 @@ async fn drive(child: &mut tokio::process::Child, run: &Run, tools: &dyn Tools) 
         } else {
             tokio::time::timeout_at(accept_by, lines.next_line())
                 .await
-                .map_err(|_| RunError::Failed(format!("it did not accept the prompt within {} seconds — is it pi?", PROMPT_TIMEOUT.as_secs())))?
+                .map_err(|_| RunError::Failed(format!("it did not accept the prompt within {} seconds. Is it pi?", PROMPT_TIMEOUT.as_secs())))?
         };
         let Some(line) = next.map_err(gone)? else {
             return Err(RunError::Failed("pi exited before the run ended".into()));
