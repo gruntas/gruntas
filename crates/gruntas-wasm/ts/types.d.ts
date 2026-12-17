@@ -222,7 +222,8 @@ export type HostAnswer =
   | { type: "ring"; class: string; item: RingItem; at: string; remote?: "off" | "answer" | "steer" | "full" }
   | { type: "reply"; text: string; plan?: string | null; brief?: string | null }
   | { type: "ledger"; entries: LedgerEntry[]; next?: string | null }
-  | { type: "lowered"; setting: string; value: string };
+  | { type: "lowered"; setting: string; value: string }
+  | { type: "addEnded"; outcome: string };
 
 /** What a ring's nonce named, on the machine that rang (`ring::Item`): a hint for what to open, never authority. */
 export type RingItem =

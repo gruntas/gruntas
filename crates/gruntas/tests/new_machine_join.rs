@@ -123,6 +123,10 @@ fn adds(p: &Person, api: &str, link: &str, b_home: &Path, how: A) {
         return;
     }
     let a = p.a(api);
+    // The machine claim the request keeps (B03's, here unsigned: the
+    // stand-in keeps it as sent), then the pairing only its machine opens.
+    let me = p.laptop.device().unwrap().unwrap().id().to_string();
+    a.claim_add_link(fragment.route.as_str(), &serde_json::json!({ "machine": me, "act": "a".repeat(64), "signature": "c".repeat(128) })).unwrap();
     let opened = a.open_link_pairing(fragment.route.as_str()).unwrap();
     // B's keys, name and OS, as the approved act names them.
     let b = Keystore::new(&b_home.join(".gruntas"));

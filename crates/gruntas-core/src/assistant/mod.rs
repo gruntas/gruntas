@@ -108,6 +108,11 @@ pub enum RecordKind {
     /// `machine_names`.
     #[serde(rename = "machine_names")]
     MachineNames,
+    /// The machines' signed approver pins and lock-mode records
+    /// (`add_machine::Record`, the onboarding-link spec D9). Its wire name
+    /// is `approver_pins`.
+    #[serde(rename = "approver_pins")]
+    ApproverPins,
 }
 
 impl RecordKind {
@@ -121,6 +126,7 @@ impl RecordKind {
             RecordKind::StoreIdKey => "id_key",
             RecordKind::PeoplePins => "people_pins",
             RecordKind::MachineNames => "machine_names",
+            RecordKind::ApproverPins => "approver_pins",
         }
     }
 
@@ -133,6 +139,7 @@ impl RecordKind {
             RecordKind::StoreIdKey => Label::StoreIdKey,
             RecordKind::PeoplePins => Label::PeoplePins,
             RecordKind::MachineNames => Label::MachineNames,
+            RecordKind::ApproverPins => Label::ApproverPins,
         }
     }
 
@@ -145,6 +152,7 @@ impl RecordKind {
             RecordKind::StoreIdKey => 5,
             RecordKind::PeoplePins => 6,
             RecordKind::MachineNames => 7,
+            RecordKind::ApproverPins => 8,
         }
     }
 }

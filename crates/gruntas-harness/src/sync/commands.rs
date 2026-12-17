@@ -691,7 +691,7 @@ fn finish(me: &Arc<Commands>, c: &Config, id: &str, from: DeviceId, answer: Host
         HostAnswer::Decided(d) => eprintln!("gruntas: device {from} answered decision {} on this machine", d.id),
         HostAnswer::Lowered { setting, value } => eprintln!("gruntas: device {from} lowered {} to {} on this machine", setting.name(), value.escape_debug()),
         HostAnswer::Woke { subnet } => eprintln!("gruntas: device {from} had this machine send a wake packet on {subnet}"),
-        HostAnswer::Pong { .. } | HostAnswer::Recorded | HostAnswer::Page(_) | HostAnswer::Changes(_) | HostAnswer::Lists(_) | HostAnswer::Repository(_) | HostAnswer::Ledger(_) | HostAnswer::Reply(_) | HostAnswer::Ring(_) | HostAnswer::Shown { .. } => {}
+        HostAnswer::Pong { .. } | HostAnswer::AddEnded { .. } | HostAnswer::Recorded | HostAnswer::Page(_) | HostAnswer::Changes(_) | HostAnswer::Lists(_) | HostAnswer::Repository(_) | HostAnswer::Ledger(_) | HostAnswer::Reply(_) | HostAnswer::Ring(_) | HostAnswer::Shown { .. } => {}
     }
     let a = c.announce.as_ref().and_then(|o| (o.keys)(false).ok());
     let sealed = {

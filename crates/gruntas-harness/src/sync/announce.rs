@@ -1048,7 +1048,18 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
         && !put.commands.is_empty()
     {
         t.responsive.heard(Instant::now());
-        Commands::take(commands, c, &a, &record.name, put.commands.clone());
+        // An add's order (the onboarding-link spec, D7) is its own seal,
+        // judged and run by `add_link`; the rest are host commands.
+        let at = c.gruntas_home.as_ref().map(|home| super::add_link::Adding { sessions: c.sessions.clone(), home: home.clone() });
+        let rest = super::add_link::route(put.commands.clone(), &a.device, &a.keys, &a.chain, o.introductions.as_ref(), at);
+        if !rest.is_empty() {
+            Commands::take(commands, c, &a, &record.name, rest);
+        }
+    }
+    // Lock mode and the approval floors learned with no order to judge, at
+    // the first refresh and once a minute after (`add_link`).
+    if let (Ok(_), Some(i), Some(home)) = (&sent, &o.introductions, &c.gruntas_home) {
+        i.refresh_adds(super::add_link::Adding { sessions: c.sessions.clone(), home: home.clone() });
     }
     if let (Ok(put), Some(i)) = (&sent, &o.introductions)
         && !put.pairing_requests.is_empty()

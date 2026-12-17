@@ -88,6 +88,14 @@
 //! replays records cannot turn a lock off on a machine that has seen it; a
 //! machine never handed it is not locked, which a withholding registry can
 //! choose.
+//!
+//! **The record** (`Record`, `approver_pins`). The pins and lock-mode
+//! records travel to every machine in a person record of their own,
+//! sealed to the person and signed by its writer. Each entry is signed by
+//! the machine whose word it is, so the record's writer vouches for
+//! nothing: a reader takes from it only what verifies on its own list
+//! (`Record::verified`), and keeps what it took, so a registry that rolls
+//! the record back or withholds it takes away nothing a machine has seen.
 
 use crate::approval::{self, framed, hash32, Approval, ApprovalKey, ApprovalKeys, Listed};
 use crate::device_chain::{Chain, Kind};
@@ -192,6 +200,11 @@ impl AddMachine {
         }
         let key = crate::add_link::KeyHash::parse(&self.key_hash).ok_or("the key hash is the link's 16 symbols of lowercase base32")?;
         text("the name", &self.name, crate::pairing::MAX_NAME)?;
+        // A name a command line would read as a flag, or that names
+        // another machine once trimmed, is never signed on (B03's review).
+        if self.name.starts_with('-') || self.name.trim() != self.name {
+            return Err("the name starts with a letter or digit, not - or a space, and ends with no space".into());
+        }
         text("the OS", &self.os, crate::pairing::MAX_OS)?;
         let expires = timestamp("the expiry", &self.expires)?;
         let mut m = LABEL_ACT.to_vec();
@@ -350,6 +363,148 @@ impl Pins<'_> {
     }
 }
 
+impl Pin {
+    /// Whether a machine on `chain` now signed this pin, for a browser on it.
+    pub fn verifies(&self, person: &str, chain: &Chain) -> bool {
+        let (Some(device), Some(fp)) = (id(&self.device), e2e::unhex(&self.fingerprint).filter(|f| f.len() == 16 && e2e::hex(f) == self.fingerprint)) else { return false };
+        chain.devices().iter().any(|d| d.id() == device && d.kind == Kind::Browser) && signed_by_machine(chain, &self.machine, &self.signature, |m| pin_message(person, m, &device, &fp))
+    }
+}
+
+// ------------------------------------------------------------- the record
+
+/// The most pins, and the most lock-mode records, the record carries.
+pub const MAX_RECORD_ENTRIES: usize = 256;
+
+/// The approver pins and lock-mode records, as they travel to every
+/// machine (`RecordKind::ApproverPins`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Record {
+    #[serde(default)]
+    pub pins: Vec<Pin>,
+    #[serde(default)]
+    pub locks: Vec<LockMode>,
+}
+
+impl Record {
+    /// What of it verifies on `chain` for `person`: pins by a machine on it
+    /// for a browser on it, and lock-mode records by a machine on it.
+    pub fn verified(&self, person: &str, chain: &Chain) -> Record {
+        Record { pins: self.pins.iter().filter(|p| p.verifies(person, chain)).cloned().collect(), locks: self.locks.iter().filter(|l| l.verifies(person, chain)).cloned().collect() }
+    }
+
+    /// The record as sealed to `person`, its writer's signature unread:
+    /// each entry is its own machine's word, held to the reader's list by
+    /// `verified`, so a record last written by a machine since removed
+    /// still gives what verifies, and nothing else. It must be sealed at
+    /// `revision`, the row's: an old record served under a higher number
+    /// does not open, so a reader's floor is never raised by the
+    /// registry's word alone.
+    pub fn open(sealed: &[u8], person: &str, revision: u64, keys: &UserKeys) -> Result<Record, String> {
+        use crate::assistant::{Body as _, SignedRecord, MAX_SEALED};
+        if sealed.len() > MAX_SEALED {
+            return Err(format!("the approver pins are over {MAX_SEALED} bytes"));
+        }
+        let plain = Zeroizing::new(e2e::open_from_person(sealed, Label::ApproverPins, person.as_bytes(), keys).map_err(|e| e.0)?);
+        let signed: SignedRecord = serde_json::from_slice(&plain).map_err(|_| "the approver pins do not read".to_string())?;
+        if signed.kind != crate::assistant::RecordKind::ApproverPins || signed.person != person {
+            return Err("it is another record than this person's approver pins".into());
+        }
+        if signed.revision != revision {
+            return Err(format!("the approver pins were sealed at revision {}, and are served as revision {revision}", signed.revision));
+        }
+        let record: Record = serde_json::from_str(&signed.body).map_err(|_| "the approver pins do not read".to_string())?;
+        record.check().map_err(|e| e.to_string())?;
+        Ok(record)
+    }
+
+    /// The record as a writer on `chain` publishes it (the security
+    /// review): an entry is dropped only when `chain` settles that it no
+    /// longer counts (its signer, or a pin's browser, removed; or both
+    /// listed and its signature failing), so a writer whose list lags
+    /// keeps what it can't verify yet for the readers who can. Lock
+    /// records are compacted to what lock mode is read from: each
+    /// machine's highest record and highest lock, the highest carry of
+    /// each machine named, and the unlocks naming one of those locks, so
+    /// their number is bounded by the machines, never by their history.
+    pub fn published(&self, person: &str, chain: &Chain) -> Record {
+        let state = |hex: &str| match DeviceId::parse(hex) {
+            Some(d) if chain.removed(d) => Some(false),
+            Some(d) if chain.devices().iter().any(|x| x.id() == d) => Some(true),
+            _ => None,
+        };
+        let pins = self.pins.iter().filter(|p| match (state(&p.machine), state(&p.device)) {
+            (Some(false), _) | (_, Some(false)) => false,
+            (Some(true), Some(true)) => p.verifies(person, chain),
+            _ => true,
+        });
+        let sure: Vec<&LockMode> = self.locks.iter().filter(|l| l.verifies(person, chain)).collect();
+        let mut keep: Vec<&LockMode> = Vec::new();
+        // The locks an unlock may lift: each machine's highest own lock,
+        // and the highest carry of each machine named.
+        let mut highest: Vec<(&str, u64, &str)> = Vec::new();
+        let mut signers: Vec<&str> = sure.iter().map(|l| l.machine.as_str()).collect();
+        signers.sort_unstable();
+        signers.dedup();
+        for m in &signers {
+            keep.extend(sure.iter().copied().filter(|l| l.machine == *m).max_by_key(|l| l.seq));
+            if let Some(l) = sure.iter().copied().filter(|l| l.machine == *m && l.on).max_by_key(|l| l.seq) {
+                keep.push(l);
+                highest.push((l.machine.as_str(), l.seq, l.signature.as_str()));
+            }
+        }
+        let mut named: Vec<&str> = sure.iter().filter(|l| l.on).flat_map(|l| l.names.iter().map(|n| n.machine.as_str())).collect();
+        named.sort_unstable();
+        named.dedup();
+        for x in named {
+            let carried = sure.iter().copied().filter(|l| l.on).filter_map(|l| l.names.iter().find(|n| n.machine == x).map(|n| (l, n))).max_by_key(|(_, n)| n.seq);
+            if let Some((l, n)) = carried {
+                keep.push(l);
+                highest.push((x, n.seq, n.lock.as_str()));
+            }
+        }
+        keep.extend(sure.iter().copied().filter(|l| !l.on && l.names.iter().any(|n| highest.iter().any(|h| h.0 == n.machine && h.1 == n.seq && h.2 == n.lock))));
+        // Not verified: kept only while its signer is one this list never
+        // held (it may be newer than the list).
+        let kept = |l: &LockMode| keep.iter().any(|k| std::ptr::eq(*k, l)) || (!sure.iter().any(|k| std::ptr::eq(*k, l)) && state(&l.machine).is_none());
+        let mut locks: Vec<LockMode> = Vec::new();
+        for l in self.locks.iter().filter(|l| kept(l)) {
+            if !locks.contains(l) {
+                locks.push(l.clone());
+            }
+        }
+        Record { pins: pins.cloned().collect(), locks }
+    }
+
+    /// `other`'s entries this lacks, added. Whether any was.
+    pub fn merge(&mut self, other: &Record) -> bool {
+        let before = (self.pins.len(), self.locks.len());
+        for p in &other.pins {
+            if !self.pins.contains(p) {
+                self.pins.push(p.clone());
+            }
+        }
+        for l in &other.locks {
+            if !self.locks.contains(l) {
+                self.locks.push(l.clone());
+            }
+        }
+        (self.pins.len(), self.locks.len()) != before
+    }
+}
+
+impl crate::assistant::Body for Record {
+    const KIND: crate::assistant::RecordKind = crate::assistant::RecordKind::ApproverPins;
+    fn check(&self) -> Result<(), crate::lists::Refusal> {
+        use crate::lists::Refusal;
+        if self.pins.len() > MAX_RECORD_ENTRIES || self.locks.len() > MAX_RECORD_ENTRIES {
+            return Err(Refusal::Cap { what: format!("the approver pins ({}) or lock records ({})", self.pins.len(), self.locks.len()), most: MAX_RECORD_ENTRIES });
+        }
+        Ok(())
+    }
+}
+
 // -------------------------------------------------------------- the rule
 
 /// Requests this machine has taken, each with when it was taken, in
@@ -357,7 +512,6 @@ impl Pins<'_> {
 /// durably before the order's pairing answers B.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Seen {
-    #[serde(default)]
     pub requests: Vec<(String, i64)>,
 }
 
@@ -542,6 +696,8 @@ pub struct Taken {
     pub approver: Listed,
     pub code: PairingCode,
     pub expect: Expected,
+    /// The rule again, before the user key goes out.
+    pub recheck: Recheck,
 }
 
 impl Opened {
@@ -560,7 +716,27 @@ impl Opened {
     pub fn accept(self, m: &Machine<'_>, seen: &mut Seen) -> Result<Taken, Refusal> {
         let Order { act, approval, code } = self.order;
         let approver = accept(m, seen, &self.from, &act, &approval)?;
-        Ok(Taken { approver, code, expect: Expected { key_hash: act.key_hash, name: act.name, os: act.os } })
+        let recheck = Recheck { from: self.from, act: act.clone(), approval };
+        Ok(Taken { approver, code, expect: Expected { key_hash: act.key_hash, name: act.name, os: act.os }, recheck })
+    }
+}
+
+/// A taken order, to be judged again by D9's rule just before B is sent
+/// the user key: the pairing's waits can outlast the act, the approving
+/// browser's place on the list, or remote control and lock mode as the
+/// person left them.
+#[derive(Debug, Clone)]
+pub struct Recheck {
+    from: DeviceId,
+    act: AddMachine,
+    approval: Approval,
+}
+
+impl Recheck {
+    /// The rule again, against `m` as it is now. The request is already in
+    /// this machine's `Seen`, which is not asked again.
+    pub fn again(&self, m: &Machine<'_>) -> Result<(), Refusal> {
+        accept(m, &mut Seen::default(), &self.from, &self.act, &self.approval).map(|_| ())
     }
 }
 
@@ -714,7 +890,6 @@ impl LockMode {
 /// machine's highest lock is not lifted.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Locks {
-    #[serde(default)]
     pub machines: Vec<Held>,
 }
 

@@ -284,6 +284,23 @@
         "type",
         "subnet"
       ]
+    },
+    {
+      "description": "How an add's order (`addMachine`, `add_machine::Order`) ended on\nthe machine it was sealed to, once it ended there for good: `added`,\n`elsewhere`, `failed`, or the refusal's code. Sent so the registry\nstops delivering it; nothing here is the browser's to act on.",
+      "type": "object",
+      "properties": {
+        "outcome": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "addEnded"
+        }
+      },
+      "required": [
+        "type",
+        "outcome"
+      ]
     }
   ],
   "$defs": {
