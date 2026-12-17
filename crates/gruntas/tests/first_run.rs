@@ -341,7 +341,7 @@ fn a_fresh_home_sets_up_locally_first_and_signs_in_last() {
     // D2: no question; the line says what is true (no sudo, no crontab here).
     says(&t, SERVER_ON);
     connects_claude(&mut t);
-    says(&t, "→ Sign in to see these from every machine:");
+    says(&t, "Sign in to see these from every machine:");
     signs_in(&r, &t);
     says(&t, "Signed in. 'first' is set up to sync.");
     assert!(b.keystore().device_list().unwrap().is_some_and(|c| c.devices().len() == 1), "registered on a list of one");
@@ -489,6 +489,8 @@ fn signed_in_owing(name: &str, api: &str) -> Sandbox {
 
 /// What the new machine says while the laptop shows its code (R-ONB-12).
 const SHOWING: &str = "→ laptop is showing a code for this machine. Look for its notification, or run gruntas machines there.";
+/// The same, as setup says it off a terminal.
+const SHOWING_OFF: &str = "→ Pipe in the code 'laptop' shows in its notification:";
 
 /// An account that already has machines is not given a device list of its
 /// own: this machine asks the others for a pairing (R-EASE-5, D6), the
@@ -621,9 +623,9 @@ fn a_failed_sign_in_is_offered_again_and_nothing_after_it_is() {
     b.begun("{\"always_on_asked\": true}\n");
     b.claude_signed_in();
     let mut t = wide(b.command(&api, &[]));
-    says(&t, "→ Sign in to see these from every machine:");
+    says(&t, "Sign in to see these from every machine:");
     decides(&r, &t, "denial");
-    says(&t, "run gruntas setup again to retry");
+    says(&t, "To try again:");
     says(&t, "gruntas help --all");
     ends(&mut t);
     assert!(!t.text().contains("12 words"), "{:?}", t.text());
@@ -634,7 +636,7 @@ fn a_failed_sign_in_is_offered_again_and_nothing_after_it_is() {
     ends(&mut t);
     assert!(!t.text().contains("Sign in to see"), "{:?}", t.text());
     let mut t = wide(b.command(&api, &["setup"]));
-    says(&t, "→ Sign in to see these from every machine:");
+    says(&t, "Sign in to see these from every machine:");
     interrupts(&mut t);
 }
 
@@ -737,7 +739,7 @@ fn setup_with_no_account_waits_on_a_person_with_exit_3() {
     assert_eq!(out.status.code(), Some(3), "{}", String::from_utf8_lossy(&out.stderr));
     let said = String::from_utf8_lossy(&out.stdout);
     assert!(said.contains("→ Sign in to see these from every machine:"), "{said}");
-    assert!(said.contains("Agent: show the person the → line as printed, then run: gruntas setup"), "{said}");
+    assert!(said.contains("Agent: show the person the link as printed, then run: gruntas setup"), "{said}");
     let json = b.without_terminal(&api, &["setup", "--json"]).output().unwrap();
     assert_eq!(json.status.code(), Some(3));
     assert!(String::from_utf8_lossy(&json.stdout).contains("\"state\":\"needs_sign_in\""));
@@ -2336,8 +2338,8 @@ fn way_b_one_code() {
     let out = first.output().unwrap();
     let said = String::from_utf8_lossy(&out.stdout);
     assert_eq!(out.status.code(), Some(3), "{said}{}", String::from_utf8_lossy(&out.stderr));
-    assert!(said.contains(SHOWING), "{said}");
-    assert!(said.contains("Agent: ask the person for that code, then run: gruntas setup --code-stdin, with the code on standard input"), "{said}");
+    assert!(said.contains(SHOWING_OFF), "{said}");
+    assert!(said.contains("→ Pipe in the code 'laptop' shows in its notification:\n    gruntas setup --code-stdin\nAgent: ask the person for the code, then pipe it to the command above"), "{said}");
     let mut stages = Vec::new();
     let (_, code) = laptop.code(None, &mut stages);
     assert!(!said.contains(&code) && !String::from_utf8_lossy(&out.stderr).contains(&code), "the new machine never shows the code");
@@ -2391,13 +2393,24 @@ fn a_wrong_piped_code_is_spent_and_the_next_run_asks_again() {
         (out.status.code(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
     };
     let (status, said) = run(None);
-    assert!(status == Some(3) && said.contains(SHOWING), "{said}");
+    assert!(status == Some(3) && said.contains(SHOWING_OFF), "{said}");
+    // What is no code at all is said in the language (B12): one next
+    // action, 72 columns, and nothing sent.
+    let (status, said) = run(Some("not a code"));
+    assert_eq!(status, Some(3), "{said}");
+    assert!(said.contains("✗ That is not a code, nothing was sent"), "{said}");
+    assert_eq!(said.matches('→').count(), 1, "{said}");
+    assert!(said.lines().all(|l| l.chars().count() <= 72), "{said}");
     let mut stages = Vec::new();
     let (pairing, code) = laptop.code(None, &mut stages);
     let (status, said) = run(Some(&wrong(&code)));
     assert_eq!(status, Some(3), "a spent code waits on the person: {said}");
+    // In setup's words, with setup's one next action.
+    assert!(said.contains("✗ That code did not work, nothing was kept"), "{said}");
+    assert_eq!(said.matches('→').count(), 1, "{said}");
+    assert!(said.lines().all(|l| l.chars().count() <= 72), "{said}");
     let (status, said) = run(None);
-    assert!(status == Some(3) && said.contains(SHOWING), "the next run asks again: {said}");
+    assert!(status == Some(3) && said.contains(SHOWING_OFF), "the next run asks again: {said}");
     let (_, again) = laptop.code(Some(&pairing), &mut stages);
     let (status, said) = run(Some(&again));
     assert_eq!(status, Some(0), "{said}");
@@ -2580,7 +2593,7 @@ fn journey_found_first() {
         std::thread::sleep(Duration::from_millis(20));
     }
     let shown = said.lock().unwrap().clone();
-    assert!(shown.starts_with("Found on this machine\n"), "{shown}");
+    assert!(shown.starts_with("Found on this machine · 0 sessions in 0 projects\n"), "{shown}");
     for line in ["Claude Code", "Codex", "pi"] {
         assert!(shown.contains(line), "{line}: {shown}");
     }
@@ -2611,7 +2624,7 @@ fn journey_no_tty_print_and_return() {
     assert_eq!(code, Some(3), "{out}{err}");
     assert!(took < Duration::from_secs(10), "returned at once: {took:?}");
     let code = page_code(&out);
-    assert!(out.contains(&format!("  → Sign in to see these from every machine:\n    {}     (the page shows {code})\n  Agent: show the person the → line as printed, then run: gruntas setup\n", link_of(&out))), "{out}");
+    assert!(out.contains(&format!("→ Sign in to see these from every machine:\n    {}     (the page shows {code})\nAgent: show the person the link as printed, then run: gruntas setup\n", link_of(&out))), "{out}");
     let pending = b.pending().expect("the sign-in is kept");
     let slug = pending["slug"].as_str().unwrap();
     assert!(!slug.is_empty() && !out.contains(slug) && !err.contains(slug), "the slug is never printed");
@@ -2676,7 +2689,7 @@ fn journey_link_resumes() {
     let (again, err, code, took) = piped(b.under_a_harness(&api, &["setup"]));
     assert_eq!(code, Some(0), "{again}{err}");
     assert!(!again.contains("Sign in to see") && took < Duration::from_secs(10), "{again} {took:?}");
-    assert!(again.contains("This machine is set up."), "{again}");
+    assert!(again.contains("✓ This machine is set up"), "{again}");
     assert!(err.contains("Signed in. 'first' is set up to sync."), "{err}");
     assert!(b.keystore().device_list().unwrap().is_some(), "registered");
     assert!(b.pending().is_none(), "nothing left to resume");
@@ -2687,7 +2700,7 @@ fn journey_link_resumes() {
     std::fs::write(b.root.join("home/.gruntas/setup-pending.json"), r#"{"slug":"old","url":"http://x/old","confirm_code":"OLD1","expires_at":"2020-01-01T00:00:00Z"}"#).unwrap();
     let (out, err, code, _) = piped(b.under_a_harness(&api, &["setup"]));
     assert_eq!(code, Some(3), "{out}{err}");
-    assert!(out.contains(&format!("That link expired. New one: {}", link_of(&out))), "{out}");
+    assert!(out.contains(&format!("! That link expired. This one is new:\n→ Sign in to see these from every machine:\n    {}", link_of(&out))), "{out}");
     assert!(!out.contains("http://x/old") && !err.contains("error"), "{out}{err}");
 }
 
@@ -2701,8 +2714,8 @@ fn journey_ctrl_c_records_nothing() {
     b.claude_signed_in();
     let before = b.state();
     let mut t = wide(b.command(&api, &[]));
-    says(&t, "→ Sign in to see these from every machine:");
-    says(&t, "Waiting… (Ctrl-C to stop)");
+    says(&t, "Sign in to see these from every machine:");
+    says(&t, "Ctrl-C to stop");
     interrupts(&mut t);
     assert_eq!(b.state(), before, "nothing recorded");
     let shown = link_of(&t.text().replace("\r\n", "\n"));
@@ -2723,7 +2736,7 @@ fn journey_local_only_works() {
     // D2: no question; the server is installed, and the line says what is true.
     says(&t, SERVER_ON);
     connects_claude(&mut t);
-    says(&t, "→ Sign in to see these from every machine:");
+    says(&t, "Sign in to see these from every machine:");
     interrupts(&mut t);
     assert!(service_file(&b.root.join("home")).exists(), "the server is installed");
     assert_eq!(b.state()["always_on_asked"], true);
@@ -2731,7 +2744,7 @@ fn journey_local_only_works() {
 
     let mut t = wide(b.command(&api, &[]));
     says(&t, "Found on this machine");
-    says(&t, "→ Sign in to see these from every machine:");
+    says(&t, "Sign in to see these from every machine:");
     interrupts(&mut t);
     assert!(!t.text().contains("Keep this machine") && !t.text().contains("Connect which provider?"), "{:?}", t.text());
 }
@@ -2746,7 +2759,7 @@ fn a_home_begun_under_the_old_flow_resumes_where_it_was() {
     b.begun("{\"always_on_asked\": true, \"server_asked\": true, \"kit_offered\": false}\n");
     b.claude_signed_in();
     let mut t = wide(b.command(&api, &[]));
-    says(&t, "→ Sign in to see these from every machine:");
+    says(&t, "Sign in to see these from every machine:");
     interrupts(&mut t);
     assert!(!t.text().contains("Keep this machine") && !t.text().contains("Connect which provider?"), "{:?}", t.text());
 }
@@ -2897,9 +2910,33 @@ fn budget(log: &Path) -> (usize, usize, usize) {
     (count("link"), count("code"), count("question"))
 }
 
+/// A transcript as a person reads it, held to its golden file in
+/// tests/fixtures/journeys.
+fn golden(b: &Sandbox, name: &str, said: &str) {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/journeys").join(format!("{name}.txt"));
+    held(&file, name, &transcript(b, said));
+}
+
+/// Setup's screens in the CLI language (B12, R-CLI-14): held to their
+/// golden file in tests/fixtures/screens, opened by the line typed, where
+/// the screen lint holds them (tests/cli_screens.rs).
+fn setup_screen(b: &Sandbox, name: &str, typed: &str, said: &str) {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/screens").join(format!("{name}.txt"));
+    held(&file, name, &format!("$ {typed}\n{}", transcript(b, said)));
+}
+
+fn held(file: &Path, name: &str, text: &str) {
+    if std::env::var_os("GRUNTAS_BLESS").is_some() {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+    let want = std::fs::read_to_string(file).unwrap_or_else(|_| panic!("no golden transcript {}: run with GRUNTAS_BLESS=1", file.display()));
+    assert_eq!(text, want, "the {name} transcript changed (GRUNTAS_BLESS=1 rewrites it)");
+}
+
 /// A transcript as a person reads it: versions, codes, names and times
 /// normalised, and the links, the sandbox's own paths and the OS hidden.
-fn golden(b: &Sandbox, name: &str, said: &str) {
+fn transcript(b: &Sandbox, said: &str) -> String {
     let mut text = normalise(said, &["first", "studio", "laptop"]).replace(&b.root.display().to_string(), "<root>").replace('\r', "");
     // The transcripts are the systemd stand-in's, which has no linger:
     // macOS's line for a loaded launchd agent is read as its line.
@@ -2925,14 +2962,7 @@ fn golden(b: &Sandbox, name: &str, said: &str) {
         out.push_str(l.trim_end());
         out.push('\n');
     }
-    text = out;
-    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/journeys").join(format!("{name}.txt"));
-    if std::env::var_os("GRUNTAS_BLESS").is_some() {
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(&file, &text).unwrap();
-    }
-    let want = std::fs::read_to_string(&file).unwrap_or_else(|_| panic!("no golden transcript {}: run with GRUNTAS_BLESS=1", file.display()));
-    assert_eq!(text, want, "the {name} transcript changed (GRUNTAS_BLESS=1 rewrites it)");
+    out
 }
 
 /// First machine, off a terminal: one link, no code, no question. `marker`
@@ -2952,7 +2982,7 @@ fn first_machine_off_terminal(name: &str, marker: (&str, &str)) {
     assert!(took < Duration::from_secs(90), "{took:?}");
     // The first aha: the person's own sessions, before the link.
     assert!(first.find("Found on this machine").unwrap() < first.find("→ Sign in").unwrap(), "{first}");
-    golden(&b, name, &first);
+    setup_screen(&b, name, "gruntas setup", &first);
     approves(&r, &page_code(&first));
     let ((again, err, code, took), _) = run(&b);
     assert!(took < Duration::from_secs(90), "{took:?}");
@@ -2963,9 +2993,9 @@ fn first_machine_off_terminal(name: &str, marker: (&str, &str)) {
 #[test]
 fn journey_budgets() {
     // First machine, copy prompt: an agent in a pipe. One paste, one link.
-    first_machine_off_terminal("budget-copy-prompt", ("CLAUDECODE", "1"));
+    first_machine_off_terminal("setup-fresh-agent", ("CLAUDECODE", "1"));
     // First machine, `ssh box 'curl … | bash'`: no marker but ssh's.
-    first_machine_off_terminal("budget-ssh", ("SSH_CONNECTION", "10.0.0.2 4000 10.0.0.1 22"));
+    first_machine_off_terminal("setup-fresh-ssh", ("SSH_CONNECTION", "10.0.0.2 4000 10.0.0.1 22"));
 
     // First machine, local terminal: one link, no question.
     {
@@ -3016,14 +3046,16 @@ fn journey_budgets() {
                 child.stdin.take().unwrap().write_all(format!("{code}\n").as_bytes()).unwrap();
             }
             let out = child.wait_with_output().unwrap();
-            (out.status.code(), said(&out))
+            (out.status.code(), said(&out), String::from_utf8_lossy(&out.stdout).into_owned())
         };
-        let (code, second) = run(&["setup", "--format", "human"], None);
+        let (code, second, shown_second) = run(&["setup", "--format", "human"], None);
         assert_eq!(code, Some(3), "{second}");
-        assert!(second.contains(SHOWING), "{second}");
+        assert!(second.contains(SHOWING_OFF), "{second}");
+        setup_screen(&b, "setup-join-showing", "gruntas setup", &shown_second);
         let (_, shown) = laptop.code(None, &mut Vec::new());
-        let (code, joined) = run(&["setup", "--code-stdin", "--format", "human"], Some(&shown));
+        let (code, joined, shown_joined) = run(&["setup", "--code-stdin", "--format", "human"], Some(&shown));
         assert_eq!(code, Some(0), "{joined}");
+        setup_screen(&b, "setup-join-code", "gruntas setup --code-stdin", &shown_joined);
         assert_eq!(budget(&log), (0, 1, 0), "{}", std::fs::read_to_string(&log).unwrap_or_default());
     }
 }
@@ -3213,6 +3245,15 @@ fn r_onb2_1_every_install_path_ends_answering() {
     assert!(answers_within_30s(&b, &api, &b.home2), "{}", said(&out));
 }
 
+/// The screen at a terminal, as it stands: its lines, trimmed, without the
+/// blank ones.
+fn asked(t: &pty::Pty) -> String {
+    let screen = t.screen();
+    let lines: Vec<&str> = screen.lines().map(str::trim_end).collect();
+    let end = lines.iter().rposition(|l| !l.is_empty()).map_or(0, |i| i + 1);
+    lines[..end].iter().map(|l| format!("{l}\n")).collect()
+}
+
 /// R-ONB2-1, D2: root, a container or no service manager ask the one
 /// question at a terminal, and unattended start nothing, print the one line,
 /// and record the decline.
@@ -3228,7 +3269,11 @@ fn r_onb2_1_root_and_a_container_ask_at_a_terminal_and_start_nothing_unattended(
         c.env(edge.0, edge.1);
         let mut t = wide(c);
         says(&t, "Start the gruntas server here? [y/N]");
-        types(&mut t, b"\n");
+        // The edge case's question, as the person reads it (B12).
+        if name == "a02-root" {
+            setup_screen(&b, "setup-server-question", "gruntas", &asked(&t));
+        }
+        types(&mut t, b"\r");
         signs_in(&r, &t);
         ends(&mut t);
         assert!(!t.text().contains("Running in the background"), "{name}: {:?}", t.text());
@@ -3240,6 +3285,9 @@ fn r_onb2_1_root_and_a_container_ask_at_a_terminal_and_start_nothing_unattended(
         assert!(!told_to_start(&b.service_log()), "{name}: {}", b.service_log());
         assert!(!said.contains("Start the gruntas server here?"), "{name}: no question off a terminal: {said}");
         assert!(said.lines().filter(|l| l.contains("gruntas server")).count() == 1, "{name}: one line says how: {said}");
+        if name == "a02-root" {
+            setup_screen(&b, "setup-server-unattended", "gruntas setup", &said);
+        }
         assert_eq!(b.server_state().and_then(|s| s.off), Some(Off::Declined), "{name}");
     }
 }
@@ -3296,7 +3344,7 @@ fn r_onb2_1_a_container_that_answers_y_with_no_service_manager_runs() {
     c.env("PATH", &path).env("GRUNTAS_TEST_CONTAINER", "1");
     let mut t = wide(c);
     says(&t, "Start the gruntas server here? [y/N]");
-    types(&mut t, b"y\n");
+    types(&mut t, b"y\r");
     says(&t, "✓ Running in the background");
     signs_in(&r, &t);
     ends(&mut t);
@@ -3340,6 +3388,41 @@ fn r_onb2_2_unattended_setup_leaves_the_persons_stop_alone() {
     assert!(!told_to_start(&b.service_log()), "{}", b.service_log());
     assert_eq!(b.server_state().and_then(|s| s.off), Some(Off::Stopped), "{said}");
     assert!(said.lines().any(|l| l.trim() == "gruntas server start"), "{said}");
+}
+
+/// B12, CLI language D3: Esc at the edge case's server question cancels
+/// setup (exit 1, "Cancelled, nothing changed"), and leaves the person's
+/// stop and the decline as they were.
+#[test]
+fn b12_esc_at_the_server_question_changes_nothing() {
+    let (_r, api) = registry(Default::default());
+    let b = Sandbox::new("b12-esc");
+    b.claude_signed_in();
+    b.set_server_state(|s| s.off = Some(Off::Stopped));
+    let mut c = b.command(&api, &[]);
+    c.env("GRUNTAS_TEST_ROOT", "1");
+    let mut t = wide(c);
+    says(&t, "Start the gruntas server here? [y/N]");
+    types(&mut t, b"\x1b");
+    says(&t, "Cancelled, nothing changed");
+    assert_eq!(t.wait(WAIT).expect("setup ended").code(), Some(1), "{:?}", t.text());
+    assert_eq!(b.server_state().and_then(|s| s.off), Some(Off::Stopped), "{:?}", t.text());
+    assert!(!told_to_start(&b.service_log()), "{}", b.service_log());
+    assert!(!b.root.join("home/.gruntas/first-run.json").exists() || b.state()["completed"] != true, "{:?}", t.text());
+}
+
+/// B12, CLI language D3: Esc at the model step's first picker cancels
+/// setup in D3's words, exit 1, and setup is not marked as run.
+#[test]
+fn b12_esc_at_the_model_step_cancels_in_d3s_words() {
+    let (_r, api) = registry(Default::default());
+    let b = Sandbox::new("b12-esc-model");
+    let mut t = wide(b.command(&api, &[]));
+    says(&t, "Connect which provider?");
+    types(&mut t, b"\x1b");
+    says(&t, "Cancelled, nothing changed");
+    assert_eq!(t.wait(WAIT).expect("setup ended").code(), Some(1), "{:?}", t.text());
+    assert_ne!(b.state()["completed"], true, "{:?}", t.text());
 }
 
 /// R-ONB2-2, D3: a bootstrap that fails is tried again until the server
@@ -4179,7 +4262,7 @@ fn a15_a_join_with_a_code_says_whether_it_is_ready() {
     assert!(out.status.success(), "{}", said(&out));
     assert!(add.wait().unwrap().success(), "{:?}", drained.join());
     let text = String::from_utf8_lossy(&out.stdout).to_string();
-    assert_eq!(lines_from(&text, "Joined as", 3), ["Joined as 'first'. This machine syncs in every workspace you're a member of.", "✓ Ready for work · Claude Code signed in", "! first can't fetch acme/app yet"]);
+    assert_eq!(lines_from(&text, "✓ Joined as", 3), ["✓ Joined as 'first'", "✓ Ready for work · Claude Code signed in", "! first can't fetch acme/app yet"]);
     // Nothing after the verdict to act on.
     assert!(!text.split("Ready for work").nth(1).unwrap_or_default().contains('→'), "{text}");
 }
