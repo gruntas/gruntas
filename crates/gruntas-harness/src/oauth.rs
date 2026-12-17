@@ -110,7 +110,7 @@ impl Store {
     /// A file that cannot be read is an error, never an empty store:
     /// writing over it would drop every other login in it.
     fn read(&self) -> Result<File, EngineError> {
-        gruntas_api::creds::read(&self.path).map_err(|e| fail(format!("{e} — refusing to write over it; fix it or move it aside and sign in again")))
+        gruntas_api::creds::read(&self.path).map_err(|e| fail(format!("{e}. gruntas will not write over it. Fix it or move it aside, then sign in again")))
     }
 
     pub fn load(&self, instance: &str) -> Result<Option<Stored>, EngineError> {
@@ -239,7 +239,7 @@ pub(crate) fn trusted(url: &str) -> Result<url::Url, EngineError> {
     if u.scheme() == "https" || (u.scheme() == "http" && loopback) {
         Ok(u)
     } else {
-        Err(fail(format!("{url} is not https — gruntas sends credentials to https endpoints only")))
+        Err(fail(format!("{url} is not https. gruntas sends credentials to https endpoints only")))
     }
 }
 

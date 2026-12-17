@@ -26,7 +26,7 @@ use std::sync::Arc;
 pub const PUBLISH: &str = "publish";
 
 /// What the model is told the tool does. Short: it rides on every call.
-pub const DESCRIPTION: &str = "Publish files — screenshots, diffs, logs — as gruntas artifacts under this session's run, and get each one's link. Files must be in the working directory; credential files are refused. Anyone with the link can read the file.";
+pub const DESCRIPTION: &str = "Publish files (screenshots, diffs, logs) as gruntas artifacts under this session's run, and get each one's link. Files must be in the working directory; credential files are refused. Anyone with the link can read the file.";
 
 /// Publish files as gruntas artifacts.
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -125,7 +125,7 @@ impl Evidence {
             Err(e) => return (format!("invalid input for publish: {e}"), true),
         };
         if input.files.iter().all(|f| f.trim().is_empty()) {
-            return ("publish needs at least one path in `files`".into(), true);
+            return ("publish needs at least one path in files".into(), true);
         }
         let mut run = self.run.lock().await;
         let req = PublishRequest { root: cwd.to_path_buf(), files: input.files, caption: input.caption.filter(|c| !c.trim().is_empty()), session_id: self.session_id.clone(), run: run.clone(), producer: self.producer.clone() };
