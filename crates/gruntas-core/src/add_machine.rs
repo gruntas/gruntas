@@ -69,16 +69,19 @@
 //! aborts unless the keys, name and OS B's MAC covers are the ones the act
 //! approved.
 //!
-//! **Lock mode** (`LockMode`). A record a machine signs with its device
-//! key, only from a person at a terminal (`AtTerminal`), that turns link
-//! approvals and passkey restore off on every machine. Each machine keeps
-//! the newest it has taken (`LockMode::newest`). It fails safe: a lock
-//! signed by any machine the list ever held counts, removed or not, while
-//! turning it off takes a machine on the list now, dated no later than
-//! this machine's clock allows. So a registry that withholds or rolls the
-//! record back cannot turn it off on a machine that has seen it, and
-//! removing the machine that locked it turns nothing off; a machine never
-//! handed it is not locked, which a withholding registry can choose.
+//! **Lock mode** (`LockMode`, `Locks`). A record a machine signs with its
+//! device key, only from a person at a terminal (`AtTerminal`), that turns
+//! link approvals and passkey restore off on every machine. A lock is
+//! lifted only by an unlock that names it, by the hash of its message, so
+//! no clock decides it: a lock dated far ahead is lifted like any other. A
+//! machine counts a record signed by a machine on the list now, and keeps
+//! every record it took (`Locks::take`), so a lock it saw outlives its
+//! signer's removal, and one its signer signs once removed never counts.
+//! So a registry that withholds or replays records cannot turn a lock off
+//! on a machine that has seen it; a machine never handed it is not locked,
+//! which a withholding registry can choose. A machine that removes another
+//! signs again the locks it holds (`Locks::carry`), so a machine that never
+//! saw the removed machine's lock still reads it.
 
 use crate::approval::{self, framed, hash32, Approval, ApprovalKey, ApprovalKeys, Listed};
 use crate::device_chain::{Chain, Kind};
@@ -341,8 +344,8 @@ pub struct Machine<'a> {
     pub keys: &'a ApprovalKeys,
     pub pins: Pins<'a>,
     pub remote: Remote,
-    /// Lock mode as this machine holds it (`LockMode::newest`).
-    pub lock: Option<&'a LockMode>,
+    /// Whether lock mode is on, as this machine holds it (`Locks::on`).
+    pub locked: bool,
     pub now: jiff::Timestamp,
 }
 
@@ -400,7 +403,7 @@ impl std::fmt::Display for Refusal {
 /// approving browser, which the toast names, returned. An opened order is
 /// judged by `Opened::accept`, which is the way to its code.
 pub fn accept(m: &Machine<'_>, seen: &mut Seen, from: &DeviceId, act: &AddMachine, approval: &Approval) -> Result<Listed, Refusal> {
-    if m.lock.is_some_and(|l| l.on) {
+    if m.locked {
         return Err(Refusal::Locked);
     }
     if m.remote == Remote::Off {
@@ -486,11 +489,12 @@ impl Order {
     }
 }
 
-/// An order a machine opened, and the browser it says it is from.
+/// An order a machine opened, and the browser it says it is from. Made
+/// only by `Order::open`.
 #[derive(Debug)]
 pub struct Opened {
-    pub from: DeviceId,
-    pub order: Order,
+    from: DeviceId,
+    order: Order,
 }
 
 /// An add this machine took: the approving browser, which the toast
@@ -503,6 +507,14 @@ pub struct Taken {
 }
 
 impl Opened {
+    pub fn from(&self) -> DeviceId {
+        self.from
+    }
+
+    pub fn act(&self) -> &AddMachine {
+        &self.order.act
+    }
+
     /// The order judged by D9's rule (`accept`) as from its sender: on
     /// success its request is recorded in `seen`, which the caller writes
     /// durably before it pairs, and the code is handed out with the
@@ -583,70 +595,121 @@ impl AtTerminal {
 }
 
 /// Lock mode as a machine set it, signed by its device key: `on` turns link
-/// approvals and passkey restore off on every machine.
+/// approvals and passkey restore off on every machine; an unlock (`on`
+/// false) lifts the locks it names.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct LockMode {
     pub on: bool,
-    /// When it was set: RFC 3339 in UTC, in its one spelling.
+    /// When it was set, for people to read: RFC 3339 in UTC. Nothing is
+    /// ordered by it.
     pub at: String,
     pub machine: String,
+    /// An unlock's: the hashes (`LockMode::hash`) of the locks it lifts.
+    #[serde(default)]
+    pub lifts: Vec<String>,
     pub signature: String,
 }
 
-/// `LABEL_LOCK ‖ on (1) ‖ machine (16) ‖ at ‖ person`, `at` length-prefixed.
-fn lock_message(person: &str, on: bool, machine: &DeviceId, at: &str) -> Vec<u8> {
+/// The most locks one unlock names, and the most records a machine keeps.
+pub const MAX_LOCKS: usize = 64;
+
+/// `LABEL_LOCK ‖ on (1) ‖ machine (16) ‖ at ‖ count (4) ‖ lifted (32 each) ‖
+/// person`, `at` length-prefixed.
+fn lock_message(person: &str, on: bool, machine: &DeviceId, at: &str, lifts: &[[u8; 32]]) -> Vec<u8> {
     let mut m = LABEL_LOCK.to_vec();
     m.push(u8::from(on));
     m.extend_from_slice(&machine.0);
     framed(&mut m, at.as_bytes());
+    m.extend_from_slice(&(lifts.len() as u32).to_be_bytes());
+    for h in lifts {
+        m.extend_from_slice(h);
+    }
     m.extend_from_slice(person.as_bytes());
     m
 }
 
-fn seconds(l: &LockMode) -> Option<i64> {
-    l.at.parse::<jiff::Timestamp>().ok().filter(|t| t.to_string() == l.at).map(|t| t.as_second())
+impl LockMode {
+    fn lifted(&self) -> Option<Vec<[u8; 32]>> {
+        if self.lifts.len() > MAX_LOCKS || (self.on && !self.lifts.is_empty()) {
+            return None;
+        }
+        self.lifts.iter().map(|h| hash32("", h).ok()).collect()
+    }
+
+    fn message(&self, person: &str, machine: &DeviceId) -> Option<Vec<u8>> {
+        Some(lock_message(person, self.on, machine, &self.at, &self.lifted()?))
+    }
+
+    /// SHA-256 of its message, which an unlock names. None for one that is
+    /// not well formed.
+    pub fn hash(&self, person: &str) -> Option<String> {
+        let machine = DeviceId::parse(&self.machine).filter(|d| d.to_string() == self.machine)?;
+        Some(e2e::hex(&e2e::labelled_hash(&[], &self.message(person, &machine)?)))
+    }
+
+    fn sign(person: &str, on: bool, at: jiff::Timestamp, lifts: Vec<String>, machine: &DeviceId, signing: &SigningKey) -> Result<LockMode, String> {
+        let mut l = LockMode { on, at: at.to_string(), machine: machine.to_string(), lifts, signature: String::new() };
+        let m = l.message(person, machine).ok_or("an unlock names at most 64 locks")?;
+        l.signature = e2e::hex(&signing.sign_add_machine(&m).map_err(|e| e.0)?);
+        Ok(l)
+    }
+
+    /// Whether a machine on `chain` now signed it for `person`.
+    pub fn verifies(&self, person: &str, chain: &Chain) -> bool {
+        signed_by_machine(chain, &self.machine, &self.signature, |m| self.message(person, m).unwrap_or_default())
+    }
 }
 
-impl LockMode {
-    /// Lock mode set `on` or off by `machine` at `now`, from a terminal:
-    /// dated after `kept`, the lock this machine holds, so it supersedes it
-    /// whatever the clocks say.
-    pub fn set(person: &str, on: bool, now: jiff::Timestamp, kept: Option<&LockMode>, machine: &DeviceId, signing: &SigningKey, _person_at: AtTerminal) -> Result<LockMode, String> {
-        let at = kept.and_then(seconds).map_or(now.as_second(), |k| now.as_second().max(k + 1));
-        let at = jiff::Timestamp::from_second(at).map_err(|e| e.to_string())?.to_string();
-        let signature = signing.sign_add_machine(&lock_message(person, on, machine, &at)).map_err(|e| e.0)?;
-        Ok(LockMode { on, at, machine: machine.to_string(), signature: e2e::hex(&signature) })
-    }
+/// The lock records a machine took, kept across restarts: whether lock
+/// mode is on is whether one of its locks is named by none of its unlocks.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Locks {
+    #[serde(default)]
+    pub taken: Vec<LockMode>,
+}
 
-    /// Whether it counts for `person` on `chain`: a lock signed by any
-    /// machine the list ever held, removed or not, so it fails safe; an
-    /// unlock only by a machine on the list now.
-    pub fn verifies(&self, person: &str, chain: &Chain) -> bool {
-        let message = |m: &DeviceId| lock_message(person, self.on, m, &self.at);
-        if seconds(self).is_none() {
-            return false;
-        }
-        if !self.on {
-            return signed_by_machine(chain, &self.machine, &self.signature, message);
-        }
-        let Some(id) = DeviceId::parse(&self.machine).filter(|d| d.to_string() == self.machine) else { return false };
-        chain.machine_ever(id).is_some_and(|key| signed_by(&key, &id, &self.signature, message))
-    }
-
-    /// The lock this machine holds next: what it `kept`, or a record `read`
-    /// that counts (`verifies`) and is later than the kept one (at the same
-    /// time, `on` wins); an unlock only when dated no later than `now`
-    /// allows. A registry that withholds or rolls the record back turns
-    /// nothing off.
-    pub fn newest<'a>(person: &str, chain: &Chain, now: jiff::Timestamp, kept: Option<&'a LockMode>, read: &'a [LockMode]) -> Option<&'a LockMode> {
-        let rank = |l: &LockMode| seconds(l).map(|s| (s, l.on));
-        let mut best = kept.filter(|k| rank(k).is_some());
-        for l in read.iter().filter(|l| l.verifies(person, chain) && (l.on || seconds(l).is_some_and(|s| s <= now.as_second() + SKEW))) {
-            if best.is_none_or(|b| rank(l) > rank(b)) {
-                best = Some(l);
+impl Locks {
+    /// Takes every record in `read` that a machine on `chain` signed for
+    /// `person`. What it took before stays, whoever is listed now.
+    pub fn take(&mut self, person: &str, chain: &Chain, read: &[LockMode]) {
+        for l in read {
+            if self.taken.len() < MAX_LOCKS * 2 && !self.taken.contains(l) && l.verifies(person, chain) {
+                self.taken.push(l.clone());
             }
         }
-        best
+    }
+
+    fn open_locks<'a>(&'a self, person: &'a str) -> impl Iterator<Item = &'a LockMode> + 'a {
+        let lifted: Vec<&String> = self.taken.iter().filter(|l| !l.on).flat_map(|l| &l.lifts).collect();
+        self.taken.iter().filter(move |l| l.on && l.hash(person).is_none_or(|h| !lifted.contains(&&h)))
+    }
+
+    /// Whether lock mode is on.
+    pub fn on(&self, person: &str) -> bool {
+        self.open_locks(person).next().is_some()
+    }
+
+    /// Lock mode turned on by `machine`, from a terminal.
+    pub fn lock(person: &str, now: jiff::Timestamp, machine: &DeviceId, signing: &SigningKey, _person_at: AtTerminal) -> Result<LockMode, String> {
+        LockMode::sign(person, true, now, Vec::new(), machine, signing)
+    }
+
+    /// Lock mode turned off by `machine`, from a terminal: an unlock naming
+    /// every lock this machine holds open.
+    pub fn unlock(&self, person: &str, now: jiff::Timestamp, machine: &DeviceId, signing: &SigningKey, _person_at: AtTerminal) -> Result<LockMode, String> {
+        let lifts = self.open_locks(person).filter_map(|l| l.hash(person)).collect();
+        LockMode::sign(person, false, now, lifts, machine, signing)
+    }
+
+    /// The open locks signed by a machine being removed, signed again by
+    /// `machine`, which removes it: so a machine that never saw them reads
+    /// them from a machine still listed.
+    pub fn carry(&self, person: &str, removed: &DeviceId, now: jiff::Timestamp, machine: &DeviceId, signing: &SigningKey) -> Result<Option<LockMode>, String> {
+        let removed = removed.to_string();
+        if !self.open_locks(person).any(|l| l.machine == removed) {
+            return Ok(None);
+        }
+        LockMode::sign(person, true, now, Vec::new(), machine, signing).map(Some)
     }
 }

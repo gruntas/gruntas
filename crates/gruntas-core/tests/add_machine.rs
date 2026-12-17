@@ -7,7 +7,7 @@
 // Under `make wasm-test` these run in WebAssembly, against the core as the browser links it.
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen_test::wasm_bindgen_test as test;
-use gruntas_core::add_machine::{self, AddMachine, AtTerminal, Claim, LockMode, Machine, Order, PinWitness, Pins, Refusal, RequestKind, Seen};
+use gruntas_core::add_machine::{self, AddMachine, AtTerminal, Claim, Locks, Machine, Order, PinWitness, Pins, Refusal, RequestKind, Seen};
 use gruntas_core::approval::{self, publish, ApprovalKey, ApprovalKeys, Listed, Target};
 use gruntas_core::device_chain::{Chain, Change, Kind, Subject};
 use gruntas_core::e2e::{self, DeviceId, DeviceKey, SigningKey};
@@ -83,8 +83,8 @@ impl World {
         vec![add_machine::pin(PERSON, &self.arch.0.id(), &self.arch.1, &self.listed(), terminal()).unwrap()]
     }
 
-    fn machine<'a>(&'a self, pins: &'a [add_machine::Pin], remote: Remote, lock: Option<&'a LockMode>) -> Machine<'a> {
-        Machine { person: PERSON, chain: &self.chain, keys: &self.record, pins: Pins { signed: pins, terminal: &[] }, remote, lock, now: now() }
+    fn machine<'a>(&'a self, pins: &'a [add_machine::Pin], remote: Remote, locked: bool) -> Machine<'a> {
+        Machine { person: PERSON, chain: &self.chain, keys: &self.record, pins: Pins { signed: pins, terminal: &[] }, remote, locked, now: now() }
     }
 
     /// `m` judges the act from the browser, as new.
@@ -126,8 +126,11 @@ fn b01_the_act_matches_the_shared_vectors() {
     assert_eq!(serde_json::to_value(Claim::new(&act, &machine, &signing).unwrap()).unwrap(), v["claim"]);
     let listed = Listed { device: DeviceId([0xB2; 16]), name: "Chrome".into(), fingerprint: key.fingerprint() };
     assert_eq!(serde_json::to_value(add_machine::pin(PERSON, &machine, &signing, &listed, terminal()).unwrap()).unwrap(), v["pin"]);
-    let lock = LockMode::set(PERSON, true, "2026-12-17T09:00:00Z".parse().unwrap(), None, &machine, &signing, AtTerminal::confirm(true, true, false).unwrap()).unwrap();
-    assert_eq!(serde_json::to_value(lock).unwrap(), v["lock"]);
+    let lock = Locks::lock(PERSON, "2026-12-17T09:00:00Z".parse().unwrap(), &machine, &signing, AtTerminal::confirm(true, true, false).unwrap()).unwrap();
+    assert_eq!(serde_json::to_value(&lock).unwrap(), v["lock"]);
+    let held = Locks { taken: vec![lock] };
+    let unlock = held.unlock(PERSON, "2026-12-17T09:05:00Z".parse().unwrap(), &machine, &signing, AtTerminal::confirm(true, true, false).unwrap()).unwrap();
+    assert_eq!(serde_json::to_value(&unlock).unwrap(), v["unlock"]);
 }
 
 /// An act that is not well formed has no signature input.
@@ -158,22 +161,21 @@ fn b01_the_rule_takes_a_pinned_approval_and_refuses_each_clause() {
     let w = world();
     let pins = w.pinned();
     let a = act().approve(&approver()).unwrap();
-    let taken = w.accept(&w.machine(&pins, Remote::Steer, None), &act(), &a).unwrap();
+    let taken = w.accept(&w.machine(&pins, Remote::Steer, false), &act(), &a).unwrap();
     assert_eq!((taken.device, taken.name.as_str()), (w.browser.0.id(), "Chrome on arch"), "the toast names the browser");
     for remote in [Remote::Answer, Remote::Full] {
-        assert!(w.accept(&w.machine(&pins, remote, None), &act(), &a).is_ok(), "{remote:?}");
+        assert!(w.accept(&w.machine(&pins, remote, false), &act(), &a).is_ok(), "{remote:?}");
     }
 
     let code = |m: &Machine<'_>, act: &AddMachine, a: &approval::Approval| w.accept(m, act, a).unwrap_err().code();
     // remote off refuses, and another machine takes it.
-    assert_eq!(code(&w.machine(&pins, Remote::Off, None), &act(), &a), "remote_off");
+    assert_eq!(code(&w.machine(&pins, Remote::Off, false), &act(), &a), "remote_off");
     // Lock mode, first of all.
-    let lock = LockMode::set(PERSON, true, now(), None, &w.studio.0.id(), &w.studio.1, AtTerminal::confirm(true, true, false).unwrap()).unwrap();
-    assert_eq!(code(&w.machine(&pins, Remote::Steer, Some(&lock)), &act(), &a), "locked");
-    assert_eq!(code(&w.machine(&pins, Remote::Off, Some(&lock)), &act(), &a), "locked");
+    assert_eq!(code(&w.machine(&pins, Remote::Steer, true), &act(), &a), "locked");
+    assert_eq!(code(&w.machine(&pins, Remote::Off, true), &act(), &a), "locked");
     // A machine-kind request only.
     let browser_kind = AddMachine { kind: RequestKind::Browser, ..act() };
-    assert_eq!(code(&w.machine(&pins, Remote::Steer, None), &browser_kind, &a), "not_a_machine");
+    assert_eq!(code(&w.machine(&pins, Remote::Steer, false), &browser_kind, &a), "not_a_machine");
 }
 
 /// D9: the key must be an approver's, pinned by a machine on the list, and
@@ -187,25 +189,25 @@ fn b01_the_rule_takes_only_a_pinned_approvers_key() {
     // Pinned: nothing pinned, a pin by the browser itself, a pin by a
     // device off the list, a forged pin, a pin for another person, an
     // unpublished key, a key the sender did not publish.
-    assert_eq!(code(&w.machine(&[], Remote::Steer, None), &act(), &a), "approval_not_pinned");
+    assert_eq!(code(&w.machine(&[], Remote::Steer, false), &act(), &a), "approval_not_pinned");
     let by_browser = vec![add_machine::pin(PERSON, &w.browser.0.id(), &w.browser.1, &w.listed(), terminal()).unwrap()];
-    assert_eq!(code(&w.machine(&by_browser, Remote::Steer, None), &act(), &a), "approval_not_pinned", "a browser pins nothing");
+    assert_eq!(code(&w.machine(&by_browser, Remote::Steer, false), &act(), &a), "approval_not_pinned", "a browser pins nothing");
     let stranger = (DeviceKey::generate(), SigningKey::generate());
     let by_stranger = vec![add_machine::pin(PERSON, &stranger.0.id(), &stranger.1, &w.listed(), terminal()).unwrap()];
-    assert_eq!(code(&w.machine(&by_stranger, Remote::Steer, None), &act(), &a), "approval_not_pinned", "a device off the list");
+    assert_eq!(code(&w.machine(&by_stranger, Remote::Steer, false), &act(), &a), "approval_not_pinned", "a device off the list");
     let mut forged = pins.clone();
     forged[0].signature = "00".repeat(64);
-    assert_eq!(code(&w.machine(&forged, Remote::Steer, None), &act(), &a), "approval_not_pinned", "a pin the machine did not sign");
+    assert_eq!(code(&w.machine(&forged, Remote::Steer, false), &act(), &a), "approval_not_pinned", "a pin the machine did not sign");
     let theirs = vec![add_machine::pin("u_other", &w.arch.0.id(), &w.arch.1, &w.listed(), terminal()).unwrap()];
-    assert_eq!(code(&w.machine(&theirs, Remote::Steer, None), &act(), &a), "approval_not_pinned", "a pin for another person");
+    assert_eq!(code(&w.machine(&theirs, Remote::Steer, false), &act(), &a), "approval_not_pinned", "a pin for another person");
     let other = ApprovalKey::from_seed(&[5; 32]).unwrap();
-    assert_eq!(code(&w.machine(&pins, Remote::Steer, None), &act(), &act().approve(&other).unwrap()), "approval_not_pinned", "an unpublished key");
-    let r = add_machine::accept(&w.machine(&pins, Remote::Steer, None), &mut Seen::default(), &w.arch.0.id(), &act(), &a);
+    assert_eq!(code(&w.machine(&pins, Remote::Steer, false), &act(), &act().approve(&other).unwrap()), "approval_not_pinned", "an unpublished key");
+    let r = add_machine::accept(&w.machine(&pins, Remote::Steer, false), &mut Seen::default(), &w.arch.0.id(), &act(), &a);
     assert_eq!(r.unwrap_err().code(), "approval_not_pinned", "the approver is not the sender");
     // An approval key's publication by a browser no longer on the list.
     let mut gone = w.record.clone();
     gone.keys[0].device = DeviceId([0xEE; 16]).to_string();
-    let m = Machine { keys: &gone, ..w.machine(&pins, Remote::Steer, None) };
+    let m = Machine { keys: &gone, ..w.machine(&pins, Remote::Steer, false) };
     assert_eq!(code(&m, &act(), &a), "approval_not_pinned");
 }
 
@@ -217,19 +219,19 @@ fn b01_the_rule_takes_a_valid_unexpired_unseen_act() {
     let pins = w.pinned();
     let a = act().approve(&approver()).unwrap();
     let code = |m: &Machine<'_>, act: &AddMachine, a: &approval::Approval| w.accept(m, act, a).unwrap_err().code();
-    assert_eq!(code(&w.machine(&pins, Remote::Steer, None), &AddMachine { person: "u_other".into(), ..act() }, &a), "approval_invalid", "another person");
+    assert_eq!(code(&w.machine(&pins, Remote::Steer, false), &AddMachine { person: "u_other".into(), ..act() }, &a), "approval_invalid", "another person");
     // A valid signature, over this act.
     let mut bad = a.clone();
     bad.signature = "00".repeat(64);
-    assert_eq!(code(&w.machine(&pins, Remote::Steer, None), &act(), &bad), "approval_invalid");
+    assert_eq!(code(&w.machine(&pins, Remote::Steer, false), &act(), &bad), "approval_invalid");
     for changed in [AddMachine { name: "evil".into(), ..act() }, AddMachine { os: "Linux".into(), ..act() }, AddMachine { key_hash: "ab".repeat(32), ..act() }, AddMachine { request: "rq_other".into(), ..act() }, AddMachine { expires: at(500), ..act() }] {
-        assert_eq!(code(&w.machine(&pins, Remote::Steer, None), &changed, &a), "approval_invalid", "{changed:?}");
+        assert_eq!(code(&w.machine(&pins, Remote::Steer, false), &changed, &a), "approval_invalid", "{changed:?}");
     }
     // Unexpired, with skew: two minutes late passes, a second more does
     // not; ten minutes ahead plus skew passes, a second more does not.
     for (expires, ok) in [(-120, true), (-121, false), (720, true), (721, false), (3600, false)] {
         let act = AddMachine { expires: at(expires), ..act() };
-        let r = w.accept(&w.machine(&pins, Remote::Steer, None), &act, &act.approve(&approver()).unwrap());
+        let r = w.accept(&w.machine(&pins, Remote::Steer, false), &act, &act.approve(&approver()).unwrap());
         assert_eq!(r.is_ok(), ok, "expires {expires}: {r:?}");
         if !ok {
             assert_eq!(r.unwrap_err(), Refusal::Expired);
@@ -237,7 +239,7 @@ fn b01_the_rule_takes_a_valid_unexpired_unseen_act() {
     }
     // Unseen: taking it records it, so the same order replayed is refused.
     let mut seen = Seen::default();
-    let m = w.machine(&pins, Remote::Steer, None);
+    let m = w.machine(&pins, Remote::Steer, false);
     assert!(add_machine::accept(&m, &mut seen, &w.browser.0.id(), &act(), &a).is_ok());
     assert!(seen.contains(&act().request));
     assert_eq!(add_machine::accept(&m, &mut seen, &w.browser.0.id(), &act(), &a).unwrap_err().code(), "seen");
@@ -254,7 +256,7 @@ fn b01_the_rule_takes_a_valid_unexpired_unseen_act() {
 fn b01_a_terminal_pin_counts_as_this_machines_pin() {
     let w = world();
     let terminal = vec![approval::Pin { device: w.browser.0.id().to_string(), fingerprint: approver().fingerprint() }];
-    let m = Machine { pins: Pins { signed: &[], terminal: &terminal }, ..w.machine(&[], Remote::Steer, None) };
+    let m = Machine { pins: Pins { signed: &[], terminal: &terminal }, ..w.machine(&[], Remote::Steer, false) };
     assert!(w.accept(&m, &act(), &act().approve(&approver()).unwrap()).is_ok());
 }
 
@@ -266,7 +268,7 @@ fn b01_the_rule_is_separate_from_the_step_up_rule() {
     let w = world();
     let pins = w.pinned();
     let a = act().approve(&approver()).unwrap();
-    assert!(w.accept(&w.machine(&pins, Remote::Steer, None), &act(), &a).is_ok());
+    assert!(w.accept(&w.machine(&pins, Remote::Steer, false), &act(), &a).is_ok());
     let resume = approval::Act::Resume { day: "2026-12-17".into() };
     let target = Target { machine: "arch", remote: Remote::Steer, pins: &[], epoch: 1, chain: &w.chain };
     assert_eq!(approval::accept(&target, &w.browser.0.id(), &resume, &a).unwrap_err().code(), "remote_too_low");
@@ -276,7 +278,7 @@ fn b01_the_rule_is_separate_from_the_step_up_rule() {
     let pinned = Target { pins: &terminal, ..full };
     assert_eq!(approval::accept(&pinned, &w.browser.0.id(), &resume, &a).unwrap_err().code(), "approval_invalid", "an add's approval is no step-up act's");
     let step_up = approver().approve(&resume, 1).unwrap();
-    assert_eq!(w.accept(&w.machine(&pins, Remote::Steer, None), &act(), &step_up).unwrap_err().code(), "approval_invalid", "a step-up act's approval is no add's");
+    assert_eq!(w.accept(&w.machine(&pins, Remote::Steer, false), &act(), &step_up).unwrap_err().code(), "approval_invalid", "a step-up act's approval is no add's");
 }
 
 /// D7 step 4: the order is sealed only to a machine, opened only by one,
@@ -291,19 +293,19 @@ fn b01_the_act_travels_only_sealed_to_machines() {
         assert!(!sealed.windows(clear.len()).any(|x| x == clear), "{}", String::from_utf8_lossy(clear));
     }
     let opened = Order::open(&sealed, "cmd-1", &browser, &arch, &w.keys, &w.chain).unwrap();
-    assert_eq!((opened.order.act.clone(), opened.from), (act(), browser));
+    assert_eq!((opened.act().clone(), opened.from()), (act(), browser));
     // Its code only once the rule took it, with what B's MAC must cover.
     let pins = w.pinned();
     let mut seen = Seen::default();
-    let taken = opened.accept(&w.machine(&pins, Remote::Steer, None), &mut seen).unwrap();
+    let taken = opened.accept(&w.machine(&pins, Remote::Steer, false), &mut seen).unwrap();
     assert_eq!(taken.code.as_bytes(), b"K7QF9M3X");
     assert_eq!(taken.expect, Expected { key_hash: act().key_hash, name: "ada-mbp".into(), os: "macOS".into() });
     let again = Order::open(&sealed, "cmd-1", &browser, &arch, &w.keys, &w.chain).unwrap();
-    assert_eq!(again.accept(&w.machine(&pins, Remote::Steer, None), &mut seen).unwrap_err().code(), "seen", "replayed");
+    assert_eq!(again.accept(&w.machine(&pins, Remote::Steer, false), &mut seen).unwrap_err().code(), "seen", "replayed");
     // Another act under the same request, approved by nobody: no code.
     let junk = Order::new(AddMachine { key_hash: "ab".repeat(32), ..act() }, act().approve(&approver()).unwrap(), PairingCode::parse("K7QF9M3X").unwrap());
     let junk = Order::open(&junk.seal("cmd-1", &browser, &arch, &w.chain, &w.keys).unwrap(), "cmd-1", &browser, &arch, &w.keys, &w.chain).unwrap();
-    assert_eq!(junk.accept(&w.machine(&pins, Remote::Steer, None), &mut Seen::default()).unwrap_err().code(), "approval_invalid");
+    assert_eq!(junk.accept(&w.machine(&pins, Remote::Steer, false), &mut Seen::default()).unwrap_err().code(), "approval_invalid");
     assert!(order().seal("cmd-1", &browser, &browser, &w.chain, &w.keys).is_err(), "never to a browser");
     assert!(order().seal("cmd-1", &w.studio.0.id(), &arch, &w.chain, &w.keys).is_err(), "never from a machine");
     assert!(order().seal("cmd-1", &browser, &DeviceId([0xEE; 16]), &w.chain, &w.keys).is_err(), "never off the list");
@@ -398,53 +400,82 @@ fn b01_two_machines_with_valid_claims_add_once() {
 }
 
 /// D9: lock mode is set only with a person at a terminal, counts only
-/// signed by a machine on the list, and the newest wins; a registry that
-/// withholds, rolls back or future-dates it does not turn it off, nor does
-/// its signer leaving the list.
+/// signed by a machine on the list, and is lifted only by an unlock that
+/// names it; a registry that withholds, replays or future-dates records
+/// does not turn it off, nor does its signer leaving the list.
 #[test]
 fn b01_lock_mode_is_set_only_at_a_terminal() {
     for (stdin, stderr, ci) in [(false, true, false), (true, false, false), (true, true, true), (false, false, false)] {
         assert!(AtTerminal::confirm(stdin, stderr, ci).is_none(), "{stdin} {stderr} {ci}");
     }
     let w = world();
-    let terminal = AtTerminal::confirm(true, true, false).unwrap();
-    let set = |on: bool, offset: i64, by: &(DeviceKey, SigningKey), kept: Option<&LockMode>| LockMode::set(PERSON, on, jiff::Timestamp::from_second(T as i64 + offset).unwrap(), kept, &by.0.id(), &by.1, terminal).unwrap();
-    let on = set(true, 0, &w.arch, None);
+    let t = || AtTerminal::confirm(true, true, false).unwrap();
+    let time = |offset: i64| jiff::Timestamp::from_second(T as i64 + offset).unwrap();
+    let on = Locks::lock(PERSON, time(0), &w.arch.0.id(), &w.arch.1, t()).unwrap();
     assert!(on.verifies(PERSON, &w.chain));
     assert!(!on.verifies("u_other", &w.chain));
-    let by_browser = set(false, 30, &w.browser, None);
+    let by_browser = Locks::lock(PERSON, time(0), &w.browser.0.id(), &w.browser.1, t()).unwrap();
     assert!(!by_browser.verifies(PERSON, &w.chain), "a browser never sets it");
     let mut flipped = on.clone();
     flipped.on = false;
     assert!(!flipped.verifies(PERSON, &w.chain), "a registry can't flip it");
 
-    let newest = |kept: Option<&LockMode>, read: &[LockMode]| LockMode::newest(PERSON, &w.chain, now(), kept, read).cloned();
-    let earlier_off = set(false, -60, &w.studio, None);
-    assert_eq!(newest(Some(&on), std::slice::from_ref(&earlier_off)), Some(on.clone()), "rolled back");
-    assert_eq!(newest(Some(&on), &[]), Some(on.clone()), "withheld");
-    assert_eq!(newest(None, &[by_browser.clone(), flipped]), None);
-    let later_off = set(false, 60, &w.studio, None);
-    assert_eq!(newest(Some(&on), std::slice::from_ref(&later_off)), Some(later_off.clone()), "turned off at a terminal later, within the allowance");
-    let far_off = set(false, 3600, &w.studio, None);
-    assert_eq!(newest(Some(&on), std::slice::from_ref(&far_off)), Some(on.clone()), "an unlock from the future is refused");
-    let far_on = set(true, 3600, &w.studio, None);
-    assert_eq!(newest(None, std::slice::from_ref(&far_on)), Some(far_on.clone()), "a lock from a fast clock still locks");
-    let same_time_off = set(false, 0, &w.studio, None);
-    assert_eq!(newest(Some(&same_time_off), std::slice::from_ref(&on)), Some(on.clone()), "a tie stays locked");
-    // A machine turning it off from a slow clock still supersedes the lock it holds.
-    let slow_off = set(false, -3600, &w.studio, Some(&on));
-    assert_eq!(newest(Some(&on), std::slice::from_ref(&slow_off)), Some(slow_off.clone()));
+    let mut locks = Locks::default();
+    locks.take(PERSON, &w.chain, &[by_browser, flipped]);
+    assert!(!locks.on(PERSON));
+    locks.take(PERSON, &w.chain, std::slice::from_ref(&on));
+    assert!(locks.on(PERSON));
+    // An unlock made before this lock names nothing it lifts.
+    let early = Locks::default().unlock(PERSON, time(-60), &w.studio.0.id(), &w.studio.1, t()).unwrap();
+    locks.take(PERSON, &w.chain, std::slice::from_ref(&early));
+    assert!(locks.on(PERSON), "an unlock that does not name it");
+    // Withheld or replayed: what was taken stays.
+    locks.take(PERSON, &w.chain, &[]);
+    assert!(locks.on(PERSON));
+    // Unlocked at a terminal, by any listed machine holding it.
+    let off = locks.unlock(PERSON, time(60), &w.studio.0.id(), &w.studio.1, t()).unwrap();
+    locks.take(PERSON, &w.chain, std::slice::from_ref(&off));
+    assert!(!locks.on(PERSON));
+    // Locked again: a new lock, which the old unlock does not name.
+    let again = Locks::lock(PERSON, time(120), &w.arch.0.id(), &w.arch.1, t()).unwrap();
+    locks.take(PERSON, &w.chain, std::slice::from_ref(&again));
+    assert!(locks.on(PERSON));
 
-    // The machine that locked it leaves the list: the kept lock stands, and
-    // the registry replaying an older off changes nothing.
-    let held = w.chain.clone();
-    let (without_arch, _) = held.batch(&w.first, vec![Change::Remove(Subject::of(w.chain.devices().iter().find(|d| d.id() == w.arch.0.id()).unwrap()))], w.studio.0.id(), &w.studio.1, T + 10).unwrap();
-    assert!(on.verifies(PERSON, &without_arch), "a lock by a removed machine still counts");
-    assert_eq!(LockMode::newest(PERSON, &without_arch, now(), Some(&on), std::slice::from_ref(&earlier_off)).cloned(), Some(on.clone()));
-    let read = [earlier_off.clone(), on.clone()];
-    assert_eq!(LockMode::newest(PERSON, &without_arch, now(), None, &read).cloned(), Some(on.clone()), "a machine that never kept it reads it locked");
-    let off_by_arch = set(false, 30, &w.arch, Some(&on));
-    assert!(!off_by_arch.verifies(PERSON, &without_arch), "a removed machine can't unlock");
+    // A lock dated far ahead is lifted like any other.
+    let far = Locks::lock(PERSON, time(10 * 365 * 86_400), &w.studio.0.id(), &w.studio.1, t()).unwrap();
+    let mut fast = Locks::default();
+    fast.take(PERSON, &w.chain, std::slice::from_ref(&far));
+    let lift = fast.unlock(PERSON, time(0), &w.arch.0.id(), &w.arch.1, t()).unwrap();
+    fast.take(PERSON, &w.chain, std::slice::from_ref(&lift));
+    assert!(!fast.on(PERSON));
+}
+
+/// D9: a lock outlives its signer's removal on a machine that took it, the
+/// removing machine carries it to the others, and a removed machine's word
+/// never counts again.
+#[test]
+fn b01_lock_mode_outlives_its_signers_removal() {
+    let w = world();
+    let t = || AtTerminal::confirm(true, true, false).unwrap();
+    let on = Locks::lock(PERSON, now(), &w.arch.0.id(), &w.arch.1, t()).unwrap();
+    let mut studio = Locks::default();
+    studio.take(PERSON, &w.chain, std::slice::from_ref(&on));
+    let (without_arch, _) = w.chain.batch(&w.first, vec![Change::Remove(Subject::of(w.chain.devices().iter().find(|d| d.id() == w.arch.0.id()).unwrap()))], w.studio.0.id(), &w.studio.1, T + 10).unwrap();
+    assert!(studio.on(PERSON), "taken before the removal");
+    // A machine that never saw it reads it from the removing machine.
+    let carried = studio.carry(PERSON, &w.arch.0.id(), now(), &w.studio.0.id(), &w.studio.1).unwrap().unwrap();
+    let mut fresh = Locks::default();
+    fresh.take(PERSON, &without_arch, &[on.clone(), carried]);
+    assert!(fresh.on(PERSON));
+    // The removed machine's key signs nothing that counts.
+    let late = Locks::lock(PERSON, now(), &w.arch.0.id(), &w.arch.1, t()).unwrap();
+    let late_off = studio.unlock(PERSON, now(), &w.arch.0.id(), &w.arch.1, t()).unwrap();
+    let mut other = Locks::default();
+    other.take(PERSON, &without_arch, &[late, late_off.clone()]);
+    assert!(!other.on(PERSON));
+    studio.take(PERSON, &without_arch, std::slice::from_ref(&late_off));
+    assert!(studio.on(PERSON), "a removed machine can't unlock");
+    assert_eq!(Locks::default().carry(PERSON, &w.arch.0.id(), now(), &w.studio.0.id(), &w.studio.1).unwrap(), None, "nothing to carry");
 }
 
 /// D9: a pin with a pairing as its witness is made only by the machine
@@ -495,9 +526,10 @@ fn print_new_vectors() {
     let machine = DeviceId([0xA1; 16]);
     let signing = SigningKey::from_secret(&[7; 32]).unwrap();
     let listed = Listed { device: DeviceId([0xB2; 16]), name: "Chrome".into(), fingerprint: key.fingerprint() };
-    let lock = LockMode::set(PERSON, true, "2026-12-17T09:00:00Z".parse().unwrap(), None, &machine, &signing, AtTerminal::confirm(true, true, false).unwrap()).unwrap();
+    let lock = Locks::lock(PERSON, "2026-12-17T09:00:00Z".parse().unwrap(), &machine, &signing, AtTerminal::confirm(true, true, false).unwrap()).unwrap();
+    let unlock = Locks { taken: vec![lock.clone()] }.unlock(PERSON, "2026-12-17T09:05:00Z".parse().unwrap(), &machine, &signing, AtTerminal::confirm(true, true, false).unwrap()).unwrap();
     let v = serde_json::json!({
-        "about": "B01: the AddMachine act's signature input (gruntas_core::add_machine::AddMachine::message), its hash and its Ed25519 signature under the approval key from `seed`; the hash of B's keys from X25519 seed 08…08 and Ed25519 seed 09…09; and a claim, a pin and lock mode signed by the machine a1…a1 with Ed25519 seed 07…07, for person u_42. Rust and the WebAssembly build are both held to these.",
+        "about": "B01: the AddMachine act's signature input (gruntas_core::add_machine::AddMachine::message), its hash and its Ed25519 signature under the approval key from `seed`; the hash of B's keys from X25519 seed 08…08 and Ed25519 seed 09…09; and a claim, a pin, a lock and the unlock naming it, signed by the machine a1…a1 with Ed25519 seed 07…07, for person u_42. Rust and the WebAssembly build are both held to these.",
         "seed": vectors()["seed"],
         "key": hex(&key.public()),
         "keyHash": add_machine::key_hash(&d.public(), &s.public()),
@@ -505,6 +537,7 @@ fn print_new_vectors() {
         "claim": Claim::new(&first, &machine, &signing).unwrap(),
         "pin": add_machine::pin(PERSON, &machine, &signing, &listed, terminal()).unwrap(),
         "lock": lock,
+        "unlock": unlock,
     });
     println!("{}", serde_json::to_string_pretty(&v).unwrap());
 }
