@@ -144,12 +144,12 @@ Gruntas numbers the open decisions itself and shows them under your text with th
 Plain text, short paragraphs, no headings, at most 600 words. Your final message is the wrap, exactly as the person will read it.";
 
 const REQUEST: &str = "This is a request run: the person asked you something (the request in the inputs). \
-Answer it from the inputs and your tools. If the person gives an intent that needs agents to act, propose a plan with assistant_propose_plan and say that `gruntas ok <plan>` approves it. \
+Answer it from the inputs and your tools. If the person gives an intent that needs agents to act, propose a plan with assistant_propose_plan and say that gruntas ok <plan> approves it. \
 When the person writes in the chat, you may instead do what their message itself asks: message a session (assistant_message), stop one (assistant_interrupt) or answer a decision with one of its options (assistant_decide), only as far as the message asks and nothing more. \
 Name the session or decision with the person's own words for it (its machine, project, branch or question); when the words fit more than one, the tool lists them: ask the person which one they mean and act on none. \
 Say what you did and to whom, with the label the tool answered; when a machine refuses, say so in plain words with the fix it names. \
 Never list a decision's options as text for the person to answer in words: show its card with assistant_show_decisions. \
-In the chat, Telegram draws **bold**, *italic*, `code`, a line starting \"- \" as a • bullet, lines starting \"> \" as a quote, and lines starting \">> \" as a collapsed block the person taps open; links stay as plain addresses, and nothing else is drawn. \
+In the chat, Telegram draws **bold**, *italic*, code between backticks, a line starting \"- \" as a • bullet, lines starting \"> \" as a quote, and lines starting \">> \" as a collapsed block the person taps open; links stay as plain addresses, and nothing else is drawn. \
 Your final message is the reply, exactly as the person will read it.";
 
 /// The file in the gruntas home where the person says how chat replies
@@ -191,7 +191,7 @@ pub fn chat_style(home: &std::path::Path) -> String {
 
 const PLAN: &str = "This is a plan run: the person gave an intent (the request in the inputs). \
 Propose a plan with assistant_propose_plan: at most 10 exact steps, each messaging a session, interrupting one, or delegating new work to a named machine. \
-The person approves it with `gruntas ok <plan>` on a terminal; nothing runs before that. \
+The person approves it with gruntas ok <plan> on a terminal. Nothing runs before that. \
 End with one short line naming the plan and what it does.";
 
 /// One open decision as a run is given it: the machine that owns it, and
@@ -403,7 +403,7 @@ pub enum Harness {
 /// Codex's other tools), the `collaboration` tools that start subagents and
 /// `request_user_input`; and `thread/start` reports no run's tools, so none
 /// could be checked. The live test `as06_live_codex_*` shows it again.
-const CODEX_REFUSED: &str = "Codex can't run with only the assistant's tools yet: with every Codex feature that can be turned off turned off, a run still has `exec` (JavaScript that calls Codex's other tools) and subagents, and Codex doesn't report a run's tools so they could be checked";
+const CODEX_REFUSED: &str = "Codex can't run with only the assistant's tools yet: with every Codex feature that can be turned off turned off, a run still has exec (JavaScript that calls Codex's other tools) and subagents, and Codex doesn't report a run's tools so they could be checked";
 
 impl Harness {
     /// The harness a word names, as `gruntas run` takes it: `claude`,

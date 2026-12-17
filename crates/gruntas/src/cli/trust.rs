@@ -36,13 +36,13 @@ fn repository(ctx: &Ctx, arg: Option<&str>, revoke: bool) -> Result<PathBuf, Err
 pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let (list, revoke) = (ctx.f.list, ctx.f.revoke);
     if list && revoke {
-        return Err(fail("bad_flag", "`--list` and `--revoke` do different things: pass one"));
+        return Err(fail("bad_flag", "--list and --revoke do different things: pass one"));
     }
     if args.len() > 1 {
-        return Err(fail("unexpected_argument", format!("`gruntas trust` takes one directory, and got `{}`", args.join(" "))));
+        return Err(fail("unexpected_argument", format!("gruntas trust takes one directory, and got {:?}", args.join(" "))));
     }
     if list && !args.is_empty() {
-        return Err(fail("unexpected_argument", "`gruntas trust --list` lists every directory and takes no path"));
+        return Err(fail("unexpected_argument", "gruntas trust --list lists every directory and takes no path"));
     }
     let store = store(ctx)?;
     if list {
@@ -54,7 +54,7 @@ pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         }
         let out = &mut *ctx.io.stdout;
         if dirs.is_empty() {
-            let _ = writeln!(out, "No trusted repositories. `gruntas trust` trusts the one you are in.");
+            let _ = writeln!(out, "No trusted repositories. gruntas trust trusts the one you are in.");
         }
         for d in &dirs {
             let _ = writeln!(out, "{}", d.display());

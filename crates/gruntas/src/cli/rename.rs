@@ -12,6 +12,7 @@
 use super::synced::{keys, signed};
 use super::Ctx;
 use crate::output::Format;
+use crate::output::problem::Problem;
 use gruntas_api::{fail, Error};
 use gruntas_client::machine_names::{Change, Machine};
 use gruntas_client::protocol::{Origin, OriginKind};
@@ -19,19 +20,16 @@ use gruntas_harness::sync::machine_names::{self as names, Me};
 use gruntas_harness::sync::renames::{self, Asking, Outcome};
 use serde_json::{json, Value};
 
-const RENAME_USAGE: &str = "name the machine and its new name: `gruntas machines rename <machine> <name>`, or `--clear <machine>` or `--undo <machine>`";
-const ALIAS_USAGE: &str = "say add or remove, the machine and the alias: `gruntas machines alias add|remove <machine> <alias>`";
-
 /// `gruntas machines rename <machine> <name> | --clear <machine> | --undo
 /// <machine>`.
 pub(super) fn rename(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
-    let (machine, change) = rename_args(ctx.f.clear, ctx.f.undo, args).ok_or_else(|| fail("missing_argument", RENAME_USAGE))?;
+    let (machine, change) = rename_args(ctx.f.clear, ctx.f.undo, args).ok_or_else(|| Error::from(Problem::new("missing_argument", "Name the machine and its new name").why("--clear or --undo takes one machine instead").fix("Like this", "gruntas machines rename <machine> <name>")))?;
     emit(ctx, &machine, &change)
 }
 
 /// `gruntas machines alias add|remove <machine> <alias>`.
 pub(super) fn alias(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
-    let (machine, change) = alias_args(args).ok_or_else(|| fail("missing_argument", ALIAS_USAGE))?;
+    let (machine, change) = alias_args(args).ok_or_else(|| Error::from(Problem::new("missing_argument", "Say add or remove, the machine and the alias").fix("Like this", "gruntas machines alias add|remove <machine> <alias>")))?;
     emit(ctx, &machine, &change)
 }
 

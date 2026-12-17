@@ -108,7 +108,7 @@ fn ensure_sdk(dir: &Path, npm: &[&OsStr]) -> Option<PathBuf> {
         Ok(()) => Some(sdk),
         Err(why) => {
             eprintln!(
-                "gruntas: the Claude Agent SDK could not be fetched: {why}. pi's gruntas hooks, tools and skill work without it; its gruntas/ models need it: install npm (it comes with Node.js), then run `gruntas pi extension`."
+                "gruntas: the Claude Agent SDK could not be fetched: {why}. pi's gruntas hooks, tools and skill work without it, but its gruntas/ models need it. Install npm (it comes with Node.js), then run gruntas pi extension."
             );
             None
         }
@@ -191,11 +191,11 @@ fn fetch_sdk(dir: &Path, npm: &[&OsStr], version: &str) -> Result<(), String> {
         if !status.success() {
             let said = said.join().unwrap_or_default();
             let said: Vec<&str> = said.lines().map(str::trim).filter(|l| !l.is_empty()).take(2).collect();
-            return Err(format!("`npm ci` failed ({})", if said.is_empty() { status.to_string() } else { said.join("; ") }));
+            return Err(format!("npm ci failed ({})", if said.is_empty() { status.to_string() } else { said.join(", ") }));
         }
         let fetched = stage.join("node_modules");
         if !sdk_is(&fetched.join(SDK), version) {
-            return Err(format!("`npm ci` did not install {SDK} {version}"));
+            return Err(format!("npm ci did not install {SDK} {version}"));
         }
         let target = dir.join("node_modules");
         // Another version, or a broken install: aside into the stage, which goes with it.

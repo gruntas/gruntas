@@ -21,7 +21,7 @@ stdout:
   "pricing": {
     "name": "pricing",
     "status": "warn",
-    "message": "no price cache — prices come from the models.dev snapshot 2026-09-10 embedded in this build",
+    "message": "no price cache, so prices come from the models.dev snapshot 2026-09-10 embedded in this build",
     "hint": "run gruntas pricing refresh, or gruntas sessions sync, which refreshes prices once a day"
   },
   "providers": {
@@ -110,7 +110,7 @@ stdout:
     {
       "name": "pricing",
       "status": "warn",
-      "message": "no price cache — prices come from the models.dev snapshot 2026-09-10 embedded in this build",
+      "message": "no price cache, so prices come from the models.dev snapshot 2026-09-10 embedded in this build",
       "hint": "run gruntas pricing refresh, or gruntas sessions sync, which refreshes prices once a day",
       "fix": "run gruntas pricing refresh, or gruntas sessions sync, which refreshes prices once a day"
     },
@@ -189,7 +189,7 @@ stdout:
   "pricing": {
     "name": "pricing",
     "status": "warn",
-    "message": "no price cache — prices come from the models.dev snapshot 2026-09-10 embedded in this build",
+    "message": "no price cache, so prices come from the models.dev snapshot 2026-09-10 embedded in this build",
     "hint": "run gruntas pricing refresh, or gruntas sessions sync, which refreshes prices once a day"
   },
   "providers": {
@@ -278,7 +278,7 @@ stdout:
     {
       "name": "pricing",
       "status": "warn",
-      "message": "no price cache — prices come from the models.dev snapshot 2026-09-10 embedded in this build",
+      "message": "no price cache, so prices come from the models.dev snapshot 2026-09-10 embedded in this build",
       "hint": "run gruntas pricing refresh, or gruntas sessions sync, which refreshes prices once a day",
       "fix": "run gruntas pricing refresh, or gruntas sessions sync, which refreshes prices once a day"
     },

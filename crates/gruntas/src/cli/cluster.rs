@@ -25,6 +25,7 @@
 
 use super::synced::{keys, signed, Keys};
 use super::Ctx;
+use crate::output::problem::Problem;
 use crate::output::Format;
 use gruntas_api::{fail, Client, Error};
 use gruntas_client::cluster::{Record, SignedRecord, State as RecordState};
@@ -62,7 +63,7 @@ fn here_within(ctx: &Ctx, what: &str, within: Option<std::time::Duration>) -> Re
     };
     let key = api.verify_key()?;
     if key.workspace.is_empty() {
-        return Err(fail("no_workspace", format!("{what} needs a key to a workspace — run `gruntas login`")));
+        return Err(Problem::new("no_workspace", format!("{what} needs a key to a workspace")).fix("Sign in", "gruntas login").into());
     }
     let ws_name = if key.workspace_name.is_empty() { key.workspace.clone() } else { super::sync::printable(&key.workspace_name) };
     Ok(Here { k, api, ws: key.workspace, ws_name, plan: key.plan, home: super::chain::home(ctx)? })
@@ -250,7 +251,7 @@ pub(super) fn qualified(ctx: &Ctx, typed: &str) -> Result<(String, String), Erro
     };
     let spelt = !name.is_empty() && workspace.is_none_or(|ws| !ws.is_empty() && !ws.contains('/')) && (name == DEFAULT_CLUSTER || check_cluster(name).is_ok());
     if !spelt {
-        return Err(fail("bad_argument", format!("{typed:?} names no cluster: gruntas project set cluster <name>, or <workspace>/<name> — gruntas cluster lists yours")));
+        return Err(fail("bad_argument", format!("{typed:?} names no cluster. Name one with gruntas project set cluster <name>, or <workspace>/<name>, and gruntas cluster lists yours")));
     }
     let what = "gruntas project set cluster <name>";
     let unchecked = |ws: &str, why: &str| Ok((format!("{ws}/{name}"), format!("{name} in workspace {ws} (not checked: {why})")));
@@ -283,8 +284,8 @@ pub(super) fn qualified(ctx: &Ctx, typed: &str) -> Result<(String, String), Erro
 fn one(args: &[String], what: &str) -> Result<String, Error> {
     match args {
         [c] => Ok(c.trim().to_string()),
-        [] => Err(fail("missing_argument", format!("name the cluster: `gruntas {what} default`"))),
-        _ => Err(fail("unexpected_argument", format!("`gruntas {what}` takes one cluster, and got `{}`", args.join(" ")))),
+        [] => Err(Problem::new("missing_argument", "Name the cluster").fix("Like this", format!("gruntas {what} default")).into()),
+        _ => Err(fail("unexpected_argument", format!("gruntas {what} takes one cluster, and got {:?}", args.join(" ")))),
     }
 }
 
@@ -349,7 +350,7 @@ fn accounts(ctx: &mut Ctx, registry: &Registry, sharing: &Sharing, machine: &str
     }
     let candidates: Vec<&Resolved> = registry.instances.values().filter(|i| sharing::shareable(i).is_ok()).collect();
     match candidates.as_slice() {
-        [] => Err(fail("no_shareable_account", format!("{machine} has only a subscription login, which is never shared — add an API key: gruntas connect"))),
+        [] => Err(fail("no_shareable_account", format!("{machine} has only a subscription login, which is never shared. Add an API key with gruntas connect"))),
         // With --yes, or nobody at the terminal, nothing follows to confirm
         // the account: it is named, even when it is the only one.
         _ if !super::chain::attended(ctx) || ctx.f.yes => Err(fail("missing_argument", "name the account teammates' tasks use: --account <name>, an API-key or gateway account (repeatable)")),
@@ -440,7 +441,7 @@ pub(super) fn leave(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     // leave whose write failed): the record is written again.
     let listed = || h.records().map(|rs| rs.iter().filter(|r| r.machine == h.k.device && r.cluster == c).max_by_key(|r| r.revision).is_some_and(|r| r.state == RecordState::In));
     if !sharing.membership(&h.ws, &c).is_some_and(|m| m.joined) && !listed()? {
-        return Err(fail("not_in_cluster", format!("{machine} isn't in {label} — nothing to leave")));
+        return Err(fail("not_in_cluster", format!("{machine} isn't in {label}, so there is nothing to leave")));
     }
     // Here first: the machine stops offering itself whether or not the
     // registry takes the record.
@@ -475,8 +476,8 @@ pub(super) fn named(ctx: &mut Ctx, args: &[String], what: Named) -> Result<(), E
     let (c, person) = match (&what, args) {
         (Named::Create, [c]) => (c.trim().to_string(), None),
         (Named::AddPerson | Named::RemovePerson, [c, p]) => (c.trim().to_string(), Some(p.trim().to_string())),
-        (Named::Create, _) => return Err(fail("missing_argument", "name the cluster: `gruntas cluster create <name>`")),
-        _ => return Err(fail("missing_argument", format!("name the cluster and the person: `gruntas {verb} <cluster> <person>`"))),
+        (Named::Create, _) => return Err(Problem::new("missing_argument", "Name the cluster").fix("Like this", "gruntas cluster create <name>").into()),
+        _ => return Err(Problem::new("missing_argument", "Name the cluster and the person").fix("Like this", format!("gruntas {verb} <cluster> <person>")).into()),
     };
     // The plan is the key's: refused on Free and Pro before this machine's
     // keys are read.
@@ -486,13 +487,15 @@ pub(super) fn named(ctx: &mut Ctx, args: &[String], what: Named) -> Result<(), E
     }
     let h = here(ctx, &format!("gruntas {verb}"))?;
     check_cluster(&c).map_err(|why| fail("bad_argument", format!("{c:?} {why}")))?;
-    let list = h.people().ok_or_else(|| fail("people_list_unverified", format!("this device can't verify {}'s people list yet — an admin's device starts it, and a code from an admin pins it here: gruntas workspace join", h.ws_name)))?;
+    let list = h.people().ok_or_else(|| Error::from(Problem::new("people_list_unverified", format!("This machine can't verify {}'s people list yet", h.ws_name))
+        .why("An admin's machine starts it, and a code from an admin pins it here")
+        .fix("Join with an admin's code", "gruntas workspace join")))?;
     let me = h.me();
     if !list.is_admin(&me) {
-        return Err(fail("not_admin", format!("only an admin of {} changes its clusters — ask one to run `gruntas {verb}`", h.ws_name)));
+        return Err(Problem::new("not_admin", format!("Only an admin of {} changes its clusters", h.ws_name)).fix_elsewhere("Ask one to run", format!("gruntas {verb}")).into());
     }
     let root_of = |p: &str| {
-        list.people().iter().find(|x| x.name.eq_ignore_ascii_case(p) || x.user == p).map(|x| (x.root, super::sync::printable(&x.name))).ok_or_else(|| fail("no_such_person", format!("{p} isn't on {}'s people list — gruntas workspace people", h.ws_name)))
+        list.people().iter().find(|x| x.name.eq_ignore_ascii_case(p) || x.user == p).map(|x| (x.root, super::sync::printable(&x.name))).ok_or_else(|| Error::from(Problem::new("no_such_person", format!("{p} isn't on {}'s people list", h.ws_name)).fix("See who is", "gruntas workspace people")))
     };
     let (change, done) = match (&what, person) {
         (Named::Create, _) => (Change::CreateCluster(c.clone()), format!("Created {c}. Add people: gruntas cluster add-person {c} <person>")),
@@ -534,7 +537,7 @@ pub(super) fn instance_share(ctx: &mut Ctx, args: &[String]) -> Result<(), Error
     let (name, on) = match args {
         [n, s] if s == "on" => (n.trim(), true),
         [n, s] if s == "off" => (n.trim(), false),
-        _ => return Err(fail("missing_argument", "name the instance and say on or off: `gruntas instance share work-api on`")),
+        _ => return Err(Problem::new("missing_argument", "Name the account and say on or off").fix("Like this", "gruntas instance share work-api on").into()),
     };
     let registry = registry(ctx)?;
     let home = super::chain::home(ctx)?;
@@ -547,7 +550,7 @@ pub(super) fn instance_share(ctx: &mut Ctx, args: &[String]) -> Result<(), Error
     }
     save(&home, &sharing)?;
     let said = match (on, sharing.private()) {
-        (true, true) => format!("{name} is shareable. This machine is private — share it: gruntas cluster join default"),
+        (true, true) => format!("{name} is shareable. This machine is private. Share it with gruntas cluster join default"),
         (true, false) => format!("{name} is shareable: teammates' tasks on this machine may use it"),
         (false, _) => format!("{name} is no longer shareable, from the next task"),
     };
@@ -579,7 +582,7 @@ pub(super) fn teammate_slots(ctx: &mut Ctx, args: &[String]) -> Result<(), Error
             let n: u32 = n.parse().ok().filter(|n| (1..=agent_slots).contains(n)).ok_or_else(|| fail("bad_argument", format!("teammate slots take 1 to {agent_slots}, the agent slots this machine has, or default, not {n:?}")))?;
             sharing.teammate_slots = Some(n);
         }
-        _ => return Err(fail("unexpected_argument", "`gruntas server teammates` takes one number, or default")),
+        _ => return Err(fail("unexpected_argument", "gruntas server teammates takes one number, or default")),
     }
     if !args.is_empty() {
         save(&home, &sharing)?;

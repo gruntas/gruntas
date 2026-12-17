@@ -97,11 +97,11 @@ fn run_refuses_what_it_cannot_launch_and_names_the_fix() {
     failed(&b.gruntas(&["run", "gemini"]), 1, "claude, codex or pi");
     failed(&b.gruntas(&["run", "claude", "--account", "nope"]), 2, "gruntas connect anthropic --method subscription --name nope");
     failed(&b.gruntas(&["run", "codex", "--account", "claude:work"]), 1, "not a codex account");
-    failed(&b.gruntas(&["run", "claude", "--account", "work", "--unattended", "fix it", "--no-sandbox"]), 1, "drop --no-sandbox");
+    failed(&b.gruntas(&["run", "claude", "--account", "work", "--unattended", "fix it", "--no-sandbox"]), 1, "Drop --no-sandbox");
     failed(&b.gruntas(&["run", "claude", "--settings", "gone.json"]), 1, "--settings gone.json");
     // Before the harness, or anywhere else, gruntas's run flags are refused.
-    failed(&b.gruntas(&["run", "--account", "work", "claude"]), 1, "right after `run`");
-    failed(&b.gruntas(&["push", "a.png", "--account", "work"]), 1, "only a flag of `gruntas run`");
+    failed(&b.gruntas(&["run", "--account", "work", "claude"]), 1, "Name the harness right after run");
+    failed(&b.gruntas(&["push", "a.png", "--account", "work"]), 1, "only a flag of gruntas run");
     assert!(!b.root.join("claude.args").exists(), "nothing started");
     let help = b.gruntas(&["help", "run"]);
     assert!(help.status.success() && String::from_utf8_lossy(&help.stdout).contains("gruntas run <claude|codex|pi>"));
@@ -250,7 +250,7 @@ fn no_plugin_passes_claude_through_without_the_plugin() {
     assert_eq!(b.gruntas(&["run", "claude", "--account", "work", "--no-plugin", "--plugin-dir", "/nowhere"]).status.code(), Some(3));
     assert!(b.started("claude").0.ends_with(&["--plugin-dir".into(), "/nowhere".into()]));
     failed(&b.gruntas(&["run", "codex", "--account", "team", "--no-plugin"]), 1, "--no-plugin is for claude");
-    failed(&b.gruntas(&["run", "claude", "--no-plugin", "--unattended", "fix it"]), 1, "drop --no-plugin");
+    failed(&b.gruntas(&["run", "claude", "--no-plugin", "--unattended", "fix it"]), 1, "Drop --no-plugin");
 }
 
 /// R-RUN-3, against a daemon in this process: `--unattended` starts a
@@ -349,7 +349,7 @@ fn claude_unattended_starts_in_the_background_and_prints_the_session() {
     // runs there, so the daemon, started without it, stops it there.
     let elsewhere = b.root.join("accounts/elsewhere").display().to_string();
     let o = b.command(&["run", "claude", "--unattended", "fix it"]).env("XDG_RUNTIME_DIR", run).env("CLAUDE_CONFIG_DIR", &elsewhere).output().unwrap();
-    assert!(String::from_utf8_lossy(&o.stderr).contains("Stop it sooner with `claude stop 1234abcd`"), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("Stop it sooner with claude stop 1234abcd."), "{}", String::from_utf8_lossy(&o.stderr));
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while std::fs::read_to_string(&stopped).unwrap().lines().count() < 2 {
         assert!(std::time::Instant::now() < deadline, "the finished session, launched again, was never stopped");
@@ -548,7 +548,7 @@ fn providers_next_ranks_subscriptions_over_the_usage_record() {
     std::fs::write(b.root.join("accounts/claude-spare/signed-out"), "").unwrap();
     assert_eq!(next(&[]), serde_json::json!({ "next": "claude:apart", "mode": "auto", "resetsAt": null }));
     failed(&b.gruntas(&["providers", "next", "--from", "codex:team"]), 2, "not a claude account");
-    failed(&b.gruntas(&["providers", "list", "--tried", "x"]), 1, "only a flag of `gruntas providers next`");
+    failed(&b.gruntas(&["providers", "list", "--tried", "x"]), 1, "only a flag of gruntas providers next");
 }
 
 /// `script`, as `script` does, run by a copy of bash named `harness`: a
@@ -937,7 +937,7 @@ fn rl06_an_attended_session_is_told_and_continues_after_exit() {
     let err = String::from_utf8_lossy(&o.stderr);
     let inbox = std::fs::read_to_string(gruntas_harness::sync::god::inbox::path(&daemon, session)).unwrap_or_default();
     let _ = std::fs::remove_dir_all(&run);
-    assert!(inbox.contains(r#""type":"notice""#) && inbox.contains("This account has hit its usage limit. Next: claude:spare on opus (another subscription) — type /exit to continue this session there."), "the notice: {inbox}");
+    assert!(inbox.contains(r#""type":"notice""#) && inbox.contains("This account has hit its usage limit. Next: claude:spare on opus (another subscription). Type /exit to continue this session there."), "the notice: {inbox}");
     assert_eq!(o.status.code(), Some(3), "the resumed run's code; {err}");
     assert!(err.contains(&format!("continuing session {session} on claude:spare")), "{err}");
     let resumed = std::fs::read_to_string(&resumed).unwrap();
@@ -1090,7 +1090,7 @@ fn rl07_a_picked_account_continues_the_session_after_exit() {
     // Outside a session `gruntas run` started: the list, and no move.
     let o = b.command(&["hook", "claude", "account", session, "claude:spare"]).env("XDG_RUNTIME_DIR", b.root.join("run")).output().unwrap();
     assert_eq!(o.status.code(), Some(1));
-    assert_eq!(String::from_utf8_lossy(&o.stdout), "This session was not started by gruntas, so it cannot move to another account: start Claude Code with `gruntas run claude` to be able to.\n");
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "This session was not started by gruntas, so it cannot move to another account. Start Claude Code with gruntas run claude to be able to.\n");
     let o = b.command(&["hook", "claude", "account", session]).env("XDG_RUNTIME_DIR", b.root.join("run")).output().unwrap();
     let list = String::from_utf8_lossy(&o.stdout);
     assert!(o.status.success() && list.contains("* claude ") && list.contains("claude:spare"), "the session's home is ~/.claude: {list}");
@@ -1315,7 +1315,7 @@ fn r_t3_5_t3_writes_a_launcher_per_account_once_and_removes_gone_ones() {
     // gruntas by its absolute path: this sandbox's PATH has none on it.
     let gruntas = std::fs::canonicalize(env!("CARGO_BIN_EXE_gruntas")).unwrap();
     for (script, harness, account) in [(&claude, "claude", "work"), (&codex, "codex", "team")] {
-        let want = format!("#!/bin/sh\n# Written by `gruntas t3` for T3 Code; rerun it to update. Edits are overwritten.\nexec {} run {harness} --account {account} --passthrough -- \"$@\"\n", gruntas.display());
+        let want = format!("#!/bin/sh\n# Written by gruntas t3 for T3 Code. Rerun it to update, as edits are overwritten.\nexec {} run {harness} --account {account} --passthrough -- \"$@\"\n", gruntas.display());
         assert_eq!(std::fs::read_to_string(script).unwrap(), want);
         assert_eq!(std::fs::metadata(script).unwrap().permissions().mode() & 0o7777, 0o700);
     }
@@ -1346,7 +1346,7 @@ fn r_t3_5_t3_writes_a_launcher_per_account_once_and_removes_gone_ones() {
     // None connected: said, with the command that connects one.
     std::fs::write(b.home().join("config.json"), "{}").unwrap();
     let o = b.gruntas(&["t3", "--format", "human"]);
-    assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("No Claude Code or Codex account is connected") && String::from_utf8_lossy(&o.stdout).contains("`gruntas connect`"), "{}", String::from_utf8_lossy(&o.stdout));
+    assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("No Claude Code or Codex account is connected") && String::from_utf8_lossy(&o.stdout).contains("Connect one with gruntas connect"), "{}", String::from_utf8_lossy(&o.stdout));
     assert!(!claude.exists() && dir.join("mine").exists());
     // A t3 that is a link is not written through.
     std::fs::remove_dir_all(&dir).unwrap();

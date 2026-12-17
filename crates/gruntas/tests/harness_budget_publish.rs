@@ -163,7 +163,7 @@ fn r_budget_1_max_tokens_stops_the_session_the_same_way() {
     assert_eq!(blank.status.code(), Some(1));
     assert!(text(&blank.stderr).contains("--max-tokens was given with no value"));
     let elsewhere = b.gruntas(&["push", "README.md", "--max-usd", "1"]);
-    assert!(text(&elsewhere.stderr).contains("only a flag of `gruntas -p` and `gruntas sessions budget`"));
+    assert!(text(&elsewhere.stderr).contains("only a flag of gruntas -p and gruntas sessions budget"));
 }
 
 /// A child of a Claude Code session is one of its agents: its calls are

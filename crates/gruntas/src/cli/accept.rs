@@ -15,7 +15,7 @@ pub(super) fn accept(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let on = match args {
         [a] if a == "on" => true,
         [a] if a == "off" => false,
-        _ => return Err(fail("bad_argument", "`gruntas server accept` takes `on` or `off`")),
+        _ => return Err(fail("bad_argument", "Say on or off after gruntas server accept")),
     };
     let path = super::providers::config_path()?;
     crate::config::edit(&path, |raw| {

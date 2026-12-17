@@ -91,11 +91,11 @@ pub fn what_runs(root: &Path) -> Vec<String> {
 /// The refusal a gate reports for a repository nobody trusted.
 pub fn untrusted(root: &Path, how: &str) -> EngineError {
     let runs = what_runs(root);
-    let found = if runs.is_empty() { String::new() } else { format!(" — it has {}", runs.join(", ")) };
+    let found = if runs.is_empty() { String::new() } else { format!(" (it has {})", runs.join(", ")) };
     EngineError::new(
         "untrusted_directory",
         format!(
-            "{} is not a repository you have trusted, and a backend (Claude Code, Codex) runs what a repository configures it to — hooks, MCP servers — once it starts there{found}. {how}",
+            "{} is not a repository you have trusted, and a backend (Claude Code, Codex) runs what a repository configures it to, such as hooks and MCP servers, once it starts there{found}. {how}",
             root.display()
         ),
     )
@@ -583,7 +583,7 @@ impl Store {
     }
 
     fn write(&self, listed: &Listed) -> Result<(), String> {
-        let path = self.path.as_ref().ok_or("there is no home directory to remember it in — set HOME, or GRUNTAS_HOME to an absolute path")?;
+        let path = self.path.as_ref().ok_or("there is no home directory to remember it in. Set HOME, or GRUNTAS_HOME to an absolute path")?;
         write_listed(path, listed)
     }
 }
@@ -622,7 +622,7 @@ mod tests {
         assert!(runs.iter().any(|r| r.starts_with(".mcp.json")) && runs.iter().any(|r| r.starts_with(".claude/settings.json")) && runs.iter().any(|r| r.starts_with(".codex")), "{runs:?}");
         let e = untrusted(&repo, "Pass --trust.");
         assert_eq!(e.code, "untrusted_directory");
-        assert!(e.message.contains("hooks, MCP servers") && e.message.contains(".mcp.json") && e.message.ends_with("Pass --trust."), "{}", e.message);
+        assert!(e.message.contains("such as hooks and MCP servers") && e.message.contains(".mcp.json") && e.message.ends_with("Pass --trust."), "{}", e.message);
 
         let home = base.join("home");
         std::fs::create_dir_all(home.join(".git")).unwrap();

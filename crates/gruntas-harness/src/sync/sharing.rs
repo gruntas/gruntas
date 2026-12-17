@@ -231,7 +231,7 @@ pub fn shareable(inst: &Resolved) -> Result<(), String> {
         return Ok(());
     }
     Err(format!(
-        "{} is a {} and is never shared: Anthropic's and OpenAI's terms forbid making a personal account available to others — share an API key instead: gruntas connect {} --method api-key --shareable",
+        "{} is a {} and is never shared: Anthropic's and OpenAI's terms forbid making a personal account available to others. Share an API key instead: gruntas connect {} --method api-key --shareable",
         inst.name,
         login_word(inst.kind),
         crate::instances::kind_connect(inst.kind).map_or("anthropic", |(vendor, _)| vendor),
@@ -250,7 +250,7 @@ pub fn login_word(kind: &str) -> &'static str {
 /// it read (R-CLU-7, R-CLU-11): golden-tested (`tests/clusters.rs`).
 pub mod view {
     /// Refused on Free and Pro (R-CLU-7).
-    pub const NAMED_ON_BUSINESS: &str = "Named clusters are on Business — default works now: --on cluster:default";
+    pub const NAMED_ON_BUSINESS: &str = "Named clusters are on Business. The default one works now: --on cluster:default";
 
     /// `default`, as a person sees it: "Acme's default cluster".
     pub fn label(workspace: &str, cluster: &str) -> String {
@@ -265,12 +265,12 @@ pub mod view {
             "" => "another plan",
             other => other,
         };
-        format!("{cluster} is frozen: named clusters are on Business, and {workspace} is on {plan} now — it takes no new tasks until an owner upgrades: gruntas billing")
+        format!("{cluster} is frozen: named clusters are on Business, and {workspace} is on {plan} now. It takes no new tasks until an owner upgrades: gruntas billing")
     }
 
     /// A cluster the person may not use, or that does not exist.
     pub fn not_yours(cluster: &str) -> String {
-        format!("{cluster} isn't a cluster you're in — yours: gruntas cluster")
+        format!("{cluster} isn't a cluster you're in. gruntas cluster lists yours")
     }
 
     /// A cluster's machines, as `cluster` and `cluster show` list them.
@@ -330,7 +330,7 @@ pub mod view {
         let room = c.machines.iter().filter(|m| m.room() == Some(true)).count();
         let known = c.machines.iter().all(|m| m.room().is_some());
         match (c.machines.len(), room) {
-            (0, _) => "no machines yet — share one: gruntas cluster join ".to_string() + &c.name,
+            (0, _) => "no machines yet. Share one: gruntas cluster join ".to_string() + &c.name,
             (n, 0) if known => format!("{} · full", machines(n)),
             (n, 0) => machines(n),
             (n, 1) => format!("{} · 1 has room", machines(n)),
@@ -351,7 +351,7 @@ pub mod view {
         }
         let w = private.iter().map(|n| n.chars().count()).max().unwrap_or(0);
         for name in private {
-            out += &format!("{name:w$}  Private — only you\n");
+            out += &format!("{name:w$}  Private (only you)\n");
         }
         out
     }
@@ -359,7 +359,7 @@ pub mod view {
     /// `gruntas cluster show <c>`: its machines with their owners and states.
     pub fn show(workspace: &str, plan: &str, c: &Cluster) -> String {
         let title = if c.name == gruntas_client::people_list::DEFAULT_CLUSTER { label(workspace, &c.name) } else { c.name.clone() };
-        let mut out = format!("{title} — {}\n", machines(c.machines.len()));
+        let mut out = format!("{title} · {}\n", machines(c.machines.len()));
         if c.frozen {
             out += &format!("{}\n", frozen(&c.name, workspace, plan));
         }
@@ -396,7 +396,7 @@ pub mod view {
     /// What `cluster leave` says.
     pub fn left(machine: &str, cluster_label: &str, private: bool) -> String {
         if private {
-            format!("{machine} left {cluster_label}. It's private now — only you")
+            format!("{machine} left {cluster_label}. It's private now (only you)")
         } else {
             format!("{machine} left {cluster_label}.")
         }

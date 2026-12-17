@@ -308,11 +308,11 @@ impl Freshness {
     /// "models.dev prices fetched 2026-09-10, 15 days ago", or what answers instead.
     pub fn describe(&self, now_ms: i64) -> String {
         match self {
-            Freshness::SnapshotOnly => format!("no price cache — prices come from the models.dev snapshot {SNAPSHOT_DATE} embedded in this build"),
-            Freshness::Unreadable => format!("the price cache holds no prices — the models.dev snapshot {SNAPSHOT_DATE} embedded in this build prices everything"),
-            Freshness::Cache { fetched_at_ms: None } => "a price cache of unknown age — its fetch time was not recorded".into(),
+            Freshness::SnapshotOnly => format!("no price cache, so prices come from the models.dev snapshot {SNAPSHOT_DATE} embedded in this build"),
+            Freshness::Unreadable => format!("the price cache holds no prices, so the models.dev snapshot {SNAPSHOT_DATE} embedded in this build prices everything"),
+            Freshness::Cache { fetched_at_ms: None } => "a price cache of unknown age, since its fetch time was not recorded".into(),
             Freshness::Cache { fetched_at_ms: Some(ms) } => match self.age_days(now_ms) {
-                None => format!("models.dev prices fetched {}, which is in the future — this machine's clock is off", date_of(*ms)),
+                None => format!("models.dev prices fetched {}, which is in the future, so this machine's clock is off", date_of(*ms)),
                 Some(0) => format!("models.dev prices fetched {}, today", date_of(*ms)),
                 Some(1) => format!("models.dev prices fetched {}, 1 day ago", date_of(*ms)),
                 Some(d) => format!("models.dev prices fetched {}, {d} days ago", date_of(*ms)),

@@ -19,6 +19,7 @@
 use super::synced::{current, keys, signed, Keys};
 use super::Ctx;
 use crate::output::Format;
+use crate::output::problem::Problem as Fix;
 use gruntas_api::{fail, Client, Error};
 use gruntas_client::assistant::{AssistantRecord, Notebook, RecordKind, Rule, RuleProposal, MAX_RULES};
 use gruntas_client::lists::clean;
@@ -99,13 +100,13 @@ pub(super) fn accept(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let (id, list) = match args {
         [id] => (id.trim(), None),
         [id, list] => (id.trim(), Some(list.trim().to_string())),
-        _ => return Err(fail("missing_argument", "pass the proposal, and a list's key to narrow it to: `gruntas rules accept <proposal> [list]`")),
+        _ => return Err(Fix::new("missing_argument", "Pass the proposal, and a list's key to narrow it to").fix("Like this", "gruntas rules accept <proposal> [list]").into()),
     };
-    super::chain::need_person(ctx, "`gruntas rules accept` makes a standing answer Gruntas gives in your name", false)?;
+    super::chain::need_person(ctx, "gruntas rules accept makes a standing answer Gruntas gives in your name", false)?;
     let mut held = Held::load(ctx, true)?;
     let (record, notebook) = (held.record(), held.notebook());
     let Some(p) = open_proposals(&notebook, &record).into_iter().find(|p| p.id == id).cloned() else {
-        return Err(fail("proposal_unknown", format!("no open proposal {:?} — `gruntas rules` lists them", clean(id))));
+        return Err(Fix::new("proposal_unknown", format!("No open proposal {:?}", clean(id))).fix("See the open ones", "gruntas rules").into());
     };
     let mut rule = Rule {
         id: format!("r{}", gruntas_client::e2e::hex(&gruntas_client::e2e::random::<4>())),
@@ -119,7 +120,7 @@ pub(super) fn accept(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     };
     rule.check().map_err(|r| fail(r.code(), r.to_string()))?;
     if record.rules.len() >= MAX_RULES {
-        return Err(fail("over_cap", format!("you have {MAX_RULES} rules, the most the assistant record holds — delete one first")));
+        return Err(fail("over_cap", format!("you have {MAX_RULES} rules, the most the assistant record holds. Delete one first")));
     }
     let _ = writeln!(ctx.io.stderr, "{}", rule_lines(&rule).trim_end());
     let _ = writeln!(ctx.io.stderr, "Gruntas will answer such decisions with {:?} in your name, when they are marked reversible.", clean(&rule.answer));
@@ -149,12 +150,12 @@ pub(super) fn accept(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
 
 /// `gruntas rules delete <rule>`.
 pub(super) fn delete(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
-    let [id] = args else { return Err(fail("missing_argument", "pass the rule: `gruntas rules delete <rule>`")) };
+    let [id] = args else { return Err(Fix::new("missing_argument", "Pass the rule").fix("Like this", "gruntas rules delete <rule>").into()) };
     let id = id.trim();
-    super::chain::need_person(ctx, "`gruntas rules delete` changes the standing answers Gruntas gives in your name", false)?;
+    super::chain::need_person(ctx, "gruntas rules delete changes the standing answers Gruntas gives in your name", false)?;
     let mut held = Held::load(ctx, true)?;
     let Some(rule) = held.record().rule(id).cloned() else {
-        return Err(fail("rule_unknown", format!("no rule {:?} — `gruntas rules` lists them", clean(id))));
+        return Err(Fix::new("rule_unknown", format!("No rule {:?}", clean(id))).fix("See the rules", "gruntas rules").into());
     };
     let _ = writeln!(ctx.io.stderr, "{}", rule_lines(&rule).trim_end());
     if !super::input::person_yes(ctx, "delete", "Delete this rule?")? {

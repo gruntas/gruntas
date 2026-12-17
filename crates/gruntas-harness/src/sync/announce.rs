@@ -1508,7 +1508,7 @@ pub fn words(e: &gruntas_api::Error) -> String {
         ("", f) => f,
         // A fix that is the registry's message whole, said once.
         (m, f) if m == f => f,
-        (m, f) => format!("{m} — {f}"),
+        (m, f) => format!("{}. {f}", m.trim_end_matches('.')),
     }
 }
 

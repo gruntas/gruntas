@@ -151,7 +151,7 @@ impl File {
     fn mode(&self, home: Option<&Path>, config: &str) -> (Option<PermissionMode>, Option<String>) {
         let Some((m, narrows)) = &self.unknown_mode else { return (self.default_mode, None) };
         if m == "\"unhinged\"" {
-            let why = format!("{} sets defaultMode \"unhinged\", which is gruntas's own — Claude Code skips a settings file naming it, deny rules and hooks included — so gruntas asks before edits and commands · set permissions.defaultMode in {config} to choose unhinged", tilde(&self.source, home));
+            let why = format!("{} sets defaultMode \"unhinged\", which is gruntas's own. Claude Code skips a settings file naming it, deny rules and hooks included, so gruntas asks before edits and commands · set permissions.defaultMode in {config} to choose unhinged", tilde(&self.source, home));
             return (Some(PermissionMode::Default), Some(why));
         }
         let why = format!("{} sets defaultMode {m}, which gruntas doesn't have, so it asks before edits and commands · set permissions.defaultMode in {config} to choose", tilde(&self.source, home));

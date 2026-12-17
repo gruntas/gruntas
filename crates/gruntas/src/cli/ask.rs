@@ -29,6 +29,7 @@
 
 use super::synced::{keys, signed};
 use super::Ctx;
+use crate::output::problem::Problem;
 use crate::output::Format;
 use gruntas_api::{fail, Error};
 use gruntas_client::host_command::{AssistantAsk, HostAnswer, HostCommand, MAX_STEER_TEXT};
@@ -47,13 +48,19 @@ const WAIT: Duration = Duration::from_secs(9 * 60 + 30);
 pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let text = args.join(" ").trim().to_string();
     if text.is_empty() {
-        return Err(fail("bad_arguments", "say what to ask: `gruntas assistant ask brief me`, an intent such as `billing ships today, the rest waits`, or a question about what Gruntas did"));
+        return Err(Problem::new("bad_arguments", "Say what to ask")
+            .why("A request, an intent such as \"billing ships today, the rest waits\", or a question about what Gruntas did")
+            .fix("Like this", "gruntas assistant ask brief me")
+            .into());
     }
     if text.len() > MAX_STEER_TEXT {
         return Err(fail("bad_arguments", format!("a request is at most {MAX_STEER_TEXT} bytes")));
     }
     let Some(session) = crate::mcp::enclosing_session(ctx.io.env) else {
-        return Err(fail("unattended", "Gruntas takes requests only from a session a person is at: type `/gruntas <words>` in Claude Code. On a terminal, `gruntas brief` shows the brief"));
+        return Err(Problem::new("unattended", "Gruntas takes requests only from a session a person is at")
+            .why("Type /gruntas <words> in Claude Code. On a terminal, the brief is one command away")
+            .fix("See the brief", "gruntas brief")
+            .into());
     };
     let sessions = gruntas_harness::log::sessions_dir(ctx.io.env)?;
     if session.attendance == Some(Attendance::Unattended) || gruntas_harness::steer::unattended_here(&sessions, &session.session_id) {
@@ -70,7 +77,7 @@ pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         return Err(fail(&p.code(), format!("the assistant record could not be read: {p}")));
     }
     let Some(d) = keeper.assistant().and_then(|o| o.record.current().cloned()) else {
-        return Err(fail("assistant_off", "the assistant is off: `gruntas assistant on` on a terminal turns it on"));
+        return Err(Problem::new("assistant_off", "The assistant is off").fix_elsewhere("Turn it on, on a terminal", "gruntas assistant on").into());
     };
     let device = gruntas_client::e2e::DeviceId::parse(&d.device).ok_or_else(|| fail("bad_record", "the assistant record names no device id"))?;
     let name = k.chain.devices().iter().find(|x| x.id() == device).map_or_else(|| format!("device {}", clean(&d.device.chars().take(8).collect::<String>())), |x| clean(&x.name));
@@ -87,7 +94,7 @@ pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
 
     let a = super::synced::announcer(ctx, false)?;
     if ctx.format == Format::Human && ctx.io.err_tty {
-        let _ = writeln!(ctx.io.stderr, "gruntas: asked Gruntas on {name} — it answers when its run ends, within about 10 minutes…");
+        let _ = writeln!(ctx.io.stderr, "gruntas: asked Gruntas on {name}. It answers when its run ends, within about 10 minutes…");
     }
     let command = HostCommand::AssistantRequest(AssistantAsk { text, origin });
     let answer = gruntas_harness::sync::god::ask(&a, &device, &name, &command, WAIT).map_err(|(code, why)| fail(&code, why))?;

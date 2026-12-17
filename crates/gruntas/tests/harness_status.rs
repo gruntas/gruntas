@@ -147,7 +147,7 @@ fn status_with_no_config_lists_the_two_implicit_accounts_in_their_states() {
         assert_eq!(r["fix"].is_null(), r["state"] == "ready", "a fix exactly when it is not ready: {r}");
     }
     assert_eq!(row(&rows, "claude")["source"], format!("Claude Code's own login in {} (signed in with a Claude max subscription)", b.home().join(".claude").display()));
-    assert_eq!(row(&rows, "codex")["fix"], "sign in with `gruntas connect openai --method subscription`, which runs Codex's own login");
+    assert_eq!(row(&rows, "codex")["fix"], "sign in with Codex's own login: gruntas connect openai --method subscription");
     // Each account's config home, which the pi extension records a turn's usage under.
     assert_eq!(row(&rows, "claude")["config_dir"], b.home().join(".claude").display().to_string());
     let printed = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
@@ -209,7 +209,7 @@ fn providers_list_check_is_the_readiness_check_and_status_is_not() {
     }
     assert_eq!(stdout_json(&b.gruntas(&["providers", "--check", "--json"], &[])), stdout_json(&check), "bare providers lists as providers list");
     let elsewhere = b.gruntas(&["mcp", "list", "--check", "--json"], &[]);
-    assert!(elsewhere.status.code() != Some(0) && String::from_utf8_lossy(&elsewhere.stderr).contains("only a flag of `gruntas providers list`"), "{}", String::from_utf8_lossy(&elsewhere.stderr));
+    assert!(elsewhere.status.code() != Some(0) && String::from_utf8_lossy(&elsewhere.stderr).contains("only a flag of gruntas providers list"), "{}", String::from_utf8_lossy(&elsewhere.stderr));
 
     std::fs::remove_file(b.home().join(".claude/fake-login")).unwrap();
     std::fs::remove_file(b.root.join("bin/codex")).unwrap();

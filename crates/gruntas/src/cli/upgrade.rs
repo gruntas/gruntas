@@ -9,6 +9,7 @@ mod sigstore;
 
 use super::{Ctx, VERSION};
 use crate::output::Format;
+use crate::output::problem::Problem;
 use gruntas_api::autoupgrade::seams::Seams;
 use gruntas_api::{fail, Error};
 use serde_json::{json, Value};
@@ -134,10 +135,10 @@ pub(crate) fn upgrade(ctx: &mut Ctx) -> Result<(), Error> {
     let seams = auto::seams(ctx.io.env);
     let current = seams.version.clone();
     if !is_release(&current) {
-        return Err(fail(
-            "not_upgradable",
-            format!("this build came from source (version {current}) — upgrade with `git pull && make install`, or `cargo install --locked --git https://github.com/gruntas/gruntas --features harness gruntas`"),
-        ));
+        return Err(Problem::new("not_upgradable", format!("This build came from source (version {current})"))
+            .why("cargo install --locked --git https://github.com/gruntas/gruntas --features harness gruntas also installs it from git")
+            .fix("Upgrade it in its checkout", "git pull && make install")
+            .into());
     }
     // The running binary's own file, before anything can replace it.
     let running = running_file();
@@ -147,7 +148,7 @@ pub(crate) fn upgrade(ctx: &mut Ctx) -> Result<(), Error> {
         .filter(|r| !r.draft && !r.prerelease)
         .map(|r| r.version.clone())
         .reduce(|a, b| if version_less(&a, &b) { b } else { a })
-        .ok_or_else(|| fail("malformed_response", format!("the release API named no release — try again, or see {RELEASE_DOWNLOAD}")))?;
+        .ok_or_else(|| fail("malformed_response", format!("the release API named no release. Try again, or see {RELEASE_DOWNLOAD}")))?;
     // The newest, for the notice; not when it was checked, since this asked
     // nothing about security fixes and the next check still should. Only
     // ever raised.
@@ -179,15 +180,10 @@ pub(crate) fn upgrade(ctx: &mut Ctx) -> Result<(), Error> {
         return report(ctx, json!({ "upgraded": false, "version": current, "latest": latest, "autoUpgrade": auto, "plugins": plugins }), &human);
     }
     if npm {
-        return Err(fail("not_upgradable", "this gruntas was installed by npm, which owns its files — run `npm install -g @gruntas/cli@latest`"));
+        return Err(Problem::new("not_upgradable", "This gruntas was installed by npm, which owns its files").fix("Upgrade it with npm", "npm install -g @gruntas/cli@latest").into());
     }
     if cfg!(windows) {
-        return Err(fail(
-            "not_upgradable",
-            format!(
-                "gruntas does not replace itself on Windows — run `npm install -g @gruntas/cli@latest`, or unpack the release archive over this binary: {RELEASE_DOWNLOAD}/v{latest}"
-            ),
-        ));
+        return Err(Problem::new("not_upgradable", "gruntas does not replace itself on Windows").why(format!("The release archive can also be unpacked over this binary: {RELEASE_DOWNLOAD}/v{latest}")).fix("Upgrade it with npm", "npm install -g @gruntas/cli@latest").into());
     }
     let replaced = self_upgrade(ctx.io.env, &seams, &exe, running, &current, &latest)?;
     let auto = settle(ctx, &seams, &exe);
@@ -298,7 +294,7 @@ pub(crate) fn place(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let by = match by.as_str() {
         "installer" => Installer::Installer,
         "machinesAdd" => Installer::MachinesAdd,
-        other => return Err(fail("bad_flag", format!("{other:?} is not an installer — use installer or machinesAdd"))),
+        other => return Err(fail("bad_flag", format!("{other:?} is not an installer. Use installer or machinesAdd"))),
     };
     if !is_release(version) {
         return Err(fail("bad_flag", format!("{version:?} is not a release version")));
@@ -451,7 +447,7 @@ fn self_upgrade(env: &dyn Fn(&str) -> String, seams: &Seams, exe: &Path, running
         let _ = env;
         None
     };
-    place::swap(dir, &how, plugins).map_err(|e| fail("not_upgradable", format!("{e} — nothing was installed")))?;
+    place::swap(dir, &how, plugins).map_err(|e| fail("not_upgradable", format!("{e}. Nothing was installed")))?;
     Ok(place::BINARIES.iter().map(|n| dir.join(n).display().to_string()).collect())
 }
 
@@ -472,7 +468,7 @@ fn stage(seams: &Seams, dir: &Path, version: &str) -> Result<String, Error> {
     let plugins = plugins_in(seams, &sums, version)?;
     #[cfg(not(feature = "harness"))]
     let plugins: Option<Vec<u8>> = None;
-    gruntas_api::autoupgrade::place::stage(dir, version, &files, plugins.as_deref()).map_err(|e| fail("not_upgradable", format!("{e} — nothing was installed")))?;
+    gruntas_api::autoupgrade::place::stage(dir, version, &files, plugins.as_deref()).map_err(|e| fail("not_upgradable", format!("{e}. Nothing was installed")))?;
     Ok(version.to_string())
 }
 
@@ -486,8 +482,8 @@ fn plugins_in(seams: &Seams, sums: &str, version: &str) -> Result<Option<Vec<u8>
     if checksum(sums, METADATA).is_none() {
         return Ok(None);
     }
-    let fetch = |name: &str, limit: u64| seams.source.fetch(version, name, limit).map_err(|e| fail(failed_fetch(&e), format!("{e} — nothing was installed")));
-    let unsigned = |name: &str| fail("malformed_response", format!("{name} on release v{version} does not match its signed checksum — nothing was installed"));
+    let fetch = |name: &str, limit: u64| seams.source.fetch(version, name, limit).map_err(|e| fail(failed_fetch(&e), format!("{e}. Nothing was installed")));
+    let unsigned = |name: &str| fail("malformed_response", format!("{name} on release v{version} does not match its signed checksum. Nothing was installed"));
     let metadata = fetch(METADATA, 1 << 20)?;
     if !covered(sums, METADATA, &metadata) {
         return Err(unsigned(METADATA));
@@ -514,14 +510,14 @@ fn verified_binaries(seams: &Seams, archive: &str, version: &str) -> Result<Vec<
 #[cfg(unix)]
 fn verified_sums(seams: &Seams, version: &str) -> Result<String, Error> {
     use gruntas_api::autoupgrade::release::{CHECKSUMS, CHECKSUMS_BUNDLE};
-    let fetch = |name: &str, limit: u64| seams.source.fetch(version, name, limit).map_err(|e| fail(failed_fetch(&e), format!("{e} — nothing was installed")));
+    let fetch = |name: &str, limit: u64| seams.source.fetch(version, name, limit).map_err(|e| fail(failed_fetch(&e), format!("{e}. Nothing was installed")));
     let sums = fetch(CHECKSUMS, 1 << 20)?;
     let bundle = fetch(CHECKSUMS_BUNDLE, 1 << 20)?;
     seams.verifier.verify(version, &sums, &bundle).map_err(|why| {
         fail(
             "unverified_release",
             format!(
-                "checksums.txt on release v{version} is not signed by gruntas's release workflow: {why} — nothing was installed. If this gruntas is older than a change to Sigstore's keys, install cosign (https://docs.sigstore.dev/cosign/system_config/installation/) and reinstall with `curl -fsSL https://gruntas.com/install | GRUNTAS_REQUIRE_SIGNATURE=1 bash`, which checks the signature with it, or verify the release by hand (SECURITY.md → Verifying a release)"
+                "checksums.txt on release v{version} is not signed by gruntas's release workflow: {why}. Nothing was installed. If this gruntas is older than a change to Sigstore's keys, install cosign (https://docs.sigstore.dev/cosign/system_config/installation/) and reinstall with curl -fsSL https://gruntas.com/install | GRUNTAS_REQUIRE_SIGNATURE=1 bash, which checks the signature with it, or verify the release by hand (SECURITY.md, Verifying a release)"
             ),
         )
     })?;
@@ -533,19 +529,19 @@ fn verified_sums(seams: &Seams, version: &str) -> Result<String, Error> {
 #[cfg(unix)]
 fn binaries_in(seams: &Seams, sums: &str, archive: &str, version: &str) -> Result<Vec<(String, Vec<u8>)>, Error> {
     use gruntas_api::autoupgrade::release::checksum;
-    let fetch = |name: &str, limit: u64| seams.source.fetch(version, name, limit).map_err(|e| fail(failed_fetch(&e), format!("{e} — nothing was installed")));
+    let fetch = |name: &str, limit: u64| seams.source.fetch(version, name, limit).map_err(|e| fail(failed_fetch(&e), format!("{e}. Nothing was installed")));
     let want = checksum(sums, archive)
         .map(str::to_string)
-        .ok_or_else(|| fail("malformed_response", format!("checksums.txt on release v{version} does not cover {archive} — nothing was installed")))?;
+        .ok_or_else(|| fail("malformed_response", format!("checksums.txt on release v{version} does not cover {archive}. Nothing was installed")))?;
     let data = fetch(archive, 1 << 30)?;
     use sha2::Digest;
     let got: String = sha2::Sha256::digest(&data).iter().map(|b| format!("{b:02x}")).collect();
     if !got.eq_ignore_ascii_case(&want) {
-        return Err(fail("malformed_response", format!("{archive} does not match its published checksum — nothing was installed; try again")));
+        return Err(fail("malformed_response", format!("{archive} does not match its published checksum. Nothing was installed, so try again")));
     }
     let mut binaries = Vec::new();
     let mut entries = tar::Archive::new(flate2::read::GzDecoder::new(&data[..]));
-    let unreadable = |e: std::io::Error| fail("malformed_response", format!("the release archive is unreadable: {e} — nothing was installed"));
+    let unreadable = |e: std::io::Error| fail("malformed_response", format!("the release archive is unreadable: {e}. Nothing was installed"));
     for entry in entries.entries().map_err(unreadable)? {
         let mut entry = entry.map_err(unreadable)?;
         let name = entry.path().ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_default();
@@ -557,7 +553,7 @@ fn binaries_in(seams: &Seams, sums: &str, archive: &str, version: &str) -> Resul
         binaries.push((name, bytes));
     }
     if binaries.is_empty() {
-        return Err(fail("malformed_response", format!("{archive} holds no gruntas binary — nothing was installed")));
+        return Err(fail("malformed_response", format!("{archive} holds no gruntas binary. Nothing was installed")));
     }
     Ok(binaries)
 }
@@ -725,7 +721,7 @@ fn mark_shown(state: &mut Value, line: &str, now: jiff::Timestamp) {
 #[cfg(not(all(feature = "harness", unix)))]
 fn notice(n: &Newer, current: &str) -> String {
     let what = if n.security { "with a security fix " } else { "" };
-    format!("gruntas {} is available {what}(this is {current}) — run `gruntas upgrade`", n.latest)
+    format!("gruntas {} is available {what}(this is {current}). Run gruntas upgrade", n.latest)
 }
 
 /// The notice that `n` is out (R-AUP-19), as this machine's auto-upgrade
@@ -739,10 +735,10 @@ fn notice(n: &Newer, current: &str, upgrade: Option<(&gruntas_client::presence::
     let what = if n.security { "with a security fix " } else { "" };
     let head = format!("gruntas {} is available {what}(this is {current})", n.latest);
     let reason = |u: &gruntas_client::presence::AutoUpgrade| u.reason.as_deref().map(|r| r.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|r| !r.is_empty());
-    let Some((u, window, mode)) = upgrade else { return format!("{head} — run `gruntas upgrade`") };
+    let Some((u, window, mode)) = upgrade else { return format!("{head}. Run gruntas upgrade") };
     match u.state {
         UpgradeState::On | UpgradeState::Asap if u.staged.as_deref() == Some(n.latest.as_str()) => {
-            format!("{head} — auto-upgrade has staged it and {}", gruntas_harness::sync::upgrades::restarts(u.restart_due_ms, now, tz))
+            format!("{head}. Auto-upgrade has staged it and {}", gruntas_harness::sync::upgrades::restarts(u.restart_due_ms, now, tz))
         }
         UpgradeState::On | UpgradeState::Asap => {
             let when = if n.security || u.state == UpgradeState::Asap { "at its next check" } else { "once it is a day old" };
@@ -756,15 +752,15 @@ fn notice(n: &Newer, current: &str, upgrade: Option<(&gruntas_client::presence::
                 }
             };
             let it = if n.security { "the security fix" } else { "it" };
-            format!("{head} — auto-upgrade installs {it} {when}, {restart}")
+            format!("{head}. Auto-upgrade installs {it} {when}, {restart}")
         }
         UpgradeState::Paused => {
             let r = reason(u).unwrap_or_else(|| "two new versions in a row failed to start".into());
             // A reason that says what resumes it is not told twice.
-            if r.contains("gruntas upgrade") { format!("{head} — auto-upgrade is paused here: {}", r.trim_end_matches('.')) } else { format!("{head} — auto-upgrade is paused here: {}. `gruntas upgrade` installs it and resumes auto-upgrade", r.trim_end_matches('.')) }
+            if r.contains("gruntas upgrade") { format!("{head}. Auto-upgrade is paused here: {}", r.trim_end_matches('.')) } else { format!("{head}. Auto-upgrade is paused here: {}. gruntas upgrade installs it and resumes auto-upgrade", r.trim_end_matches('.')) }
         }
-        UpgradeState::Blocked => format!("{head} — auto-upgrade is blocked here: {}. Reinstall to resume it: curl -fsSL https://gruntas.com/install | bash", reason(u).unwrap_or_else(|| "a release could not be verified".into()).trim_end_matches('.')),
-        UpgradeState::Off | UpgradeState::Unsupported | UpgradeState::Other => format!("{head} — run `gruntas upgrade`"),
+        UpgradeState::Blocked => format!("{head}. Auto-upgrade is blocked here: {}. Reinstall to resume it: curl -fsSL https://gruntas.com/install | bash", reason(u).unwrap_or_else(|| "a release could not be verified".into()).trim_end_matches('.')),
+        UpgradeState::Off | UpgradeState::Unsupported | UpgradeState::Other => format!("{head}. Run gruntas upgrade"),
     }
 }
 
@@ -978,24 +974,24 @@ mod tests {
         let w = Window::default();
         let say = |u: Option<AutoUpgrade>, mode: RunMode| notice(&n, "2026.12.15", u.as_ref().map(|u| (u, w, mode)), now, &utc);
         let on = AutoUpgrade { state: UpgradeState::On, ..AutoUpgrade::default() };
-        assert_eq!(say(Some(on.clone()), RunMode::Service), "gruntas 2026.12.16 is available (this is 2026.12.15) — auto-upgrade installs it once it is a day old, restarting when idle between 03:00 and 06:00");
-        assert_eq!(say(Some(on.clone()), RunMode::OnDemand), "gruntas 2026.12.16 is available (this is 2026.12.15) — auto-upgrade installs it once it is a day old, restarting as the daemon next exits idle");
+        assert_eq!(say(Some(on.clone()), RunMode::Service), "gruntas 2026.12.16 is available (this is 2026.12.15). Auto-upgrade installs it once it is a day old, restarting when idle between 03:00 and 06:00");
+        assert_eq!(say(Some(on.clone()), RunMode::OnDemand), "gruntas 2026.12.16 is available (this is 2026.12.15). Auto-upgrade installs it once it is a day old, restarting as the daemon next exits idle");
         let staged = AutoUpgrade { staged: Some("2026.12.16".into()), restart_due_ms: Some(ts("2026-12-17T03:00:00Z").as_millisecond()), ..on.clone() };
-        assert_eq!(say(Some(staged), RunMode::Service), "gruntas 2026.12.16 is available (this is 2026.12.15) — auto-upgrade has staged it and restarts tonight");
+        assert_eq!(say(Some(staged), RunMode::Service), "gruntas 2026.12.16 is available (this is 2026.12.15). Auto-upgrade has staged it and restarts tonight");
         let asap = AutoUpgrade { state: UpgradeState::Asap, ..AutoUpgrade::default() };
-        assert_eq!(say(Some(asap), RunMode::Started), "gruntas 2026.12.16 is available (this is 2026.12.15) — auto-upgrade installs it at its next check, restarting when idle between 03:00 and 06:00");
+        assert_eq!(say(Some(asap), RunMode::Started), "gruntas 2026.12.16 is available (this is 2026.12.15). Auto-upgrade installs it at its next check, restarting when idle between 03:00 and 06:00");
         let paused = AutoUpgrade { state: UpgradeState::Paused, reason: Some("2026.12.16 failed to start twice".into()), ..AutoUpgrade::default() };
-        assert_eq!(say(Some(paused), RunMode::Service), "gruntas 2026.12.16 is available (this is 2026.12.15) — auto-upgrade is paused here: 2026.12.16 failed to start twice. `gruntas upgrade` installs it and resumes auto-upgrade");
+        assert_eq!(say(Some(paused), RunMode::Service), "gruntas 2026.12.16 is available (this is 2026.12.15). Auto-upgrade is paused here: 2026.12.16 failed to start twice. gruntas upgrade installs it and resumes auto-upgrade");
         let told = AutoUpgrade { state: UpgradeState::Paused, reason: Some("2026.12.16 failed: paused here until `gruntas upgrade` runs".into()), ..AutoUpgrade::default() };
-        assert_eq!(say(Some(told), RunMode::Service), "gruntas 2026.12.16 is available (this is 2026.12.15) — auto-upgrade is paused here: 2026.12.16 failed: paused here until `gruntas upgrade` runs", "what resumes it, said once");
+        assert_eq!(say(Some(told), RunMode::Service), "gruntas 2026.12.16 is available (this is 2026.12.15). Auto-upgrade is paused here: 2026.12.16 failed: paused here until `gruntas upgrade` runs", "what resumes it, said once");
         let blocked = AutoUpgrade { state: UpgradeState::Blocked, reason: Some("can't verify 2026.12.16.".into()), ..AutoUpgrade::default() };
-        assert_eq!(say(Some(blocked), RunMode::Service), "gruntas 2026.12.16 is available (this is 2026.12.15) — auto-upgrade is blocked here: can't verify 2026.12.16. Reinstall to resume it: curl -fsSL https://gruntas.com/install | bash");
+        assert_eq!(say(Some(blocked), RunMode::Service), "gruntas 2026.12.16 is available (this is 2026.12.15). Auto-upgrade is blocked here: can't verify 2026.12.16. Reinstall to resume it: curl -fsSL https://gruntas.com/install | bash");
         for u in [None, Some(AutoUpgrade { state: UpgradeState::Off, ..AutoUpgrade::default() }), Some(AutoUpgrade { state: UpgradeState::Unsupported, reason: Some("npm".into()), ..AutoUpgrade::default() })] {
-            assert_eq!(say(u, RunMode::Service), "gruntas 2026.12.16 is available (this is 2026.12.15) — run `gruntas upgrade`");
+            assert_eq!(say(u, RunMode::Service), "gruntas 2026.12.16 is available (this is 2026.12.15). Run gruntas upgrade");
         }
         let mut s = json!({ "latest": "2026.12.16", "marked": { "2026.12.16": true } });
         let fix = newer(&s, "2026.12.15", now).unwrap();
-        assert_eq!(notice(&fix, "2026.12.15", Some((&on, w, RunMode::Service)), now, &utc), "gruntas 2026.12.16 is available with a security fix (this is 2026.12.15) — auto-upgrade installs the security fix at its next check, restarting at the first idle moment");
+        assert_eq!(notice(&fix, "2026.12.15", Some((&on, w, RunMode::Service)), now, &utc), "gruntas 2026.12.16 is available with a security fix (this is 2026.12.15). Auto-upgrade installs the security fix at its next check, restarting at the first idle moment");
         s["marked"] = json!({});
         assert!(!newer(&s, "2026.12.15", now).unwrap().security);
     }

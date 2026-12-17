@@ -31,6 +31,7 @@
 use super::Ctx;
 use super::origin::{self, Origin};
 use crate::output::Format;
+use crate::output::problem::Problem;
 use gruntas_api::{Error, fail};
 use gruntas_client::device_chain::SignedEntry;
 use gruntas_client::enrol::{self, HostSide};
@@ -70,14 +71,14 @@ fn check_host(host: &str) -> Result<(), Error> {
         return Err(fail(
             "bad_argument",
             format!(
-                "'{}' starts with -, so ssh would read it as an option — name the host as ssh does, an alias or user@host; a port goes in your ssh config",
+                "'{}' starts with -, so ssh would read it as an option. Name the host as ssh does, an alias or user@host, and put a port in your ssh config",
                 super::sync::printable(host)
             ),
         ));
     }
     // A code as `gruntas machines add` shows it (K7QF-9M3X), not a host.
     if host.len() == 9 && host.as_bytes()[4] == b'-' && host.bytes().all(|b| b == b'-' || b.is_ascii_uppercase() || b.is_ascii_digit()) && gruntas_client::pairing::PairingCode::parse(host).is_some() {
-        return Err(fail("bad_argument", "that is a pairing code, not a host — a code is typed at the new machine's prompt, never given as an argument; get a new one with `gruntas machines add`"));
+        return Err(Problem::new("bad_argument", "That is the code a new machine types, not a host").why("It goes in at the new machine's prompt, never as an argument").fix("Get a new one", "gruntas machines add").into());
     }
     if host.is_empty() || host.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return Err(fail(
@@ -190,7 +191,7 @@ fn runtime_dir(ctx: &Ctx) -> Result<PathBuf, Error> {
         fail(
             "ssh_failed",
             format!(
-                "gruntas's runtime directory {} {why} — nothing was installed",
+                "gruntas's runtime directory {} {why}. Nothing was installed",
                 dir.display()
             ),
         )
@@ -286,7 +287,7 @@ fn preflight(ssh: &Ssh, host: &str) -> Result<Found, Error> {
         fail(
             "unsupported_os",
             format!(
-                "{host} runs Windows, and gruntas adds Linux and macOS machines over ssh — in WSL, which is Linux, it works. {}",
+                "{host} runs Windows, and gruntas adds Linux and macOS machines over ssh. In WSL, which is Linux, it works. {}",
                 nothing_installed(host)
             ),
         )
@@ -463,7 +464,7 @@ pub(super) fn add(ctx: &mut Ctx, host: &str) -> Result<(), Error> {
     if !(cfg!(target_os = "linux") || cfg!(target_os = "macos")) {
         return Err(fail(
             "unsupported_os",
-            "gruntas machines add <host> runs on Linux and macOS — on Windows, run it in WSL",
+            "gruntas machines add <host> runs on Linux and macOS. On Windows, run it in WSL",
         ));
     }
     let version = version(ctx);
@@ -505,7 +506,7 @@ pub(super) fn add(ctx: &mut Ctx, host: &str) -> Result<(), Error> {
             return Err(fail(
                 "newer_there",
                 format!(
-                    "{host} runs a newer gruntas — upgrade this machine first. {}",
+                    "{host} runs a newer gruntas. Upgrade this machine first. {}",
                     nothing_installed(host)
                 ),
             ));
@@ -601,7 +602,7 @@ pub(super) fn add(ctx: &mut Ctx, host: &str) -> Result<(), Error> {
     // writes one a dropped run left unwritten.
     let unannounced = if done.relisted { announce(ctx, &done, origin).err() } else { unannounced };
     if let Some(e) = unannounced {
-        let _ = writeln!(ctx.io.stderr, "gruntas: your machines will say the new machine joined, how unknown — its announcement was not written: {e}");
+        let _ = writeln!(ctx.io.stderr, "gruntas: your machines will say the new machine joined, how unknown. Its announcement was not written: {e}");
     }
     let name = super::sync::printable(&done.device.name);
     if done.relisted {

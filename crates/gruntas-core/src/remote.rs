@@ -59,7 +59,7 @@ impl Remote {
 
     pub fn parse(s: &str) -> Result<Remote, String> {
         let s = s.trim();
-        Remote::ALL.into_iter().find(|r| r.name() == s).ok_or_else(|| format!("{:?} is not a remote setting — use {}", s.escape_debug().to_string(), Remote::NAMES.join(", ")))
+        Remote::ALL.into_iter().find(|r| r.name() == s).ok_or_else(|| format!("{:?} is not a remote setting. Use {}", s.escape_debug().to_string(), Remote::NAMES.join(", ")))
     }
 
     /// The lowest level that takes `command` from a browser; none for a

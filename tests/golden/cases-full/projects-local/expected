@@ -5,7 +5,7 @@ Activity   ▁▁▁▁▁▁▁  last 7 days · no activity recorded
   no agents working on it now
 Lists      notes   1/2
 Decisions  none open
-Only this machine was read: sync isn't set up here — run gruntas to set it up
+Only this machine was read: sync isn't set up here. Run gruntas to set it up
 exit: 0
 
 $ gruntas project local:work --format human
@@ -15,7 +15,7 @@ Activity   ▁▁▁▁▁▁▁  last 7 days · no activity recorded
   no agents working on it now
 Lists      notes   1/2
 Decisions  none open
-Only this machine was read: sync isn't set up here — run gruntas to set it up
+Only this machine was read: sync isn't set up here. Run gruntas to set it up
 exit: 0
 
 $ gruntas project --format human
@@ -25,6 +25,6 @@ Activity   ▁▁▁▁▁▁▁  last 7 days · no activity recorded
   no agents working on it now
 Lists      notes   1/2
 Decisions  none open
-Only this machine was read: sync isn't set up here — run gruntas to set it up
+Only this machine was read: sync isn't set up here. Run gruntas to set it up
 exit: 0
 

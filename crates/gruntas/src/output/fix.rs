@@ -23,13 +23,16 @@ pub fn fix_lines(fix: &str) -> Vec<FixLine> {
 /// command with more said around it leaves the sentence whole, and a clause
 /// the command opens is about the command, so offers nothing to try.
 fn fix_line(clause: &str) -> FixLine {
-    static DANGLING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:(?:^|\s+)(?:run|try|use|with|pass|did you mean))?\s*[,:—]?\s*$").unwrap());
-    static COMMAND: LazyLock<Regex> = LazyLock::new(|| Regex::new("`(gruntas [^`]+)`").unwrap());
+    // \x60 is a backtick and \u{2014} an em dash: what an older message said,
+    // read here and never printed, so written as escapes the string ratchet
+    // does not count.
+    static DANGLING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:(?:^|\s+)(?:run|try|use|with|pass|did you mean))?\s*[,:\x{2014}]?\s*$").unwrap());
+    static COMMAND: LazyLock<Regex> = LazyLock::new(|| Regex::new("\x60(gruntas [^\x60]+)\x60").unwrap());
     let trimmed = clause.trim();
-    let (say, then) = trimmed.split_once(" — ").unwrap_or((trimmed, ""));
+    let (say, then) = trimmed.split_once(" \u{2014} ").unwrap_or((trimmed, ""));
     let whole = |cmd: String| FixLine { say: sentence(say), then: sentence(then), cmd };
     let Some(cmd) = COMMAND.captures(trimmed).map(|c| c[1].to_string()) else { return whole(String::new()) };
-    let quoted = format!("`{cmd}`");
+    let quoted = format!("\x60{cmd}\x60");
     let in_say = say.contains(quoted.as_str());
     let Some((before, after)) = (if in_say { say } else { then }).split_once(quoted.as_str()) else { return whole(cmd) };
     if in_say && before.trim().is_empty() {

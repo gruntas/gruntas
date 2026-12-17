@@ -384,11 +384,11 @@ fn r_switch_4_a_switch_to_a_model_without_credentials_is_refused_and_the_session
     let (tx, _rx) = mpsc::channel(16);
     let e = rt.block_on(host.execute(Command::SwitchModel { session_id: Some(id.clone()), model: nokey.clone(), origin: None }, tx)).unwrap_err();
     assert_eq!(e.code, "not_authenticated");
-    assert!(e.message.contains("set UNSET_KEY") && e.message.ends_with("the session stays on claude:work/haiku"), "{}", e.message);
+    assert!(e.message.contains("Set UNSET_KEY") && e.message.ends_with("The session stays on claude:work/haiku"), "{}", e.message);
     // Named on a prompt: the same.
     let (tx, _rx) = mpsc::channel(16);
     let e = rt.block_on(host.execute(prompt(Some(&id), "second", Some(nokey)), tx)).unwrap_err();
-    assert!(e.message.ends_with("the session stays on claude:work/haiku"), "{}", e.message);
+    assert!(e.message.ends_with("The session stays on claude:work/haiku"), "{}", e.message);
     // A backend instance that is signed out — `claude auth status` says so —
     // is refused by the readiness check the same way, before a Claude
     // process is started for a turn, with the fix and the session kept.
@@ -396,10 +396,10 @@ fn r_switch_4_a_switch_to_a_model_without_credentials_is_refused_and_the_session
     let (tx, _rx) = mpsc::channel(16);
     let e = rt.block_on(host.execute(Command::SwitchModel { session_id: Some(id.clone()), model: nologin.clone(), origin: None }, tx)).unwrap_err();
     assert_eq!(e.code, "not_authenticated");
-    assert!(e.message.contains("sign in with `gruntas connect anthropic --method subscription --name nologin`, which runs Claude's own login") && e.message.ends_with("the session stays on claude:work/haiku"), "{}", e.message);
+    assert!(e.message.contains("Sign in with Claude's own login: gruntas connect anthropic --method subscription --name nologin") && e.message.ends_with("The session stays on claude:work/haiku"), "{}", e.message);
     let (tx, _rx) = mpsc::channel(16);
     let e = rt.block_on(host.execute(prompt(Some(&id), "third", Some(nologin.clone())), tx)).unwrap_err();
-    assert!(e.message.contains("gruntas connect anthropic --method subscription --name nologin") && e.message.ends_with("the session stays on claude:work/haiku"), "{}", e.message);
+    assert!(e.message.contains("gruntas connect anthropic --method subscription --name nologin") && e.message.ends_with("The session stays on claude:work/haiku"), "{}", e.message);
     let asked = w.fake_log("claude-nologin");
     assert!(asked.contains("argv auth status --json") && !asked.contains("argv -p"), "status asked, no turn process: {asked}");
     // One that fails only once it runs — a Claude Code login gone stale
@@ -412,7 +412,7 @@ fn r_switch_4_a_switch_to_a_model_without_credentials_is_refused_and_the_session
     assert_eq!(r2.status, TurnStatus::Failed);
     let err = r2.error.unwrap();
     assert_eq!(err.code, "not_authenticated");
-    assert!(err.message.contains("gruntas connect anthropic --method subscription --name stale") && err.message.ends_with("the session continues on claude:work/haiku"), "{}", err.message);
+    assert!(err.message.contains("gruntas connect anthropic --method subscription --name stale") && err.message.ends_with("The session continues on claude:work/haiku"), "{}", err.message);
     let back = w.events(&id).into_iter().find_map(|e| match e.body {
         LogBody::ModelSwitched { from, to, reason, .. } => Some((from, to, reason)),
         _ => None,
@@ -470,7 +470,7 @@ fn r_inst_7_a_limited_instance_offers_the_next_one_and_a_yes_continues_there() {
     let err = r1.error.unwrap();
     // Detected with when it lifts.
     assert_eq!((err.code.as_str(), err.resets_at_ms), ("rate_limited", Some(1_790_431_200_000)));
-    assert!(err.message.contains(&format!("continue on claude:personal/haiku with `gruntas -p --resume {} --model claude:personal/haiku`", r1.session_id)), "{}", err.message);
+    assert!(err.message.contains(&format!("Continue on claude:personal/haiku with gruntas -p --resume {} --model claude:personal/haiku", r1.session_id)), "{}", err.message);
     assert!(lines.iter().any(|l| matches!(l, StreamLine::Live(LiveEvent::Limits { instance, limit, .. }) if instance == "claude:work" && limit.status == LimitState::Limited)));
     assert!(w.events(&r1.session_id).iter().all(|e| !matches!(e.body, LogBody::ModelSwitched { .. })), "offered, never taken by itself");
     // The yes: switch, and the prompt again.
@@ -495,7 +495,7 @@ fn rolled(mut cmd: Command, to: Rollover) -> Command {
 #[test]
 fn r_roll_5_rollover_is_resolved_per_session_repo_and_global_and_off_offers_nothing() {
     let rt = rt();
-    let hint = |m: &str| m.contains("continue on") || m.contains("--model");
+    let hint = |m: &str| m.contains("Continue on") || m.contains("--model");
     let ask = |w: &World, asked: Option<Rollover>| {
         let host = w.host();
         let cmd = prompt(None, "do the thing", Some(Eng::Claude.model()));
@@ -676,7 +676,7 @@ fn r_switch_4_a_switch_the_picker_made_goes_back_when_its_first_turn_cannot_run(
     rt.block_on(host.execute(Command::SwitchModel { session_id: Some(id.clone()), model: nologin.clone(), origin: None }, tx)).unwrap();
     let (r2, _) = rt.block_on(run(&host, prompt(Some(&id), "second", None)));
     assert_eq!((r2.status, r2.model.clone()), (TurnStatus::Failed, nologin.clone()));
-    assert!(r2.error.unwrap().message.ends_with("the session continues on claude:work/haiku"));
+    assert!(r2.error.unwrap().message.ends_with("The session continues on claude:work/haiku"));
     let back: Vec<(SwitchReason, ModelRef)> = w.events(&id).into_iter().filter_map(|e| match e.body {
         LogBody::ModelSwitched { reason, to, .. } => Some((reason, to)),
         _ => None,

@@ -298,21 +298,21 @@ pub fn typed(session: &str, line: String) -> Result<Typed, String> {
         // line names (R-SUB-12): the host refuses any other.
         "interrupt" if crate::log::valid_id(arg) => return Ok(Typed::Command(Command::Interrupt { session_id: arg.to_string(), origin: None })),
         "steer" if !arg.is_empty() => return Ok(Typed::Command(Command::Steer { session_id, text: arg.to_string(), images: Vec::new(), origin: None })),
-        "interrupt" | "steer" => return Err(format!("`/{word}` is `/interrupt` alone or with a subagent's session id, or `/steer TEXT`")),
+        "interrupt" | "steer" => return Err(format!("/{word} is /interrupt alone or with a subagent's session id, or /steer TEXT")),
         // The `<instance>/<id>` form `--model` takes: the instances are the
         // host's, so the host checks the model against its own (R-CRED-1).
         "model" => {
             return match arg.split_once('/') {
                 Some((instance, model)) if !instance.is_empty() && !model.is_empty() && !arg.contains(char::is_whitespace) => Ok(Typed::Command(Command::SwitchModel { session_id: Some(session_id), model: crate::protocol::ModelRef { instance: instance.into(), model: model.into() }, origin: None })),
-                _ => Err("`/model` takes the model as `<instance>/<id>`, e.g. `/model anthropic/claude-opus-5-5`".into()),
+                _ => Err("/model takes the model as <account>/<id>, e.g. /model anthropic/claude-opus-5-5".into()),
             };
         }
         "switch" if arg.is_empty() => return Ok(Typed::Switch),
-        "switch" => return Err("`/switch` takes nothing: it takes the switch a rate limit offered".into()),
+        "switch" => return Err("/switch takes nothing. It takes the switch a rate limit offered".into()),
         _ => return prompt(line),
     };
     if arg.is_empty() || arg.contains(char::is_whitespace) {
-        return Err(format!("`/{word}` takes the requestId an approval.requested line names"));
+        return Err(format!("/{word} takes the requestId an approval.requested line names"));
     }
     Ok(Typed::Command(Command::Approve { session_id, request_id: arg.to_string(), decision, answers: Vec::new(), origin: None }))
 }
@@ -515,7 +515,7 @@ impl Offered {
                 if let Some((_, o)) = &self.offer {
                     let room = o.room.as_ref().map(|r| format!(" ({r})")).unwrap_or_default();
                     let state = if o.early { "is running low" } else { "is at its limit" };
-                    eprintln!("gruntas: {} {state} — type /switch to continue on {}{room}", o.from, o.to);
+                    eprintln!("gruntas: {} {state}. Continue on {}{room} with /switch", o.from, o.to);
                 }
             }
             viewer::Update::Line(StreamLine::Log(e)) => self.logged(session, e, true),
@@ -566,7 +566,7 @@ impl Offered {
         // An early offer's turn succeeded: nothing is sent again (D10).
         let again = self.last_prompt.clone().filter(|p| !offer.early && asked == Some(p));
         if again.is_none() && !offer.early {
-            eprintln!("gruntas: switching to {} — the limited turn was not prompted from here, so type the prompt to run there", offer.to);
+            eprintln!("gruntas: switching to {}. The limited turn was not prompted from here, so type the prompt to run there", offer.to);
         }
         Ok((switch, again.map(|text| prompt(session, text))))
     }
@@ -583,10 +583,10 @@ fn jsonl(u: viewer::Update) -> Result<String, String> {
             match &l {
                 // A question needs a picked answer, which this stream cannot give.
                 crate::protocol::StreamLine::Live(crate::protocol::LiveEvent::ApprovalRequested(r)) if !r.questions.is_empty() => {
-                    eprintln!("gruntas: {} asks a question, which a stream cannot answer — type `/deny {id}` to decline", r.tool, id = r.request_id);
+                    eprintln!("gruntas: {} asks a question, which a stream cannot answer. Decline it with /deny {id}", r.tool, id = r.request_id);
                 }
                 crate::protocol::StreamLine::Live(crate::protocol::LiveEvent::ApprovalRequested(r)) => {
-                    eprintln!("gruntas: {} wants approval — type `/approve {id}`, `/allow-session {id}` or `/deny {id}`", r.tool, id = r.request_id);
+                    eprintln!("gruntas: {} wants approval. Answer with /approve {id}, /allow-session {id} or /deny {id}", r.tool, id = r.request_id);
                 }
                 _ => {}
             }

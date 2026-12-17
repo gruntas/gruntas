@@ -33,42 +33,43 @@ pub fn workspace_list(ws: &Workspaces, f: Format, quiet: bool, colour: bool) -> 
     let mut lines = vec!["Stored keys".to_string()];
     for k in &ws.stored {
         let mark = if k.default { format!("  {}", paint(colour, DIM, "(default)")) } else { String::new() };
-        let name = if k.workspace_name.is_empty() { k.name.clone() } else { format!("{} — {}", k.workspace_name, k.name) };
+        let name = if k.workspace_name.is_empty() { k.name.clone() } else { format!("{} · {}", k.workspace_name, k.name) };
         lines.push(format!("  {name:<40} {}{mark}", k.key_id));
     }
     if !ws.resolved.is_empty() && ws.key_missing {
         lines.push(warning(
             colour,
-            &format!("{} resolves here ({}), but no key is stored for it, so every upload fails until `gruntas login`", ws.resolved, ws.source),
+            &format!("{} resolves here ({}), but no key is stored for it. Every upload fails until you sign in.", ws.resolved, ws.source),
         ));
+        lines.push(crumb_line("Sign in", "gruntas login", colour));
     } else if !ws.resolved.is_empty() {
         lines.push(format!("Uploads from here land in {} {}", ws.resolved, paint(colour, DIM, &format!("({})", ws.source))));
     }
     if ws.shadowed {
-        lines.push(warning(colour, "GRUNTAS_TOKEN is set and wins over every stored key — uploads use that key instead"));
+        lines.push(warning(colour, "GRUNTAS_TOKEN is set and wins over every stored key. Uploads use that key instead."));
     }
     lines.join("\n")
 }
 
 fn summary(ws: &Workspaces) -> String {
     if ws.shadowed {
-        return "GRUNTAS_TOKEN is set and wins over every stored key — `gruntas whoami` names the workspace that key acts in".into();
+        return "GRUNTAS_TOKEN is set and wins over every stored key. gruntas whoami names the workspace that key acts in".into();
     }
     let stored = format!("{} key(s) stored", ws.stored.len());
     if ws.resolved.is_empty() {
         return if ws.stored.is_empty() {
-            "no keys stored — uploads are anonymous".into()
+            "no keys stored, so uploads are anonymous".into()
         } else {
-            format!("{stored}, nothing resolves here — uploads are anonymous")
+            format!("{stored}, and nothing resolves here, so uploads are anonymous")
         };
     }
     if ws.key_missing {
         return format!(
-            "{} resolves here ({}) but holds no key — every upload fails until `gruntas login`",
+            "{} resolves here ({}) but holds no key. Every upload fails until you sign in with gruntas login",
             ws.resolved, ws.source
         );
     }
-    format!("uploads from here land in {} ({}) — {stored}", ws.resolved, ws.source)
+    format!("uploads from here land in {} ({}). {stored}", ws.resolved, ws.source)
 }
 
 fn crumbs(ws: &Workspaces) -> Vec<Breadcrumb> {
@@ -76,20 +77,20 @@ fn crumbs(ws: &Workspaces) -> Vec<Breadcrumb> {
         return vec![crumb(
             "log in",
             "gruntas login",
-            "approving it in the browser stores a key, and uploads stop expiring — `--token krowk_sk_...` stores one directly instead",
+            "approving it in the browser stores a key, and uploads stop expiring. --token krowk_sk_... stores one directly instead",
         )];
     }
     vec![
         crumb(
             "switch the default",
             "gruntas workspaces use <workspace>",
-            "repoints the machine-wide default at another stored key — <workspace> is a name from this list",
+            "repoints the machine-wide default at another stored key. <workspace> is a name from this list",
         ),
         crumb(
             "pin this repository",
             "gruntas config set workspace <workspace>",
             "writes .gruntas/config.json at the repository root, so every command run inside it uses that workspace's key \
-             whoever runs it — <workspace> is a name from this list",
+             whoever runs it. <workspace> is a name from this list",
         ),
     ]
 }
@@ -132,9 +133,9 @@ pub fn config_show(v: &ConfigView, f: Format, quiet: bool, colour: bool) -> Stri
             return encode(v);
         }
         let summary = if v.workspace.is_empty() {
-            "no configuration set — uploads use the stored default key".to_string()
+            "no configuration set, so uploads use the stored default key".to_string()
         } else {
-            format!("workspace {} — {source}", v.workspace)
+            format!("workspace {} ({source})", v.workspace)
         };
         return ok(
             v,
@@ -142,12 +143,12 @@ pub fn config_show(v: &ConfigView, f: Format, quiet: bool, colour: bool) -> Stri
             vec![crumb(
                 "set the workspace",
                 "gruntas config set workspace <workspace>",
-                "pins which workspace commands in this repository use — --global sets the machine-wide fallback instead",
+                "pins which workspace commands in this repository use. --global sets the machine-wide fallback instead",
             )],
         );
     }
     let mut lines = vec![if v.workspace.is_empty() {
-        paint(colour, DIM, "Nothing set — uploads use the stored default key.")
+        paint(colour, DIM, "Nothing set. Uploads use the stored default key.")
     } else {
         format!("{:<11} {}  {}", "Workspace", v.workspace, paint(colour, DIM, &format!("({source})")))
     }];

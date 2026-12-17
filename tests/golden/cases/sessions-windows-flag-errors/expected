@@ -30,9 +30,9 @@ stderr:
   "ok": false,
   "error": {
     "error": "bad_flag",
-    "fix": "`gruntas sessions show` takes one session id, got extra b",
+    "fix": "gruntas sessions show takes one session id, got extra b",
     "fix_command": null,
-    "message": "`gruntas sessions show` takes one session id, got extra b",
+    "message": "Gruntas sessions show takes one session id, got extra b",
     "question": null,
     "retryable": false
   }
@@ -45,9 +45,9 @@ stderr:
   "ok": false,
   "error": {
     "error": "confirmation_required",
-    "fix": "rebuilding deletes <scratch>/home/.gruntas/sessions/gruntas.db and re-imports every transcript — run `gruntas sessions rebuild --yes` to confirm when nobody is at a terminal to ask",
+    "fix": "rebuilding deletes <scratch>/home/.gruntas/sessions/gruntas.db and re-imports every transcript. With nobody at a terminal to ask, confirm it with gruntas sessions rebuild --yes",
     "fix_command": null,
-    "message": "Rebuilding deletes <scratch>/home/.gruntas/sessions/gruntas.db and re-imports every transcript — run `gruntas sessions rebuild --yes` to confirm when nobody is at a terminal to ask",
+    "message": "Rebuilding deletes <scratch>/home/.gruntas/sessions/gruntas.db and re-imports every transcript. With nobody at a terminal to ask, confirm it with gruntas sessions rebuild --yes",
     "question": null,
     "retryable": false
   }

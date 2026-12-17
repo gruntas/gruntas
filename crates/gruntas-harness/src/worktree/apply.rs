@@ -83,13 +83,13 @@ impl Applied {
             Applied::Applied(files) if files.is_empty() => None,
             Applied::Applied(files) => Some(format!("Changes applied to your working tree: {}", named(files))),
             Applied::AppliedLeft(files, why) => Some(format!(
-                "Changes applied to your working tree: {}. The worktree {} could not be removed afterwards ({why}); `gruntas worktrees remove {} --force` removes it — do not apply it again",
+                "Changes applied to your working tree: {}. The worktree {} could not be removed afterwards ({why}). Do not apply it again. Remove it with gruntas worktrees remove {} --force",
                 named(files),
                 wt.path.display(),
                 wt.hex
             )),
             Applied::Protected(files) => Some(format!(
-                "Changes not applied (they touch protected files: {}). {} — a person can apply them with `gruntas worktrees apply {}`",
+                "Changes not applied (they touch protected files: {}). {}. A person can apply them with gruntas worktrees apply {}",
                 named(files),
                 kept(),
                 wt.hex
@@ -403,7 +403,7 @@ mod tests {
         assert_eq!(kept, Applied::Protected(vec![".gruntas/config.json".into(), "sub/.Claude/settings.json".into()]));
         assert_eq!(
             kept.note(&w).unwrap(),
-            format!("Changes not applied (they touch protected files: .gruntas/config.json, sub/.Claude/settings.json). Worktree: {}, branch {} — a person can apply them with `gruntas worktrees apply {}`", w.path.display(), w.branch(), w.hex)
+            format!("Changes not applied (they touch protected files: .gruntas/config.json, sub/.Claude/settings.json). Worktree: {}, branch {}. A person can apply them with gruntas worktrees apply {}", w.path.display(), w.branch(), w.hex)
         );
         assert_eq!(std::fs::read_to_string(main.join("a.txt")).unwrap(), "a\n", "nothing applied");
         assert!(!main.join(".gruntas").exists() && w.path.is_dir());
@@ -440,6 +440,6 @@ mod tests {
         assert_eq!(glob_escape("a[1]*?.txt"), r"a\[1\]\*\?.txt");
         let w = Worktree { path: PathBuf::from("/w/0badf00d"), hex: "0badf00d".into(), base: String::new(), common: PathBuf::new(), main: PathBuf::new(), repo_id: String::new() };
         let left = Applied::AppliedLeft(vec!["a.txt".into()], "busy".into()).note(&w).unwrap();
-        assert_eq!(left, "Changes applied to your working tree: a.txt. The worktree /w/0badf00d could not be removed afterwards (busy); `gruntas worktrees remove 0badf00d --force` removes it — do not apply it again");
+        assert_eq!(left, "Changes applied to your working tree: a.txt. The worktree /w/0badf00d could not be removed afterwards (busy). Do not apply it again. Remove it with gruntas worktrees remove 0badf00d --force");
     }
 }

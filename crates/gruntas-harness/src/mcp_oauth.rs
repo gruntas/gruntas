@@ -143,7 +143,7 @@ pub async fn bearer(http: &reqwest::Client, credentials: &Path, name: &str, url:
 
 /// `https(what, url)`: the endpoint, or the failed check by name.
 fn https(what: &str, url: &str) -> Result<url::Url, EngineError> {
-    trusted(url).map_err(|_| fail(format!("the {what} {url} is not https — gruntas signs in to a server only over https (the https check on every metadata, authorization and token endpoint)")))
+    trusted(url).map_err(|_| fail(format!("the {what} {url} is not https. gruntas signs in to a server only over https (the https check on every metadata, authorization and token endpoint)")))
 }
 
 /// What a sign-in in progress holds until the browser (or the person)
@@ -193,7 +193,7 @@ async fn resource_metadata(http: &reqwest::Client, server: &str, url: &str) -> R
         .await
         .map_err(|e| fail(format!("{server} ({url}) could not be reached: {e}")))?;
     if probe.status().as_u16() != 401 {
-        return Err(fail(format!("{server} did not ask for a sign-in (HTTP {}) — it needs none, or takes a header in its config", probe.status().as_u16())));
+        return Err(fail(format!("{server} did not ask for a sign-in (HTTP {}). It needs none, or takes a header in its config", probe.status().as_u16())));
     }
     let candidate = match www_authenticate_metadata(probe.headers()) {
         Some(m) => m,
@@ -226,7 +226,7 @@ async fn server_metadata(http: &reqwest::Client, issuer: &str) -> Result<(Endpoi
     let s = |k: &str| meta.get(k).and_then(Value::as_str).map(String::from);
     let named = s("issuer").unwrap_or_default();
     if named.trim_end_matches('/') != iss {
-        return Err(fail(format!("{iss}'s metadata names the issuer {named:?}, not itself — refusing to sign in against it (issuer check)")));
+        return Err(fail(format!("{iss}'s metadata names the issuer {named:?}, not itself, so gruntas refuses to sign in against it (issuer check)")));
     }
     if !meta.get("code_challenge_methods_supported").and_then(Value::as_array).is_some_and(|m| m.iter().any(|v| v == "S256")) {
         return Err(fail(format!("{iss} does not advertise PKCE S256, which gruntas requires (PKCE check)")));
@@ -246,7 +246,7 @@ async fn server_metadata(http: &reqwest::Client, issuer: &str) -> Result<(Endpoi
 /// Registers gruntas as a public client with the loopback redirect (RFC 7591).
 async fn register(http: &reqwest::Client, server: &str, e: &Endpoints, redirect: &str) -> Result<String, EngineError> {
     let Some(reg) = &e.registration else {
-        return Err(fail(format!("{server} requires a sign-in, but its authorization server ({}) offers no client registration — gruntas cannot sign in to it", e.issuer)));
+        return Err(fail(format!("{server} requires a sign-in, but its authorization server ({}) offers no client registration, so gruntas cannot sign in to it", e.issuer)));
     };
     let body = json!({
         "client_name": "gruntas",
@@ -281,7 +281,7 @@ pub async fn start(http: &reqwest::Client, name: &str, url: &str) -> Result<Pend
     let prm = resource_metadata(http, name, url).await?;
     let resource = prm.get("resource").and_then(Value::as_str).unwrap_or_default().to_string();
     if !same_url(&resource, url) {
-        return Err(fail(format!("{name}'s metadata names the resource {resource:?}, not {url} — refusing to sign in (resource check)")));
+        return Err(fail(format!("{name}'s metadata names the resource {resource:?}, not {url}, so gruntas refuses to sign in (resource check)")));
     }
     let issuer = prm
         .get("authorization_servers")
@@ -318,22 +318,22 @@ impl Pending {
     pub async fn finish_loopback(self, http: &reqwest::Client, credentials: &Path) -> Result<(), EngineError> {
         let code = tokio::time::timeout(LOGIN_TIMEOUT, crate::oauth::callback(&self.listener, &self.state))
             .await
-            .map_err(|_| fail("no answer from the browser within ten minutes — run the login again, or use --no-browser"))??;
+            .map_err(|_| fail("no answer from the browser within ten minutes. Run the login again, or use --no-browser"))??;
         self.exchange(http, credentials, &code).await
     }
 
     /// Finishes with the address the browser landed on, pasted: its state
     /// is checked before its code is used.
     pub async fn finish_pasted(self, http: &reqwest::Client, credentials: &Path, landing: &str) -> Result<(), EngineError> {
-        let u = url::Url::parse(landing.trim()).map_err(|_| fail("that is not the address the browser landed on — paste the whole address, from http:// on"))?;
+        let u = url::Url::parse(landing.trim()).map_err(|_| fail("that is not the address the browser landed on. Paste the whole address, from http:// on"))?;
         let q: BTreeMap<String, String> = u.query_pairs().into_owned().collect();
         if q.get("state").map(String::as_str) != Some(self.state.as_str()) {
-            return Err(fail("the pasted address carries another state than this sign-in's — refused (state check); start again"));
+            return Err(fail("the pasted address carries another state than this sign-in's, so it was refused (state check). Start again"));
         }
         if let Some(err) = q.get("error") {
             return Err(fail(format!("the sign-in was refused ({} {})", clean(err), clean(q.get("error_description").map(String::as_str).unwrap_or_default()))));
         }
-        let code = q.get("code").filter(|c| !c.is_empty()).ok_or_else(|| fail("the pasted address carries no code — paste the address the browser landed on after you signed in"))?;
+        let code = q.get("code").filter(|c| !c.is_empty()).ok_or_else(|| fail("the pasted address carries no code. Paste the address the browser landed on after you signed in"))?;
         self.exchange(http, credentials, code).await
     }
 

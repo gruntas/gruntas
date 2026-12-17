@@ -164,7 +164,7 @@ fn wt6_a_worktree_session_makes_its_file_in_the_worktree_which_is_kept_and_named
     // Resumed, it runs in its worktree again, and is named again on the
     // way out: on stderr, the answer being text.
     let (_, err) = b.prompt(&["--resume", session, "anything else?"]);
-    assert!(err.contains(&format!("Worktree kept: {} (branch gruntas/{hex}) — `gruntas worktrees apply {hex}` brings its changes into your checkout", path.display())), "{err}");
+    assert!(err.contains(&format!("Worktree kept: {} (branch gruntas/{hex}). gruntas worktrees apply {hex} brings its changes into your checkout", path.display())), "{err}");
     assert!(path.join("NEW.md").is_file());
 
     // A new session and a resumed one are not the same thing.
@@ -275,5 +275,5 @@ fn wt6_help_lists_the_flag_and_sessions_keeps_its_own() {
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     // Anywhere else, it is named as the flag of what takes it.
     let o = b.gruntas_in(&b.repo(), &["worktrees", "list", "--worktree"]);
-    assert!(String::from_utf8_lossy(&o.stderr).contains("`gruntas -p`"), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("and gruntas -p"), "{}", String::from_utf8_lossy(&o.stderr));
 }

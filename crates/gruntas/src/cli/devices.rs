@@ -14,6 +14,7 @@
 
 use super::sync::{keyed_client, printable};
 use super::Ctx;
+use crate::output::problem::Problem;
 use gruntas_api::{fail, Error};
 use gruntas_client::device_chain::{Change, Device as ChainDevice, Kind, Subject};
 use gruntas_client::e2e::DeviceId;
@@ -22,7 +23,7 @@ use serde_json::json;
 pub(super) fn list(ctx: &mut Ctx) -> Result<(), Error> {
     use super::chain::{self, describe, Me};
     let me = Me::load(ctx)?;
-    let client = keyed_client(ctx, "`gruntas machines`")?;
+    let client = keyed_client(ctx, "gruntas machines")?;
     let v = chain::verified(ctx, &client, &me)?;
     let listed = chain::listed_devices(ctx, &client);
     let revoked = chain::revoked_on_dashboard(&v.chain, &listed);
@@ -38,7 +39,7 @@ pub(super) fn list(ctx: &mut Ctx) -> Result<(), Error> {
         .iter()
         .map(|d| {
             let this = if d.id() == me.device.id() { "  (this device)" } else { "" };
-            let gone = if revoked.iter().any(|r| r.id() == d.id()) { "  (revoked on the dashboard — `gruntas machines remove` finishes it)" } else { "" };
+            let gone = if revoked.iter().any(|r| r.id() == d.id()) { "  (revoked on the dashboard, and gruntas machines remove finishes it)" } else { "" };
             format!("{}{this}{gone}", describe(d, &v.entries))
         })
         .collect();
@@ -60,17 +61,17 @@ pub(super) fn list(ctx: &mut Ctx) -> Result<(), Error> {
 /// wrap to it, so every such device is removed in the same post.
 pub(super) fn remove(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     use super::chain::{self, need_person, Me};
-    need_person(ctx, "`gruntas machines remove` takes a device off your list and rotates your key", false)?;
-    let wanted = args.first().map(|a| a.trim()).filter(|a| !a.is_empty()).ok_or_else(|| fail("missing_argument", "name the device to remove: `gruntas machines remove NAME` — `gruntas machines` lists them"))?.to_string();
+    need_person(ctx, "gruntas machines remove takes a machine off your list and rotates your key", false)?;
+    let wanted = args.first().map(|a| a.trim()).filter(|a| !a.is_empty()).ok_or_else(|| Error::from(Problem::new("missing_argument", "Name the machine to remove").why("gruntas machines lists them").fix("Like this", "gruntas machines remove <name>")))?.to_string();
     let me = Me::load(ctx)?;
-    let client = keyed_client(ctx, "`gruntas machines remove`")?;
+    let client = keyed_client(ctx, "gruntas machines remove")?;
     let v = chain::verified(ctx, &client, &me)?;
     // A machine by what it answers to (the machine names spec, D8,
     // R-NAME-5); else any device on the list by its name.
     // The names live in the harness's sync, which is Unix-only: elsewhere a
     // device is found by its chain name, as before.
     #[cfg(unix)]
-    let named = super::synced::keys(ctx).ok().and_then(|k| Some(super::synced::named(ctx, &k, &super::synced::signed(ctx, &k, "`gruntas machines remove`").ok()?)));
+    let named = super::synced::keys(ctx).ok().and_then(|k| Some(super::synced::named(ctx, &k, &super::synced::signed(ctx, &k, "gruntas machines remove").ok()?)));
     #[cfg(unix)]
     let resolution = named.as_ref().map(|n| n.resolve(&wanted));
     #[cfg(not(unix))]
@@ -86,13 +87,16 @@ pub(super) fn remove(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
             return fail("no_such_device", printable(&e.to_string()));
         }
         let names: Vec<String> = v.chain.devices().iter().filter(|d| d.kind != Kind::Recovery).map(|d| format!("'{}'", printable(&d.name))).collect();
-        fail("no_such_device", format!("no device on your list is called '{}' — it has {}", printable(&wanted), names.join(", ")))
+        fail("no_such_device", format!("no machine on your list is called '{}'. It has {}", printable(&wanted), names.join(", ")))
     })?;
     if target.kind == Kind::Recovery {
-        return Err(fail("recovery_not_removable", "the recovery kit can't be removed, only replaced — `gruntas machines recovery new`"));
+        return Err(Problem::new("recovery_not_removable", "The recovery kit can't be removed, only replaced").fix("Replace it", "gruntas machines recovery new").into());
     }
     if target.id() == me.device.id() {
-        return Err(fail("removing_this_device", "that is the device you're on — remove it from another of your devices, or with the recovery kit (`gruntas sync recover` on a new machine)"));
+        return Err(Problem::new("removing_this_device", "That is the machine you're on")
+            .why("Remove it from another of your machines, or with the recovery kit on a new machine")
+            .fix_elsewhere("With the recovery kit, on a new machine", "gruntas sync recover")
+            .into());
     }
     let listed = chain::listed_devices(ctx, &client);
     let targets = removals(target, &chain::revoked_on_dashboard(&v.chain, &listed), me.device.id());
@@ -137,7 +141,10 @@ pub(super) fn carry_out(ctx: &mut Ctx, me: &super::chain::Me, v: &super::chain::
     let changes = targets.iter().map(|d| Change::Remove(Subject::of(d))).collect();
     let (next, batch) = v.chain.batch(keys.newest(), changes, me.device.id(), &me.signing, now()).map_err(|e| fail("sync_setup_failed", e.0))?;
     me.sign(&client).append_device_list(&post_of(&batch)).map_err(|e| match e.code().as_str() {
-        "device_list_stale" => fail("device_list_stale", "your device list changed while this ran — nothing was removed; run `gruntas machines remove` again"),
+        "device_list_stale" => Problem::new("device_list_stale", "Your machine list changed while this ran, so nothing was removed").fix("Try again", match targets {
+            [one] => match printable(&one.name) { n if n.contains(char::is_whitespace) => format!("gruntas machines remove {n:?}"), n => format!("gruntas machines remove {n}") },
+            _ => "gruntas machines remove <name>".to_string(),
+        }).into(),
         _ => e,
     })?;
     chain::keep(ctx, &v.entries, &next, &batch, me, chain::older_of(&keys))?;

@@ -311,14 +311,14 @@ fn take(o: &Options) -> Result<(SessionKeys, Writer, Held), String> {
             let index = Index { host: Some(hosted_on(o)), ..store::open_index(&g.keys, id, &s.sealed_index)? };
             (g.keys.clone(), s.wrapped_key, index)
         }
-        (Ok(_), Some(_)) => return Err(format!("the registry holds session {id} under another key than the teammate's grant — nothing was written")),
+        (Ok(_), Some(_)) => return Err(format!("the server holds session {id} under another key than the teammate's grant. Nothing was written")),
         (Err(e), Some(g)) if e.status == 404 => {
             let index = Index { title: o.title.clone(), cwd: o.cwd.clone(), host: Some(hosted_on(o)), ..Index::default() };
             let sealed = e2e::hex(&e2e::seal_session_index(g.keys.current(), &raw, &serde_json::to_vec(&index).expect("json")));
             o.api.put_sync_session(id, &g.wrapped, Some((&g.signature, &g.signer)), Some(&sealed), None).map_err(|e| format!("the registry did not publish the teammate's session {id} ({}): {}", e.code(), e.fix()))?;
             (g.keys.clone(), g.wrapped.clone(), index)
         }
-        (Err(e), Some(_)) => return Err(format!("the registry did not say whether it holds session {id} ({e}) — nothing was published; try again")),
+        (Err(e), Some(_)) => return Err(format!("the server did not say whether it holds session {id} ({e}). Nothing was published, so try again")),
         // Any of the person's devices may take a session up again — the
         // handoff — but only one whose record a device listed now signed: a
         // removed device's, planted under a generation it held, is never
@@ -341,7 +341,7 @@ fn take(o: &Options) -> Result<(SessionKeys, Writer, Held), String> {
             o.api.put_sync_session(id, &wrapped, Some((&e2e::hex(&signature), &o.device.to_string())), Some(&sealed), None).map_err(|e| format!("the registry did not publish session {id} ({}): {}", e.code(), e.fix()))?;
             (keys, wrapped, index)
         }
-        (Err(e), None) => return Err(format!("the registry did not say whether it holds session {id} ({e}) — nothing was published; try again")),
+        (Err(e), None) => return Err(format!("the server did not say whether it holds session {id} ({e}). Nothing was published, so try again")),
     };
     let lease = match &o.handed {
         Some(h) => gruntas_api::sync::Lease { token: h.token.clone(), fence: h.fence, relay_ticket: h.ticket.clone(), ..Default::default() },
@@ -351,7 +351,7 @@ fn take(o: &Options) -> Result<(SessionKeys, Writer, Held), String> {
         None => o.api.acquire_lease(id, &o.device.to_string(), o.ttl, &o.env).map_err(|e| if e.code() == "sync_machine_limit" { over_limit(&e) } else { format!("{NOT_GRANTED} ({}): {}", e.code(), e.fix()) })?,
     };
     if lease.relay_ticket.is_empty() {
-        return Err("the registry issued no host ticket: this device has no signing key on record — pair it again by running `gruntas` on it".into());
+        return Err("the server issued no host ticket: this machine has no signing key on record. Set it up again by running gruntas on it".into());
     }
     let (keys, wrapped) = rotate_if_behind(o, keys, wrapped, &index, &lease.token)?;
     let writer = Writer::take_up(o.api.clone(), keys.clone(), id, wrapped, index, lease.fence)?.with_images(o.sessions.join(id));
@@ -390,7 +390,7 @@ fn rotate_if_behind(o: &Options, keys: SessionKeys, wrapped: String, index: &Ind
     let sealed = e2e::hex(&e2e::seal_session_index(rotated.current(), &raw, &serde_json::to_vec(index).expect("json")));
     o.api
         .put_sync_session(&o.session, &wrapped, Some((&e2e::hex(&signature), &o.device.to_string())), Some(&sealed), Some(token))
-        .map_err(|e| format!("session {} is sealed under user key generation {generation}, from before a device was removed, and the registry refused its new key ({e}) — nothing is written under the old one; try again", o.session))?;
+        .map_err(|e| format!("session {} is sealed under user key generation {generation}, from before a machine was removed, and the server refused its new key ({e}). Nothing is written under the old one, so try again", o.session))?;
     Ok((rotated, wrapped))
 }
 
@@ -502,9 +502,9 @@ impl ListEnd {
             ListEnd::Removed => format!("this device was removed from your device list; it stopped hosting session {session}"),
             // A removal revokes the device's keys, so this may be one; the
             // key refused is all that is known, and all that is said.
-            ListEnd::KeyRefused => format!("the registry refused this machine's key — it may have been removed from your devices, or signed out; it stopped hosting session {session}"),
+            ListEnd::KeyRefused => format!("the server refused this machine's key. It may have been removed from your machines, or signed out. It stopped serving session {session}"),
             ListEnd::StartedOver => format!("your device list was started over; it stopped hosting session {session}"),
-            ListEnd::Refused(e) => format!("your device list changed in a way this host does not follow ({e}); it stopped hosting session {session} — host it again"),
+            ListEnd::Refused(e) => format!("your machine list changed in a way this host does not follow ({e}). It stopped serving session {session}, so host it again"),
             ListEnd::Moved => format!("{LIST_MOVED}; session {session} is hosted again under the new list"),
         }
     }
@@ -1503,7 +1503,7 @@ impl Hosting {
             // the link is let go here, and joined again, rather than kept as a
             // host connection the relay no longer counts.
             In::Control(v) if v["type"] == "error" => {
-                let why = format!("the relay let this host's link go: {} — {}; joining again", v["code"].as_str().unwrap_or("?"), v["message"].as_str().unwrap_or(""));
+                let why = format!("the relay let this host's link go: {} ({}). Joining again", v["code"].as_str().unwrap_or("?"), v["message"].as_str().unwrap_or(""));
                 if self.unjoined.as_deref() != Some(why.as_str()) {
                     eprintln!("gruntas: session {}: {why}", self.o.session);
                     self.unjoined = Some(why);
@@ -1672,7 +1672,7 @@ impl Hosting {
                     (from, Answer::Handoff { id, handed: Some(handed), error: None })
                 }
                 Err(e) if e.starts_with(MOVE_REFUSED) => (from, Answer::Handoff { id, handed: None, error: Some(e) }),
-                Err(e) => (from, Answer::Handoff { id, handed: None, error: Some(format!("{e} — the session stays here")) }),
+                Err(e) => (from, Answer::Handoff { id, handed: None, error: Some(format!("{e}. The session stays here")) }),
             });
         });
     }
@@ -1696,7 +1696,7 @@ impl Hosting {
         // holding a teammate slot and swept for revocation: its viewers
         // steer, interrupt and answer, and start none (R-CLU-14, R-CLU-15).
         if self.o.grant.is_some() && !matches!(r.command, Command::Steer { .. } | Command::Interrupt { .. } | Command::Approve { .. }) {
-            let error = Some("this is your task on a teammate's shared machine: it takes steering, not a new turn — send a new task for more".to_string());
+            let error = Some("this is your task on a teammate's shared machine: it takes steering, not a new turn. Send a new task for more".to_string());
             let _ = self.answers_tx.send((from, Answer::Ack { id: r.id, error }));
             return;
         }
@@ -2371,7 +2371,7 @@ mod tests {
         o.api.put_sync_session(id, &e2e::hex(&planted), Some((&e2e::hex(&sig), &thief.key.id().to_string())), None, None).unwrap();
         assert!(e2e::unwrap_session_key(&planted, &raw, &o.keys).is_ok(), "the planted key opens down the chain");
         let refused = take(&o).err().expect("a removed device's record is not taken up");
-        assert!(refused.contains("no longer on your device list"), "{refused}");
+        assert!(refused.contains("no longer on your machine list"), "{refused}");
         assert_eq!(o.api.show_sync_session(id).unwrap().wrapped_key, e2e::hex(&planted), "nothing was written over it");
     }
 

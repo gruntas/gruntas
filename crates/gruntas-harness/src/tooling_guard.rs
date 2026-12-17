@@ -47,13 +47,13 @@ const PASTE_HOSTS: &[&str] = &[
 ];
 
 /// What a worktree made by hand is refused with.
-pub const WORKTREE: &str = "gruntas did not run this: gruntas makes the worktrees agents work in, so each is readied and recorded, and `gruntas worktrees` lists it. \
-     On Claude Code or Codex, run `gruntas worktrees add --json`, with `--from origin/main` to start from that ref rather than the files as they are and a long timeout if the repository has a setup command, and work in the `path` it answers, naming that path to any child agent; it is outside the session's working directory, so unless the session bypasses permissions its commands there may ask for approval. \
+pub const WORKTREE: &str = "gruntas did not run this: gruntas makes the worktrees agents work in, so each is readied and recorded, and gruntas worktrees lists it. \
+     On Claude Code or Codex, run gruntas worktrees add --json, with --from origin/main to start from that ref rather than the files as they are and a long timeout if the repository has a setup command, and work in the path it answers, naming that path to any child agent. It is outside the session's working directory, so unless the session bypasses permissions its commands there may ask for approval. \
      Otherwise work where you are. A person can still make one by hand at their own prompt.";
 
 /// What a paste-site upload is refused with.
 pub const UPLOAD: &str = "gruntas did not run this: files are published as gruntas artifacts, not to a paste site. \
-     Use the `publish` tool, or `gruntas push FILE --json`, and paste the link or the `markdown` form it returns.";
+     Use the publish tool, or gruntas push FILE --json, and paste the link or the markdown form it returns.";
 
 /// How a program's options read: the long ones and short letters that
 /// send a file or data, whether a writing `--method` does, and the other

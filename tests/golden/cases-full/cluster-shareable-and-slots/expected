@@ -1,8 +1,8 @@
 $ gruntas instance share work-api on --format human
 stdout:
-work-api is shareable. This machine is private — share it: gruntas cluster join default
+work-api is shareable. This machine is private. Share it with gruntas cluster join default
 stderr:
-gruntas: work-api now runs in Claude Code, on the same key — gruntas no longer runs models directly
+gruntas: work-api now runs in Claude Code, on the same key, since gruntas no longer runs models directly
 exit: 0
 
 @cat {home}/.gruntas/sharing.json

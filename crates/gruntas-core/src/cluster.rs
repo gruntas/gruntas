@@ -156,7 +156,7 @@ impl Record {
     pub fn decode(bytes: &[u8]) -> Result<Record, Refusal> {
         let mut r = Reader { b: bytes };
         if r.u8()? != RECORD_V1 {
-            return Err(malformed("it is not format 1 — upgrade gruntas"));
+            return Err(malformed("it is not format 1. Upgrade gruntas"));
         }
         let workspace = r.text()?;
         let cluster = r.text()?;

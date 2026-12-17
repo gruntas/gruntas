@@ -90,7 +90,7 @@ async fn mcp_tool(name: &str, input: &Value, env: &BridgeEnv<'_>, mcp: &crate::m
     let denied = |s: &str, t: Option<&str>| crate::mcp::denied_by(gate, s, t);
     if name == crate::mcp::SEARCH {
         if gate.mode() == crate::protocol::PermissionMode::Plan {
-            return refuse(format!("{name} was not run: it starts the MCP servers, and plan mode runs no commands — search for MCP tools once the plan is approved"));
+            return refuse(format!("{name} was not run: it starts the MCP servers, and plan mode runs no commands. Search for MCP tools once the plan is approved"));
         }
         let (text, is_error) = mcp.search(input, &denied, &cancel).await;
         return json!({"content": [{"type": "text", "text": text}], "isError": is_error});
@@ -109,7 +109,7 @@ async fn mcp_tool(name: &str, input: &Value, env: &BridgeEnv<'_>, mcp: &crate::m
                 a.iter().position(|k| k == id).map(|i| a.remove(i)).is_some()
             });
             if !said {
-                return refuse(format!("{server}:{tool} was not run: it needs approval ({reason}), and gruntas was not asked: Claude Code let the call through without asking (an allow rule or hook of its own on mcp__gruntas__mcp_call). Add `Mcp({server}:{tool})` to gruntas's allow rules, or drop Claude Code's rule"));
+                return refuse(format!("{server}:{tool} was not run: it needs approval ({reason}), and gruntas was not asked: Claude Code let the call through without asking (an allow rule or hook of its own on mcp__gruntas__mcp_call). Add Mcp({server}:{tool}) to gruntas's allow rules, or drop Claude Code's rule"));
             }
         }
     }
@@ -170,7 +170,7 @@ fn publish<'a>(env: &'a BridgeEnv<'a>, input: &'a Value) -> BoxFuture<'a, (Strin
             _ => match env.gate.verdict(&call) {
                 crate::permissions::Verdict::Allow(_) => Ok(()),
                 crate::permissions::Verdict::Deny(m) => Err(m),
-                crate::permissions::Verdict::Ask { reason, .. } => Err(format!("publish needs approval — {reason} — and it was called where nobody can be asked")),
+                crate::permissions::Verdict::Ask { reason, .. } => Err(format!("publish needs approval ({reason}), and it was called where nobody can be asked")),
             },
         };
         if let Err(why) = judged {
@@ -261,7 +261,7 @@ pub async fn handle(msg: &Value, env: &BridgeEnv<'_>) -> Value {
                 // An unknown tool is answered as a tool error the model can
                 // read, naming the ones there are.
                 None => Ok(json!({
-                    "content": [{"type": "text", "text": format!("gruntas has no tool {name:?} — it offers {}", EXPOSED.iter().map(|t| t.name).collect::<Vec<_>>().join(", "))}],
+                    "content": [{"type": "text", "text": format!("gruntas has no tool {name:?}. It offers {}", EXPOSED.iter().map(|t| t.name).collect::<Vec<_>>().join(", "))}],
                     "isError": true,
                 })),
             }

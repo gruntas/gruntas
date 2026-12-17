@@ -803,7 +803,7 @@ impl HostAnswer {
     /// own fix line. None for an answer that is no refusal.
     pub fn refusal_line(&self, name: &str) -> Option<String> {
         match self {
-            _ if self.needs_updating() => Some(format!("{name}: {NEEDS_UPDATING} — its gruntas does not know this question yet; update gruntas there")),
+            _ if self.needs_updating() => Some(format!("{name}: {NEEDS_UPDATING}. Its gruntas does not know this question yet, so update gruntas there")),
             HostAnswer::Refused { message, .. } => Some(format!("{name}: {message}")),
             _ => None,
         }
@@ -828,7 +828,7 @@ pub fn seal_command(c: &HostCommand, id: &str, me: &DeviceId, to: &DeviceId, key
     let json = serde_json::to_vec(c).map_err(|e| format!("the command does not encode: {e}"))?;
     let sealed = e2e::seal_to_person(keys, current_generation, Label::HostCommand, &binding(id, me, to), &json).map_err(|e| e.0)?;
     if sealed.len() > MAX_SEALED {
-        return Err(format!("the command seals to {} bytes, more than the registry carries ({MAX_SEALED}) — shorten the prompt", sealed.len()));
+        return Err(format!("the command seals to {} bytes, more than the server carries ({MAX_SEALED}). Shorten the prompt", sealed.len()));
     }
     Ok(sealed)
 }
@@ -882,7 +882,7 @@ pub fn admit(typed: serde_json::Value, from: &DeviceId, browser: Option<Browser<
     }
     let browser = browser.is_some();
     if !KNOWN.contains(&kind.as_str()) {
-        return Err(HostAnswer::refused("unknown_command", format!("this host does not know the command {kind:?} — upgrade gruntas on it")));
+        return Err(HostAnswer::refused("unknown_command", format!("this machine does not know the command {kind:?}. Upgrade gruntas on it")));
     }
     let c: HostCommand = match serde_json::from_value(typed) {
         Ok(c) => c,
@@ -891,7 +891,7 @@ pub fn admit(typed: serde_json::Value, from: &DeviceId, browser: Option<Browser<
     if let HostCommand::Start { prompt, .. } = &c
         && prompt.len() > MAX_PROMPT
     {
-        return Err(HostAnswer::refused("prompt_too_long", format!("the prompt is {} bytes, more than this host takes ({MAX_PROMPT}) — send a shorter one", prompt.len())));
+        return Err(HostAnswer::refused("prompt_too_long", format!("the prompt is {} bytes, more than this machine takes ({MAX_PROMPT}). Send a shorter one", prompt.len())));
     }
     // Who the result is for is the device the command is bound to.
     if let HostCommand::Run(RunTask { requested_by, .. }) = &c
@@ -908,7 +908,7 @@ pub fn admit(typed: serde_json::Value, from: &DeviceId, browser: Option<Browser<
     if let HostCommand::Run(RunTask { job, .. }) | HostCommand::Exec(ExecTask { job, .. }) = &c
         && !(session_id_shaped(&job.session) && slug_shaped(&job.transport) && key_shaped(&job.key))
     {
-        return Err(RunRefusal::BadJob.answer("the task's job is not named as a stored job is — send it again from an up-to-date gruntas"));
+        return Err(RunRefusal::BadJob.answer("the task's job is not named as a stored job is. Send it again from an up-to-date gruntas"));
     }
     // Matched against the worktree's paths only, but bounded and printable.
     if let HostCommand::Exec(ExecTask { artifacts, .. }) = &c
@@ -976,7 +976,7 @@ fn god_unfit(c: &HostCommand, browser: bool) -> Option<String> {
         HostCommand::Take { origin: Some(o), .. } => no_role(o),
         HostCommand::AssistantRequest(a) => agent_origin(&a.origin, browser).or_else(|| (a.text.trim().is_empty() || a.text.len() > MAX_STEER_TEXT).then(|| format!("the request is empty or longer than {MAX_STEER_TEXT} bytes"))),
         HostCommand::Wake { mac, subnet } => crate::presence::mac_bytes(mac).is_none().then(|| "the wake command names no hardware address this host takes".into()).or_else(|| crate::presence::subnet_of(subnet).is_none().then(|| "the wake command names no subnet this host takes".into())),
-        HostCommand::Lower { setting, value } => setting.rank(value).is_none().then(|| format!("{:?} is no {} setting — use {}", value.escape_debug().to_string(), setting.name(), setting.values().join(", "))),
+        HostCommand::Lower { setting, value } => setting.rank(value).is_none().then(|| format!("{:?} is no {} setting. Use {}", value.escape_debug().to_string(), setting.name(), setting.values().join(", "))),
         _ => None,
     }
 }

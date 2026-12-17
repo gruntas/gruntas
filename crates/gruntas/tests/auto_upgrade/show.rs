@@ -120,11 +120,11 @@ fn r_aup_17_machines_and_server_status_show_each_machines_auto_upgrade() {
     assert!(m.status("human").lines().any(|l| l.ends_with(" 2099.1.2 staged, restarts when idle")), "{}", m.status("human"));
 
     m.record(|s| s.halt = halt(HaltKind::Paused, "2099.1.3 failed to start twice"));
-    assert!(m.status("human").lines().any(|l| l.ends_with(" paused: 2099.1.3 failed to start twice — gruntas upgrade resumes")), "{}", m.status("human"));
+    assert!(m.status("human").lines().any(|l| l.ends_with(" paused: 2099.1.3 failed to start twice. Resume with gruntas upgrade")), "{}", m.status("human"));
     m.record(|s| s.halt = halt(HaltKind::Blocked, "can't verify 2099.1.4"));
     let v = m.json();
     assert_eq!((v["autoUpgrade"]["state"].as_str(), v["autoUpgrade"]["reason"].as_str()), (Some("blocked"), Some("can't verify 2099.1.4")), "{v}");
-    assert!(m.status("human").lines().any(|l| l.ends_with(" blocked: can't verify 2099.1.4 — reinstall")), "{}", m.status("human"));
+    assert!(m.status("human").lines().any(|l| l.ends_with(" blocked: can't verify 2099.1.4. Reinstall gruntas")), "{}", m.status("human"));
 
     std::fs::write(m.home.join("config.json"), r#"{"autoUpgrade": "off"}"#).unwrap();
     assert_eq!(m.json()["autoUpgrade"], serde_json::json!({ "state": "off" }));

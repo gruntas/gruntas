@@ -206,7 +206,7 @@ fn check(opts: &Options) -> Result<Option<String>, String> {
             }
             None => return Ok(Some(format!("blocked: {why}"))),
         },
-        Err(Held::Paused(why)) => return Ok(Some(format!("paused: {why} — `gruntas upgrade` resumes it"))),
+        Err(Held::Paused(why)) => return Ok(Some(format!("paused: {why}. gruntas upgrade resumes it"))),
         Err(held) => return Ok(Some(format!("not checked: {held:?}"))),
     };
     let releases = seams.source.releases()?;
@@ -304,7 +304,7 @@ fn security_marker(seams: &Seams, version: &str) -> Result<bool, Marker> {
 #[cfg(all(feature = "harness", unix))]
 fn block(dir: &Path, version: &str, why: &str, now: jiff::Timestamp) -> Result<(), String> {
     use gruntas_api::autoupgrade::state::{self, Halt, HaltKind};
-    let reason = format!("release {version} does not verify: {why}. Run `gruntas upgrade` once a newer gruntas can, or reinstall");
+    let reason = format!("release {version} does not verify: {why}. Run gruntas upgrade once a newer gruntas can, or reinstall");
     state::modify(dir, |s| {
         s.halt = Some(Halt { kind: HaltKind::Blocked, reason, at: now.to_string(), version: Some(version.into()), ..Halt::default() });
         ((), true)

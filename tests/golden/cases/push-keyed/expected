@@ -72,7 +72,7 @@ stdout:
     {
       "action": "share",
       "cmd": "http://<registry>/a/<art_1>",
-      "description": "hand this link on — it is public and needs no key to read"
+      "description": "hand this link on. It is public and needs no key to read"
     }
   ]
 }
@@ -152,7 +152,7 @@ stdout:
     {
       "action": "share",
       "cmd": "http://<registry>/a/<art_2>",
-      "description": "hand this link to a workspace member — it opens the card after they sign in to the app, and reads as not found to everyone else. The image embeds anywhere: its byte URL is the capability, so paste the markdown form outside the workspace only when the picture itself is meant to be seen"
+      "description": "hand this link to a workspace member. It opens the card after they sign in to the app, and reads as not found to everyone else. The image embeds anywhere: its byte URL is the capability, so paste the markdown form outside the workspace only when the picture itself is meant to be seen"
     }
   ]
 }
@@ -256,7 +256,7 @@ stdout:
     {
       "action": "share",
       "cmd": "http://<registry>/a/<art_3>",
-      "description": "hand this link on — it is public and needs no key to read"
+      "description": "hand this link on. It is public and needs no key to read"
     }
   ]
 }
@@ -380,7 +380,7 @@ stdout:
     {
       "action": "share",
       "cmd": "http://<registry>/a/<art_4>",
-      "description": "hand this link on — it is public and needs no key to read"
+      "description": "hand this link on. It is public and needs no key to read"
     }
   ]
 }

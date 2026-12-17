@@ -557,7 +557,7 @@ impl Desk {
         // Kept and sent in order, through a registry that is down too.
         let say = |text: &str| {
             let parts = chat::split(text);
-            for part in if parts.is_empty() { vec!["—".to_string()] } else { parts } {
+            for part in if parts.is_empty() { vec!["(empty)".to_string()] } else { parts } {
                 let label = Label { machine: name.clone(), project: None, session: None, kind: "Gruntas".into() };
                 let _ = super::follow::say(&self.dir, ChatSend::Message { id: uuid(), label: Some(label), text: part, buttons: Vec::new(), item: None, ring: None }, now);
             }

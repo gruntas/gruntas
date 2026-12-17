@@ -4,9 +4,9 @@ stderr:
   "ok": false,
   "error": {
     "error": "file_unreadable",
-    "fix": "cannot read `missing.txt` — paths resolve from the current directory",
+    "fix": "cannot read missing.txt. Paths resolve from the current directory",
     "fix_command": null,
-    "message": "Cannot read `missing.txt` — paths resolve from the current directory",
+    "message": "Cannot read missing.txt. Paths resolve from the current directory",
     "question": null,
     "retryable": false
   }
@@ -19,9 +19,9 @@ stderr:
   "ok": false,
   "error": {
     "error": "empty_file",
-    "fix": "`empty.txt` is empty — there is nothing to upload",
+    "fix": "empty.txt is empty, so there is nothing to upload",
     "fix_command": null,
-    "message": "`empty.txt` is empty — there is nothing to upload",
+    "message": "Empty.txt is empty, so there is nothing to upload",
     "question": null,
     "retryable": false
   }
@@ -34,9 +34,9 @@ stderr:
   "ok": false,
   "error": {
     "error": "file_unreadable",
-    "fix": "cannot read `dir` — paths resolve from the current directory",
+    "fix": "cannot read dir. Paths resolve from the current directory",
     "fix_command": null,
-    "message": "Cannot read `dir` — paths resolve from the current directory",
+    "message": "Cannot read dir. Paths resolve from the current directory",
     "question": null,
     "retryable": false
   }
@@ -49,9 +49,10 @@ stderr:
   "ok": false,
   "error": {
     "error": "no_file",
-    "fix": "pass at least one path: `gruntas push screenshot.png`",
+    "fix": "gruntas push <file>",
     "fix_command": null,
-    "message": "Pass at least one path: `gruntas push screenshot.png`",
+    "hint": "Like this",
+    "message": "Pass at least one path",
     "question": null,
     "retryable": false
   }

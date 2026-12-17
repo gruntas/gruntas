@@ -68,7 +68,7 @@ pub struct Notice {
 impl Notice {
     /// The line a notification shows.
     pub fn line(&self) -> String {
-        format!("{} ({}) wants to join — code {}", self.name, self.os, self.code)
+        format!("{} ({}) wants to join · code {}", self.name, self.os, self.code)
     }
 }
 
@@ -89,7 +89,7 @@ pub struct TeammateNotice {
 impl TeammateNotice {
     /// The line a notification shows.
     pub fn line(&self) -> String {
-        format!("{} ({}) wants to join {} — tell them: {}", self.name, self.email, self.workspace, self.code)
+        format!("{} ({}) wants to join {}. Tell them: {}", self.name, self.email, self.workspace, self.code)
     }
 }
 

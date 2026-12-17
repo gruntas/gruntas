@@ -591,10 +591,10 @@ pub fn apply(root: &Path, key: &str, to: Option<&Path>) -> Result<(Listed, super
         Claim::Free(held) => held,
     };
     if found.missing {
-        return Err(Refusal::Failed(Error::Failed(format!("{} is gone, so there is nothing to apply — its branch {} holds its commits", found.path.display(), found.own_branch()))));
+        return Err(Refusal::Failed(Error::Failed(format!("{} is gone, so there is nothing to apply. Its branch {} holds its commits", found.path.display(), found.own_branch()))));
     }
     let Some(wt) = found.worktree() else {
-        return Err(Refusal::Failed(Error::Failed(format!("gruntas has no record of the commit {} was made from, so it cannot tell its changes — merge its branch {} instead", found.path.display(), found.own_branch()))));
+        return Err(Refusal::Failed(Error::Failed(format!("gruntas has no record of the commit {} was made from, so it cannot tell its changes. Merge its branch {} instead", found.path.display(), found.own_branch()))));
     };
     let to = to.map_or_else(|| found.main.clone(), Path::to_path_buf);
     // A person's own command: fenced files are theirs to apply.
@@ -669,7 +669,7 @@ fn snapshot(l: &Listed, dir: &Path) -> Result<String, Error> {
     // looked into (git would run in the submodule's own repository): a
     // forced removal takes it as it is.
     if has_submodules(&l.path) && !super::in_apart(&l.path) && !submodule_changes(&l.path, "", 0)?.is_empty() {
-        return Err(Error::Failed(format!("{} has changes inside its submodules, which a snapshot cannot hold — commit them there first; nothing was removed", l.path.display())));
+        return Err(Error::Failed(format!("{} has changes inside its submodules, which a snapshot cannot hold. Nothing was removed. Commit them there first", l.path.display())));
     }
     let index = Scratch(std::path::absolute(dir.join(format!(".index-{}", random_hex()))).map_err(|e| Error::Failed(format!("the snapshot's index: {e}")))?);
     // A teammate's worktree's files are read sealed (`super::sealed`).
@@ -773,7 +773,7 @@ fn prune_repo(repo: &Repo, now: SystemTime, done: &mut Pruned) -> Result<(), Err
         match unchanged(repo, common, &hex, &path) {
             Ok(true) => {}
             Ok(false) => {
-                done.failures.push(format!("{}: its files differ from its branch {BRANCH_PREFIX}{hex}, so it was left in place — copy out what you need, then delete it", path.display()));
+                done.failures.push(format!("{}: its files differ from its branch {BRANCH_PREFIX}{hex}, so it was left in place. Copy out what you need, then delete it", path.display()));
                 continue;
             }
             Err(e) => {

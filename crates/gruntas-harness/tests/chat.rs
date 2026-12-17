@@ -428,7 +428,7 @@ fn tc03_a_machine_at_remote_off_refuses_the_tap_naming_the_command() {
     };
     assert_eq!(
         text,
-        "studio doesn't take this from your phone. On studio, run `gruntas remote answer`."
+        "studio doesn't take this from your phone. On studio, run gruntas remote answer."
     );
     assert_eq!(decision(&dir, D1).state, DecisionState::Open);
 }
@@ -450,10 +450,10 @@ fn tc03_a_digest_has_one_button_per_folded_item_that_sends_it_in_full() {
     let (a, b) = (line(&one[0]), line(&two[0]));
     assert_eq!(
         a,
-        "studio · storefront · Decision — **Which payment provider?**"
+        "studio · storefront · Decision · **Which payment provider?**"
     );
     assert!(
-        b.starts_with("studio · storefront · Decision — **Which payment provider?**"),
+        b.starts_with("studio · storefront · Decision · **Which payment provider?**"),
         "{b}"
     );
     let ChatSend::Message { text, .. } = &one[0] else {
@@ -1174,7 +1174,7 @@ mod tc04 {
         assert_eq!(said.len(), 2);
         assert_eq!(
             said[0].1,
-            "studio doesn't take this from your phone. On studio, run `gruntas remote steer`."
+            "studio doesn't take this from your phone. On studio, run gruntas remote steer."
         );
         assert!(
             !daemon.join(follow::FILE).exists() || pending(&daemon).as_array().unwrap().is_empty()
@@ -1341,7 +1341,7 @@ mod tc05 {
         r.text(3, 12, "hello");
         desk(&d, 20, 1000).pass(&r, &m, now());
         assert!(m.asked.lock().unwrap().is_empty());
-        assert_eq!(r.seen(), ["Gruntas: studio doesn't take this from your phone. On studio, run `gruntas remote steer`."]);
+        assert_eq!(r.seen(), ["Gruntas: studio doesn't take this from your phone. On studio, run gruntas remote steer."]);
     }
 
     /// In a build that unwinds (tests, dev builds), a run that panics is a
@@ -1747,7 +1747,7 @@ mod tc06 {
         let e = call(&w, sessions.clone(), Vec::new(), &ledger, tool::MESSAGE, tell("search")).await.unwrap_err();
         assert!(e.contains("desk refused") && e.contains("not one the assistant reaches"), "{e}");
         let e = call(&w, sessions, Vec::new(), &ledger, tool::MESSAGE, tell("invoices")).await.unwrap_err();
-        assert!(e.contains("studio doesn't take this from your phone. On studio, run `gruntas remote steer`."), "{e}");
+        assert!(e.contains("studio doesn't take this from your phone. On studio, run gruntas remote steer."), "{e}");
         assert!(w.machines.iter().all(|m| m.steers.lock().unwrap().is_empty()), "none delivered");
         assert!(entries(&ledger).iter().all(|e| e.outcome == "refused"));
     }
@@ -2021,7 +2021,7 @@ fn tc08_a_stop_interrupts_the_session_or_is_refused_in_words() {
     let outbox = |dir: &std::path::Path| std::fs::read_to_string(dir.join(gruntas_harness::sync::follow::FILE)).unwrap_or_default();
     assert_eq!(interrupt(&dir, "studio", Remote::Off, &stop, &deliver, jiff::Timestamp::now()), Handled::Done);
     assert!(delivered.borrow().is_empty(), "nothing delivered at remote off");
-    assert!(outbox(&dir).contains("On studio, run `gruntas remote steer`."), "{}", outbox(&dir));
+    assert!(outbox(&dir).contains("On studio, run gruntas remote steer."), "{}", outbox(&dir));
     assert_eq!(interrupt(&dir, "studio", Remote::Steer, &stop, &deliver, jiff::Timestamp::now()), Handled::Done);
     let delivered = delivered.borrow();
     let [(session, Steer::Interrupt { origin, .. })] = delivered.as_slice() else { panic!("{delivered:?}") };

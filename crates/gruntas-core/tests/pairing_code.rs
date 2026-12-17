@@ -66,7 +66,7 @@ fn ob10_the_vector_opens_to_its_notice_and_only_before_its_expiry() {
     let chain = chain_with_opener(Kind::Device);
     let got = open(&record, &receiver(), &chain, TIME).unwrap();
     assert_eq!(got, notice());
-    assert_eq!(got.line(), "studio (Linux) wants to join — code K7QF-9M3X");
+    assert_eq!(got.line(), "studio (Linux) wants to join · code K7QF-9M3X");
     assert!(open(&record, &receiver(), &chain, EXPIRES).is_err(), "refused at its expiry");
     assert!(open(&record, &receiver(), &chain, EXPIRES + 60).is_err(), "and after it");
     assert!(open(&record, &receiver(), &chain, EXPIRES - 16 * 60).is_err(), "an expiry further off than a pairing lives");
@@ -127,7 +127,7 @@ fn a_teammates_vector_opens_to_its_notice_under_the_same_checks() {
     let got = open_relayed(&record, &receiver(), &chain, TIME).unwrap();
     assert_eq!(got, Relayed::Teammate(teammate()));
     assert_eq!(got.pairing(), "inv_0123456789abcdef");
-    assert_eq!(got.line(), "Dana (dana@acme.com) wants to join Acme — tell them: K7QF-9M3X");
+    assert_eq!(got.line(), "Dana (dana@acme.com) wants to join Acme. Tell them: K7QF-9M3X");
     assert!(open_relayed(&record, &receiver(), &chain, EXPIRES).is_err(), "refused at its expiry");
     assert!(open_relayed(&record, &DeviceKey::generate(), &chain, TIME).is_err(), "only for its recipient");
     assert!(open_relayed(&record, &receiver(), &chain_with_opener(Kind::Browser), TIME).is_err(), "signed by a machine only");

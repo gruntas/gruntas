@@ -45,7 +45,7 @@ impl Platform {
 pub fn path(platform: Platform, env: &dyn Fn(&str) -> String) -> Result<PathBuf, String> {
     let home = env("HOME");
     if home.is_empty() || !Path::new(&home).is_absolute() {
-        return Err("there is no home directory to install the service in — set HOME".into());
+        return Err("there is no home directory to install the service in. Set HOME".into());
     }
     Ok(match platform {
         Platform::Systemd => {
@@ -98,7 +98,7 @@ pub fn render(platform: Platform, exe: &Path, log: &Path, env: &dyn Fn(&str) -> 
 }
 
 /// What the unit's first line says when it was installed with `--login`.
-const LOGIN_MARK: &str = "`gruntas server install --login`";
+const LOGIN_MARK: &str = "gruntas server install --login";
 
 /// Whether a service file was installed to start at login only.
 pub fn for_login(text: &str) -> bool {
@@ -143,10 +143,10 @@ fn quote(s: &str) -> String {
 /// the line as the path, so only its `%` is doubled.
 fn systemd(exe: &Path, log: &Path, env: &dyn Fn(&str) -> String, login: bool) -> String {
     let vars: String = environment(env).iter().map(|(k, v)| format!("Environment={}\n", quote(&format!("{k}={v}")))).collect();
-    let written = if login { format!("# Written by {LOGIN_MARK}: it starts at login") } else { "# Written by `gruntas server install`: it starts at boot, with linger".to_string() };
+    let written = if login { format!("# Written by {LOGIN_MARK}: it starts at login") } else { "# Written by gruntas server install: it starts at boot, with linger".to_string() };
     let log = log.display().to_string().replace('%', "%%");
     format!(
-        "{written}. `gruntas server uninstall` removes it.\n\
+        "{written}. gruntas server uninstall removes it.\n\
          [Unit]\n\
          Description=gruntas server: agent sessions that outlive the terminal\n\
          \n\
@@ -175,7 +175,7 @@ fn launchd(exe: &Path, log: &Path, env: &dyn Fn(&str) -> String) -> String {
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
          <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
-         <!-- Written by `gruntas server install`: it starts at login. `gruntas server uninstall` removes it. -->\n\
+         <!-- Written by gruntas server install: it starts at login. gruntas server uninstall removes it. -->\n\
          <plist version=\"1.0\">\n\
          <dict>\n\
          \t<key>Label</key>\n\
@@ -699,12 +699,13 @@ mod tests {
     #[test]
     fn r_srv_3_the_unit_with_linger_and_with_login() {
         let boot = render(Platform::Systemd, Path::new("/usr/bin/gruntas"), Path::new("/srv/gruntas 100%/host.log"), &env, false);
-        assert!(boot.starts_with("# Written by `gruntas server install`: it starts at boot, with linger. `gruntas server uninstall` removes it.\n[Unit]\n"), "{boot}");
+        assert!(boot.starts_with("# Written by gruntas server install: it starts at boot, with linger. gruntas server uninstall removes it.\n[Unit]\n"), "{boot}");
         assert!(boot.contains("\nStandardOutput=append:/srv/gruntas 100%%/host.log\nStandardError=append:/srv/gruntas 100%%/host.log\n"), "{boot}");
         assert!(!for_login(&boot));
         let login = render(Platform::Systemd, Path::new("/usr/bin/gruntas"), Path::new("/srv/gruntas 100%/host.log"), &env, true);
-        assert!(login.starts_with("# Written by `gruntas server install --login`: it starts at login. `gruntas server uninstall` removes it.\n[Unit]\n"), "{login}");
+        assert!(login.starts_with("# Written by gruntas server install --login: it starts at login. gruntas server uninstall removes it.\n[Unit]\n"), "{login}");
         assert!(for_login(&login));
+        assert!(for_login("# Written by `gruntas server install --login`: it starts at login"), "a unit an older gruntas wrote");
         // The rest is the same unit: what differs is linger, not the file.
         assert_eq!(boot.lines().skip(1).collect::<Vec<_>>(), login.lines().skip(1).collect::<Vec<_>>());
     }
@@ -714,7 +715,7 @@ mod tests {
         let file = path(Platform::Launchd, &env).unwrap();
         assert_eq!(file, Path::new("/home/ada/Library/LaunchAgents/com.gruntas.host.plist"));
         let plist = render(Platform::Launchd, Path::new("/opt/k&k/gruntas"), Path::new("/home/ada/.gruntas/host.log"), &env, false);
-        assert!(plist.contains("\n<!-- Written by `gruntas server install`: it starts at login. `gruntas server uninstall` removes it. -->\n"), "{plist}");
+        assert!(plist.contains("\n<!-- Written by gruntas server install: it starts at login. gruntas server uninstall removes it. -->\n"), "{plist}");
         assert!(plist.contains("<string>com.gruntas.host</string>"), "{plist}");
         assert!(plist.contains("<string>/opt/k&amp;k/gruntas</string>\n\t\t<string>server</string>\n\t\t<string>run</string>"), "{plist}");
         assert!(plist.contains("<key>GRUNTAS_HOST_IDLE</key>\n\t\t<string>0</string>"), "{plist}");

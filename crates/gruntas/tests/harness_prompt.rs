@@ -116,7 +116,7 @@ fn p_flags_are_refused_elsewhere_and_bad_values_are_named() {
     let b = Sandbox::new("flags");
     let out = b.gruntas(&["sessions", "--model", "x"]);
     assert_eq!(out.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("only a flag of `gruntas -p`"));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("only a flag of gruntas -p"));
     let out = b.gruntas(&["-p", "hi", "--permission-mode", "yolo"]);
     assert!(String::from_utf8_lossy(&out.stderr).contains("bypassPermissions"));
     let out = b.gruntas(&["-p", "hi", "--output-format", "xml"]);
@@ -424,7 +424,7 @@ fn r_roll_11_gruntas_p_shows_an_early_offer_in_json_and_hints_on_stderr() {
     let v: Value = serde_json::from_str(&stdout).unwrap_or_else(|e| panic!("{e}: {stdout}{err}"));
     assert_eq!((v["switchOffer"]["early"].as_bool(), v["switchOffer"]["to"]["instance"].as_str()), (Some(true), Some("claude:b")), "{stdout}");
     let id = v["sessionId"].as_str().unwrap();
-    assert!(err.contains("continue on claude:b/haiku (80% left as of ") && err.contains(&format!("with `gruntas -p --resume {id} --model claude:b/haiku`")), "{err}");
+    assert!(err.contains("Continue on claude:b/haiku (80% left as of ") && err.contains(&format!("with gruntas -p --resume {id} --model claude:b/haiku")), "{err}");
     // Off: no offer, no hint.
     let out = b.gruntas(&["-p", "hi", "--model", "claude:a/haiku", "--trust", "--output-format", "json", "--rollover", "off"]);
     let v: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stderr)));
@@ -453,7 +453,7 @@ fn r_roll_5_gruntas_p_resolves_rollover_per_session_repo_and_global() {
         let v: Value = serde_json::from_str(&stdout).unwrap_or_else(|e| panic!("{e}: {stdout}{err}"));
         assert_eq!(v["error"]["code"].as_str(), Some("rate_limited"), "{stdout}");
         let offer = !v["switchOffer"].is_null();
-        assert_eq!(offer, v["error"]["message"].as_str().unwrap_or_default().contains("continue on"), "the hint and the offer go together: {stdout}");
+        assert_eq!(offer, v["error"]["message"].as_str().unwrap_or_default().contains("Continue on"), "the hint and the offer go together: {stdout}");
         (offer, v["sessionId"].as_str().unwrap_or_default().to_string())
     };
 

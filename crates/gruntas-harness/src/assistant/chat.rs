@@ -197,7 +197,7 @@ impl Gated<'_> {
             return Ok(());
         }
         let on = self.me.last().map_or("this machine", String::as_str);
-        Err(format!("{what} is read from the chat only on a machine at `remote full`, and {on} is at `remote {}`: on {on}, run `gruntas remote full`", self.remote.name()))
+        Err(format!("{what} is read from the chat only on a machine at remote full, and {on} is at remote {}. On {on}, run gruntas remote full", self.remote.name()))
     }
 }
 
@@ -215,7 +215,7 @@ impl Tools for Gated<'_> {
                     let s = |k: &str| arguments.get(k).and_then(Value::as_str);
                     let (Some(machine), Some(session)) = (s("machine"), s("session")) else { return Err(format!("{} takes machine, session and page", tool::TRANSCRIPT)) };
                     if !self.me.iter().any(|m| m.eq_ignore_ascii_case(machine)) {
-                        return Err(format!("A transcript is read from the chat only on a machine at `remote full`, and only this machine's level is known here: ask on {}, or at a terminal", clean(machine)));
+                        return Err(format!("A transcript is read from the chat only on a machine at remote full, and only this machine's level is known here: ask on {}, or at a terminal", clean(machine)));
                     }
                     self.full("A transcript")?;
                     (self.read)(session, s("page"))
@@ -366,7 +366,7 @@ impl<'a> Acts<'a> {
         let name = self.name(machine);
         match (self.ask)(machine, command) {
             // A machine before this build knows no act on the chat's word (D22).
-            Ok(HostAnswer::Refused { code, message }) if code == "bad_command" && older(&message) => Err(format!("{name} runs an older gruntas. Run `gruntas upgrade` there to act on it from the chat.")),
+            Ok(HostAnswer::Refused { code, message }) if code == "bad_command" && older(&message) => Err(format!("{name} runs an older gruntas. To act on it from the chat, run there: gruntas upgrade")),
             Ok(HostAnswer::Refused { message, .. }) => Err(format!("{name} refused: {}", clean(&message))),
             Ok(a) => Ok(a),
             Err((code, message)) if code == "host_silent" => Err(format!("{name} didn't answer in time: it may still do it once it reads the request, and won't do it twice for this chat message. ({})", clean(&message))),
@@ -585,7 +585,7 @@ mod tests {
             assert_eq!(g.call(tool::STATUS, &json!({})).await.unwrap()["machines"][0]["name"], "studio");
             assert_eq!(g.call(tool::DECISIONS, &json!({})).await.unwrap()["inner"], tool::DECISIONS);
             let e = g.call(tool::TRANSCRIPT, &t).await.unwrap_err();
-            assert!(e.contains("`remote full`") && e.contains("gruntas remote full") && e.contains(remote.name()), "{e}");
+            assert!(e.contains("at remote full") && e.contains("gruntas remote full") && e.contains(remote.name()), "{e}");
             assert!(g.call(tool::LEDGER, &json!({})).await.unwrap_err().contains("gruntas remote full"));
         }
         let g = gated(Remote::Full, &read);

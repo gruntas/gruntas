@@ -123,7 +123,7 @@ fn r_inst_2_two_claude_accounts_sign_in_through_claudes_own_flow_and_each_runs_a
         assert_eq!((row(n)["state"].as_str(), row(n)["source"].as_str()), (Some("ready"), Some(format!("Claude Code's own login in {} (signed in with a Claude max subscription)", dir.display()).as_str())));
     }
     assert_eq!(row("claude")["state"], "not_signed_in", "the default account, in the sandbox's ~/.claude, has no login");
-    assert_eq!(row("claude")["fix"], "sign in with `gruntas connect anthropic --method subscription`, which runs Claude's own login");
+    assert_eq!(row("claude")["fix"], "sign in with Claude's own login: gruntas connect anthropic --method subscription");
 
     // Each account runs a session, in its own config directory.
     for name in ["personal", "work"] {
@@ -257,7 +257,7 @@ fn r_back_6_headless_refuses_an_untrusted_repository_before_claude_is_spawned() 
     assert!(!b.root.join("home/.gruntas/trusted.json").exists(), "--trust is not remembered");
     // A repository trusted before (a yes at the prompt) needs no flag, and
     // covers its subdirectories.
-    assert!(err.contains("`gruntas trust`"), "the refusal names the fix: {err}");
+    assert!(err.contains("run gruntas trust there"), "the refusal names the fix: {err}");
     let granted = b.json(&["trust", "--json"], &[]);
     assert_eq!(granted["data"]["trusted"], true, "{granted}");
     std::fs::create_dir_all(b.root.join("repo/src")).unwrap();
@@ -279,7 +279,7 @@ fn r_back_6_headless_refuses_an_untrusted_repository_before_claude_is_spawned() 
     assert_eq!(out.status.code(), Some(4), "{}", String::from_utf8_lossy(&out.stderr));
     // The native engine runs nothing of the repository's and never asks.
     let out = b.gruntas(&["sessions", "--trust"], &[]);
-    assert!(String::from_utf8_lossy(&out.stderr).contains("only a flag of `gruntas -p`"));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("only a flag of gruntas -p"));
 }
 
 #[test]

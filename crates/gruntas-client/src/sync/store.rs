@@ -392,8 +392,8 @@ pub fn open_session_key(s: &gruntas_api::sync::SyncSession, id: &str, keys: &Use
     let raw = crate::sync::uuid(id);
     let wrapped = e2e::unhex(&s.wrapped_key).ok_or("the session's wrapped key is not hex")?;
     let seal = if s.seal.is_empty() { session_record::SEAL_USER } else { s.seal.as_str() };
-    let signer = e2e::DeviceId::parse(&s.signer).ok_or_else(|| format!("the registry's record of session {id} names no signer — refused, since anyone could have made it"))?;
-    let signature = e2e::unhex(&s.record_signature).ok_or_else(|| format!("the registry's record of session {id} carries no signature — refused"))?;
+    let signer = e2e::DeviceId::parse(&s.signer).ok_or_else(|| format!("the server's record of session {id} names no signer. Refused, since anyone could have made it"))?;
+    let signature = e2e::unhex(&s.record_signature).ok_or_else(|| format!("the server's record of session {id} carries no signature. Refused"))?;
     session_record::verify(&raw, &wrapped, seal, signer, &signature, chain, from).map_err(|e| e.to_string())?;
     e2e::unwrap_session_keys(&wrapped, &raw, keys).map_err(|e| e.to_string())
 }

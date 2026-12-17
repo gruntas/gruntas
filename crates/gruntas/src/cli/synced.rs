@@ -1500,8 +1500,8 @@ mod tests {
         };
         let due = "2026-12-17T03:00:00Z".parse::<jiff::Timestamp>().unwrap().as_millisecond();
         assert_eq!(says(&mut a, AutoUpgrade { state: UpgradeState::On, staged: Some("2026.12.16".into()), restart_due_ms: Some(due), ..AutoUpgrade::default() }), "auto-upgrade: 2026.12.16 staged, restarts tonight");
-        assert_eq!(says(&mut a, AutoUpgrade { state: UpgradeState::Paused, reason: Some("2026.12.17 failed to start twice".into()), ..AutoUpgrade::default() }), "auto-upgrade: paused: 2026.12.17 failed to start twice — gruntas upgrade resumes");
-        assert_eq!(says(&mut a, AutoUpgrade { state: UpgradeState::Blocked, reason: Some("can't verify 2026.12.18".into()), ..AutoUpgrade::default() }), "auto-upgrade: blocked: can't verify 2026.12.18 — reinstall");
+        assert_eq!(says(&mut a, AutoUpgrade { state: UpgradeState::Paused, reason: Some("2026.12.17 failed to start twice".into()), ..AutoUpgrade::default() }), "auto-upgrade: paused: 2026.12.17 failed to start twice. Resume with gruntas upgrade");
+        assert_eq!(says(&mut a, AutoUpgrade { state: UpgradeState::Blocked, reason: Some("can't verify 2026.12.18".into()), ..AutoUpgrade::default() }), "auto-upgrade: blocked: can't verify 2026.12.18. Reinstall gruntas");
         assert_eq!(says(&mut a, AutoUpgrade { state: UpgradeState::Off, ..AutoUpgrade::default() }), "auto-upgrade: off");
         assert_eq!(says(&mut a, AutoUpgrade { state: UpgradeState::Unsupported, reason: Some("installed by npm".into()), ..AutoUpgrade::default() }), "auto-upgrade: unsupported: installed by npm");
     }

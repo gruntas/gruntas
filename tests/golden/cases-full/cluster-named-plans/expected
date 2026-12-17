@@ -4,9 +4,9 @@ stderr:
   "ok": false,
   "error": {
     "error": "named_clusters_need_business",
-    "fix": "Named clusters are on Business — default works now: --on cluster:default",
+    "fix": "Named clusters are on Business. The default one works now: --on cluster:default",
     "fix_command": null,
-    "message": "Named clusters are on Business — default works now: --on cluster:default",
+    "message": "Named clusters are on Business. The default one works now: --on cluster:default",
     "question": null,
     "retryable": false
   }
@@ -15,16 +15,16 @@ exit: 1
 
 $ gruntas cluster create design --format human
 stderr:
-✗ Named clusters are on Business — default works now: --on cluster:default
+✗ Named clusters are on Business. The default one works now: --on cluster:default
 exit: 1
 
 $ gruntas cluster add-person design dana --format human
 stderr:
-✗ Named clusters are on Business — default works now: --on cluster:default
+✗ Named clusters are on Business. The default one works now: --on cluster:default
 exit: 1
 
 $ gruntas cluster remove-person design dana --format human
 stderr:
-✗ Named clusters are on Business — default works now: --on cluster:default
+✗ Named clusters are on Business. The default one works now: --on cluster:default
 exit: 1
 

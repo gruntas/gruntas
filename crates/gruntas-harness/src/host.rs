@@ -702,7 +702,7 @@ impl Host {
                 };
                 let engine = shared.backends.lock().unwrap_or_else(|e| e.into_inner()).get(&task.parent).map(|b| b.engine.clone());
                 let Some(engine) = engine else {
-                    return Err(EngineError::new("not_stoppable", format!("session {session_id} is an agent of a backend that is no longer running — interrupt the session that started it")));
+                    return Err(EngineError::new("not_stoppable", format!("session {session_id} is an agent of a backend that is no longer running. Interrupt the session that started it")));
                 };
                 engine.stop_task(&task.task_id).await.map(|()| None)
             }
@@ -720,11 +720,11 @@ impl Host {
                 let decoded = images::decode(&images)?;
                 let steers = shared.running.lock().unwrap_or_else(|e| e.into_inner()).get(&session_id).map(|r| (r.backend_child.is_some(), r.steers.clone()));
                 if let Some((true, _)) = steers {
-                    return Err(EngineError::new("not_steerable", format!("session {session_id} is an agent its session's backend runs, and takes nothing from gruntas while it runs — steer the session that started it")));
+                    return Err(EngineError::new("not_steerable", format!("session {session_id} is an agent its session's backend runs, and takes nothing from gruntas while it runs. Steer the session that started it")));
                 }
                 let steers = steers.map(|(_, s)| s);
                 let Some(steers) = steers else {
-                    return Err(EngineError::new("no_running_turn", format!("session {session_id} has no turn running to steer — send it as a prompt instead")));
+                    return Err(EngineError::new("no_running_turn", format!("session {session_id} has no turn running to steer. Send it as a prompt instead")));
                 };
                 // Kept before it is queued, so the turn that reads it finds
                 // its files; off the runtime's thread, as the log is.
@@ -736,7 +736,7 @@ impl Host {
                 match Some(&steers) {
                     Some(r) if r.push(Steer { text, images, origin }).is_ok() => Ok(None),
                     // The turn has taken its last input and is ending.
-                    Some(_) => Err(EngineError::new("turn_ending", format!("the turn in session {session_id} is finishing and reads no more input — send it as the next prompt"))),
+                    Some(_) => Err(EngineError::new("turn_ending", format!("the turn in session {session_id} is finishing and reads no more input. Send it as the next prompt"))),
                     _ => unreachable!("the turn's queue was found"),
                 }
             }
@@ -957,7 +957,7 @@ impl Shared {
     async fn unprompted(self: &Arc<Self>, session_id: &str, limits: BudgetLimits, out: &mpsc::Sender<StreamLine>, announce: bool) -> Result<RunResult, EngineError> {
         let waiting = self.backends.lock().unwrap_or_else(|e| e.into_inner()).get(session_id).and_then(|b| b.engine.pending().map(|r| (b.instance.clone(), r)));
         let Some((instance, pending)) = waiting else {
-            return Err(EngineError::new("nothing_pending", format!("session {session_id} has no turn its backend began by itself waiting — send a prompt instead")));
+            return Err(EngineError::new("nothing_pending", format!("session {session_id} has no turn its backend began by itself waiting. Send a prompt instead")));
         };
         let mut plan = self.settle(Some(session_id), (crate::claude::unprompted(&pending.reason), Vec::new()), None, PermissionMode::Default, None, None, None, limits, &Begin::default(), out, &[], None, Some((&instance, pending.mode))).await?;
         plan.announce = announce;
@@ -1042,7 +1042,7 @@ impl Shared {
     /// the session is on, named in the refusal's words.
     async fn check_model(&self, model: &ModelRef, cwd: &std::path::Path, stays: Option<&ModelRef>) -> Result<(), EngineError> {
         let staying = |e: EngineError| match stays.filter(|s| *s != model) {
-            Some(s) => EngineError { message: format!("{} — the session stays on {s}", e.message), ..e },
+            Some(s) => EngineError { message: format!("{}. The session stays on {s}", e.message.trim_end_matches('.')), ..e },
             None => e,
         };
         let registry = self.registry();
@@ -1105,7 +1105,7 @@ impl Shared {
             readiness::route(&me.registry(), asked.as_ref(), current.as_ref(), &cfg.credentials, &probe, &*cfg.agents.models)
         })
         .await
-        .unwrap_or_else(|_| Err(EngineError::new("none_ready", "choosing an instance for the model failed — name one as <instance>/<model>")))
+        .unwrap_or_else(|_| Err(EngineError::new("none_ready", "choosing an account for the model failed. Name one as <account>/<model>")))
     }
 
     /// Where a vendor is asked outside any repository: gruntas's own `0700`
@@ -1138,7 +1138,7 @@ impl Shared {
         // A subagent runs one turn, on the model its definition (or
         // `subagents.model`) chose: there is no next turn to switch.
         if let Some(parent) = &past.parent {
-            return Err(EngineError::new("subagent_session", format!("session {id} is a subagent of {parent}, and runs on the model it was started on — switch {parent}, whose next turn and subagents follow it")));
+            return Err(EngineError::new("subagent_session", format!("session {id} is a subagent of {parent}, and runs on the model it was started on. Switch {parent}, whose next turn and subagents follow it")));
         }
         self.check_model(&model, past.cwd.as_deref().unwrap_or(&self.cfg.cwd), past.model.as_ref()).await?;
         {
@@ -1312,7 +1312,7 @@ impl Shared {
         let started = Instant::now();
         self.evict_idle().await;
         if text.trim().is_empty() {
-            return Err(EngineError::new("empty_prompt", "the prompt is empty — pass it as an argument, or on stdin"));
+            return Err(EngineError::new("empty_prompt", "the prompt is empty. Pass it as an argument, or on stdin"));
         }
         // The turn is this host's from before its log is opened until it
         // lets go, so a `switchModel` in between is kept for it rather than
@@ -1350,7 +1350,7 @@ impl Shared {
             },
         };
         let staying = |e: EngineError| match past.model.as_ref().filter(|p| **p != model) {
-            Some(p) => EngineError { message: format!("{} — the session stays on {p}", e.message), ..e },
+            Some(p) => EngineError { message: format!("{}. The session stays on {p}", e.message.trim_end_matches('.')), ..e },
             None => e,
         };
         // Read with its generation at one moment: a connection finishing
@@ -1362,7 +1362,7 @@ impl Shared {
         // Refused while there is no session yet; a model the catalog does
         // not know is sent them, and its provider has the last word.
         if !images.is_empty() && info.as_ref().and_then(|i| i.images) == Some(false) {
-            return Err(staying(EngineError::new("model_reads_no_images", format!("{model} does not read images — switch to one that does, or remove them"))));
+            return Err(staying(EngineError::new("model_reads_no_images", format!("{model} does not read images. Switch to one that does, or remove them"))));
         }
         let family = info.as_ref().and_then(|i| i.family.clone());
         let (preset, _) = toolset::choose(toolset, registry.toolset.as_deref(), family.as_deref(), &model.model).map_err(|e| EngineError::new("bad_toolset", e))?;
@@ -1408,12 +1408,12 @@ impl Shared {
         // The rules, instructions, skills and hooks for where the session
         // runs. A settings file that does not parse refuses the prompt: a
         // deny rule it held would otherwise silently stop holding.
-        let mut policy = permissions::Policy::load(&self.cfg.permissions, &cwd).map_err(|e| EngineError::new("bad_settings", format!("{e} — fix the file, then send the prompt again")))?;
+        let mut policy = permissions::Policy::load(&self.cfg.permissions, &cwd).map_err(|e| EngineError::new("bad_settings", format!("{e}. Fix the file, then send the prompt again")))?;
         // R-PERM-3, fail closed: a sandbox this machine cannot enforce, or
         // a backend that runs its own tools outside it, refuses the turn
         // rather than running it unsandboxed.
         if let Some(crate::sandbox::Sandbox { profile, .. }) = policy.sandbox {
-            return Err(staying(EngineError::new("sandbox_unsupported", format!("{} runs {} as a backend, which runs its own tools outside gruntas's {} sandbox — run without --sandbox", instance.name, instance.vendor, profile.name()))));
+            return Err(staying(EngineError::new("sandbox_unsupported", format!("{} runs {} as a backend, which runs its own tools outside gruntas's {} sandbox. Run without --sandbox", instance.name, instance.vendor, profile.name()))));
         }
         // R-ROLL-5: the session's value (asked now, else the last one logged),
         // else a trusted repository's, else the global config's.
@@ -1724,7 +1724,8 @@ impl Shared {
                     let (to, room) = (pick.model, room_note(pick.standing));
                     if let Some(err) = error {
                         let room = if room.is_empty() { String::new() } else { format!(" ({room})") };
-                        err.message.push_str(&format!(" — continue on {to}{room} with `gruntas -p --resume {session_id} --model {to}`, or say yes when gruntas offers it"));
+                        err.message.truncate(err.message.trim_end_matches('.').len());
+                        err.message.push_str(&format!(". Continue on {to}{room} with gruntas -p --resume {session_id} --model {to}, or say yes when gruntas offers it"));
                     }
                     (None, Some(SwitchOffer { from: model.clone(), to, resets_at_ms: e.resets_at_ms, room: Some(room).filter(|r| !r.is_empty()), early: false }), None)
                 }
@@ -1734,7 +1735,8 @@ impl Shared {
         match previous {
             Some(prev) if cannot_run_here(&e.code, calls) => {
                 if let Some(err) = error {
-                    err.message.push_str(&format!(" — the session continues on {prev}"));
+                    err.message.truncate(err.message.trim_end_matches('.').len());
+                    err.message.push_str(&format!(". The session continues on {prev}"));
                 }
                 (Some((prev, SwitchReason::SwitchFailed, format!("{model} could not run the turn: {}", e.code))), None, None)
             }
@@ -1890,7 +1892,7 @@ impl Registration {
     fn register(&mut self, id: &str) -> Result<(), EngineError> {
         let mut running = self.shared.running.lock().unwrap_or_else(|e| e.into_inner());
         if running.contains_key(id) {
-            return Err(EngineError::new("session_busy", format!("session {id} has a turn running here already — wait for it, or steer it")));
+            return Err(EngineError::new("session_busy", format!("session {id} has a turn running here already. Wait for it, or steer it")));
         }
         running.insert(id.to_string(), Running { cancel: self.cancel.clone(), steers: self.steers.clone(), switch: None, backend_child: None, closing: false });
         self.id = Some(id.to_string());

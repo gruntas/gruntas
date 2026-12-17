@@ -9,6 +9,7 @@
 use super::synced::{keys, signed};
 use super::Ctx;
 use crate::output::Format;
+use crate::output::problem::Problem;
 use gruntas_api::{fail, Error};
 use gruntas_client::e2e::DeviceId;
 use gruntas_client::presence::Announcement;
@@ -17,11 +18,9 @@ use gruntas_harness::sync::wake::{self as plan, Reach, Sender};
 use serde_json::{json, Value};
 use std::time::Instant;
 
-const USAGE: &str = "name the machine to wake: `gruntas machines wake <machine>` — gruntas machines lists them, and the asleep ones";
-
 /// `gruntas machines wake <machine>`.
 pub(super) fn wake(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
-    let [machine] = args else { return Err(fail("missing_argument", USAGE)) };
+    let [machine] = args else { return Err(Problem::new("missing_argument", "Name the machine to wake").why("gruntas machines lists them, and the asleep ones").fix("Like this", "gruntas machines wake <machine>").into()) };
     let human = ctx.format == Format::Human;
     let (text, data) = act(ctx, machine, &mut |line| {
         if human {

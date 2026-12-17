@@ -239,7 +239,7 @@ fn an_older_layout_moves_its_config_and_keys_deletes_the_old_secrets_and_names_t
 /// What is left behind is named once, with what to do about it.
 fn assert_names_what_is_left(b: &Sandbox, said: &str, h: &Path, account: &Path) {
     for want in [
-        "run `gruntas sessions rebuild`".to_string(),
+        "Run gruntas sessions rebuild".to_string(),
         format!("mkdir -p {h}/accounts && mv {} {h}/accounts/claude-work", account.display(), h = h.display()),
         "set its configDir".into(),
         "gruntas connect anthropic --method subscription --name work".into(),

@@ -47,7 +47,7 @@ pub fn process_env(k: &str) -> String {
 }
 
 fn no_home() -> Error {
-    fail("no_home", "there is no home directory to keep gruntas's files in — set HOME, or GRUNTAS_HOME to an absolute path")
+    fail("no_home", "there is no home directory to keep gruntas's files in. Set HOME, or GRUNTAS_HOME to an absolute path")
 }
 
 /// Where the home is, by the environment alone: `$GRUNTAS_HOME` when set,
@@ -70,7 +70,7 @@ fn resolve_on(env: Env, windows: bool) -> Result<PathBuf, Error> {
         // regardless of case, as macOS and Windows open them.
         let is_user = user.as_ref().is_some_and(|u| holds(u, &p) && holds(&p, u));
         if !Path::new(&own).is_absolute() || p.parent().is_none() || is_user {
-            return Err(fail("bad_home", format!("GRUNTAS_HOME is {own:?}, which is not an absolute path below the root and apart from your home directory — set it to one, or unset it for ~/.gruntas")));
+            return Err(fail("bad_home", format!("GRUNTAS_HOME is {own:?}, which is not an absolute path below the root and apart from your home directory. Set it to one, or unset it for ~/.gruntas")));
         }
         return Ok(p);
     }
@@ -211,17 +211,17 @@ pub fn make(dir: &Path) -> Result<(), String> {
 /// to this user, and `0700` (made so when it is looser).
 pub fn own(dir: &Path, m: &std::fs::Metadata) -> Result<(), String> {
     if m.file_type().is_symlink() {
-        return Err(format!("{} is a symlink — gruntas keeps its keys there and follows no link to them; move it aside", dir.display()));
+        return Err(format!("{} is a symlink. gruntas keeps its keys there and follows no link to them. Move it aside", dir.display()));
     }
     if !m.is_dir() {
-        return Err(format!("{} is not a directory — move it aside", dir.display()));
+        return Err(format!("{} is not a directory. Move it aside", dir.display()));
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
         // SAFETY: getuid has no preconditions and cannot fail.
         if m.uid() != unsafe { libc::getuid() } {
-            return Err(format!("{} belongs to another user — move it aside", dir.display()));
+            return Err(format!("{} belongs to another user. Move it aside", dir.display()));
         }
         if m.mode() & 0o077 != 0 {
             std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(|e| format!("{} cannot be made private: {e}", dir.display()))?;

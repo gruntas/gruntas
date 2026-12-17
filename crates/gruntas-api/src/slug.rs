@@ -66,7 +66,7 @@ pub fn parse_slug(kind: &str, input: &str) -> Result<String, Error> {
         }
         return Err(fail(
             &failure(kind),
-            format!("a blank {n} is not one — pass the {n} slug, or a link that carries it", n = noun(kind)),
+            format!("a blank {n} is not one. Pass the {n} slug, or a link that carries it", n = noun(kind)),
         ));
     }
     if !trimmed.contains(['/', ':', '.']) {
@@ -87,7 +87,7 @@ pub fn parse_slug(kind: &str, input: &str) -> Result<String, Error> {
                     return Err(fail(
                         &failure(kind),
                         format!(
-                            "that link names {} — `{elsewhere}` — and this takes {}; pass the {} slug, or a link that carries one",
+                            "that link names {} ({elsewhere}), and this takes {}. Pass the {} slug, or a link that carries one",
                             article(noun(other)),
                             article(noun(kind)),
                             noun(kind)
@@ -95,14 +95,14 @@ pub fn parse_slug(kind: &str, input: &str) -> Result<String, Error> {
                     ));
                 }
             }
-            Err(fail(&failure(kind), format!("that carries no {} slug — pass {}", noun(kind), example(kind))))
+            Err(fail(&failure(kind), format!("that carries no {} slug. Pass {}", noun(kind), example(kind))))
         }
         _ => Err(fail(
             &failure(kind),
             format!(
-                "that carries more than one {} — `{}` — so which one is meant is a guess; pass the one you want",
+                "that carries more than one {} ({}), so which one is meant is a guess. Pass the one you want",
                 noun(kind),
-                found.join("`, `")
+                found.join(", ")
             ),
         )),
     }

@@ -672,15 +672,15 @@ pub fn stop(id: &str, l: &Launch) -> Result<(), String> {
                 if let Some(mut e) = child.stderr.take() {
                     let _ = std::io::Read::read_to_string(&mut e, &mut err);
                 }
-                return Err(format!("`{} stop {id}` failed ({s}): {}", l.program, err.trim()));
+                return Err(format!("{} stop {id} failed ({s}): {}", l.program, err.trim()));
             }
             Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
             Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!("`{} stop {id}` did not finish within {}s", l.program, STOP_WAIT.as_secs()));
+                return Err(format!("{} stop {id} did not finish within {}s", l.program, STOP_WAIT.as_secs()));
             }
-            Err(e) => return Err(format!("`{} stop {id}`: {e}", l.program)),
+            Err(e) => return Err(format!("{} stop {id}: {e}", l.program)),
         }
     }
 }

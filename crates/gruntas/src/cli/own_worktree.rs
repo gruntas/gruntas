@@ -42,6 +42,7 @@
 //!   naming `--worktree=false` (`start`). Like `--worktree`, it holds an
 //!   agent slot, so it waits when every one is taken.
 
+use crate::output::problem::Problem;
 use super::{prompt, Ctx};
 use gruntas_api::{fail, Error};
 use gruntas_harness::instances::Registry;
@@ -52,11 +53,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 /// What `--worktree` outside a git repository is refused with.
-pub(super) const NEEDS_A_REPOSITORY: &str = "--worktree makes a git worktree of the repository you are in, and this directory is in none — run gruntas from inside a repository, or drop --worktree";
+pub(super) const NEEDS_A_REPOSITORY: &str = "--worktree makes a git worktree of the repository you are in, and this directory is in none. Run gruntas from inside a repository, or drop --worktree";
 
 /// Where gruntas's worktrees are.
 fn root(ctx: &Ctx) -> Result<PathBuf, Error> {
-    gruntas_api::home::worktrees_root(ctx.io.env).ok_or_else(|| fail("no_home", "gruntas found no home directory to make worktrees under — set HOME or XDG_DATA_HOME"))
+    gruntas_api::home::worktrees_root(ctx.io.env).ok_or_else(|| fail("no_home", "gruntas found no home directory to make worktrees under. Set HOME or XDG_DATA_HOME"))
 }
 
 /// Whether the session starts in a worktree of its own: `--worktree` as
@@ -95,7 +96,7 @@ pub(super) fn start(ctx: &mut Ctx, cwd: &Path, permissions: &permissions::Config
     let by_default = !ctx.f.given.contains("worktree");
     open(ctx, cwd, permissions, registry, session).map_err(|mut e| {
         if by_default && matches!(e.code().as_str(), "worktree_failed" | "not_a_repository" | "no_home") {
-            let fix = format!("{} — worktrees.default starts every new session in a worktree of its own; pass --worktree=false to run this one in place", e.fix());
+            let fix = format!("{}. worktrees.default starts every new session in a worktree of its own. Pass --worktree=false to run this one in place", e.fix());
             e.body.insert("fix".into(), fix.into());
         }
         e
@@ -164,16 +165,16 @@ pub(super) fn resumed(ctx: &mut Ctx, registry: &Registry, session: &str, dir: &P
         return Ok(None);
     }
     if !dir.is_dir() {
-        return Err(fail(
-            "worktree_missing",
-            format!("session {session} ran in the gruntas worktree {}, which is gone — `gruntas worktrees` lists the ones that remain; or start a fresh session, without --resume", dir.display()),
-        ));
+        return Err(Problem::new("worktree_missing", format!("Session {session} ran in the gruntas worktree {}, which is gone", dir.display()))
+            .why("Start a fresh session, without --resume, or pick a worktree that remains")
+            .fix("See the ones that remain", "gruntas worktrees")
+            .into());
     }
     let Some(wt) = manage::find(&root, &dir.display().to_string()).ok().and_then(|l| l.worktree()) else { return Ok(None) };
     let agent = agent_slot(ctx, registry);
     let held = manage::hold_again(&wt).map_err(|e| fail("worktree_failed", format!("the worktree {} could not be held for the session: {e}", wt.path.display())))?;
     let Some(held) = held else {
-        return Err(fail("worktree_live", format!("another gruntas session works in {} now — resume this one once it has ended", wt.path.display())));
+        return Err(fail("worktree_live", format!("another gruntas session works in {} now. Resume this one once it has ended", wt.path.display())));
     };
     let (mut in_use, missing) = InUse::new(wt, held, gruntas_harness::slots::runtime_dir(ctx.io.env));
     in_use.agent = agent;
@@ -192,7 +193,7 @@ pub(super) fn report(ctx: &mut Ctx, wt: &Worktree, finished: &Result<Finished, w
         Ok(Finished::Kept { .. }) => {
             let _ = writeln!(ctx.io.stderr, "{}", worktree::kept_line(wt));
         }
-        Err(e) => ctx.warn(&format!("the worktree {} (branch {}) was left as it is: {e} — `gruntas worktrees` lists it", wt.path.display(), wt.branch())),
+        Err(e) => ctx.warn(&format!("the worktree {} (branch {}) was left as it is: {e}. gruntas worktrees lists it", wt.path.display(), wt.branch())),
     }
 }
 

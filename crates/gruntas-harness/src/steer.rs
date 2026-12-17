@@ -59,7 +59,7 @@ impl Setting {
             "children" => Ok(Setting::Children),
             "attended" => Ok(Setting::Attended),
             "any" => Ok(Setting::Any),
-            other => Err(format!("{other:?} is not a steer setting — use {}", Setting::NAMES.join(", "))),
+            other => Err(format!("{other:?} is not a steer setting. Use {}", Setting::NAMES.join(", "))),
         }
     }
 }
@@ -154,7 +154,7 @@ pub fn allow(setting: Setting, origin: Option<&Origin>, target: &str, sessions: 
 /// its start record names or, once that is gone, the list's word of it).
 /// The refusal names the setting and how a person changes it.
 pub fn judge(setting: Setting, key: &str, act: &str, origin: Option<&Origin>, parent: Option<&str>, sessions: &Path) -> Result<(), String> {
-    let refuse = |who: &str| Err(format!("{who} may not {act}: this machine's {key} setting is {}. A person changes it with `gruntas config set {key} <{}>` on a terminal", setting.name(), Setting::NAMES.join("|")));
+    let refuse = |who: &str| Err(format!("{who} may not {act}: this machine's {key} setting is {}. A person changes it with gruntas config set {key} <{}> on a terminal", setting.name(), Setting::NAMES.join("|")));
     let Some(o) = origin.filter(|o| o.kind == OriginKind::Agent) else { return Ok(()) };
     if setting == Setting::Any {
         return Ok(());

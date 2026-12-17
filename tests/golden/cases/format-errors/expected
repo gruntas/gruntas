@@ -1,16 +1,25 @@
 $ gruntas push --format human
 stderr:
-✗ Pass at least one path: `gruntas push screenshot.png`
+✗ Pass at least one path
+
+→ Like this:
+    gruntas push <file>
 exit: 1
 
 $ gruntas push --format markdown
 stderr:
-✗ Pass at least one path: `gruntas push screenshot.png`
+✗ Pass at least one path
+
+→ Like this:
+    gruntas push <file>
 exit: 1
 
 $ gruntas push --format url
 stderr:
-✗ Pass at least one path: `gruntas push screenshot.png`
+✗ Pass at least one path
+
+→ Like this:
+    gruntas push <file>
 exit: 1
 
 $ gruntas bogus --format human

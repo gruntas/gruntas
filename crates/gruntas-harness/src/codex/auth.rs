@@ -76,10 +76,10 @@ pub fn command(b: &Backend, args: &[&str]) -> Command {
 pub fn status(b: &Backend, probe: &Probe) -> Result<Status, String> {
     let out = crate::readiness::output_within(&mut command(b, &["login", "status"]), probe)
         .map_err(|e| format!("{} could not be run: {e}", b.binary))?
-        .ok_or_else(|| format!("`{} login status` did not answer within {} seconds", b.binary, probe.within.as_secs_f32()))?;
+        .ok_or_else(|| format!("{} login status did not answer within {} seconds", b.binary, probe.within.as_secs_f32()))?;
     let said = format!("{}\n{}", String::from_utf8_lossy(&out.stderr), String::from_utf8_lossy(&out.stdout));
     if !said.contains("Logged in") && !said.contains("Not logged in") {
-        return Err(format!("`{} login status` answered in a way gruntas does not read (exit {})", b.binary, out.status));
+        return Err(format!("{} login status answered in a way gruntas does not read (exit {})", b.binary, out.status));
     }
     Ok(Status::parse(out.status.success(), &said))
 }
@@ -130,8 +130,8 @@ pub fn account(b: &Backend, probe: &Probe) -> Result<Status, String> {
     });
     let deadline = Instant::now() + within;
     let answer = match asked {
-        Some((_, Err(e))) => Err(format!("`{} app-server` did not take the question: {e}", b.binary)),
-        None => Err(format!("`{} app-server` has no stdin", b.binary)),
+        Some((_, Err(e))) => Err(format!("{} app-server did not take the question: {e}", b.binary)),
+        None => Err(format!("{} app-server has no stdin", b.binary)),
         Some((_stdin, Ok(()))) => loop {
             let left = deadline.saturating_duration_since(Instant::now());
             match rx.recv_timeout(left) {
@@ -142,11 +142,11 @@ pub fn account(b: &Backend, probe: &Probe) -> Result<Status, String> {
                     }
                     break match v.get("result") {
                         Some(r) => Ok(read_account(r)),
-                        None => Err(format!("`{} app-server` refused account/read", b.binary)),
+                        None => Err(format!("{} app-server refused account/read", b.binary)),
                     };
                 }
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break Err(format!("`{} app-server` did not answer account/read within {} seconds", b.binary, within.as_secs_f32())),
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break Err(format!("`{} app-server` exited before it answered account/read", b.binary)),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break Err(format!("{} app-server did not answer account/read within {} seconds", b.binary, within.as_secs_f32())),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break Err(format!("{} app-server exited before it answered account/read", b.binary)),
             }
         },
     };
@@ -201,7 +201,7 @@ pub fn login(b: &Backend, device: bool, dir: &Path) -> Result<ExitStatus, String
 pub fn logout(b: &Backend, probe: &Probe) -> Result<ExitStatus, String> {
     let out = crate::readiness::output_within(&mut command(b, &["logout"]), probe)
         .map_err(|e| format!("{} could not be run: {e}", b.binary))?
-        .ok_or_else(|| format!("`{} logout` did not finish within {} seconds", b.binary, probe.within.as_secs_f32()))?;
+        .ok_or_else(|| format!("{} logout did not finish within {} seconds", b.binary, probe.within.as_secs_f32()))?;
     Ok(out.status)
 }
 

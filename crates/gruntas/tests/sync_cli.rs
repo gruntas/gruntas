@@ -510,7 +510,7 @@ fn r_switch_4_sync_attach_names_a_limits_offer_and_switch_takes_it() {
     view.type_line(&format!("say {LIMITED}"));
     let result = view.until("the limited turn's end", |v| v["type"] == "result" && v["sessionId"] == session.as_str());
     assert_eq!(result["switchOffer"]["to"]["instance"], "claude:personal", "{result}");
-    view.said("the offer", |l| l == "gruntas: claude/sonnet is at its limit — type /switch to continue on claude:personal/sonnet");
+    view.said("the offer", |l| l == "gruntas: claude/sonnet is at its limit. Continue on claude:personal/sonnet with /switch");
 
     view.type_line("/switch");
     let result = view.until("the turn again", |v| v["type"] == "result" && v["sessionId"] == session.as_str());
@@ -552,7 +552,7 @@ fn r_roll_12_sync_attach_switch_takes_an_early_offer_without_sending_again() {
     view.type_line(&format!("say {NEARLY_OUT}"));
     let result = view.until("the turn's end", |v| v["type"] == "result" && v["sessionId"] == session.as_str());
     assert_eq!((result["status"].as_str(), result["switchOffer"]["early"].as_bool()), (Some("completed"), Some(true)), "{result}");
-    view.said("the offer", |l| l.starts_with("gruntas: claude/sonnet is running low — type /switch to continue on claude:personal/sonnet ("));
+    view.said("the offer", |l| l.starts_with("gruntas: claude/sonnet is running low. Continue on claude:personal/sonnet ("));
     view.type_line("/switch");
     view.until("the switch", |v| v["type"] == "model.switched" && v["to"]["instance"] == "claude:personal");
     std::thread::sleep(Duration::from_millis(500));
@@ -706,7 +706,7 @@ fn sync_host_refuses_when_the_registry_cannot_give_it_the_device_list() {
     let out = a.command(&["sync", "host", id]).env("GRUNTAS_API_URL", &dead_api).stdin(Stdio::null()).output().unwrap();
     assert!(started.elapsed() < Duration::from_secs(60), "it did not wait: {:?}", started.elapsed());
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(!out.status.success() && err.contains("device list"), "refused, and says why: {err}");
+    assert!(!out.status.success() && err.contains("machine list"), "refused, and says why: {err}");
     assert_eq!(a.api.show_sync_session(id).unwrap_err().status, 404, "nothing was sealed or made in the registry");
 }
 
@@ -736,7 +736,7 @@ fn sync_host_takes_the_id_an_older_store_listed_a_session_under() {
     let out = a.command(&["sync", "host", &store_id]).env("GRUNTAS_API_URL", &dead_api).stdin(Stdio::null()).output().unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(!err.contains("no session"), "the store's id names the log: {err}");
-    assert!(!out.status.success() && err.contains("device list"), "it got as far as the registry: {err}");
+    assert!(!out.status.success() && err.contains("machine list"), "it got as far as the registry: {err}");
 }
 
 /// A tailscaled on a unix socket in `dir` answering `status` with `status`.
@@ -979,7 +979,7 @@ fn r_sync_3_a_daemon_session_is_listed_elsewhere_with_no_sync_command() {
     // environment — syncs: said, rather than left as a plain "off".
     let human = a.command(&["sync", "status", "--format", "human"]).env("GRUNTAS_SYNC_AUTO", "0").stdin(Stdio::null()).output().unwrap();
     let human = String::from_utf8_lossy(&human.stdout);
-    assert!(human.contains("auto-sync: off (GRUNTAS_SYNC_AUTO)") && human.contains("the running host daemon still syncs 1 session(s)"), "{human}");
+    assert!(human.contains("auto-sync: off (GRUNTAS_SYNC_AUTO)") && human.contains("the running gruntas server still syncs 1 session(s)"), "{human}");
 
     let again = a.command(&["sync", "host", &session]).stdin(Stdio::null()).output().unwrap();
     let said = String::from_utf8_lossy(&again.stdout);
@@ -1349,7 +1349,7 @@ fn r_host_4_sync_new_offers_no_permission_mode() {
     let w = World::new("newmode");
     let b = w.machine("b");
     let err = sync_new_refused(&w, &b, &["--host", "a", "--cwd", "/x", "--permission-mode", "unhinged", "say hi"]);
-    assert!(err.contains("unknown flag --permission-mode for `gruntas sync new`"), "{err}");
+    assert!(err.contains("unknown flag --permission-mode for gruntas sync new"), "{err}");
     let help = b.command(&["help", "sync", "new"]).stdin(Stdio::null()).output().unwrap();
     let help = String::from_utf8_lossy(&help.stdout);
     assert!(help.contains("--host") && help.contains("--cwd") && help.contains("--model") && !help.lines().any(|l| l.trim_start().starts_with("--permission-mode")), "{help}");
@@ -1846,7 +1846,7 @@ fn r_srv_8_a_machine_on_battery_is_announced_so_and_takes_no_task() {
     a.env.push(("GRUNTAS_TEST_POWER".into(), "battery".into()));
     let _serve = Running::spawn(a.command(&["host", "serve"]));
     let row = machines_row(&b, "a", |m| m["online"] == true && m["notAcceptingReason"] == "on_battery");
-    assert_eq!((&row["accepting"], &row["here"]), (&serde_json::json!(false), &serde_json::json!("on battery — it takes work again on mains power")), "{row}");
+    assert_eq!((&row["accepting"], &row["here"]), (&serde_json::json!(false), &serde_json::json!("on battery. It takes work again on mains power")), "{row}");
     let human = String::from_utf8_lossy(&b.command(&["machines", "--format", "human"]).stdin(Stdio::null()).output().unwrap().stdout).into_owned();
     assert!(human.contains("a takes no work: on battery") && !human.contains("accept on"), "{human}");
     let mut mcp = Mcp::start(&b);
@@ -1857,7 +1857,7 @@ fn r_srv_8_a_machine_on_battery_is_announced_so_and_takes_no_task() {
     let (said, err, started) = mcp.call("gruntas_delegate", serde_json::json!({"task": DELEGATED, "host": "a"}));
     assert!(!err, "{said}");
     let (said, _, _) = mcp.call("gruntas_collect", serde_json::json!({"task_id": started["task_id"]}));
-    assert!(said.contains("a is on battery — it takes work again on mains power") && !said.contains("accept on"), "{said}");
+    assert!(said.contains("a is on battery. It takes work again on mains power") && !said.contains("accept on"), "{said}");
 }
 
 /// FL12, FL13: A announces what it can run, its OS among it, which B's
@@ -1951,7 +1951,7 @@ fn a17_a_placed_task_asked_to_accept_edits_writes_in_its_worktree() {
     let out = b.command(&["-p", "--on", "A", "--permission-mode", "unhinged", WRITES]).stdin(Stdio::null()).output().unwrap();
     let (ok, out, err) = (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned());
     assert!(ok && written.exists() && !b.repo.join("ran.txt").exists(), "{out}{err}");
-    assert!(err.contains("→ a · claude") && err.contains("— you asked for A\n") && err.contains("! a runs it in acceptEdits at most: commands need an allow rule there"), "{err}");
+    assert!(err.contains("→ a · claude") && err.contains("· you asked for A\n") && err.contains("! a runs it in acceptEdits at most: commands need an allow rule there"), "{err}");
 }
 
 /// A17: with no flag, the mode of where the task comes from goes with it:

@@ -782,7 +782,7 @@ impl Client {
     pub fn read_chunk(&self, chunk: &Chunk) -> Result<Vec<u8>, Error> {
         let bytes = self.get_blob(&chunk.url, MAX_CHUNK_BYTES)?;
         if crate::client::sha256_hex(&bytes) != chunk.checksum {
-            return Err(crate::fail("checksum_mismatch", format!("chunk {} read back does not match its digest — read it again", chunk.index)));
+            return Err(crate::fail("checksum_mismatch", format!("chunk {} read back does not match its digest. Read it again", chunk.index)));
         }
         Ok(bytes)
     }
@@ -815,7 +815,7 @@ impl Client {
         let image: ImageObject = self.get_as_device(&format!("/sessions/{}/images/{}", slug_path(session), slug_path(name)))?;
         let bytes = self.get_blob(&image.url, MAX_IMAGE_OBJECT_BYTES)?;
         if crate::client::sha256_hex(&bytes) != image.checksum {
-            return Err(crate::fail("checksum_mismatch", "an image object read back does not match its digest — read it again"));
+            return Err(crate::fail("checksum_mismatch", "an image object read back does not match its digest. Read it again"));
         }
         Ok(bytes)
     }
@@ -872,7 +872,7 @@ impl Client {
     pub fn read_vintage(&self, v: &Vintage) -> Result<Vec<u8>, Error> {
         let bytes = self.get_blob(&v.url, MAX_VINTAGE_BYTES)?;
         if crate::client::sha256_hex(&bytes) != v.checksum {
-            return Err(crate::fail("checksum_mismatch", format!("the vintage for {} read back does not match its digest — read it again", v.week)));
+            return Err(crate::fail("checksum_mismatch", format!("the vintage for {} read back does not match its digest. Read it again", v.week)));
         }
         Ok(bytes)
     }
@@ -897,7 +897,7 @@ impl Client {
         let t: Transport = self.get_as_device(&format!("/transports/{}", slug_path(slug)))?;
         let bytes = self.get_blob(&t.url, MAX_TRANSPORT_BYTES)?;
         if crate::client::sha256_hex(&bytes) != t.checksum {
-            return Err(crate::fail("checksum_mismatch", format!("transport {slug} read back does not match its digest — read it again")));
+            return Err(crate::fail("checksum_mismatch", format!("transport {slug} read back does not match its digest. Read it again")));
         }
         Ok(bytes)
     }
@@ -930,7 +930,7 @@ impl Client {
         while let Some(after) = all.next.take() {
             let page = self.device_list(Some(after))?;
             if page.epoch != all.epoch {
-                return Err(crate::fail("device_list_changed", "the device list was started over while it was read — read it again"));
+                return Err(crate::fail("device_list_changed", "the machine list was started over while it was read. Read it again"));
             }
             all.entries.extend(page.entries);
             all.head = page.head;
@@ -1267,7 +1267,7 @@ impl Client {
     pub fn show_pairing(&self, id: &str) -> Result<Pairing, Error> {
         let p: Pairing = self.get(&format!("{}/pairing", self.user_path()?))?;
         if p.id != id {
-            return Err(crate::fail("pairing_gone", format!("{id} has ended — run `gruntas machines add` again for a new code")));
+            return Err(crate::fail("pairing_gone", format!("{id} has ended. Get a new code with gruntas machines add")));
         }
         Ok(p)
     }

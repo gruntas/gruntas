@@ -231,12 +231,12 @@ impl Designated {
 /// The designation in `record` if it is this machine's (`me`) and its
 /// lease runs at `now`; refused naming which it isn't.
 pub(crate) fn designated(record: &AssistantRecord, me: &DeviceId, now: jiff::Timestamp) -> Result<gruntas_client::assistant::Designation, HostAnswer> {
-    let Some(d) = record.current().cloned() else { return Err(HostAnswer::refused("assistant_off", "the assistant is off: `gruntas assistant on` on a terminal turns it on")) };
+    let Some(d) = record.current().cloned() else { return Err(HostAnswer::refused("assistant_off", "the assistant is off. Turn it on from a terminal: gruntas assistant on")) };
     if !d.device.eq_ignore_ascii_case(&me.to_string()) {
         return Err(HostAnswer::refused("not_designated", "this machine is not the assistant's any more: ask again, and the request goes to the one it moved to"));
     }
     if gruntas_client::assistant::designation::lease_lapses(&d).is_none_or(|at| now > at) {
-        return Err(HostAnswer::refused("lease_lapsed", "the assistant's lease lapsed: `gruntas assistant on` on a terminal renews it"));
+        return Err(HostAnswer::refused("lease_lapsed", "the assistant's lease lapsed. Renew it from a terminal: gruntas assistant on"));
     }
     Ok(d)
 }
@@ -249,9 +249,9 @@ fn request_adapter(home: &Path, dir: &Path, d: &gruntas_client::assistant::Desig
     let env = |k: &str| std::env::var(k).unwrap_or_default();
     let raw = std::fs::read(home.join(gruntas_api::home::CONFIG)).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).unwrap_or_default();
     // The parser's own words may quote a value, a key in an env say: never sent.
-    let Ok(cfg) = crate::instances::from_config_json(&raw) else { return Err(refused("this machine's accounts in config.json could not be read: `gruntas providers list` there says why".into())) };
+    let Ok(cfg) = crate::instances::from_config_json(&raw) else { return Err(refused("this machine's accounts in config.json could not be read. Run gruntas providers list there to see why".into())) };
     let instances = crate::instances::Registry::resolve(&cfg, &env);
-    let Ok(resolved) = instances.get(account) else { return Err(refused(format!("this machine has no account {:?} for the assistant's runs: `gruntas providers list` there shows them", account.escape_debug().to_string()))) };
+    let Ok(resolved) = instances.get(account) else { return Err(refused(format!("this machine has no account {:?} for the assistant's runs. Run gruntas providers list there to see them", account.escape_debug().to_string()))) };
     let harness = crate::assistant::Harness::designated(d.harness.as_deref(), resolved.kind).map_err(|why| refused(format!("{:?}: {}", account.escape_debug().to_string(), gruntas_client::lists::clean(&why))))?;
     let cwd = dir.join("assistant");
     std::fs::create_dir_all(&cwd).map_err(|e| HostAnswer::refused("host_failed", format!("the assistant's run directory could not be made: {e}")))?;

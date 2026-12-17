@@ -228,7 +228,7 @@ fn r_cred_1_a_var_and_a_command_reference_resolve_and_one_that_fails_has_no_fall
     let asked = b.logged("env ANTHROPIC_AUTH_TOKEN=");
     let row = b.row("anthropic", &env);
     assert_eq!(row["state"], "unknown", "{row}");
-    assert!(row["reason"].as_str().unwrap().contains("`fake-pass …`, which stopped"), "{row}");
+    assert!(row["reason"].as_str().unwrap().contains("\"fake-pass …\", which stopped"), "{row}");
     let failed = b.gruntas(&["-p", "hi", "--trust", "--model", "anthropic/claude-sonnet-4-6"], &env);
     assert_eq!(failed.status.code(), Some(3), "{}", printed(&failed));
     assert!(printed(&failed).contains("does not fall back to $ANTHROPIC_API_KEY"), "{}", printed(&failed));
@@ -279,7 +279,7 @@ fn assert_a_command_reference(b: &Sandbox, env: &[(&str, &str)]) {
     assert!(printed(&again).contains("key was already stored (!fake-pass …)"), "{}", printed(&again));
     // Naming a variable while a key is stored would change nothing: refused.
     let named = b.gruntas(&["connect", "anthropic", "--method", "api-key", "--api-key-env", "OTHER_KEY"], &[]);
-    assert!(!named.status.success() && printed(&named).contains("`gruntas disconnect anthropic` first"), "{}", printed(&named));
+    assert!(!named.status.success() && printed(&named).contains("Run gruntas disconnect anthropic first"), "{}", printed(&named));
     // A stored $VAR that is unset says so, and offers nothing to try yet.
     let unset = b.gruntas(&["connect", "openai", "--method", "api-key", "--key-ref", "$NOT_SET_HERE", "--format", "human"], &[]);
     assert!(printed(&unset).contains("$NOT_SET_HERE is not set here") && !printed(&unset).contains("try it"), "{}", printed(&unset));

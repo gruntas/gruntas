@@ -19,6 +19,7 @@
 //! status`, `gruntas lists`, gruntas_lists, gruntas_status, and the views
 //! of later tickets).
 
+use crate::output::problem::Problem;
 use super::Ctx;
 use crate::output::Format;
 use gruntas_api::{fail, Error};
@@ -34,7 +35,7 @@ pub(super) fn remote(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let name = match args {
         [n] if !n.trim().is_empty() => n.trim().to_string(),
         [] => return Err(fail("missing_argument", "name one of this repo's remotes: gruntas project remote <name> (git remote lists them)")),
-        _ => return Err(fail("unexpected_argument", format!("`gruntas project remote` takes one remote, and got `{}`", args.join(" ")))),
+        _ => return Err(fail("unexpected_argument", format!("gruntas project remote takes one remote, and got {:?}", args.join(" ")))),
     };
     let dir = std::env::current_dir().map_err(|e| fail("no_directory", format!("the current directory can't be read: {e}")))?;
     let resolution = project::choose_remote(&dir, &name).map_err(|why| fail("bad_remote", why))?;
@@ -45,7 +46,7 @@ pub(super) fn remote(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     }
     let shown = match &resolution {
         Resolution::Project(p) => format!("{} ({})", p.alias, p.origin),
-        Resolution::Local(l) => format!("local:{} — this remote is a local path, so the repo is a local project, this machine only", l.alias),
+        Resolution::Local(l) => format!("local:{} · this remote is a local path, so the repo is a local project, this machine only", l.alias),
         Resolution::Unresolved(u) => u.line(),
         Resolution::NotARepo => project::NOT_A_REPO.into(),
     };
@@ -202,7 +203,7 @@ pub(super) fn alias(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let typed = match args {
         [a] => a,
         [] => return Err(fail("missing_argument", "name the alias: gruntas project alias <name>")),
-        _ => return Err(fail("unexpected_argument", format!("`gruntas project alias` takes one alias, and got `{}`", args.join(" ")))),
+        _ => return Err(fail("unexpected_argument", format!("gruntas project alias takes one alias, and got {:?}", args.join(" ")))),
     };
     let alias = catalog::alias_typed(typed).map_err(|why| fail("bad_alias", why))?;
     let (dir, shared, known, catalog) = this_one(ctx)?;
@@ -233,7 +234,7 @@ pub(super) fn set(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let typed = match args {
         [what, c] if what == "cluster" => c.trim(),
         [what] if what == "cluster" => return Err(fail("missing_argument", "name the cluster: gruntas project set cluster <cluster>, or none to detach it")),
-        _ => return Err(fail("unexpected_argument", format!("usage: gruntas project set cluster <cluster>|none, and got `{}`", args.join(" ")))),
+        _ => return Err(fail("unexpected_argument", format!("usage: gruntas project set cluster <cluster>|none, and got {:?}", args.join(" ")))),
     };
     let typed = typed.strip_prefix("cluster:").unwrap_or(typed);
     let (cluster, said) = if typed == "none" { (None, None) } else { super::cluster::qualified(ctx, typed).map(|(c, said)| (Some(c), Some(said)))? };
@@ -275,7 +276,7 @@ fn this_repo() -> Result<String, Error> {
     }
     match resolution {
         Resolution::Project(p) => Ok(p.origin),
-        _ => Err(fail("local_project", "This repo has no remote, so its work stays on this machine and joins no project — add an origin first: git remote add origin <url>")),
+        _ => Err(Problem::new("local_project", "This repo has no remote, so its work stays on this machine and joins no project").fix("Add an origin first", "git remote add origin <url>").into()),
     }
 }
 
@@ -286,9 +287,9 @@ pub(super) fn add_repo(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         [p] if !p.trim().is_empty() && !catalog::is_path(p) => p.trim(),
         [p] if catalog::is_path(p) => return Err(fail("bad_argument", "name the project this repo joins, not a path: gruntas project add-repo <project> (gruntas projects lists them)")),
         [] | [_] => return Err(fail("missing_argument", "name the project this repo joins: gruntas project add-repo <project> (gruntas projects lists them)")),
-        _ => return Err(fail("unexpected_argument", format!("`gruntas project add-repo` takes one project, and got `{}`", args.join(" ")))),
+        _ => return Err(fail("unexpected_argument", format!("gruntas project add-repo takes one project, and got {:?}", args.join(" ")))),
     };
-    super::chain::need_person(ctx, "`gruntas project add-repo` puts this repo's lists in another project — an agent proposes it with gruntas_ask's `group` instead", false)?;
+    super::chain::need_person(ctx, "gruntas project add-repo puts this repo's lists in another project (an agent proposes it with gruntas_ask's group instead)", false)?;
     // Whether either side is shared is told by this person's workspace.
     super::synced::install_store_lists(ctx);
     let origin = this_repo()?;
@@ -312,14 +313,14 @@ pub(super) fn remove_repo(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let typed = match args {
         [] => None,
         [o] if !o.trim().is_empty() => Some(o.trim()),
-        _ => return Err(fail("unexpected_argument", format!("`gruntas project remove-repo` takes at most one origin, and got `{}`", args.join(" ")))),
+        _ => return Err(fail("unexpected_argument", format!("gruntas project remove-repo takes at most one origin, and got {:?}", args.join(" ")))),
     };
-    super::chain::need_person(ctx, "`gruntas project remove-repo` takes a repo's lists out of its project", false)?;
+    super::chain::need_person(ctx, "gruntas project remove-repo takes a repo's lists out of its project", false)?;
     super::synced::install_store_lists(ctx);
     let origin = match typed {
         None => this_repo()?,
         Some(typed) => {
-            let origin = Resolver::default().canonical_name(typed).filter(|o| !project::is_local(o)).ok_or_else(|| fail("bad_origin", format!("{} is not a repo's origin — like github.com/acme/app", gruntas_client::lists::clean(typed))))?;
+            let origin = Resolver::default().canonical_name(typed).filter(|o| !project::is_local(o)).ok_or_else(|| fail("bad_origin", format!("{} is not a repo's origin, like github.com/acme/app", gruntas_client::lists::clean(typed))))?;
             let (_, _, known, _) = this_one(ctx)?;
             if !known.holds(&origin) {
                 return Err(fail("not_grouped", format!("{origin} is not part of {}", known.shown())));
@@ -341,13 +342,13 @@ pub(super) fn ignore(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let typed = match args {
         [o] if !o.trim().is_empty() => o.trim(),
         [] | [_] => return Err(fail("missing_argument", "name the repo's origin a suggestion named: gruntas project ignore <origin>")),
-        _ => return Err(fail("unexpected_argument", format!("`gruntas project ignore` takes one origin, and got `{}`", args.join(" ")))),
+        _ => return Err(fail("unexpected_argument", format!("gruntas project ignore takes one origin, and got {:?}", args.join(" ")))),
     };
-    super::chain::need_person(ctx, "`gruntas project ignore` stops a repo being suggested for this project", false)?;
-    let origin = Resolver::default().canonical_name(typed).filter(|o| !project::is_local(o)).ok_or_else(|| fail("bad_origin", format!("{} is not a repo's origin — like github.com/acme/app", gruntas_client::lists::clean(typed))))?;
+    super::chain::need_person(ctx, "gruntas project ignore stops a repo being suggested for this project", false)?;
+    let origin = Resolver::default().canonical_name(typed).filter(|o| !project::is_local(o)).ok_or_else(|| fail("bad_origin", format!("{} is not a repo's origin, like github.com/acme/app", gruntas_client::lists::clean(typed))))?;
     let (dir, shared, known, _) = this_one(ctx)?;
     if known.holds(&origin) {
-        return Err(fail("already_grouped", format!("{origin} is part of {} — to split it out, in that repo: gruntas project remove-repo", known.shown())));
+        return Err(Problem::new("already_grouped", format!("{origin} is part of {}", known.shown())).fix_elsewhere("To split it out, in that repo", "gruntas project remove-repo").into());
     }
     let record = projects::ignore(&dir, shared.as_ref(), &known, &origin).map_err(|why| fail("not_recorded", why))?;
     say_notices(ctx);

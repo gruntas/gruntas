@@ -229,7 +229,7 @@ impl Translator {
                 let states: Vec<String> = item
                     .get("agentsStates")
                     .and_then(Value::as_object)
-                    .map(|m| m.iter().map(|(th, st)| format!("{th}: {}{}", str_of(st, "status"), st.get("message").and_then(Value::as_str).map(|m| format!(" — {m}")).unwrap_or_default())).collect())
+                    .map(|m| m.iter().map(|(th, st)| format!("{th}: {}{}", str_of(st, "status"), st.get("message").and_then(Value::as_str).map(|m| format!(" · {m}")).unwrap_or_default())).collect())
                     .unwrap_or_default();
                 let receivers: Vec<&str> = item.get("receiverThreadIds").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
                 let text = if !states.is_empty() { states.join("\n") } else if !receivers.is_empty() { format!("agents: {}", receivers.join(", ")) } else { status.to_string() };
