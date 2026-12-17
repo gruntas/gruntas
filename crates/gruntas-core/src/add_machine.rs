@@ -9,7 +9,7 @@
 //! page shows the request, and one armed click plus a passkey or Face ID
 //! makes the person's approval key sign `AddMachine`: the person, the
 //! request, the kind (a machine), the hash of B's two public keys
-//! (`key_hash`; the link's `<key>` is a prefix of its hex), B's proposed
+//! (`key_hash`; the link's `<key>` is its first 80 bits), B's proposed
 //! name and OS, and an expiry at most `MAX_LIFETIME` ahead. It signs under
 //! `LABEL_ACT`, never a step-up act's label, so neither stands for the
 //! other.
@@ -93,7 +93,7 @@ use crate::device_chain::{Chain, Kind};
 use crate::e2e::{self, DeviceId, Label, SigningKey, SigningPublic};
 use crate::host_command;
 use crate::pairing::{Expected, Paired, PairingCode};
-pub use crate::pairing::{key_hash, LABEL_KEYS};
+pub use crate::pairing::key_hash;
 use crate::remote::Remote;
 use crate::user_key::UserKeys;
 use schemars::JsonSchema;

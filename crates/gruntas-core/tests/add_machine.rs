@@ -133,6 +133,17 @@ fn b01_the_act_matches_the_shared_vectors() {
     assert_eq!(serde_json::to_value(&unlock).unwrap(), v["unlock"]);
 }
 
+/// The act's key hash is the link's (`add_link::key_hash`) in full: the
+/// link's 16 symbols are its first 80 bits.
+#[test]
+fn b01_the_acts_key_hash_extends_the_links() {
+    let (d, s) = b_keys();
+    let full = e2e::unhex(&add_machine::key_hash(&d.public(), &s.public())).unwrap();
+    let bits = full[..10].iter().fold(0u128, |acc, b| acc << 8 | u128::from(*b));
+    let symbols: String = (0..16).rev().map(|i| gruntas_core::add_link::ALPHABET[((bits >> (5 * i)) & 31) as usize] as char).collect();
+    assert_eq!(gruntas_core::add_link::key_hash(&d.public(), &s.public()).as_str(), symbols);
+}
+
 /// An act that is not well formed has no signature input.
 #[test]
 fn b01_an_act_that_is_not_well_formed_is_not_signed() {

@@ -531,11 +531,11 @@ pub struct PairA {
 }
 
 /// The hash of a new machine's keys an add's act names (`add_machine`):
-/// `SHA-256(LABEL_KEYS ‖ X25519 key ‖ Ed25519 key)`, lowercase hex.
-pub const LABEL_KEYS: &[u8] = b"gruntas/add-machine-keys/v1";
-
+/// the whole of SHA-256 under `add_link::LABEL_ADD_LINK_KEY_V1` over the
+/// device key and the signing key, lowercase hex. The link's `<key>`
+/// (`add_link::key_hash`) is its first 80 bits.
 pub fn key_hash(device: &DevicePublic, signing: &SigningPublic) -> String {
-    crate::e2e::hex(&crate::e2e::labelled_hash(LABEL_KEYS, &[device.0, signing.0].concat()))
+    crate::e2e::hex(&crate::e2e::labelled_hash(crate::add_link::LABEL_ADD_LINK_KEY_V1, &[device.0, signing.0].concat()))
 }
 
 /// The new machine an add's act approved (`add_machine::Taken`): the hash
