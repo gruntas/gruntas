@@ -129,7 +129,7 @@ fn b01_the_act_matches_the_shared_vectors() {
     let lock = Locks::default().lock(PERSON, "2026-12-17T09:00:00Z".parse().unwrap(), &machine, &signing, AtTerminal::confirm(true, true, false).unwrap()).unwrap();
     assert_eq!(serde_json::to_value(&lock).unwrap(), v["lock"]);
     let held = Locks { machines: vec![Held { machine: machine.to_string(), locked: 1, lifted: 0, signed: 1 }] };
-    let unlock = held.unlock(PERSON, "2026-12-17T09:05:00Z".parse().unwrap(), &machine, &signing, AtTerminal::confirm(true, true, false).unwrap()).unwrap();
+    let unlock = held.unlock(PERSON, "2026-12-17T09:05:00Z".parse().unwrap(), &machine, &signing, AtTerminal::confirm(true, true, false).unwrap()).unwrap().remove(0);
     assert_eq!(serde_json::to_value(&unlock).unwrap(), v["unlock"]);
 }
 
@@ -426,7 +426,7 @@ fn b01_lock_mode_is_set_only_at_a_terminal() {
     studio.take(PERSON, &w.chain, &[by_browser, flipped]);
     assert!(!studio.on());
     // An unlock made before this lock lifts nothing of it, whichever comes first.
-    let early = Locks::default().unlock(PERSON, time(-60), &w.studio.0.id(), &w.studio.1, t()).unwrap();
+    let early = Locks::default().unlock(PERSON, time(-60), &w.studio.0.id(), &w.studio.1, t()).unwrap().remove(0);
     studio.take(PERSON, &w.chain, &[early, on.clone()]);
     assert!(studio.on());
     // Withheld or replayed: what was taken stays.
@@ -434,7 +434,7 @@ fn b01_lock_mode_is_set_only_at_a_terminal() {
     assert!(studio.on());
     // Unlocked at a terminal by any listed machine holding it, and the
     // unlock arriving before the lock still lifts it.
-    let off = studio.unlock(PERSON, time(60), &w.studio.0.id(), &w.studio.1, t()).unwrap();
+    let off = studio.unlock(PERSON, time(60), &w.studio.0.id(), &w.studio.1, t()).unwrap().remove(0);
     studio.take(PERSON, &w.chain, std::slice::from_ref(&off));
     assert!(!studio.on());
     let mut late = Locks::default();
@@ -451,7 +451,7 @@ fn b01_lock_mode_is_set_only_at_a_terminal() {
     let far = Locks::default().lock(PERSON, time(10 * 365 * 86_400), &w.studio.0.id(), &w.studio.1, t()).unwrap();
     let mut fast = Locks::default();
     fast.take(PERSON, &w.chain, std::slice::from_ref(&far));
-    let lift = fast.unlock(PERSON, time(0), &w.arch.0.id(), &w.arch.1, t()).unwrap();
+    let lift = fast.unlock(PERSON, time(0), &w.arch.0.id(), &w.arch.1, t()).unwrap().remove(0);
     fast.take(PERSON, &w.chain, std::slice::from_ref(&lift));
     assert!(!fast.on());
 }
@@ -475,8 +475,7 @@ fn b01_lock_mode_outlives_its_signers_removal() {
     assert!(fresh.on());
     studio.take(PERSON, &without_arch, std::slice::from_ref(&carried));
     // Its unlock lifts the removed machine's lock on the machine that saw it.
-    let lift = fresh.unlock(PERSON, now(), &w.studio.0.id(), &w.studio.1, t());
-    let lift = lift.unwrap();
+    let lift = fresh.unlock(PERSON, now(), &w.studio.0.id(), &w.studio.1, t()).unwrap().remove(0);
     studio.take(PERSON, &without_arch, std::slice::from_ref(&lift));
     assert!(!studio.on());
     // The removed machine's key signs nothing that counts.
@@ -486,10 +485,72 @@ fn b01_lock_mode_outlives_its_signers_removal() {
     assert!(!other.on());
     let mut kept = Locks::default();
     kept.take(PERSON, &w.chain, std::slice::from_ref(&on));
-    let late_off = kept.unlock(PERSON, now(), &w.arch.0.id(), &w.arch.1, t()).unwrap();
+    let late_off = kept.unlock(PERSON, now(), &w.arch.0.id(), &w.arch.1, t()).unwrap().remove(0);
     kept.take(PERSON, &without_arch, std::slice::from_ref(&late_off));
     assert!(kept.on(), "a removed machine can't unlock");
     assert_eq!(Locks::default().carry(PERSON, &w.arch.0.id(), now(), &w.studio.0.id(), &w.studio.1).unwrap(), None, "nothing to carry");
+}
+
+/// D9: a machine on the list whose key is stolen cannot defeat lock mode
+/// for good: a lift past the lock taken lifts only what was taken, a name
+/// the list never held makes no entry, and its counters stay its own.
+#[test]
+fn b01_a_hostile_listed_machine_cannot_defeat_lock_mode() {
+    use add_machine::{LockMode, Named};
+    let w = world();
+    let t = || AtTerminal::confirm(true, true, false).unwrap();
+    // studio's key, stolen: records it signs, as it likes.
+    let forge = |on: bool, seq: u64, names: Vec<Named>| sign_lock(&LockMode { on, machine: w.studio.0.id().to_string(), seq, at: at(0), names, signature: String::new() }, &w.studio.1);
+    let every = |seq| vec![Named { machine: w.arch.0.id().to_string(), seq }, Named { machine: w.studio.0.id().to_string(), seq }];
+    // A pre-lift at the top: the next lock still locks.
+    let mut arch = Locks::default();
+    arch.take(PERSON, &w.chain, &[forge(false, 1, every(u64::MAX))]);
+    let on = arch.lock(PERSON, now(), &w.arch.0.id(), &w.arch.1, t()).unwrap();
+    arch.take(PERSON, &w.chain, std::slice::from_ref(&on));
+    assert!(arch.on());
+    // A lock naming arch at the top, then its lift: arch can still number its next lock.
+    arch.take(PERSON, &w.chain, &[forge(true, 2, vec![Named { machine: w.arch.0.id().to_string(), seq: u64::MAX }]), forge(false, 3, every(u64::MAX))]);
+    let again = arch.lock(PERSON, now(), &w.arch.0.id(), &w.arch.1, t()).unwrap();
+    assert_eq!(again.seq, 2);
+    // Names the list never held make no entry.
+    let junk: Vec<_> = (0..20u8).map(|i| forge(true, 4 + u64::from(i), vec![Named { machine: DeviceId([i; 16]).to_string(), seq: 1 }])).collect();
+    let mut fresh = Locks::default();
+    fresh.take(PERSON, &w.chain, &junk);
+    assert_eq!(fresh.machines.len(), 1, "only studio's own entry");
+    assert!(fresh.machines.iter().all(|h| w.chain.signer(DeviceId::parse(&h.machine).unwrap()).is_some()));
+    assert_eq!(fresh.unlock(PERSON, now(), &w.arch.0.id(), &w.arch.1, t()).unwrap().len(), 1);
+}
+
+/// The lock record `l` describes, signed by `key` through the public API:
+/// one the stolen key's holder could make.
+fn sign_lock(l: &add_machine::LockMode, key: &SigningKey) -> add_machine::LockMode {
+    use add_machine::Named;
+    let machine = DeviceId::parse(&l.machine).unwrap();
+    let t = AtTerminal::confirm(true, true, false).unwrap();
+    let at: jiff::Timestamp = l.at.parse().unwrap();
+    let mut h = Locks { machines: vec![Held { machine: l.machine.clone(), locked: 0, lifted: 0, signed: l.seq - 1 }] };
+    for n in &l.names {
+        h.machines.retain(|e| e.machine != n.machine || e.machine == l.machine);
+        match h.machines.iter_mut().find(|e| e.machine == n.machine) {
+            Some(e) => e.locked = n.seq,
+            None => h.machines.push(Held { machine: n.machine.clone(), locked: n.seq, lifted: 0, signed: 0 }),
+        }
+    }
+    let signed = match (l.on, l.names.first()) {
+        (true, None) => h.lock(PERSON, at, &machine, key, t).unwrap(),
+        (true, Some(n)) => h.carry(PERSON, &DeviceId::parse(&n.machine).unwrap(), at, &machine, key).unwrap().unwrap(),
+        (false, _) => h.unlock(PERSON, at, &machine, key, t).unwrap().remove(0),
+    };
+    let mut want = l.names.clone();
+    if l.on {
+        want.truncate(1);
+    }
+    let mut got = signed.names.clone();
+    let key = |n: &Named| (n.machine.clone(), n.seq);
+    want.sort_by_key(key);
+    got.sort_by_key(key);
+    assert_eq!((signed.on, signed.seq, got), (l.on, l.seq, want), "the forged record is the one described");
+    signed
 }
 
 /// D9: a pin with a pairing as its witness is made only by the machine
@@ -542,7 +603,7 @@ fn print_new_vectors() {
     let listed = Listed { device: DeviceId([0xB2; 16]), name: "Chrome".into(), fingerprint: key.fingerprint() };
     let lock = Locks::default().lock(PERSON, "2026-12-17T09:00:00Z".parse().unwrap(), &machine, &signing, AtTerminal::confirm(true, true, false).unwrap()).unwrap();
     let held = Locks { machines: vec![Held { machine: machine.to_string(), locked: 1, lifted: 0, signed: 1 }] };
-    let unlock = held.unlock(PERSON, "2026-12-17T09:05:00Z".parse().unwrap(), &machine, &signing, AtTerminal::confirm(true, true, false).unwrap()).unwrap();
+    let unlock = held.unlock(PERSON, "2026-12-17T09:05:00Z".parse().unwrap(), &machine, &signing, AtTerminal::confirm(true, true, false).unwrap()).unwrap().remove(0);
     let v = serde_json::json!({
         "about": "B01: the AddMachine act's signature input (gruntas_core::add_machine::AddMachine::message), its hash and its Ed25519 signature under the approval key from `seed`; the hash of B's keys from X25519 seed 08…08 and Ed25519 seed 09…09; and a claim, a pin, a lock and the unlock naming it, signed by the machine a1…a1 with Ed25519 seed 07…07, for person u_42. Rust and the WebAssembly build are both held to these.",
         "seed": vectors()["seed"],

@@ -75,8 +75,9 @@
 //! numbers its locks, and an unlock lifts each machine's locks up to the
 //! number it names, so no clock decides it and a replayed record changes
 //! nothing. A machine counts a record signed by a machine on the list now,
-//! and keeps, per machine, the highest lock and the highest lift it took
-//! (`Locks::take`): bounded by the list, a lock it saw outlives its
+//! and keeps, for each machine the list ever held, the highest lock and
+//! the highest lift it took (`Locks::take`), a lift never past the lock
+//! taken: bounded by the list's history, a lock it saw outlives its
 //! signer's removal, and a removed machine's later word never counts. A
 //! machine that removes another signs again its open locks (`Locks::carry`)
 //! for the machines that never saw them. So a registry that withholds or
@@ -687,29 +688,41 @@ pub struct Held {
 }
 
 impl Locks {
-    fn held(&mut self, machine: &str) -> &mut Held {
+    /// `machine`'s entry, made only for a machine `chain` has ever held,
+    /// so the entries are bounded by the list's history.
+    fn held(&mut self, chain: &Chain, machine: &str) -> Option<&mut Held> {
         if let Some(i) = self.machines.iter().position(|h| h.machine == machine) {
-            return &mut self.machines[i];
+            return Some(&mut self.machines[i]);
         }
+        chain.signer(id(machine)?)?;
         self.machines.push(Held { machine: machine.into(), ..Held::default() });
-        self.machines.last_mut().expect("just pushed")
+        self.machines.last_mut()
     }
 
     /// Takes every record in `read` that a machine on `chain` now signed
-    /// for `person`. What it took before stays, whoever is listed now.
+    /// for `person`: locks first, then unlocks, each lift held to the lock
+    /// taken, so no record lifts a lock before it exists. What it took
+    /// before stays, whoever is listed now.
     pub fn take(&mut self, person: &str, chain: &Chain, read: &[LockMode]) {
-        for l in read.iter().filter(|l| l.verifies(person, chain)) {
-            let own = self.held(&l.machine);
-            own.signed = own.signed.max(l.seq);
-            if l.on {
+        let read: Vec<&LockMode> = read.iter().filter(|l| l.verifies(person, chain)).collect();
+        for l in read.iter().filter(|l| l.on) {
+            if let Some(own) = self.held(chain, &l.machine) {
+                own.signed = own.signed.max(l.seq);
                 own.locked = own.locked.max(l.seq);
             }
-            for n in &l.names {
-                let h = self.held(&n.machine);
-                if l.on {
+            for n in l.names.iter().filter(|n| n.machine != l.machine) {
+                if let Some(h) = self.held(chain, &n.machine) {
                     h.locked = h.locked.max(n.seq);
-                } else {
-                    h.lifted = h.lifted.max(n.seq);
+                }
+            }
+        }
+        for l in read.iter().filter(|l| !l.on) {
+            if let Some(own) = self.held(chain, &l.machine) {
+                own.signed = own.signed.max(l.seq);
+            }
+            for n in &l.names {
+                if let Some(h) = self.machines.iter_mut().find(|h| h.machine == n.machine) {
+                    h.lifted = h.lifted.max(n.seq.min(h.locked));
                 }
             }
         }
@@ -724,20 +737,33 @@ impl Locks {
         self.machines.iter().filter(|h| h.locked > h.lifted).map(|h| Named { machine: h.machine.clone(), seq: h.locked }).collect()
     }
 
-    fn next(&self, machine: &DeviceId) -> u64 {
-        self.machines.iter().find(|h| h.machine == machine.to_string()).map_or(0, |h| h.signed.max(h.locked)) + 1
+    /// The number this machine's next record takes: one past the highest
+    /// it signed that this machine took.
+    fn next(&self, machine: &DeviceId) -> Result<u64, String> {
+        let signed = self.machines.iter().find(|h| h.machine == machine.to_string()).map_or(0, |h| h.signed);
+        signed.checked_add(1).ok_or_else(|| "this machine's lock records are numbered out".to_string())
     }
 
     /// Lock mode turned on by `machine`, from a terminal. The caller takes
     /// it (`take`) and publishes it.
     pub fn lock(&self, person: &str, now: jiff::Timestamp, machine: &DeviceId, signing: &SigningKey, _person_at: AtTerminal) -> Result<LockMode, String> {
-        LockMode::sign(person, true, self.next(machine), now, Vec::new(), machine, signing)
+        LockMode::sign(person, true, self.next(machine)?, now, Vec::new(), machine, signing)
     }
 
-    /// Lock mode turned off by `machine`, from a terminal: an unlock of
-    /// every lock this machine holds open.
-    pub fn unlock(&self, person: &str, now: jiff::Timestamp, machine: &DeviceId, signing: &SigningKey, _person_at: AtTerminal) -> Result<LockMode, String> {
-        LockMode::sign(person, false, self.next(machine), now, self.open(), machine, signing)
+    /// Lock mode turned off by `machine`, from a terminal: unlocks of
+    /// every lock this machine holds open, `MAX_NAMED` machines to each.
+    pub fn unlock(&self, person: &str, now: jiff::Timestamp, machine: &DeviceId, signing: &SigningKey, _person_at: AtTerminal) -> Result<Vec<LockMode>, String> {
+        let open = self.open();
+        let mut seq = self.next(machine)?;
+        let mut out = Vec::new();
+        for names in open.chunks(MAX_NAMED) {
+            out.push(LockMode::sign(person, false, seq, now, names.to_vec(), machine, signing)?);
+            seq = seq.checked_add(1).ok_or("this machine's lock records are numbered out")?;
+        }
+        if out.is_empty() {
+            out.push(LockMode::sign(person, false, seq, now, Vec::new(), machine, signing)?);
+        }
+        Ok(out)
     }
 
     /// The open locks of `removed`, a machine being removed, signed again
@@ -750,6 +776,6 @@ impl Locks {
         if carried.is_empty() {
             return Ok(None);
         }
-        LockMode::sign(person, true, self.next(machine), now, carried, machine, signing).map(Some)
+        LockMode::sign(person, true, self.next(machine)?, now, carried, machine, signing).map(Some)
     }
 }
