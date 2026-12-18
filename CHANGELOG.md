@@ -23,6 +23,301 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+## [2026.12.29] - 2026-12-18
+
+### Added
+
+- **One of your machines adds a new one you approved in a browser.** When
+  you approve a new machine's add link, one of your online machines checks
+  the approval, pairs with the new machine and signs it on; every other
+  machine says who joined, where it was approved, and how to remove it. A
+  machine with remote control off, or under lock mode, refuses, and
+  another takes it.
+
+- **A new computer's browser can approve adding that computer, after one
+  passkey prompt.** Pairing a browser now keeps a sealed copy of its keys
+  that only your passkey opens, sealed again each time that browser adds
+  a machine. On a new computer, open the add link, choose Restore this
+  browser and use your synced passkey once. The page shows the request,
+  and Add approves it with no second prompt. A browser you removed, or a
+  list of machines older than the one the copy was sealed against,
+  restores nothing. Under lock mode no copy is kept, and the pairing page
+  says so, as it does when a copy can't be kept.
+
+- **A new machine says which of your repositories it can't fetch.** Its
+  server tries up to five of the adding machine's trusted repositories
+  with `git ls-remote`, never asking for a password, and the join and
+  `gruntas machines` say "! studio can't fetch acme/app yet" for one it is
+  refused. The join waits at most five seconds more for it, and succeeds
+  either way. It is tried again after five minutes, then ever more rarely
+  up to once a day, and whenever the server starts. One the new machine
+  has a trusted clone of isn't checked, and between machines that reach
+  each other over Tailscale a refusal isn't mentioned: there, the history
+  already comes from the machine that sent the task.
+
+- **Adding a machine ends with whether it can take work.** After
+  `gruntas machines add <host>`, or a join with a code, the second line is
+  "✓ Ready for work · Claude Code signed in" only when the new machine's
+  own server sees a signed-in account that isn't at its usage limit, and
+  your other machines can see that server. Otherwise it is `!`, why, and
+  the one command that fixes it, such as `ssh -t ada@studio gruntas
+  connect`. Nothing is run on your accounts to check.
+
+- **An agent adds a machine with one command and an address.**
+  `gruntas machines add` takes `ssh://user@host:port`, `user@host`, an
+  ssh alias or a Tailscale machine name. It installs gruntas over your
+  ssh, starts the server there and says whether the machine can take
+  work; `--json` answers the same. An agent no one is watching, which
+  was refused before, now gets a link for you to approve on a phone or
+  browser. An address with anything but a name's characters is refused
+  before ssh runs.
+
+- **Approve a new machine from Telegram.** In the Gruntas Mini App's
+  Settings, "Scan a new machine's QR" reads the QR a new machine shows
+  and opens the same approval as the browser: who is asking, then one
+  tap and Face ID. A QR that isn't a new machine's add link is refused,
+  and nothing is opened.
+
+- **A browser you paired can approve a new machine from its add link.**
+  Open the link the new machine prints and your browser shows its name,
+  its system and how long ago it asked. One click on Add, then your
+  passkey, and your machines let it join. The code in the link never
+  reaches a server, and nothing is approved without the passkey.
+  A browser paired before this release whose approval key no machine
+  could have pinned says so; pair it again, or publish its key in
+  Settings and pin it with `gruntas remote full`, to approve from it.
+
+- **`gruntas machines --json` says whether each machine can take work**:
+  `ready`, and `readyReason` when not (`not_running`, `asleep`,
+  `accept_off`, `on_battery`, `no_account`, `usage_limit`, or `checking`
+  while that can't be told), with `cantFetch` for the repositories above.
+  `gruntas_machines` carries them too.
+
+- **Lock mode stops links from adding machines.** At a terminal,
+  `gruntas config set join code` turns it on for every one of your
+  machines: only a code or your ssh adds one. `gruntas config set join
+  link` lifts it. Removing the machine that set it keeps it on, and a
+  machine you add while it is on is locked from its first start.
+
+- **A new machine joins your others by a link.** `gruntas setup` on a
+  machine that isn't signed in prints one link, opens it in your browser
+  (or draws a QR over ssh), and asks nothing: approve it where you use
+  gruntas, and one of your machines adds this one. It then says the
+  account it joined and the name it joined as, and whether it is ready for
+  work. With none of your machines online it names them and its server
+  keeps waiting; after 10 minutes with no approval it says how to start
+  again. `gruntas setup --code` keeps the code flow.
+
+- **The dashboard can restore a new browser from your passkey, with no
+  code.** The key origin has a restore page, keys.gruntas.com/restore,
+  that the dashboard opens for "Use your passkey". One prompt, and the
+  browser is paired and unlocked again from your synced passkey, as the
+  add page's Restore does. If your passkey has nothing to restore (lock
+  mode keeps no copy) or its browser was removed, the page says so in
+  one line and offers "Pair this browser". The dashboard also hears
+  which browser it is running in, so it can say "This is Brave on
+  macOS — not paired yet".
+
+- **Type a new machine's code on one of yours.** `gruntas setup
+  --show-code` on a new machine shows a code of its own: run
+  `gruntas machines add <code>` with it at a terminal on one of your
+  machines, and the new machine joins.
+
+- **Your first machine signs in through its add link.** On a machine
+  with no account yet, `gruntas setup` prints the same link it prints
+  for any new machine. Open it, sign in or create your account, and
+  approve the machine's sign-in. The terminal says "✓ Signed in as" your
+  account, and the machine is set up as your first.
+
+### Changed
+
+- **Clearer messages when adding a machine fails.** The refusals when a new
+  machine is added, and when an agent may not rename your machines, now
+  say what happened in plain words and give one command to run.
+
+- **More messages read as plain sentences.** Sign-in, the assistant,
+  decisions, budgets, clusters, machines, the people list, projects, MCP
+  servers, worktrees and gruntas run now say what happened first, put the
+  one command to run on its own line under it, and call a computer a
+  machine, without dashes or quotes around commands.
+
+- **Messages from projects, prompts, providers, recovery, sessions,
+  worktrees, upgrades and the commands around them read as plain
+  sentences.** They no longer use dashes or quote commands in backticks.
+  An error that one command fixes shows that command on its own line, and
+  the recovery messages talk about your list of machines. A cost with no
+  price shows as "-", in the table and in cost_display.
+
+- **Server, launch and permission messages read as plain sentences.** What
+  the gruntas server, gruntas run, approvals, the sandbox, trust and stored
+  keys say now names the gruntas server rather than a host daemon, and puts
+  the command to run at the end of the sentence, without dashes or quotes
+  around it. An approval for a command reads as Bash npm test.
+
+- **Sync, placement and sharing messages read as plain sentences.** Where
+  a task runs, why a machine was skipped, sessions moving between
+  machines, automatic sync settings, projects, clusters and teammates
+  now say what happened in short sentences and put any command to run
+  at the end, without dashes or quotes around it.
+
+- **Messages from Claude Code, Codex, worktrees and sign-ins read as plain
+  sentences.** What gruntas says when a harness is missing, signed out or
+  stops, when a worktree is kept or cannot be applied, and when an MCP
+  sign-in is refused now names an account, never an instance, and puts
+  the command to run at the end of the sentence, without dashes or quotes.
+
+- **Errors from the server, sign-in and sync read as plain sentences.**
+  What gruntas says when an upload, a login, a stored key or sync goes
+  wrong now names the server and your machines, and ends with the
+  command to run, written bare instead of in backticks after a dash.
+  `gruntas whoami`, `gruntas workspaces`, `gruntas config` and `--jq`
+  errors read the same way.
+
+- **Flag, upload, run and account messages read as plain sentences.** A
+  flag given to the wrong command, a push or takedown missing what it
+  needs, and the account picker no longer quote commands in backticks or
+  break sentences with dashes, and where there is a command to run it
+  sits on a line of its own under the error.
+
+- **Messages about connecting accounts read as plain sentences.** What
+  `gruntas connect`, `gruntas disconnect`, `gruntas providers rename` and
+  a model with no ready account say now names an account, never an
+  instance, and puts the command to run at the end of the sentence,
+  without dashes or quotes around it.
+
+- **Messages from sync, keys and teammates read as plain sentences.**
+  Errors about formats, keys, recovery kits, your machine list and
+  teammates' machines say what happened and what to do in short
+  sentences, with commands written out plainly instead of quoted, and a
+  machine called a machine. A join request's notification reads
+  "studio (Linux) wants to join · code K7QF-9M3X".
+
+- **Adding a machine by its code reads like the rest of the CLI.**
+  `gruntas machines add` opens on the code, then the one thing to run on
+  the new machine; joining ends on what is true and one next step, every
+  line within 72 columns. Adding a browser or phone now needs a typed y:
+  Enter alone asks again, and no, Esc or Ctrl-C add nothing. Errors say
+  what happened, why, and the command that fixes it.
+
+- **A machine you just added takes the newest release right away, instead
+  of waiting for the night.** Once your other machines can see it, and
+  before it has done any work, it restarts onto a release it staged, at
+  any hour. The version it joined on is kept, so a new version that fails
+  its first start rolls back to it. While a machine restarts onto a new
+  release, your other machines no longer see it as not running.
+
+- **`gruntas setup` reads like the rest of the CLI.** Its first line says
+  what it found and how many sessions, every line keeps to 72 columns, and
+  it ends on one next step with the command alone under it. The question a
+  root user or a container gets, "Start the gruntas server here?", is an
+  ordinary yes/no: Enter means no, Esc or Ctrl-C cancels and changes
+  nothing, and off a terminal it is a no. An agent piping a code in is told
+  `gruntas setup --code-stdin` on its own line.
+
+- **A task sent to another machine runs on an account that machine has and
+  can use now.** It used to ask for this machine's default account, and
+  was refused when the other machine had a different one. It now takes a
+  ready account there for the same model, the one with the most usage left,
+  and never one at its limit while another is ready. The line of where it
+  runs names the account: `→ studio · claude`. When every account on the
+  machine you named is at its limit, nothing is sent and you are told until
+  when. `--model <account>/<model>` still means exactly that account.
+
+### Fixed
+
+- **A delegated task names your machine by the name you gave it.**
+  `gruntas -p --on` and `gruntas_delegate` used to print the name a
+  machine joined with, such as `DESKTOP-RC87616.localdomain`, even after
+  you named it. The route line, refusals, failures and results now use
+  its handle, and "you asked for" repeats what you typed. A pin by the old
+  name still reaches the machine. The JSON keeps the old name in
+  `chain_name`.
+
+- **A Mac's server whose LaunchAgent was unloaded comes back.** If no
+  server answers and launchd no longer has the agent loaded, the next
+  `gruntas` command loads it again. Before, the machine stayed silent
+  until `gruntas server install`.
+
+- **A sandboxed gruntas that can't restart the server says so.** When launchd
+  or systemd has stopped the server, the next gruntas command starts it again,
+  but a sandbox such as Claude Code's on a Mac refuses that, and gruntas said
+  nothing. It now prints one line on stderr: "The server is down. Run in a
+  terminal: gruntas doctor --fix", or, to an agent, to call the MCP tool
+  `gruntas_doctor`, which runs outside the sandbox. A restart launchd or
+  systemd refused no longer counts as one, so the next gruntas you run outside
+  the sandbox brings the server back at once instead of up to 10 minutes
+  later.
+
+- **A task on another machine can edit files when you ask it to.** `gruntas
+  -p --on studio --permission-mode acceptEdits` writes in the worktree made
+  for the task, where every edit was denied on a machine in the default
+  mode. With no flag, your settings' `defaultMode` goes with the task, and
+  a task an agent delegates takes its session's mode. A task from another
+  of your machines never runs looser than `acceptEdits`: it edits and
+  publishes files of its own worktree; commands still need an allow rule
+  there. To hold a machine back, set it to `plan` or give it an `Edit` ask
+  rule. A teammate's task always runs in the shared machine's own mode. The
+  machine that runs the task needs this release.
+
+- **After an upgrade, the running server moves onto the new release by
+  itself.** Once `gruntas upgrade` (or another machine's auto-upgrade
+  swap) has replaced its binary, a server that never exits idle restarts
+  onto the new release after half a minute with nothing running in it.
+  This happens at any hour and whatever auto-upgrade is set to. A running
+  turn is never cut short. `gruntas upgrade` ends with "✓ Server running
+  2026.12.NN", or "! Server restarts when its 2 turns finish".
+
+- **A brief asked with `/gruntas brief me` lists each open decision once.**
+  Another machine the assistant reaches also keeps a copy of a shared list,
+  so a decision could come back from two machines and be numbered twice in
+  the brief. It is now kept once, under the machine whose session holds
+  its list, where `gruntas decide --brief` answers it.
+
+- **A delegated task's answer no longer ends with a note about a status
+  report.** Claude Code sessions that gruntas starts itself, delegated
+  tasks among them, have no `gruntas_report` tool. The plugin's Stop hook
+  used to ask them to call it anyway, and their final answer, which is
+  the task's result, ended by saying they couldn't. The hook now skips
+  that reminder in those sessions. Your own sessions are reminded as
+  before.
+
+- **`gruntas doctor` warns when the server stops at logout.** On Linux with
+  linger off, doctor passed the server; it now shows `!` with the one
+  command that fixes it. It is a check of its own, `linger`, in the JSON.
+
+- **A gruntas on another home never commands this account's launchd,
+  systemd, linger or crontab.** The service is one per account, so a
+  gruntas whose `HOME` isn't the account's own (a test's scratch home)
+  could boot out the person's own server. It is now refused, with the
+  reason. Running the test suite on a Mac was what unloaded its server
+  overnight.
+
+- **`gruntas -p --daemon` over ssh on a Mac runs when the server has a ready
+  account.** macOS closes the Keychain to an ssh shell, so it refused with
+  "no account is ready" while the server could run the turn. With a bare
+  `--model opus` and several accounts, it uses the session's or your
+  default one, else name it: `--model <account>/opus`.
+
+- **Over ssh, gruntas no longer says a signed-in account isn't.** macOS
+  closes the Keychain to an ssh session, so `gruntas server status`,
+  `gruntas doctor` and `gruntas providers list --check` called a Claude
+  account "not signed in" while your other machines saw it ready. While the
+  server runs on a machine set up to sync, all three now say what it sees,
+  and add one line when this shell reads an account otherwise, such as
+  "This shell can't read the Keychain · the server can". Their JSON gains
+  `accountsSeenBy`: `server`, or `shell` when the answer is this shell's
+  own.
+
+- **A call to a registry over plain `http://` no longer fails as "cannot
+  reach" when the machine's server is interrupted mid-read.** A run the
+  server started ending at the moment it read the registry's answer broke
+  the read, and an assistant request said its notebook could not be
+  written. Such a read is now made again. HTTPS registries were not
+  affected.
+
+- The server's log no longer says nothing ran in a session that finished and
+  then sat idle.
+
 ## [2026.12.28] - 2026-12-16
 
 **Every machine you add is visible, and the CLI speaks one language.** The
