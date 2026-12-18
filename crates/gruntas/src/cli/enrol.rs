@@ -33,6 +33,7 @@ pub(super) fn run(ctx: &mut Ctx) -> Result<(), Error> {
     let signed_in = (!creds::stored_workspaces().is_empty()).then(|| creds::read_token(ctx.io.env, "")).filter(|t| !t.is_empty());
     let store = super::sync::keystore(ctx)?;
     let api = gruntas_api::base_url_for(ctx.f.dev, ctx.io.env);
+    let keep = super::pairing::keep_carried(ctx);
     let side = enrol::JoinSide {
         api: &api,
         store: &store,
@@ -40,6 +41,7 @@ pub(super) fn run(ctx: &mut Ctx) -> Result<(), Error> {
         os: super::pairing::os_name().into(),
         version: super::VERSION,
         signed_in,
+        keep_locks: &*keep,
     };
     let drop_signed_in = cfg!(debug_assertions) && ctx.env("GRUNTAS_TEST_ENROL_DROP") == "signed_in";
     let mut save = |granted: &gruntas_api::CliAuthorization| {

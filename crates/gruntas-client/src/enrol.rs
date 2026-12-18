@@ -90,6 +90,9 @@ pub struct JoinSide<'a> {
     /// after B collected its key (R-ONB-27). Held to A's person before
     /// anything else is done with it.
     pub signed_in: Option<String>,
+    /// Takes the lock records A's payload carried (D9) before the keys are
+    /// kept (`pairing_join::KeepLocks`).
+    pub keep_locks: &'a crate::pairing_join::KeepLocks<'a>,
 }
 
 /// What A's `host` fails with when B's keys are a removed machine's: B
@@ -177,6 +180,9 @@ fn finish(side: &JoinSide<'_>, output: &mut dyn Write, accepted: &Accepted, devi
     // The chain that adds this machine; or, on a re-run, the chain that
     // lists it already.
     let checked = pairing_payload::check(&payload, accepted.a_device, &accepted.me, device).or_else(|_| pairing_payload::check_listed(&payload, accepted.a_device, &accepted.me, device))?;
+    // Lock mode first (D9), before the keys: held to A's person and the
+    // chain just checked.
+    (side.keep_locks)(&accepted.user_id, &checked.chain, &checked.locks).map_err(Failed)?;
     // No user key is held (above); this clears an unreadable leftover and
     // any device list a past setup left without one.
     store.forget_user_keys()?;
@@ -210,7 +216,15 @@ pub struct HostSide<'a> {
     pub keys: UserKeys,
     /// The repositories B checks it can fetch (A15).
     pub repositories: crate::presence::FetchFrom,
+    /// The lock records this machine holds, for the payload to carry to B
+    /// (D9), given this machine's client and keys (to publish a lock it
+    /// carries again itself), the person, and the list with B on it (the
+    /// CLI: `add_link::carried`). An error adds nothing.
+    pub carried: &'a Carried<'a>,
 }
+
+/// `HostSide::carried`.
+pub type Carried<'a> = dyn Fn(&Client, &UserKeys, &str, &Chain) -> Result<Vec<crate::add_machine::LockMode>, String> + 'a;
 
 /// A machine `host` added.
 pub struct Enrolled {
@@ -228,7 +242,7 @@ pub struct Enrolled {
 /// or found there on a re-run); `on_event`
 /// gets each of B's setup lines, already printable.
 pub fn host(side: HostSide<'_>, input: &mut dyn BufRead, output: &mut dyn Write, keep: &mut dyn FnMut(&[SignedEntry]) -> Result<(), String>, on_event: &mut dyn FnMut(&str)) -> Result<Enrolled, Failed> {
-    let HostSide { client, device, signing, mut entries, chain, keys, repositories } = side;
+    let HostSide { client, device, signing, mut entries, chain, keys, repositories, carried } = side;
     let a_device = device.id();
     if Chain::verify(&entries, None).map(|c| c.head()).ok() != Some(chain.head()) {
         return Err(Failed("the entries are not the chain this machine verified".into()));
@@ -286,8 +300,10 @@ pub fn host(side: HostSide<'_>, input: &mut dyn BufRead, output: &mut dyn Write,
     }
 
     // A machine joins here, never a browser: no account to show, and no
-    // restore blob to seal, so lock mode has nothing to say.
-    let payload = pairing_payload::seal(&entries, &keys, next.generation(), &wrapped, &signing.public(), None, false);
+    // restore blob to seal; lock mode travels as the records held here, so
+    // B is locked from its first start (D9).
+    let locks = carried(client, &keys, &user_id, &next).map_err(Failed)?;
+    let payload = pairing_payload::seal(&entries, &keys, next.generation(), &wrapped, &signing.public(), None, false, &locks);
     send(output, &Message::Payload { payload: e2e::hex(&payload) })?;
     let Message::Joined { seq, name } = expect(input)? else { return Err(Failed("the new machine did not say it joined".into())) };
     if name != new.name || seq != next.head().seq {

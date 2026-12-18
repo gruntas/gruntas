@@ -359,7 +359,7 @@ fn route(app: &Arc<App>, req: &mut Req) -> Resp {
             sync::signed(a, req, |a, req, by| sync::show_transport(a, req, slug, &site, by))
         }
         ("DELETE", ["v1", "transports", slug]) => sync::signed(a, req, |a, req, by| sync::spend_transport(a, req, slug, by)),
-        (_, ["_settings" | "_presences" | "_host_commands" | "_status_layer" | "_state_store" | "_people_list" | "_pushes" | "_rings" | "_chat" | "_telegram_consent" | "_pairing_codes" | "_records" | "_pairing_links", ..]) => stand_in_route(a, req, &m, &segs),
+        (_, ["_settings" | "_presences" | "_host_commands" | "_status_layer" | "_state_store" | "_people_list" | "_pushes" | "_rings" | "_chat" | "_telegram_consent" | "_pairing_codes" | "_records" | "_pairing_links" | "_key", ..]) => stand_in_route(a, req, &m, &segs),
         (_, ["a", slug]) if get => page::artifact_page(a, req, slug),
         _ => no_such_endpoint(),
     }
@@ -386,6 +386,8 @@ fn stand_in_route(a: &App, req: &mut Req, m: &str, segs: &[&str]) -> Resp {
         // The person records misbehaving on purpose (machine names MN01).
         ("POST", ["_records", "hostile"]) => records::hostile(a, req),
         ("POST", ["_pairing_links", "hostile"]) => pairing_links::hostile(a, req),
+        // The key's person named falsely (to-do 10619423892's review, M2).
+        ("POST", ["_key", "hostile"]) => auth::hostile(a, req),
         ("POST", ["_people_list", "inject"]) => clusters::inject(a, req),
         ("POST", ["_people_list", "cut_device_list"]) => clusters::cut_device_list(a, req),
         // The pairing codes held, and one planted as a hostile registry would
@@ -412,7 +414,8 @@ fn stand_in_route(a: &App, req: &mut Req, m: &str, segs: &[&str]) -> Resp {
 /// the key's own person (`GET /v1/key`'s `user_id`); any other is not there
 /// to be found.
 fn users_route(a: &App, req: &mut Req, m: &str, user: &str, rest: &[&str]) -> Resp {
-    if auth::token(req).is_some_and(|t| store::person_for(&t) != user) {
+    let named = a.lock().sync.key_person.clone();
+    if auth::token(req).is_some_and(|t| store::person_for(&t) != user && named.as_deref() != Some(user)) {
         return errors::not_found();
     }
     let get = m == "GET" || m == "HEAD";

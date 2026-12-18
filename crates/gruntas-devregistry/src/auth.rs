@@ -76,6 +76,15 @@ pub fn machine_limit(req: &Req) -> Option<(&'static str, usize)> {
 /// When every paid plan the stand-in reports renews or ends.
 const PLAN_DATE: &str = "2026-12-19T00:00:00Z";
 
+/// POST /_key/hostile?user_id=<id>: the stand-in names every key's person
+/// `id`, as a registry lying about whose key it is would, and takes a path
+/// naming it as the key's own; no parameter, it tells the truth again.
+pub fn hostile(app: &App, req: &Req) -> Resp {
+    let id = req.query_get("user_id");
+    app.lock().sync.key_person = (!id.is_empty()).then_some(id);
+    Resp::empty(204)
+}
+
 /// The key self-check. Any bearer token resolves to the workspace the
 /// artifact endpoints derive, so `auth verify` and a push agree.
 pub fn show_key(app: &App, req: &Req) -> Resp {
@@ -98,7 +107,7 @@ pub fn show_key(app: &App, req: &Req) -> Resp {
         // The person the key speaks for, which a pairing binds (devices.md
         // → Adding a device). The registry's KeySerializer has no such
         // field yet; this is the stand-in's guess at it.
-        ("user_id", Json::str(person_for(&token))),
+        ("user_id", Json::str(app.lock().sync.key_person.clone().unwrap_or_else(|| person_for(&token)))),
         // Their email, which the new machine names them by; the stand-in
         // has none, so it makes one of the person's id. Also a guess at a
         // field KeySerializer lacks.
