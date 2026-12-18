@@ -77,6 +77,21 @@ export function addTarget(method: string, target: string): boolean {
   return m !== null && ROUTE.test(m[1]!) && (method === "GET" ? m[2] === undefined : method === "POST" && m[2] === "/claim");
 }
 
+/**
+ * D25: what the restore page, `/restore`, may ask on its own port (`hello:
+ * "restore"`): `status`, the restore's three ops, and `addSign` for just the
+ * two reads a restore makes, the person's device list and this browser's own
+ * key wrap. Nothing that approves, publishes or seals.
+ */
+export const RESTORE_OPS = ["status", "addRestoreOpen", "addRestoreFinish", "addRestoreCancel", "addSign"] as const;
+
+/** Whether the restore page's port answers `m` at all (`RESTORE_OPS`); the add page's own checks then apply as well. */
+export function restoreAsks(m: { op?: unknown; method?: unknown; target?: unknown }): boolean {
+  if (!(RESTORE_OPS as readonly unknown[]).includes(m.op)) return false;
+  if (m.op !== "addSign") return true;
+  return m.method !== "POST" && typeof m.target === "string" && (/^\/v1\/users\/[A-Za-z0-9_-]{1,64}\/devices(\?after=\d{1,18})?$/.test(m.target) || /^\/v1\/users\/[A-Za-z0-9_-]{1,64}\/devices\/[0-9a-f]{32}\/key$/.test(m.target));
+}
+
 /** An RFC 3339 time in UTC, whole seconds, as the act carries it. */
 export function rfc3339(ms: number): string {
   return new Date(Math.floor(ms / 1000) * 1000).toISOString().replace(/\.000Z$/, "Z");

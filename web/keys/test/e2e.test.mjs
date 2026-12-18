@@ -538,6 +538,103 @@ test("B09: pairing publishes the restore blob; a browser with the synced passkey
   }
 });
 
+/** D25: the key origin's storage gone, and its worker with it (no key-origin page open); the passkey, synced, stays. */
+async function freshBrowser(s) {
+  await s.dash.close();
+  await s.keysTab.goto("about:blank");
+  await sleep(1500);
+  const cdp = await s.keysTab.context().newCDPSession(s.keysTab);
+  await cdp.send("Storage.clearDataForOrigin", { origin: keysOrigin, storageTypes: "all" });
+}
+
+/** D25: a dashboard tab with the key frame connected again: its page, and the frame's `ready`. */
+async function dashboardAgain(context) {
+  const dash = await context.newPage();
+  await dash.goto(`${appOrigin}/`);
+  await dash.waitForFunction(() => document.getElementById("f")?.contentWindow);
+  await sleep(500);
+  return { dash, ready: await dash.evaluate(() => window.connect()) };
+}
+
+test("D25: a fresh browser's dashboard hears its name; /restore restores it from the synced passkey in one prompt, and the frame hears it paired", async () => {
+  const s = await scenario();
+  try {
+    const { info, keysTab } = s;
+    const sent = await proxyApi(keysTab.context(), info);
+    const added = await info.ask("add", { answers: "y" });
+    info.machine = added.machine;
+    await pair(s, added.code);
+    assert.equal(await relay(s), "acknowledged");
+    assert.ok((await info.ask("added")).ok);
+    await keysTab.waitForFunction(() => document.getElementById("message")?.textContent === "This browser is paired. You can close this tab.", null, { timeout: 30000 });
+    const credential = new URL(sent.filter((x) => x.method === "PUT" && x.url.includes("/v1/browser_blobs/")).at(-1).url).pathname.split("/").at(-1);
+
+    await freshBrowser(s);
+    sent.length = 0;
+    // The dashboard's device bar: "This is Chrome on Linux — not paired yet".
+    const { dash, ready } = await dashboardAgain(keysTab.context());
+    assert.equal(ready.name, "Chrome on Linux", "named as the pairing page names it");
+    assert.deepEqual([ready.status.paired, ready.status.locked], [false, true]);
+
+    await keysTab.goto(`${keysOrigin}/restore#user=${info.user}&machine=${info.machine}`);
+    await keysTab.waitForFunction(() => document.getElementById("restore")?.hidden === false && document.getElementById("restore")?.disabled === false, null, { timeout: 15000 });
+    assert.equal(await keysTab.textContent("#restore"), "Use your passkey");
+    await evidence(keysTab, "restore-page-1-offered", [`message: ${await keysTab.textContent("#message")}`, `frame ready: ${JSON.stringify({ name: ready.name, paired: ready.status.paired })}`]);
+    const before = await s.ceremonies();
+    await keysTab.click("#restore");
+    await keysTab.waitForFunction(() => /^This browser is paired and unlocked for .+@.+\. You can close this tab\.$/.test(document.getElementById("message")?.textContent ?? ""), null, { timeout: 20000 });
+    assert.equal((await s.ceremonies()) - before, 1, "one passkey prompt");
+    assert.equal(await keysTab.isVisible("#restore"), false);
+    assert.deepEqual(sent.map((x) => `${x.method} ${new URL(x.url).pathname}`), [`GET /v1/browser_blobs/${credential}`, `GET /v1/users/${info.user}/devices`, `GET /v1/users/${info.user}/devices/${sent[2]?.headers["x-krowk-device"]}/key`]);
+    assert.deepEqual(sent[0].headers, {}, "the blob is read keyless");
+    // Every key frame hears it: the dashboard's frame is told `unlocked`, paired.
+    await dash.waitForFunction(() => window.events.some((e) => e.event === "unlocked" && e.status.paired), null, { timeout: 10000 });
+    const status = (await dash.evaluate(() => window.ask({ op: "status" }))).result;
+    assert.deepEqual([status.paired, status.locked], [true, false]);
+    const person = JSON.parse(await keysTab.evaluate(() => localStorage.getItem("gruntas-browser-person")));
+    assert.deepEqual([person.userId, person.approval, person.restore], [info.user, true, true]);
+    await evidence(keysTab, "restore-page-2-restored", [`message: ${await keysTab.textContent("#message")}`, `passkey prompts: ${(await s.ceremonies()) - before}`, `requests: ${JSON.stringify(sent.map((x) => `${x.method} ${new URL(x.url).pathname}`))}`]);
+    assert.deepEqual(s.errors, []);
+  } finally {
+    await s.close();
+  }
+});
+
+test("D25: /restore with a passkey that has no blob (lock mode) says so in one line and links Pair this browser", async () => {
+  const s = await scenario();
+  try {
+    const { info, keysTab } = s;
+    const sent = await proxyApi(keysTab.context(), info);
+    assert.equal((await info.ask("lock")).locked, true);
+    const added = await info.ask("add", { answers: "y" });
+    info.machine = added.machine;
+    await pair(s, added.code);
+    assert.equal(await relay(s), "acknowledged");
+    assert.ok((await info.ask("added")).ok);
+    await keysTab.waitForFunction(() => /Lock mode is on/.test(document.getElementById("message")?.textContent ?? ""), null, { timeout: 30000 });
+
+    await freshBrowser(s);
+    sent.length = 0;
+    await keysTab.goto(`${keysOrigin}/restore#user=${info.user}&machine=${info.machine}`);
+    await keysTab.waitForFunction(() => document.getElementById("restore")?.disabled === false, null, { timeout: 15000 });
+    await keysTab.click("#restore");
+    await keysTab.waitForFunction(() => document.getElementById("pair")?.hidden === false, null, { timeout: 20000 });
+    assert.equal(await keysTab.textContent("#message"), "Your passkey has no browser to restore: lock mode keeps none, and a browser paired before restore existed kept none.");
+    assert.equal(await keysTab.textContent("#pair"), "Pair this browser");
+    assert.equal(await keysTab.getAttribute("#pair", "href"), `/pair#user=${info.user}&machine=${info.machine}`);
+    assert.equal(await keysTab.isVisible("#restore"), false);
+    assert.deepEqual(sent.map((x) => `${x.method} ${new URL(x.url).pathname} ${x.status}`), [`GET /v1/browser_blobs/${sent[0]?.url.split("/").at(-1)} 404`], "the one keyless read, and nothing else");
+    await evidence(keysTab, "restore-page-3-no-blob", [`message: ${await keysTab.textContent("#message")}`, `link: ${await keysTab.getAttribute("#pair", "href")}`]);
+    // The link opens the pairing page, which asks for the code.
+    await keysTab.click("#pair");
+    await keysTab.waitForURL(`${keysOrigin}/pair#user=${info.user}&machine=${info.machine}`);
+    await keysTab.waitForFunction(() => document.getElementById("code") !== null);
+    assert.deepEqual(s.errors, []);
+  } finally {
+    await s.close();
+  }
+});
+
 test("B09 (review): under lock mode at the machine, a real devices add pairs the browser with no restore blob, and /pair says so", async () => {
   const s = await scenario();
   try {

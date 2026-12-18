@@ -21,10 +21,11 @@
 // claim; the device list's reads; and the sealed commands. The code, the key
 // hash and the act travel only inside the seal.
 
-import type { CommandPost, ListEntry, Restored, SignedRequest, State } from "gruntas-wasm";
+import type { CommandPost, ListEntry, SignedRequest, State } from "gruntas-wasm";
 import type { Status } from "gruntas-protocol";
 import { CODE, KEY_HASH, ROUTE } from "./gate.ts";
-import { credentialName } from "../passkey/credential.ts";
+import { BrowserRestore, deviceList, PAIRING_ELSEWHERE, restoreReason, send } from "../restore/browser.ts";
+import { NO_PRF_MESSAGE } from "../passkey/credential.ts";
 
 /** A link's fragment, read: exact lengths and lowercase alphabets, or nothing (`add_link::Fragment`). */
 export interface Fragment {
@@ -206,18 +207,28 @@ const STALE = "Your list of machines didn't match what this passkey's browser la
 const RESET = "Your list of machines was started over since this passkey's browser was paired, so it can't be restored. Pair this browser again, from one of your machines: gruntas devices add";
 const NOT_RESTORED = "This browser wasn't restored. Try again.";
 
-/** A restore's refusal in the page's words: the worker's codes, never its text. */
+/** A restore's refusal in the page's words (`restore/browser.ts`'s reasons): the worker's codes, never its text. */
 function restoreRefusal(e: unknown): Refused {
   if (e instanceof Refused) return e;
-  const m = e instanceof Error ? e.message : "";
-  if (m.includes("device_removed")) return new Refused(REMOVED, false);
-  if (m.includes("device_list_reset")) return new Refused(RESET, false);
-  if (m.includes("device_list")) return new Refused(STALE, false);
-  return new Refused(NOT_RESTORED, false);
+  switch (restoreReason(e)) {
+    case "passkey":
+      return new Refused("The passkey didn't finish, so nothing was restored. Try again.", false);
+    case "no-blob":
+      return new Refused(NO_BLOB, false);
+    case "removed":
+      return new Refused(REMOVED, false);
+    case "reset":
+      return new Refused(RESET, false);
+    case "stale":
+      return new Refused(STALE, false);
+    case "no-prf":
+      return new Refused(NO_PRF_MESSAGE, false);
+    case "pairing":
+      return new Refused(PAIRING_ELSEWHERE, false);
+    case "failed":
+      return new Refused(NOT_RESTORED, false);
+  }
 }
-
-const HEX = /^(?:[0-9a-f]{2}){1,4096}$/;
-const unhex = (h: string): Uint8Array => Uint8Array.from(h.match(/../g)!, (x) => parseInt(x, 16));
 /** The approval ceremony didn't finish (the Mini App says it with Face ID's name). */
 export const PASSKEY_DIDNT_FINISH = "The passkey didn't finish, so nothing was added. Try the link again.";
 
@@ -259,8 +270,8 @@ export class AddPage {
   private restoring: boolean;
   /** The approval seed a restore's one prompt gave, for the armed click (D11); wiped when the page forgets the link. */
   private held: Uint8Array | null = null;
-  /** The token of a restore opened in the worker and not yet finished or cancelled (`restore`). */
-  private restoreToken: string | null = null;
+  /** The restore under way (`restore`), which `abandon` cancels in the worker. */
+  private restoreRun: BrowserRestore | null = null;
   private wipeTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(d: Deps) {
@@ -276,10 +287,8 @@ export class AddPage {
     return (this.d.now ?? Date.now)();
   }
 
-  private async send(r: SignedRequest): Promise<Response> {
-    const headers: Record<string, string> = { ...r.headers };
-    if (r.body !== null) headers["content-type"] = "application/json";
-    return (this.d.fetch ?? fetch.bind(globalThis))(this.d.api + r.target, { method: r.method, headers, body: r.body ?? undefined, credentials: "omit", cache: "no-store", referrerPolicy: "no-referrer" });
+  private send(r: SignedRequest): Promise<Response> {
+    return send(this.d.api, r, this.d.fetch);
   }
 
   private async signed(method: "GET" | "POST", target: string): Promise<Response> {
@@ -445,45 +454,30 @@ export class AddPage {
   async restore(hash: string): Promise<void> {
     if (this.busy || this.ended || !this.d.restorePasskey) return;
     this.busy = true;
-    let seed: Uint8Array | null = null;
+    const run = (this.restoreRun = new BrowserRestore({
+      call: this.d.call,
+      api: this.d.api,
+      fetch: this.d.fetch,
+      restorePasskey: this.d.restorePasskey,
+      prompted: () => this.d.show({ kind: "restoring" }),
+      list: (userId) => this.list(userId),
+      keepSeed: true,
+    }));
     try {
-      let passkey: Awaited<ReturnType<NonNullable<Deps["restorePasskey"]>>>;
-      try {
-        passkey = await this.d.restorePasskey();
-      } catch {
-        throw new Refused("The passkey didn't finish, so nothing was restored. Try again.", false);
-      }
-      seed = passkey.seed;
-      this.d.show({ kind: "restoring" });
-      const r = await (this.d.fetch ?? fetch.bind(globalThis))(`${this.d.api}/v1/browser_blobs/${credentialName(passkey.credentialId)}`, { method: "GET", credentials: "omit", cache: "no-store", referrerPolicy: "no-referrer" });
-      if (r.status === 404) throw new Refused(NO_BLOB, false);
-      const blob = r.ok ? ((await r.json().catch(() => null)) as { browser_blob?: { sealed?: unknown } } | null)?.browser_blob?.sealed : null;
-      if (typeof blob !== "string" || !HEX.test(blob)) throw new Refused(NOT_RESTORED, false);
-      const copy = seed.slice();
-      const opened = await this.d.call<Restored & { token: string }>("addRestoreOpen", { credentialId: passkey.credentialId, key: passkey.key, seed: copy, sealed: unhex(blob) }, [copy.buffer as ArrayBuffer]);
-      this.restoreToken = opened.token;
-      const entries = await this.list(opened.userId);
-      const wraps = await this.ownWraps(opened.userId, opened.device);
-      const token = this.restoreToken;
-      if (token === null) throw new Refused(NOT_RESTORED, false);
-      this.restoreToken = null;
-      await this.d.call<State>("addRestoreFinish", { token, entries, wraps });
-      this.userId = opened.userId;
-      this.account = opened.account;
+      const restored = await run.run();
+      this.userId = restored.userId;
+      this.account = restored.account;
       this.approval = true;
       this.restoring = true;
-      this.d.remember?.({ userId: opened.userId, account: opened.account, restore: true });
-      this.held = seed;
-      seed = null;
+      // Held before anything else can throw, so a failure below (`failed`) wipes it.
+      this.held = restored.seed;
+      this.d.remember?.({ userId: restored.userId, account: restored.account, restore: true });
     } catch (e) {
-      const token = this.restoreToken;
-      this.restoreToken = null;
-      if (token !== null) await this.d.call("addRestoreCancel", { token }).catch(() => null);
       this.busy = false;
       this.failed(restoreRefusal(e), NOT_RESTORED);
       return;
     } finally {
-      if (seed && seed.byteLength > 0) seed.fill(0);
+      if (this.restoreRun === run) this.restoreRun = null;
     }
     this.busy = false;
     await this.open(hash);
@@ -503,9 +497,7 @@ export class AddPage {
    */
   abandon(): void {
     this.wipeHeld();
-    const token = this.restoreToken;
-    this.restoreToken = null;
-    if (token !== null) void this.d.call("addRestoreCancel", { token }).catch(() => null);
+    this.restoreRun?.abandon();
   }
 
   /** The seed a restore's prompt gave, wiped: the page went away, the keys locked, or its request ended. */
@@ -553,50 +545,13 @@ export class AddPage {
     }
   }
 
-  /**
-   * This browser's own wrap of the newest user key generation, as
-   * `GET …/devices/<me>/key` gives it, for a restore to take up when the
-   * list names a generation the blob is behind: null when it doesn't read.
-   */
-  private async ownWraps(userId: string, me: string): Promise<{ generation: number; wrappedKey: string; links: string[] } | null> {
-    const r = await this.signed("GET", `/v1/users/${userId}/devices/${me}/key`).catch(() => null);
-    const body = r?.ok ? ((await r.json().catch(() => null)) as { generations?: { generation?: unknown; wrapped_previous?: unknown }[]; wraps?: { generation?: unknown; wrapped_key?: unknown }[] } | null) : null;
-    const wraps = Array.isArray(body?.wraps) ? body.wraps : [];
-    const newest = wraps.reduce<{ generation: number; wrappedKey: string } | null>((best, w) => (typeof w.generation === "number" && typeof w.wrapped_key === "string" && (!best || w.generation > best.generation) ? { generation: w.generation, wrappedKey: w.wrapped_key } : best), null);
-    if (!newest) return null;
-    // Each generation's wrap of the one before, as the CLI reads them
-    // (`links_of`): generation 1 wraps none, and an empty one is none, so
-    // neither is handed on as a link that would not open.
-    const links = (Array.isArray(body?.generations) ? body.generations : [])
-      .filter((g) => typeof g.generation === "number" && g.generation > 1)
-      .map((g) => g.wrapped_previous)
-      .filter((l): l is string => typeof l === "string" && l !== "");
-    return { ...newest, links };
-  }
-
   /** The device list brought up to date, so the order goes to every machine on it now. */
   private async machines(userId: string): Promise<State> {
     return this.d.call<State>("addAdoptDeviceList", { entries: await this.list(userId) });
   }
 
-  /** Every page of the person's device list, signed as this browser. */
-  private async list(userId: string): Promise<ListEntry[]> {
-    const entries: ListEntry[] = [];
-    let after: number | null = null;
-    // Every page read, or the add fails: an order sealed to a list known to
-    // be stale could miss a machine added since.
-    const unread = new Refused("Your machines' list didn't load, so nothing was added. Try the link again.", false);
-    for (let i = 0; ; i++) {
-      if (i === 64) throw unread;
-      const r = await this.signed("GET", `/v1/users/${userId}/devices${after === null ? "" : `?after=${after}`}`);
-      if (!r.ok) throw unread;
-      const page = (await r.json().catch(() => null)) as { entries?: ListEntry[]; next?: number | null } | null;
-      if (!page || !Array.isArray(page.entries)) throw unread;
-      entries.push(...page.entries.map((e) => ({ entry: e.entry, signatures: e.signatures })));
-      if (typeof page.next !== "number") break;
-      after = page.next;
-    }
-    if (entries.length === 0) throw unread;
-    return entries;
+  /** Every page of the person's device list, signed as this browser: every page read, or the add fails, since an order sealed to a list known to be stale could miss a machine added since. */
+  private list(userId: string): Promise<ListEntry[]> {
+    return deviceList((method, target) => this.signed(method, target), userId, () => new Refused("Your machines' list didn't load, so nothing was added. Try the link again.", false));
   }
 }

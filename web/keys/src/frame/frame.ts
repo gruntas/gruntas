@@ -12,6 +12,10 @@
 // connects to a paired browser. Either way the dashboard hears a `storage`
 // event, so Settings → Devices can say when the browser may clear the keys.
 //
+// Its `ready` names this browser as the pairing page would ("Brave on
+// macOS"), so the dashboard's device bar can say which browser is not paired
+// yet (the onboarding-link spec, D25).
+//
 // The frame holds no key and signs nothing: the worker does, and a steer or
 // a decision answer only after the confirmation popup (popup/).
 
@@ -47,6 +51,8 @@ export interface FrameOptions {
   unlock?(): Promise<Record<string, unknown>>;
   /** The browser's storage manager, as far as D23 asks it (`navigator.storage`); none, no `storage` events. */
   storage?: Storage;
+  /** This browser's name as the pairing page names it (`pair.ts`'s `deviceName`), told the dashboard in `Ready` (D25); none, not told. */
+  name?: string;
 }
 
 /** `navigator.storage`'s two calls the frame makes. */
@@ -129,7 +135,7 @@ function relay(dashboard: Port, options: FrameOptions): void {
     const reply = data as Reply;
     if (dashboardId === null) {
       // The frame's own status, asked before the first request is taken.
-      const ready: Ready = { kind: "ready", version: PROTOCOL_VERSION, status: reply.ok && reply.op === "status" ? reply.result : { locked: true, paired: false, unlockedUntil: null, state: null } };
+      const ready: Ready = { kind: "ready", version: PROTOCOL_VERSION, status: reply.ok && reply.op === "status" ? reply.result : { locked: true, paired: false, unlockedUntil: null, state: null }, ...(options.name ? { name: options.name } : {}) };
       dashboard.postMessage(ready);
       if (ready.status.paired) storage(false);
       dashboard.onmessage = ({ data }) => {
