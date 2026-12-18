@@ -277,7 +277,7 @@ fn r_perm_3_a_sandboxed_command_gets_only_the_allowlisted_environment() {
     let (out, err) = bash(&ws, &scope, dump);
     assert!(!err, "{out}");
     let names: std::collections::BTreeSet<&str> = out.lines().filter_map(|l| l.split_once('=').map(|(k, _)| k)).collect();
-    let allowed = |k: &&str| ["PATH", "HOME", "TERM", "LANG", "USER", "LOGNAME", "TMPDIR", "PWD", "SHLVL", "_", "OLDPWD", "RUSTUP_HOME", "CARGO_HOME"].contains(k) || k.starts_with("LC_");
+    let allowed = |k: &&str| ["PATH", "HOME", "TERM", "LANG", "USER", "LOGNAME", "TMPDIR", "PWD", "SHLVL", "_", "OLDPWD", "RUSTUP_HOME", "CARGO_HOME", "RUSTUP_TOOLCHAIN"].contains(k) || k.starts_with("LC_");
     assert!(names.iter().all(allowed), "only the allowlist: {names:?}");
     assert!(out.contains(&format!("HOME={}", crate::sandbox::HOME)), "{out}");
     let _ = std::fs::remove_dir_all(base);

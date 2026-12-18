@@ -1077,10 +1077,23 @@ fn toolchains(home: Option<&Path>, env: &dyn Fn(&str) -> Option<std::ffi::OsStri
 /// own, the private home and `/tmp`. Everything else — `*_API_KEY`,
 /// `*_TOKEN`, `GRUNTAS_*`, `AWS_*`, `SSH_AUTH_SOCK`, `GPG_AGENT_INFO` — is
 /// left out, allowlisted rather than denylisted, so a variable gruntas has
-/// never heard of is left out too.
+/// never heard of is left out too. `RUSTUP_TOOLCHAIN` is kept: a toolchain
+/// version manager (mise) pins the toolchain with it, and it names a
+/// version, nothing secret.
+///
+/// mise's shim directories are taken off the search path (`unshimmed`):
+/// every program in them is mise itself, which reads its config and trust
+/// records from the home the sandbox replaces and refuses to run, so a
+/// `cargo` there would shadow the real one later on the path.
 pub fn env() -> Vec<(String, String)> {
-    let keep = |k: &str| matches!(k, "PATH" | "TERM" | "LANG" | "USER" | "LOGNAME") || k.starts_with("LC_");
+    let keep = |k: &str| matches!(k, "PATH" | "TERM" | "LANG" | "USER" | "LOGNAME" | "RUSTUP_TOOLCHAIN") || k.starts_with("LC_");
     let mut out: Vec<(String, String)> = std::env::vars().filter(|(k, _)| keep(k)).collect();
+    let mise = mise_data(&|k| std::env::var_os(k));
+    for (k, v) in out.iter_mut() {
+        if k == "PATH" {
+            *v = unshimmed(v, mise.as_deref());
+        }
+    }
     if !out.iter().any(|(k, _)| k == "PATH") {
         out.push(("PATH".into(), "/usr/local/bin:/usr/bin:/bin".into()));
     }
@@ -1088,6 +1101,22 @@ pub fn env() -> Vec<(String, String)> {
     out.push(("TMPDIR".into(), "/tmp".into()));
     out.sort();
     out
+}
+
+/// mise's data directory, as mise finds it: `MISE_DATA_DIR`, else
+/// `$XDG_DATA_HOME/mise`, else `~/.local/share/mise`.
+fn mise_data(env: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
+    let set = |k: &str| env(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+    set("MISE_DATA_DIR").or_else(|| set("XDG_DATA_HOME").map(|d| d.join("mise"))).or_else(|| set("HOME").map(|h| h.join(".local/share/mise")))
+}
+
+/// `path` without mise's shim directories: `shims` and
+/// `command-wrappers/bin` in its data directory `mise`, and in any
+/// `…/mise` directory, wherever mise was told its data lives.
+fn unshimmed(path: &str, mise: Option<&Path>) -> String {
+    const SHIMS: [&str; 2] = ["shims", "command-wrappers/bin"];
+    let shim = |d: &Path| SHIMS.iter().any(|s| mise.is_some_and(|m| d == m.join(s)) || d.ends_with(Path::new("mise").join(s)));
+    std::env::split_paths(path).filter(|d| !shim(d)).map(|d| d.display().to_string()).collect::<Vec<_>>().join(":")
 }
 
 /// The program that enforces a plan here, or why none can: the `fix` a
@@ -1277,6 +1306,20 @@ mod tests {
 
     /// R-PERM-3: on a system without bubblewrap, a sandboxed run refuses
     /// with a fix naming it, rather than running unsandboxed.
+    /// R-PERM-3: mise's shims, which cannot run with the sandbox's home,
+    /// are off the sandbox's search path, so the real toolchain after them
+    /// is what a command finds; mise's install directories stay.
+    #[test]
+    fn r_perm_3_the_sandbox_path_drops_mise_shims() {
+        let path = "/h/.local/share/mise/command-wrappers/bin:/h/.cargo/bin:/h/.local/share/mise/installs/node/22/bin:/h/.local/share/mise/shims:/opt/m/shims:/x/mise/shims:/usr/bin";
+        let env = |k: &str| (k == "HOME").then(|| "/h".into());
+        assert_eq!(mise_data(&env), Some(PathBuf::from("/h/.local/share/mise")));
+        assert_eq!(unshimmed(path, None), "/h/.cargo/bin:/h/.local/share/mise/installs/node/22/bin:/opt/m/shims:/usr/bin");
+        let env = |k: &str| (k == "MISE_DATA_DIR").then(|| "/opt/m".into());
+        assert_eq!(unshimmed(path, mise_data(&env).as_deref()), "/h/.cargo/bin:/h/.local/share/mise/installs/node/22/bin:/usr/bin");
+        assert_eq!(unshimmed("/usr/bin:/bin", None), "/usr/bin:/bin", "a path without shims is as it was");
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn r_perm_3_without_bubblewrap_a_sandboxed_run_refuses_with_a_fix() {
