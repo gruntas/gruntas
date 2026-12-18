@@ -1,27 +1,50 @@
-//! The pi gate's handshake: pi runs no call the daemon's permission check
-//! did not allow. U04 builds the gate (the pi extension), U07 the engine
-//! that runs pi.
+//! The pi gate's handshake (D10): pi runs no call the daemon's permission
+//! check did not allow. U04 builds the gate (the pi extension), U07 the
+//! engine that runs pi.
 //!
-//! 1. **Loaded.** The engine starts pi with a fresh nonce in
-//!    [`NONCE_ENV`]. The gate, as it loads, sends [`GateMessage::Loaded`]
-//!    with that nonce. The engine runs no turn until [`proves_loaded`]
-//!    holds: a pi without the gate, or with another's, never runs.
-//! 2. **Each call.** The gate sends [`GateMessage::Ask`] for each tool
-//!    call, before it runs, and the daemon answers with a [`GateAnswer`]
-//!    from its [`PermissionCheck`].
+//! **The channel.** The engine makes a Unix domain socket for each pi it
+//! starts, mode `0600`, in a directory only the person can read, and puts
+//! its path in [`SOCKET_ENV`] and a fresh random nonce in [`NONCE_ENV`] in
+//! pi's environment. The gate connects once, as it loads, and keeps that
+//! one connection for pi's life. Both directions are JSON lines (one JSON
+//! value per `\n`): the gate sends [`GateMessage`]s, the engine answers
+//! [`GateAnswer`]s. Unknown fields are ignored, so either side can add one.
+//!
+//! 1. **Loaded.** The gate reads both variables, then removes both from
+//!    pi's environment before any tool runs (so no tool subprocess
+//!    inherits them), connects, and sends [`GateMessage::Loaded`] with the
+//!    nonce. The engine takes the first connection whose first line
+//!    [`proves_loaded`], closes every other connection, and runs no turn
+//!    until then.
+//! 2. **Each call.** For each tool call, before it runs, the gate sends
+//!    [`GateMessage::Ask`] with an `ask` id it mints, never used twice on
+//!    the connection, and waits. The daemon answers with a [`GateAnswer`]
+//!    echoing that id, from its [`PermissionCheck`]. The check may take as
+//!    long as the person does: a question can wait 30 minutes and more
+//!    (D14), so neither side gives up on a clock.
 //! 3. **Fail closed.** The gate runs a call only when [`allows`] holds: an
-//!    answer to that call that allows it. No answer (a timeout, the daemon
-//!    gone), an answer to another call, or a verdict this side does not
-//!    know refuses.
+//!    answer echoing that call's own `ask` id, that allows it. The
+//!    connection lost (the daemon or engine gone), an answer to another
+//!    ask, or a verdict this side does not know refuses; once the
+//!    connection is lost, every call after is refused.
 //!
-//! The messages are JSON lines in both directions; unknown fields are
-//! ignored, so either side can add one.
+//! **What the proof proves.** That code in this pi process read the nonce
+//! the engine gave it and reached the engine's socket, before anything
+//! else did: the gate loaded. It does not prove that the gate runs last
+//! (D10 asks that of pi's extension order, which U04 and U07 settle and
+//! the live test checks), nor that no other extension is loaded. A tool
+//! subprocess cannot replay it: the variables are gone before any tool
+//! runs, and the engine takes one proven connection only.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// The environment variable the engine puts the gate's nonce in.
+/// The environment variable the engine puts the gate's nonce in. The gate
+/// removes it before any tool runs.
 pub const NONCE_ENV: &str = "GRUNTAS_PI_GATE_NONCE";
+/// The environment variable the engine puts its socket's path in. The gate
+/// removes it before any tool runs.
+pub const SOCKET_ENV: &str = "GRUNTAS_PI_GATE_SOCKET";
 
 /// What the gate sends the daemon.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -37,18 +60,22 @@ pub enum GateMessage {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CallAsk {
-    /// pi's id for the call, which the answer names.
+    /// The gate's own id for this ask, never used twice on its connection:
+    /// the answer echoes it.
+    pub ask: String,
+    /// pi's id for the call, for the record.
     pub call: String,
     pub tool: String,
     #[serde(default)]
     pub input: serde_json::Value,
 }
 
-/// The daemon's answer to one call.
+/// The daemon's answer to one ask.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct GateAnswer {
-    pub call: String,
+    /// The `ask` id it answers.
+    pub ask: String,
     pub verdict: Verdict,
 }
 
@@ -70,13 +97,15 @@ pub fn proves_loaded(message: Option<&GateMessage>, nonce: &str) -> bool {
     matches!(message, Some(GateMessage::Loaded { nonce: n }) if !nonce.is_empty() && n == nonce)
 }
 
-/// Whether `call` runs: only on an answer to it that allows it.
-pub fn allows(answer: Option<&GateAnswer>, call: &str) -> bool {
-    matches!(answer, Some(GateAnswer { call: c, verdict: Verdict::Allow }) if c == call)
+/// Whether the call asked as `ask` runs: only on an answer echoing that
+/// ask id that allows it. None is the connection lost: refused.
+pub fn allows(answer: Option<&GateAnswer>, ask: &str) -> bool {
+    matches!(answer, Some(GateAnswer { ask: a, verdict: Verdict::Allow }) if !ask.is_empty() && a == ask)
 }
 
 /// The daemon's permission check, asked once for each call of `session`'s
-/// pi. None is no answer, which refuses.
+/// pi. It may block for as long as the person takes to answer. None is no
+/// answer it can give (the daemon stopping), which refuses.
 pub trait PermissionCheck: Send + Sync {
     fn check(&self, session: &str, ask: &CallAsk) -> Option<Verdict>;
 }
@@ -85,8 +114,8 @@ pub trait PermissionCheck: Send + Sync {
 mod tests {
     use super::*;
 
-    fn allow(call: &str) -> GateAnswer {
-        GateAnswer { call: call.into(), verdict: Verdict::Allow }
+    fn allow(ask: &str) -> GateAnswer {
+        GateAnswer { ask: ask.into(), verdict: Verdict::Allow }
     }
 
     /// Only the nonce the engine started the gate with proves it loaded.
@@ -97,21 +126,22 @@ mod tests {
         assert!(!proves_loaded(Some(&loaded), "n2"));
         assert!(!proves_loaded(None, "n1"));
         assert!(!proves_loaded(Some(&GateMessage::Loaded { nonce: String::new() }), ""));
-        let ask = GateMessage::Ask(CallAsk { call: "c1".into(), tool: "bash".into(), input: serde_json::json!({"command": "ls"}) });
+        let ask = GateMessage::Ask(CallAsk { ask: "a1".into(), call: "c1".into(), tool: "bash".into(), input: serde_json::json!({"command": "ls"}) });
         assert!(!proves_loaded(Some(&ask), "n1"));
     }
 
-    /// A missing answer, another call's, a denial or a verdict this side
-    /// does not know: refused.
+    /// The connection lost, another ask's answer, a denial or a verdict
+    /// this side does not know: refused.
     #[test]
     fn a_call_runs_only_on_its_own_allow() {
-        assert!(allows(Some(&allow("c1")), "c1"));
-        assert!(!allows(None, "c1"));
-        assert!(!allows(Some(&allow("c2")), "c1"));
-        assert!(!allows(Some(&GateAnswer { call: "c1".into(), verdict: Verdict::Deny { reason: "not in the profile".into() } }), "c1"));
-        let newer: GateAnswer = serde_json::from_str(r#"{"call":"c1","verdict":{"kind":"allowOnce","until":3}}"#).unwrap();
+        assert!(allows(Some(&allow("a1")), "a1"));
+        assert!(!allows(None, "a1"));
+        assert!(!allows(Some(&allow("a2")), "a1"));
+        assert!(!allows(Some(&allow("")), ""));
+        assert!(!allows(Some(&GateAnswer { ask: "a1".into(), verdict: Verdict::Deny { reason: "not in the profile".into() } }), "a1"));
+        let newer: GateAnswer = serde_json::from_str(r#"{"ask":"a1","verdict":{"kind":"allowOnce","until":3}}"#).unwrap();
         assert_eq!(newer.verdict, Verdict::Unknown);
-        assert!(!allows(Some(&newer), "c1"));
+        assert!(!allows(Some(&newer), "a1"));
     }
 
     /// The JSON lines both sides speak.
@@ -119,8 +149,8 @@ mod tests {
     fn the_messages_wire_shape() {
         let loaded = serde_json::to_value(GateMessage::Loaded { nonce: "n1".into() }).unwrap();
         assert_eq!(loaded, serde_json::json!({"type": "loaded", "nonce": "n1"}));
-        let ask: GateMessage = serde_json::from_str(r#"{"type":"ask","call":"c1","tool":"edit","input":{"path":"a"},"extra":true}"#).unwrap();
-        assert_eq!(ask, GateMessage::Ask(CallAsk { call: "c1".into(), tool: "edit".into(), input: serde_json::json!({"path": "a"}) }));
-        assert_eq!(serde_json::to_value(allow("c1")).unwrap(), serde_json::json!({"call": "c1", "verdict": {"kind": "allow"}}));
+        let ask: GateMessage = serde_json::from_str(r#"{"type":"ask","ask":"a1","call":"c1","tool":"edit","input":{"path":"a"},"extra":true}"#).unwrap();
+        assert_eq!(ask, GateMessage::Ask(CallAsk { ask: "a1".into(), call: "c1".into(), tool: "edit".into(), input: serde_json::json!({"path": "a"}) }));
+        assert_eq!(serde_json::to_value(allow("a1")).unwrap(), serde_json::json!({"ask": "a1", "verdict": {"kind": "allow"}}));
     }
 }

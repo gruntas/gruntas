@@ -374,6 +374,20 @@
         "mac",
         "subnet"
       ]
+    },
+    {
+      "description": "Start or continue work from a sentence (Direction, D1): answered\n`directed` with the action's decision, or refused `unknown_command`\nby a host older than it or with no action installed yet.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "direct"
+        }
+      },
+      "$ref": "#/$defs/Request",
+      "required": [
+        "type"
+      ]
     }
   ],
   "$defs": {
@@ -1141,6 +1155,278 @@
       },
       "required": [
         "nonce"
+      ]
+    },
+    "Entrance": {
+      "description": "Where a sentence came in (D1).",
+      "oneOf": [
+        {
+          "description": "A person at a terminal (`gruntas`'s own prompt).",
+          "type": "string",
+          "const": "terminal"
+        },
+        {
+          "description": "An agent, through the MCP tool.",
+          "type": "string",
+          "const": "mcp"
+        },
+        {
+          "description": "A person in a chat (Telegram).",
+          "type": "string",
+          "const": "chat"
+        },
+        {
+          "description": "The assistant, on the person's word in a chat.",
+          "type": "string",
+          "const": "assistant"
+        },
+        {
+          "description": "One a newer side added, which this side does not know. Read as\n`Chat` for every policy purpose (`or_narrowest`): D1's likeliest new\nentrance is another unsigned chat, and nothing unsigned widens (D13).",
+          "type": "string",
+          "const": "unknown"
+        }
+      ]
+    },
+    "ReplyTo": {
+      "description": "What a sentence answers, when the entrance knows: a reply, in a chat or\na session's own terminal, to one session (D5, rule 1).",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "session": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "session"
+            }
+          },
+          "required": [
+            "kind",
+            "session"
+          ]
+        },
+        {
+          "description": "One a newer side added: the request is refused as needing an update\n(`Request::newer`), never read as no reply-to.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "unknown"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        }
+      ]
+    },
+    "Harness": {
+      "description": "The harness a session runs on, named on screens as D6 says: Claude Code,\nCodex or pi.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "claude",
+            "codex",
+            "pi"
+          ]
+        },
+        {
+          "description": "One a newer side added. In a request, refused as needing an update\n(`Request::newer`); in a decision, said as \"the harness\".",
+          "type": "string",
+          "const": "unknown"
+        }
+      ]
+    },
+    "Answer": {
+      "description": "The person's answer to one of a decision's questions (`Decision::Asked`):\nits kind, and the `id` of the choice picked, or what they wrote when it\noffered none.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/AskKind"
+        },
+        "choice": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "choice"
+      ]
+    },
+    "AskKind": {
+      "description": "The kinds of question the action asks (D3, D5, D11): pinned, so every\nentrance renders and answers them alike, and an agent answers each with\na flag and is never blocked.\n\n| Kind | Asks | Choices (ids) | Terminal flag |\n|---|---|---|---|\n| `confirmStart` | Ask first's yes/no before a start (D3) | [`choice::YES`], [`choice::NO`], and from the fifth start [`choice::ALWAYS`] | `--yes` |\n| `project` | `Where?` (D5, rule 7) | a project's name each | `--project <name>` |\n| `session` | a pick-one of sessions (D7), and R-DIR-14's one-tap confirm of a named one | a session's id each | `--session <words>` |\n| `newOrReply` | `New work, or a reply to \"<title>\"?` (D5, rule 6) | [`choice::NEW`], [`choice::REPLY`] | `--new`, `--session <words>` |",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "confirmStart",
+            "project",
+            "session",
+            "newOrReply"
+          ]
+        },
+        {
+          "description": "One a newer side added. An entrance asked one says \"this machine\nneeds updating\"; a request answering one is refused as needing an\nupdate.",
+          "type": "string",
+          "const": "unknown"
+        }
+      ]
+    },
+    "Not": {
+      "description": "An undo (D12): `[Wrong place]` after a start, `[Not that one]` after a\nmessage. The action stops `session` when this sentence started it, or\nwithdraws the message when the session has not read it yet (a message\nalready read stays read), then routes the sentence again with `session`\nexcluded, and asks: it never acts again on an undo without a question.",
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session"
+      ]
+    },
+    "Origin2": {
+      "description": "Who sent the sentence, for what goes back to them: outcomes to where\nthe work was asked (D14, R-DIR-13), the focus kept per caller (D5, rule\n4), and the start policy's \"a chat-started session starts no further\nwork\" (D13). Copied into the `HeldSession` a start makes and into each\n`PolicyAsk`. Asserted by the sending device, as `entrance` is: never a\nreason to widen anything.",
+      "oneOf": [
+        {
+          "description": "An agent, from inside the session `session` (the MCP caller).",
+          "type": "object",
+          "properties": {
+            "session": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "session"
+            }
+          },
+          "required": [
+            "kind",
+            "session"
+          ]
+        },
+        {
+          "description": "A chat message: the chat adapter (`telegram`) and the message's id\nthere, which outcomes reply to.",
+          "type": "object",
+          "properties": {
+            "chat": {
+              "type": "string"
+            },
+            "message": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "kind": {
+              "type": "string",
+              "const": "chat"
+            }
+          },
+          "required": [
+            "kind",
+            "chat",
+            "message"
+          ]
+        },
+        {
+          "description": "One a newer side added: refused as needing an update.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "unknown"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        }
+      ]
+    },
+    "Request": {
+      "description": "The action's one input (D1): start or continue work from `sentence`.",
+      "type": "object",
+      "properties": {
+        "sentence": {
+          "description": "The person's (or agent's) own words, as typed: the new session's\nprompt, or the message to the one it continues.",
+          "type": "string"
+        },
+        "entrance": {
+          "description": "Read through `Entrance::or_narrowest` by every policy.",
+          "$ref": "#/$defs/Entrance"
+        },
+        "replyTo": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReplyTo"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "project": {
+          "description": "A project the entrance already knows, by its name.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "harness": {
+          "description": "The harness asked for, when one was.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Harness"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "folder": {
+          "description": "The folder the terminal or the agent is in, on the machine the\nrequest is sent to: routing reads the project from it. Never shown.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "wait": {
+          "description": "Answer once the session's first turn has answered, not as it starts\n(`SessionRef::answered`). Local to the entrance's own daemon: a\nmachine-to-machine answer is awaited for seconds, not a turn, so the\ndaemon's `direct` entry clears it on a request from another machine,\nand the entrance's daemon follows the session itself.",
+          "type": "boolean"
+        },
+        "answers": {
+          "description": "The answers to the questions earlier decisions asked, in the order\nasked: the same sentence sent again with each answer added, so a\nchain (`Where?`, then the yes/no) asks nothing twice. One per kind.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Answer"
+          }
+        },
+        "not": {
+          "description": "An undo (D12): ask again, excluding this session.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Not"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "origin": {
+          "description": "Who sent it, for outcomes, the focus and the start policy.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Origin2"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "sentence",
+        "entrance"
       ]
     }
   }

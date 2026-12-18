@@ -301,6 +301,20 @@
         "type",
         "outcome"
       ]
+    },
+    {
+      "description": "The answer to a `direct`: what the action did.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "directed"
+        }
+      },
+      "$ref": "#/$defs/Decision2",
+      "required": [
+        "type"
+      ]
     }
   ],
   "$defs": {
@@ -1649,6 +1663,345 @@
         "class",
         "item",
         "at"
+      ]
+    },
+    "Harness": {
+      "description": "The harness a session runs on, named on screens as D6 says: Claude Code,\nCodex or pi.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "claude",
+            "codex",
+            "pi"
+          ]
+        },
+        {
+          "description": "One a newer side added. In a request, refused as needing an update\n(`Request::newer`); in a decision, said as \"the harness\".",
+          "type": "string",
+          "const": "unknown"
+        }
+      ]
+    },
+    "SessionState": {
+      "description": "Where a session a decision names stands.",
+      "oneOf": [
+        {
+          "description": "Running, or waiting on the person.",
+          "type": "string",
+          "const": "running"
+        },
+        {
+          "description": "Accepted, waiting on its machine for a free slot (D8): it may be\nstopped or undone as a running one is. The machine is named (D19).",
+          "type": "string",
+          "const": "queued"
+        },
+        {
+          "description": "Accepted, its machine getting the project's clone first (D8,\nonboarding A08). The machine is named (D19).",
+          "type": "string",
+          "const": "cloning"
+        },
+        {
+          "description": "One a newer side added: shown as running.",
+          "type": "string",
+          "const": "unknown"
+        }
+      ]
+    },
+    "Act": {
+      "description": "What a `sent` decision did to its session (D11, R-DIR-14): the entrance\noffers `[Not that one]` after a message, `[Stop]`'s undo nothing.",
+      "oneOf": [
+        {
+          "description": "The sentence went to it as a message.",
+          "type": "string",
+          "const": "message"
+        },
+        {
+          "description": "It was stopped. Its worktree and branch are kept (D11).",
+          "type": "string",
+          "const": "stop"
+        },
+        {
+          "description": "One a newer side added: the entrance says it was sent, and offers no\nundo.",
+          "type": "string",
+          "const": "unknown"
+        }
+      ]
+    },
+    "Refusal": {
+      "description": "A refusal (D18): one short line and exactly one fix.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "description": "A `Failure`'s code, or one a newer side added.",
+          "type": "string"
+        },
+        "line": {
+          "description": "The one line: what happened.",
+          "type": "string"
+        },
+        "fix": {
+          "$ref": "#/$defs/Fix"
+        }
+      },
+      "required": [
+        "code",
+        "line",
+        "fix"
+      ]
+    },
+    "Fix": {
+      "description": "The one fix a refusal offers: what to do, and the command that does it.",
+      "type": "object",
+      "properties": {
+        "label": {
+          "description": "As a person reads it: \"Wake it\".",
+          "type": "string"
+        },
+        "command": {
+          "description": "The command, alone: `gruntas machines wake studio`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "label",
+        "command"
+      ]
+    },
+    "SessionRef": {
+      "description": "A session a decision names: what an entrance shows of it, and its id\nfor the entrance's own use, never shown (D19).",
+      "type": "object",
+      "properties": {
+        "session": {
+          "description": "The session's id: for a reply, an attach or an undo, never a screen.",
+          "type": "string"
+        },
+        "title": {
+          "description": "Its title (D7): the one string status, the route line, Telegram,\nattach and the PR title all use.",
+          "type": "string"
+        },
+        "project": {
+          "description": "The project's name.",
+          "type": "string"
+        },
+        "harness": {
+          "$ref": "#/$defs/Harness",
+          "default": "unknown"
+        },
+        "machine": {
+          "description": "The machine it runs on: named only in the terminal's after-line, or\nwhen `state` is queued or cloning (D19); another entrance leaves it\nunsaid otherwise.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "description": "Running, queued or cloning. Running from a side older than it.",
+          "$ref": "#/$defs/SessionState"
+        },
+        "act": {
+          "description": "On `sent`: a message or a stop. Always a message on `started`.",
+          "$ref": "#/$defs/Act"
+        },
+        "notice": {
+          "description": "A catalog line said beside the decision (D18), not instead of it:\n`failure::queued` when `state` is queued.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Refusal"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "answered": {
+          "description": "What the session said as its first turn ended, when the request\nwaited (`Request::wait`). Filled only by the entrance's own daemon,\nnever carried from another machine.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "session",
+        "title",
+        "project"
+      ]
+    },
+    "StoppedAll": {
+      "description": "What `stop --all` did (D11): the sessions gruntas started that it\nstopped, and how many of the person's own it left running.",
+      "type": "object",
+      "properties": {
+        "stopped": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SessionRef"
+          },
+          "default": []
+        },
+        "leftRunning": {
+          "description": "\"+ N of yours left running\".",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        }
+      }
+    },
+    "AskKind": {
+      "description": "The kinds of question the action asks (D3, D5, D11): pinned, so every\nentrance renders and answers them alike, and an agent answers each with\na flag and is never blocked.\n\n| Kind | Asks | Choices (ids) | Terminal flag |\n|---|---|---|---|\n| `confirmStart` | Ask first's yes/no before a start (D3) | [`choice::YES`], [`choice::NO`], and from the fifth start [`choice::ALWAYS`] | `--yes` |\n| `project` | `Where?` (D5, rule 7) | a project's name each | `--project <name>` |\n| `session` | a pick-one of sessions (D7), and R-DIR-14's one-tap confirm of a named one | a session's id each | `--session <words>` |\n| `newOrReply` | `New work, or a reply to \"<title>\"?` (D5, rule 6) | [`choice::NEW`], [`choice::REPLY`] | `--new`, `--session <words>` |",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "confirmStart",
+            "project",
+            "session",
+            "newOrReply"
+          ]
+        },
+        {
+          "description": "One a newer side added. An entrance asked one says \"this machine\nneeds updating\"; a request answering one is refused as needing an\nupdate.",
+          "type": "string",
+          "const": "unknown"
+        }
+      ]
+    },
+    "Choice2": {
+      "description": "One choice a question offers: a session's title or a project's name,\nnever an id.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "What the answer sends back: never shown.",
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "detail": {
+          "description": "What tells two alike labels apart, shown after the label: a\nsession's project and age (\"gruntas · 2 h\"). Never an id or a path.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "label"
+      ]
+    },
+    "Asked": {
+      "description": "A question the action asks instead of acting (0 wrong acts): which\nproject, which session, start it or not. Answered by the same request\nsent again with an `Answer` of its kind added.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "description": "What it asks: how an entrance renders it (`[y/N]` or a pick-one) and\nwhich flag answers it.",
+          "$ref": "#/$defs/AskKind"
+        },
+        "question": {
+          "description": "As the person reads it: \"Which project is this for?\"",
+          "type": "string"
+        },
+        "choices": {
+          "description": "The choices, most likely first. None: the person writes the answer.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Choice2"
+          }
+        }
+      },
+      "required": [
+        "kind",
+        "question"
+      ]
+    },
+    "Decision2": {
+      "description": "What the action did (D1).",
+      "oneOf": [
+        {
+          "description": "A new session took the sentence: running, or accepted and queued or\ncloning (`SessionRef::state`).",
+          "type": "object",
+          "properties": {
+            "decision": {
+              "type": "string",
+              "const": "started"
+            }
+          },
+          "$ref": "#/$defs/SessionRef",
+          "required": [
+            "decision"
+          ]
+        },
+        {
+          "description": "The sentence went to a session already running: as a message, or\nas its stop (`SessionRef::act`).",
+          "type": "object",
+          "properties": {
+            "decision": {
+              "type": "string",
+              "const": "sent"
+            }
+          },
+          "$ref": "#/$defs/SessionRef",
+          "required": [
+            "decision"
+          ]
+        },
+        {
+          "description": "Every session gruntas started was stopped (D11).",
+          "type": "object",
+          "properties": {
+            "decision": {
+              "type": "string",
+              "const": "stoppedAll"
+            }
+          },
+          "$ref": "#/$defs/StoppedAll",
+          "required": [
+            "decision"
+          ]
+        },
+        {
+          "description": "Nothing was done: a question with its choices.",
+          "type": "object",
+          "properties": {
+            "decision": {
+              "type": "string",
+              "const": "asked"
+            }
+          },
+          "$ref": "#/$defs/Asked",
+          "required": [
+            "decision"
+          ]
+        },
+        {
+          "description": "Nothing was done: one short line and one fix (D18).",
+          "type": "object",
+          "properties": {
+            "decision": {
+              "type": "string",
+              "const": "refused"
+            }
+          },
+          "$ref": "#/$defs/Refusal",
+          "required": [
+            "decision"
+          ]
+        },
+        {
+          "description": "One a newer side added: \"this machine needs updating\".",
+          "type": "object",
+          "properties": {
+            "decision": {
+              "type": "string",
+              "const": "unknown"
+            }
+          },
+          "required": [
+            "decision"
+          ]
+        }
       ]
     }
   }

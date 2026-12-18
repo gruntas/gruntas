@@ -5,14 +5,15 @@
 
 use gruntas_core::device_chain::{Action as ChainAction, Chain, Entry, Kind, SignedEntry, Subject};
 use gruntas_core::direction::failure::{self, Failure};
-use gruntas_core::direction::{fake, Answer, Decision, Entrance, Harness, ReplyTo, Request};
+use gruntas_core::direction::hooks::{End, Outcome, Pr, Route, SessionEnded};
+use gruntas_core::direction::{fake, Act, Answer, AskKind, Decision, Entrance, Harness, Not, Origin, ReplyTo, Request, RoutesChatsFlag, StartedBy};
 use gruntas_core::e2e::{DeviceId, DeviceKey, SigningKey};
 use gruntas_core::host_command::{self, HostAnswer, HostCommand};
 use gruntas_core::remote::Remote;
 use gruntas_core::user_key::{UserKey, UserKeys};
 
 const ID: &str = "0190f3c1-8a2b-7c4d-9e5f-0a1b2c3d4e5f";
-const SESSION: &str = "0190f3c2-0000-7000-8000-00000000d101";
+const SESSION: &str = fake::SESSION;
 
 struct K {
     key: DeviceKey,
@@ -62,12 +63,37 @@ fn full_request() -> Request {
         harness: Some(Harness::Codex),
         folder: Some("/home/someone/gruntas".into()),
         wait: true,
-        answer: Some(Answer { question: "project".into(), choice: "gruntas".into() }),
+        answers: vec![Answer { kind: AskKind::Project, choice: "gruntas".into() }, Answer { kind: AskKind::ConfirmStart, choice: "yes".into() }],
+        not: Some(Not { session: fake::OTHER.into() }),
+        origin: Some(Origin::Chat { chat: "telegram".into(), message: 4242 }),
     }
 }
 
 fn decisions() -> Vec<Decision> {
-    vec![fake::started(), fake::sent(), fake::asked(), fake::refused(Failure::Queued), Decision::Unknown]
+    vec![fake::started(), fake::queued(), fake::sent(), fake::stopped(), fake::stopped_all(), fake::asked(), fake::confirm(), fake::pick_session(), fake::refused(Failure::NoClone), Decision::Unknown]
+}
+
+/// The hook shapes that cross a process or a machine: routes, an outcome
+/// with each PR result, a held session, and the registry's flag.
+fn hooks() -> serde_json::Value {
+    let ended = SessionEnded { session: SESSION.into(), branch: "gruntas/fix-the-login-test".into(), changed: true, end: End::Done };
+    serde_json::json!({
+        "routes": [
+            Route::Start { project: "gruntas".into(), title: "Fix the login test".into(), harness: Some(Harness::Pi) },
+            Route::Continue { session: SESSION.into(), act: Act::Message },
+            Route::Continue { session: SESSION.into(), act: Act::Stop },
+            Route::StopAll,
+        ],
+        "outcomes": [
+            Outcome { ended: ended.clone(), pr: Pr::Opened { url: "https://github.com/gruntas/gruntas/pull/1".into() } },
+            Outcome { ended: ended.clone(), pr: Pr::NoSignIn { branch: ended.branch.clone(), command: "gh pr create --head 'gruntas/fix-the-login-test' --title 'Fix the login test'".into() } },
+            Outcome { ended: SessionEnded { end: End::Stopped, ..ended.clone() }, pr: Pr::NotDone },
+            Outcome { ended: SessionEnded { changed: false, ..ended.clone() }, pr: Pr::NoChanges },
+            Outcome { ended: ended.clone(), pr: Pr::Failed(gruntas_core::direction::Refusal { code: "push_refused".into(), line: "origin refused the push".into(), fix: gruntas_core::direction::Fix { label: "In its worktree, run".into(), command: "git push origin 'gruntas/fix-the-login-test'".into() } }) },
+        ],
+        "heldSession": fake::held_session(),
+        "routesChatsFlag": RoutesChatsFlag { account: "usr_1".into(), routes: true },
+    })
 }
 
 /// The wire shape, checked in: a bare request, a full one, and a decision
@@ -78,6 +104,7 @@ fn d1_the_request_and_decision_wire_shape_is_checked_in() {
         "requests": [Request::new("fix the flaky login test", Entrance::Terminal), full_request()],
         "decisions": decisions(),
         "refusals": Failure::ALL.map(failure::example),
+        "hooks": hooks(),
     });
     let text = format!("{}\n", serde_json::to_string_pretty(&shape).unwrap());
     let file = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/direction_wire.json");
@@ -91,6 +118,10 @@ fn d1_the_request_and_decision_wire_shape_is_checked_in() {
     assert_eq!(requests, [Request::new("fix the flaky login test", Entrance::Terminal), full_request()]);
     let ds: Vec<Decision> = serde_json::from_value(back["decisions"].clone()).unwrap();
     assert_eq!(ds, decisions());
+    let outcomes: Vec<Outcome> = serde_json::from_value(back["hooks"]["outcomes"].clone()).unwrap();
+    assert_eq!(serde_json::to_value(outcomes).unwrap(), hooks()["outcomes"]);
+    let routes: Vec<Route> = serde_json::from_value(back["hooks"]["routes"].clone()).unwrap();
+    assert_eq!(serde_json::to_value(routes).unwrap(), hooks()["routes"]);
 }
 
 /// D1: a request and each decision go through the machine-to-machine
@@ -116,13 +147,58 @@ fn d1_a_request_and_its_decision_round_trip_through_the_host_command() {
 #[test]
 fn d1_a_newer_sides_shapes_read_on_an_older_one() {
     let r: Request = serde_json::from_str(r#"{"sentence":"go","entrance":"watch","harness":"gemini","replyTo":{"kind":"thread","id":7},"tone":"brief"}"#).unwrap();
-    assert_eq!((r.entrance, r.harness, r.reply_to), (Entrance::Unknown, Some(Harness::Unknown), Some(ReplyTo::Unknown)));
+    assert_eq!((r.entrance, r.harness, r.reply_to.clone()), (Entrance::Unknown, Some(Harness::Unknown), Some(ReplyTo::Unknown)));
+    assert!(r.newer().is_some(), "read, but not acted on: refused as needing an update");
     let d: Decision = serde_json::from_str(r#"{"decision":"scheduled","at":"18:30"}"#).unwrap();
     assert_eq!(d, Decision::Unknown);
     let d: Decision = serde_json::from_str(r#"{"decision":"started","session":"s","title":"Fix it","project":"gruntas","harness":"gemini","colour":"red"}"#).unwrap();
     assert!(matches!(d, Decision::Started(s) if s.harness == Harness::Unknown && s.machine.is_none()));
     let d: Decision = serde_json::from_str(r#"{"decision":"refused","code":"someFuture","line":"Not yet","fix":{"label":"Update","command":"gruntas upgrade"}}"#).unwrap();
     assert!(matches!(d, Decision::Refused(r) if r.failure().is_none()));
+    // A newer state or act: shown as running, and as sent with no undo.
+    let d: Decision = serde_json::from_str(r#"{"decision":"sent","session":"s","title":"Fix it","project":"gruntas","state":"paused","act":"pause"}"#).unwrap();
+    assert!(matches!(d, Decision::Sent(s) if s.state == gruntas_core::direction::SessionState::Unknown && s.act == Act::Unknown));
+    // From an older host: running, a message.
+    let d: Decision = serde_json::from_str(r#"{"decision":"started","session":"s","title":"Fix it","project":"gruntas"}"#).unwrap();
+    assert!(matches!(d, Decision::Started(s) if s.state == gruntas_core::direction::SessionState::Running && s.act == Act::Message));
+    let a: gruntas_core::direction::Asked = serde_json::from_str(r#"{"kind":"pickDate","question":"When?"}"#).unwrap();
+    assert_eq!(a.kind, AskKind::Unknown);
+    let pr: Pr = serde_json::from_str(r#"{"pr":"draft","url":"x"}"#).unwrap();
+    assert_eq!(pr, Pr::Unknown);
+    let e: End = serde_json::from_str(r#""timedOut""#).unwrap();
+    assert_eq!(e, End::Unknown);
+    let route: Route = serde_json::from_str(r#"{"to":"continue","session":"s"}"#).unwrap();
+    assert_eq!(route, Route::Continue { session: "s".into(), act: Act::Message });
+}
+
+/// An unknown entrance is a chat for every policy purpose: nothing a newer
+/// side adds widens what a start may do (D13).
+#[test]
+fn d13_an_unknown_entrance_reads_as_a_chat() {
+    assert_eq!(Entrance::Unknown.or_narrowest(), Entrance::Chat);
+    assert_eq!(Entrance::Unknown.started_by(), StartedBy::Chat);
+    assert_eq!(Entrance::Assistant.started_by(), StartedBy::Chat);
+    assert_eq!(StartedBy::Unknown.or_narrowest(), StartedBy::Chat);
+    assert_eq!(Entrance::Terminal.or_narrowest(), Entrance::Terminal);
+}
+
+/// What this side cannot read of a request it does not act on as absent:
+/// a newer reply-to, harness, origin or answer is refused as needing an
+/// update, never routed (a reply read as none could start new work).
+#[test]
+fn d1_a_request_this_side_cannot_read_needs_an_update() {
+    let from = K::new(2, "laptop").id();
+    for newer in [
+        serde_json::json!({"type": "direct", "sentence": "go", "entrance": "chat", "replyTo": {"kind": "thread", "id": 7}}),
+        serde_json::json!({"type": "direct", "sentence": "go", "entrance": "chat", "harness": "gemini"}),
+        serde_json::json!({"type": "direct", "sentence": "go", "entrance": "chat", "origin": {"kind": "watch", "id": 1}}),
+        serde_json::json!({"type": "direct", "sentence": "go", "entrance": "chat", "answers": [{"kind": "pickDate", "choice": "x"}]}),
+    ] {
+        let a = host_command::admit(newer.clone(), &from, None).unwrap_err();
+        assert!(a.needs_updating(), "{newer}: {a:?}");
+    }
+    // An unknown entrance is admitted, and read as a chat.
+    assert!(host_command::admit(serde_json::json!({"type": "direct", "sentence": "go", "entrance": "watch"}), &from, None).is_ok());
 }
 
 /// A host older than `direct` answers `unknown_command`, said as "needs
@@ -145,7 +221,12 @@ fn d1_a_request_is_held_to_its_shape() {
         serde_json::json!({"type": "direct", "sentence": "go", "entrance": "chat", "replyTo": {"kind": "session", "session": "../etc"}}),
         serde_json::json!({"type": "direct", "sentence": "go", "entrance": "chat", "project": "a\u{200b}b"}),
         serde_json::json!({"type": "direct", "sentence": "go", "entrance": "chat", "folder": "/a\nb"}),
-        serde_json::json!({"type": "direct", "sentence": "go", "entrance": "chat", "answer": {"question": "", "choice": "x"}}),
+        serde_json::json!({"type": "direct", "sentence": "go", "entrance": "chat", "answers": [{"kind": "project", "choice": ""}]}),
+        serde_json::json!({"type": "direct", "sentence": "go", "entrance": "chat", "answers": [{"kind": "project", "choice": "a"}, {"kind": "project", "choice": "b"}]}),
+        serde_json::json!({"type": "direct", "sentence": "\u{200b}\u{1b}", "entrance": "mcp"}),
+        serde_json::json!({"type": "direct", "sentence": "go", "entrance": "chat", "not": {"session": "../etc"}}),
+        serde_json::json!({"type": "direct", "sentence": "go", "entrance": "mcp", "origin": {"kind": "session", "session": "x y"}}),
+        serde_json::json!({"type": "direct", "sentence": "go", "entrance": "chat", "origin": {"kind": "chat", "chat": "Tele Gram", "message": 1}}),
         serde_json::json!({"type": "direct", "sentence": "go"}),
     ] {
         assert!(matches!(admit(bad.clone()), Err(HostAnswer::Refused { code, .. }) if code == "bad_command"), "{bad}");

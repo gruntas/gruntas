@@ -116,6 +116,7 @@ pub mod restore_blob;
 pub mod revision;
 pub mod ring;
 pub mod session_record;
+pub mod shell;
 pub mod status;
 pub mod store;
 pub mod teammate;

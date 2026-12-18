@@ -200,7 +200,9 @@ pub struct Announcement {
     /// It routes the person's chats (Direction, U06; gruntas/cloud's
     /// U12): the machine a chat's sentence is sent to as a `direct`
     /// command. False from a host older than it; a reader older than it
-    /// ignores it.
+    /// ignores it. Sealed here, for the person's devices only: the
+    /// registry reads the same bit in the clear from
+    /// `direction::RoutesChatsFlag`, which says the disclosure.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub routes_chats: bool,
 }

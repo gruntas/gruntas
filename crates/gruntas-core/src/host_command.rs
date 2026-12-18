@@ -903,6 +903,14 @@ pub fn admit(typed: serde_json::Value, from: &DeviceId, browser: Option<Browser<
         Ok(c) => c,
         Err(e) => return Err(HostAnswer::refused("bad_command", format!("the {kind} command does not read: {}", e.to_string().escape_debug()))),
     };
+    // A request this host cannot read all of (a newer reply-to, harness,
+    // origin or answer) is not acted on as if the field were absent:
+    // refused as an older host refuses a command it does not know.
+    if let HostCommand::Direct(r) = &c
+        && let Some(what) = r.newer()
+    {
+        return Err(HostAnswer::refused(refusal::UNKNOWN_COMMAND, format!("this machine does not know {what} yet. Upgrade gruntas on it")));
+    }
     if let HostCommand::Start { prompt, .. } = &c
         && prompt.len() > MAX_PROMPT
     {

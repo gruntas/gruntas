@@ -88,18 +88,11 @@ fn off_terminal(what: &str, why: &str) -> Problem {
     Problem::new("confirmation_required", format!("{what} needs a person at a terminal")).why(why)
 }
 
-/// `s` as one word for a POSIX shell: in single quotes, each of its own
-/// quotes closed, escaped and reopened. A peer's name rides in a command
-/// the person, or a script reading `fix_command`, runs as it is.
-fn shell_quoted(s: &str) -> String {
-    format!("'{}'", s.replace('\'', r"'\''"))
-}
-
-/// The command that removes the machine `name`: after `--` when the name
-/// starts with `-`, which the parser would otherwise read as a flag.
+/// The command that removes the machine `name`, one shell word whatever it
+/// holds (`shell::operand`): a peer's name rides in a command the person,
+/// or a script reading `fix_command`, runs as it is.
 fn remove_command(name: &str) -> String {
-    let dashes = if name.starts_with('-') { "-- " } else { "" };
-    format!("gruntas machines remove {dashes}{}", shell_quoted(name))
+    format!("gruntas machines remove {}", gruntas_client::shell::operand(name))
 }
 
 /// This machine is not one of the person's yet: nothing to add with.
@@ -1555,6 +1548,7 @@ mod tests {
     /// A peer's name in a command is one shell word, whatever it holds.
     #[test]
     fn b13_a_name_in_a_command_is_one_shell_word() {
+        use gruntas_client::shell::quoted as shell_quoted;
         assert_eq!(shell_quoted("studio"), "'studio'");
         assert_eq!(shell_quoted("x'; id; '"), r"'x'\''; id; '\'''");
         assert_eq!(shell_quoted("$(id)"), "'$(id)'");

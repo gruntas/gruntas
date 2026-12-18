@@ -17,8 +17,12 @@ pub(crate) fn installed() -> Option<&'static dyn Action> {
     None
 }
 
-/// `request` run by `action`, as the answer to its `direct` command.
-pub(crate) fn answer(action: Option<&dyn Action>, request: Request) -> HostAnswer {
+/// `request` run by `action`, as the answer to its `direct` command from
+/// another machine. `wait` is cleared: a machine-to-machine answer is
+/// awaited for seconds, not a turn, so the entrance's own daemon follows
+/// the session and waits itself (`Request::wait`).
+pub(crate) fn answer(action: Option<&dyn Action>, mut request: Request) -> HostAnswer {
+    request.wait = false;
     match action {
         Some(a) => HostAnswer::Directed(Box::new(a.direct(request))),
         None => HostAnswer::refused(refusal::UNKNOWN_COMMAND, "this machine does not start work from a sentence yet. Upgrade gruntas on it"),
@@ -47,5 +51,16 @@ mod tests {
         for (sentence, want) in [("fix it", fake::started()), ("carry on sent", fake::sent()), ("which asked", fake::asked())] {
             assert_eq!(answer(Some(&action), Request::new(sentence, Entrance::Mcp)), HostAnswer::Directed(Box::new(want)));
         }
+    }
+
+    /// Waiting stays with the entrance's own daemon: the action never
+    /// waits on a request from another machine.
+    #[test]
+    fn d1_a_request_from_another_machine_does_not_wait() {
+        let action = FakeAction::every_kind();
+        let mut r = Request::new("fix it", Entrance::Terminal);
+        r.wait = true;
+        answer(Some(&action), r);
+        assert!(!action.asked.lock().unwrap()[0].wait);
     }
 }

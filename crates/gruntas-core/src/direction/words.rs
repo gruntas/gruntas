@@ -8,7 +8,7 @@
 //! words routing (U02) and naming (U02) match on.
 //!
 //! **Titles (D7).** A title is the person's own sentence, minus the project
-//! phrase routing found in it, capitalised, at most [`MAX_TITLE`]
+//! phrase routing matched in it (by its byte range), capitalised, at most [`MAX_TITLE`]
 //! characters, cut on a word. It is never rewritten: no word is changed,
 //! added or reordered. That one string is used in status, the route line,
 //! Telegram, attach and the PR title: [`title`].
@@ -27,10 +27,12 @@ pub const STOP_WORDS: [&str; 52] = [
     "let's", "is", "are", "be", "do", "some", "one", "there", "here", "now",
 ];
 
-/// Whether `word` means a session (D6), in any case.
+/// Whether `word` means a session (D6), in any case, and as a possessive
+/// ("agent's", "task’s").
 pub fn is_session_word(word: &str) -> bool {
     let w = word.to_lowercase();
-    SESSION_WORDS.contains(&w.as_str())
+    let w = w.strip_suffix("'s").or_else(|| w.strip_suffix("\u{2019}s")).unwrap_or(&w);
+    SESSION_WORDS.contains(&w)
 }
 
 /// Whether `word` is a stop word, in any case.
@@ -39,28 +41,85 @@ pub fn is_stop_word(word: &str) -> bool {
     STOP_WORDS.contains(&w.as_str())
 }
 
+/// Whether `c` is part of a word: a letter, a digit, or `-`, `_`, `.` and
+/// `'` (`auth-flow`, `serde_json`, `1.0.140`, `gruntas.dev`, `don't`).
+pub fn in_word(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | '\'')
+}
+
 /// The words of `sentence` that name something, lower case, in order: split
-/// on anything but letters, digits, `-`, `_`, `.` and `'` inside a word,
-/// less the stop words and the session words.
+/// on anything but [`in_word`], each word's own `-_.'` at its edges gone,
+/// less the stop words and the session words. A sentence of none ("do it")
+/// names nothing: such a session is named by a reply, the focus or a
+/// pick-one.
 pub fn content_words(sentence: &str) -> Vec<String> {
     sentence
-        .split(|c: char| !(c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | '\'')))
+        .split(|c: char| !in_word(c))
         .map(|w| w.trim_matches(|c: char| matches!(c, '-' | '_' | '.' | '\'')).to_lowercase())
         .filter(|w| !w.is_empty() && !is_stop_word(w) && !is_session_word(w))
         .collect()
 }
 
-/// The title of a session started on `sentence` (D7): the sentence on one
-/// line, less `project_phrase` (the words that named the project, as
-/// routing found them, matched in any case on word boundaries), its first
-/// letter capitalised, cut on a word to at most [`MAX_TITLE`] characters.
-/// Only the separators the cut or the phrase leaves at an edge (`,` `;`
-/// `:` `-`) go with it. A sentence that is nothing but the phrase keeps it.
-pub fn title(sentence: &str, project_phrase: Option<&str>) -> String {
-    let line = one_line(sentence);
-    let less = project_phrase.map(one_line).filter(|p| !p.is_empty()).and_then(|p| without(&line, &p)).map(|s| tidy(&s)).filter(|s| !s.is_empty());
-    let base = less.unwrap_or_else(|| tidy(&line));
+/// The title of a session started on `sentence` (D7).
+///
+/// 1. `project_span` is the byte range of `sentence` that named the
+///    project, as routing matched it (U02): that one range is removed,
+///    never a search for the phrase's text. A range out of bounds, off a
+///    character boundary, empty, or inside a word (`-_.'` are in a word
+///    between letters or digits) removes nothing.
+/// 2. Control and format characters (ESC, bidirectional overrides,
+///    zero-width) go (`lists::clean`), and whitespace runs are one space:
+///    no word is changed.
+/// 3. Where the range was removed the two sides are joined, with no space
+///    before `,` `.` `;` `:` `!` `?` `)`. Only an edge the removal left is
+///    tidied: the separators at the start of what follows a removed lead
+///    (`,` `.` `;` `:` `!` `?` `)` `-`), or at the end of what precedes a
+///    removed tail (`,` `;` `:` `-` `(`). The sentence's own edges stay.
+/// 4. Its first letter is capitalised, when it has a one-letter capital
+///    (`ß` stays `ß`).
+/// 5. It is cut to at most [`MAX_TITLE`] characters on a word, never
+///    splitting a combining mark from its letter; the separators the cut
+///    leaves at the end (`,` `;` `:` `-`) go with it.
+///
+/// When the removal leaves nothing with a letter or digit in it ("in
+/// gruntas!"), the untouched sentence is the title. The title is empty
+/// only when the sentence has nothing printable, which `Request::unfit`
+/// refuses.
+pub fn title(sentence: &str, project_span: Option<std::ops::Range<usize>>) -> String {
+    let whole = || one_line(&crate::lists::clean(sentence));
+    let less = project_span.filter(|r| removable(sentence, r)).map(|r| {
+        let left = one_line(&crate::lists::clean(&sentence[..r.start]));
+        let right = one_line(&crate::lists::clean(&sentence[r.end..]));
+        match (left.is_empty(), right.is_empty()) {
+            (true, _) => right.trim_start_matches(|c: char| LEAD.contains(&c) || c == ' ').to_string(),
+            (false, true) => left.trim_end_matches(|c: char| TAIL.contains(&c) || c == ' ').to_string(),
+            (false, false) if right.starts_with(GLUE) => format!("{left}{right}"),
+            (false, false) => format!("{left} {right}"),
+        }
+    });
+    let base = less.filter(|s| s.chars().any(char::is_alphanumeric)).unwrap_or_else(whole);
     cut(&capitalised(&base), MAX_TITLE)
+}
+
+/// What a title glues to the word before it, with no space.
+const GLUE: [char; 7] = [',', '.', ';', ':', '!', '?', ')'];
+/// What goes from the start of what follows a removed lead.
+const LEAD: [char; 8] = [',', '.', ';', ':', '!', '?', ')', '-'];
+/// What goes from the end of what precedes a removed tail, or a cut.
+const TAIL: [char; 5] = [',', ';', ':', '-', '('];
+
+/// Whether `range` of `sentence` can be removed: in bounds, on character
+/// boundaries, not empty, and not inside a word. A `-_.'` next to it is
+/// inside a word only when a letter or digit is on its far side:
+/// "gruntas.dev" is one word, "gruntas. Fix" is not.
+fn removable(sentence: &str, range: &std::ops::Range<usize>) -> bool {
+    let (a, b) = (range.start, range.end);
+    let joins = |mut side: Box<dyn Iterator<Item = char> + '_>| match side.next() {
+        Some(c) if c.is_alphanumeric() => true,
+        Some(c) if in_word(c) => side.next().is_some_and(char::is_alphanumeric),
+        _ => false,
+    };
+    a < b && b <= sentence.len() && sentence.is_char_boundary(a) && sentence.is_char_boundary(b) && !joins(Box::new(sentence[..a].chars().rev())) && !joins(Box::new(sentence[b..].chars()))
 }
 
 /// `s` with each run of whitespace one space, trimmed.
@@ -68,52 +127,30 @@ fn one_line(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-const EDGE: [char; 5] = [',', ';', ':', '-', ' '];
-
-/// `s` with the separators at its edges gone.
-fn tidy(s: &str) -> String {
-    s.trim_matches(|c: char| EDGE.contains(&c) || c.is_whitespace()).to_string()
-}
-
-/// `line` less the first `phrase` in it, matched in any case on word
-/// boundaries; none when it is not there.
-fn without(line: &str, phrase: &str) -> Option<String> {
-    let chars: Vec<(usize, char)> = line.char_indices().collect();
-    let want: Vec<char> = phrase.chars().collect();
-    let same = |a: char, b: char| a == b || a.to_lowercase().eq(b.to_lowercase());
-    for start in 0..chars.len() {
-        if start + want.len() > chars.len() {
-            break;
-        }
-        let before_ok = start == 0 || !chars[start - 1].1.is_alphanumeric();
-        let after = start + want.len();
-        let after_ok = after == chars.len() || !chars[after].1.is_alphanumeric();
-        if before_ok && after_ok && chars[start..after].iter().zip(&want).all(|((_, a), b)| same(*a, *b)) {
-            let from = chars[start].0;
-            let to = chars.get(after).map_or(line.len(), |(i, _)| *i);
-            let (left, right) = (line[..from].trim_end(), line[to..].trim_start());
-            // "the bug in gruntas, then" is "the bug, then": no space
-            // before the punctuation the phrase stood in front of.
-            let joined = match right.chars().next() {
-                Some(c) if c.is_ascii_punctuation() => format!("{left}{right}"),
-                _ => format!("{left} {right}"),
-            };
-            return Some(one_line(&joined));
-        }
-    }
-    None
-}
-
+/// `s` with its first letter upper case, when that is one letter.
 fn capitalised(s: &str) -> String {
     let mut c = s.chars();
     match c.next() {
-        Some(first) => first.to_uppercase().chain(c).collect(),
+        Some(first) => {
+            let mut up = first.to_uppercase();
+            match (up.next(), up.next()) {
+                (Some(u), None) => std::iter::once(u).chain(c).collect(),
+                _ => s.to_string(),
+            }
+        }
         None => String::new(),
     }
 }
 
+/// Whether `c` belongs to the character before it: a combining mark, a
+/// variation selector, or an emoji skin-tone modifier.
+fn attaches(c: char) -> bool {
+    unicode_normalization::char::is_combining_mark(c) || matches!(c, '\u{FE00}'..='\u{FE0F}' | '\u{1F3FB}'..='\u{1F3FF}' | '\u{E0100}'..='\u{E01EF}')
+}
+
 /// `s` cut to at most `most` characters on a word: the whole words that
-/// fit, or the first word's first `most` characters when even it does not.
+/// fit, or the first word's first `most` characters when even it does not,
+/// backed off so no mark is cut from its letter.
 fn cut(s: &str, most: usize) -> String {
     if s.chars().count() <= most {
         return s.to_string();
@@ -130,35 +167,105 @@ fn cut(s: &str, most: usize) -> String {
         out.push_str(word);
     }
     if out.is_empty() {
-        out = s.chars().take(most).collect();
+        let chars: Vec<char> = s.chars().collect();
+        let mut n = most;
+        while n > 1 && attaches(chars[n]) {
+            n -= 1;
+        }
+        out = chars[..n].iter().collect();
     }
-    tidy(&out)
+    out.trim_end_matches(|c: char| TAIL.contains(&c) || c == ' ').to_string()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// The byte range of the last `phrase` in `sentence`, as a router that
+    /// matched it there would hand it.
+    fn at(sentence: &str, phrase: &str) -> Option<std::ops::Range<usize>> {
+        sentence.rfind(phrase).map(|i| i..i + phrase.len())
+    }
+
+    fn t(sentence: &str, phrase: &str) -> String {
+        title(sentence, at(sentence, phrase))
+    }
+
     /// D7: the person's own words, less the project phrase, capitalised.
     #[test]
     fn d7_a_title_is_the_sentence_less_the_project_phrase_capitalised() {
-        assert_eq!(title("fix the flaky login test in gruntas", Some("in gruntas")), "Fix the flaky login test");
-        assert_eq!(title("in gruntas, fix the flaky login test", Some("in gruntas")), "Fix the flaky login test");
-        assert_eq!(title("fix the bug in Gruntas, then ship it", Some("in gruntas")), "Fix the bug, then ship it");
-        assert_eq!(title("on the cloud repo add a health check", Some("on the cloud repo")), "Add a health check");
+        assert_eq!(t("fix the flaky login test in gruntas", "in gruntas"), "Fix the flaky login test");
+        assert_eq!(t("in gruntas, fix the flaky login test", "in gruntas"), "Fix the flaky login test");
+        assert_eq!(t("fix the bug in Gruntas, then ship it", "in Gruntas"), "Fix the bug, then ship it");
+        assert_eq!(t("on the cloud repo add a health check", "on the cloud repo"), "Add a health check");
         assert_eq!(title("add a health check", None), "Add a health check");
-        assert_eq!(title("add a health check", Some("in gruntas")), "Add a health check", "a phrase not there takes nothing");
+        assert_eq!(t("add a health check", "in gruntas"), "Add a health check", "a phrase not there takes nothing");
+        assert_eq!(t("In gruntas. Fix the test", "In gruntas"), "Fix the test");
+        assert_eq!(t("in gruntas - fix the test", "in gruntas"), "Fix the test");
+    }
+
+    /// D7: only the range routing matched goes, and only on word
+    /// boundaries where `-_.'` are inside a word. The reviewers' cases.
+    #[test]
+    fn d7_only_the_matched_range_goes() {
+        // The router matched the last "in gruntas", not "in gruntas-web".
+        assert_eq!(t("fix sign in gruntas-web flow in gruntas", "in gruntas"), "Fix sign in gruntas-web flow");
+        // "gruntas.dev" is one word: a range inside it removes nothing.
+        let s = "fix it in gruntas.dev please";
+        assert_eq!(title(s, Some(7..17)), "Fix it in gruntas.dev please");
+        assert_eq!(title(s, Some(7..21)), "Fix it please");
+        // Glue only before , . ; : ! ? ): a ( or ` keeps its space.
+        assert_eq!(t("fix the bug in gruntas (the flaky one)", "in gruntas"), "Fix the bug (the flaky one)");
+        assert_eq!(t("bump the deps in gruntas `serde` first", "in gruntas"), "Bump the deps `serde` first");
+        assert_eq!(t("fix the bug in gruntas; then ship", "in gruntas"), "Fix the bug; then ship");
+        // A range out of bounds, off a boundary, or empty removes nothing.
+        assert_eq!(title("fix it", Some(3..99)), "Fix it");
+        assert_eq!(title("éclair it", Some(1..3)), "Éclair it");
+        assert_eq!(title("fix it", Some(3..3)), "Fix it");
+        // Word boundaries: "in app" is not inside "within apps".
+        assert_eq!(title("work within apps", Some(9..15)), "Work within apps");
     }
 
     /// D7: never rewritten. Spelling, case past the first letter, and
-    /// punctuation inside stay as typed.
+    /// punctuation stay as typed, the sentence's own edges too: only an
+    /// edge a removal or the cut left is tidied.
     #[test]
     fn d7_a_title_is_never_rewritten() {
         assert_eq!(title("pls fix teh bug in the API!!", None), "Pls fix teh bug in the API!!");
         assert_eq!(title("Make `gruntas status` faster", None), "Make `gruntas status` faster");
         assert_eq!(title("éclair the cache", None), "Éclair the cache");
-        // The phrase is matched on word boundaries: "in app" is not in "within apps".
-        assert_eq!(title("work within apps", Some("in app")), "Work within apps");
+        assert_eq!(title("--no-verify is being used in hooks", None), "--no-verify is being used in hooks");
+        assert_eq!(title("-1 exit code from make", None), "-1 exit code from make");
+        assert_eq!(title("--dry-run flag is broken", None), "--dry-run flag is broken");
+        assert_eq!(title(": odd start", None), ": odd start");
+        // No one-letter capital: as typed.
+        assert_eq!(title("ßtraße sorting", None), "ßtraße sorting");
+    }
+
+    /// D7: a removal that leaves nothing to read falls back to the
+    /// untouched sentence; a title is empty only for a sentence with
+    /// nothing printable.
+    #[test]
+    fn d7_a_degenerate_removal_keeps_the_sentence() {
+        assert_eq!(t("in gruntas!", "in gruntas"), "In gruntas!");
+        assert_eq!(t("gruntas", "gruntas"), "Gruntas");
+        assert_eq!(t("in gruntas, ...", "in gruntas"), "In gruntas, ...");
+        assert_eq!(title("---", None), "---");
+        assert_eq!(title("", None), "");
+        assert_eq!(title("\u{200b}\u{1b}", None), "");
+    }
+
+    /// D7: the title holds no control or format character (ESC, bidi
+    /// overrides, zero-width), and keeps every word.
+    #[test]
+    fn d7_a_title_holds_no_control_or_format_character() {
+        assert_eq!(title("fix \u{1b}[2Jthe bug", None), "Fix [2Jthe bug");
+        assert_eq!(title("fix the \u{202e}gub\u{202c} now", None), "Fix the gub now");
+        assert_eq!(title("fix\u{200b}it", None), "Fixit");
+        assert_eq!(t("fix the bug\u{200d} in gruntas", "in gruntas"), "Fix the bug");
+        let s = "\u{1b}]0;x\u{7} fix it in gruntas";
+        let tt = t(s, "in gruntas");
+        assert!(!tt.chars().any(|c| c.is_control() || crate::device_chain::refused_in_name(c)), "{tt:?}");
     }
 
     /// D7: at most 40 characters, cut on a word.
@@ -180,29 +287,28 @@ mod tests {
         let wide = "ünïcödé wörds ärë cöüntëd äs chärs nöt bÿtës";
         assert!(title(wide, None).chars().count() <= MAX_TITLE);
         assert_eq!(title(wide, None), "Ünïcödé wörds ärë cöüntëd äs chärs nöt");
+        // A combining mark is never cut from its letter.
+        let marks = format!("{}e\u{301}tc", "x".repeat(39));
+        assert_eq!(title(&marks, None), format!("X{}", "x".repeat(38)));
+        let tone = format!("{}\u{1f44d}\u{1f3fd}", "x".repeat(39));
+        assert_eq!(title(&tone, None), format!("X{}", "x".repeat(38)));
     }
 
     /// D7: one line, whatever was pasted.
     #[test]
     fn d7_a_title_is_one_line() {
         assert_eq!(title("  fix\nthe\t\tbug  ", None), "Fix the bug");
-        assert_eq!(title("fix the bug\nin gruntas", Some("in  gruntas")), "Fix the bug");
+        assert_eq!(t("fix the bug\nin  gruntas", "in  gruntas"), "Fix the bug");
     }
 
-    /// D7: a sentence that is nothing but the phrase keeps it.
-    #[test]
-    fn d7_a_sentence_of_only_the_phrase_keeps_it() {
-        assert_eq!(title("gruntas", Some("gruntas")), "Gruntas");
-        assert_eq!(title("", None), "");
-    }
-
-    /// D6: work, task, agent and session mean the same thing, in any case.
+    /// D6: work, task, agent and session mean the same thing, in any case
+    /// and as a possessive.
     #[test]
     fn d6_work_task_agent_and_session_are_one_word() {
-        for w in ["session", "Sessions", "WORK", "task", "Tasks", "agent", "agents"] {
+        for w in ["session", "Sessions", "WORK", "task", "Tasks", "agent", "agents", "agent's", "Task\u{2019}s"] {
             assert!(is_session_word(w), "{w}");
         }
-        for w in ["project", "machine", "worker", "agentic", "tasking"] {
+        for w in ["project", "machine", "worker", "agentic", "tasking", "agent'"] {
             assert!(!is_session_word(w), "{w}");
         }
     }
@@ -217,8 +323,9 @@ mod tests {
             assert!(!is_stop_word(w), "{w}");
         }
         assert_eq!(content_words("Please continue the login task on gruntas"), ["continue", "login", "gruntas"]);
-        assert_eq!(content_words("check my agent's work, then the auth-flow session"), ["check", "agent's", "auth-flow"]);
+        assert_eq!(content_words("check my agent's work, then the auth-flow session"), ["check", "auth-flow"]);
         assert_eq!(content_words("bump serde_json to 1.0.140."), ["bump", "serde_json", "1.0.140"]);
         assert!(content_words("the work on this").is_empty());
+        assert!(content_words("Do it").is_empty(), "named by a reply, the focus or a pick-one");
     }
 }
