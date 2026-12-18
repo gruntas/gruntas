@@ -16,9 +16,12 @@ import { readFragment } from "./add.ts";
 import { begin, FirstMachine, firstCopy, KEPT, KEPT_MS, kept, machineSignInAddress, restoreNote, SESSION_HEADER, SESSION_HEADER_VALUE, signInAddress, waiting, type FirstDeps, type FirstPage, type FirstView, type Paired, type PairingPort } from "./first.ts";
 import { unpaired } from "./seam.ts";
 
+/** The registry's API origin, which takes /add's keyless and signed calls, and none of these. */
 const API = "https://api.gruntas.localhost";
 const DEV = { protocol: "http:", hostname: "keys.gruntas.localhost", port: "8443" };
 const PROD = { protocol: "https:", hostname: "keys.gruntas.com", port: "" };
+/** The app origin for DEV: the dashboard's, where the session's cookie is, so every session call goes there. */
+const APP = "http://app.gruntas.localhost:8443";
 const ROUTE = "7k2m9x4hq3n8d";
 const CODE = "ab3dk7pq";
 const KEY = "bjy552dv0q9pbbhj";
@@ -44,7 +47,9 @@ const hex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, "
  * the new machine opens the person's pairing and answers each of the
  * browser's steps, as `gruntas setup` does.
  */
-function registry(o: { machines?: boolean; signIn?: string; machineOpens?: boolean } = {}) {
+function registry(o: { machines?: boolean; signIn?: string; machineOpens?: boolean; origin?: string } = {}) {
+  // Only on the app origin: the session's cookie is the dashboard's, so nowhere else knows the person.
+  const site = o.origin ?? APP;
   const pairing: Record<string, string | null> & { state: string } = { state: "open", joiner_message: null, initiator_message: null, joiner_confirmation: null, sealed_reply: null, joiner_ack: null };
   const r = {
     session: false,
@@ -61,14 +66,14 @@ function registry(o: { machines?: boolean; signIn?: string; machineOpens?: boole
       // A listed person's session alone is no browser device of theirs.
       if (o.machines && url.includes("/pairing_links/")) return reply(401, { error: { code: "signature_required" } });
       const link = { route: ROUTE, state: r.claimed ? "claimed" : "open", name: "studio-mac", os: "macOS", created_at: new Date(T0 - 30_000).toISOString(), expires_at: new Date(T0 + 570_000).toISOString() };
-      if (url === `${API}/v1/pairing_links/${ROUTE}` && init.method === "GET") return reply(200, { pairing_link: { ...link, first_machine: !o.machines } });
-      if (url === `${API}/v1/pairing_links/${ROUTE}/claim` && init.method === "POST") {
+      if (url === `${site}/v1/pairing_links/${ROUTE}` && init.method === "GET") return reply(200, { pairing_link: { ...link, first_machine: !o.machines } });
+      if (url === `${site}/v1/pairing_links/${ROUTE}/claim` && init.method === "POST") {
         if (r.claimed) return reply(409, { error: { code: "already_claimed" } });
         r.claimed = true;
         r.approver = (JSON.parse(String(init.body)) as { claim: { approver: boolean } }).claim.approver;
         return reply(200, { pairing_link: { ...link, state: "claimed", first_machine: true, user_id: USER, approver: r.approver, sign_in: o.signIn ?? SIGN_IN } });
       }
-      const path = `${API}/v1/users/${USER}/pairing`;
+      const path = `${site}/v1/users/${USER}/pairing`;
       if (url === path && init.method === "GET") {
         if (!r.signedIn || o.machineOpens === false) return reply(404, { error: { code: "no_pairing" } });
         return reply(200, { id: "pai_1", initiator_device: { id: MACHINE, name: "studio-mac" }, ...pairing });
@@ -128,7 +133,7 @@ interface Run {
   clock: { t: number };
 }
 
-function run(o: Parameters<typeof registry>[0] & { cancelPasskey?: boolean; restoreSaid?: string | null } = {}): Run {
+function run(o: Parameters<typeof registry>[0] & { cancelPasskey?: boolean; restoreSaid?: string | null; at?: typeof DEV } = {}): Run {
   const r = registry(o);
   const w = worker();
   const clock = { t: T0 };
@@ -137,8 +142,7 @@ function run(o: Parameters<typeof registry>[0] & { cancelPasskey?: boolean; rest
   const keptPerson: [string, string | null, string | undefined][] = [];
   const page = {
     storage: storage(),
-    location: DEV,
-    api: API,
+    location: o.at ?? DEV,
     fetch: r.fetch,
     go: (url: string) => void r.visited.push(url),
     now: () => clock.t,
@@ -229,6 +233,27 @@ test("B08: the browser that signed a first machine in is paired as its first, pi
     assert.equal((c.init.headers as Record<string, string>)[SESSION_HEADER], SESSION_HEADER_VALUE, c.url);
     const all = `${c.url}\n${String(c.init.body ?? "")}`;
     for (const secret of [CODE, CODE.toUpperCase(), KEY]) assert.ok(!all.includes(secret), `${secret} in ${c.url}`);
+  }
+});
+
+test("B08: the three session calls go to the app origin, where the session's cookie is, never the API's", async () => {
+  for (const [at, app] of [[DEV, APP], [PROD, "https://app.gruntas.com"]] as const) {
+    const x = run({ at, origin: app });
+    await signedInAndBack(x);
+    x.flow.confirm();
+    x.r.signedIn = true;
+    await x.flow.usePasskey();
+    assert.equal(x.page.views.at(-1)!.kind, "done", app);
+    const said = x.r.calls.map((c) => `${String(c.init.method)} ${c.url}`);
+    // fetch_first, claim_first and first_browser_pairing (add_link_wire.json, session_header.on), each on the app origin.
+    assert.equal(said[0], `GET ${app}/v1/pairing_links/${ROUTE}`, "fetch_first");
+    assert.ok(said.includes(`POST ${app}/v1/pairing_links/${ROUTE}/claim`), "claim_first");
+    for (const step of ["join", "confirmation", "acknowledgement"]) assert.ok(said.includes(`PUT ${app}/v1/users/${USER}/pairing/${step}`), `first_browser_pairing: ${step}`);
+    assert.ok(said.includes(`GET ${app}/v1/users/${USER}/pairing`), "first_browser_pairing: its read");
+    for (const c of x.r.calls) {
+      assert.equal(new URL(c.url).origin, app, c.url);
+      assert.ok(!c.url.startsWith(API) && !c.url.startsWith("https://api.gruntas.com"), c.url);
+    }
   }
 });
 
