@@ -568,6 +568,10 @@ fn b06_the_machine_pairing_a_browser_pins_the_approval_key_its_pairing_carried()
     set_up(&laptop, &api);
     let (_, said, bare, account) = pair_browser_carrying(&laptop, &api, "Firefox on Linux", "Linux", None);
     assert!(approver_pins(&laptop).is_empty(), "a pairing that carried no key pins none: {said}");
+    // B11 (advisor M1): the yes witnesses the pin, so the question says
+    // what it grants: nothing more for a browser that carried no key.
+    let flat = said.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(!flat.contains("approve new machines") && !flat.contains("never adds"), "{said}");
     // R-ONB2-13: the reply names the account the laptop is signed in as, for /add's title.
     let email = gruntas_api::Client::new(&api, LAPTOP).verify_key().unwrap().email;
     assert!(!email.is_empty());
@@ -575,6 +579,8 @@ fn b06_the_machine_pairing_a_browser_pins_the_approval_key_its_pairing_carried()
     let fp = [0x5Au8; 16];
     let (_, said, browser, _) = pair_browser_carrying(&laptop, &api, "Chrome on Linux", "Linux", Some(fp));
     assert!(!said.contains("can't approve"), "{said}");
+    let flat = said.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(flat.contains("This one can also approve new machines you add by a link."), "the question says what the yes grants: {said}");
     let pins = approver_pins(&laptop);
     assert_eq!(pins.len(), 1, "{pins:?}");
     let me = keys(&laptop).device().unwrap().unwrap().id().to_string();
@@ -827,6 +833,11 @@ fn alloc_09_a_join_ends_offering_the_host_service_and_saying_it_takes_work() {
 /// `devices add` open now: whether the laptop's reply, which carries the
 /// person's key, reached it. A pairing the laptop ends is no reply.
 fn browser_tries(api: &str, code: &str, name: &str, os: &str) -> bool {
+    browser_tries_carrying(api, code, name, os, None)
+}
+
+/// `browser_tries`, its pairing carrying `approval`'s fingerprint when given.
+fn browser_tries_carrying(api: &str, code: &str, name: &str, os: &str, approval: Option<[u8; 16]>) -> bool {
     use gruntas_api::sync::{Pairing, PairingStep};
     let code = gruntas_client::pairing::PairingCode::parse(code).unwrap();
     let b = gruntas_api::Client::new(api, DESKTOP);
@@ -836,7 +847,10 @@ fn browser_tries(api: &str, code: &str, name: &str, os: &str) -> bool {
     let me = gruntas_client::pairing::NewDevice { kind: Kind::Browser, device: key.public(), signing: signing.public(), name: name.into(), os: os.into() };
     let a_id = e2e::DeviceId::parse(&open.initiator_device.id).unwrap();
     let binding = gruntas_client::pairing::Binding { kind: gruntas_client::pairing::PeerKind::SamePersonDevice, user_id: user, a_device: a_id, b_device: key.id(), b_kind: Kind::Browser };
-    let (pb, hello) = gruntas_client::pairing::PairB::start(binding, code, me).unwrap();
+    let (pb, hello) = match approval {
+        Some(fp) => gruntas_client::pairing::PairB::start_with_approval(binding, code, me, fp).unwrap(),
+        None => gruntas_client::pairing::PairB::start(binding, code, me).unwrap(),
+    };
     b.pairing_step(PairingStep::Join, &hello).unwrap();
     let field = |f: fn(&Pairing) -> &String| -> Option<Vec<u8>> {
         let deadline = Instant::now() + Duration::from_secs(60);
@@ -941,6 +955,30 @@ fn b13_the_confirmation_adds_a_client_only_on_a_yes() {
             golden("machines-add-refused", "gruntas machines add", &shown(&t, &code));
         }
     }
+    let _ = std::fs::remove_dir_all(&r);
+}
+
+/// B11 (advisor M1): a browser whose pairing carries an approval key is
+/// asked about with what the yes grants, before the question; the screen
+/// is golden, where the screen lint holds it.
+#[test]
+fn b11_the_approver_question_screen_is_golden() {
+    let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), gruntas_devregistry::Config::default()).unwrap();
+    let api = format!("{}/v1", registry.url());
+    let r = root("b11-approver-screen");
+    let laptop = r.join("laptop");
+    set_up(&laptop, &api);
+    const ASKED: &str = "Add the client 'Chrome on Linux' (Linux)? [y/n]";
+    let (mut t, code) = add_at_a_terminal(&laptop, &api);
+    let tried = std::thread::scope(|s| {
+        let browser = s.spawn(|| browser_tries_carrying(&api, &code, "Chrome on Linux", "Linux", Some([0x5A; 16])));
+        assert!(t.wait_on_screen(ASKED, Duration::from_secs(30)).is_some(), "{}", t.screen());
+        golden("machines-add-confirm-approver", "gruntas machines add", &shown(&t, &code));
+        t.write(b"y\r");
+        browser.join().unwrap()
+    });
+    assert!(tried && t.wait(Duration::from_secs(30)).is_some_and(|s| s.success()), "{}", t.screen());
+    assert_eq!(approver_pins(&laptop).len(), 1);
     let _ = std::fs::remove_dir_all(&r);
 }
 

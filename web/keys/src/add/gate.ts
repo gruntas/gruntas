@@ -82,12 +82,19 @@ export function rfc3339(ms: number): string {
   return new Date(Math.floor(ms / 1000) * 1000).toISOString().replace(/\.000Z$/, "Z");
 }
 
-/** When the act lapses: when the request does, and never more than `MAX_LIFETIME_MS` from `now`. */
+/**
+ * When the act lapses: `MAX_LIFETIME_MS` from `now`, the click, for a
+ * request that hasn't lapsed. The claim that follows the click gives B and
+ * the registry ten more minutes from it, so an act bounded by the request
+ * instead would lapse while B still waits for an offline machine (B11,
+ * advisor m1). The machine refuses one further ahead, whatever the page
+ * signed.
+ */
 export function lapse(requestExpires: string, now: number): string {
   const at = Date.parse(requestExpires);
   if (!Number.isFinite(at)) bad("the request's expiry is not a time");
   if (at <= now) refuse("this add link has expired: on the new machine, run gruntas again for a new one");
-  return rfc3339(Math.min(at, now + MAX_LIFETIME_MS));
+  return rfc3339(now + MAX_LIFETIME_MS);
 }
 
 export class AddGate {

@@ -5,6 +5,5 @@ Code: K7QF-9M3X · for the new machine · once, within 10 minutes
   Or add one over ssh from here:
     gruntas machines add <host>
   Waiting for it · Ctrl-C to stop
-  A client reads what your machines share and signs commands. It never
-  adds or removes one.
+  A client reads what your machines share and signs commands.
 ? Add the client 'Firefox on Linux' (Linux)? [y/n]

@@ -72,7 +72,7 @@ journey_build() {
     BIN=$JOURNEY_BIN
   else
     say "building"
-    (cd "$ROOT" && GRUNTAS_VERSION=$V1 cargo build --locked -p gruntas --features harness --bin gruntas --bin gruntas-mcp -p gruntas-devregistry --bin devregistry)
+    (cd "$ROOT" && GRUNTAS_VERSION=$V1 cargo build --locked -p gruntas --features harness --bin gruntas --bin gruntas-mcp --example journey_browser -p gruntas-devregistry --bin devregistry)
     BIN=$ROOT/target/debug
   fi
 }

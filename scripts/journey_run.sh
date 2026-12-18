@@ -5,33 +5,75 @@
 # the same assertions. journey_common.sh lists what they define for it.
 
 # ---------------------------------------------------------------------------
-# A, already joined: signed in off a terminal (the sign-in approved at the
-# stand-in, as a person's browser would), its server installed, and renamed
-# twice so `studio` is a former name of one of the person's machines.
+# The person's browser (crates/gruntas/examples/journey_browser.rs): signed
+# in at the stand-in, it signs A in through A's add link and pairs as the
+# person's first approver, pinned on A (D12, D9); later it approves B's
+# link once, as /add does. The journey hands it each link through files in
+# $BROWSER, where it says how each went (first.json, add.json).
 # ---------------------------------------------------------------------------
-say "A: signing in"
+BROWSER=$WORK/browser
+mkdir -p "$BROWSER"
+"$BIN/examples/journey_browser" "$API" "krowk_sk_journey#browser" "$BROWSER" >"$WORK/browser.log" 2>&1 &
+BROWSER_PID=$!
+# browser_said <file> <seconds>: the browser's word on a step, once written.
+browser_said() {
+  local until=$(($(date +%s) + $2))
+  until [ -s "$BROWSER/$1" ] || [ "$(date +%s)" -ge "$until" ]; do sleep 0.2; done
+  cat "$BROWSER/$1" 2>/dev/null || true
+}
+# The add link a screen shows, or nothing.
+link_in() { grep -o 'https://gruntas.com/add#[a-z0-9-]*' "$1" | head -1 || true; }
+
+# ---------------------------------------------------------------------------
+# A, already joined: the person's first-ever machine, signed in through its
+# own add link (B08: off a terminal, setup prints the link and its server
+# holds the wait), in the browser that then pairs as the person's first
+# approver, its approval key pinned on A with the pairing as witness. Its
+# server installed, and renamed twice so `studio` is a former name of one of
+# the person's machines.
+# ---------------------------------------------------------------------------
+say "A: signing in through its link"
 # A's own setup is before the journey: its sign-in link is not one the
 # journey puts the person through, so its events go to a log of their own.
 A_BEFORE="GRUNTAS_TEST_JOURNEY_LOG=$SRV/log/before-a.log"
-# A, the person's first machine, signs in by today's code flow until the
-# link's first-machine path (B08) and the journey's rewrite (B11): a build
-# whose setup offers --code (the add link's, B04) is told to use the code flow.
-A_CODE=""
-as_a gruntas setup --help 2>/dev/null | grep -qE -- '--code([^-a-z]|$)' && A_CODE="--code"
-as_a "$A_BEFORE" GRUNTAS_DEVICE_NAME=owner-desktop GRUNTAS_TEST_SETUP_WAIT_SECS=2 gruntas setup $A_CODE --no-plugins --format human >"$WORK/a-setup-1.txt" 2>&1 || true
-code=$(grep -o 'authorizations/new?code=[A-Z0-9-]*' "$WORK/a-setup-1.txt" | head -1 | cut -d= -f2)
-[ -n "$code" ] || { cat "$WORK/a-setup-1.txt"; echo "A's setup showed no sign-in" >&2; exit 1; }
-curl -fs -X POST "http://127.0.0.1:$PORT/_approve/cli/authorizations/$code/approval" -o /dev/null
-as_a "$A_BEFORE" GRUNTAS_DEVICE_NAME=owner-desktop GRUNTAS_TEST_SETUP_WAIT_SECS=2 gruntas setup $A_CODE --no-plugins --format human >"$WORK/a-setup-2.txt" 2>&1 \
-  || { cat "$WORK/a-setup-2.txt"; echo "A's setup did not finish" >&2; exit 1; }
+as_a "$A_BEFORE" GRUNTAS_DEVICE_NAME=owner-desktop gruntas setup --no-plugins --format human >"$WORK/a-setup-1.txt" 2>&1 || true
+a_link=$(link_in "$WORK/a-setup-1.txt")
+[ -n "$a_link" ] || { cat "$WORK/a-setup-1.txt"; echo "A's setup showed no add link" >&2; exit 1; }
+# The server holds the wait setup left (D14): it signs A in, registers it
+# and pairs the browser.
 a_server >"$WORK/a-server.txt" 2>&1 || true
+printf '%s\n' "$a_link" >"$BROWSER/a.link"
+first=$(browser_said first.json 150)
+printf '%s' "$first" | grep -q '"ok":true' || { cat "$WORK/a-setup-1.txt" "$WORK/browser.log"; echo "the browser did not sign A in and pair: ${first:-nothing said}" >&2; exit 1; }
+# A signed in, its browser listed and pinned: what A's server did with the
+# wait, held to it before the journey goes on.
+pinned=""
+for _ in $(seq 150); do
+  if as_a gruntas devices --json 2>/dev/null | python3 -c '
+import json, sys
+kinds = [d["kind"] for d in json.load(sys.stdin)["data"]["devices"]]
+sys.exit(0 if kinds.count("device") == 1 and kinds.count("browser") == 1 else 1)' &&
+    sudo cat "$A_HOME/.gruntas/config.json" 2>/dev/null | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("approverPins") else 1)'; then
+    pinned=1
+    break
+  fi
+  sleep 0.2
+done
+[ -n "$pinned" ] || { as_a gruntas devices --json >&2 || true; cat "$WORK/browser.log"; echo "A is not signed in with its browser listed and pinned" >&2; exit 1; }
+as_a "$A_BEFORE" GRUNTAS_DEVICE_NAME=owner-desktop GRUNTAS_TEST_SETUP_WAIT_SECS=2 gruntas setup --no-plugins --format human >"$WORK/a-setup-2.txt" 2>&1 \
+  || { cat "$WORK/a-setup-2.txt"; echo "A's setup did not finish" >&2; exit 1; }
 for _ in $(seq 150); do
   as_a gruntas server status --json 2>/dev/null | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin)["data"]["running"] else 1)' && break
   sleep 0.2
 done
-as_person_a "$A_BEFORE gruntas machines rename owner-desktop studio" >"$WORK/a-rename.txt" 2>&1
+a_name=$(as_a gruntas devices --json 2>/dev/null | python3 -c '
+import json, sys
+for d in json.load(sys.stdin)["data"]["devices"]:
+    if d["kind"] == "device" and d.get("this_device"):
+        print(d["name"]); break' 2>/dev/null || true)
+as_person_a "$A_BEFORE gruntas machines rename ${a_name:-owner-desktop} studio" >"$WORK/a-rename.txt" 2>&1
 as_person_a "$A_BEFORE gruntas machines rename studio laptop" >>"$WORK/a-rename.txt" 2>&1
-say "A: joined as laptop, formerly studio"
+say "A: joined as laptop, formerly studio; its browser can approve"
 
 # ---------------------------------------------------------------------------
 # The agent on A: a stand-in for Claude Code with a person at it. It runs
@@ -64,7 +106,12 @@ for _ in $(seq 100); do [ -f "$AG/ready" ] && break; sleep 0.1; done
 [ "$(cat "$AG/ready" 2>/dev/null)" = 0 ] || { cat "$AG/hook.out" "$WORK/harness.log"; echo "the agent's session did not register" >&2; exit 1; }
 
 # ---------------------------------------------------------------------------
-# The join, way A, with an upgrade out for it to meet.
+# The join, by the link (the onboarding-link spec, D7, D19), with an upgrade
+# out for it to meet: on B, the install line (scripts/install.sh, from this
+# run's own release of V1), then the setup it ends in, off a terminal, which
+# prints the add link and leaves the wait to B's server (D14); the person
+# opens the link in their browser, paired and pinned on A, and approves it
+# once. Nothing else is done by hand: no code, no question, nothing on A.
 # ---------------------------------------------------------------------------
 # The release is out before the join, so B's setup is what meets it: its
 # server's first check finds it, stages it and restarts onto it.
@@ -132,30 +179,75 @@ EOF2
 : >"$WORK/take.tsv"
 take_watch &
 TAKE_PID=$!
-say "$V2 published; the join: gruntas machines add $B_USER@localhost"
+# The install line's own release: V1's archive, its checksums and the skill,
+# where the installer is pointed (GRUNTAS_INSTALL_BASE_URL, its test seam
+# for a release that is not on GitHub).
+publish "$V1"
+cp "$ROOT/skills/gruntas/SKILL.md" "$SRV/releases/v$V1/SKILL.md"
+sudo install -m 0755 "$ROOT/scripts/install.sh" "$OPT/libexec/install.sh"
+chmod -R a+rX "$SRV/releases"
+say "$V2 published; the join: the install line on B, and its link approved once"
 JOIN_START=$(date +%s)
+# The install line as `curl … | bash` runs it, from B's own shell, its
+# setup run the way the installer runs it: by absolute path, stdin closed
+# (no terminal here). Kept apart so B's setup screen is measured alone.
 set +e
-agent_a "gruntas machines add $B_USER@localhost --format human" >"$WORK/way-a.txt" 2>&1
-JOIN_CODE=$?
+on_b "GRUNTAS_INSTALL_BASE_URL=file://$SRV/releases/v$V1 GRUNTAS_VERSION=$V1 GRUNTAS_LEAN=0 GRUNTAS_NO_SETUP=1 bash $OPT/libexec/install.sh" >"$WORK/b-install.txt" 2>&1
+INSTALL_CODE=$?
+on_b '$HOME/.local/bin/gruntas setup' >"$WORK/b-setup.txt" 2>&1
+SETUP_CODE=$?
 set -e
-JOIN_END=$(date +%s)
-say "machines add exited $JOIN_CODE after $(since "$JOIN_START")s"
-sed 's/^/    | /' "$WORK/way-a.txt"
-JOIN_TOOK=$(since "$JOIN_START")
+say "the install line exited $INSTALL_CODE, its setup $SETUP_CODE, after $(since "$JOIN_START")s"
+sed 's/^/    | /' "$WORK/b-install.txt" "$WORK/b-setup.txt"
+b_link=$(link_in "$WORK/b-setup.txt")
+# The person opens it in their browser, paired and pinned on A, and adds B.
+[ -n "$b_link" ] && printf '%s\n' "$b_link" >"$BROWSER/b.link"
 
-# 1. B is on A's board within 90 s of the join's start, the join included.
+# 1. B is on A's board within 90 s of the install line's start, the
+# install, the approval and the join included. The join is over when B's
+# server has ended the wait setup left it: B holds its key and the kept
+# wait is gone.
 entry=""
+JOIN_END=""
 while [ "$(since "$JOIN_START")" -lt 90 ]; do
+  if [ -z "$JOIN_END" ] && on_b 'test -s $HOME/.gruntas/credentials.json && test ! -e $HOME/.gruntas/add-link.json' 2>/dev/null; then
+    JOIN_END=$(date +%s)
+  fi
   entry=$(b_on_board) && [ "$(field "$entry" online)" = True ] && break
   entry=""
-  sleep 2
+  sleep 1
 done
+JOIN_TOOK=$(( ${JOIN_END:-$(date +%s)} - JOIN_START ))
+[ -n "$JOIN_END" ] || JOIN_END=$(date +%s)
 if [ -n "$entry" ]; then
-  check board A02 pass "B is on A's board within 90 s" "online $(since "$JOIN_START") s after the join began (the join took $JOIN_TOOK s)"
+  check board A02 pass "B is on A's board within 90 s" "online $(since "$JOIN_START") s after the install line began (joined after $JOIN_TOOK s)"
 else
   last=$(agent_a "gruntas machines --json" 2>/dev/null | python3 -c 'import json,sys; print(", ".join("%s (%s)" % (m.get("handle") or m.get("name"), "online" if m.get("online") else "offline") for m in json.load(sys.stdin).get("machines", [])))' 2>/dev/null || true)
-  check board A02 fail "B is on A's board within 90 s" "not online 90 s after the join began (machines add exit $JOIN_CODE after $JOIN_TOOK s); A's board lists: ${last:-nothing}"
+  check board A02 fail "B is on A's board within 90 s" "not online 90 s after the install line began (install exit $INSTALL_CODE, setup exit $SETUP_CODE, link ${b_link:+shown}${b_link:-not shown}, browser: $(cat "$BROWSER/add.json" 2>/dev/null | tr -d '\n' | cut -c1-160)); A's board lists: ${last:-nothing}"
 fi
+
+# What 9 holds (below, once the log is read): by the link, B showed its
+# link once, and the person approved it once in a browser already pinned
+# (one act signed, sent to their machines).
+added=$(browser_said add.json 5)
+link_ok=$(B_ADDED="$added" python3 - "$WORK/b-setup.txt" <<'EOF2'
+import json, os, re, sys
+screen = open(sys.argv[1]).read()
+shown = len(re.findall(r"https://gruntas\.com/add#", screen))
+try:
+    a = json.loads(os.environ["B_ADDED"])
+except Exception:
+    a = {}
+why = []
+if shown != 1:
+    why.append("B showed its link %d times" % shown)
+if not a.get("ok"):
+    why.append("the browser did not add it: %s" % (a.get("error") or "nothing said"))
+if a.get("approvals") != 1:
+    why.append("%s approvals signed" % a.get("approvals", "no"))
+print("pass" if not why else "fail " + "; ".join(why))
+EOF2
+)
 
 # 2. B's server status reads serving, announced within 30 s of the join;
 # and B is on V2, serving and announced, within 60 s of first appearing on
@@ -216,7 +308,7 @@ except Exception: print("no status")' 2>/dev/null)
   check serving A07 fail "$what" "${verdict#* }; autoUpgrade: $au (each second in take.tsv)"
 fi
 
-# 3. A clean name: what A's board and way A's screen call B.
+# 3. A clean name: what A's board and B's own screens call B.
 shown=""
 [ -n "$entry" ] && shown=$(field "$entry" handle) && [ -z "$shown" ] && shown=$(field "$entry" name)
 [ -z "$shown" ] && shown=$(agent_a "gruntas devices --json" 2>/dev/null | python3 -c '
@@ -224,11 +316,11 @@ import json, sys
 for d in json.load(sys.stdin)["data"]["devices"]:
     if d["kind"] == "device" and not d.get("this_device"):
         print(d["name"]); break' 2>/dev/null || true)
-raw=$(grep -ci -e desktop-ci0001 -e localdomain "$WORK/way-a.txt" || true)
+raw=$(cat "$WORK/b-install.txt" "$WORK/b-setup.txt" | grep -ci -e desktop-ci0001 -e localdomain || true)
 if [ -n "$shown" ] && [[ "$shown" =~ ^[a-z0-9][a-z0-9-]*$ ]] && [[ ! "$shown" =~ desktop|ci0001|localdomain ]] && [ "$raw" = 0 ]; then
   check name A06 pass "B's name is clean" "$shown"
 else
-  check name A06 fail "B's name is clean" "B is called '${shown:-nothing}'; way A's screen names the raw host name on $raw line(s)"
+  check name A06 fail "B's name is clean" "B is called '${shown:-nothing}'; B's screens name the raw host name on $raw line(s)"
 fi
 
 # 4. A rename onto the staged former name succeeds.
@@ -447,7 +539,10 @@ assert_logout
 # 8. The journey log: 0 pastes, the widest line shown ≤72. Each user's log is 0600,
 # so read as root. 0 must mean something: B's log must hold its setup's
 # service-manager commands, and A's agent's commands must carry the log's
-# variable (way A records nothing on A, so A's log may well not exist).
+# variable (nothing B's join does runs on A's command line, so A's log may
+# well not exist). By the link, B shows its link once and the person opens
+# it to approve: that one `link` record is the approval, not a paste (9
+# holds it to one). Any other link, and any code, is a paste.
 logs_ok=""
 if sudo test -s "$SRV/log/journey-b.log" && sudo grep -q $'^command\t' "$SRV/log/journey-b.log" &&
   [ "$(agent_a 'printenv GRUNTAS_TEST_JOURNEY_LOG' 2>/dev/null)" = "$SRV/log/journey-a.log" ]; then
@@ -457,16 +552,32 @@ fi
   sudo cat "$SRV/log/journey-b.log" 2>/dev/null || true
   sudo cat "$SRV/log/journey-a.log" 2>/dev/null || true
 } >"$WORK/journey.log"
-pastes=$(grep -c -E $'^(code|link)\t' "$WORK/journey.log" || true)
+codes=$(grep -c -E $'^code\t' "$WORK/journey.log" || true)
+links=$(grep -c -E $'^link\t' "$WORK/journey.log" || true)
+b_links=$(sudo grep -c -E $'^link\t' "$SRV/log/journey-b.log" 2>/dev/null || true)
+b_questions=$(sudo grep -c -E $'^question\t' "$SRV/log/journey-b.log" 2>/dev/null || true)
+pastes=$((codes + links - (b_links > 0 ? 1 : 0)))
 # The log's `command` records are what gruntas ran on the person's behalf,
-# never shown, so not measured (PO decision 2 on A10): only what is shown is.
-widest=$({ grep -v $'^command\t' "$WORK/journey.log" || true; } | cat - "$WORK/way-a.txt" | python3 -c 'import sys; print(max((len(l.rstrip("\n")) for l in sys.stdin), default=0))')
+# never shown, so not measured (PO decision 2 on A10): only what is shown is,
+# here B's setup screen (the installer's own lines are the installer's).
+widest=$({ grep -v $'^command\t' "$WORK/journey.log" || true; } | cat - "$WORK/b-setup.txt" | python3 -c 'import sys; print(max((len(l.rstrip("\n")) for l in sys.stdin), default=0))')
 if [ -z "$logs_ok" ]; then
   check journey A02 fail "the journey log has 0 pastes and the widest line shown is ≤72" "no journey log to trust: B's must hold its setup's commands, and A's agent's commands must carry the log's variable"
 elif [ "$pastes" = 0 ] && [ "$widest" -le 72 ]; then
   check journey A02 pass "the journey log has 0 pastes and the widest line shown is ≤72" "$widest columns"
 else
-  check journey A02 fail "the journey log has 0 pastes and the widest line shown is ≤72" "$pastes paste(s); widest line $widest columns"
+  check journey A02 fail "the journey log has 0 pastes and the widest line shown is ≤72" "$pastes paste(s) ($codes code(s), $links link(s) of which B's $b_links); widest line $widest columns"
+fi
+
+# 9. From what B's link and the log say: by the link, one approval, no code
+# typed and no question asked on B (R-ONB2-11).
+what="B joined by its link: shown once, one approval, 0 codes typed, 0 questions on B"
+if [ "$link_ok" = pass ] && [ -n "$logs_ok" ] && [ "$codes" = 0 ] && [ "$b_questions" = 0 ] && [ "$b_links" = 1 ]; then
+  check link B11 pass "$what" "$(printf %s "$added" | python3 -c 'import json,sys; a=json.load(sys.stdin); print("one act signed, sent to %d of %d machine(s)" % (a["sent"], a["machines"]))' 2>/dev/null)"
+else
+  why="${link_ok#fail }"
+  [ "$link_ok" = pass ] && why=""
+  check link B11 fail "$what" "${why:+$why; }$codes code(s) typed, $b_questions question(s) and $b_links link record(s) on B"
 fi
 
 # ---------------------------------------------------------------------------

@@ -419,7 +419,7 @@ pub(super) fn first_browser(ctx: &mut Ctx, token: &str, code: &str, until: Insta
     let a = PairA::first_browser(user.clone(), device.id(), code).map_err(|e| fail("pairing_failed", e.0))?;
     let opened = client.open_pairing()?;
     let id = opened.id.clone();
-    let sealed = match exchange(ctx, &client, &id, a, (&chain, served_entries), (&keys, &account), (&device, &signing), until, false, &mut |_, _, _, _| Ok(())) {
+    let sealed = match exchange(ctx, &client, &id, a, (&chain, served_entries), (&keys, &account), (&device, &signing), until, false, &mut |_, _, _, _, _| Ok(())) {
         Ok(sealed) => sealed,
         Err(e) => {
             let _ = client.end_pairing();
@@ -662,7 +662,7 @@ fn seal_reply(ctx: &mut Ctx, client: &Client, id: &str, a: PairA, (chain, all): 
     }
     let _ = ctx.io.stderr.flush();
     let me = device.id();
-    let mut consent = |ctx: &mut Ctx, new: &NewDevice, name: &str, os: &str| -> Result<(), Error> {
+    let mut consent = |ctx: &mut Ctx, new: &NewDevice, name: &str, os: &str, approver: bool| -> Result<(), Error> {
         if tg.is_some() && new.kind != Kind::Browser {
             return Err(Problem::new("pairing_failed", "A machine answered, not the Mini App, nothing was added").fix("For a new code", "gruntas telegram").into());
         }
@@ -670,12 +670,20 @@ fn seal_reply(ctx: &mut Ctx, client: &Client, id: &str, a: PairA, (chain, all): 
         // it. Enter alone asks again; no, Esc and Ctrl-C add nothing. The name
         // is never clipped here, so a suffix it was given is seen; the OS is.
         let (shown, os_shown) = (gruntas_client::board::sanitise(name, pairing::MAX_NAME), gruntas_client::board::sanitise(os, 16));
+        // The line before the question is the pin's only witness (D9): when
+        // it can't be shown, no yes is taken.
+        let shown_err = |e: std::io::Error| Error::from(Problem::new("pairing_failed", "The question could not be shown, nothing was added").why(format!("Writing to the terminal failed: {e}")));
         if tg.is_some() {
+            // The Mini App's pairing may carry an approval key, which this
+            // machine pins on the yes (D9), so the question says what it grants.
+            if approver {
+                writeln!(ctx.io.stderr, "{}", browser_approves().join("\n")).map_err(shown_err)?;
+            }
             if !ask(ctx, &format!("Add the client \"{shown}\" ({os_shown})?"))? {
                 return Err(Problem::new("selection_cancelled", "Not added, nothing changed").why("The client got no key").into());
             }
         } else if new.kind == Kind::Browser {
-            let _ = writeln!(ctx.io.stderr, "{}", browser_warning(ctx.colour, chain, me).join("\n"));
+            writeln!(ctx.io.stderr, "{}", browser_warning(ctx.colour, chain, me, approver).join("\n")).map_err(shown_err)?;
             if !ask(ctx, &format!("Add the client '{shown}' ({os_shown})?"))? {
                 return Err(Problem::new("selection_cancelled", "Not added, nothing changed").why("The client got no key").into());
             }
@@ -688,8 +696,10 @@ fn seal_reply(ctx: &mut Ctx, client: &Client, id: &str, a: PairA, (chain, all): 
 }
 
 /// What a pairing asks before B gets the key: B as its MAC covered it,
-/// and the name and OS it will be listed under; an error adds nothing.
-type Consent<'a> = dyn FnMut(&mut Ctx, &NewDevice, &str, &str) -> Result<(), Error> + 'a;
+/// the name and OS it will be listed under, and whether its pairing
+/// carried an approval key this machine will pin (D9); an error adds
+/// nothing.
+type Consent<'a> = dyn FnMut(&mut Ctx, &NewDevice, &str, &str, bool) -> Result<(), Error> + 'a;
 
 /// From B's hello to the reply, for any A: B's confirmation checked before
 /// anything else, then `consent` asked with what B's MAC covered and the
@@ -739,7 +749,7 @@ fn exchange(
             )
         })?;
     let (name, os) = (printable(&listed_as), printable(&new.os));
-    consent(ctx, &new, &name, &os)?;
+    consent(ctx, &new, &name, &os, confirmed.carries_approval())?;
     if interrupted() {
         return Err(a_failed(None));
     }
@@ -778,18 +788,32 @@ fn lock_mode(ctx: &Ctx) -> bool {
     }
 }
 
-/// What the person is told before a browser is added: no client records
-/// its version, and one older than the `browser` kind refuses the list it
-/// finds one on and stops syncing it, so every other one is named. Lines
-/// of at most 72 columns.
-fn browser_warning(colour: bool, chain: &Chain, me: DeviceId) -> Vec<String> {
+/// What the person is told before a browser is added: what a client can
+/// do, and, when its pairing carried an approval key this machine will
+/// pin, that it can approve new machines added by a link (D9), since the
+/// yes is that pin's only witness. No client records its version, and one
+/// older than the `browser` kind refuses the list it finds one on and
+/// stops syncing it, so every other one is named. Lines of at most 72
+/// columns.
+fn browser_warning(colour: bool, chain: &Chain, me: DeviceId, approver: bool) -> Vec<String> {
     use crate::output::ui::wrap;
+    let can = if approver { format!("A client reads what your machines share and signs commands. {APPROVES}") } else { "A client reads what your machines share and signs commands.".to_string() };
+    let mut lines = wrap(&can, 72, "  ", "  ");
     let others: Vec<String> = chain.devices().iter().filter(|d| d.kind != Kind::Recovery && d.id() != me).map(|d| format!("'{}'", printable(&d.name))).collect();
-    if others.is_empty() {
-        return wrap("A client reads what your machines share and signs commands. It never adds or removes one.", 72, "  ", "  ");
+    if !others.is_empty() {
+        let said = format!("Older gruntas releases stop syncing once a client is added. These must run this release or later: {}", others.join(", "));
+        lines.extend(wrap(&said, 72, &format!("{} ", Glyph::Warn.paint(colour)), "  "));
     }
-    let said = format!("Older gruntas releases stop syncing once a client is added. These must run this release or later: {}", others.join(", "));
-    wrap(&said, 72, &format!("{} ", Glyph::Warn.paint(colour)), "  ")
+    lines
+}
+
+/// What a yes grants a client whose pairing carried an approval key (D9).
+const APPROVES: &str = "This one can also approve new machines you add by a link.";
+
+/// The Mini App's question's one line before it, when its pairing carried
+/// an approval key: what the yes grants, at most 72 columns.
+fn browser_approves() -> Vec<String> {
+    crate::output::ui::wrap(APPROVES, 72, "  ", "  ")
 }
 
 /// Posts the new device's entry and wrap, once. When the answer is lost the
@@ -1428,13 +1452,37 @@ mod tests {
         let (chain, start) = Chain::start(laptop.clone(), &lk, Some((kit, &kk)), 1_000).unwrap();
         let (desk, tablet) = (subject(Kind::Device, "desk").0, subject(Kind::Device, "tablet").0);
         let (chain, _) = chain.batch(&start.newest, vec![Change::Add(desk), Change::Add(tablet)], laptop.id(), &lk, 1_001).unwrap();
-        let said = browser_warning(false, &chain, laptop.id()).join("\n");
+        let said = browser_warning(false, &chain, laptop.id(), false).join("\n");
         assert!(said.contains("'desk', 'tablet'") && said.contains("this release or later") && said.contains("stop syncing"), "{said}");
         assert!(!said.contains("laptop") && !said.contains("recovery"), "{said}");
         assert!(said.lines().all(|l| l.chars().count() <= 72), "{said}");
         // Alone on the list, nothing needs upgrading.
         let (alone, _) = Chain::start(laptop.clone(), &lk, None, 1_000).unwrap();
-        assert!(!browser_warning(false, &alone, laptop.id()).join("\n").contains("must run"));
+        assert!(!browser_warning(false, &alone, laptop.id(), false).join("\n").contains("must run"));
+    }
+
+    /// B11 (advisor M1): the yes is the only witness of a pairing's pin, so
+    /// a browser carrying an approval key is said to approve new machines,
+    /// with other devices on the list or alone; none is said never to add
+    /// one.
+    #[test]
+    fn b11_the_browser_question_says_it_can_approve_new_machines() {
+        let laptop_key = SigningKey::generate();
+        let laptop = Subject { kind: Kind::Device, name: "laptop".into(), os: "linux".into(), device: DeviceKey::generate().public(), signing: laptop_key.public() };
+        let (alone, start) = Chain::start(laptop.clone(), &laptop_key, None, 1_000).unwrap();
+        let desk = Subject { kind: Kind::Device, name: "desk".into(), os: "linux".into(), device: DeviceKey::generate().public(), signing: SigningKey::generate().public() };
+        let (two, _) = alone.batch(&start.newest, vec![Change::Add(desk)], laptop.id(), &laptop_key, 1_001).unwrap();
+        for chain in [&alone, &two] {
+            let with = browser_warning(false, chain, laptop.id(), true).join("\n");
+            assert!(with.contains("approve new machines you add by a link"), "{with}");
+            let without = browser_warning(false, chain, laptop.id(), false).join("\n");
+            assert!(!without.contains("approve"), "{without}");
+            for said in [&with, &without] {
+                assert!(!said.contains("never adds"), "{said}");
+                assert!(said.lines().all(|l| l.chars().count() <= 72), "{said}");
+            }
+        }
+        assert!(browser_warning(false, &two, laptop.id(), true).join("\n").contains("'desk'"));
     }
 
     /// B06: a client that can't be made an approver here is said in the
@@ -1473,5 +1521,55 @@ mod tests {
         assert_eq!(positionals, ["machines", "remove", "--json"]);
         let (_, _, without) = crate::cli::flags::parse(&words[..2].iter().cloned().chain(["-rf".to_string()]).collect::<Vec<_>>());
         assert!(without.is_err(), "without --, a leading dash is read as a flag");
+    }
+
+    /// B11 (B08 security r3): a first machine's browser pairing is refused
+    /// on a list with another device on it, before any pairing is opened:
+    /// the browsers of a list not started here are added at a terminal.
+    #[test]
+    fn b11_first_browser_refuses_a_list_with_another_device_and_opens_nothing() {
+        use gruntas_client::recovery::RecoveryKit;
+        const TOKEN: &str = "krowk_sk_firstbrowser#laptop";
+        let registry = gruntas_devregistry::start(std::net::TcpListener::bind("127.0.0.1:0").unwrap(), gruntas_devregistry::Config::default()).unwrap();
+        let api = format!("{}/v1", registry.url());
+        let home = std::env::temp_dir().join(format!("gruntas-b11-first-browser-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let store = Keystore::new(&home);
+        let (device, signing) = (store.device_key().unwrap(), store.signing_key().unwrap());
+        let kit = RecoveryKit::generate().device();
+        let me = Subject { kind: Kind::Device, name: "laptop".into(), os: "Linux".into(), device: device.public(), signing: signing.public() };
+        let recovery = Subject { kind: Kind::Recovery, name: "recovery kit".into(), os: String::new(), device: kit.key.public(), signing: kit.signing.public() };
+        let (chain, start) = Chain::start(me, &signing, Some((recovery, &kit.signing)), 1_000).unwrap();
+        let desk = Subject { kind: Kind::Device, name: "desk".into(), os: "Linux".into(), device: DeviceKey::generate().public(), signing: SigningKey::generate().public() };
+        let (_, two) = chain.batch(&start.newest, vec![Change::Add(desk)], device.id(), &signing, 1_001).unwrap();
+        let post = |b: &gruntas_client::device_chain::Batch| ListPost {
+            entries: b.entries.iter().map(|e| (hex(&e.bytes), hex(&e.signatures_bytes()))).collect(),
+            links: b.links.iter().map(|l| hex(l)).collect(),
+            wraps: b.wraps.iter().map(|(d, w)| (d.to_string(), hex(w))).collect(),
+            start_over: false,
+        };
+        let client = Client::new(&api, TOKEN).signed_by(DeviceSigner::new(device.id(), store.signing_key().unwrap()).shared());
+        client.init_device_list(&post(&start)).unwrap();
+        client.append_device_list(&post(&two)).unwrap();
+        store.save_user_keys(&UserKeys::new(start.newest.clone(), []).unwrap()).unwrap();
+        store.save_device_list(&start.entries).unwrap();
+
+        let (home_s, api_s) = (home.to_string_lossy().to_string(), api.clone());
+        let env = move |k: &str| match k {
+            "GRUNTAS_HOME" => home_s.clone(),
+            "GRUNTAS_API_URL" => api_s.clone(),
+            _ => String::new(),
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let mut io = super::super::Io { stdout: &mut out, stderr: &mut err, env: &env, tty: false, err_tty: false, stdin_tty: false };
+        let mut ctx = Ctx { io: &mut io, f: super::super::flags::Flags::default(), format: Format::Human, colour: false, filter: None };
+        let code = PairingCode::generate().to_string();
+        let refused = first_browser(&mut ctx, TOKEN, &code, Instant::now() + Duration::from_secs(5)).unwrap_err();
+        assert!(format!("{refused:?}").contains("not the only one"), "{refused:?}");
+        // The registry has no pairing to show: none was opened, and it was asked.
+        let open = Client::new(&api, TOKEN).find_open_pairing();
+        assert!(open.as_ref().is_err_and(|e| e.code() == "no_pairing"), "no pairing was opened: {open:?}");
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

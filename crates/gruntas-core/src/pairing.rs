@@ -735,6 +735,13 @@ impl Confirmed {
         self.member.as_ref()
     }
 
+    /// Whether this browser's pairing carried an approval key, as B's MAC
+    /// covered it: the key A will pin once the pairing ends (D9), so the
+    /// person's question can say the browser will approve new machines.
+    pub fn carries_approval(&self) -> bool {
+        self.approval.is_some()
+    }
+
     /// The person said yes: seals `payload` (opaque here — the signed chain
     /// with the new `add` entry, the user key wrapped to B, A's signing key)
     /// with A's MAC, for B. Declining is dropping this.

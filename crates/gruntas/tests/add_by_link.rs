@@ -22,10 +22,6 @@ use gruntas_client::device_chain::{Change, Subject};
 use gruntas_client::pairing::PairingCode;
 use gruntas_harness::sync::add_link;
 
-fn pending(ticket: &str) -> ! {
-    panic!("pending {ticket}: see the ignore reason")
-}
-
 // ------------------------------------------------- B03: the adding machine
 
 /// R-ONB2-12, D7 steps 4–6: on the stand-in, the browser's order reaches a
