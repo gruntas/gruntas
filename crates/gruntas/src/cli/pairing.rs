@@ -769,7 +769,7 @@ fn exchange(
     // from its first start whatever the registry withholds (D9); a browser
     // holds no lock mode of its own. A kept state that doesn't read adds
     // nothing.
-    let locks = if new.kind == Kind::Device { carried_locks(ctx, person, &next, &device.id(), signing).map_err(|e| fail("pairing_failed", e))? } else { Vec::new() };
+    let locks = if new.kind == Kind::Device { carried_locks(ctx, client, keys, person, &next, &device.id(), signing).map_err(|e| fail("pairing_failed", e))? } else { Vec::new() };
     let bytes = pairing_payload::seal(&all, keys, next.generation(), &wrapped, &signing.public(), account, restore_off, &locks);
     let (await_ack, reply) = confirmed.approve(&bytes).map_err(|_| a_failed(None))?;
     send_reply(client, id, &reply)?;
@@ -796,17 +796,19 @@ fn lock_mode(ctx: &Ctx) -> bool {
 
 /// The lock records this machine keeps (`add_link::carried`), for the
 /// reply that adds a machine to carry (D9), carrying again with `signing`,
-/// this machine's (`me`), a lock it holds whose signer was removed. Off
-/// unix none is kept.
-pub(super) fn carried_locks(ctx: &Ctx, person: &str, chain: &Chain, me: &DeviceId, signing: &SigningKey) -> Result<Vec<gruntas_client::add_machine::LockMode>, String> {
+/// this machine's (`me`), a lock it holds whose signer was removed, and
+/// publishing that carry with `client` and `keys`. `chain` is the list the
+/// reply carries. Off unix none is kept.
+pub(super) fn carried_locks(ctx: &Ctx, client: &Client, keys: &UserKeys, person: &str, chain: &Chain, me: &DeviceId, signing: &SigningKey) -> Result<Vec<gruntas_client::add_machine::LockMode>, String> {
     #[cfg(unix)]
     {
         let home = gruntas_api::home::dir(ctx.io.env).map_err(|e| e.to_string())?;
-        gruntas_harness::sync::add_link::carried(&home, person, chain, me, signing)
+        let w = gruntas_harness::sync::add_link::Writer { api: client, person, keys, chain, device: *me, signing };
+        gruntas_harness::sync::add_link::carried(&w, &home)
     }
     #[cfg(not(unix))]
     {
-        let _ = (ctx, person, chain, me, signing);
+        let _ = (ctx, client, keys, person, chain, me, signing);
         Ok(Vec::new())
     }
 }

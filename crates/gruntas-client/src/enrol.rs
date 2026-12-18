@@ -217,13 +217,14 @@ pub struct HostSide<'a> {
     /// The repositories B checks it can fetch (A15).
     pub repositories: crate::presence::FetchFrom,
     /// The lock records this machine holds, for the payload to carry to B
-    /// (D9), given the person and this machine's chain (the CLI:
-    /// `add_link::carried`). An error adds nothing.
+    /// (D9), given this machine's client and keys (to publish a lock it
+    /// carries again itself), the person, and the list with B on it (the
+    /// CLI: `add_link::carried`). An error adds nothing.
     pub carried: &'a Carried<'a>,
 }
 
 /// `HostSide::carried`.
-pub type Carried<'a> = dyn Fn(&str, &Chain) -> Result<Vec<crate::add_machine::LockMode>, String> + 'a;
+pub type Carried<'a> = dyn Fn(&Client, &UserKeys, &str, &Chain) -> Result<Vec<crate::add_machine::LockMode>, String> + 'a;
 
 /// A machine `host` added.
 pub struct Enrolled {
@@ -301,7 +302,7 @@ pub fn host(side: HostSide<'_>, input: &mut dyn BufRead, output: &mut dyn Write,
     // A machine joins here, never a browser: no account to show, and no
     // restore blob to seal; lock mode travels as the records held here, so
     // B is locked from its first start (D9).
-    let locks = carried(&user_id, &next).map_err(Failed)?;
+    let locks = carried(client, &keys, &user_id, &next).map_err(Failed)?;
     let payload = pairing_payload::seal(&entries, &keys, next.generation(), &wrapped, &signing.public(), None, false, &locks);
     send(output, &Message::Payload { payload: e2e::hex(&payload) })?;
     let Message::Joined { seq, name } = expect(input)? else { return Err(Failed("the new machine did not say it joined".into())) };

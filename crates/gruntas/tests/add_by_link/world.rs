@@ -189,6 +189,28 @@ impl World {
         w
     }
 
+    /// A third machine, `desk` (2), with a gruntas home of its own, added
+    /// to the list by the laptop (which rotates no key): one that is
+    /// neither the laptop nor a machine it adds, for an unlock taken
+    /// elsewhere (to-do 10619423892's second review).
+    pub fn add_desk(&mut self) {
+        let home = std::env::temp_dir().join(format!("gruntas-add-by-link-{}-2-{}", std::process::id(), hex(&gruntas_client::e2e::random::<8>()))).join(".gruntas");
+        std::fs::create_dir_all(home.join("sessions")).unwrap();
+        std::fs::write(home.join(gruntas_api::home::CONFIG), r#"{"remote":"steer"}"#).unwrap();
+        let desk = Dev::kept("desk", &home);
+        {
+            let mut l = self.list.lock().unwrap();
+            let (next, batch) = l.0.batch(&l.2, vec![Change::Add(desk.subject(Kind::Device, "desk"))], self.machines[0].id(), &self.machines[0].sk(), now()).unwrap();
+            self.machines[0].client(&self.url).append_device_list(&post_of(&batch)).unwrap();
+            l.1.extend(batch.entries.iter().cloned());
+            l.0 = next;
+        }
+        desk.client(&self.url).claim_key_device().unwrap();
+        self.machines.push(desk);
+        self.homes.push(home);
+        self.delivered.lock().unwrap().push(Vec::new());
+    }
+
     /// The list now, and the person's keys.
     pub fn list(&self) -> (Chain, UserKeys) {
         let l = self.list.lock().unwrap();
@@ -256,7 +278,7 @@ impl World {
             .env("GRUNTAS_NO_UPDATE_CHECK", "1")
             .env("GRUNTAS_API_URL", &self.url)
             .env("GRUNTAS_TOKEN", &self.machines[n].key)
-            .env("GRUNTAS_DEVICE_NAME", ["laptop", "server"][n])
+            .env("GRUNTAS_DEVICE_NAME", ["laptop", "server", "desk"][n])
             .current_dir(home);
         c
     }
@@ -528,7 +550,7 @@ impl World {
             .env("GRUNTAS_NO_UPDATE_CHECK", "1")
             .env("GRUNTAS_API_URL", &self.url)
             .env("GRUNTAS_TOKEN", &self.machines[n].key)
-            .env("GRUNTAS_DEVICE_NAME", ["laptop", "server"][n])
+            .env("GRUNTAS_DEVICE_NAME", ["laptop", "server", "desk"][n])
             .env("GRUNTAS_TEST_UNATTENDED_DEVICE_APPROVAL", "1")
             .env("GRUNTAS_TEST_NO_HOST_SECS", "3")
             .env("GRUNTAS_TEST_ANSWERS", "y")

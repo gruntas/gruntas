@@ -527,7 +527,10 @@ pub(super) fn sign_on(i: &Introducer, id: &str, confirmed: gruntas_client::pairi
     // bound; a carry that would not lock the new machine while this one is
     // locked refuses the add.
     let locks = match &i.home {
-        Some(home) => super::add_link::carried(home, &confirmed.binding().user_id, &next, &i.device, &i.signing).map_err(quiet)?,
+        Some(home) => {
+            let w = super::add_link::Writer { api: &i.api, person: &confirmed.binding().user_id, keys: &i.keys, chain: &next, device: i.device, signing: &i.signing };
+            super::add_link::carried(&w, home).map_err(quiet)?
+        }
         None => Vec::new(),
     };
     let bytes = pairing_payload::seal(&all, &i.keys, next.generation(), &wrapped, &i.signing.public(), None, false, &locks);

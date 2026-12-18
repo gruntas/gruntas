@@ -763,36 +763,77 @@ pub fn carry_locks(w: &Writer<'_>, home: &Path, removed: &DeviceId) -> Result<()
 /// named another person to both sides, say), the add is refused rather
 /// than a machine added unlocked. A kept state that does not read, or a
 /// carry over what a reply holds, is an error too.
-pub fn carried(home: &Path, person: &str, chain: &Chain, me: &DeviceId, signing: &SigningKey) -> Result<Vec<LockMode>, String> {
+///
+/// The record the registry serves is read first (as `held_locks` does), so
+/// a carry the remover published is taken and none is signed here. A carry
+/// this machine signed is published once kept, as `carry_locks` does, so
+/// an unlock anywhere lifts it: one the record served lacks is published
+/// again on the next add, and one that can't be published refuses the add
+/// (the second review's Major). `w` is this machine's word, its `chain` the
+/// list the reply carries, and `home` gruntas's.
+pub fn carried(w: &Writer<'_>, home: &Path) -> Result<Vec<LockMode>, String> {
+    let (person, chain, me) = (w.person, w.chain, w.device);
     let _held = Kept::hold(home)?;
     let mut kept = Kept::read(home)?;
+    // A read that fails takes nothing away: what was kept still carries.
+    let served = read_record(w.api, person, w.keys).map(|s| s.verified(person, chain));
+    if let Ok(served) = &served {
+        kept.record.merge(served);
+        let record = kept.record.verified(person, chain);
+        kept.locks.take(person, chain, &record.locks);
+    }
     let compacted = |kept: &Kept| kept.record.verified(person, chain).published(person, chain).locks;
-    let locks_afresh = |locks: &[LockMode]| {
+    let afresh = |locks: &[LockMode]| {
         let mut fresh = Locks::default();
         fresh.take(person, chain, locks);
-        fresh.on()
+        fresh
     };
+    let listed = |machine: &str| chain.devices().iter().any(|x| x.id().to_string() == machine && x.kind == Kind::Device);
     let mut locks = compacted(&kept);
-    if kept.locks.on() && !locks_afresh(&locks) {
-        let listed = |d: &DeviceId| chain.devices().iter().any(|x| x.id() == *d && x.kind == Kind::Device);
-        let off: Vec<DeviceId> = kept.locks.machines.iter().filter(|h| h.locked > h.lifted).filter_map(|h| DeviceId::parse(&h.machine)).filter(|d| !listed(d)).collect();
+    if kept.locks.on() {
+        // Every open lock of a machine off the list that the records sent
+        // would not hold open (the second review's security Minor 2), so
+        // the new machine holds no fewer than this one.
+        let fresh = afresh(&locks);
+        let open_afresh = |h: &gruntas_client::add_machine::Held|fresh.machines.iter().any(|f| f.machine == h.machine && f.locked == h.locked && f.locked > f.lifted);
+        let off: Vec<DeviceId> = kept.locks.machines.iter().filter(|h| h.locked > h.lifted && !listed(&h.machine) && !open_afresh(h)).filter_map(|h| DeviceId::parse(&h.machine)).collect();
         let now = jiff::Timestamp::now();
-        let mut signed = false;
         for removed in off {
-            if let Some(carry) = kept.locks.carry(person, &removed, now, me, signing)? {
+            if let Some(carry) = kept.locks.carry(person, &removed, now, &me, w.signing)? {
                 kept.record.merge(&Record { pins: Vec::new(), locks: vec![carry] });
                 let record = kept.record.verified(person, chain);
                 kept.locks.take(person, chain, &record.locks);
-                signed = true;
             }
         }
-        if signed {
-            kept.write(home)?;
-            locks = compacted(&kept);
+        locks = compacted(&kept);
+        if !afresh(&locks).on() {
+            let off_list = kept.locks.machines.iter().any(|h| h.locked > h.lifted && !listed(&h.machine));
+            // What clears it when a retry doesn't (the second reviews'
+            // Minors): a lock from an account this machine never joined,
+            // or, all its locks' machines listed, none of their records
+            // verifying here.
+            let lasting = if off_list {
+                "this machine may hold a lock from an account it never joined, which removing add-machine.json and add-machine.written from it clears"
+            } else {
+                "turn lock mode off and on again here (gruntas config set join link, then gruntas config set join code), then add it"
+            };
+            return Err(format!("lock mode is on here, and the lock records this machine holds would not lock the new machine (the registry may have named another person), so nothing was added. Run it again later; if it says this again, {lasting}"));
         }
-        if !locks_afresh(&locks) {
-            return Err("lock mode is on here, and the lock records this machine holds would not lock the new machine (the registry may have named another person), so nothing was added. Run it again later".into());
-        }
+    }
+    kept.write(home)?;
+    // While locked here, this machine's carries (its own locks naming only
+    // machines off the list) that the record served lacks, published, so
+    // an unlock anywhere reads and lifts them. A served record that could
+    // not be read lacks them all.
+    let own_carry = |l: &LockMode| l.on && l.machine == me.to_string() && !l.names.is_empty() && l.names.iter().all(|n| !listed(&n.machine));
+    let unpublished: Vec<LockMode> = if kept.locks.on() {
+        kept.record.verified(person, chain).locks.into_iter().filter(|l| own_carry(l) && served.as_ref().map_or(true, |s| !s.locks.contains(l))).collect()
+    } else {
+        Vec::new()
+    };
+    if !unpublished.is_empty() {
+        publish(w, &Record { pins: Vec::new(), locks: unpublished })
+            .map_err(|e| format!("this machine carried a lock again itself and could not publish it ({e}), so nothing was added: an unlock at another machine would not lift it. Run it again later"))?;
     }
     if locks.len() > gruntas_client::pairing_payload::MAX_LOCKS {
         return Err(format!("this machine holds {} lock records, more than a pairing reply carries, so nothing was added", locks.len()));

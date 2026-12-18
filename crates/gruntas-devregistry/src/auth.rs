@@ -76,8 +76,6 @@ pub fn machine_limit(req: &Req) -> Option<(&'static str, usize)> {
 /// When every paid plan the stand-in reports renews or ends.
 const PLAN_DATE: &str = "2026-12-19T00:00:00Z";
 
-/// The key self-check. Any bearer token resolves to the workspace the
-/// artifact endpoints derive, so `auth verify` and a push agree.
 /// POST /_key/hostile?user_id=<id>: the stand-in names every key's person
 /// `id`, as a registry lying about whose key it is would, and takes a path
 /// naming it as the key's own; no parameter, it tells the truth again.
@@ -87,6 +85,8 @@ pub fn hostile(app: &App, req: &Req) -> Resp {
     Resp::empty(204)
 }
 
+/// The key self-check. Any bearer token resolves to the workspace the
+/// artifact endpoints derive, so `auth verify` and a push agree.
 pub fn show_key(app: &App, req: &Req) -> Resp {
     let Some(token) = req.header("Authorization").and_then(bearer) else {
         return unauthorized();

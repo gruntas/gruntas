@@ -1439,13 +1439,18 @@ fn lc_an_unlock_taken_later_lifts_the_carried_lock() {
 /// and the laptop reads it; the registry then freezes the lock records and
 /// the server is removed, so the record the laptop kept no longer
 /// verifies and no carry is served. The laptop's real `machines add` signs
-/// the carry itself, keeps it, and studio is locked from its first start.
+/// the carry itself, keeps it, publishes it, and studio is locked from its
+/// first start. Once the registry serves the records again, the unlock
+/// taken at a third machine, `desk`, lifts it on studio and on the laptop
+/// (the second review's Major: the carry was kept and never published).
 #[test]
 fn lc_hostile_a_lock_whose_setter_was_removed_still_locks_a_machine_added_after() {
-    let w = world::World::new(world::Pinned::Yes);
+    let mut w = world::World::new(world::Pinned::Yes);
+    w.add_desk();
     let (ok, said) = b10_join_at_terminal(&w, 1, &["code"], false);
     assert!(ok, "{said}");
     assert!(w.learn_on(0), "the laptop read the server's lock");
+    assert!(w.learn_on(2), "and so did the desk");
     w.stand_in("POST", "/_records/hostile?act=withhold&kind=approver_pins");
     w.remove(w.machines[1].id());
     assert!(!w.locked_afresh(), "the server's lock no longer verifies, and no carry is served");
@@ -1455,6 +1460,15 @@ fn lc_hostile_a_lock_whose_setter_was_removed_still_locks_a_machine_added_after(
     assert!(kept.locks.on() && kept.record.locks.iter().any(|l| l.on && l.machine == w.machines[0].id().to_string()), "the laptop kept the carry it signed");
     assert!(add_link::Kept::read(&b).unwrap().locks.on(), "studio is locked from its first start");
     assert!(w.learn_at(&b), "and stays so on its server's first read");
+    // The registry serves the records again, the laptop's carry with them,
+    // and the person unlocks at the desk.
+    w.stand_in("POST", "/_records/hostile?act=release&kind=approver_pins");
+    assert!(w.locked_afresh(), "the laptop's carry is published");
+    let (ok, said) = b10_join_at_terminal(&w, 2, &["link"], false);
+    assert!(ok, "{said}");
+    assert!(!add_link::Kept::read(&w.adding(2).home).unwrap().locks.on() && !w.locked_afresh(), "lifted at the desk and read afresh");
+    assert!(!w.learn_at(&b), "lifted on studio");
+    assert!(!w.learn_on(0), "and on the laptop");
 }
 
 /// To-do 10619423892's review, M2: a registry that names another person
