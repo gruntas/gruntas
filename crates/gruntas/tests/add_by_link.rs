@@ -1350,3 +1350,66 @@ fn b11_hostile_one_guess_per_machine() {
     }
     assert!(!w.listed().iter().any(|(id, _)| *id == b.id()));
 }
+
+// ------------------------------- lc: lock mode carried in the pairing reply
+
+/// To-do 10619423892's setup: lock mode set at the server's terminal by
+/// the real command while the registry withholds every lock record (the
+/// approver pins served as they were before it), then a new machine,
+/// `studio`, added by the server's real `gruntas machines add` and joined
+/// by its own real `gruntas sync join`, typing the code. Its gruntas home.
+fn lc_added_under_lock_mode(w: &world::World) -> std::path::PathBuf {
+    w.stand_in("POST", "/_records/hostile?act=withhold&kind=approver_pins");
+    let (ok, said) = b10_join_at_terminal(w, 1, &["code"], false);
+    assert!(ok, "{said}");
+    assert!(add_link::Kept::read(&w.adding(1).home).unwrap().locks.on(), "the server holds the lock it set");
+    assert!(!w.locked_afresh(), "the registry serves no lock record");
+    let b = w.new_home();
+    let mut a = pty::Pty::spawn(w.gruntas_on(1, &["machines", "add"]), 120, 40);
+    assert!(a.wait_on_screen("Ctrl-C to stop", world::WAIT).is_some(), "{}", a.screen());
+    let screen = a.screen();
+    let code = screen.lines().find_map(|l| l.trim().strip_prefix("Code: ")).and_then(|l| l.split_whitespace().next()).unwrap_or_else(|| panic!("no code: {screen}")).to_string();
+    let mut t = pty::Pty::spawn(w.gruntas_at(&b, &["sync", "join"]), 120, 40);
+    assert!(t.wait_on_screen("? Code:", world::WAIT).is_some(), "{}", t.screen());
+    t.write(format!("{code}\r").as_bytes());
+    assert!(t.wait_on_screen("Start the server", world::WAIT).is_some(), "{}", t.screen());
+    t.write(b"n\r");
+    assert!(t.wait(world::WAIT).is_some_and(|s| s.success()), "{}", t.screen());
+    assert!(a.wait(world::WAIT).is_some_and(|s| s.success()), "{}", a.screen());
+    let studio = gruntas_client::keystore::Keystore::new(&b).device_key().unwrap().id();
+    assert!(w.listed().iter().any(|(id, name)| *id == studio && name == "studio"), "studio is listed: {:?}", w.listed());
+    w.reread();
+    b
+}
+
+/// To-do 10619423892 (D9; the advisor rerun's M3, B11): a machine added
+/// while lock mode is on is locked from its first start, with the registry
+/// withholding every lock record: the server's reply carried its lock,
+/// which studio verified on the list the reply did and kept before it held
+/// the user key; its server's first read of the registry finds no lock
+/// and lifts nothing.
+#[test]
+fn lc_hostile_a_machine_added_under_lock_mode_is_locked_from_its_first_start() {
+    let w = world::World::new(world::Pinned::Yes);
+    let b = lc_added_under_lock_mode(&w);
+    assert!(add_link::Kept::read(&b).unwrap().locks.on(), "kept on studio's disk before it serves anything");
+    assert!(!w.locked_afresh(), "the registry still serves no lock record");
+    assert!(w.learn_at(&b), "studio's server starts locked");
+    assert!(w.learn_at(&b), "and stays so");
+}
+
+/// To-do 10619423892: the lock carried to a new machine is lifted there by
+/// an unlock taken later, as on any other machine: the server's
+/// `gruntas config set join link`, read from the registry once it serves
+/// the records again.
+#[test]
+fn lc_an_unlock_taken_later_lifts_the_carried_lock() {
+    let w = world::World::new(world::Pinned::Yes);
+    let b = lc_added_under_lock_mode(&w);
+    assert!(w.learn_at(&b), "locked from its first start");
+    w.stand_in("POST", "/_records/hostile?act=release&kind=approver_pins");
+    let (ok, said) = b10_join_at_terminal(&w, 1, &["link"], false);
+    assert!(ok, "{said}");
+    assert!(!add_link::Kept::read(&w.adding(1).home).unwrap().locks.on() && !w.locked_afresh(), "lifted on the server and read afresh");
+    assert!(!w.learn_at(&b), "and on studio, which read the unlock");
+}

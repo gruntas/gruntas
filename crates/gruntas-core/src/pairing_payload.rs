@@ -13,9 +13,17 @@
 //! alone, whose signing key the reply names; then the user key opens as the
 //! id the chain names.
 //!
+//! Lock mode travels too (onboarding spec D9; to-do 10619423892): A's lock
+//! records ride in the reply, so a machine added under lock mode is locked
+//! from its first start, whatever the registry withholds. `check` hands
+//! them on unjudged; B takes them (`add_machine::Locks::take`), which keeps
+//! only what a machine on the chain this reply verified signed for the
+//! person, as it does any record read from the registry.
+//!
 //! Pure: no IO, no clock. The format is JSON, version 1, and the field
 //! names are the format.
 
+use crate::add_machine::LockMode;
 use crate::device_chain::{Action, Chain, Entry, Kind, SignedEntry, Subject};
 use crate::e2e::{self, DeviceId, DeviceKey, SigningPublic};
 use crate::pairing::NewDevice;
@@ -48,7 +56,18 @@ struct Payload {
     /// which the registry refuses under lock mode (`restore_locked`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     restore_off: bool,
+    /// The lock records A holds, compacted (`Record::published`), so a new
+    /// machine holds lock mode before it reads any record the registry
+    /// serves (D9). Each is its signer's word, which B verifies on the
+    /// chain above: A's say-so adds nothing to it. Optional, absent when A
+    /// holds none, so a reader from before it reads every payload.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    locks: Vec<LockMode>,
 }
+
+/// The most lock records a reply carries: what `Record::published` keeps
+/// is a few per machine, so a reply over this is refused, not trimmed.
+pub const MAX_LOCKS: usize = 4 * crate::add_machine::MAX_NAMED;
 
 /// The longest account label a payload carries: an email's limit.
 pub const MAX_ACCOUNT: usize = 254;
@@ -69,6 +88,10 @@ pub struct Checked {
     /// A said lock mode is on, so this browser seals no restore blob
     /// (`restore_blob`): A's word, under the pairing's MAC.
     pub restore_off: bool,
+    /// The lock records A sent, unjudged: B takes them into what it keeps
+    /// before it serves anything (`add_machine::Locks::take`, which drops
+    /// any a machine on `chain` did not sign for the person).
+    pub locks: Vec<LockMode>,
 }
 
 /// A's half: `entries` is the whole chain with the new device's `add` on
@@ -77,8 +100,11 @@ pub struct Checked {
 /// `account` names the account A is signed in as, for a browser to show.
 /// `restore_off` says lock mode is on at A, so a browser seals no restore
 /// blob (D11): every caller says which, as there is no default to fall
-/// open to. A machine reads neither.
-pub fn seal(entries: &[SignedEntry], keys: &UserKeys, generation: u32, wrapped_key: &[u8], signing: &SigningPublic, account: Option<&str>, restore_off: bool) -> Zeroizing<Vec<u8>> {
+/// open to. A machine reads neither. `locks` are the lock records A holds,
+/// for a machine to take (D9); a browser takes none, so a caller adding
+/// one passes none.
+#[allow(clippy::too_many_arguments)]
+pub fn seal(entries: &[SignedEntry], keys: &UserKeys, generation: u32, wrapped_key: &[u8], signing: &SigningPublic, account: Option<&str>, restore_off: bool, locks: &[LockMode]) -> Zeroizing<Vec<u8>> {
     let payload = Payload {
         v: 1,
         entries: entries.iter().map(|e| (e2e::hex(&e.bytes), e2e::hex(&e.signatures_bytes()))).collect(),
@@ -88,6 +114,7 @@ pub fn seal(entries: &[SignedEntry], keys: &UserKeys, generation: u32, wrapped_k
         signing_key: e2e::hex(&signing.0),
         account: account.filter(|a| readable_account(a)).map(str::to_owned),
         restore_off,
+        locks: locks.to_vec(),
     };
     Zeroizing::new(serde_json::to_vec(&payload).expect("the payload serializes"))
 }
@@ -124,6 +151,9 @@ fn check_as(payload: &[u8], a_device: DeviceId, me: &NewDevice, device: &DeviceK
     if p.v != 1 {
         return Err("the reply is from a newer gruntas".into());
     }
+    if p.locks.len() > MAX_LOCKS {
+        return Err("the reply carries more lock records than any list keeps".into());
+    }
     let entries = p
         .entries
         .iter()
@@ -151,7 +181,7 @@ fn check_as(payload: &[u8], a_device: DeviceId, me: &NewDevice, device: &DeviceK
     let previous = p.previous.iter().map(|w| e2e::unhex(w).ok_or("not hex")).collect::<Result<Vec<_>, _>>()?;
     let keys = UserKeys::new(newest, previous).and_then(|k| k.verified_by(&chain)).map_err(|e| e.0)?;
     let account = p.account.filter(|a| readable_account(a));
-    Ok(Checked { keys, entries, chain, account, restore_off: p.restore_off })
+    Ok(Checked { keys, entries, chain, account, restore_off: p.restore_off, locks: p.locks })
 }
 
 /// An email a page can print as it stands: `MAX_ACCOUNT` bytes at most,

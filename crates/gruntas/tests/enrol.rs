@@ -149,7 +149,7 @@ fn enrol_two_homes_over_a_pipe() {
         let list = client.device_list_all().unwrap();
         list.entries.iter().map(|e| SignedEntry::from_parts(e2e::unhex(&e.entry).unwrap(), &e2e::unhex(&e.signatures).unwrap()).unwrap()).collect()
     };
-    let side = HostSide { client: &client, device: &device, signing: &signing, entries, chain, keys: store.user_keys().unwrap().unwrap(), repositories: Default::default() };
+    let side = HostSide { client: &client, device: &device, signing: &signing, entries, chain, keys: store.user_keys().unwrap().unwrap(), repositories: Default::default(), carried: &|_, _| Ok(Vec::new()) };
     let mut keep = |entries: &[SignedEntry]| store.save_device_list(entries).map(|_| ());
     let enrolled = enrol::host(side, &mut from_b as &mut dyn BufRead, &mut to_b, &mut keep, &mut |_| {});
     drop(to_b);
@@ -301,7 +301,7 @@ fn enrol_hostile_registry() {
         let list = client.device_list_all().unwrap();
         let entries = list.entries.iter().map(|e| SignedEntry::from_parts(e2e::unhex(&e.entry).unwrap(), &e2e::unhex(&e.signatures).unwrap()).unwrap()).collect();
         let held = store.user_keys().unwrap().unwrap();
-        let side = HostSide { client: &client, device: &w.laptop.0, signing: &w.laptop.1, entries, chain, keys: held, repositories: Default::default() };
+        let side = HostSide { client: &client, device: &w.laptop.0, signing: &w.laptop.1, entries, chain, keys: held, repositories: Default::default(), carried: &|_, _| Ok(Vec::new()) };
         let (c, s) = (DeviceKey::generate(), SigningKey::generate());
         let me = gruntas_client::pairing::NewDevice { kind: Kind::Device, device: c.public(), signing: s.public(), name: "intruder".into(), os: "Linux".into() };
         let (joiner, hello) = enrol::hello(me.clone(), "0", "new");

@@ -515,8 +515,10 @@ pub(super) fn sign_on(i: &Introducer, id: &str, confirmed: gruntas_client::pairi
     let mut all = i.entries.clone();
     all.extend(batch.entries.iter().cloned());
     // A machine only (above): no account to show, and no restore blob to
-    // seal, so lock mode has nothing to say.
-    let bytes = pairing_payload::seal(&all, &i.keys, next.generation(), &wrapped, &i.signing.public(), None, false);
+    // seal. No lock records ride either: under lock mode this machine
+    // refuses the add (`add_link::judge`, judged again just before), so it
+    // holds no open lock to carry (D9).
+    let bytes = pairing_payload::seal(&all, &i.keys, next.generation(), &wrapped, &i.signing.public(), None, false, &[]);
     let (await_ack, reply) = confirmed.approve(&bytes).map_err(|_| quiet(ended(None)))?;
     send_reply(&i.api, id, &reply).map_err(|e| quiet(ended(Some(e))))?;
     let added = next.devices().iter().find(|d| d.id() == new.id()).map_or(0, |d| d.added);

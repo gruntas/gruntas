@@ -344,7 +344,7 @@ fn add_by(ctx: &mut Ctx, tg: Option<&Telegram>, typed: Option<PairingCode>) -> R
     let id = opened.id.clone();
     // Up to the reply, anything that goes wrong ends the pairing on the
     // registry too, so the new machine hears it at once, and adds nothing.
-    let sealed = match seal_reply(ctx, &client, &id, a, (&chain, served_entries), (&keys, &account), (&device, &signing), tg, is_typed) {
+    let sealed = match seal_reply(ctx, &client, &id, a, (&chain, served_entries), (&keys, &account, &user), (&device, &signing), tg, is_typed) {
         Ok(sealed) => sealed,
         Err(e) => {
             let _ = client.end_pairing();
@@ -419,7 +419,7 @@ pub(super) fn first_browser(ctx: &mut Ctx, token: &str, code: &str, until: Insta
     let a = PairA::first_browser(user.clone(), device.id(), code).map_err(|e| fail("pairing_failed", e.0))?;
     let opened = client.open_pairing()?;
     let id = opened.id.clone();
-    let sealed = match exchange(ctx, &client, &id, a, (&chain, served_entries), (&keys, &account), (&device, &signing), until, false, &mut |_, _, _, _, _| Ok(())) {
+    let sealed = match exchange(ctx, &client, &id, a, (&chain, served_entries), (&keys, &account, &user), (&device, &signing), until, false, &mut |_, _, _, _, _| Ok(())) {
         Ok(sealed) => sealed,
         Err(e) => {
             let _ = client.end_pairing();
@@ -637,7 +637,7 @@ struct Sealed {
 /// else, a browser's added only once the person says yes (a machine's with
 /// no question: the code was the consent), then the reply sealed and sent.
 #[allow(clippy::too_many_arguments)]
-fn seal_reply(ctx: &mut Ctx, client: &Client, id: &str, a: PairA, (chain, all): Verified<'_>, (keys, account): (&UserKeys, &str), (device, signing): (&DeviceKey, &SigningKey), tg: Option<&Telegram>, typed: bool) -> Result<Sealed, Error> {
+fn seal_reply(ctx: &mut Ctx, client: &Client, id: &str, a: PairA, (chain, all): Verified<'_>, (keys, account, person): (&UserKeys, &str, &str), (device, signing): (&DeviceKey, &SigningKey), tg: Option<&Telegram>, typed: bool) -> Result<Sealed, Error> {
     match tg {
         // The code is the new machine's: nothing to show but the wait.
         None if typed => {
@@ -692,7 +692,7 @@ fn seal_reply(ctx: &mut Ctx, client: &Client, id: &str, a: PairA, (chain, all): 
         // terminal showed, typed on it, was the person's consent.
         Ok(())
     };
-    exchange(ctx, client, id, a, (chain, all), (keys, account), (device, signing), Instant::now() + WAIT, typed, &mut consent)
+    exchange(ctx, client, id, a, (chain, all), (keys, account, person), (device, signing), Instant::now() + WAIT, typed, &mut consent)
 }
 
 /// What a pairing asks before B gets the key: B as its MAC covered it,
@@ -714,7 +714,7 @@ fn exchange(
     id: &str,
     a: PairA,
     (chain, mut all): Verified<'_>,
-    (keys, account): (&UserKeys, &str),
+    (keys, account, person): (&UserKeys, &str, &str),
     (device, signing): (&DeviceKey, &SigningKey),
     deadline: Instant,
     typed: bool,
@@ -764,7 +764,12 @@ fn exchange(
     // as this machine holds it (`add_link::Kept`, which B03 keeps and B10's
     // command sets).
     let restore_off = new.kind == Kind::Browser && lock_mode(ctx);
-    let bytes = pairing_payload::seal(&all, keys, next.generation(), &wrapped, &signing.public(), account, restore_off);
+    // A machine takes the lock records this machine holds, so it is locked
+    // from its first start whatever the registry withholds (D9); a browser
+    // holds no lock mode of its own. A kept state that doesn't read adds
+    // nothing.
+    let locks = if new.kind == Kind::Device { carried_locks(ctx, person, &next).map_err(|e| fail("pairing_failed", e))? } else { Vec::new() };
+    let bytes = pairing_payload::seal(&all, keys, next.generation(), &wrapped, &signing.public(), account, restore_off, &locks);
     let (await_ack, reply) = confirmed.approve(&bytes).map_err(|_| a_failed(None))?;
     send_reply(client, id, &reply)?;
     Ok(Sealed { batch, entries: all, next, await_ack, device: new.id(), name, os })
@@ -785,6 +790,38 @@ fn lock_mode(ctx: &Ctx) -> bool {
     {
         let _ = ctx;
         false
+    }
+}
+
+/// The lock records this machine keeps (`add_link::carried`), for the
+/// reply that adds a machine to carry (D9). Off unix none is kept.
+pub(super) fn carried_locks(ctx: &Ctx, person: &str, chain: &Chain) -> Result<Vec<gruntas_client::add_machine::LockMode>, String> {
+    #[cfg(unix)]
+    {
+        let home = gruntas_api::home::dir(ctx.io.env).map_err(|e| e.to_string())?;
+        gruntas_harness::sync::add_link::carried(&home, person, chain)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (ctx, person, chain);
+        Ok(Vec::new())
+    }
+}
+
+/// How a machine joining here takes the lock records its pairing reply
+/// carried (`pairing_join::KeepLocks`): into what it keeps beside its keys
+/// (`add_link::take_carried`), which its server reads before it serves
+/// anything. Off unix no machine holds lock mode.
+pub(super) fn keep_carried(ctx: &Ctx) -> Box<pairing_join::KeepLocks<'static>> {
+    #[cfg(unix)]
+    {
+        let home = gruntas_api::home::dir(ctx.io.env).map_err(|e| e.to_string());
+        Box::new(move |person, chain, locks| gruntas_harness::sync::add_link::take_carried(home.as_ref().map_err(Clone::clone)?, person, chain, locks))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = ctx;
+        Box::new(|_, _, _| Ok(()))
     }
 }
 
@@ -1131,7 +1168,8 @@ fn join_once(ctx: &mut Ctx, client: &Client, key: &gruntas_api::Key, store: &Key
     // B's steps still go with the key alone (`pairing_step` signs only A's).
     let mailbox = ClientMailbox { client: Client::new(&client.base_url, &client.token).signed_by(shared), id: open.id.clone() };
     let waited = super::journey::waiting();
-    let joined = pairing_join::join(&mailbox, store, &device, binding, code, me, &pairing_join::Timing::default());
+    let keep = keep_carried(ctx);
+    let joined = pairing_join::join(&mailbox, store, &device, binding, code, me, &pairing_join::Timing::default(), &*keep);
     drop(waited);
     match joined {
         Ok(pairing_join::Joined { seq, name }) => Ok((seq, name, device.id(), a_device)),

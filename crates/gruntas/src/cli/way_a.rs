@@ -903,6 +903,7 @@ fn enrol_over(ctx: &Ctx, ssh: &Ssh, bin: &str, force: bool, origin: Origin) -> E
             chain: a.chain,
             keys: a.keys,
             repositories: repositories(ctx),
+            carried: &|person, chain| super::pairing::carried_locks(ctx, person, chain),
         };
         enrol::host(
             side,

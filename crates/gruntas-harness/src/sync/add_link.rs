@@ -52,7 +52,7 @@
 use super::introduce::{a_step, now, post_add, sign_on, Introductions, Introducer, Stopped};
 use super::records::Registry;
 use gruntas_api::sync::{DeliveredCommand, PairingStep};
-use gruntas_client::add_machine::{AddMachine, AtTerminal, Claim, Locks, Machine, Order, Pins, Recheck, Record, Refusal, Seen};
+use gruntas_client::add_machine::{AddMachine, AtTerminal, Claim, LockMode, Locks, Machine, Order, Pins, Recheck, Record, Refusal, Seen};
 use gruntas_client::approval::ApprovalKeys;
 use gruntas_client::assistant::{open_record, seal_record, Fetched, OpenRecord, PutError, RecordKind, RecordStore};
 use gruntas_client::device_chain::{Chain, Kind};
@@ -739,6 +739,39 @@ pub fn carry_locks(w: &Writer<'_>, home: &Path, removed: &DeviceId) -> Result<()
     let kept = held_locks(w, home)?;
     let Some(carried) = kept.locks.carry(w.person, removed, jiff::Timestamp::now(), &w.device, w.signing)? else { return Ok(()) };
     keep_and_publish(w, home, kept, Record { pins: Vec::new(), locks: vec![carried] }).map(|_| ())
+}
+
+/// The lock records this machine keeps under `home`, for the pairing
+/// reply that adds a machine to carry (D9; to-do 10619423892): what
+/// verifies on `chain` for `person`, compacted as it is published
+/// (`Record::published`), so the new machine holds lock mode before it
+/// reads anything the registry serves. A kept state that does not read is
+/// an error: the add is refused rather than a machine added without the
+/// locks held here.
+pub fn carried(home: &Path, person: &str, chain: &Chain) -> Result<Vec<LockMode>, String> {
+    let _held = Kept::hold(home)?;
+    let kept = Kept::read(home)?;
+    Ok(kept.record.verified(person, chain).published(person, chain).locks)
+}
+
+/// The lock records a pairing reply carried to this machine (D9), taken
+/// into what it keeps under `home` before it holds the user key, so it is
+/// locked from its first start whatever the registry withholds. Each is
+/// held to `chain`, the list the reply verified, for `person`, exactly as
+/// a record read from the registry is (`Locks::take`): one no machine on
+/// it signed is dropped, and an unlock lifts only the lock it names. What
+/// was kept before stays.
+pub fn take_carried(home: &Path, person: &str, chain: &Chain, locks: &[LockMode]) -> Result<(), String> {
+    let carried = Record { pins: Vec::new(), locks: locks.to_vec() }.verified(person, chain);
+    if carried.locks.is_empty() {
+        return Ok(());
+    }
+    let _held = Kept::hold(home)?;
+    let mut kept = Kept::read(home)?;
+    kept.record.merge(&carried);
+    let record = kept.record.verified(person, chain);
+    kept.locks.take(person, chain, &record.locks);
+    kept.write(home)
 }
 
 /// `add`'s pins and lock records published into the `approver_pins`

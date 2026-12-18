@@ -428,6 +428,8 @@ fn join(ctx: &mut Ctx, w: &mut Wait, open: &Pairing, user_id: &str, said: &mut d
     let signer = || SigningKey::from_secret(&*signing.secret_bytes()).ok().map(|k| DeviceSigner::new(device.id(), k).shared());
     let Some(shared) = signer() else { return spent(ctx) };
     let api = api(ctx);
+    // The lock records A's reply carries, taken before the keys (D9).
+    let keep = super::pairing::keep_carried(ctx);
     // A's messages are waited for within what is left of the code's life,
     // both together (the mailbox reads nothing past it); a withheld one ends
     // the join with nothing kept.
@@ -439,7 +441,7 @@ fn join(ctx: &mut Ctx, w: &mut Wait, open: &Pairing, user_id: &str, said: &mut d
         // "Approved" only once A's reply proves it holds the code (D18).
         let mut approved = || said(&mut *ctx, Said::Adding(from.clone()));
         let mailbox = LinkMailbox { keyless: Client::new(&api, "").signed_by(shared.clone()), api: api.clone(), slug: w.mailbox.clone(), sign_in: w.sign_in.clone(), user_id: user_id.to_string(), signer: shared, until, approved: RefCell::new(Some(&mut approved)), granted: RefCell::new(None), keyed: RefCell::new(None), claimed: Cell::new(false), kept: Cell::new(false) };
-        let joined = pairing_join::join(&mailbox, &store, &device, binding, code, me, &timing);
+        let joined = pairing_join::join(&mailbox, &store, &device, binding, code, me, &timing, &*keep);
         // Signed in only once this device is claimed on the list and its
         // credentials kept: a join that fails before that wrote nothing.
         let kept = mailbox.kept.get();

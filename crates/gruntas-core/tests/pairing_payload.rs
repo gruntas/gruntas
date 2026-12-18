@@ -15,7 +15,8 @@ use wasm_bindgen_test::wasm_bindgen_test as test;
 use gruntas_core::device_chain::{Batch, Change, Chain, Kind, SignedEntry, Subject};
 use gruntas_core::e2e::{DeviceKey, SigningKey};
 use gruntas_core::pairing::NewDevice;
-use gruntas_core::pairing_payload::{check, seal};
+use gruntas_core::add_machine::{AtTerminal, LockMode, Locks};
+use gruntas_core::pairing_payload::{check, seal, MAX_LOCKS};
 use gruntas_core::user_key::UserKeys;
 
 const TIME: u64 = 1_790_000_000;
@@ -92,7 +93,7 @@ fn r_e2e_3_a_sealed_payload_checks_on_the_device_it_adds() {
     let a = a();
     let b = Device::new("b-macbook");
     let (next, all, batch) = a.add(&b, &a.device);
-    let payload = seal(&all, &a.keys, next.generation(), &wrap_for(&batch, &b), &a.device.signing.public(), None, false);
+    let payload = seal(&all, &a.keys, next.generation(), &wrap_for(&batch, &b), &a.device.signing.public(), None, false, &[]);
     let checked = check(&payload, a.device.key.id(), &b.me(), &b.key).unwrap();
     assert_eq!(checked.chain, next);
     assert_eq!(checked.chain.head().seq, 3);
@@ -111,7 +112,7 @@ fn r_e2e_3_a_last_entry_adding_another_device_is_refused() {
     // A signs the add and sends its own key; only the subject added is
     // not B, so the entry check is what refuses it.
     let (next, all, batch) = a.add(&other, &a.device);
-    let payload = seal(&all, &a.keys, next.generation(), &wrap_for(&batch, &other), &a.device.signing.public(), None, false);
+    let payload = seal(&all, &a.keys, next.generation(), &wrap_for(&batch, &other), &a.device.signing.public(), None, false, &[]);
     assert!(refused(&payload, &a, &b).contains("does not add exactly this device"));
 }
 
@@ -126,7 +127,7 @@ fn r_e2e_3_a_last_entry_signed_by_a_device_other_than_the_pairing_one_is_refused
     a.entries.extend(batch.entries);
     let b = Device::new("b-macbook");
     let (next, all, batch) = a.add(&b, &d);
-    let payload = seal(&all, &a.keys, next.generation(), &wrap_for(&batch, &b), &a.device.signing.public(), None, false);
+    let payload = seal(&all, &a.keys, next.generation(), &wrap_for(&batch, &b), &a.device.signing.public(), None, false, &[]);
     assert!(refused(&payload, &a, &b).contains("signed by the device that paired it"));
 }
 
@@ -135,9 +136,9 @@ fn r_e2e_3_a_pairing_device_whose_signing_key_differs_from_the_one_sent_is_refus
     let a = a();
     let b = Device::new("b-macbook");
     let (next, all, batch) = a.add(&b, &a.device);
-    let payload = seal(&all, &a.keys, next.generation(), &wrap_for(&batch, &b), &SigningKey::generate().public(), None, false);
+    let payload = seal(&all, &a.keys, next.generation(), &wrap_for(&batch, &b), &SigningKey::generate().public(), None, false, &[]);
     assert!(refused(&payload, &a, &b).contains("not on the chain with the signing key it sent"));
-    let payload = seal(&all, &a.keys, next.generation(), &wrap_for(&batch, &b), &b.signing.public(), None, false);
+    let payload = seal(&all, &a.keys, next.generation(), &wrap_for(&batch, &b), &b.signing.public(), None, false, &[]);
     assert!(refused(&payload, &a, &b).contains("not on the chain with the signing key it sent"));
 }
 
@@ -147,7 +148,7 @@ fn r_e2e_3_a_generation_that_is_not_the_chains_is_refused() {
     let b = Device::new("b-macbook");
     let (next, all, batch) = a.add(&b, &a.device);
     for generation in [next.generation() - 1, next.generation() + 1] {
-        let payload = seal(&all, &a.keys, generation, &wrap_for(&batch, &b), &a.device.signing.public(), None, false);
+        let payload = seal(&all, &a.keys, generation, &wrap_for(&batch, &b), &a.device.signing.public(), None, false, &[]);
         assert!(refused(&payload, &a, &b).contains("not the generation the chain leaves current"));
     }
 }
@@ -157,7 +158,7 @@ fn r_e2e_3_a_wrap_for_another_device_is_refused() {
     let a = a();
     let b = Device::new("b-macbook");
     let (next, all, _) = a.add(&b, &a.device);
-    let payload = seal(&all, &a.keys, next.generation(), &a.own_wrap, &a.device.signing.public(), None, false);
+    let payload = seal(&all, &a.keys, next.generation(), &a.own_wrap, &a.device.signing.public(), None, false, &[]);
     assert!(refused(&payload, &a, &b).contains("wrapped for another device"));
 }
 
@@ -166,7 +167,7 @@ fn r_e2e_3_a_version_2_payload_is_refused() {
     let a = a();
     let b = Device::new("b-macbook");
     let (next, all, batch) = a.add(&b, &a.device);
-    let payload = seal(&all, &a.keys, next.generation(), &wrap_for(&batch, &b), &a.device.signing.public(), None, false);
+    let payload = seal(&all, &a.keys, next.generation(), &wrap_for(&batch, &b), &a.device.signing.public(), None, false, &[]);
     let mut json: serde_json::Value = serde_json::from_slice(&payload).unwrap();
     json["v"] = 2.into();
     assert_eq!(refused(&serde_json::to_vec(&json).unwrap(), &a, &b), "the reply is from a newer gruntas");
@@ -192,7 +193,7 @@ fn bc02_a_payload_adding_a_browser_checks_only_as_a_browser() {
     let me = NewDevice { kind: Kind::Browser, os: "Linux".into(), ..b.me() };
     let (next, batch) = a.chain.batch(a.keys.newest(), vec![Change::Add(as_browser(&b))], a.device.key.id(), &a.device.signing, TIME).unwrap();
     let all = [a.entries.clone(), batch.entries.clone()].concat();
-    let payload = seal(&all, &a.keys, next.generation(), &wrap_for(&batch, &b), &a.device.signing.public(), None, false);
+    let payload = seal(&all, &a.keys, next.generation(), &wrap_for(&batch, &b), &a.device.signing.public(), None, false, &[]);
     let checked = check(&payload, a.device.key.id(), &me, &b.key).unwrap();
     assert_eq!(checked.chain.devices().iter().find(|d| d.id() == b.key.id()).unwrap().kind, Kind::Browser);
     // The same reply, for a device that bound itself as a machine.
@@ -210,12 +211,12 @@ fn b06_a_payload_names_the_account_for_the_browser_to_show() {
     let b = Device::new("b-macbook");
     let (next, all, batch) = a.add(&b, &a.device);
     let named = |account: Option<&str>| {
-        let payload = seal(&all, &a.keys, next.generation(), &wrap_for(&batch, &b), &a.device.signing.public(), account, false);
+        let payload = seal(&all, &a.keys, next.generation(), &wrap_for(&batch, &b), &a.device.signing.public(), account, false, &[]);
         check(&payload, a.device.key.id(), &b.me(), &b.key).unwrap().account
     };
     assert_eq!(named(Some("ada@example.com")).as_deref(), Some("ada@example.com"));
     assert_eq!(named(None), None);
-    let plain = seal(&all, &a.keys, next.generation(), &wrap_for(&batch, &b), &a.device.signing.public(), None, false);
+    let plain = seal(&all, &a.keys, next.generation(), &wrap_for(&batch, &b), &a.device.signing.public(), None, false, &[]);
     assert!(!String::from_utf8_lossy(&plain).contains("account"), "a payload without one is the old format");
     assert_eq!(check(&plain, a.device.key.id(), &b.me(), &b.key).unwrap().account, None);
     assert_eq!(named(Some("a.b+c@sub.example.co")).as_deref(), Some("a.b+c@sub.example.co"));
@@ -227,4 +228,50 @@ fn b06_a_payload_names_the_account_for_the_browser_to_show() {
     let mut v: serde_json::Value = serde_json::from_slice(&plain).unwrap();
     v["account"] = "ada\u{0007}@example.com".into();
     assert_eq!(check(&serde_json::to_vec(&v).unwrap(), a.device.key.id(), &b.me(), &b.key).unwrap().account, None);
+}
+
+/// To-do 10619423892 (D9): the lock records A holds ride in the reply as
+/// sent, for B to take into lock mode before it serves anything. B takes
+/// them as it takes any it reads (`Locks::take`): only what a machine on
+/// the chain the reply verified signed for the person, so a forged lock
+/// locks nothing and a forged unlock lifts nothing. A payload without them
+/// is the old format, and one carrying more than any list keeps is refused.
+#[test]
+fn lc_a_payload_carries_the_lock_records_a_holds() {
+    let a = a();
+    let b = Device::new("b-macbook");
+    let (next, all, batch) = a.add(&b, &a.device);
+    let (person, now, at) = ("usr_1", jiff::Timestamp::from_second(TIME as i64).unwrap(), AtTerminal::confirm(true, true, false).unwrap());
+    let sealed = |locks: &[LockMode]| seal(&all, &a.keys, next.generation(), &wrap_for(&batch, &b), &a.device.signing.public(), None, false, locks);
+    let taken = |locks: &[LockMode]| {
+        let checked = check(&sealed(locks), a.device.key.id(), &b.me(), &b.key).unwrap();
+        assert_eq!(checked.locks, locks, "carried as sent");
+        let mut held = Locks::default();
+        held.take(person, &checked.chain, &checked.locks);
+        held.on()
+    };
+    let lock = Locks::default().lock(person, now, &a.device.key.id(), &a.device.signing, at).unwrap();
+    assert!(taken(std::slice::from_ref(&lock)), "A's lock holds at B");
+    // A machine not on the list: its lock locks nothing, its unlock of A's
+    // lock lifts nothing.
+    let stranger = Device::new("stranger");
+    let mut held = Locks::default();
+    held.take(person, &next, std::slice::from_ref(&lock));
+    let forged_unlock = held.unlock(person, now, &stranger.key.id(), &stranger.signing, at).unwrap();
+    assert!(taken(&[[lock.clone()].as_slice(), &forged_unlock].concat()), "a forged unlock lifts nothing");
+    let forged_lock = Locks::default().lock(person, now, &stranger.key.id(), &stranger.signing, at).unwrap();
+    assert!(!taken(&[forged_lock]), "a forged lock locks nothing");
+    // A's own lock for another person, or with its signature broken.
+    let other = Locks::default().lock("usr_2", now, &a.device.key.id(), &a.device.signing, at).unwrap();
+    assert!(!taken(&[other]), "another person's lock locks nothing here");
+    let broken = LockMode { seq: lock.seq + 1, ..lock.clone() };
+    assert!(!taken(&[broken]), "a lock whose signature fails locks nothing");
+    // A's own unlock, carried with its lock, lifts it, as from the registry.
+    let unlock = held.unlock(person, now, &a.device.key.id(), &a.device.signing, at).unwrap();
+    assert!(!taken(&[[lock.clone()].as_slice(), &unlock].concat()), "A's unlock lifts its lock");
+    // None carried: the old format, read as before.
+    let plain = sealed(&[]);
+    assert!(!String::from_utf8_lossy(&plain).contains("locks"), "a payload without them is the old format");
+    assert!(check(&plain, a.device.key.id(), &b.me(), &b.key).unwrap().locks.is_empty());
+    assert!(refused(&sealed(&vec![lock; MAX_LOCKS + 1]), &a, &b).contains("lock records"));
 }

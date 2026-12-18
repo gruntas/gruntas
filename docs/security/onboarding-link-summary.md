@@ -11,14 +11,14 @@ Onboarding-link spec D20, R-ONB2-20. The canon is `threat-model.md` (A browser d
 - **A prompt-injected agent can open a real `/add` page**, or install gruntas on a host in `known_hosts` and print its link. Nothing is added until the person approves with Face ID.
 - **A hostile key origin can add a machine at the next ceremony**, and use the person's registry session on `/add`'s first-machine calls as far as CORS allows. Mitigations: its separate deploy at the release hash, the toast, and lock mode on machines that have read it.
 - **D11, the passkey trade.** A fresh laptop restores its approver from the synced passkey in one prompt, so the passkey provider and the registry together could rebuild an approver.
-- **Lock mode** (`gruntas config set join code`, at a terminal): every machine that has read it refuses link approvals and pairs browsers without restore; a registry can't lift it there.
+- **Lock mode** (`gruntas config set join code`, at a terminal): every machine that has read it refuses link approvals and pairs browsers without restore; a registry can't lift it there. A machine added under it is locked from its first start: its pairing reply carries the open locks its adder holds.
 - **D21: a code may travel in a URL fragment**, or be typed at a terminal. The link is a bearer capability: whoever opens a leaked one first joins B to their account. It may stay in the approving browser's history and its history sync, and an agent's link passes through the model vendor's transcript; one use and one guess bound both.
 
 ## Stated limits
 
 1. **A stale browser can hand B's code to a removed machine.** A registry withholding a removal, or replaying an old restore blob, makes a browser seal the order under a user key a removed machine still holds; B then joins a fork the thief reads. Needs the registry and a removed machine together; no cryptographic fix exists.
 2. **Lock mode doesn't reach restore blobs published before it.** Such a blob still restores a browser that reads and sends host commands, though its approvals are refused where the lock was read.
-3. **Lock mode holds only where it was read.** A withholding registry can keep a machine, one added later included, from seeing it. Carrying open locks in a new machine's pairing reply blocks release (C06): https://app.basecamp.com/5483893/buckets/48355687/todos/10619423892.
+3. **Lock mode holds only where it was read, or carried.** A new machine takes the lock records its adder holds from the pairing reply (a code, or ssh), keeps only those a machine on the list the reply verified signed, and holds them before it holds the user key, so it is locked from its first start whatever the registry withholds; an unlock read later lifts them as anywhere. A withholding registry can still keep the lock from a listed machine that never read it, and so from a machine that one adds; and a lock whose signer was removed by a machine that never read it, so carried no lock, is held where it was read but travels to no new machine.
 4. **The browser's "Done" doesn't wait for the machine.** A refused order still shows Done; nothing is added.
 5. **First machine (D12).** B takes the registry's sign-in without proof of the code; the code gates only the approver pairing. The registry's `X-Gruntas-Add` and `Origin` checks are gruntas/cloud's release gate.
 

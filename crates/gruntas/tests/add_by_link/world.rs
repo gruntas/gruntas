@@ -210,6 +210,17 @@ impl World {
         Chain::verify(&entries, None).unwrap().devices().iter().map(|d| (d.id(), d.name.clone())).collect()
     }
 
+    /// The list as the registry serves it taken as the one the person's
+    /// machines hold: after a machine was added by a real command, which
+    /// rotates no key.
+    pub fn reread(&self) {
+        let served = self.machines[0].client(&self.url).device_list_all().unwrap();
+        let entries: Vec<SignedEntry> = served.entries.iter().map(|e| SignedEntry::from_parts(gruntas_client::e2e::unhex(&e.entry).unwrap(), &gruntas_client::e2e::unhex(&e.signatures).unwrap()).unwrap()).collect();
+        let chain = Chain::verify(&entries, None).unwrap();
+        let mut l = self.list.lock().unwrap();
+        (l.0, l.1) = (chain, entries);
+    }
+
     pub fn publish(&self, n: usize, record: &Record, chain: &Chain, keys: &UserKeys) {
         let api = self.machines[n].client(&self.url);
         let w = add_link::Writer { api: &api, person: &self.person, keys, chain, device: self.machines[n].id(), signing: &self.machines[n].sk() };
@@ -248,6 +259,58 @@ impl World {
             .env("GRUNTAS_DEVICE_NAME", ["laptop", "server"][n])
             .current_dir(home);
         c
+    }
+
+    /// A gruntas home for a new machine, `studio`, with no keys on the list:
+    /// what a real `gruntas sync join` run there (`gruntas_at`) joins as
+    /// (D9's carry, to-do 10619423892).
+    pub fn new_home(&self) -> PathBuf {
+        let home = std::env::temp_dir().join(format!("gruntas-add-by-link-{}-studio-{}", std::process::id(), hex(&gruntas_client::e2e::random::<8>()))).join(".gruntas");
+        std::fs::create_dir_all(home.join("sessions")).unwrap();
+        std::fs::write(home.join(gruntas_api::home::CONFIG), r#"{"remote":"steer"}"#).unwrap();
+        home
+    }
+
+    /// A real `gruntas <args>` run on the machine whose home is `home` (a
+    /// `new_home`), signed in as the person, as `gruntas_on` runs one.
+    pub fn gruntas_at(&self, home: &std::path::Path, args: &[&str]) -> std::process::Command {
+        let root = home.parent().unwrap();
+        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_gruntas"));
+        c.args(args)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", root)
+            .env("TERM", "xterm-256color")
+            .env("NO_COLOR", "1")
+            .env("GRUNTAS_NO_UPDATE_CHECK", "1")
+            .env("GRUNTAS_API_URL", &self.url)
+            .env("GRUNTAS_TOKEN", format!("{TOKEN}#studio"))
+            .env("GRUNTAS_DEVICE_NAME", "studio")
+            .current_dir(root);
+        c
+    }
+
+    /// What the server of the machine whose home is `home` does first on
+    /// its host start (`add_link::learn`, `Introductions::refresh_adds`):
+    /// the approval keys and the approver pins read from the registry, on
+    /// the list and keys that machine holds, and what it keeps written.
+    /// Then whether lock mode is on there, as its `judge` reads it.
+    pub fn learn_at(&self, home: &std::path::Path) -> bool {
+        let store = Keystore::new(home);
+        let (key, signing) = (store.device_key().unwrap(), store.signing_key().unwrap());
+        let id = key.id();
+        let i = Introducer {
+            api: Arc::new(Client::new(&self.url, &format!("{TOKEN}#studio")).signed_by(DeviceSigner::new(id, SigningKey::from_secret(&*signing.secret_bytes()).unwrap()).shared())),
+            keys: store.user_keys().unwrap().unwrap(),
+            chain: store.device_list().unwrap().unwrap(),
+            entries: Vec::new(),
+            device: id,
+            key,
+            signing,
+            keep: None,
+        };
+        add_link::learn(&i, &self.person, &Adding { sessions: home.join("sessions"), home: home.to_path_buf() }).unwrap();
+        add_link::Kept::read(home).unwrap().locks.on()
     }
 
     /// Machine `n` carries `removed`'s open locks, as `gruntas machines
@@ -640,7 +703,7 @@ impl NewMachine {
             let me = NewDevice { kind: Kind::Device, device: device.public(), signing: signing.public(), name, os };
             let binding = Binding { kind: PeerKind::SamePersonDevice, user_id: p.user_id.clone(), a_device: DeviceId::parse(&p.pairing.initiator_device.id).unwrap(), b_device: device.id(), b_kind: Kind::Device };
             let mail = LinkMail { client, mailbox };
-            pairing_join::join(&mail, &store, &device, binding, PairingCode::parse(&code).unwrap(), me, &pairing_join::Timing { poll: Duration::from_millis(20), ..Default::default() })
+            pairing_join::join(&mail, &store, &device, binding, PairingCode::parse(&code).unwrap(), me, &pairing_join::Timing { poll: Duration::from_millis(20), ..Default::default() }, &|_, _, _| Ok(()))
         })
     }
 

@@ -130,7 +130,7 @@ impl FakeMailbox {
         let (next, batch) = s.chain.batch(s.keys.newest(), vec![Change::Add(subject)], s.key.id(), &s.signing, TIME).unwrap();
         let wrapped = batch.wraps.iter().find(|(d, _)| *d == id).unwrap().1.clone();
         let all = [s.entries.clone(), batch.entries].concat();
-        seal(&all, &s.keys, next.generation(), &wrapped, &s.signing.public(), None, false).to_vec()
+        seal(&all, &s.keys, next.generation(), &wrapped, &s.signing.public(), None, false, &[]).to_vec()
     }
 }
 
@@ -257,7 +257,7 @@ fn run_as(b: B, faults: Faults, wrong: bool) -> (Result<Joined, JoinFailed>, Fak
     let binding = Binding { kind: PeerKind::SamePersonDevice, user_id: USER.into(), a_device: side.key.id(), b_device: b.device.id(), b_kind: Kind::Device };
     let before = side.chain.clone();
     let mailbox = FakeMailbox::new(side, a, b.me.clone(), faults);
-    let result = join(&mailbox, &b.store, &b.device, binding, code, b.me.clone(), &TIMING);
+    let result = join(&mailbox, &b.store, &b.device, binding, code, b.me.clone(), &TIMING, &|_, _, _| Ok(()));
     (result, mailbox, b, before)
 }
 
