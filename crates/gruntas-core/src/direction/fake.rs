@@ -403,9 +403,10 @@ mod tests {
     #[test]
     fn the_fake_action_serves_every_kind() {
         let a = FakeAction::every_kind();
-        let kinds: Vec<&str> = ["fix the login test", "carry on sent", "stop it stopped", "stop all", "which one asked", "no clone refused", "busy queued", "thanks unplaced"].iter().map(|s| a.direct(Request::new(*s, Entrance::Terminal)).kind()).collect();
-        assert_eq!(kinds, ["started", "sent", "sent", "stoppedAll", "asked", "refused", "started", "unplaced"]);
-        assert_eq!(a.asked.lock().unwrap().len(), 8);
+        let kinds: Vec<&str> = ["fix the login test", "carry on sent", "stop it stopped", "stop all", "which one asked", "no clone refused", "busy queued", "thanks unplaced", "not that one withdrawn"].iter().map(|s| a.direct(Request::new(*s, Entrance::Terminal)).kind()).collect();
+        assert_eq!(kinds, ["started", "sent", "sent", "stoppedAll", "asked", "refused", "started", "unplaced", "sent"]);
+        assert_eq!(a.direct(Request::new("not that one withdrawn", Entrance::Chat)), withdrawn());
+        assert_eq!(a.asked.lock().unwrap().len(), 10);
         for d in [started(), queued(), sent(), stopped(), stopped_all(), asked(), confirm(), pick_session(), refused(Failure::AtCap), unplaced(), withdrawn()] {
             assert_eq!(FakeAction::returning(d.clone()).direct(Request::new("anything", Entrance::Chat)), d);
         }

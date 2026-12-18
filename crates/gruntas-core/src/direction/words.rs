@@ -43,19 +43,21 @@ pub fn is_stop_word(word: &str) -> bool {
 
 /// Whether `c` is part of a word: a letter, a digit, or `-`, `_`, `.` and
 /// `'` (`auth-flow`, `serde_json`, `1.0.140`, `gruntas.dev`, `don't`), or a
-/// joiner (U+200C, U+200D), which a title keeps only inside a word
-/// ([`clean`]), so a title and its words agree.
+/// joiner (U+200C, U+200D), which [`clean`] keeps only inside a word of a
+/// script that uses one, or inside an emoji, so a title and its words
+/// agree.
 pub fn in_word(c: char) -> bool {
     c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | '\'') || JOINERS.contains(&c)
 }
 
-/// The words of `sentence` that name something, lower case, in order: split
-/// on anything but [`in_word`], each word's own `-_.'` at its edges gone,
+/// The words of `sentence` that name something, lower case, in order: the
+/// sentence cleaned as a title is ([`clean`]: `check‌out` is `checkout`
+/// here too), split on anything but [`in_word`], each word's own `-_.'` at its edges gone,
 /// less the stop words and the session words. A sentence of none ("do it")
 /// names nothing: such a session is named by a reply, the focus or a
 /// pick-one.
 pub fn content_words(sentence: &str) -> Vec<String> {
-    sentence
+    clean(sentence)
         .split(|c: char| !in_word(c))
         .map(|w| w.trim_matches(|c: char| matches!(c, '-' | '_' | '.' | '\'') || JOINERS.contains(&c)).to_lowercase())
         .filter(|w| !w.is_empty() && !is_stop_word(w) && !is_session_word(w))
@@ -71,10 +73,13 @@ pub fn content_words(sentence: &str) -> Vec<String> {
 ///    between letters or digits) removes nothing.
 /// 2. Control and format characters (ESC, bidirectional overrides,
 ///    zero-width) go as `lists::clean` drops them, save U+200C and U+200D
-///    between two non-ASCII letters or emoji, which are part of a word
-///    (Persian, Indic scripts) or of one emoji (a family): no word is
-///    changed. Between ASCII letters a joiner goes (`check‌out` is
-///    `checkout`), so no title looks like another's yet names apart.
+///    between two characters of a script that uses them (Arabic, Syriac,
+///    the Indic scripts, Tibetan, Myanmar, Khmer, Mongolian), letters or
+///    marks, or of emoji, where they are part of a word (Persian) or of
+///    one emoji (a family): no word is changed. Anywhere else a joiner
+///    goes: between ASCII letters (`check‌out` is `checkout`), Cyrillic,
+///    Greek, CJK or punctuation, so no title looks like another's yet
+///    names apart.
 ///    Whitespace runs are one space ([`clean`]).
 /// 3. Where the range was removed the two sides are joined, with no space
 ///    before `,` `.` `;` `:` `!` `?` `)`. The debris of the removal goes:
@@ -138,12 +143,25 @@ fn joined(mut left: String, mut right: String) -> String {
 /// The zero-width non-joiner and joiner.
 const JOINERS: [char; 2] = ['\u{200C}', '\u{200D}'];
 
+/// Whether a joiner beside `c` can be part of a word or an emoji: `c` is
+/// in a script that uses joiners, or is an emoji (or its variation
+/// selector or tag).
+fn joins(c: char) -> bool {
+    matches!(c as u32,
+        0x0600..=0x074F | 0x0750..=0x077F | 0x08A0..=0x08FF | 0xFB50..=0xFDFF | 0xFE70..=0xFEFF // Arabic, Syriac
+        | 0x0900..=0x0DFF // the Indic scripts
+        | 0x0F00..=0x0FFF | 0x1000..=0x109F | 0x1780..=0x18AF // Tibetan, Myanmar, Khmer, Mongolian
+        | 0x2300..=0x23FF | 0x2600..=0x27BF | 0x2B00..=0x2BFF | 0x1F000..=0x1FAFF // emoji
+        | 0xFE0F | 0xE0020..=0xE007F) // emoji's variation selector and tags
+}
+
 /// `s` on one line, as `lists::clean` cleans it, keeping a joiner only
-/// between two non-ASCII letters or emoji: the one cleaning of a title,
-/// and of a title anywhere it is echoed (`failure::crashed`).
+/// between two characters that [`joins`]: the one cleaning of a title, of
+/// a title anywhere it is echoed (`failure::crashed`), and of the words
+/// naming matches ([`content_words`]).
 pub(crate) fn clean(s: &str) -> String {
     let refused = |c: char| c.is_control() || crate::device_chain::refused_in_name(c);
-    let joinable = |c: char| !c.is_ascii() && !c.is_whitespace() && !refused(c);
+    let joinable = |c: char| joins(c) && !refused(c);
     let chars: Vec<char> = s.chars().collect();
     let mut out = String::with_capacity(s.len());
     for (i, &c) in chars.iter().enumerate() {
@@ -356,6 +374,15 @@ mod tests {
         // A kept joiner is inside a word for naming too: the title's word
         // is one word, as typed.
         assert_eq!(content_words("می\u{200c}خواهم"), ["می\u{200c}خواهم"]);
+        // Typed words are cleaned as the title is: the raw sentence names
+        // the title's `checkout`.
+        assert_eq!(content_words("check\u{200c}out totals"), ["checkout", "totals"]);
+        // A script with no use for a joiner, or punctuation, keeps none.
+        for (raw, want) in [("при\u{200c}вет", "Привет"), ("αβ\u{200d}γ", "Αβγ"), ("修\u{200c}复", "修复"), ("«\u{200c}»", "«»")] {
+            assert_eq!(title(raw, None), want, "{raw:?}");
+        }
+        // Devanagari: a joiner after a virama (a mark) is part of the word.
+        assert_eq!(title("क्\u{200d}ष fix", None), "क्\u{200d}ष fix");
         assert_eq!(t("fix the bug\u{200d} in gruntas", "in gruntas"), "Fix the bug");
         let s = "\u{1b}]0;x\u{7} fix it in gruntas";
         let tt = t(s, "in gruntas");

@@ -251,6 +251,11 @@ fn d13_an_mcp_start_with_no_origin_is_held_as_a_chat() {
     assert_eq!(Entrance::Mcp.started_by(), StartedBy::Agent);
     assert_eq!(Request::new("fix it", Entrance::Terminal).started_by(), StartedBy::Terminal);
     assert_eq!(Request::new("fix it", Entrance::Unknown).started_by(), StartedBy::Chat);
+    // `gruntas sessions new` in a session's own shell is its agent's start,
+    // never the person's own.
+    let mut t = Request::new("fix it", Entrance::Terminal);
+    t.origin = Some(Origin::Session { session: SESSION.into() });
+    assert_eq!(t.started_by(), StartedBy::Agent);
 }
 
 /// A host older than `direct` answers `unknown_command`, said as "needs

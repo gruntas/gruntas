@@ -1742,7 +1742,7 @@
           "const": "stop"
         },
         {
-          "description": "The message `SessionRef::message` was withdrawn before the session\nread it (`[Not that one]`, D12); or it had been read, or withdrawn\nalready, and nothing was done.",
+          "description": "`[Not that one]` (D12): with `SessionRef::message` set, that message\nwas withdrawn before the session read it; with it `None`, it had\nbeen read, or withdrawn already, and nothing was done (the entrance\nsays the session already has it).",
           "type": "string",
           "const": "withdraw"
         },
@@ -1825,11 +1825,11 @@
           "$ref": "#/$defs/SessionState"
         },
         "act": {
-          "description": "On `sent`: a message or a stop. Always a message on `started`.",
+          "description": "On `sent`: a message, a stop or a withdrawal. Always a message on\n`started`.",
           "$ref": "#/$defs/Act"
         },
         "message": {
-          "description": "On `sent` as a message: the message's id, for the entrance's own use\n(`[Not that one]`'s `Undo::Message`), never shown.",
+          "description": "On `sent` as a message: the message's id, for the entrance's own use\n(`[Not that one]`'s `Undo::Message`), never shown. On `sent` as a\nwithdrawal: the id withdrawn, or `None` when nothing was.",
           "type": [
             "string",
             "null"
@@ -1967,7 +1967,7 @@
           ]
         },
         {
-          "description": "The sentence went to a session already running: as a message, or\nas its stop (`SessionRef::act`).",
+          "description": "The sentence went to a session already running: as a message, as\nits stop, or as the withdrawal of a message (`SessionRef::act`).",
           "type": "object",
           "properties": {
             "decision": {

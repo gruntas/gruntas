@@ -190,13 +190,12 @@ pub enum Origin {
     /// call, or `gruntas sessions new` run in that session's own shell
     /// (the terminal entrance sets it when it runs inside a held session).
     ///
-    /// **A session started from a chat starts no further work (D13).** It
-    /// is enforced twice: the daemon holding `session` refuses the request
-    /// before any `direct` leaves it (its own entrance reaches it first);
-    /// and a start policy asked about an `Origin::Session` it does not hold
-    /// refuses unless the request came from its own daemon
-    /// (`PolicyAsk::from_here`), so a start placed on another machine is
-    /// never judged as an ordinary agent's.
+    /// **A session started from a chat starts no further work (D13)**, in
+    /// the two layers the start policy's doc pins (`hooks::StartPolicy`):
+    /// the daemon holding `session` refuses before any `direct` leaves, and
+    /// never forwards an origin session it does not hold (it runs that
+    /// request only here, held to a chat's limits); a machine a start was
+    /// placed on does not refuse merely for not holding `session`.
     Session { session: String },
     /// A chat message: the chat adapter (`telegram`) and the message's id
     /// there, which outcomes reply to.
@@ -281,9 +280,13 @@ pub struct Answer {
 /// withdrawing a message already withdrawn (or already read), does
 /// nothing, so a resend carrying `not` undoes nothing twice. Routing asks
 /// while no answer of the kind it would ask is present, and acts on the
-/// answer once it is. An answer naming the excluded session, or the
-/// project that held it on `[Wrong place]` when given before the undo's
-/// own question, is never acted on: routing asks again, or refuses.
+/// answer once it is. An answer naming the excluded session is never
+/// acted on: routing asks again without it. After `[Wrong place]`, the
+/// `Where?` it asks leaves out the project that held the excluded
+/// session, so no choice offers it; a `project` answer naming it anyway
+/// (`--project`) is not acted on, and that `Where?` is asked again. To
+/// start there after all, the person sends the sentence afresh, with no
+/// `not`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Not {
@@ -378,7 +381,9 @@ pub struct Request {
     /// from this daemon's own entrances. Never on the wire, so no sender
     /// can claim it either way: a request read from JSON is local until
     /// that entry marks it. The start path passes `from_here = !remote` to
-    /// the start policy (`PolicyAsk::from_here`).
+    /// the start policy (`PolicyAsk::from_here`). Anything that persists a
+    /// `Request` (a queued start read back after a restart) stores `remote`
+    /// beside it, or stores the policy's answer and does not ask again.
     #[serde(skip)]
     pub remote: bool,
 }
@@ -397,10 +402,12 @@ impl Request {
     /// narrowest; the one reading policy code uses. An unknown entrance is
     /// a chat. An MCP request is an agent's only from inside a session
     /// (`Origin::Session`); with no origin, or a chat origin, it is held to
-    /// a chat's limits (D13), since nothing vouches for what calls it.
+    /// a chat's limits (D13), since nothing vouches for what calls it. A
+    /// terminal request from inside a session (`gruntas sessions new` in
+    /// its shell) is that session's agent's, never the person's own.
     pub fn started_by(&self) -> StartedBy {
         match (self.entrance.or_narrowest(), &self.origin) {
-            (Entrance::Mcp, Some(Origin::Session { .. })) => StartedBy::Agent,
+            (Entrance::Mcp | Entrance::Terminal, Some(Origin::Session { .. })) => StartedBy::Agent,
             (Entrance::Mcp, _) => StartedBy::Chat,
             (e, _) => e.started_by(),
         }
@@ -558,9 +565,10 @@ pub enum Act {
     Message,
     /// It was stopped. Its worktree and branch are kept (D11).
     Stop,
-    /// The message `SessionRef::message` was withdrawn before the session
-    /// read it (`[Not that one]`, D12); or it had been read, or withdrawn
-    /// already, and nothing was done.
+    /// `[Not that one]` (D12): with `SessionRef::message` set, that message
+    /// was withdrawn before the session read it; with it `None`, it had
+    /// been read, or withdrawn already, and nothing was done (the entrance
+    /// says the session already has it).
     Withdraw,
     /// One a newer side added: the entrance says it was sent, and offers no
     /// undo.
@@ -596,11 +604,13 @@ pub struct SessionRef {
     /// Running, queued or cloning. Running from a side older than it.
     #[serde(default, skip_serializing_if = "SessionState::is_running")]
     pub state: SessionState,
-    /// On `sent`: a message or a stop. Always a message on `started`.
+    /// On `sent`: a message, a stop or a withdrawal. Always a message on
+    /// `started`.
     #[serde(default, skip_serializing_if = "Act::is_message")]
     pub act: Act,
     /// On `sent` as a message: the message's id, for the entrance's own use
-    /// (`[Not that one]`'s `Undo::Message`), never shown.
+    /// (`[Not that one]`'s `Undo::Message`), never shown. On `sent` as a
+    /// withdrawal: the id withdrawn, or `None` when nothing was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
     /// A catalog line said beside the decision (D18), not instead of it:
@@ -667,8 +677,8 @@ pub enum Decision {
     /// A new session took the sentence: running, or accepted and queued or
     /// cloning (`SessionRef::state`).
     Started(SessionRef),
-    /// The sentence went to a session already running: as a message, or
-    /// as its stop (`SessionRef::act`).
+    /// The sentence went to a session already running: as a message, as
+    /// its stop, or as the withdrawal of a message (`SessionRef::act`).
     Sent(SessionRef),
     /// Every session gruntas started was stopped (D11).
     StoppedAll(StoppedAll),
