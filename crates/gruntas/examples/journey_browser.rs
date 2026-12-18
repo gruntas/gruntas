@@ -88,6 +88,17 @@ mod run {
         jiff::Timestamp::now().to_string()
     }
 
+    /// When the act lapses, as `web/keys/src/add/gate.ts`'s `lapse`: ten
+    /// minutes from now in whole seconds, for a request that hasn't lapsed.
+    fn lapse(request_expires: &str) -> Result<String, String> {
+        let at: jiff::Timestamp = request_expires.parse().map_err(|_| "the request's expiry is not a time")?;
+        let now = jiff::Timestamp::now();
+        if at <= now {
+            return Err("this add link has expired".into());
+        }
+        jiff::Timestamp::from_second(now.as_second() + 600).map(|t| t.to_string()).map_err(|e| e.to_string())
+    }
+
     fn say(what: &str) {
         println!("[{}] {what}", now());
     }
@@ -285,7 +296,9 @@ mod run {
         let record = ApprovalKeys::default().with(published, &chain);
         let sealed = seal_record(&record, &b.person, 1, &b.device.id(), &b.signing, &b.keys, chain.generation()).map_err(|e| format!("{e:?}"))?;
         Registry(&c).put(RecordKind::ApprovalKeys, &sealed, 1, 0).map_err(|e| format!("the approval key's record: {e:?}"))?;
-        let act = AddMachine { person: b.person.clone(), request: route.clone(), kind: RequestKind::Machine, key_hash: f.key_hash.to_string(), name: l.name.clone(), os: l.os.clone(), expires: l.expires_at.clone() };
+        // As `/add`'s `lapse` signs it: ten minutes from the click, in whole
+        // seconds, once the request hasn't lapsed (advisor m1).
+        let act = AddMachine { person: b.person.clone(), request: route.clone(), kind: RequestKind::Machine, key_hash: f.key_hash.to_string(), name: l.name.clone(), os: l.os.clone(), expires: lapse(&l.expires_at)? };
         let approval = act.approve(&b.approver)?;
         b.signed.set(b.signed.get() + 1);
         let machines: Vec<DeviceId> = chain.devices().iter().filter(|d| d.kind == Kind::Device).map(|d| d.id()).collect();
