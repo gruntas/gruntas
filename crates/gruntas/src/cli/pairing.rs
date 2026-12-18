@@ -1522,4 +1522,54 @@ mod tests {
         let (_, _, without) = crate::cli::flags::parse(&words[..2].iter().cloned().chain(["-rf".to_string()]).collect::<Vec<_>>());
         assert!(without.is_err(), "without --, a leading dash is read as a flag");
     }
+
+    /// B11 (B08 security r3): a first machine's browser pairing is refused
+    /// on a list with another device on it, before any pairing is opened:
+    /// the browsers of a list not started here are added at a terminal.
+    #[test]
+    fn b11_first_browser_refuses_a_list_with_another_device_and_opens_nothing() {
+        use gruntas_client::recovery::RecoveryKit;
+        const TOKEN: &str = "krowk_sk_firstbrowser#laptop";
+        let registry = gruntas_devregistry::start(std::net::TcpListener::bind("127.0.0.1:0").unwrap(), gruntas_devregistry::Config::default()).unwrap();
+        let api = format!("{}/v1", registry.url());
+        let home = std::env::temp_dir().join(format!("gruntas-b11-first-browser-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let store = Keystore::new(&home);
+        let (device, signing) = (store.device_key().unwrap(), store.signing_key().unwrap());
+        let kit = RecoveryKit::generate().device();
+        let me = Subject { kind: Kind::Device, name: "laptop".into(), os: "Linux".into(), device: device.public(), signing: signing.public() };
+        let recovery = Subject { kind: Kind::Recovery, name: "recovery kit".into(), os: String::new(), device: kit.key.public(), signing: kit.signing.public() };
+        let (chain, start) = Chain::start(me, &signing, Some((recovery, &kit.signing)), 1_000).unwrap();
+        let desk = Subject { kind: Kind::Device, name: "desk".into(), os: "Linux".into(), device: DeviceKey::generate().public(), signing: SigningKey::generate().public() };
+        let (_, two) = chain.batch(&start.newest, vec![Change::Add(desk)], device.id(), &signing, 1_001).unwrap();
+        let post = |b: &gruntas_client::device_chain::Batch| ListPost {
+            entries: b.entries.iter().map(|e| (hex(&e.bytes), hex(&e.signatures_bytes()))).collect(),
+            links: b.links.iter().map(|l| hex(l)).collect(),
+            wraps: b.wraps.iter().map(|(d, w)| (d.to_string(), hex(w))).collect(),
+            start_over: false,
+        };
+        let client = Client::new(&api, TOKEN).signed_by(DeviceSigner::new(device.id(), store.signing_key().unwrap()).shared());
+        client.init_device_list(&post(&start)).unwrap();
+        client.append_device_list(&post(&two)).unwrap();
+        store.save_user_keys(&UserKeys::new(start.newest.clone(), []).unwrap()).unwrap();
+        store.save_device_list(&start.entries).unwrap();
+
+        let (home_s, api_s) = (home.to_string_lossy().to_string(), api.clone());
+        let env = move |k: &str| match k {
+            "GRUNTAS_HOME" => home_s.clone(),
+            "GRUNTAS_API_URL" => api_s.clone(),
+            _ => String::new(),
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let mut io = super::super::Io { stdout: &mut out, stderr: &mut err, env: &env, tty: false, err_tty: false, stdin_tty: false };
+        let mut ctx = Ctx { io: &mut io, f: super::super::flags::Flags::default(), format: Format::Human, colour: false, filter: None };
+        let code = PairingCode::generate().to_string();
+        let refused = first_browser(&mut ctx, TOKEN, &code, Instant::now() + Duration::from_secs(5)).unwrap_err();
+        assert!(format!("{refused:?}").contains("not the only one"), "{refused:?}");
+        // The registry has no pairing to show: none was opened, and it was asked.
+        let open = Client::new(&api, TOKEN).find_open_pairing();
+        assert!(open.as_ref().is_err_and(|e| e.code() == "no_pairing"), "no pairing was opened: {open:?}");
+        let _ = std::fs::remove_dir_all(&home);
+    }
 }
