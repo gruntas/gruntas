@@ -70,7 +70,44 @@ impl Drop for Process {
 /// never fails the daemon.
 pub fn spawn(argv: &[String]) -> Option<Process> {
     let (program, args) = argv.split_first()?;
-    Command::new(program).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().ok().map(Process)
+    let mut cmd = Command::new(program);
+    cmd.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    guard(&mut cmd, false);
+    cmd.spawn().ok().map(Process)
+}
+
+/// Nothing past stdio reaches `cmd`'s process: a descriptor this process
+/// holds without `O_CLOEXEC` (the gate's `flock` on its lock file, which a
+/// test binary inherits) would otherwise be held for as long as the child
+/// lives. With `with_parent`, the child is also killed when the thread that
+/// spawns it ends, so it never outlives this process however it ends
+/// (Linux's `PR_SET_PDEATHSIG`); only for a child whose spawning thread
+/// lives as long as it does.
+fn guard(cmd: &mut Command, with_parent: bool) {
+    #[cfg(target_os = "linux")]
+    {
+        let parent = std::process::id() as libc::pid_t;
+        // SAFETY: prctl, getppid, raise and `cloexec_past_stdio` are
+        // async-signal-safe and touch no memory of the parent's; they run in
+        // the child between fork and exec.
+        unsafe {
+            std::os::unix::process::CommandExt::pre_exec(cmd, move || {
+                if with_parent {
+                    if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong, 0, 0, 0) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    // The parent may have gone before the signal was asked for.
+                    if libc::getppid() != parent {
+                        libc::raise(libc::SIGKILL);
+                    }
+                }
+                crate::sandbox::cloexec_past_stdio();
+                Ok(())
+            });
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (cmd, with_parent);
 }
 
 /// Takes the inhibitor: what holds it until dropped, or none.
@@ -238,14 +275,28 @@ pub fn watch(sleep: Sleep, stop: Arc<AtomicBool>) {
 /// logind's `PrepareForSleep`, as `gdbus monitor` prints it.
 #[cfg(not(target_os = "macos"))]
 fn linux(sleep: Sleep, stop: Arc<AtomicBool>) {
-    use std::io::{BufRead, BufReader};
-    use std::sync::atomic::Ordering;
     if std::env::consts::OS != "linux" {
         return;
     }
+    follow_bus(&["gdbus", "monitor", "--system", "--dest", "org.freedesktop.login1", "--object-path", "/org/freedesktop/login1"], sleep, stop);
+}
+
+/// The lines `bus` (a program and its arguments) prints, followed on a
+/// thread of its own until `stop`. The bus is guarded (`guard`): it dies
+/// with this process and holds none of its descriptors past stdio, so a
+/// test or daemon that ends without stopping it leaves nothing behind.
+#[cfg(not(target_os = "macos"))]
+fn follow_bus(bus: &[&str], sleep: Sleep, stop: Arc<AtomicBool>) {
+    use std::io::{BufRead, BufReader};
+    use std::sync::atomic::Ordering;
+    let Some((program, args)) = bus.split_first() else { return };
+    let mut cmd = Command::new(program);
+    cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    // This thread reads the bus until it ends, so the bus may die with it.
+    guard(&mut cmd, true);
     let _ = std::thread::Builder::new().name("gruntas-sleep".into()).spawn(move || {
         let mut delay = (sleep.delay)();
-        let Ok(mut bus) = Command::new("gdbus").args(["monitor", "--system", "--dest", "org.freedesktop.login1", "--object-path", "/org/freedesktop/login1"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else { return };
+        let Ok(mut bus) = cmd.spawn() else { return };
         let Some(out) = bus.stdout.take() else { return };
         let bus = Arc::new(Mutex::new(Process(bus)));
         // The bus is read blocking: ended from beside it once told to stop.
@@ -486,5 +537,59 @@ mod tests {
         sleep.on("/org/freedesktop/login1: org.freedesktop.login1.Manager.PrepareForSleep (true,)", &mut delay);
         sleep.on("/org/freedesktop/login1: org.freedesktop.login1.Manager.PrepareForSleep (false,)", &mut delay);
         assert_eq!(said.lock().unwrap().as_slice(), ["delay taken", "said asleep: true", "delay let go", "delay taken", "said asleep: false"]);
+    }
+    /// The logind watcher's bus (`gdbus monitor`) never outlives the process
+    /// that started it, nor holds what that process held open: a test or
+    /// daemon that ends without stopping it once left it re-parented to
+    /// init, holding the gate's lock file. Run in a child of this test that
+    /// opens a descriptor without close-on-exec, starts the watcher on a
+    /// stand-in bus that records itself, and exits without stopping it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_sleep_watchers_bus_dies_with_its_process_and_holds_nothing_of_it() {
+        const CHILD: &str = "GRUNTAS_AWAKE_BUS_CHILD";
+        if let Ok(dir) = std::env::var(CHILD) {
+            let dir = std::path::PathBuf::from(dir);
+            let held = dir.join("held");
+            std::fs::write(&held, "").unwrap();
+            let c = std::ffi::CString::new(held.to_str().unwrap()).unwrap();
+            // As `flock(1)` hands its lock to the gate: inherited by exec.
+            // SAFETY: a NUL-terminated path this frame owns.
+            let fd = unsafe { libc::open(c.as_ptr(), libc::O_RDONLY) };
+            assert!(fd > 2);
+            let script = format!("readlink /proc/$$/fd/* > {d}/fds.tmp; mv {d}/fds.tmp {d}/fds; echo $$ > {d}/pid.tmp; mv {d}/pid.tmp {d}/pid; exec sleep 300", d = dir.display());
+            follow_bus(&["sh", "-c", &script], Sleep { say: Box::new(|_| {}), delay: Box::new(|| None) }, Arc::default());
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while !dir.join("pid").exists() && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            // Ends as a test binary does: the watcher never told to stop.
+            std::process::exit(0);
+        }
+        let dir = std::env::temp_dir().join(format!("gruntas-awake-bus-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = Command::new("/proc/self/exe")
+            .args(["--exact", "awake::tests::the_sleep_watchers_bus_dies_with_its_process_and_holds_nothing_of_it", "--nocapture", "--test-threads=1"])
+            .env(CHILD, &dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let pid = std::fs::read_to_string(dir.join("pid")).expect("the stand-in bus started").trim().to_string();
+        let fds = std::fs::read_to_string(dir.join("fds")).unwrap();
+        let held = fds.contains(dir.join("held").to_str().unwrap());
+        // Gone, or a zombie its new parent has yet to reap: not running.
+        let running = || std::fs::read_to_string(format!("/proc/{pid}/stat")).ok().and_then(|s| s.rsplit_once(')').map(|(_, r)| !r.trim_start().starts_with('Z'))).unwrap_or(false);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while running() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let alive = running();
+        if alive {
+            // SAFETY: a signal to the stand-in this test started.
+            unsafe { libc::kill(pid.parse().unwrap(), libc::SIGKILL) };
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!alive, "the bus {pid} outlived the process that started it");
+        assert!(!held, "the bus held its parent's descriptor: {fds}");
     }
 }
