@@ -1084,14 +1084,16 @@ fn toolchains(home: Option<&Path>, env: &dyn Fn(&str) -> Option<std::ffi::OsStri
 /// mise's shim directories are taken off the search path (`unshimmed`):
 /// every program in them is mise itself, which reads its config and trust
 /// records from the home the sandbox replaces and refuses to run, so a
-/// `cargo` there would shadow the real one later on the path.
+/// `cargo` there would shadow the real one. The real one is rustup's, in
+/// the cargo home's `bin`, where mise installs Rust; it stays on the path,
+/// or is put at its end when only the shims led to it.
 pub fn env() -> Vec<(String, String)> {
     let keep = |k: &str| matches!(k, "PATH" | "TERM" | "LANG" | "USER" | "LOGNAME" | "RUSTUP_TOOLCHAIN") || k.starts_with("LC_");
     let mut out: Vec<(String, String)> = std::env::vars().filter(|(k, _)| keep(k)).collect();
-    let mise = mise_data(&|k| std::env::var_os(k));
+    let var = |k: &str| std::env::var_os(k);
     for (k, v) in out.iter_mut() {
         if k == "PATH" {
-            *v = unshimmed(v, mise.as_deref());
+            *v = unshimmed(v, &var);
         }
     }
     if !out.iter().any(|(k, _)| k == "PATH") {
@@ -1110,13 +1112,24 @@ fn mise_data(env: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf
     set("MISE_DATA_DIR").or_else(|| set("XDG_DATA_HOME").map(|d| d.join("mise"))).or_else(|| set("HOME").map(|h| h.join(".local/share/mise")))
 }
 
-/// `path` without mise's shim directories: `shims` and
-/// `command-wrappers/bin` in its data directory `mise`, and in any
-/// `…/mise` directory, wherever mise was told its data lives.
-fn unshimmed(path: &str, mise: Option<&Path>) -> String {
+/// `path` without mise's shim directories (`shims` and
+/// `command-wrappers/bin`, in mise's data directory or any `…/mise`), and
+/// with the cargo home's `bin` (`CARGO_HOME`, else `~/.cargo`) at its end
+/// when a shim was dropped and that directory exists and is not on it.
+fn unshimmed(path: &str, env: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> String {
     const SHIMS: [&str; 2] = ["shims", "command-wrappers/bin"];
-    let shim = |d: &Path| SHIMS.iter().any(|s| mise.is_some_and(|m| d == m.join(s)) || d.ends_with(Path::new("mise").join(s)));
-    std::env::split_paths(path).filter(|d| !shim(d)).map(|d| d.display().to_string()).collect::<Vec<_>>().join(":")
+    let mise = mise_data(env);
+    let shim = |d: &Path| SHIMS.iter().any(|s| mise.as_ref().is_some_and(|m| d == m.join(s)) || d.ends_with(Path::new("mise").join(s)));
+    let all: Vec<PathBuf> = std::env::split_paths(path).collect();
+    let mut kept: Vec<PathBuf> = all.iter().filter(|d| !shim(d)).cloned().collect();
+    if kept.len() < all.len() {
+        let set = |k: &str| env(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+        let bin = set("CARGO_HOME").or_else(|| set("HOME").map(|h| h.join(".cargo"))).map(|c| c.join("bin"));
+        if let Some(bin) = bin.filter(|b| b.is_dir() && !kept.contains(b)) {
+            kept.push(bin);
+        }
+    }
+    kept.iter().map(|d| d.display().to_string()).collect::<Vec<_>>().join(":")
 }
 
 /// The program that enforces a plan here, or why none can: the `fix` a
@@ -1304,22 +1317,38 @@ mod tests {
         }
     }
 
-    /// R-PERM-3: on a system without bubblewrap, a sandboxed run refuses
-    /// with a fix naming it, rather than running unsandboxed.
     /// R-PERM-3: mise's shims, which cannot run with the sandbox's home,
-    /// are off the sandbox's search path, so the real toolchain after them
-    /// is what a command finds; mise's install directories stay.
+    /// are off the sandbox's search path, so the real toolchain is what a
+    /// command finds; mise's install directories stay, and the cargo
+    /// home's `bin` is added when only the shims led to it.
     #[test]
     fn r_perm_3_the_sandbox_path_drops_mise_shims() {
         let path = "/h/.local/share/mise/command-wrappers/bin:/h/.cargo/bin:/h/.local/share/mise/installs/node/22/bin:/h/.local/share/mise/shims:/opt/m/shims:/x/mise/shims:/usr/bin";
         let env = |k: &str| (k == "HOME").then(|| "/h".into());
         assert_eq!(mise_data(&env), Some(PathBuf::from("/h/.local/share/mise")));
-        assert_eq!(unshimmed(path, None), "/h/.cargo/bin:/h/.local/share/mise/installs/node/22/bin:/opt/m/shims:/usr/bin");
+        assert_eq!(unshimmed(path, &env), "/h/.cargo/bin:/h/.local/share/mise/installs/node/22/bin:/opt/m/shims:/usr/bin");
         let env = |k: &str| (k == "MISE_DATA_DIR").then(|| "/opt/m".into());
-        assert_eq!(unshimmed(path, mise_data(&env).as_deref()), "/h/.cargo/bin:/h/.local/share/mise/installs/node/22/bin:/usr/bin");
-        assert_eq!(unshimmed("/usr/bin:/bin", None), "/usr/bin:/bin", "a path without shims is as it was");
+        assert_eq!(unshimmed(path, &env), "/h/.cargo/bin:/h/.local/share/mise/installs/node/22/bin:/usr/bin");
+        assert_eq!(unshimmed("/usr/bin:/bin", &env), "/usr/bin:/bin", "a path without shims is as it was");
+        // Only the shims led to cargo: the cargo home's bin takes their place.
+        let base = std::env::temp_dir().join(format!("gruntas-unshim-{}", std::process::id()));
+        let cargo = base.join("cargo");
+        std::fs::create_dir_all(cargo.join("bin")).unwrap();
+        let env = |k: &str| match k {
+            "HOME" => Some(base.join("home").into_os_string()),
+            "CARGO_HOME" => Some(cargo.clone().into_os_string()),
+            _ => None,
+        };
+        let shims = base.join("home/.local/share/mise/shims");
+        let bin = cargo.join("bin");
+        assert_eq!(unshimmed(&format!("{}:/usr/bin", shims.display()), &env), format!("/usr/bin:{}", bin.display()));
+        assert_eq!(unshimmed("/usr/bin", &env), "/usr/bin", "no shim dropped, nothing added");
+        assert_eq!(unshimmed(&format!("{}:{}", bin.display(), shims.display()), &env), bin.display().to_string(), "already there, not twice");
+        let _ = std::fs::remove_dir_all(base);
     }
 
+    /// R-PERM-3: on a system without bubblewrap, a sandboxed run refuses
+    /// with a fix naming it, rather than running unsandboxed.
     #[cfg(target_os = "linux")]
     #[test]
     fn r_perm_3_without_bubblewrap_a_sandboxed_run_refuses_with_a_fix() {
