@@ -26,13 +26,78 @@
         }
       ],
       "not": {
-        "session": "0190f3c2-0000-7000-8000-00000000d102"
+        "session": "0190f3c2-0000-7000-8000-00000000d102",
+        "undo": {
+          "kind": "message",
+          "message": "m-0001"
+        }
       },
       "origin": {
         "kind": "chat",
         "chat": "telegram",
         "message": 4242
+      },
+      "intent": {
+        "kind": "message",
+        "to": "the login one"
+      },
+      "needs": [
+        "not",
+        "intent"
+      ]
+    },
+    {
+      "sentence": "stop the login flicker",
+      "entrance": "terminal",
+      "intent": {
+        "kind": "new"
       }
+    },
+    {
+      "sentence": "",
+      "entrance": "terminal",
+      "intent": {
+        "kind": "stop"
+      }
+    },
+    {
+      "sentence": "",
+      "entrance": "chat",
+      "intent": {
+        "kind": "stopAll"
+      }
+    },
+    {
+      "sentence": "fix the cart badge",
+      "entrance": "chat",
+      "not": {
+        "session": "0190f3c2-0000-7000-8000-00000000d101",
+        "undo": {
+          "kind": "start"
+        }
+      }
+    },
+    {
+      "sentence": "fix the cart badge",
+      "entrance": "mcp",
+      "origin": {
+        "kind": "session",
+        "session": "0190f3c2-0000-7000-8000-00000000d102"
+      }
+    },
+    {
+      "sentence": "go",
+      "entrance": "terminal",
+      "answers": [
+        {
+          "kind": "confirmStart",
+          "choice": "always"
+        },
+        {
+          "kind": "confirmStopAll",
+          "choice": "yes"
+        }
+      ]
     }
   ],
   "decisions": [
@@ -67,7 +132,8 @@
       "title": "Fix the login test",
       "project": "gruntas",
       "harness": "claude",
-      "machine": "studio"
+      "machine": "studio",
+      "message": "m-0001"
     },
     {
       "decision": "sent",
@@ -146,6 +212,9 @@
         "label": "Clone it on one, then in the clone run",
         "command": "gruntas trust"
       }
+    },
+    {
+      "decision": "unplaced"
     },
     {
       "decision": "unknown"
@@ -330,7 +399,8 @@
       "profile": "chat",
       "rollover": true,
       "startedBy": "chat",
-      "startedMs": 1790000000000
+      "startedMs": 1790000000000,
+      "state": "running"
     },
     "routesChatsFlag": {
       "account": "usr_1",

@@ -10,40 +10,49 @@
 //! value per `\n`): the gate sends [`GateMessage`]s, the engine answers
 //! [`GateAnswer`]s. Unknown fields are ignored, so either side can add one.
 //!
-//! 1. **Loaded.** The gate reads both variables, then removes both from
-//!    pi's environment before any tool runs (so no tool subprocess
-//!    inherits them), connects, and sends [`GateMessage::Loaded`] with the
+//! 1. **Loaded.** As it loads, before pi runs any tool, the gate reads both
+//!    variables, connects, and sends [`GateMessage::Loaded`] with the
 //!    nonce. The engine takes the first connection whose first line
-//!    [`proves_loaded`], closes every other connection, and runs no turn
-//!    until then.
-//! 2. **Each call.** For each tool call, before it runs, the gate sends
+//!    [`proves_loaded`] and runs no turn until then.
+//! 2. **One proven connection, for pi's life.** From then the engine
+//!    accepts no other connection, with the right nonce or not: it closes
+//!    each at once. When the proven one drops, it accepts none again;
+//!    every call is refused from then (step 4) and the engine ends the
+//!    session. This, not the environment, is what keeps a tool from
+//!    answering for the gate: the gate removes both variables from pi's
+//!    environment so no tool subprocess inherits them, but on Linux
+//!    `/proc/<pi's pid>/environ` keeps the original block, readable by any
+//!    process of the same user. By the time a tool can read it, the one
+//!    connection is taken.
+//! 3. **Each call.** For each tool call, before it runs, the gate sends
 //!    [`GateMessage::Ask`] with an `ask` id it mints, never used twice on
 //!    the connection, and waits. The daemon answers with a [`GateAnswer`]
 //!    echoing that id, from its [`PermissionCheck`]. The check may take as
 //!    long as the person does: a question can wait 30 minutes and more
 //!    (D14), so neither side gives up on a clock.
-//! 3. **Fail closed.** The gate runs a call only when [`allows`] holds: an
+//! 4. **Fail closed.** The gate runs a call only when [`allows`] holds: an
 //!    answer echoing that call's own `ask` id, that allows it. The
 //!    connection lost (the daemon or engine gone), an answer to another
 //!    ask, or a verdict this side does not know refuses; once the
 //!    connection is lost, every call after is refused.
 //!
 //! **What the proof proves.** That code in this pi process read the nonce
-//! the engine gave it and reached the engine's socket, before anything
-//! else did: the gate loaded. It does not prove that the gate runs last
-//! (D10 asks that of pi's extension order, which U04 and U07 settle and
-//! the live test checks), nor that no other extension is loaded. A tool
-//! subprocess cannot replay it: the variables are gone before any tool
-//! runs, and the engine takes one proven connection only.
+//! the engine gave it and reached the engine's socket first, before any
+//! tool could run: the gate loaded. It does not prove that the gate runs
+//! last (D10 asks that of pi's extension order, which U04 and U07 settle
+//! and the live test checks), nor that no other extension is loaded. A
+//! tool that reads the nonce later cannot replay it: the engine took its
+//! one proven connection already (step 2).
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// The environment variable the engine puts the gate's nonce in. The gate
-/// removes it before any tool runs.
+/// removes it as it loads, so no tool inherits it; what protects it is the
+/// engine's one proven connection (the module doc, step 2).
 pub const NONCE_ENV: &str = "GRUNTAS_PI_GATE_NONCE";
-/// The environment variable the engine puts its socket's path in. The gate
-/// removes it before any tool runs.
+/// The environment variable the engine puts its socket's path in. Removed
+/// as the nonce is.
 pub const SOCKET_ENV: &str = "GRUNTAS_PI_GATE_SOCKET";
 
 /// What the gate sends the daemon.

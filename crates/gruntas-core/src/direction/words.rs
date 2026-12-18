@@ -68,37 +68,85 @@ pub fn content_words(sentence: &str) -> Vec<String> {
 ///    character boundary, empty, or inside a word (`-_.'` are in a word
 ///    between letters or digits) removes nothing.
 /// 2. Control and format characters (ESC, bidirectional overrides,
-///    zero-width) go (`lists::clean`), and whitespace runs are one space:
-///    no word is changed.
+///    zero-width) go as `lists::clean` drops them, save U+200C and U+200D
+///    between two letters or emoji, which are part of a word (Persian,
+///    Indic scripts) or of one emoji (a family): no word is changed.
+///    Whitespace runs are one space.
 /// 3. Where the range was removed the two sides are joined, with no space
-///    before `,` `.` `;` `:` `!` `?` `)`. Only an edge the removal left is
-///    tidied: the separators at the start of what follows a removed lead
-///    (`,` `.` `;` `:` `!` `?` `)` `-`), or at the end of what precedes a
-///    removed tail (`,` `;` `:` `-` `(`). The sentence's own edges stay.
+///    before `,` `.` `;` `:` `!` `?` `)`. The debris of the removal goes:
+///    an emptied `()` or `[]`, and a separator doubled across the join
+///    (`fix it, in gruntas, now` is `Fix it, now`). Only an edge the
+///    removal left is tidied: the separators at the start of what follows
+///    a removed lead (`,` `.` `;` `:` `!` `?` `)` `-`), or at the end of
+///    what precedes a removed tail (`,` `;` `:` `-` `(`). The sentence's
+///    own edges stay.
 /// 4. Its first letter is capitalised, when it has a one-letter capital
 ///    (`ß` stays `ß`).
 /// 5. It is cut to at most [`MAX_TITLE`] characters on a word, never
-///    splitting a combining mark from its letter; the separators the cut
-///    leaves at the end (`,` `;` `:` `-`) go with it.
+///    splitting a combining mark from its letter or an emoji sequence;
+///    the separators the cut leaves at the end (`,` `;` `:` `-` `(`) go
+///    with it. When the whole words that fit leave no letter or digit
+///    (`- ` before a long word), it is the first 40 characters instead.
 ///
 /// When the removal leaves nothing with a letter or digit in it ("in
 /// gruntas!"), the untouched sentence is the title. The title is empty
 /// only when the sentence has nothing printable, which `Request::unfit`
 /// refuses.
 pub fn title(sentence: &str, project_span: Option<std::ops::Range<usize>>) -> String {
-    let whole = || one_line(&crate::lists::clean(sentence));
-    let less = project_span.filter(|r| removable(sentence, r)).map(|r| {
-        let left = one_line(&crate::lists::clean(&sentence[..r.start]));
-        let right = one_line(&crate::lists::clean(&sentence[r.end..]));
-        match (left.is_empty(), right.is_empty()) {
-            (true, _) => right.trim_start_matches(|c: char| LEAD.contains(&c) || c == ' ').to_string(),
-            (false, true) => left.trim_end_matches(|c: char| TAIL.contains(&c) || c == ' ').to_string(),
-            (false, false) if right.starts_with(GLUE) => format!("{left}{right}"),
-            (false, false) => format!("{left} {right}"),
-        }
-    });
+    let whole = || one_line(&clean(sentence));
+    let less = project_span.filter(|r| removable(sentence, r)).map(|r| joined(one_line(&clean(&sentence[..r.start])), one_line(&clean(&sentence[r.end..]))));
     let base = less.filter(|s| s.chars().any(char::is_alphanumeric)).unwrap_or_else(whole);
     cut(&capitalised(&base), MAX_TITLE)
+}
+
+/// `left` and `right`, the two sides of a removed range, joined: an
+/// emptied bracket pair and a separator doubled across the join gone, and
+/// only the edge the removal left tidied.
+fn joined(mut left: String, mut right: String) -> String {
+    for (open, close) in [('(', ')'), ('[', ']')] {
+        if left.ends_with(open) && right.starts_with(close) {
+            left.pop();
+            right.remove(0);
+            left = left.trim_end().to_string();
+            right = right.trim_start().to_string();
+        }
+    }
+    let ends_sep = left.ends_with([',', ';', ':']);
+    if ends_sep && right.starts_with([',', ';', ':']) {
+        right = right[1..].trim_start().to_string();
+    } else if ends_sep && right.starts_with(['.', '!', '?']) {
+        left.pop();
+    }
+    match (left.is_empty(), right.is_empty()) {
+        (true, _) => right.trim_start_matches(|c: char| LEAD.contains(&c) || c == ' ').to_string(),
+        (false, true) => left.trim_end_matches(|c: char| TAIL.contains(&c) || c == ' ').to_string(),
+        (false, false) if right.starts_with(GLUE) => format!("{left}{right}"),
+        (false, false) => format!("{left} {right}"),
+    }
+}
+
+/// The zero-width non-joiner and joiner.
+const JOINERS: [char; 2] = ['\u{200C}', '\u{200D}'];
+
+/// `s` as `lists::clean` cleans it, keeping a joiner between two letters
+/// or emoji.
+fn clean(s: &str) -> String {
+    let refused = |c: char| c.is_control() || crate::device_chain::refused_in_name(c);
+    let joinable = |c: char| !c.is_whitespace() && !refused(c) && (c.is_alphanumeric() || !c.is_ascii());
+    let chars: Vec<char> = s.chars().collect();
+    let mut out = String::with_capacity(s.len());
+    for (i, &c) in chars.iter().enumerate() {
+        if matches!(c, '\n' | '\r' | '\t' | '\u{85}' | '\u{2028}' | '\u{2029}') {
+            out.push(' ');
+        } else if JOINERS.contains(&c) {
+            if out.chars().next_back().is_some_and(joinable) && chars.get(i + 1).is_some_and(|&n| joinable(n)) {
+                out.push(c);
+            }
+        } else if !refused(c) {
+            out.push(c);
+        }
+    }
+    out.trim().to_string()
 }
 
 /// What a title glues to the word before it, with no space.
@@ -166,15 +214,20 @@ fn cut(s: &str, most: usize) -> String {
         }
         out.push_str(word);
     }
-    if out.is_empty() {
-        let chars: Vec<char> = s.chars().collect();
-        let mut n = most;
-        while n > 1 && attaches(chars[n]) {
-            n -= 1;
-        }
-        out = chars[..n].iter().collect();
+    let tidy = |t: &str| t.trim_end_matches(|c: char| TAIL.contains(&c) || c == ' ').to_string();
+    let words = tidy(&out);
+    if words.chars().any(char::is_alphanumeric) {
+        return words;
     }
-    out.trim_end_matches(|c: char| TAIL.contains(&c) || c == ' ').to_string()
+    // Nothing to read in the whole words: the first characters instead,
+    // backed off so no mark leaves its letter and no emoji sequence its
+    // parts.
+    let chars: Vec<char> = s.chars().collect();
+    let mut n = most;
+    while n > 1 && (attaches(chars[n]) || JOINERS.contains(&chars[n]) || JOINERS.contains(&chars[n - 1])) {
+        n -= 1;
+    }
+    tidy(&chars[..n].iter().collect::<String>())
 }
 
 #[cfg(test)]
@@ -202,6 +255,21 @@ mod tests {
         assert_eq!(t("add a health check", "in gruntas"), "Add a health check", "a phrase not there takes nothing");
         assert_eq!(t("In gruntas. Fix the test", "In gruntas"), "Fix the test");
         assert_eq!(t("in gruntas - fix the test", "in gruntas"), "Fix the test");
+    }
+
+    /// D7: the removal leaves no debris: an emptied bracket pair, or a
+    /// separator doubled across the join.
+    #[test]
+    fn d7_a_removal_leaves_no_debris() {
+        assert_eq!(t("fix the bug (in gruntas) now", "in gruntas"), "Fix the bug now");
+        assert_eq!(t("fix the bug [in gruntas] now", "in gruntas"), "Fix the bug now");
+        assert_eq!(t("fix it, in gruntas, now", "in gruntas"), "Fix it, now");
+        assert_eq!(t("fix it; in gruntas: now", "in gruntas"), "Fix it; now");
+        assert_eq!(t("fix it, in gruntas.", "in gruntas"), "Fix it.");
+        assert_eq!(t("(in gruntas) fix it", "in gruntas"), "Fix it");
+        assert_eq!(t("fix it (in gruntas)", "in gruntas"), "Fix it");
+        // The sentence's own brackets stay.
+        assert_eq!(t("fix the bug (the flaky one) in gruntas", "in gruntas"), "Fix the bug (the flaky one)");
     }
 
     /// D7: only the range routing matched goes, and only on word
@@ -262,6 +330,12 @@ mod tests {
         assert_eq!(title("fix \u{1b}[2Jthe bug", None), "Fix [2Jthe bug");
         assert_eq!(title("fix the \u{202e}gub\u{202c} now", None), "Fix the gub now");
         assert_eq!(title("fix\u{200b}it", None), "Fixit");
+        // A joiner between letters or emoji is part of the word.
+        assert_eq!(title("می\u{200c}خواهم fix", None), "می\u{200c}خواهم fix");
+        let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
+        assert_eq!(title(&format!("{family} fix the avatar"), None), format!("{family} fix the avatar"));
+        // Anywhere else it goes.
+        assert_eq!(title("\u{200d}fix \u{200c} it\u{200d}", None), "Fix it");
         assert_eq!(t("fix the bug\u{200d} in gruntas", "in gruntas"), "Fix the bug");
         let s = "\u{1b}]0;x\u{7} fix it in gruntas";
         let tt = t(s, "in gruntas");
@@ -292,6 +366,13 @@ mod tests {
         assert_eq!(title(&marks, None), format!("X{}", "x".repeat(38)));
         let tone = format!("{}\u{1f44d}\u{1f3fd}", "x".repeat(39));
         assert_eq!(title(&tone, None), format!("X{}", "x".repeat(38)));
+        let family = format!("{}\u{1f468}\u{200d}\u{1f469}", "x".repeat(38));
+        assert_eq!(title(&family, None), format!("X{}", "x".repeat(37)), "no emoji sequence is cut");
+        // Whole words that leave nothing to read: the first characters.
+        let long = "a".repeat(45);
+        assert_eq!(title(&format!("- {long}"), None), format!("- {}", "a".repeat(38)));
+        assert_eq!(title(&format!("( {long}"), None), format!("( {}", "a".repeat(38)));
+        assert!(!title(&format!("-- , {long}"), None).is_empty());
     }
 
     /// D7: one line, whatever was pasted.

@@ -41,6 +41,7 @@ pub fn session_ref() -> SessionRef {
         machine: Some("studio".into()),
         state: SessionState::Running,
         act: Act::Message,
+        message: None,
         notice: None,
         answered: None,
     }
@@ -55,8 +56,18 @@ pub fn queued() -> Decision {
     Decision::Started(SessionRef { state: SessionState::Queued, notice: Some(failure::queued("studio")), ..session_ref() })
 }
 
+/// The sentence sent to the session as a message, with the message's id
+/// (`[Not that one]` hands it back).
 pub fn sent() -> Decision {
-    Decision::Sent(session_ref())
+    Decision::Sent(SessionRef { message: Some(MESSAGE.into()), ..session_ref() })
+}
+
+/// The id `sent` gives its message.
+pub const MESSAGE: &str = "m-0001";
+
+/// The rules placed nothing: a chat's sentence for the assistant.
+pub fn unplaced() -> Decision {
+    Decision::Unplaced
 }
 
 /// The session stopped.
@@ -108,7 +119,7 @@ pub fn refused(f: Failure) -> Decision {
 /// The action, serving fixed decisions. Built with `returning`, it answers
 /// that one decision. Built with `every_kind`, the sentence's last word
 /// picks: `sent`, `stopped`, `all`, `asked`, `confirm`, `pick`, `queued`,
-/// `refused` (`Failure::NoClone`), else `started`.
+/// `refused` (`Failure::NoClone`), `unplaced`, else `started`.
 pub struct FakeAction {
     fixed: Option<Decision>,
     /// Every request it was sent, in order.
@@ -136,6 +147,7 @@ impl Action for FakeAction {
             Some("pick") => pick_session(),
             Some("queued") => queued(),
             Some("refused") => refused(Failure::NoClone),
+            Some("unplaced") => unplaced(),
             _ => started(),
         });
         self.asked.lock().unwrap().push(request);
@@ -231,6 +243,10 @@ impl HeldSessions for FakeHeld {
         let mut all = self.held.lock().unwrap();
         all.retain(|h| h.session != held.session);
         all.push(held);
+    }
+
+    fn remove(&self, session: &str) {
+        self.held.lock().unwrap().retain(|h| h.session != session);
     }
 }
 
@@ -358,6 +374,7 @@ pub fn held_session() -> HeldSession {
         rollover: true,
         started_by: StartedBy::Chat,
         started_ms: 1_790_000_000_000,
+        state: SessionState::Running,
     }
 }
 
@@ -374,10 +391,10 @@ mod tests {
     #[test]
     fn the_fake_action_serves_every_kind() {
         let a = FakeAction::every_kind();
-        let kinds: Vec<&str> = ["fix the login test", "carry on sent", "stop it stopped", "stop all", "which one asked", "no clone refused", "busy queued"].iter().map(|s| a.direct(Request::new(*s, Entrance::Terminal)).kind()).collect();
-        assert_eq!(kinds, ["started", "sent", "sent", "stoppedAll", "asked", "refused", "started"]);
-        assert_eq!(a.asked.lock().unwrap().len(), 7);
-        for d in [started(), queued(), sent(), stopped(), stopped_all(), asked(), confirm(), pick_session(), refused(Failure::AtCap)] {
+        let kinds: Vec<&str> = ["fix the login test", "carry on sent", "stop it stopped", "stop all", "which one asked", "no clone refused", "busy queued", "thanks unplaced"].iter().map(|s| a.direct(Request::new(*s, Entrance::Terminal)).kind()).collect();
+        assert_eq!(kinds, ["started", "sent", "sent", "stoppedAll", "asked", "refused", "started", "unplaced"]);
+        assert_eq!(a.asked.lock().unwrap().len(), 8);
+        for d in [started(), queued(), sent(), stopped(), stopped_all(), asked(), confirm(), pick_session(), refused(Failure::AtCap), unplaced()] {
             assert_eq!(FakeAction::returning(d.clone()).direct(Request::new("anything", Entrance::Chat)), d);
         }
     }
@@ -390,7 +407,7 @@ mod tests {
         assert!(matches!(r.route(&Request::new("fix the login test in gruntas", Entrance::Mcp)), Routed::Route(Route::Start { .. })));
         assert_eq!(r.asked.lock().unwrap().len(), 1);
 
-        let n = FakeNamer::new(Named::PickOne(vec![Candidate { session: "s1".into(), title: "Fix the login test".into(), project: "gruntas".into(), age_secs: 60 }]));
+        let n = FakeNamer::new(Named::PickOne(vec![Candidate { session: "s1".into(), title: "Fix the login test".into(), project: "gruntas".into(), age_secs: 60, state: SessionState::Waiting }]));
         assert!(matches!(n.name("the login one"), Named::PickOne(c) if c.len() == 1));
 
         let s = FakeStarter::new(stopped());
@@ -404,8 +421,10 @@ mod tests {
         assert_eq!(store.list().len(), 1);
         assert_eq!(store.get(SESSION).unwrap().title, "Renamed");
         assert!(store.get(OTHER).is_none());
+        store.remove(SESSION);
+        assert!(store.list().is_empty());
 
-        let ask = PolicyAsk { turn: Turn::Start, project: "gruntas".into(), entrance: Entrance::Chat, started_by: StartedBy::Chat, harness: Harness::Pi, session: None, origin: None };
+        let ask = PolicyAsk { turn: Turn::Start, project: "gruntas".into(), entrance: Entrance::Chat, started_by: StartedBy::Chat, harness: Harness::Pi, session: None, origin: None, from_here: true };
         assert_eq!(FakePolicy::allow(Profile::Chat).may(&ask), PolicyAnswer::Allow(Profile::Chat));
         assert!(matches!(FakePolicy::refuse(Failure::NotOptedIn).may(&ask), PolicyAnswer::Refuse(r) if r.failure() == Some(Failure::NotOptedIn)));
 

@@ -6,11 +6,14 @@
 //!
 //! - [`Request`]: the sentence, its [`Entrance`], and an optional reply-to,
 //!   project, harness, folder, wait, the answers to earlier questions
-//!   ([`Answer`]), an undo ([`Not`]) and who asked ([`Origin`]).
+//!   ([`Answer`]), an undo ([`Not`]), who asked ([`Origin`]), what the
+//!   entrance's command settled ([`Intent`]) and what must be understood
+//!   (`needs`).
 //! - [`Decision`]: what the action did: `started`, `sent` (a message or a
 //!   stop, [`Act`]), `stoppedAll`, `asked` (a question of a pinned
-//!   [`AskKind`] with its choices) or `refused` (a [`Refusal`]: one short
-//!   line and one fix, D18). It rides the machine-to-machine command as
+//!   [`AskKind`] with its choices), `refused` (a [`Refusal`]: one short
+//!   line and one fix, D18), or `unplaced` (a chat's sentence the rules
+//!   leave for the assistant). It rides the machine-to-machine command as
 //!   `HostCommand::Direct` and `HostAnswer::Directed` (`host_command`).
 //! - [`words`]: the title rule (D7), and the session words and stop words
 //!   (D6). Screens say session; work, task, agent and session all mean it.
@@ -46,10 +49,14 @@
 //! - an unknown [`Entrance`] (and so an unknown `StartedBy`) is a chat for
 //!   every policy purpose: `Entrance::or_narrowest`, `StartedBy::or_narrowest`;
 //! - an unknown `Profile` is the chat profile (`Profile::or_narrowest`);
-//! - a request whose reply-to, harness, origin, undo or an answer's kind
-//!   this side cannot read is refused as needing an update
+//! - a request whose reply-to, harness, origin, intent, undo (its act) or
+//!   an answer's kind this side cannot read, or whose `needs` names a
+//!   field this side does not know, is refused as needing an update
 //!   ([`Request::newer`]), never acted on as if the field were absent: a
-//!   reply read as no reply could start new work, a wrong act.
+//!   reply read as no reply could start new work, a wrong act. A sender
+//!   adding a field an older host must not ignore names it in `needs`;
+//! - the daemon's `direct` entry reads the entrance through
+//!   `or_narrowest` once, so the action never sees `Entrance::Unknown`.
 //!
 //! # Screens (D19)
 //!
@@ -83,6 +90,10 @@ pub const MAX_ANSWER: usize = 1024;
 pub const MAX_ANSWERS: usize = 8;
 /// The longest chat adapter name an origin carries, in bytes.
 pub const MAX_CHAT: usize = 32;
+
+/// The fields this side knows, as a request's `needs` names them: a
+/// `needs` entry outside these is refused as needing an update.
+pub const KNOWN_FIELDS: [&str; 10] = ["replyTo", "project", "harness", "folder", "wait", "answers", "not", "origin", "intent", "needs"];
 
 /// Where a sentence came in (D1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -172,7 +183,17 @@ pub enum ReplyTo {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Origin {
-    /// An agent, from inside the session `session` (the MCP caller).
+    /// Any request made from inside the session `session`: an agent's MCP
+    /// call, or `gruntas sessions new` run in that session's own shell
+    /// (the terminal entrance sets it when it runs inside a held session).
+    ///
+    /// **A session started from a chat starts no further work (D13).** It
+    /// is enforced twice: the daemon holding `session` refuses the request
+    /// before any `direct` leaves it (its own entrance reaches it first);
+    /// and a start policy asked about an `Origin::Session` it does not hold
+    /// refuses unless the request came from its own daemon
+    /// (`PolicyAsk::from_here`), so a start placed on another machine is
+    /// never judged as an ordinary agent's.
     Session { session: String },
     /// A chat message: the chat adapter (`telegram`) and the message's id
     /// there, which outcomes reply to.
@@ -190,12 +211,14 @@ pub enum Origin {
 /// |---|---|---|---|
 /// | `confirmStart` | Ask first's yes/no before a start (D3) | [`choice::YES`], [`choice::NO`], and from the fifth start [`choice::ALWAYS`] | `--yes` |
 /// | `project` | `Where?` (D5, rule 7) | a project's name each | `--project <name>` |
-/// | `session` | a pick-one of sessions (D7), and R-DIR-14's one-tap confirm of a named one | a session's id each | `--session <words>` |
+/// | `session` | a pick-one of sessions (D7), and R-DIR-14's one-tap confirm of a named one | a session's id each; an answer may also be words (`--session <words>`), which routing names again (D7) | `--session <words>` |
+/// | `confirmStopAll` | `stop --all`'s yes/no, naming the count (D11) | [`choice::YES`], [`choice::NO`] | `--yes` |
 /// | `newOrReply` | `New work, or a reply to "<title>"?` (D5, rule 6) | [`choice::NEW`], [`choice::REPLY`] | `--session <words>` replies; U05 names the flag for new |
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum AskKind {
     ConfirmStart,
+    ConfirmStopAll,
     Project,
     Session,
     NewOrReply,
@@ -213,7 +236,8 @@ pub mod choice {
     /// `confirmStart`: do not.
     pub const NO: &str = "no";
     /// `confirmStart`, at a terminal from the fifth start (D3): start it,
-    /// and Go ahead from now on. Never offered to an agent or a chat.
+    /// and Go ahead from now on. Never offered to an agent or a chat, and
+    /// refused from any entrance but the terminal (`Request::unfit`).
     pub const ALWAYS: &str = "always";
     /// `newOrReply`: new work.
     pub const NEW: &str = "new";
@@ -223,7 +247,9 @@ pub mod choice {
 
 /// The person's answer to one of a decision's questions (`Decision::Asked`):
 /// its kind, and the `id` of the choice picked, or what they wrote when it
-/// offered none.
+/// offered none. A `session` answer is a session's id (a button) or words
+/// (`--session <words>`); routing takes both, and holds either to the held
+/// sessions, never trusting it as offered.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Answer {
@@ -231,15 +257,56 @@ pub struct Answer {
     pub choice: String,
 }
 
-/// An undo (D12): `[Wrong place]` after a start, `[Not that one]` after a
-/// message. The action stops `session` when this sentence started it, or
-/// withdraws the message when the session has not read it yet (a message
-/// already read stays read), then routes the sentence again with `session`
-/// excluded, and asks: it never acts again on an undo without a question.
+/// An undo (D12), naming what it undoes: `[Wrong place]` after a start
+/// (`undo: start`) stops `session`, its worktree and branch kept;
+/// `[Not that one]` after a message (`undo: message`) withdraws that one
+/// message, by the id its `sent` decision carried (`SessionRef::message`),
+/// when the session has not read it yet (a message already read stays
+/// read). Then the sentence is routed again with `session` excluded.
+///
+/// **No loop.** The undo is done once, on the request that carries `not`
+/// and no answers. The entrance keeps `not` on each resend, so `session`
+/// stays excluded; the action asks only while no answer of the kind it
+/// would ask is present, and acts on the answer once it is.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Not {
     pub session: String,
+    pub undo: Undo,
+}
+
+/// What an undo takes back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum Undo {
+    /// The start of `session`: stop it.
+    Start,
+    /// The message `message` to it: withdraw it if unread.
+    Message { message: String },
+    /// One a newer side added: refused as needing an update.
+    #[serde(other)]
+    Unknown,
+}
+
+/// What the entrance's command already settled, where it did (D5, D11):
+/// absent, routing places the sentence by its rules alone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum Intent {
+    /// New work, whatever the words say: `gruntas sessions new` (D5, rule
+    /// 4), MCP's `gruntas_start`. Never a message or a stop.
+    New,
+    /// A stop: of the session the sentence names, or with an empty
+    /// sentence the focus (`gruntas sessions stop`, D12).
+    Stop,
+    /// `stop --all` (D11): the sentence is empty or ignored.
+    StopAll,
+    /// The sentence as a message to the session `to` names, by its words
+    /// or id (`gruntas sessions message <words> "<text>"`).
+    Message { to: String },
+    /// One a newer side added: refused as needing an update.
+    #[serde(other)]
+    Unknown,
 }
 
 /// The action's one input (D1): start or continue work from `sentence`.
@@ -281,11 +348,20 @@ pub struct Request {
     /// Who sent it, for outcomes, the focus and the start policy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<Origin>,
+    /// What the entrance's command settled: new work, a stop, a message to
+    /// a named session. Absent: route freely.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intent: Option<Intent>,
+    /// Must-understand: the fields (by their wire names) a host that does
+    /// not know them must refuse rather than ignore. One outside
+    /// [`KNOWN_FIELDS`] is refused as needing an update.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub needs: Vec<String>,
 }
 
 impl Request {
     pub fn new(sentence: impl Into<String>, entrance: Entrance) -> Request {
-        Request { sentence: sentence.into(), entrance, reply_to: None, project: None, harness: None, folder: None, wait: false, answers: Vec::new(), not: None, origin: None }
+        Request { sentence: sentence.into(), entrance, reply_to: None, project: None, harness: None, folder: None, wait: false, answers: Vec::new(), not: None, origin: None, intent: None, needs: Vec::new() }
     }
 
     /// The answer to a question of `kind`, when the request carries one.
@@ -293,9 +369,21 @@ impl Request {
         self.answers.iter().find(|a| a.kind == kind).map(|a| a.choice.as_str())
     }
 
+    /// Who a session started on this request is started by, read as the
+    /// narrowest: an unknown entrance is a chat, and an MCP request that
+    /// says no origin (no session it came from) is held to a chat's limits
+    /// too (D13), since nothing vouches for what calls it.
+    pub fn started_by(&self) -> StartedBy {
+        match (self.entrance.or_narrowest(), &self.origin) {
+            (Entrance::Mcp, None) => StartedBy::Chat,
+            (e, _) => e.started_by(),
+        }
+    }
+
     /// What in this request a newer side added that this side cannot read,
-    /// and must not act without: a reply-to, harness, origin or answer of
-    /// a kind it does not know. A host refuses such a request as needing an
+    /// and must not act without: a reply-to, harness, origin, intent, undo
+    /// or answer of a kind it does not know, or a `needs` entry naming a
+    /// field it does not know. A host refuses such a request as needing an
     /// update (`unknown_command`), rather than drop the field and act.
     pub fn newer(&self) -> Option<&'static str> {
         if matches!(self.reply_to, Some(ReplyTo::Unknown)) {
@@ -310,6 +398,15 @@ impl Request {
         if self.answers.iter().any(|a| a.kind == AskKind::Unknown) {
             return Some("this kind of answer");
         }
+        if matches!(self.intent, Some(Intent::Unknown)) {
+            return Some("this kind of command");
+        }
+        if matches!(self.not, Some(Not { undo: Undo::Unknown, .. })) {
+            return Some("this kind of undo");
+        }
+        if self.needs.iter().any(|n| !KNOWN_FIELDS.contains(&n.as_str())) {
+            return Some("everything this request needs");
+        }
         None
     }
 
@@ -321,7 +418,9 @@ impl Request {
         use crate::host_command::session_id_shaped;
         let printable = |s: &str| !s.chars().any(char::is_control);
         let not_id = |s: &str| Some(format!("{:?} is not a session id", s.escape_debug().to_string()));
-        if self.sentence.len() > MAX_SENTENCE || crate::lists::clean(&self.sentence).is_empty() {
+        // A stop names the focus with no words, and stop --all needs none.
+        let wordless = matches!(self.intent, Some(Intent::Stop | Intent::StopAll));
+        if self.sentence.len() > MAX_SENTENCE || (!wordless && crate::lists::clean(&self.sentence).is_empty()) {
             return Some(format!("the sentence is empty or longer than {MAX_SENTENCE} bytes"));
         }
         if let Some(ReplyTo::Session { session }) = &self.reply_to
@@ -329,10 +428,23 @@ impl Request {
         {
             return not_id(session);
         }
-        if let Some(Not { session }) = &self.not
-            && !session_id_shaped(session)
+        if let Some(Not { session, undo }) = &self.not {
+            if !session_id_shaped(session) {
+                return not_id(session);
+            }
+            if let Undo::Message { message } = undo
+                && (message.is_empty() || message.len() > MAX_ANSWER || !printable(message))
+            {
+                return Some(format!("the undone message is empty, longer than {MAX_ANSWER} bytes or not printable"));
+            }
+        }
+        if let Some(Intent::Message { to }) = &self.intent
+            && (crate::lists::clean(to).is_empty() || to.len() > MAX_ANSWER || !printable(to))
         {
-            return not_id(session);
+            return Some(format!("the session a message is for is empty, longer than {MAX_ANSWER} bytes or not printable"));
+        }
+        if self.needs.len() > KNOWN_FIELDS.len() * 2 || self.needs.iter().any(|n| n.is_empty() || n.len() > 64 || !printable(n)) {
+            return Some("the request's needs are not field names".into());
         }
         match &self.origin {
             Some(Origin::Session { session }) if !session_id_shaped(session) => return not_id(session),
@@ -360,24 +472,35 @@ impl Request {
         if self.answers.iter().enumerate().any(|(i, a)| self.answers[..i].iter().any(|b| b.kind == a.kind)) {
             return Some("the request answers one question twice".into());
         }
+        // Go ahead is set only at a terminal (D3).
+        if self.entrance.or_narrowest() != Entrance::Terminal && self.answer(AskKind::ConfirmStart) == Some(choice::ALWAYS) {
+            return Some("only a terminal turns on Go ahead".into());
+        }
         None
     }
 }
 
-/// Where a session a decision names stands.
+/// Where a session stands: in a decision (`SessionRef`), a held session
+/// and a pick-one's candidate.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum SessionState {
-    /// Running, or waiting on the person.
+    /// Running a turn.
     #[default]
     Running,
+    /// Waiting on the person: a question held for them (D5, rule 6).
+    Waiting,
+    /// Its turn done, taking a message (D9).
+    Idle,
+    /// Ended: done, stopped, failed or crashed. Never named or routed to.
+    Ended,
     /// Accepted, waiting on its machine for a free slot (D8): it may be
     /// stopped or undone as a running one is. The machine is named (D19).
     Queued,
     /// Accepted, its machine getting the project's clone first (D8,
     /// onboarding A08). The machine is named (D19).
     Cloning,
-    /// One a newer side added: shown as running.
+    /// One a newer side added: shown as running, and never read as ended.
     #[serde(other)]
     Unknown,
 }
@@ -435,6 +558,10 @@ pub struct SessionRef {
     /// On `sent`: a message or a stop. Always a message on `started`.
     #[serde(default, skip_serializing_if = "Act::is_message")]
     pub act: Act,
+    /// On `sent` as a message: the message's id, for the entrance's own use
+    /// (`[Not that one]`'s `Undo::Message`), never shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
     /// A catalog line said beside the decision (D18), not instead of it:
     /// `failure::queued` when `state` is queued.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -508,6 +635,11 @@ pub enum Decision {
     Asked(Asked),
     /// Nothing was done: one short line and one fix (D18).
     Refused(Refusal),
+    /// Nothing was done: the rules placed nothing, and the sentence is not
+    /// a request for work they would ask `Where?` about ("thanks", "what's
+    /// on today?"). Only for a chat: Telegram hands it to the assistant
+    /// (D5) and says so. A terminal or an agent is asked instead.
+    Unplaced,
     /// One a newer side added: "this machine needs updating".
     #[serde(other)]
     Unknown,
@@ -515,7 +647,7 @@ pub enum Decision {
 
 impl Decision {
     /// Its kind as the wire says it: `started`, `sent`, `stoppedAll`,
-    /// `asked`, `refused`, or `unknown`.
+    /// `asked`, `refused`, `unplaced`, or `unknown`.
     pub fn kind(&self) -> &'static str {
         match self {
             Decision::Started(_) => "started",
@@ -523,6 +655,7 @@ impl Decision {
             Decision::StoppedAll(_) => "stoppedAll",
             Decision::Asked(_) => "asked",
             Decision::Refused(_) => "refused",
+            Decision::Unplaced => "unplaced",
             Decision::Unknown => "unknown",
         }
     }

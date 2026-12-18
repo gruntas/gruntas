@@ -6,7 +6,7 @@
 use gruntas_core::device_chain::{Action as ChainAction, Chain, Entry, Kind, SignedEntry, Subject};
 use gruntas_core::direction::failure::{self, Failure};
 use gruntas_core::direction::hooks::{End, Outcome, Pr, Route, SessionEnded};
-use gruntas_core::direction::{fake, Act, Answer, AskKind, Decision, Entrance, Harness, Not, Origin, ReplyTo, Request, RoutesChatsFlag, StartedBy};
+use gruntas_core::direction::{fake, Act, Answer, AskKind, Decision, Entrance, Harness, Intent, Not, Origin, ReplyTo, Request, RoutesChatsFlag, StartedBy, Undo};
 use gruntas_core::e2e::{DeviceId, DeviceKey, SigningKey};
 use gruntas_core::host_command::{self, HostAnswer, HostCommand};
 use gruntas_core::remote::Remote;
@@ -64,13 +64,37 @@ fn full_request() -> Request {
         folder: Some("/home/someone/gruntas".into()),
         wait: true,
         answers: vec![Answer { kind: AskKind::Project, choice: "gruntas".into() }, Answer { kind: AskKind::ConfirmStart, choice: "yes".into() }],
-        not: Some(Not { session: fake::OTHER.into() }),
+        not: Some(Not { session: fake::OTHER.into(), undo: Undo::Message { message: fake::MESSAGE.into() } }),
         origin: Some(Origin::Chat { chat: "telegram".into(), message: 4242 }),
+        intent: Some(Intent::Message { to: "the login one".into() }),
+        needs: vec!["not".into(), "intent".into()],
     }
 }
 
+/// The other requests the entrances send: each intent, an undo of a
+/// start, an agent's call from inside its session.
+fn more_requests() -> Vec<Request> {
+    let with = |sentence: &str, entrance, f: &dyn Fn(&mut Request)| {
+        let mut r = Request::new(sentence, entrance);
+        f(&mut r);
+        r
+    };
+    vec![
+        with("stop the login flicker", Entrance::Terminal, &|r| r.intent = Some(Intent::New)),
+        with("", Entrance::Terminal, &|r| r.intent = Some(Intent::Stop)),
+        with("", Entrance::Chat, &|r| r.intent = Some(Intent::StopAll)),
+        with("fix the cart badge", Entrance::Chat, &|r| r.not = Some(Not { session: SESSION.into(), undo: Undo::Start })),
+        with("fix the cart badge", Entrance::Mcp, &|r| r.origin = Some(Origin::Session { session: fake::OTHER.into() })),
+        with("go", Entrance::Terminal, &|r| r.answers = vec![Answer { kind: AskKind::ConfirmStart, choice: "always".into() }, Answer { kind: AskKind::ConfirmStopAll, choice: "yes".into() }]),
+    ]
+}
+
+fn all_requests() -> Vec<Request> {
+    [Request::new("fix the flaky login test", Entrance::Terminal), full_request()].into_iter().chain(more_requests()).collect()
+}
+
 fn decisions() -> Vec<Decision> {
-    vec![fake::started(), fake::queued(), fake::sent(), fake::stopped(), fake::stopped_all(), fake::asked(), fake::confirm(), fake::pick_session(), fake::refused(Failure::NoClone), Decision::Unknown]
+    vec![fake::started(), fake::queued(), fake::sent(), fake::stopped(), fake::stopped_all(), fake::asked(), fake::confirm(), fake::pick_session(), fake::refused(Failure::NoClone), fake::unplaced(), Decision::Unknown]
 }
 
 /// The hook shapes that cross a process or a machine: routes, an outcome
@@ -101,7 +125,7 @@ fn hooks() -> serde_json::Value {
 #[test]
 fn d1_the_request_and_decision_wire_shape_is_checked_in() {
     let shape = serde_json::json!({
-        "requests": [Request::new("fix the flaky login test", Entrance::Terminal), full_request()],
+        "requests": all_requests(),
         "decisions": decisions(),
         "refusals": Failure::ALL.map(failure::example),
         "hooks": hooks(),
@@ -115,7 +139,7 @@ fn d1_the_request_and_decision_wire_shape_is_checked_in() {
     // And it reads back as it was.
     let back: serde_json::Value = serde_json::from_str(&text).unwrap();
     let requests: Vec<Request> = serde_json::from_value(back["requests"].clone()).unwrap();
-    assert_eq!(requests, [Request::new("fix the flaky login test", Entrance::Terminal), full_request()]);
+    assert_eq!(requests, [Request::new("fix the flaky login test", Entrance::Terminal), full_request()].into_iter().chain(more_requests()).collect::<Vec<_>>());
     let ds: Vec<Decision> = serde_json::from_value(back["decisions"].clone()).unwrap();
     assert_eq!(ds, decisions());
     let outcomes: Vec<Outcome> = serde_json::from_value(back["hooks"]["outcomes"].clone()).unwrap();
@@ -129,7 +153,7 @@ fn d1_the_request_and_decision_wire_shape_is_checked_in() {
 #[test]
 fn d1_a_request_and_its_decision_round_trip_through_the_host_command() {
     let (host, sender, chain) = two();
-    for request in [Request::new("fix the flaky login test", Entrance::Terminal), full_request()] {
+    for request in [Request::new("fix the flaky login test", Entrance::Terminal), full_request()].into_iter().chain(more_requests()) {
         let c = HostCommand::Direct(request.clone());
         let sealed = host_command::seal_command(&c, ID, &sender.id(), &host.id(), &keys(), 1).unwrap();
         assert_eq!(host_command::open_command(&sealed, ID, &sender.id(), &host.id(), &keys(), &chain, Remote::Steer).unwrap(), Ok(HostCommand::Direct(request)));
@@ -149,6 +173,8 @@ fn d1_a_newer_sides_shapes_read_on_an_older_one() {
     let r: Request = serde_json::from_str(r#"{"sentence":"go","entrance":"watch","harness":"gemini","replyTo":{"kind":"thread","id":7},"tone":"brief"}"#).unwrap();
     assert_eq!((r.entrance, r.harness, r.reply_to.clone()), (Entrance::Unknown, Some(Harness::Unknown), Some(ReplyTo::Unknown)));
     assert!(r.newer().is_some(), "read, but not acted on: refused as needing an update");
+    let d: Decision = serde_json::from_str(r#"{"decision":"unplaced"}"#).unwrap();
+    assert_eq!(d, Decision::Unplaced);
     let d: Decision = serde_json::from_str(r#"{"decision":"scheduled","at":"18:30"}"#).unwrap();
     assert_eq!(d, Decision::Unknown);
     let d: Decision = serde_json::from_str(r#"{"decision":"started","session":"s","title":"Fix it","project":"gruntas","harness":"gemini","colour":"red"}"#).unwrap();
@@ -193,12 +219,30 @@ fn d1_a_request_this_side_cannot_read_needs_an_update() {
         serde_json::json!({"type": "direct", "sentence": "go", "entrance": "chat", "harness": "gemini"}),
         serde_json::json!({"type": "direct", "sentence": "go", "entrance": "chat", "origin": {"kind": "watch", "id": 1}}),
         serde_json::json!({"type": "direct", "sentence": "go", "entrance": "chat", "answers": [{"kind": "pickDate", "choice": "x"}]}),
+        serde_json::json!({"type": "direct", "sentence": "go", "entrance": "terminal", "intent": {"kind": "rename", "to": "x"}}),
+        serde_json::json!({"type": "direct", "sentence": "go", "entrance": "chat", "not": {"session": SESSION, "undo": {"kind": "rename"}}}),
+        // A must-understand field this side does not know.
+        serde_json::json!({"type": "direct", "sentence": "go", "entrance": "chat", "needs": ["schedule"], "schedule": "18:30"}),
     ] {
         let a = host_command::admit(newer.clone(), &from, None).unwrap_err();
         assert!(a.needs_updating(), "{newer}: {a:?}");
     }
     // An unknown entrance is admitted, and read as a chat.
     assert!(host_command::admit(serde_json::json!({"type": "direct", "sentence": "go", "entrance": "watch"}), &from, None).is_ok());
+    // A field this side knows, named in needs, is fine.
+    assert!(host_command::admit(serde_json::json!({"type": "direct", "sentence": "go", "entrance": "chat", "needs": ["not", "intent"]}), &from, None).is_ok());
+}
+
+/// D13: an agent's start that says no session it came from is held to a
+/// chat's limits; one from inside a session is an agent's.
+#[test]
+fn d13_an_mcp_start_with_no_origin_is_held_as_a_chat() {
+    let mut r = Request::new("fix it", Entrance::Mcp);
+    assert_eq!(r.started_by(), StartedBy::Chat);
+    r.origin = Some(Origin::Session { session: SESSION.into() });
+    assert_eq!(r.started_by(), StartedBy::Agent);
+    assert_eq!(Request::new("fix it", Entrance::Terminal).started_by(), StartedBy::Terminal);
+    assert_eq!(Request::new("fix it", Entrance::Unknown).started_by(), StartedBy::Chat);
 }
 
 /// A host older than `direct` answers `unknown_command`, said as "needs
@@ -215,6 +259,10 @@ fn d1_a_request_is_held_to_its_shape() {
     let from = K::new(2, "laptop").id();
     let admit = |v: serde_json::Value| host_command::admit(v, &from, None);
     assert!(admit(serde_json::json!({"type": "direct", "sentence": "fix it", "entrance": "mcp"})).is_ok());
+    // A stop names the focus with no words; stop --all needs none.
+    assert!(admit(serde_json::json!({"type": "direct", "sentence": "", "entrance": "terminal", "intent": {"kind": "stop"}})).is_ok());
+    assert!(admit(serde_json::json!({"type": "direct", "sentence": "", "entrance": "chat", "intent": {"kind": "stopAll"}})).is_ok());
+    assert!(admit(serde_json::json!({"type": "direct", "sentence": "go", "entrance": "terminal", "answers": [{"kind": "confirmStart", "choice": "always"}]})).is_ok());
     for bad in [
         serde_json::json!({"type": "direct", "sentence": "  ", "entrance": "mcp"}),
         serde_json::json!({"type": "direct", "sentence": "x".repeat(gruntas_core::direction::MAX_SENTENCE + 1), "entrance": "mcp"}),
@@ -224,7 +272,16 @@ fn d1_a_request_is_held_to_its_shape() {
         serde_json::json!({"type": "direct", "sentence": "go", "entrance": "chat", "answers": [{"kind": "project", "choice": ""}]}),
         serde_json::json!({"type": "direct", "sentence": "go", "entrance": "chat", "answers": [{"kind": "project", "choice": "a"}, {"kind": "project", "choice": "b"}]}),
         serde_json::json!({"type": "direct", "sentence": "\u{200b}\u{1b}", "entrance": "mcp"}),
-        serde_json::json!({"type": "direct", "sentence": "go", "entrance": "chat", "not": {"session": "../etc"}}),
+        serde_json::json!({"type": "direct", "sentence": "go", "entrance": "chat", "not": {"session": "../etc", "undo": {"kind": "start"}}}),
+        serde_json::json!({"type": "direct", "sentence": "go", "entrance": "chat", "not": {"session": SESSION}}),
+        serde_json::json!({"type": "direct", "sentence": "go", "entrance": "chat", "not": {"session": SESSION, "undo": {"kind": "message", "message": ""}}}),
+        serde_json::json!({"type": "direct", "sentence": "go", "entrance": "chat", "intent": {"kind": "message", "to": " "}}),
+        serde_json::json!({"type": "direct", "sentence": " ", "entrance": "chat", "intent": {"kind": "new"}}),
+        // Go ahead is set only at a terminal (D3).
+        serde_json::json!({"type": "direct", "sentence": "go", "entrance": "mcp", "answers": [{"kind": "confirmStart", "choice": "always"}]}),
+        serde_json::json!({"type": "direct", "sentence": "go", "entrance": "chat", "answers": [{"kind": "confirmStart", "choice": "always"}]}),
+        serde_json::json!({"type": "direct", "sentence": "go", "entrance": "assistant", "answers": [{"kind": "confirmStart", "choice": "always"}]}),
+        serde_json::json!({"type": "direct", "sentence": "go", "entrance": "watch", "answers": [{"kind": "confirmStart", "choice": "always"}]}),
         serde_json::json!({"type": "direct", "sentence": "go", "entrance": "mcp", "origin": {"kind": "session", "session": "x y"}}),
         serde_json::json!({"type": "direct", "sentence": "go", "entrance": "chat", "origin": {"kind": "chat", "chat": "Tele Gram", "message": 1}}),
         serde_json::json!({"type": "direct", "sentence": "go"}),

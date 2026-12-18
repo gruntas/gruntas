@@ -29,7 +29,7 @@
 //! Every trait is `Send + Sync`: the daemon calls them from the threads it
 //! answers commands on.
 
-use super::{Act, Asked, Decision, Entrance, Harness, Origin, Refusal, Request};
+use super::{Act, Asked, Decision, Entrance, Harness, Origin, Refusal, Request, SessionState};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -124,17 +124,37 @@ pub struct HeldSession {
     /// age (`Candidate::age_secs`).
     #[serde(default)]
     pub started_ms: i64,
+    /// Queued, cloning, running, waiting on the person, idle or ended.
+    /// Unknown from a record older than it, and for a value this side does
+    /// not know: never read as ended, so such a session stays nameable.
+    #[serde(default = "unknown_state")]
+    pub state: SessionState,
 }
 
-/// The held sessions, as the daemon keeps them (written by the start path,
-/// U03; read by naming, status, Telegram, outcomes and the PR).
+fn unknown_state() -> SessionState {
+    SessionState::Unknown
+}
+
+/// Held sessions (written by the start path, U03; read by naming, status,
+/// Telegram, outcomes and the PR).
+///
+/// **Scope.** The daemon's own store is this machine's sessions only: the
+/// ones it runs. Routing and naming need every machine's (D5 rule 2, T4a,
+/// T4c), so the action (U11) hands the `Router` and the `Namer` a
+/// `HeldSessions` over the person's board: the W1 status data
+/// (`gruntas status`'s, each machine's published sessions) that this
+/// daemon already reads, read-only there (`put` and `remove` are the
+/// machine's own store's). U11 owns that all-machines view.
 pub trait HeldSessions: Send + Sync {
     /// The one held as `session`.
     fn get(&self, session: &str) -> Option<HeldSession>;
-    /// Every one held, oldest first.
+    /// Every one held, oldest first, ended ones included until removed:
+    /// naming and routing skip `SessionState::Ended`.
     fn list(&self) -> Vec<HeldSession>;
     /// Hold `held`, in place of one held under its id.
     fn put(&self, held: HeldSession);
+    /// Hold `session` no longer: once its outcome is reported (U09).
+    fn remove(&self, session: &str);
 }
 
 /// Where routing sends a sentence.
@@ -151,7 +171,8 @@ pub enum Route {
     },
     /// Session `session`, already running: the sentence as a message to
     /// it, or its stop (D5, rule 2: "stop the checkout one"). An `act` this
-    /// side does not know is refused, never sent as a message.
+    /// side does not know is refused by the `Starter` (U03), never sent as
+    /// a message.
     Continue {
         session: String,
         #[serde(default)]
@@ -162,17 +183,27 @@ pub enum Route {
     StopAll,
 }
 
-/// What routing answers: a route, or a question instead of a guess.
+/// What routing answers: a route, a question instead of a guess, or, for
+/// a chat only, nothing placed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Routed {
     Route(Route),
     Ask(Asked),
+    /// The rules place nothing and the sentence is no request for work
+    /// they would ask `Where?` about: on Telegram, the assistant's
+    /// (`Decision::Unplaced`). Never for a terminal or an agent, which are
+    /// asked; never for work with no project ("fix it" asks `Where?`, T3c).
+    Unplaced,
 }
 
 /// Routing (U02): a sentence, with its entrance, reply-to, folder,
-/// answers, undo and origin (all in the `Request`), to a route or a
-/// question. A request with `not` is never routed to that session, and is
-/// always answered with a question (D12).
+/// answers, undo, origin and intent (all in the `Request`), to a route or
+/// a question, over the person's sessions on every machine (see
+/// `HeldSessions`). An `intent` binds: `new` is always a start, `stop` a
+/// stop (of the focus when the sentence is empty), `stopAll` a stop of
+/// all, `message` a message to the session `to` names. A request with
+/// `not` is never routed to that session, and asks until it carries an
+/// answer of the kind it would ask (D12).
 pub trait Router: Send + Sync {
     fn route(&self, request: &Request) -> Routed;
 }
@@ -186,6 +217,7 @@ pub struct Candidate {
     pub project: String,
     /// How long since it started, in seconds.
     pub age_secs: u64,
+    pub state: SessionState,
 }
 
 /// What naming answers.
@@ -236,8 +268,12 @@ pub struct PolicyAsk {
     /// The session a turn is of; none for a start.
     pub session: Option<String>,
     /// Who sent the sentence (`Request::origin`): a start from inside a
-    /// chat-started session is refused (D13).
+    /// chat-started session is refused (D13), and so is one from inside a
+    /// session this machine does not hold, unless `from_here`.
     pub origin: Option<Origin>,
+    /// The request came from this machine's own daemon (its own terminal,
+    /// MCP tool or chat routing), not from another machine's `direct`.
+    pub from_here: bool,
 }
 
 /// The start policy's answer: run, under `Profile`, or a refusal from the
@@ -250,6 +286,15 @@ pub enum PolicyAnswer {
 
 /// The start policy (U08), asked by the start path (U03): may this start
 /// or turn run on this machine, and under which profile.
+///
+/// It reads `entrance` and `started_by` through `or_narrowest`, and holds
+/// a start to D13's chat limits (opt-in, the daily cap, the chat profile,
+/// an OS sandbox) when `started_by` is a chat, which includes an MCP
+/// request with no origin (`Request::started_by`). It refuses a start
+/// whose origin is a session started from a chat, whatever the entrance
+/// (an agent's MCP call, or `gruntas sessions new` in that session's
+/// shell), and a start whose origin is a session it does not hold unless
+/// `from_here`.
 pub trait StartPolicy: Send + Sync {
     fn may(&self, ask: &PolicyAsk) -> PolicyAnswer;
 }
@@ -345,7 +390,9 @@ pub struct Outcome {
 /// The PR (U10): called first as a session ends, when
 /// `SessionEnded::wants_pr`. Pushes `held.branch` from `held.worktree` to
 /// `origin` and opens a PR titled `held.title` with the person's own `gh`
-/// sign-in on that machine.
+/// sign-in on that machine. A branch that already has an open PR (a reply
+/// to Done continued the session, D14) gets the new commits pushed, and
+/// `open` returns that PR, never a second one.
 pub trait PrOpener: Send + Sync {
     fn open(&self, ended: &SessionEnded, held: &HeldSession) -> Pr;
 }
@@ -360,6 +407,11 @@ pub trait Outcomes: Send + Sync {
 /// The action (D1): start or continue work from a sentence. The daemon's
 /// `direct` entry runs the one installed (U11); `fake::FakeAction` serves
 /// fixed decisions until then.
+///
+/// It never sees `Entrance::Unknown`: the `direct` entry reads a request
+/// from another machine through `or_narrowest`, and this daemon's own
+/// entrances (the local path) send only entrances this build knows, which
+/// U11 normalises the same way before calling `direct`.
 pub trait Action: Send + Sync {
     fn direct(&self, request: Request) -> Decision;
 }

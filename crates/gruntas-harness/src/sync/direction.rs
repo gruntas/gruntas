@@ -20,9 +20,12 @@ pub(crate) fn installed() -> Option<&'static dyn Action> {
 /// `request` run by `action`, as the answer to its `direct` command from
 /// another machine. `wait` is cleared: a machine-to-machine answer is
 /// awaited for seconds, not a turn, so the entrance's own daemon follows
-/// the session and waits itself (`Request::wait`).
+/// the session and waits itself (`Request::wait`). The entrance is read as
+/// the narrowest once, here, so the action never sees `Entrance::Unknown`
+/// and no reader of it can match a wide default for one.
 pub(crate) fn answer(action: Option<&dyn Action>, mut request: Request) -> HostAnswer {
     request.wait = false;
+    request.entrance = request.entrance.or_narrowest();
     match action {
         Some(a) => HostAnswer::Directed(Box::new(a.direct(request))),
         None => HostAnswer::refused(refusal::UNKNOWN_COMMAND, "this machine does not start work from a sentence yet. Upgrade gruntas on it"),
@@ -62,5 +65,17 @@ mod tests {
         r.wait = true;
         answer(Some(&action), r);
         assert!(!action.asked.lock().unwrap()[0].wait);
+    }
+
+    /// An entrance a newer machine added reaches the action as a chat: it
+    /// never sees `Unknown`.
+    #[test]
+    fn d13_the_action_never_sees_an_unknown_entrance() {
+        let action = FakeAction::every_kind();
+        for e in [Entrance::Unknown, Entrance::Chat, Entrance::Assistant, Entrance::Terminal, Entrance::Mcp] {
+            answer(Some(&action), Request::new("fix it", e));
+        }
+        let seen: Vec<Entrance> = action.asked.lock().unwrap().iter().map(|r| r.entrance).collect();
+        assert_eq!(seen, [Entrance::Chat, Entrance::Chat, Entrance::Assistant, Entrance::Terminal, Entrance::Mcp]);
     }
 }

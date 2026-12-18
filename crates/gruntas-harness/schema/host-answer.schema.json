@@ -1684,12 +1684,27 @@
       ]
     },
     "SessionState": {
-      "description": "Where a session a decision names stands.",
+      "description": "Where a session stands: in a decision (`SessionRef`), a held session\nand a pick-one's candidate.",
       "oneOf": [
         {
-          "description": "Running, or waiting on the person.",
+          "description": "Running a turn.",
           "type": "string",
           "const": "running"
+        },
+        {
+          "description": "Waiting on the person: a question held for them (D5, rule 6).",
+          "type": "string",
+          "const": "waiting"
+        },
+        {
+          "description": "Its turn done, taking a message (D9).",
+          "type": "string",
+          "const": "idle"
+        },
+        {
+          "description": "Ended: done, stopped, failed or crashed. Never named or routed to.",
+          "type": "string",
+          "const": "ended"
         },
         {
           "description": "Accepted, waiting on its machine for a free slot (D8): it may be\nstopped or undone as a running one is. The machine is named (D19).",
@@ -1702,7 +1717,7 @@
           "const": "cloning"
         },
         {
-          "description": "One a newer side added: shown as running.",
+          "description": "One a newer side added: shown as running, and never read as ended.",
           "type": "string",
           "const": "unknown"
         }
@@ -1803,6 +1818,13 @@
           "description": "On `sent`: a message or a stop. Always a message on `started`.",
           "$ref": "#/$defs/Act"
         },
+        "message": {
+          "description": "On `sent` as a message: the message's id, for the entrance's own use\n(`[Not that one]`'s `Undo::Message`), never shown.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "notice": {
           "description": "A catalog line said beside the decision (D18), not instead of it:\n`failure::queued` when `state` is queued.",
           "anyOf": [
@@ -1849,12 +1871,13 @@
       }
     },
     "AskKind": {
-      "description": "The kinds of question the action asks (D3, D5, D11): pinned, so every\nentrance renders and answers them alike, and an agent answers each with\na flag and is never blocked.\n\n| Kind | Asks | Choices (ids) | Terminal flag |\n|---|---|---|---|\n| `confirmStart` | Ask first's yes/no before a start (D3) | [`choice::YES`], [`choice::NO`], and from the fifth start [`choice::ALWAYS`] | `--yes` |\n| `project` | `Where?` (D5, rule 7) | a project's name each | `--project <name>` |\n| `session` | a pick-one of sessions (D7), and R-DIR-14's one-tap confirm of a named one | a session's id each | `--session <words>` |\n| `newOrReply` | `New work, or a reply to \"<title>\"?` (D5, rule 6) | [`choice::NEW`], [`choice::REPLY`] | `--new`, `--session <words>` |",
+      "description": "The kinds of question the action asks (D3, D5, D11): pinned, so every\nentrance renders and answers them alike, and an agent answers each with\na flag and is never blocked.\n\n| Kind | Asks | Choices (ids) | Terminal flag |\n|---|---|---|---|\n| `confirmStart` | Ask first's yes/no before a start (D3) | [`choice::YES`], [`choice::NO`], and from the fifth start [`choice::ALWAYS`] | `--yes` |\n| `project` | `Where?` (D5, rule 7) | a project's name each | `--project <name>` |\n| `session` | a pick-one of sessions (D7), and R-DIR-14's one-tap confirm of a named one | a session's id each; an answer may also be words (`--session <words>`), which routing names again (D7) | `--session <words>` |\n| `confirmStopAll` | `stop --all`'s yes/no, naming the count (D11) | [`choice::YES`], [`choice::NO`] | `--yes` |\n| `newOrReply` | `New work, or a reply to \"<title>\"?` (D5, rule 6) | [`choice::NEW`], [`choice::REPLY`] | `--session <words>` replies; U05 names the flag for new |",
       "oneOf": [
         {
           "type": "string",
           "enum": [
             "confirmStart",
+            "confirmStopAll",
             "project",
             "session",
             "newOrReply"
@@ -1985,6 +2008,19 @@
             }
           },
           "$ref": "#/$defs/Refusal",
+          "required": [
+            "decision"
+          ]
+        },
+        {
+          "description": "Nothing was done: the rules placed nothing, and the sentence is not\na request for work they would ask `Where?` about (\"thanks\", \"what's\non today?\"). Only for a chat: Telegram hands it to the assistant\n(D5) and says so. A terminal or an agent is asked instead.",
+          "type": "object",
+          "properties": {
+            "decision": {
+              "type": "string",
+              "const": "unplaced"
+            }
+          },
           "required": [
             "decision"
           ]

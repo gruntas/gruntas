@@ -49,9 +49,11 @@ fn t3b_follow_up_on_running_work() {
 /// T3c: "fix it" asks.
 ///
 /// 1. With no focus, send "fix it".
-/// 2. Pass: `asked` (`project`, "Where?"), recent work first; nothing
-///    started or sent. Answering with a project then asks `confirmStart`
-///    (Ask first) with the first answer kept: nothing is asked twice.
+/// 2. Pass: `asked` (`project`, "Where?"), recent work first, on the
+///    terminal and on Telegram alike; never `unplaced` (that is only for a
+///    chat's sentence that is no request for work); nothing started or
+///    sent. Answering with a project then asks `confirmStart` (Ask first)
+///    with the first answer kept: nothing is asked twice.
 #[test]
 #[ignore = "U11 un-pends: the acceptance script, T3c"]
 fn t3c_fix_it_asks() {
@@ -60,7 +62,8 @@ fn t3c_fix_it_asks() {
 
 /// T4a: stop one of the two checkouts.
 ///
-/// 1. Send "stop the checkout one".
+/// 1. Send "stop the checkout one" (the terminal: `gruntas sessions stop
+///    the checkout one`, intent stop).
 /// 2. Pass: `asked` (`session`), a pick-one of exactly the two "Checkout
 ///    totals are off" sessions, told apart by project and age, no ids.
 /// 3. Pick the one in `shop-api`.
@@ -100,13 +103,21 @@ fn t4c_stop_everything() {
 ///
 /// 1. Force the router to start "fix the cart badge" in `shop-api` when
 ///    the person meant `shop` (a routing table that sends it there).
-/// 2. Undo: `[Wrong place]` on Telegram; at the terminal, `gruntas
-///    sessions stop` with no name (the focus), then the sentence again.
+/// 2. Undo: `[Wrong place]` on Telegram, sent as the same sentence with
+///    `not: { session, undo: start }`; at the terminal, `gruntas sessions
+///    stop` with no name (intent stop, the focus), then the sentence again.
 /// 3. Pass: the wrong session is stopped (worktree and branch kept); the
 ///    same sentence comes back as `asked` (`project`) with `shop-api`
 ///    excluded, never acted on again without a question; picking `shop`
-///    starts it there. Likewise `[Not that one]` after a forced wrong
-///    message withdraws it if unread and asks with that session excluded.
+///    (the resend keeps `not` and adds the answer) starts it there, once:
+///    no second undo, no loop.
+/// 4. Likewise a forced wrong message ("tell the checkout one to use
+///    cents" sent to the `shop` checkout): `[Not that one]` sends
+///    `not: { session, undo: message { message } }` with the id its `sent`
+///    carried; that one message is withdrawn if unread (no other message,
+///    and the session itself, untouched), and the sentence is asked again
+///    with that session excluded. A session only messaged is never
+///    stopped.
 #[test]
 #[ignore = "U11 un-pends: the acceptance script, T-undo"]
 fn t_undo_a_forced_wrong_route() {

@@ -1550,7 +1550,7 @@ mod tests {
     fn b13_a_name_in_a_command_is_one_shell_word() {
         use gruntas_client::shell::quoted as shell_quoted;
         assert_eq!(shell_quoted("studio"), "'studio'");
-        assert_eq!(shell_quoted("x'; id; '"), r"'x'\''; id; '\'''");
+        assert_eq!(shell_quoted("x'; id; '"), r"'x'\''; id; '\'");
         assert_eq!(shell_quoted("$(id)"), "'$(id)'");
     }
 

@@ -1240,7 +1240,7 @@
       ]
     },
     "Answer": {
-      "description": "The person's answer to one of a decision's questions (`Decision::Asked`):\nits kind, and the `id` of the choice picked, or what they wrote when it\noffered none.",
+      "description": "The person's answer to one of a decision's questions (`Decision::Asked`):\nits kind, and the `id` of the choice picked, or what they wrote when it\noffered none. A `session` answer is a session's id (a button) or words\n(`--session <words>`); routing takes both, and holds either to the held\nsessions, never trusting it as offered.",
       "type": "object",
       "properties": {
         "kind": {
@@ -1256,12 +1256,13 @@
       ]
     },
     "AskKind": {
-      "description": "The kinds of question the action asks (D3, D5, D11): pinned, so every\nentrance renders and answers them alike, and an agent answers each with\na flag and is never blocked.\n\n| Kind | Asks | Choices (ids) | Terminal flag |\n|---|---|---|---|\n| `confirmStart` | Ask first's yes/no before a start (D3) | [`choice::YES`], [`choice::NO`], and from the fifth start [`choice::ALWAYS`] | `--yes` |\n| `project` | `Where?` (D5, rule 7) | a project's name each | `--project <name>` |\n| `session` | a pick-one of sessions (D7), and R-DIR-14's one-tap confirm of a named one | a session's id each | `--session <words>` |\n| `newOrReply` | `New work, or a reply to \"<title>\"?` (D5, rule 6) | [`choice::NEW`], [`choice::REPLY`] | `--new`, `--session <words>` |",
+      "description": "The kinds of question the action asks (D3, D5, D11): pinned, so every\nentrance renders and answers them alike, and an agent answers each with\na flag and is never blocked.\n\n| Kind | Asks | Choices (ids) | Terminal flag |\n|---|---|---|---|\n| `confirmStart` | Ask first's yes/no before a start (D3) | [`choice::YES`], [`choice::NO`], and from the fifth start [`choice::ALWAYS`] | `--yes` |\n| `project` | `Where?` (D5, rule 7) | a project's name each | `--project <name>` |\n| `session` | a pick-one of sessions (D7), and R-DIR-14's one-tap confirm of a named one | a session's id each; an answer may also be words (`--session <words>`), which routing names again (D7) | `--session <words>` |\n| `confirmStopAll` | `stop --all`'s yes/no, naming the count (D11) | [`choice::YES`], [`choice::NO`] | `--yes` |\n| `newOrReply` | `New work, or a reply to \"<title>\"?` (D5, rule 6) | [`choice::NEW`], [`choice::REPLY`] | `--session <words>` replies; U05 names the flag for new |",
       "oneOf": [
         {
           "type": "string",
           "enum": [
             "confirmStart",
+            "confirmStopAll",
             "project",
             "session",
             "newOrReply"
@@ -1275,22 +1276,74 @@
       ]
     },
     "Not": {
-      "description": "An undo (D12): `[Wrong place]` after a start, `[Not that one]` after a\nmessage. The action stops `session` when this sentence started it, or\nwithdraws the message when the session has not read it yet (a message\nalready read stays read), then routes the sentence again with `session`\nexcluded, and asks: it never acts again on an undo without a question.",
+      "description": "An undo (D12), naming what it undoes: `[Wrong place]` after a start\n(`undo: start`) stops `session`, its worktree and branch kept;\n`[Not that one]` after a message (`undo: message`) withdraws that one\nmessage, by the id its `sent` decision carried (`SessionRef::message`),\nwhen the session has not read it yet (a message already read stays\nread). Then the sentence is routed again with `session` excluded.\n\n**No loop.** The undo is done once, on the request that carries `not`\nand no answers. The entrance keeps `not` on each resend, so `session`\nstays excluded; the action asks only while no answer of the kind it\nwould ask is present, and acts on the answer once it is.",
       "type": "object",
       "properties": {
         "session": {
           "type": "string"
+        },
+        "undo": {
+          "$ref": "#/$defs/Undo"
         }
       },
       "required": [
-        "session"
+        "session",
+        "undo"
+      ]
+    },
+    "Undo": {
+      "description": "What an undo takes back.",
+      "oneOf": [
+        {
+          "description": "The start of `session`: stop it.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "start"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "The message `message` to it: withdraw it if unread.",
+          "type": "object",
+          "properties": {
+            "message": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "message"
+            }
+          },
+          "required": [
+            "kind",
+            "message"
+          ]
+        },
+        {
+          "description": "One a newer side added: refused as needing an update.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "unknown"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        }
       ]
     },
     "Origin2": {
       "description": "Who sent the sentence, for what goes back to them: outcomes to where\nthe work was asked (D14, R-DIR-13), the focus kept per caller (D5, rule\n4), and the start policy's \"a chat-started session starts no further\nwork\" (D13). Copied into the `HeldSession` a start makes and into each\n`PolicyAsk`. Asserted by the sending device, as `entrance` is: never a\nreason to widen anything.",
       "oneOf": [
         {
-          "description": "An agent, from inside the session `session` (the MCP caller).",
+          "description": "Any request made from inside the session `session`: an agent's MCP\ncall, or `gruntas sessions new` run in that session's own shell\n(the terminal entrance sets it when it runs inside a held session).\n\n**A session started from a chat starts no further work (D13).** It\nis enforced twice: the daemon holding `session` refuses the request\nbefore any `direct` leaves it (its own entrance reaches it first);\nand a start policy asked about an `Origin::Session` it does not hold\nrefuses unless the request came from its own daemon\n(`PolicyAsk::from_here`), so a start placed on another machine is\nnever judged as an ordinary agent's.",
           "type": "object",
           "properties": {
             "session": {
@@ -1326,6 +1379,80 @@
             "kind",
             "chat",
             "message"
+          ]
+        },
+        {
+          "description": "One a newer side added: refused as needing an update.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "unknown"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        }
+      ]
+    },
+    "Intent": {
+      "description": "What the entrance's command already settled, where it did (D5, D11):\nabsent, routing places the sentence by its rules alone.",
+      "oneOf": [
+        {
+          "description": "New work, whatever the words say: `gruntas sessions new` (D5, rule\n4), MCP's `gruntas_start`. Never a message or a stop.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "new"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "A stop: of the session the sentence names, or with an empty\nsentence the focus (`gruntas sessions stop`, D12).",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "stop"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "`stop --all` (D11): the sentence is empty or ignored.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "stopAll"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "The sentence as a message to the session `to` names, by its words\nor id (`gruntas sessions message <words> \"<text>\"`).",
+          "type": "object",
+          "properties": {
+            "to": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "message"
+            }
+          },
+          "required": [
+            "kind",
+            "to"
           ]
         },
         {
@@ -1422,6 +1549,24 @@
               "type": "null"
             }
           ]
+        },
+        "intent": {
+          "description": "What the entrance's command settled: new work, a stop, a message to\na named session. Absent: route freely.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Intent"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "needs": {
+          "description": "Must-understand: the fields (by their wire names) a host that does\nnot know them must refuse rather than ignore. One outside\n[`KNOWN_FIELDS`] is refused as needing an update.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       },
       "required": [
