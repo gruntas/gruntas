@@ -148,12 +148,16 @@ fn unknown_state() -> SessionState {
 pub trait HeldSessions: Send + Sync {
     /// The one held as `session`.
     fn get(&self, session: &str) -> Option<HeldSession>;
-    /// Every one held, oldest first, ended ones included until removed:
-    /// naming and routing skip `SessionState::Ended`.
+    /// Every one held, oldest first, stopped ones included until removed:
+    /// naming and routing skip `SessionState::Ended`; the focus and rule 6
+    /// skip `Failed` too.
     fn list(&self) -> Vec<HeldSession>;
     /// Hold `held`, in place of one held under its id.
     fn put(&self, held: HeldSession);
-    /// Hold `session` no longer: once its outcome is reported (U09).
+    /// Hold `session` no longer. Never at Done (a reply to Done continues
+    /// it, D14), nor while it failed or crashed (attach picks it up). Only
+    /// once it is stopped (`Ended`) and its outcome reported (U09), or when
+    /// its worktree is removed.
     fn remove(&self, session: &str);
 }
 
@@ -181,6 +185,11 @@ pub enum Route {
     /// Stop every session gruntas started (D11, `stop --all`), leaving the
     /// person's own running.
     StopAll,
+    /// Withdraw the message `message` from session `session` (`[Not that
+    /// one]`, D12), when the session has not read it: that one message,
+    /// no other, and the session itself untouched. Answered `sent` with
+    /// act `withdraw`. Withdrawn already or read: nothing is done.
+    Withdraw { session: String, message: String },
 }
 
 /// What routing answers: a route, a question instead of a guess, or, for
@@ -191,8 +200,10 @@ pub enum Routed {
     Ask(Asked),
     /// The rules place nothing and the sentence is no request for work
     /// they would ask `Where?` about: on Telegram, the assistant's
-    /// (`Decision::Unplaced`). Never for a terminal or an agent, which are
-    /// asked; never for work with no project ("fix it" asks `Where?`, T3c).
+    /// (`Decision::Unplaced`). For `Entrance::Chat` only: a terminal, an
+    /// agent and the assistant itself (whose start tool would be handed its
+    /// own sentence back) are asked; never for work with no project ("fix
+    /// it" asks `Where?`, T3c).
     Unplaced,
 }
 
@@ -203,9 +214,21 @@ pub enum Routed {
 /// stop (of the focus when the sentence is empty), `stopAll` a stop of
 /// all, `message` a message to the session `to` names. A request with
 /// `not` is never routed to that session, and asks until it carries an
-/// answer of the kind it would ask (D12).
+/// answer of the kind it would ask (D12). A `confirmStart` answer of
+/// `choice::ELSEWHERE` asks `project`, ignoring the project it inferred.
+///
+/// **The focus** (D5, rule 4: the work named or acted on in the last 15
+/// minutes, per entrance and origin) learns of what was done through
+/// [`Router::acted`]: the action calls it with every decision it returns,
+/// so a session just started, messaged or stopped is the focus at once
+/// (T3b's follow-up, the terminal's bare `stop`).
 pub trait Router: Send + Sync {
     fn route(&self, request: &Request) -> Routed;
+    /// The action did `decision` on `request`: a start, message or stop
+    /// makes its session the focus of the request's entrance and origin.
+    fn acted(&self, request: &Request, decision: &Decision) {
+        let _ = (request, decision);
+    }
 }
 
 /// A session a pick-one offers: its id, never shown, and what tells it
@@ -241,8 +264,17 @@ pub trait Namer: Send + Sync {
 
 /// Starting (U03): carries a route out for a request: a start on a machine
 /// with room (or queued, or cloning: `Decision::Started` with its state),
-/// a message or stop to a running session, or the stop of all. Asks the
-/// `StartPolicy` first, and answers a refusal from the catalog.
+/// a message, stop or withdrawal to a session, or the stop of all. Asks
+/// the `StartPolicy` first, with `from_here = !request.remote`, and
+/// answers a refusal from the catalog.
+///
+/// - A `sent` decision for a message always carries
+///   `SessionRef::message`, the message's id, minted here: `[Not that
+///   one]` hands it back (`Undo::Message`, `Route::Withdraw`).
+/// - Stopping a session already stopped, and withdrawing a message
+///   already withdrawn or read, do nothing: an undo is idempotent.
+/// - A `Continue` act this side does not know, or `withdraw` (which is
+///   `Route::Withdraw`'s), is refused, never sent as a message.
 pub trait Starter: Send + Sync {
     fn start(&self, request: &Request, route: &Route) -> Decision;
 }
@@ -267,12 +299,11 @@ pub struct PolicyAsk {
     pub harness: Harness,
     /// The session a turn is of; none for a start.
     pub session: Option<String>,
-    /// Who sent the sentence (`Request::origin`): a start from inside a
-    /// chat-started session is refused (D13), and so is one from inside a
-    /// session this machine does not hold, unless `from_here`.
+    /// Who sent the sentence (`Request::origin`).
     pub origin: Option<Origin>,
     /// The request came from this machine's own daemon (its own terminal,
-    /// MCP tool or chat routing), not from another machine's `direct`.
+    /// MCP tool or chat routing), not from another machine's `direct`:
+    /// `!Request::remote`, which no sender can set.
     pub from_here: bool,
 }
 
@@ -290,11 +321,27 @@ pub enum PolicyAnswer {
 /// It reads `entrance` and `started_by` through `or_narrowest`, and holds
 /// a start to D13's chat limits (opt-in, the daily cap, the chat profile,
 /// an OS sandbox) when `started_by` is a chat, which includes an MCP
-/// request with no origin (`Request::started_by`). It refuses a start
-/// whose origin is a session started from a chat, whatever the entrance
-/// (an agent's MCP call, or `gruntas sessions new` in that session's
-/// shell), and a start whose origin is a session it does not hold unless
-/// `from_here`.
+/// request not from inside a session (`Request::started_by`).
+///
+/// **A chat-started session starts no further work (D13)**, in two
+/// layers:
+///
+/// 1. **The daemon holding the origin session** refuses first, before any
+///    `direct` leaves it: a request whose `Origin::Session` it holds as
+///    started from a chat is refused, whatever the entrance (an agent's
+///    MCP call, or `gruntas sessions new` in that session's shell). Every
+///    such request reaches that daemon first, through its own entrances.
+/// 2. **Here**, with `from_here` true: an origin session this machine
+///    holds as chat-started is refused; one it does not hold has been
+///    vouched for by no one (stale or made up), and the start is held to
+///    a chat's limits.
+///
+/// With `from_here` false (another machine's `direct`, a start the Placer
+/// put here, D8, R-DIR-13), this machine does not refuse merely because it
+/// does not hold the origin session, which it never will: it trusts the
+/// sending daemon's vouching, carried as `started_by`, and layer 1 there.
+/// The residual, for canon beside D13's: an enrolled, non-browser device
+/// is trusted to stamp `entrance` and `origin` honestly.
 pub trait StartPolicy: Send + Sync {
     fn may(&self, ask: &PolicyAsk) -> PolicyAnswer;
 }
@@ -320,7 +367,8 @@ pub trait QuestionHold: Send + Sync {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum End {
-    /// It finished its work.
+    /// A turn finished: reported each time one does, the session left
+    /// `Idle` and still held (a reply to Done continues it, D14).
     Done,
     /// It was stopped: by the person, `stop --all`, or an undo (D11, D12).
     Stopped,

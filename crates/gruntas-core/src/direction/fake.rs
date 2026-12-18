@@ -75,6 +75,11 @@ pub fn stopped() -> Decision {
     Decision::Sent(SessionRef { act: Act::Stop, ..session_ref() })
 }
 
+/// `[Not that one]`: the message `sent` carried, withdrawn.
+pub fn withdrawn() -> Decision {
+    Decision::Sent(SessionRef { act: Act::Withdraw, message: Some(MESSAGE.into()), ..session_ref() })
+}
+
 /// `stop --all`: one stopped, two of the person's own left running.
 pub fn stopped_all() -> Decision {
     Decision::StoppedAll(StoppedAll { stopped: vec![session_ref()], left_running: 2 })
@@ -119,7 +124,7 @@ pub fn refused(f: Failure) -> Decision {
 /// The action, serving fixed decisions. Built with `returning`, it answers
 /// that one decision. Built with `every_kind`, the sentence's last word
 /// picks: `sent`, `stopped`, `all`, `asked`, `confirm`, `pick`, `queued`,
-/// `refused` (`Failure::NoClone`), `unplaced`, else `started`.
+/// `refused` (`Failure::NoClone`), `unplaced`, `withdrawn`, else `started`.
 pub struct FakeAction {
     fixed: Option<Decision>,
     /// Every request it was sent, in order.
@@ -148,6 +153,7 @@ impl Action for FakeAction {
             Some("queued") => queued(),
             Some("refused") => refused(Failure::NoClone),
             Some("unplaced") => unplaced(),
+            Some("withdrawn") => withdrawn(),
             _ => started(),
         });
         self.asked.lock().unwrap().push(request);
@@ -155,15 +161,17 @@ impl Action for FakeAction {
     }
 }
 
-/// Routing, answering `routed` to every request.
+/// Routing, answering `routed` to every request, and keeping each
+/// decision it is told of (`acted`).
 pub struct FakeRouter {
     pub routed: Routed,
     pub asked: Mutex<Vec<Request>>,
+    pub acted: Mutex<Vec<(Request, Decision)>>,
 }
 
 impl FakeRouter {
     pub fn new(routed: Routed) -> FakeRouter {
-        FakeRouter { routed, asked: Mutex::new(Vec::new()) }
+        FakeRouter { routed, asked: Mutex::new(Vec::new()), acted: Mutex::new(Vec::new()) }
     }
 
     /// A new session in `project`, titled `title`.
@@ -176,6 +184,10 @@ impl Router for FakeRouter {
     fn route(&self, request: &Request) -> Routed {
         self.asked.lock().unwrap().push(request.clone());
         self.routed.clone()
+    }
+
+    fn acted(&self, request: &Request, decision: &Decision) {
+        self.acted.lock().unwrap().push((request.clone(), decision.clone()));
     }
 }
 
@@ -394,7 +406,7 @@ mod tests {
         let kinds: Vec<&str> = ["fix the login test", "carry on sent", "stop it stopped", "stop all", "which one asked", "no clone refused", "busy queued", "thanks unplaced"].iter().map(|s| a.direct(Request::new(*s, Entrance::Terminal)).kind()).collect();
         assert_eq!(kinds, ["started", "sent", "sent", "stoppedAll", "asked", "refused", "started", "unplaced"]);
         assert_eq!(a.asked.lock().unwrap().len(), 8);
-        for d in [started(), queued(), sent(), stopped(), stopped_all(), asked(), confirm(), pick_session(), refused(Failure::AtCap), unplaced()] {
+        for d in [started(), queued(), sent(), stopped(), stopped_all(), asked(), confirm(), pick_session(), refused(Failure::AtCap), unplaced(), withdrawn()] {
             assert_eq!(FakeAction::returning(d.clone()).direct(Request::new("anything", Entrance::Chat)), d);
         }
     }
@@ -406,6 +418,8 @@ mod tests {
         let r = FakeRouter::start("gruntas", "Fix the login test");
         assert!(matches!(r.route(&Request::new("fix the login test in gruntas", Entrance::Mcp)), Routed::Route(Route::Start { .. })));
         assert_eq!(r.asked.lock().unwrap().len(), 1);
+        r.acted(&Request::new("fix the login test in gruntas", Entrance::Mcp), &started());
+        assert_eq!(r.acted.lock().unwrap()[0].1, started(), "the focus hears of the start");
 
         let n = FakeNamer::new(Named::PickOne(vec![Candidate { session: "s1".into(), title: "Fix the login test".into(), project: "gruntas".into(), age_secs: 60, state: SessionState::Waiting }]));
         assert!(matches!(n.name("the login one"), Named::PickOne(c) if c.len() == 1));

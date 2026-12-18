@@ -68,6 +68,7 @@ fn full_request() -> Request {
         origin: Some(Origin::Chat { chat: "telegram".into(), message: 4242 }),
         intent: Some(Intent::Message { to: "the login one".into() }),
         needs: vec!["not".into(), "intent".into()],
+        remote: false,
     }
 }
 
@@ -94,7 +95,7 @@ fn all_requests() -> Vec<Request> {
 }
 
 fn decisions() -> Vec<Decision> {
-    vec![fake::started(), fake::queued(), fake::sent(), fake::stopped(), fake::stopped_all(), fake::asked(), fake::confirm(), fake::pick_session(), fake::refused(Failure::NoClone), fake::unplaced(), Decision::Unknown]
+    vec![fake::started(), fake::queued(), fake::sent(), fake::stopped(), fake::stopped_all(), fake::asked(), fake::confirm(), fake::pick_session(), fake::refused(Failure::NoClone), fake::unplaced(), fake::withdrawn(), Decision::Unknown]
 }
 
 /// The hook shapes that cross a process or a machine: routes, an outcome
@@ -107,6 +108,7 @@ fn hooks() -> serde_json::Value {
             Route::Continue { session: SESSION.into(), act: Act::Message },
             Route::Continue { session: SESSION.into(), act: Act::Stop },
             Route::StopAll,
+            Route::Withdraw { session: SESSION.into(), message: fake::MESSAGE.into() },
         ],
         "outcomes": [
             Outcome { ended: ended.clone(), pr: Pr::Opened { url: "https://github.com/gruntas/gruntas/pull/1".into() } },
@@ -231,6 +233,7 @@ fn d1_a_request_this_side_cannot_read_needs_an_update() {
     assert!(host_command::admit(serde_json::json!({"type": "direct", "sentence": "go", "entrance": "watch"}), &from, None).is_ok());
     // A field this side knows, named in needs, is fine.
     assert!(host_command::admit(serde_json::json!({"type": "direct", "sentence": "go", "entrance": "chat", "needs": ["not", "intent"]}), &from, None).is_ok());
+    assert!(host_command::admit(serde_json::json!({"type": "direct", "sentence": "go", "entrance": "chat", "needs": ["sentence", "entrance"]}), &from, None).is_ok());
 }
 
 /// D13: an agent's start that says no session it came from is held to a
@@ -241,6 +244,11 @@ fn d13_an_mcp_start_with_no_origin_is_held_as_a_chat() {
     assert_eq!(r.started_by(), StartedBy::Chat);
     r.origin = Some(Origin::Session { session: SESSION.into() });
     assert_eq!(r.started_by(), StartedBy::Agent);
+    // A chat origin vouches for no agent.
+    r.origin = Some(Origin::Chat { chat: "telegram".into(), message: 1 });
+    assert_eq!(r.started_by(), StartedBy::Chat);
+    // The entrance alone says agent; policy reads the request's.
+    assert_eq!(Entrance::Mcp.started_by(), StartedBy::Agent);
     assert_eq!(Request::new("fix it", Entrance::Terminal).started_by(), StartedBy::Terminal);
     assert_eq!(Request::new("fix it", Entrance::Unknown).started_by(), StartedBy::Chat);
 }
@@ -277,7 +285,9 @@ fn d1_a_request_is_held_to_its_shape() {
         serde_json::json!({"type": "direct", "sentence": "go", "entrance": "chat", "not": {"session": SESSION, "undo": {"kind": "message", "message": ""}}}),
         serde_json::json!({"type": "direct", "sentence": "go", "entrance": "chat", "intent": {"kind": "message", "to": " "}}),
         serde_json::json!({"type": "direct", "sentence": " ", "entrance": "chat", "intent": {"kind": "new"}}),
-        // Go ahead is set only at a terminal (D3).
+        // Go ahead is set only by a person at a terminal (D3): not from
+        // inside a session either.
+        serde_json::json!({"type": "direct", "sentence": "go", "entrance": "terminal", "origin": {"kind": "session", "session": SESSION}, "answers": [{"kind": "confirmStart", "choice": "always"}]}),
         serde_json::json!({"type": "direct", "sentence": "go", "entrance": "mcp", "answers": [{"kind": "confirmStart", "choice": "always"}]}),
         serde_json::json!({"type": "direct", "sentence": "go", "entrance": "chat", "answers": [{"kind": "confirmStart", "choice": "always"}]}),
         serde_json::json!({"type": "direct", "sentence": "go", "entrance": "assistant", "answers": [{"kind": "confirmStart", "choice": "always"}]}),

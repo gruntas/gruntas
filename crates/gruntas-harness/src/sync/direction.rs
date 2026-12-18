@@ -22,10 +22,13 @@ pub(crate) fn installed() -> Option<&'static dyn Action> {
 /// awaited for seconds, not a turn, so the entrance's own daemon follows
 /// the session and waits itself (`Request::wait`). The entrance is read as
 /// the narrowest once, here, so the action never sees `Entrance::Unknown`
-/// and no reader of it can match a wide default for one.
+/// and no reader of it can match a wide default for one. It is marked
+/// `remote`, which the wire cannot carry, so the start policy judges it
+/// as another machine's (`PolicyAsk::from_here` false).
 pub(crate) fn answer(action: Option<&dyn Action>, mut request: Request) -> HostAnswer {
     request.wait = false;
     request.entrance = request.entrance.or_narrowest();
+    request.remote = true;
     match action {
         Some(a) => HostAnswer::Directed(Box::new(a.direct(request))),
         None => HostAnswer::refused(refusal::UNKNOWN_COMMAND, "this machine does not start work from a sentence yet. Upgrade gruntas on it"),
@@ -77,5 +80,18 @@ mod tests {
         }
         let seen: Vec<Entrance> = action.asked.lock().unwrap().iter().map(|r| r.entrance).collect();
         assert_eq!(seen, [Entrance::Chat, Entrance::Chat, Entrance::Assistant, Entrance::Terminal, Entrance::Mcp]);
+        assert!(action.asked.lock().unwrap().iter().all(|r| r.remote), "every one is another machine's");
+    }
+
+    /// No sender can say a request is this machine's own: `remote` is not
+    /// on the wire, and the entry marks every request it answers.
+    #[test]
+    fn d13_a_sender_cannot_claim_a_request_is_local() {
+        let claimed: Request = serde_json::from_value(serde_json::json!({"sentence": "fix it", "entrance": "mcp", "remote": false, "fromHere": true})).unwrap();
+        assert!(!claimed.remote, "read from the wire, not yet marked");
+        assert!(serde_json::to_value(&Request { remote: true, ..Request::new("x", Entrance::Mcp) }).unwrap().get("remote").is_none(), "never sent");
+        let action = FakeAction::every_kind();
+        answer(Some(&action), claimed);
+        assert!(action.asked.lock().unwrap()[0].remote);
     }
 }

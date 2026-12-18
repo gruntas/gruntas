@@ -39,7 +39,8 @@ fn t3a_start_a_chore_naming_a_project() {
 /// 1. Within 15 minutes of T3a, send "also bump tokio" (no project).
 /// 2. Pass: `sent` (a message) to the T3a session, by the focus (D5, rule
 ///    4); no new session; on Telegram, a reply to T3a's message does the
-///    same by rule 1.
+///    same by rule 1. The focus learned of T3a's start through
+///    `Router::acted`, which the action calls with every decision.
 #[test]
 #[ignore = "U11 un-pends: the acceptance script, T3b"]
 fn t3b_follow_up_on_running_work() {
@@ -110,14 +111,18 @@ fn t4c_stop_everything() {
 ///    same sentence comes back as `asked` (`project`) with `shop-api`
 ///    excluded, never acted on again without a question; picking `shop`
 ///    (the resend keeps `not` and adds the answer) starts it there, once:
-///    no second undo, no loop.
+///    no second undo, no loop. The undo request carries the sentence,
+///    `not`, and only answers to questions asked after the undo: an earlier
+///    project answer (`shop-api`) is dropped, never acted on. Pressing
+///    `[Wrong place]` twice stops nothing more (the undo is idempotent).
 /// 4. Likewise a forced wrong message ("tell the checkout one to use
 ///    cents" sent to the `shop` checkout): `[Not that one]` sends
 ///    `not: { session, undo: message { message } }` with the id its `sent`
-///    carried; that one message is withdrawn if unread (no other message,
-///    and the session itself, untouched), and the sentence is asked again
-///    with that session excluded. A session only messaged is never
-///    stopped.
+///    carried; that one message is withdrawn if unread (`Route::Withdraw`,
+///    act `withdraw`; no other message, and the session itself, untouched),
+///    and the sentence is asked again with that session excluded. A second
+///    `[Not that one]` withdraws nothing more. A session only messaged is
+///    never stopped.
 #[test]
 #[ignore = "U11 un-pends: the acceptance script, T-undo"]
 fn t_undo_a_forced_wrong_route() {

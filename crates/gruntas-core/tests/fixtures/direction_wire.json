@@ -217,6 +217,16 @@
       "decision": "unplaced"
     },
     {
+      "decision": "sent",
+      "session": "0190f3c2-0000-7000-8000-00000000d101",
+      "title": "Fix the login test",
+      "project": "gruntas",
+      "harness": "claude",
+      "machine": "studio",
+      "act": "withdraw",
+      "message": "m-0001"
+    },
+    {
       "decision": "unknown"
     }
   ],
@@ -314,6 +324,11 @@
       },
       {
         "to": "stopAll"
+      },
+      {
+        "to": "withdraw",
+        "session": "0190f3c2-0000-7000-8000-00000000d101",
+        "message": "m-0001"
       }
     ],
     "outcomes": [

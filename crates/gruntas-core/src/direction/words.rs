@@ -42,9 +42,11 @@ pub fn is_stop_word(word: &str) -> bool {
 }
 
 /// Whether `c` is part of a word: a letter, a digit, or `-`, `_`, `.` and
-/// `'` (`auth-flow`, `serde_json`, `1.0.140`, `gruntas.dev`, `don't`).
+/// `'` (`auth-flow`, `serde_json`, `1.0.140`, `gruntas.dev`, `don't`), or a
+/// joiner (U+200C, U+200D), which a title keeps only inside a word
+/// ([`clean`]), so a title and its words agree.
 pub fn in_word(c: char) -> bool {
-    c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | '\'')
+    c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | '\'') || JOINERS.contains(&c)
 }
 
 /// The words of `sentence` that name something, lower case, in order: split
@@ -55,7 +57,7 @@ pub fn in_word(c: char) -> bool {
 pub fn content_words(sentence: &str) -> Vec<String> {
     sentence
         .split(|c: char| !in_word(c))
-        .map(|w| w.trim_matches(|c: char| matches!(c, '-' | '_' | '.' | '\'')).to_lowercase())
+        .map(|w| w.trim_matches(|c: char| matches!(c, '-' | '_' | '.' | '\'') || JOINERS.contains(&c)).to_lowercase())
         .filter(|w| !w.is_empty() && !is_stop_word(w) && !is_session_word(w))
         .collect()
 }
@@ -69,9 +71,11 @@ pub fn content_words(sentence: &str) -> Vec<String> {
 ///    between letters or digits) removes nothing.
 /// 2. Control and format characters (ESC, bidirectional overrides,
 ///    zero-width) go as `lists::clean` drops them, save U+200C and U+200D
-///    between two letters or emoji, which are part of a word (Persian,
-///    Indic scripts) or of one emoji (a family): no word is changed.
-///    Whitespace runs are one space.
+///    between two non-ASCII letters or emoji, which are part of a word
+///    (Persian, Indic scripts) or of one emoji (a family): no word is
+///    changed. Between ASCII letters a joiner goes (`check‌out` is
+///    `checkout`), so no title looks like another's yet names apart.
+///    Whitespace runs are one space ([`clean`]).
 /// 3. Where the range was removed the two sides are joined, with no space
 ///    before `,` `.` `;` `:` `!` `?` `)`. The debris of the removal goes:
 ///    an emptied `()` or `[]`, and a separator doubled across the join
@@ -86,17 +90,23 @@ pub fn content_words(sentence: &str) -> Vec<String> {
 ///    splitting a combining mark from its letter or an emoji sequence;
 ///    the separators the cut leaves at the end (`,` `;` `:` `-` `(`) go
 ///    with it. When the whole words that fit leave no letter or digit
-///    (`- ` before a long word), it is the first 40 characters instead.
+///    (`- ` before a long word), it is the first 40 characters instead;
+///    when those are all separators too (a pasted `-----` rule), the title
+///    starts at the sentence's first letter or digit.
 ///
 /// When the removal leaves nothing with a letter or digit in it ("in
 /// gruntas!"), the untouched sentence is the title. The title is empty
 /// only when the sentence has nothing printable, which `Request::unfit`
 /// refuses.
 pub fn title(sentence: &str, project_span: Option<std::ops::Range<usize>>) -> String {
-    let whole = || one_line(&clean(sentence));
-    let less = project_span.filter(|r| removable(sentence, r)).map(|r| joined(one_line(&clean(&sentence[..r.start])), one_line(&clean(&sentence[r.end..]))));
+    let whole = || clean(sentence);
+    let less = project_span.filter(|r| removable(sentence, r)).map(|r| joined(clean(&sentence[..r.start]), clean(&sentence[r.end..])));
     let base = less.filter(|s| s.chars().any(char::is_alphanumeric)).unwrap_or_else(whole);
-    cut(&capitalised(&base), MAX_TITLE)
+    let t = cut(&capitalised(&base), MAX_TITLE);
+    match base.find(char::is_alphanumeric) {
+        Some(at) if !t.chars().any(char::is_alphanumeric) => cut(&capitalised(&base[at..]), MAX_TITLE),
+        _ => t,
+    }
 }
 
 /// `left` and `right`, the two sides of a removed range, joined: an
@@ -128,11 +138,12 @@ fn joined(mut left: String, mut right: String) -> String {
 /// The zero-width non-joiner and joiner.
 const JOINERS: [char; 2] = ['\u{200C}', '\u{200D}'];
 
-/// `s` as `lists::clean` cleans it, keeping a joiner between two letters
-/// or emoji.
-fn clean(s: &str) -> String {
+/// `s` on one line, as `lists::clean` cleans it, keeping a joiner only
+/// between two non-ASCII letters or emoji: the one cleaning of a title,
+/// and of a title anywhere it is echoed (`failure::crashed`).
+pub(crate) fn clean(s: &str) -> String {
     let refused = |c: char| c.is_control() || crate::device_chain::refused_in_name(c);
-    let joinable = |c: char| !c.is_whitespace() && !refused(c) && (c.is_alphanumeric() || !c.is_ascii());
+    let joinable = |c: char| !c.is_ascii() && !c.is_whitespace() && !refused(c);
     let chars: Vec<char> = s.chars().collect();
     let mut out = String::with_capacity(s.len());
     for (i, &c) in chars.iter().enumerate() {
@@ -146,7 +157,7 @@ fn clean(s: &str) -> String {
             out.push(c);
         }
     }
-    out.trim().to_string()
+    one_line(&out)
 }
 
 /// What a title glues to the word before it, with no space.
@@ -227,7 +238,11 @@ fn cut(s: &str, most: usize) -> String {
     while n > 1 && (attaches(chars[n]) || JOINERS.contains(&chars[n]) || JOINERS.contains(&chars[n - 1])) {
         n -= 1;
     }
-    tidy(&chars[..n].iter().collect::<String>())
+    let first: String = chars[..n].iter().collect();
+    match tidy(&first) {
+        t if t.is_empty() => first.trim_end().to_string(),
+        t => t,
+    }
 }
 
 #[cfg(test)]
@@ -334,8 +349,13 @@ mod tests {
         assert_eq!(title("می\u{200c}خواهم fix", None), "می\u{200c}خواهم fix");
         let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
         assert_eq!(title(&format!("{family} fix the avatar"), None), format!("{family} fix the avatar"));
-        // Anywhere else it goes.
+        // Anywhere else it goes, between ASCII letters too: no look-alike.
         assert_eq!(title("\u{200d}fix \u{200c} it\u{200d}", None), "Fix it");
+        assert_eq!(title("check\u{200c}out totals", None), "Checkout totals");
+        assert_eq!(content_words(&title("check\u{200c}out totals", None)), ["checkout", "totals"]);
+        // A kept joiner is inside a word for naming too: the title's word
+        // is one word, as typed.
+        assert_eq!(content_words("می\u{200c}خواهم"), ["می\u{200c}خواهم"]);
         assert_eq!(t("fix the bug\u{200d} in gruntas", "in gruntas"), "Fix the bug");
         let s = "\u{1b}]0;x\u{7} fix it in gruntas";
         let tt = t(s, "in gruntas");
@@ -373,6 +393,11 @@ mod tests {
         assert_eq!(title(&format!("- {long}"), None), format!("- {}", "a".repeat(38)));
         assert_eq!(title(&format!("( {long}"), None), format!("( {}", "a".repeat(38)));
         assert!(!title(&format!("-- , {long}"), None).is_empty());
+        // The first 40 characters all separators: from the first letter.
+        assert_eq!(title(&format!("{}fix", "- ".repeat(21)), None), "Fix");
+        assert_eq!(title(&format!("{} add the health check", "-".repeat(46)), None), "Add the health check");
+        // Nothing but separators: as typed, never empty.
+        assert_eq!(title(&"-".repeat(45), None), "-".repeat(40));
     }
 
     /// D7: one line, whatever was pasted.

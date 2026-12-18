@@ -166,7 +166,9 @@ pub fn assistant_asleep(machine: &str) -> Refusal {
 
 /// The session `title` crashed, its work kept.
 pub fn crashed(title: &str) -> Refusal {
-    let title = crate::lists::clean(title);
+    // Cleaned as the title was (`words::clean`), so the words it echoes
+    // are the title's own, joiners and all.
+    let title = super::words::clean(title);
     Refusal::new(Failure::Crashed, format!("{title} stopped. Its work is kept"), "Pick it up again", format!("gruntas sessions attach {}", operand(&title)))
 }
 
@@ -238,6 +240,12 @@ mod tests {
         assert_eq!(crashed("fix\nit\u{1b}[2J").fix.command, "gruntas sessions attach 'fix it[2J'");
         assert_eq!(assistant_asleep("stu\ndio\u{202e}").fix.command, "gruntas machines wake 'stu dio'");
         assert_eq!(crashed("fix\nit").line, "fix it stopped. Its work is kept");
+        // The title's own cleaning: a joiner inside a Persian word stays, so
+        // `attach` names the session by the title's words.
+        let persian = "\u{645}\u{6cc}\u{200c}\u{62e}\u{648}\u{627}\u{647}\u{645} fix";
+        assert_eq!(crashed(persian).fix.command, format!("gruntas sessions attach '{persian}'"));
+        assert_eq!(crashed(&super::super::words::title(persian, None)).fix.command, format!("gruntas sessions attach '{persian}'"));
+        assert_eq!(crashed("check\u{200c}out").fix.command, "gruntas sessions attach 'checkout'");
         // A long sentence is not echoed: the fix stays one short line.
         let long = "x ".repeat(41);
         assert_eq!(at_cap(20, &long).fix.command, "gruntas sessions new");

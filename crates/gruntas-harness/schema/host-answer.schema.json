@@ -1697,12 +1697,17 @@
           "const": "waiting"
         },
         {
-          "description": "Its turn done, taking a message (D9).",
+          "description": "Its turn done, taking a message (D9): where a finished turn leaves\nit, its `SessionEnded { end: Done }` reported. Still held, and\nreached by a reply, by its words and by `attach`; a reply to Done\ncontinues it (D14).",
           "type": "string",
           "const": "idle"
         },
         {
-          "description": "Ended: done, stopped, failed or crashed. Never named or routed to.",
+          "description": "Failed or crashed, its work kept: still held, and reached by\n`attach` (the crash's own fix, `failure::crashed`) and by a reply,\nbut never picked by the focus or rule 6.",
+          "type": "string",
+          "const": "failed"
+        },
+        {
+          "description": "Stopped (D11, an undo, `stop --all`): the only state never named or\nrouted to. Its worktree and branch are kept.",
           "type": "string",
           "const": "ended"
         },
@@ -1735,6 +1740,11 @@
           "description": "It was stopped. Its worktree and branch are kept (D11).",
           "type": "string",
           "const": "stop"
+        },
+        {
+          "description": "The message `SessionRef::message` was withdrawn before the session\nread it (`[Not that one]`, D12); or it had been read, or withdrawn\nalready, and nothing was done.",
+          "type": "string",
+          "const": "withdraw"
         },
         {
           "description": "One a newer side added: the entrance says it was sent, and offers no\nundo.",
@@ -1871,7 +1881,7 @@
       }
     },
     "AskKind": {
-      "description": "The kinds of question the action asks (D3, D5, D11): pinned, so every\nentrance renders and answers them alike, and an agent answers each with\na flag and is never blocked.\n\n| Kind | Asks | Choices (ids) | Terminal flag |\n|---|---|---|---|\n| `confirmStart` | Ask first's yes/no before a start (D3) | [`choice::YES`], [`choice::NO`], and from the fifth start [`choice::ALWAYS`] | `--yes` |\n| `project` | `Where?` (D5, rule 7) | a project's name each | `--project <name>` |\n| `session` | a pick-one of sessions (D7), and R-DIR-14's one-tap confirm of a named one | a session's id each; an answer may also be words (`--session <words>`), which routing names again (D7) | `--session <words>` |\n| `confirmStopAll` | `stop --all`'s yes/no, naming the count (D11) | [`choice::YES`], [`choice::NO`] | `--yes` |\n| `newOrReply` | `New work, or a reply to \"<title>\"?` (D5, rule 6) | [`choice::NEW`], [`choice::REPLY`] | `--session <words>` replies; U05 names the flag for new |",
+      "description": "The kinds of question the action asks (D3, D5, D11): pinned, so every\nentrance renders and answers them alike, and an agent answers each with\na flag and is never blocked.\n\n| Kind | Asks | Choices (ids) | Terminal flag |\n|---|---|---|---|\n| `confirmStart` | Ask first's yes/no before a start (D3) | [`choice::YES`], [`choice::NO`], [`choice::ELSEWHERE`] (`[Somewhere else]`), and from the fifth start [`choice::ALWAYS`] | `--yes` |\n| `project` | `Where?` (D5, rule 7) | a project's name each | `--project <name>` |\n| `session` | a pick-one of sessions (D7), and R-DIR-14's one-tap confirm of a named one | a session's id each; an answer may also be words (`--session <words>`), which routing names again (D7) | `--session <words>` |\n| `confirmStopAll` | `stop --all`'s yes/no, naming the count (D11) | [`choice::YES`], [`choice::NO`] | `--yes` |\n| `newOrReply` | `New work, or a reply to \"<title>\"?` (D5, rule 6) | [`choice::NEW`], [`choice::REPLY`] | `--session <words>` replies; U05 names the flag for new |",
       "oneOf": [
         {
           "type": "string",

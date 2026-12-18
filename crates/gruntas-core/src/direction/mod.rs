@@ -93,7 +93,7 @@ pub const MAX_CHAT: usize = 32;
 
 /// The fields this side knows, as a request's `needs` names them: a
 /// `needs` entry outside these is refused as needing an update.
-pub const KNOWN_FIELDS: [&str; 10] = ["replyTo", "project", "harness", "folder", "wait", "answers", "not", "origin", "intent", "needs"];
+pub const KNOWN_FIELDS: [&str; 12] = ["sentence", "entrance", "replyTo", "project", "harness", "folder", "wait", "answers", "not", "origin", "intent", "needs"];
 
 /// Where a sentence came in (D1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -124,9 +124,12 @@ impl Entrance {
         }
     }
 
-    /// Who a session started from here was started by: a person at a
-    /// terminal, an agent, or a chat (the assistant acts on a chat's word;
-    /// an unknown entrance is a chat).
+    /// Who a session started from here would be started by, judged by the
+    /// entrance alone: a person at a terminal, an agent, or a chat (the
+    /// assistant acts on a chat's word; an unknown entrance is a chat).
+    /// Policy code never uses this: it uses `Request::started_by`, which
+    /// also reads the origin (an MCP request not from inside a session is
+    /// a chat's).
     pub fn started_by(self) -> StartedBy {
         match self.or_narrowest() {
             Entrance::Terminal => StartedBy::Terminal,
@@ -209,7 +212,7 @@ pub enum Origin {
 ///
 /// | Kind | Asks | Choices (ids) | Terminal flag |
 /// |---|---|---|---|
-/// | `confirmStart` | Ask first's yes/no before a start (D3) | [`choice::YES`], [`choice::NO`], and from the fifth start [`choice::ALWAYS`] | `--yes` |
+/// | `confirmStart` | Ask first's yes/no before a start (D3) | [`choice::YES`], [`choice::NO`], [`choice::ELSEWHERE`] (`[Somewhere else]`), and from the fifth start [`choice::ALWAYS`] | `--yes` |
 /// | `project` | `Where?` (D5, rule 7) | a project's name each | `--project <name>` |
 /// | `session` | a pick-one of sessions (D7), and R-DIR-14's one-tap confirm of a named one | a session's id each; an answer may also be words (`--session <words>`), which routing names again (D7) | `--session <words>` |
 /// | `confirmStopAll` | `stop --all`'s yes/no, naming the count (D11) | [`choice::YES`], [`choice::NO`] | `--yes` |
@@ -243,6 +246,10 @@ pub mod choice {
     pub const NEW: &str = "new";
     /// `newOrReply`: a reply to the session the question names.
     pub const REPLY: &str = "reply";
+    /// `confirmStart`: `[Somewhere else]` (R-DIR-14): not in the project
+    /// routing inferred. Routing then asks `project`, ignoring the inferred
+    /// one, with the sentence kept.
+    pub const ELSEWHERE: &str = "elsewhere";
 }
 
 /// The person's answer to one of a decision's questions (`Decision::Asked`):
@@ -264,10 +271,19 @@ pub struct Answer {
 /// when the session has not read it yet (a message already read stays
 /// read). Then the sentence is routed again with `session` excluded.
 ///
-/// **No loop.** The undo is done once, on the request that carries `not`
-/// and no answers. The entrance keeps `not` on each resend, so `session`
-/// stays excluded; the action asks only while no answer of the kind it
-/// would ask is present, and acts on the answer once it is.
+/// **What an undo request carries.** The sentence, `not`, and only the
+/// answers to questions asked after the undo: the entrance drops every
+/// answer the undone request carried (the `project` or `session` answer
+/// that made the wrong route among them). It keeps `not` on each resend,
+/// so `session` stays excluded.
+///
+/// **Idempotent, no loop.** Stopping a session already stopped, or
+/// withdrawing a message already withdrawn (or already read), does
+/// nothing, so a resend carrying `not` undoes nothing twice. Routing asks
+/// while no answer of the kind it would ask is present, and acts on the
+/// answer once it is. An answer naming the excluded session, or the
+/// project that held it on `[Wrong place]` when given before the undo's
+/// own question, is never acted on: routing asks again, or refuses.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Not {
@@ -357,11 +373,19 @@ pub struct Request {
     /// [`KNOWN_FIELDS`] is refused as needing an update.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub needs: Vec<String>,
+    /// It came from another machine's `direct`: set true by the daemon's
+    /// `direct` entry (gruntas-harness `sync::direction::answer`), false
+    /// from this daemon's own entrances. Never on the wire, so no sender
+    /// can claim it either way: a request read from JSON is local until
+    /// that entry marks it. The start path passes `from_here = !remote` to
+    /// the start policy (`PolicyAsk::from_here`).
+    #[serde(skip)]
+    pub remote: bool,
 }
 
 impl Request {
     pub fn new(sentence: impl Into<String>, entrance: Entrance) -> Request {
-        Request { sentence: sentence.into(), entrance, reply_to: None, project: None, harness: None, folder: None, wait: false, answers: Vec::new(), not: None, origin: None, intent: None, needs: Vec::new() }
+        Request { sentence: sentence.into(), entrance, reply_to: None, project: None, harness: None, folder: None, wait: false, answers: Vec::new(), not: None, origin: None, intent: None, needs: Vec::new(), remote: false }
     }
 
     /// The answer to a question of `kind`, when the request carries one.
@@ -370,12 +394,14 @@ impl Request {
     }
 
     /// Who a session started on this request is started by, read as the
-    /// narrowest: an unknown entrance is a chat, and an MCP request that
-    /// says no origin (no session it came from) is held to a chat's limits
-    /// too (D13), since nothing vouches for what calls it.
+    /// narrowest; the one reading policy code uses. An unknown entrance is
+    /// a chat. An MCP request is an agent's only from inside a session
+    /// (`Origin::Session`); with no origin, or a chat origin, it is held to
+    /// a chat's limits (D13), since nothing vouches for what calls it.
     pub fn started_by(&self) -> StartedBy {
         match (self.entrance.or_narrowest(), &self.origin) {
-            (Entrance::Mcp, None) => StartedBy::Chat,
+            (Entrance::Mcp, Some(Origin::Session { .. })) => StartedBy::Agent,
+            (Entrance::Mcp, _) => StartedBy::Chat,
             (e, _) => e.started_by(),
         }
     }
@@ -472,8 +498,11 @@ impl Request {
         if self.answers.iter().enumerate().any(|(i, a)| self.answers[..i].iter().any(|b| b.kind == a.kind)) {
             return Some("the request answers one question twice".into());
         }
-        // Go ahead is set only at a terminal (D3).
-        if self.entrance.or_narrowest() != Entrance::Terminal && self.answer(AskKind::ConfirmStart) == Some(choice::ALWAYS) {
+        // Go ahead is set only by a person at a terminal (D3): never from
+        // another entrance, nor from inside a session (an agent running
+        // `gruntas sessions new` in its shell).
+        let at_terminal = self.entrance.or_narrowest() == Entrance::Terminal && !matches!(self.origin, Some(Origin::Session { .. }));
+        if !at_terminal && self.answer(AskKind::ConfirmStart) == Some(choice::ALWAYS) {
             return Some("only a terminal turns on Go ahead".into());
         }
         None
@@ -490,9 +519,17 @@ pub enum SessionState {
     Running,
     /// Waiting on the person: a question held for them (D5, rule 6).
     Waiting,
-    /// Its turn done, taking a message (D9).
+    /// Its turn done, taking a message (D9): where a finished turn leaves
+    /// it, its `SessionEnded { end: Done }` reported. Still held, and
+    /// reached by a reply, by its words and by `attach`; a reply to Done
+    /// continues it (D14).
     Idle,
-    /// Ended: done, stopped, failed or crashed. Never named or routed to.
+    /// Failed or crashed, its work kept: still held, and reached by
+    /// `attach` (the crash's own fix, `failure::crashed`) and by a reply,
+    /// but never picked by the focus or rule 6.
+    Failed,
+    /// Stopped (D11, an undo, `stop --all`): the only state never named or
+    /// routed to. Its worktree and branch are kept.
     Ended,
     /// Accepted, waiting on its machine for a free slot (D8): it may be
     /// stopped or undone as a running one is. The machine is named (D19).
@@ -521,6 +558,10 @@ pub enum Act {
     Message,
     /// It was stopped. Its worktree and branch are kept (D11).
     Stop,
+    /// The message `SessionRef::message` was withdrawn before the session
+    /// read it (`[Not that one]`, D12); or it had been read, or withdrawn
+    /// already, and nothing was done.
+    Withdraw,
     /// One a newer side added: the entrance says it was sent, and offers no
     /// undo.
     #[serde(other)]
