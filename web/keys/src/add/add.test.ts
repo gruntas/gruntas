@@ -111,7 +111,7 @@ const CREDENTIAL = new Uint8Array(16).fill(0xab);
 const CREDENTIAL_NAME = "q6urq6urq6urq6urq6urqw";
 const BLOB = "01" + "5e".repeat(80);
 
-function world(o: { restore?: RestoreWorld; status?: Partial<Status>; link?: Record<string, unknown> | number; claim?: number | string; userId?: string | null; account?: string | null; devices?: number[]; commands?: number; claimed?: Set<string>; keys?: number | { sealed: string; revision: number }; holdsKey?: boolean; keysPut?: number; approval?: boolean; fingerprint?: string | null; keepsBlob?: boolean; enrolled?: boolean; blobPut?: number } = {}) {
+function world(o: { restore?: RestoreWorld; status?: Partial<Status>; link?: Record<string, unknown> | number; claim?: number | string; userId?: string | null; account?: string | null; devices?: number[]; commands?: number; claimed?: Set<string>; keys?: number | { sealed: string; revision: number }; holdsKey?: boolean; keysPut?: number; approval?: boolean; fingerprint?: string | null; keepsBlob?: boolean; enrolled?: boolean; blobPut?: number; rememberThrows?: boolean } = {}) {
   const module = new Module();
   module.holdsKey = o.holdsKey ?? false;
   let now = NOW;
@@ -204,7 +204,10 @@ function world(o: { restore?: RestoreWorld; status?: Partial<Status>; link?: Rec
       restoreSeeds.push(seed);
       return { credentialId: CREDENTIAL.slice(), key: {} as CryptoKey, seed };
     },
-    remember: (p) => void remembered.push(p),
+    remember: (p) => {
+      if (o.rememberThrows) throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+      remembered.push(p);
+    },
     clearFragment: () => void cleared++,
     show: (v) => void views.push(v),
     fetch: fetcher,
@@ -813,6 +816,14 @@ test("B09: a restore's seed is wiped when the keys lock, the page goes, or the p
     else w.page.cancel();
     assert.ok(wiped(held), end);
   }
+});
+
+test("sec review: a restore whose remembering throws still wipes the approval seed: held first, then wiped by the failure", async () => {
+  const w = world({ status: { paired: false, locked: true }, userId: null, rememberThrows: true });
+  await w.page.restore(HASH);
+  assert.equal(w.last().kind, "failed");
+  assert.equal((w.page as unknown as { held: Uint8Array | null }).held, null, "nothing held");
+  assert.ok(w.restoreSeeds.every(wiped), "the seed the prompt gave is wiped");
 });
 
 test("B09 (review): a page that goes between a restore's open and its finish cancels it in the worker, by its token", async () => {

@@ -3,7 +3,7 @@
 // unlocked keys for all of them (`keys.ts`).
 //
 // Each port's first message says who is on it, `{ hello: "frame" | "popup" |
-// "pairing" | "inbox" | "add" }`, and the port answers only that one's messages:
+// "pairing" | "inbox" | "add" | "restore" }`, and the port answers only that one's messages:
 //
 //  - **frame**: protocol.ts's `Request`s, answered with `Reply`s, and
 //    `FrameEvent`s pushed. `unlock` arrives with the key the frame derived
@@ -45,6 +45,12 @@
 //    synced passkey (`addRestoreOpen`, then `addRestoreFinish` or
 //    `addRestoreCancel` with the token the open gave, D11). It hears
 //    `locked` and `unlocked`.
+//  - **restore**: the restore page, `/restore` (D25): the add port narrowed
+//    to `RESTORE_OPS` (`add/gate.ts`'s `restoreAsks`): `status`, the
+//    restore's three ops, and `addSign` for the reads of the list and its
+//    own key wrap alone. Anything else is refused before the add port's own
+//    checks. It hears `locked` and `unlocked`, and a restore it opened is
+//    cancelled when it goes, as the add port's is.
 //
 // Only same-origin documents can reach a SharedWorker, so a port is always a
 // key-origin page's; what the dashboard sends arrives through the frame.
@@ -56,17 +62,18 @@ import { Store } from "./store";
 import { Pairing, PairingError } from "./pairing.ts";
 import { ConfirmationError, Confirmations } from "../popup/confirmations.ts";
 import { INBOX_OPS, InboxGate } from "../inbox/gate.ts";
-import { ADD_OPS, AddError, AddGate } from "../add/gate.ts";
+import { ADD_OPS, AddError, AddGate, restoreAsks } from "../add/gate.ts";
 import { gruntasOp } from "../assistant/ops.ts";
 import { credentialName } from "../passkey/credential.ts";
 import { idbNames, namesConflict, namesOpen, namesWrite } from "./names.ts";
 
-type Role = "frame" | "popup" | "pairing" | "inbox" | "add";
+type Role = "frame" | "popup" | "pairing" | "inbox" | "add" | "restore";
 type Incoming = { id?: unknown; op?: unknown; [field: string]: unknown };
 
 const frames = new Set<MessagePort>();
 const pairingPages = new Set<MessagePort>();
 const inboxes = new Set<MessagePort>();
+/** The add pages' ports and the restore pages'. */
 const addPages = new Set<MessagePort>();
 /** Pairing ports that relay a pairing themselves (`pairRelay`): /add's, for a first machine's browser. */
 const relays = new Set<MessagePort>();
@@ -276,11 +283,12 @@ async function inbox(k: Keys, m: Incoming, gate: InboxGate): Promise<unknown> {
   }
 }
 
-/** The add page's request, answered. */
-/** The restore each add port opened, by its token: cancelled when the port closes (its tab went). */
+/** The restore each add or restore port opened, by its token: cancelled when the port closes (its tab went). */
 const addRestores = new Map<MessagePort, string>();
 
-async function add(k: Keys, m: Incoming, gate: AddGate, port: MessagePort): Promise<unknown> {
+/** The add page's request, answered; the restore page's, only within `RESTORE_OPS`. */
+async function add(k: Keys, m: Incoming, gate: AddGate, port: MessagePort, role: "add" | "restore"): Promise<unknown> {
+  if (role === "restore" && !restoreAsks(m)) throw new KeyError("refused", `${String(m.op)} is not an operation the restore page has`);
   switch (m.op) {
     case "status":
       return k.status();
@@ -333,7 +341,7 @@ function serve(port: MessagePort, role: Role): void {
     port.addEventListener("close", () => frames.delete(port));
   }
   if (role === "pairing") pairingPages.add(port);
-  if (role === "add") {
+  if (role === "add" || role === "restore") {
     addPages.add(port);
     port.addEventListener("close", () => {
       addPages.delete(port);
@@ -360,7 +368,7 @@ function serve(port: MessagePort, role: Role): void {
         port.postMessage(await popup(k, m));
         return;
       }
-      const result = role === "frame" ? await frame(k, m) : role === "inbox" ? await inbox(k, m, (gate ??= gateFor(k))) : role === "add" ? await add(k, m, new AddGate(k), port) : await pairing(k, m, port);
+      const result = role === "frame" ? await frame(k, m) : role === "inbox" ? await inbox(k, m, (gate ??= gateFor(k))) : role === "add" || role === "restore" ? await add(k, m, new AddGate(k), port, role) : await pairing(k, m, port);
       port.postMessage({ id, ok: true, op: m.op, result } as Reply);
     } catch (e) {
       port.postMessage({ id, ok: false, error: failure(e) });
@@ -373,7 +381,7 @@ function serve(port: MessagePort, role: Role): void {
   if (!port) return;
   port.onmessage = (first: MessageEvent) => {
     const hello = (first.data as { hello?: unknown } | null)?.hello;
-    if (hello === "frame" || hello === "popup" || hello === "pairing" || hello === "inbox" || hello === "add") serve(port, hello);
+    if (hello === "frame" || hello === "popup" || hello === "pairing" || hello === "inbox" || hello === "add" || hello === "restore") serve(port, hello);
     else port.close();
   };
   port.start();

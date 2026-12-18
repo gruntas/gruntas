@@ -58,7 +58,7 @@ for (const { file, ancestors, api } of files) {
   const app = ancestors;
   test(`${file} carries every header D11 lists`, () => {
     const rules = parse(file);
-    assert.deepEqual([...rules.keys()].sort(), ["/*", "/add", "/add.html", "/frame", "/frame.html", "/inbox", "/inbox.html", "/pair", "/pair.html", "/tg/*"]);
+    assert.deepEqual([...rules.keys()].sort(), ["/*", "/add", "/add.html", "/frame", "/frame.html", "/inbox", "/inbox.html", "/pair", "/pair.html", "/restore", "/restore.html", "/tg/*"]);
     const strict = (p: Map<string, string>) => {
       assert.equal(p.get("default-src"), "'none'");
       assert.equal(p.get("script-src"), "'self' 'wasm-unsafe-eval'", "no inline script");
@@ -94,10 +94,11 @@ for (const { file, ancestors, api } of files) {
   // The onboarding-link spec, D7, D8: /add's CSP and network rules are /inbox's,
   // but for the app origin beside the API, for a first-ever machine's session
   // calls (D12), on the dashboard's cookie; D11: /pair's are /inbox's, for the
-  // restore blob's one PUT.
-  test(`${file} gives /tg/, /inbox and /pair connect-src the registry's API alone, and /add the API and the app origin`, () => {
+  // restore blob's one PUT; D25: and /restore's, for the blob's keyless read
+  // and the restoring browser's signed reads.
+  test(`${file} gives /tg/, /inbox, /pair and /restore connect-src the registry's API alone, and /add the API and the app origin`, () => {
     const rules = parse(file);
-    for (const path of ["/tg/", "/tg/index.html", "/inbox", "/inbox.html", "/add", "/add.html", "/pair", "/pair.html"]) {
+    for (const path of ["/tg/", "/tg/index.html", "/inbox", "/inbox.html", "/add", "/add.html", "/pair", "/pair.html", "/restore", "/restore.html"]) {
       const h = headersFor(rules, path);
       const p = csp(h.get("content-security-policy"));
       assert.equal(p.get("connect-src"), path.startsWith("/add") ? `${api} ${app}` : api, path);
@@ -117,15 +118,18 @@ for (const { file, ancestors, api } of files) {
     }
     // The Mini App's fonts, its own (the chat-first spec's design); no other page loads any.
     for (const path of ["/tg/", "/tg/index.html"]) assert.equal(csp(headersFor(rules, path).get("content-security-policy")).get("font-src"), "'self'", path);
-    for (const path of ["/inbox", "/add", "/frame", "/pair", "/confirm"]) assert.equal(csp(headersFor(rules, path).get("content-security-policy")).get("font-src"), undefined, path);
+    for (const path of ["/inbox", "/add", "/frame", "/pair", "/restore", "/confirm"]) assert.equal(csp(headersFor(rules, path).get("content-security-policy")).get("font-src"), undefined, path);
     // /add's headers are /inbox's, header for header, but for the app origin in its connect-src.
     const appless = (h: Map<string, string>) => new Map([...h].map(([k, v]) => [k, k === "content-security-policy" ? v.replace(`connect-src ${api} ${app};`, `connect-src ${api};`) : v]));
     assert.deepEqual(appless(headersFor(rules, "/add")), headersFor(rules, "/inbox"));
     assert.deepEqual(appless(headersFor(rules, "/add.html")), headersFor(rules, "/inbox.html"));
     assert.deepEqual(headersFor(rules, "/pair"), headersFor(rules, "/inbox"));
     assert.deepEqual(headersFor(rules, "/pair.html"), headersFor(rules, "/inbox.html"));
+    // /restore's are /pair's, header for header.
+    assert.deepEqual(headersFor(rules, "/restore"), headersFor(rules, "/pair"));
+    assert.deepEqual(headersFor(rules, "/restore.html"), headersFor(rules, "/pair.html"));
     // The key frame, the workers and every other page keep connect-src 'none'.
-    for (const path of ["/frame", "/frame.html", "/worker.js", "/inbox.js", "/add.js", "/pair.js", "/unlock"]) assert.equal(csp(headersFor(rules, path).get("content-security-policy")).get("connect-src"), "'none'", path);
+    for (const path of ["/frame", "/frame.html", "/worker.js", "/inbox.js", "/add.js", "/pair.js", "/restore.js", "/unlock"]) assert.equal(csp(headersFor(rules, path).get("content-security-policy")).get("connect-src"), "'none'", path);
   });
 }
 

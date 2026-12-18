@@ -45,6 +45,15 @@ export interface Ready {
   kind: "ready";
   version: typeof PROTOCOL_VERSION;
   status: Status;
+  /**
+   * D25: this browser's name as the pairing page would name it, `<browser>
+   * on <os>` ("Brave on macOS", `pair.ts`'s `deviceName`), for the
+   * dashboard's device bar while it isn't paired: "This is Brave on macOS —
+   * not paired yet". A paired browser's name is the device list's. The
+   * browser's own word (its user agent), not a verified one: draw it as
+   * text. Absent from a key origin before D25.
+   */
+  name?: string;
 }
 
 // ------------------------------------------------------------------- requests
@@ -322,6 +331,27 @@ export type PopupReply =
 /** The popup's URL on the key origin, carrying the request id and nothing else. */
 export function confirmUrl(keyOrigin: string, requestId: string): string {
   return `${keyOrigin}/confirm#${encodeURIComponent(requestId)}`;
+}
+
+/**
+ * D25: the restore page's URL on the key origin, `/restore`, which the
+ * dashboard opens as a top-level window from the person's click on "Use your
+ * passkey" (offered before "Pair this browser"), as it opens the pairing
+ * page: with `noopener`, never in the key frame, which prompts for no
+ * passkey to restore. The page restores this browser from the person's
+ * synced passkey in one prompt (D11); once it is restored, the frame pushes
+ * `unlocked`, whose status is paired. When nothing restores (lock mode keeps
+ * no blob, or the browser was removed), the page offers "Pair this browser":
+ * `pair`, when given, is what the dashboard would open the pairing page
+ * with (the person, and the machine showing a code), carried in the fragment
+ * as /pair's is, so the page links straight to it; without it, the page
+ * points the person to Settings → Devices. `pair.userId` is the person's
+ * registry user id, and `pair.machineId` must be the 32-hex (lowercase)
+ * device id of the machine showing the code, exactly as /pair expects: the
+ * page drops a fragment that isn't, and links nothing.
+ */
+export function restoreUrl(keyOrigin: string, pair?: { userId: string; machineId: string }): string {
+  return pair ? `${keyOrigin}/restore#user=${encodeURIComponent(pair.userId)}&machine=${encodeURIComponent(pair.machineId)}` : `${keyOrigin}/restore`;
 }
 
 // ------------------------------------------------------------------- pairing
