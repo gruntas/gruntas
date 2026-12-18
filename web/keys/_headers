@@ -16,7 +16,10 @@
 # session instead, each call with the X-Gruntas-Add header: crypto.md, The
 # add page's session calls); and the pairing page, /pair, for its one
 # request: once paired, the device-signed PUT of the restore blob the
-# pairing sealed (the onboarding-link spec, D11). Their
+# pairing sealed (the onboarding-link spec, D11); and the restore page,
+# /restore, for the keyless read of the restore blob by the passkey's
+# credential id and the restoring browser's signed reads of the list and its
+# key wrap (the onboarding-link spec, D25). Their
 # workers, /tg-worker.js and /worker.js, keep connect-src 'none'. The Mini
 # App alone also takes font-src 'self': its design's fonts, under /fonts/.
 
@@ -63,5 +66,13 @@
   Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; worker-src 'self'; connect-src https://api.gruntas.com; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types keys-worker; frame-ancestors 'none'
 
 /pair.html
+  ! Content-Security-Policy
+  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; worker-src 'self'; connect-src https://api.gruntas.com; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types keys-worker; frame-ancestors 'none'
+
+/restore
+  ! Content-Security-Policy
+  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; worker-src 'self'; connect-src https://api.gruntas.com; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types keys-worker; frame-ancestors 'none'
+
+/restore.html
   ! Content-Security-Policy
   Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; worker-src 'self'; connect-src https://api.gruntas.com; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types keys-worker; frame-ancestors 'none'

@@ -44,7 +44,9 @@
 //    sealed to each machine; and a fresh browser's restore from the person's
 //    synced passkey (`addRestoreOpen`, then `addRestoreFinish` or
 //    `addRestoreCancel` with the token the open gave, D11). It hears
-//    `locked` and `unlocked`.
+//    `locked` and `unlocked`. The restore page, `/restore` (D25), speaks on
+//    this port too, and asks only `status`, the restore's three ops and
+//    `addSign`'s reads of the list and its own key wrap.
 //
 // Only same-origin documents can reach a SharedWorker, so a port is always a
 // key-origin page's; what the dashboard sends arrives through the frame.

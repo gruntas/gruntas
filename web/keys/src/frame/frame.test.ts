@@ -23,11 +23,11 @@ test("the app origin is app. of the key origin's own parent domain, from the bak
 });
 
 /** A frame at `keyOrigin`, with a window double the test posts into. */
-function frameAt(keyOrigin: string, storage?: Storage) {
+function frameAt(keyOrigin: string, storage?: Storage, name?: string) {
   const parent = { name: "the dashboard's window" };
   let listener: ((e: WindowMessage) => void) | null = null;
   const worker = new WorkerDouble();
-  startFrame({ window: { parent, addEventListener: (_t, l) => void (listener = l) }, appOrigin: appOrigin(at(keyOrigin)), connectWorker: () => worker.connect(), storage });
+  startFrame({ window: { parent, addEventListener: (_t, l) => void (listener = l) }, appOrigin: appOrigin(at(keyOrigin)), connectWorker: () => worker.connect(), storage, name });
   /** The dashboard's connect, from `origin`; the port it keeps, and what arrived on it. */
   const connect = (origin: string, source: unknown = parent, data: unknown = { channel: "gruntas/key-frame", version: PROTOCOL_VERSION }, ports = 1) => {
     const { port1, port2 } = channel();
@@ -72,6 +72,21 @@ for (const domain of ["gruntas.com", "gruntas.localhost"]) {
     for (const t of [...tries, app, again]) t.close();
   });
 }
+
+test("D25: the frame's ready names this browser as the pairing page would, and only when it was given a name", async () => {
+  const named = frameAt("https://keys.gruntas.com", undefined, "Brave on macOS");
+  const app = named.connect("https://app.gruntas.com");
+  await until(() => app.received.length === 1);
+  const ready = app.received[0] as { kind: string; version: number; name?: string };
+  assert.equal(ready.kind, "ready");
+  assert.equal(ready.version, PROTOCOL_VERSION, "additive: the version stays");
+  assert.equal(ready.name, "Brave on macOS");
+  const plain = frameAt("https://keys.gruntas.com").connect("https://app.gruntas.com");
+  await until(() => plain.received.length === 1);
+  assert.equal("name" in (plain.received[0] as object), false, "no name given, none told");
+  app.close();
+  plain.close();
+});
 
 test("a key origin the site does not know answers no one", async () => {
   const { connect, worker } = frameAt("https://keys.example.com");

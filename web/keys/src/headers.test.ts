@@ -56,7 +56,7 @@ const files = [
 for (const { file, ancestors, api } of files) {
   test(`${file} carries every header D11 lists`, () => {
     const rules = parse(file);
-    assert.deepEqual([...rules.keys()].sort(), ["/*", "/add", "/add.html", "/frame", "/frame.html", "/inbox", "/inbox.html", "/pair", "/pair.html", "/tg/*"]);
+    assert.deepEqual([...rules.keys()].sort(), ["/*", "/add", "/add.html", "/frame", "/frame.html", "/inbox", "/inbox.html", "/pair", "/pair.html", "/restore", "/restore.html", "/tg/*"]);
     const strict = (p: Map<string, string>) => {
       assert.equal(p.get("default-src"), "'none'");
       assert.equal(p.get("script-src"), "'self' 'wasm-unsafe-eval'", "no inline script");
@@ -90,10 +90,11 @@ for (const { file, ancestors, api } of files) {
   // The Telegram spec, D5, R-TG-2: the Mini App's page talks to the
   // registry's API and nothing else; everything else stays as it was.
   // The onboarding-link spec, D7, D8: /add's CSP and network rules are /inbox's;
-  // D11: so are /pair's, for the restore blob's one PUT.
-  test(`${file} gives /tg/, /inbox, /add and /pair connect-src the registry's API alone`, () => {
+  // D11: so are /pair's, for the restore blob's one PUT; D25: and /restore's,
+  // for the blob's keyless read and the restoring browser's signed reads.
+  test(`${file} gives /tg/, /inbox, /add, /pair and /restore connect-src the registry's API alone`, () => {
     const rules = parse(file);
-    for (const path of ["/tg/", "/tg/index.html", "/inbox", "/inbox.html", "/add", "/add.html", "/pair", "/pair.html"]) {
+    for (const path of ["/tg/", "/tg/index.html", "/inbox", "/inbox.html", "/add", "/add.html", "/pair", "/pair.html", "/restore", "/restore.html"]) {
       const h = headersFor(rules, path);
       const p = csp(h.get("content-security-policy"));
       assert.equal(p.get("connect-src"), api, path);
@@ -112,14 +113,17 @@ for (const { file, ancestors, api } of files) {
     }
     // The Mini App's fonts, its own (the chat-first spec's design); no other page loads any.
     for (const path of ["/tg/", "/tg/index.html"]) assert.equal(csp(headersFor(rules, path).get("content-security-policy")).get("font-src"), "'self'", path);
-    for (const path of ["/inbox", "/add", "/frame", "/pair", "/confirm"]) assert.equal(csp(headersFor(rules, path).get("content-security-policy")).get("font-src"), undefined, path);
+    for (const path of ["/inbox", "/add", "/frame", "/pair", "/restore", "/confirm"]) assert.equal(csp(headersFor(rules, path).get("content-security-policy")).get("font-src"), undefined, path);
     // /add's headers are /inbox's, header for header.
     assert.deepEqual(headersFor(rules, "/add"), headersFor(rules, "/inbox"));
     assert.deepEqual(headersFor(rules, "/add.html"), headersFor(rules, "/inbox.html"));
     assert.deepEqual(headersFor(rules, "/pair"), headersFor(rules, "/inbox"));
     assert.deepEqual(headersFor(rules, "/pair.html"), headersFor(rules, "/inbox.html"));
+    // /restore's are /pair's, header for header.
+    assert.deepEqual(headersFor(rules, "/restore"), headersFor(rules, "/pair"));
+    assert.deepEqual(headersFor(rules, "/restore.html"), headersFor(rules, "/pair.html"));
     // The key frame, the workers and every other page keep connect-src 'none'.
-    for (const path of ["/frame", "/frame.html", "/worker.js", "/inbox.js", "/add.js", "/pair.js", "/unlock"]) assert.equal(csp(headersFor(rules, path).get("content-security-policy")).get("connect-src"), "'none'", path);
+    for (const path of ["/frame", "/frame.html", "/worker.js", "/inbox.js", "/add.js", "/pair.js", "/restore.js", "/unlock"]) assert.equal(csp(headersFor(rules, path).get("content-security-policy")).get("connect-src"), "'none'", path);
   });
 }
 
