@@ -670,12 +670,20 @@ fn seal_reply(ctx: &mut Ctx, client: &Client, id: &str, a: PairA, (chain, all): 
         // it. Enter alone asks again; no, Esc and Ctrl-C add nothing. The name
         // is never clipped here, so a suffix it was given is seen; the OS is.
         let (shown, os_shown) = (gruntas_client::board::sanitise(name, pairing::MAX_NAME), gruntas_client::board::sanitise(os, 16));
+        // The line before the question is the pin's only witness (D9): when
+        // it can't be shown, no yes is taken.
+        let shown_err = |e: std::io::Error| Error::from(Problem::new("pairing_failed", "The question could not be shown, nothing was added").why(format!("Writing to the terminal failed: {e}")));
         if tg.is_some() {
+            // The Mini App's pairing may carry an approval key, which this
+            // machine pins on the yes (D9), so the question says what it grants.
+            if approver {
+                writeln!(ctx.io.stderr, "{}", browser_approves().join("\n")).map_err(shown_err)?;
+            }
             if !ask(ctx, &format!("Add the client \"{shown}\" ({os_shown})?"))? {
                 return Err(Problem::new("selection_cancelled", "Not added, nothing changed").why("The client got no key").into());
             }
         } else if new.kind == Kind::Browser {
-            let _ = writeln!(ctx.io.stderr, "{}", browser_warning(ctx.colour, chain, me, approver).join("\n"));
+            writeln!(ctx.io.stderr, "{}", browser_warning(ctx.colour, chain, me, approver).join("\n")).map_err(shown_err)?;
             if !ask(ctx, &format!("Add the client '{shown}' ({os_shown})?"))? {
                 return Err(Problem::new("selection_cancelled", "Not added, nothing changed").why("The client got no key").into());
             }
@@ -789,18 +797,23 @@ fn lock_mode(ctx: &Ctx) -> bool {
 /// columns.
 fn browser_warning(colour: bool, chain: &Chain, me: DeviceId, approver: bool) -> Vec<String> {
     use crate::output::ui::wrap;
-    let can = if approver {
-        "A client reads what your machines share and signs commands. This one can also approve new machines you add by a link."
-    } else {
-        "A client reads what your machines share and signs commands."
-    };
-    let mut lines = wrap(can, 72, "  ", "  ");
+    let can = if approver { format!("A client reads what your machines share and signs commands. {APPROVES}") } else { "A client reads what your machines share and signs commands.".to_string() };
+    let mut lines = wrap(&can, 72, "  ", "  ");
     let others: Vec<String> = chain.devices().iter().filter(|d| d.kind != Kind::Recovery && d.id() != me).map(|d| format!("'{}'", printable(&d.name))).collect();
     if !others.is_empty() {
         let said = format!("Older gruntas releases stop syncing once a client is added. These must run this release or later: {}", others.join(", "));
         lines.extend(wrap(&said, 72, &format!("{} ", Glyph::Warn.paint(colour)), "  "));
     }
     lines
+}
+
+/// What a yes grants a client whose pairing carried an approval key (D9).
+const APPROVES: &str = "This one can also approve new machines you add by a link.";
+
+/// The Mini App's question's one line before it, when its pairing carried
+/// an approval key: what the yes grants, at most 72 columns.
+fn browser_approves() -> Vec<String> {
+    crate::output::ui::wrap(APPROVES, 72, "  ", "  ")
 }
 
 /// Posts the new device's entry and wrap, once. When the answer is lost the
