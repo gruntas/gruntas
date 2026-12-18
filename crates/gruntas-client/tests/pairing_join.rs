@@ -14,7 +14,7 @@ use gruntas_client::device_chain::{Chain, Change, Kind, Subject};
 use gruntas_client::e2e::{self, DeviceKey, SigningKey};
 use gruntas_client::keystore::{Keystore, MemoryStorage};
 use gruntas_client::pairing::{AwaitAck, AwaitConfirm, Binding, NewDevice, PairA, PairingCode, PeerKind};
-use gruntas_client::pairing_join::{join, JoinFailed, Joined, Mailbox, Timing};
+use gruntas_client::pairing_join::{join, JoinFailed, Joined, KeepLocks, Mailbox, Timing};
 use gruntas_client::pairing_payload::seal;
 use gruntas_client::user_key::UserKeys;
 use std::cell::{Cell, RefCell};
@@ -130,7 +130,7 @@ impl FakeMailbox {
         let (next, batch) = s.chain.batch(s.keys.newest(), vec![Change::Add(subject)], s.key.id(), &s.signing, TIME).unwrap();
         let wrapped = batch.wraps.iter().find(|(d, _)| *d == id).unwrap().1.clone();
         let all = [s.entries.clone(), batch.entries].concat();
-        seal(&all, &s.keys, next.generation(), &wrapped, &s.signing.public(), None, false).to_vec()
+        seal(&all, &s.keys, next.generation(), &wrapped, &s.signing.public(), None, false, &[]).to_vec()
     }
 }
 
@@ -251,13 +251,18 @@ fn run(faults: Faults, wrong: bool) -> (Result<Joined, JoinFailed>, FakeMailbox,
 }
 
 fn run_as(b: B, faults: Faults, wrong: bool) -> (Result<Joined, JoinFailed>, FakeMailbox, B, Chain) {
+    run_keeping(b, faults, wrong, &|_, _, _| Ok(()))
+}
+
+/// `run_as`, the lock records A's reply carried taken by `keep_locks`.
+fn run_keeping(b: B, faults: Faults, wrong: bool, keep_locks: &KeepLocks<'_>) -> (Result<Joined, JoinFailed>, FakeMailbox, B, Chain) {
     let side = side();
     let a = PairA::new(PeerKind::SamePersonDevice, USER, side.key.id()).unwrap();
     let code = if wrong { typed(&PairA::new(PeerKind::SamePersonDevice, USER, side.key.id()).unwrap()) } else { typed(&a) };
     let binding = Binding { kind: PeerKind::SamePersonDevice, user_id: USER.into(), a_device: side.key.id(), b_device: b.device.id(), b_kind: Kind::Device };
     let before = side.chain.clone();
     let mailbox = FakeMailbox::new(side, a, b.me.clone(), faults);
-    let result = join(&mailbox, &b.store, &b.device, binding, code, b.me.clone(), &TIMING);
+    let result = join(&mailbox, &b.store, &b.device, binding, code, b.me.clone(), &TIMING, keep_locks);
     (result, mailbox, b, before)
 }
 
@@ -386,4 +391,37 @@ fn r_e2e_3_an_entry_a_never_posts_forgets_the_keys_once_the_wait_is_over() {
 #[test]
 fn r_e2e_3_the_default_timing_is_the_terminals() {
     assert_eq!(Timing::default(), Timing { poll: Duration::from_millis(500), wait: Duration::from_secs(600), posted: Duration::from_secs(60) });
+}
+
+/// To-do 10619423892 (D9; its review's Minor 1 and m2): the lock records
+/// A's reply carried are taken once A's reply checked and before any key is
+/// kept, held to A's person and the list the reply verified. A keep that
+/// fails ends the join: the pairing ended, no key or list kept, no ack
+/// sent, and its own reason said, not a used-up code.
+#[test]
+fn lc_the_carried_locks_are_taken_before_the_keys_and_a_failure_keeps_nothing() {
+    let storage = Arc::new(MemoryStorage::new());
+    let peek = Keystore::with(storage.clone());
+    let fresh = |storage: Arc<MemoryStorage>| {
+        let store = Keystore::with(storage);
+        let (device, signing) = (store.device_key().unwrap(), store.signing_key().unwrap());
+        let me = NewDevice { kind: Kind::Device, device: device.public(), signing: signing.public(), name: "b-macbook".into(), os: "macOS".into() };
+        B { store, device, me }
+    };
+    let calls = RefCell::new(Vec::new());
+    let (result, m, _, _) = run_keeping(fresh(storage), Faults::default(), false, &|person, chain, _| {
+        calls.borrow_mut().push((person.to_string(), peek.user_keys().unwrap().is_none(), chain.head().seq));
+        Ok(())
+    });
+    let joined = result.unwrap();
+    assert_eq!(calls.into_inner(), vec![(USER.to_string(), true, joined.seq)], "taken once, for A's person, on the list that adds B, before any key");
+    assert!(peek.user_keys().unwrap().is_some());
+    assert_eq!(m.count(Call::End), 0);
+
+    let (result, m, b, _) = run_keeping(b(), Faults::default(), false, &|_, _, _| Err("add-machine.json does not read".into()));
+    assert_eq!(result, Err(JoinFailed::Locks("add-machine.json does not read".into())), "its own reason, said");
+    kept_nothing(&b);
+    assert_eq!(m.count(Call::End), 1, "the pairing is ended");
+    assert_eq!(m.sent(PairingStep::Acknowledgement), 0, "no ack: A adds nothing");
+    assert_eq!(m.count(Call::Claim), 0);
 }

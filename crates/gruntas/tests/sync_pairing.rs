@@ -758,6 +758,7 @@ fn r_ease_5_a_new_machine_asks_and_the_hosts_code_joins_it() {
                 key: gruntas_client::e2e::DeviceKey::from_secret(&*device_key.secret_bytes()).unwrap(),
                 signing: make_signing(),
                 keep: None,
+                home: None,
             })
         }),
         Timing { poll: Duration::from_millis(50), wait: Duration::from_secs(60) },

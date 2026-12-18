@@ -52,7 +52,7 @@
 use super::introduce::{a_step, now, post_add, sign_on, Introductions, Introducer, Stopped};
 use super::records::Registry;
 use gruntas_api::sync::{DeliveredCommand, PairingStep};
-use gruntas_client::add_machine::{AddMachine, AtTerminal, Claim, Locks, Machine, Order, Pins, Recheck, Record, Refusal, Seen};
+use gruntas_client::add_machine::{AddMachine, AtTerminal, Claim, LockMode, Locks, Machine, Order, Pins, Recheck, Record, Refusal, Seen};
 use gruntas_client::approval::ApprovalKeys;
 use gruntas_client::assistant::{open_record, seal_record, Fetched, OpenRecord, PutError, RecordKind, RecordStore};
 use gruntas_client::device_chain::{Chain, Kind};
@@ -121,9 +121,14 @@ impl Kept {
     /// What is kept under `home`; none yet, on a machine that never kept
     /// any (`WRITTEN`), is the default. A file that does not read, or is
     /// gone once kept, is an error: an add is refused rather than taken
-    /// without the requests already taken and lock mode.
+    /// without the requests already taken and lock mode. Lock mode kept is
+    /// sticky, whichever account it came from: a machine whose join took
+    /// a pairing reply's locks (`take_carried`) and failed, and that then
+    /// joined another account, holds a lock no machine there can lift. The
+    /// recovery, which the error says too, is to remove `FILE` and
+    /// `WRITTEN` from it before it joins again.
     pub fn read(home: &Path) -> Result<Kept, String> {
-        let held = "It holds the approvals already used here and whether lock mode is on, so this machine takes no add by link without it; restore it from a backup of this machine, and add a machine with a code meanwhile: gruntas machines add";
+        let held = "It holds the approvals already used here and whether lock mode is on, so this machine takes no add by link without it; restore it from a backup of this machine, and add a machine with a code meanwhile: gruntas machines add. (A machine that holds a lock from an account it never joined, after a join that failed, is cleared by removing add-machine.json and add-machine.written from it before it joins again.)";
         match std::fs::read(home.join(FILE)) {
             Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("{FILE} does not read ({e}). {held}")),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound && home.join(WRITTEN).exists() => Err(format!("{FILE} is gone from {}, though this machine kept it. {held}", home.display())),
@@ -739,6 +744,121 @@ pub fn carry_locks(w: &Writer<'_>, home: &Path, removed: &DeviceId) -> Result<()
     let kept = held_locks(w, home)?;
     let Some(carried) = kept.locks.carry(w.person, removed, jiff::Timestamp::now(), &w.device, w.signing)? else { return Ok(()) };
     keep_and_publish(w, home, kept, Record { pins: Vec::new(), locks: vec![carried] }).map(|_| ())
+}
+
+/// The lock records this machine keeps under `home`, for the pairing
+/// reply that adds a machine to carry (D9; to-do 10619423892): what
+/// verifies on `chain` for `person`, compacted as it is published
+/// (`Record::published`), so the new machine holds lock mode before it
+/// reads anything the registry serves. `me` and `signing` are this
+/// machine's.
+///
+/// The carry is held to what this machine holds, not only to the records
+/// it kept (the review's M1, M2): while lock mode is on here, what is
+/// carried must turn lock mode on for a machine that held none. A lock
+/// whose signer was removed no longer verifies, so when the remover's
+/// carry was withheld from this machine, it carries that lock again
+/// itself (`Locks::carry`, as `machines remove` does), keeps the carry,
+/// and sends it. If what it would send still locks nothing (the registry
+/// named another person to both sides, say), the add is refused rather
+/// than a machine added unlocked. A kept state that does not read, or a
+/// carry over what a reply holds, is an error too.
+///
+/// The record the registry serves is read first (as `held_locks` does), so
+/// a carry the remover published is taken and none is signed here. A carry
+/// this machine signed is published once kept, as `carry_locks` does, so
+/// an unlock anywhere lifts it: one the record served lacks is published
+/// again on the next add, and one that can't be published refuses the add
+/// (the second review's Major). `w` is this machine's word, its `chain` the
+/// list the reply carries, and `home` gruntas's.
+pub fn carried(w: &Writer<'_>, home: &Path) -> Result<Vec<LockMode>, String> {
+    let (person, chain, me) = (w.person, w.chain, w.device);
+    let _held = Kept::hold(home)?;
+    let mut kept = Kept::read(home)?;
+    // A read that fails takes nothing away: what was kept still carries.
+    let served = read_record(w.api, person, w.keys).map(|s| s.verified(person, chain));
+    if let Ok(served) = &served {
+        kept.record.merge(served);
+        let record = kept.record.verified(person, chain);
+        kept.locks.take(person, chain, &record.locks);
+    }
+    let compacted = |kept: &Kept| kept.record.verified(person, chain).published(person, chain).locks;
+    let afresh = |locks: &[LockMode]| {
+        let mut fresh = Locks::default();
+        fresh.take(person, chain, locks);
+        fresh
+    };
+    let listed = |machine: &str| chain.devices().iter().any(|x| x.id().to_string() == machine && x.kind == Kind::Device);
+    let mut locks = compacted(&kept);
+    if kept.locks.on() {
+        // Every open lock of a machine off the list that the records sent
+        // would not hold open (the second review's security Minor 2), so
+        // the new machine holds no fewer than this one.
+        let fresh = afresh(&locks);
+        let open_afresh = |h: &gruntas_client::add_machine::Held|fresh.machines.iter().any(|f| f.machine == h.machine && f.locked == h.locked && f.locked > f.lifted);
+        let off: Vec<DeviceId> = kept.locks.machines.iter().filter(|h| h.locked > h.lifted && !listed(&h.machine) && !open_afresh(h)).filter_map(|h| DeviceId::parse(&h.machine)).collect();
+        let now = jiff::Timestamp::now();
+        for removed in off {
+            if let Some(carry) = kept.locks.carry(person, &removed, now, &me, w.signing)? {
+                kept.record.merge(&Record { pins: Vec::new(), locks: vec![carry] });
+                let record = kept.record.verified(person, chain);
+                kept.locks.take(person, chain, &record.locks);
+            }
+        }
+        locks = compacted(&kept);
+        if !afresh(&locks).on() {
+            let off_list = kept.locks.machines.iter().any(|h| h.locked > h.lifted && !listed(&h.machine));
+            // What clears it when a retry doesn't (the second reviews'
+            // Minors): a lock from an account this machine never joined,
+            // or, all its locks' machines listed, none of their records
+            // verifying here.
+            let lasting = if off_list {
+                "this machine may hold a lock from an account it never joined, which removing add-machine.json and add-machine.written from it clears"
+            } else {
+                "turn lock mode off and on again here (gruntas config set join link, then gruntas config set join code), then add it"
+            };
+            return Err(format!("lock mode is on here, and the lock records this machine holds would not lock the new machine (the registry may have named another person), so nothing was added. Run it again later; if it says this again, {lasting}"));
+        }
+    }
+    kept.write(home)?;
+    // While locked here, this machine's carries (its own locks naming only
+    // machines off the list) that the record served lacks, published, so
+    // an unlock anywhere reads and lifts them. A served record that could
+    // not be read lacks them all.
+    let own_carry = |l: &LockMode| l.on && l.machine == me.to_string() && !l.names.is_empty() && l.names.iter().all(|n| !listed(&n.machine));
+    let unpublished: Vec<LockMode> = if kept.locks.on() {
+        kept.record.verified(person, chain).locks.into_iter().filter(|l| own_carry(l) && served.as_ref().map_or(true, |s| !s.locks.contains(l))).collect()
+    } else {
+        Vec::new()
+    };
+    if !unpublished.is_empty() {
+        publish(w, &Record { pins: Vec::new(), locks: unpublished })
+            .map_err(|e| format!("this machine carried a lock again itself and could not publish it ({e}), so nothing was added: an unlock at another machine would not lift it. Run it again later"))?;
+    }
+    if locks.len() > gruntas_client::pairing_payload::MAX_LOCKS {
+        return Err(format!("this machine holds {} lock records, more than a pairing reply carries, so nothing was added", locks.len()));
+    }
+    Ok(locks)
+}
+
+/// The lock records a pairing reply carried to this machine (D9), taken
+/// into what it keeps under `home` before it holds the user key, so it is
+/// locked from its first start whatever the registry withholds. Each is
+/// held to `chain`, the list the reply verified, for `person`, exactly as
+/// a record read from the registry is (`Locks::take`): one no machine on
+/// it signed is dropped, and an unlock lifts only the lock it names. What
+/// was kept before stays.
+pub fn take_carried(home: &Path, person: &str, chain: &Chain, locks: &[LockMode]) -> Result<(), String> {
+    let carried = Record { pins: Vec::new(), locks: locks.to_vec() }.verified(person, chain);
+    if carried.locks.is_empty() {
+        return Ok(());
+    }
+    let _held = Kept::hold(home)?;
+    let mut kept = Kept::read(home)?;
+    kept.record.merge(&carried);
+    let record = kept.record.verified(person, chain);
+    kept.locks.take(person, chain, &record.locks);
+    kept.write(home)
 }
 
 /// `add`'s pins and lock records published into the `approver_pins`

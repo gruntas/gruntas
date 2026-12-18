@@ -1375,6 +1375,7 @@ fn r_ease_5_a_client_reads_the_pairing_offer_and_an_answer_with_none_waiting_is_
             key: gruntas_client::e2e::DeviceKey::from_secret(&*device.secret_bytes()).unwrap(),
             signing: gruntas_client::e2e::SigningKey::from_secret(&secret).unwrap(),
             keep: None,
+            home: None,
         })
     }));
     let daemon = home.serve_hooked("test", Some(Duration::from_millis(400)), None, Hooks { introductions: Some(introductions.clone()), ..Hooks::default() });

@@ -143,7 +143,7 @@ impl World {
         let wrap = &batch.wraps.iter().find(|(d, _)| *d == new.id()).unwrap().1;
         // A browser carrying its approval key is told the account, as `devices add` tells it.
         let account = seed.map(|_| "ada@example.com");
-        let payload = pairing_payload::seal(&all, &self.keys, next.generation(), wrap, &self.host.signing.public(), account, self.lock_mode);
+        let payload = pairing_payload::seal(&all, &self.keys, next.generation(), wrap, &self.host.signing.public(), account, self.lock_mode, &[]);
         let (await_ack, reply) = confirmed.approve(&payload).map_err(|e| e.0)?;
         let paired = b.pair_receive_reply(&reply)?;
         assert_eq!(paired["account"], json!(account), "the module hands on the account the pairing named");
@@ -346,7 +346,7 @@ pub fn pairing_steps_are_in_order_and_codes_are_used_up<A: Api>() {
     let (next, batch) = w.chain.batch(w.keys.newest(), vec![Change::Add(other.subject())], w.host.id(), &w.host.signing, T + 1).unwrap();
     let all = [w.entries.clone(), batch.entries.clone()].concat();
     let wrap = &batch.wraps.iter().find(|(d, _)| *d == other.id()).unwrap().1;
-    let payload = pairing_payload::seal(&all, &w.keys, next.generation(), wrap, &w.host.signing.public(), None, false);
+    let payload = pairing_payload::seal(&all, &w.keys, next.generation(), wrap, &w.host.signing.public(), None, false, &[]);
     let (_, reply) = confirmed.approve(&payload).unwrap();
     assert!(b.pair_receive_reply(&reply).is_err());
     assert_eq!(b.state().unwrap()["paired"], false);
@@ -693,24 +693,24 @@ pub fn a_reply_that_does_not_check_is_refused_and_kept_nowhere<A: Api>() {
     }
     attempt::<A>("does not add exactly this device", |w, new| {
         let (all, generation, wrap) = add(w, new, Kind::Device, &w.host);
-        pairing_payload::seal(&all, &w.keys, generation, &wrap, &w.host.signing.public(), None, false)
+        pairing_payload::seal(&all, &w.keys, generation, &wrap, &w.host.signing.public(), None, false, &[])
     });
     attempt::<A>("does not add exactly this device", |w, new| {
         let (all, generation, wrap) = add(w, new, Kind::Browser, &w.second);
-        pairing_payload::seal(&all, &w.keys, generation, &wrap, &w.host.signing.public(), None, false)
+        pairing_payload::seal(&all, &w.keys, generation, &wrap, &w.host.signing.public(), None, false, &[])
     });
     attempt::<A>("not the generation", |w, new| {
         let (all, generation, wrap) = add(w, new, Kind::Browser, &w.host);
-        pairing_payload::seal(&all, &w.keys, generation + 1, &wrap, &w.host.signing.public(), None, false)
+        pairing_payload::seal(&all, &w.keys, generation + 1, &wrap, &w.host.signing.public(), None, false, &[])
     });
     attempt::<A>("wrapped for another device", |w, new| {
         let (all, generation, _) = add(w, new, Kind::Browser, &w.host);
         let to_host = w.keys.newest().wrap_to(&w.host.key.public()).unwrap();
-        pairing_payload::seal(&all, &w.keys, generation, &to_host, &w.host.signing.public(), None, false)
+        pairing_payload::seal(&all, &w.keys, generation, &to_host, &w.host.signing.public(), None, false, &[])
     });
     attempt::<A>("not on the chain with the signing key it sent", |w, new| {
         let (all, generation, wrap) = add(w, new, Kind::Browser, &w.host);
-        pairing_payload::seal(&all, &w.keys, generation, &wrap, &w.second.signing.public(), None, false)
+        pairing_payload::seal(&all, &w.keys, generation, &wrap, &w.second.signing.public(), None, false, &[])
     });
 }
 
@@ -727,7 +727,7 @@ fn reach_reply<A: Api>(w: &World, b: &mut A) -> Vec<u8> {
     let (next, batch) = w.chain.batch(w.keys.newest(), vec![Change::Add(subject)], w.host.id(), &w.host.signing, T + 1).unwrap();
     let wrap = &batch.wraps.iter().find(|(d, _)| *d == new.id()).unwrap().1;
     let all = [w.entries.clone(), batch.entries].concat();
-    let payload = pairing_payload::seal(&all, &w.keys, next.generation(), wrap, &w.host.signing.public(), None, false);
+    let payload = pairing_payload::seal(&all, &w.keys, next.generation(), wrap, &w.host.signing.public(), None, false, &[]);
     confirmed.approve(&payload).unwrap().1
 }
 

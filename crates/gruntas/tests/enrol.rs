@@ -149,7 +149,7 @@ fn enrol_two_homes_over_a_pipe() {
         let list = client.device_list_all().unwrap();
         list.entries.iter().map(|e| SignedEntry::from_parts(e2e::unhex(&e.entry).unwrap(), &e2e::unhex(&e.signatures).unwrap()).unwrap()).collect()
     };
-    let side = HostSide { client: &client, device: &device, signing: &signing, entries, chain, keys: store.user_keys().unwrap().unwrap(), repositories: Default::default() };
+    let side = HostSide { client: &client, device: &device, signing: &signing, entries, chain, keys: store.user_keys().unwrap().unwrap(), repositories: Default::default(), carried: &|_, _, _, _| Ok(Vec::new()) };
     let mut keep = |entries: &[SignedEntry]| store.save_device_list(entries).map(|_| ());
     let enrolled = enrol::host(side, &mut from_b as &mut dyn BufRead, &mut to_b, &mut keep, &mut |_| {});
     drop(to_b);
@@ -183,6 +183,56 @@ fn enrol_two_homes_over_a_pipe() {
     for t in ["hello", "accept", "proof", "confirm_code", "payload", "joined"] {
         assert!(lines.iter().any(|l| l.contains(&format!("\"t\":\"{t}\""))), "{t} on the wire: {lines:?}");
     }
+    let _ = std::fs::remove_dir_all(&r);
+}
+
+/// To-do 10619423892 (D9; its reviews' ssh finding): a machine enrolled
+/// over ssh while lock mode is on at the machine adding it is locked from
+/// its first start. The laptop holds a lock it set that the registry never
+/// served (kept on its disk only, as a withholding registry leaves it), its
+/// `HostSide` carries what `add_link::carried` gives from its home, as
+/// `gruntas machines add <host>` does, and the desktop's real `gruntas
+/// enrol --stdio` keeps it before it holds the user key.
+#[test]
+fn lc_enrol_carries_lock_mode_to_the_new_machine() {
+    use gruntas_client::add_machine::{AtTerminal, Locks};
+    use gruntas_harness::sync::add_link;
+    let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), gruntas_devregistry::Config::default()).unwrap();
+    let api = format!("{}/v1", registry.url());
+    let r = root("locked");
+    let (laptop, desktop) = (r.join("laptop"), r.join("desktop"));
+    set_up(&laptop, &api);
+    let store = keys(&laptop);
+    let (device, signing) = (store.device_key().unwrap(), store.signing_key().unwrap());
+    let client = signed(&api, LAPTOP, &device, store.signing_key().unwrap());
+    let person = client.user_id().unwrap();
+    let chain = store.device_list().unwrap().unwrap();
+    // Lock mode set at the laptop's terminal, kept on its disk alone.
+    let lock = Locks::default().lock(&person, jiff::Timestamp::now(), &device.id(), &signing, AtTerminal::confirm(true, true, false).unwrap()).unwrap();
+    let mut kept = add_link::Kept::default();
+    kept.record.locks.push(lock.clone());
+    kept.locks.take(&person, &chain, &[lock]);
+    let a_home = laptop.join(".gruntas");
+    kept.write(&a_home).unwrap();
+    assert!(add_link::Kept::read(&a_home).unwrap().locks.on());
+
+    let mut b = gruntas(&desktop, &api, &["enrol", "--stdio"]).spawn().unwrap();
+    let mut to_b = b.stdin.take().unwrap();
+    let mut from_b = BufReader::new(b.stdout.take().unwrap());
+    let entries: Vec<SignedEntry> = {
+        let list = client.device_list_all().unwrap();
+        list.entries.iter().map(|e| SignedEntry::from_parts(e2e::unhex(&e.entry).unwrap(), &e2e::unhex(&e.signatures).unwrap()).unwrap()).collect()
+    };
+    let carried = |client: &gruntas_api::Client, keys: &gruntas_client::user_key::UserKeys, person: &str, chain: &Chain| add_link::carried(&add_link::Writer { api: client, person, keys, chain, device: device.id(), signing: &signing }, &a_home);
+    let side = HostSide { client: &client, device: &device, signing: &signing, entries, chain, keys: store.user_keys().unwrap().unwrap(), repositories: Default::default(), carried: &carried };
+    let mut keep = |entries: &[SignedEntry]| store.save_device_list(entries).map(|_| ());
+    let enrolled = enrol::host(side, &mut from_b as &mut dyn BufRead, &mut to_b, &mut keep, &mut |_| {});
+    drop(to_b);
+    let out = b.wait_with_output().unwrap();
+    enrolled.unwrap_or_else(|e| panic!("{e:?}\n{}", String::from_utf8_lossy(&out.stderr)));
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(keys(&desktop).user_keys().unwrap().is_some(), "the desktop joined");
+    assert!(add_link::Kept::read(&desktop.join(".gruntas")).unwrap().locks.on(), "the desktop is locked from its first start");
     let _ = std::fs::remove_dir_all(&r);
 }
 
@@ -301,7 +351,7 @@ fn enrol_hostile_registry() {
         let list = client.device_list_all().unwrap();
         let entries = list.entries.iter().map(|e| SignedEntry::from_parts(e2e::unhex(&e.entry).unwrap(), &e2e::unhex(&e.signatures).unwrap()).unwrap()).collect();
         let held = store.user_keys().unwrap().unwrap();
-        let side = HostSide { client: &client, device: &w.laptop.0, signing: &w.laptop.1, entries, chain, keys: held, repositories: Default::default() };
+        let side = HostSide { client: &client, device: &w.laptop.0, signing: &w.laptop.1, entries, chain, keys: held, repositories: Default::default(), carried: &|_, _, _, _| Ok(Vec::new()) };
         let (c, s) = (DeviceKey::generate(), SigningKey::generate());
         let me = gruntas_client::pairing::NewDevice { kind: Kind::Device, device: c.public(), signing: s.public(), name: "intruder".into(), os: "Linux".into() };
         let (joiner, hello) = enrol::hello(me.clone(), "0", "new");

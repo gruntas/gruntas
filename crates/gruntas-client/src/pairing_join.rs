@@ -4,8 +4,9 @@
 //! mailbox as a `Mailbox`; the sequence, and its rules, are here.
 //!
 //! B sends its hello, waits for A's SPAKE2 message, confirms, waits for the
-//! sealed reply, checks it (`pairing_payload::check`), keeps the keys, acks,
-//! and then waits for A to post the `add` entry.
+//! sealed reply, checks it (`pairing_payload::check`), takes the lock
+//! records it carried (`KeepLocks`), keeps the keys, acks, and then waits
+//! for A to post the `add` entry.
 //!
 //! **After any failure, the code is gone.** A step that fails, a refusal, a
 //! timeout, a read the network lost — B ends the pairing and never starts
@@ -20,6 +21,8 @@
 //! key's device, which the registry allows only once the entry is on the
 //! list. An ack whose answer was lost may well have landed.
 
+use crate::add_machine::LockMode;
+use crate::device_chain::Chain;
 use crate::e2e::{self, DeviceKey};
 use crate::keystore::Keystore;
 use crate::pairing::{Binding, NewDevice, PairB, PairingCode};
@@ -44,6 +47,14 @@ pub trait Mailbox {
     /// Waits between reads (the CLI: `std::thread::sleep`).
     fn pause(&self, d: Duration);
 }
+
+/// Takes the lock records A's reply carried (D9) into what this device
+/// keeps, held to the person (`binding.user_id`) and the chain the reply
+/// verified, before the keys are kept: a machine added under lock mode is
+/// locked from its first start. Every caller says how, as there is no
+/// default to fall open to (the CLI: `add_link::take_carried`). An error
+/// ends the join with nothing kept.
+pub type KeepLocks<'a> = dyn Fn(&str, &Chain, &[LockMode]) -> Result<(), String> + 'a;
 
 /// How long B waits, and how often it looks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,7 +87,9 @@ pub struct Joined {
 /// an attacker needs: either way the pairing is ended, the code is used up,
 /// and whatever this join kept is forgotten (best effort: a forget that
 /// fails is not reported). Keys the device held before it are left alone.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The one reason said is this machine's own: the lock records A's reply
+/// carried could not be kept here (`Locks`), which the person can fix.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JoinFailed {
     /// Before A could post the entry: a step, a read, a check or the wait
     /// failed.
@@ -84,6 +97,23 @@ pub enum JoinFailed {
     /// The keys were kept and the ack sent, but A did not post the entry
     /// (or the registry could not be reached to see it) in time.
     NotAdded,
+    /// A's reply checked, and the lock records it carried could not be
+    /// kept on this machine (`KeepLocks`'s error, as it said it): nothing
+    /// was kept, and the code is used up.
+    Locks(String),
+}
+
+/// How `steps` failed: whether this run kept keys the caller must forget,
+/// and, when the locks could not be kept, why.
+struct Stop {
+    saved: bool,
+    locks: Option<String>,
+}
+
+impl From<bool> for Stop {
+    fn from(saved: bool) -> Stop {
+        Stop { saved, locks: None }
+    }
 }
 
 /// A message field of the pairing, as `Mailbox::read` serves it.
@@ -113,15 +143,16 @@ impl Field {
 /// B's side from the hello to the claim. `code` is consumed by the one
 /// pairing it starts; `binding.a_device` is the device the reply must come
 /// from, and `me` this device as it introduces itself, its key `device`.
-pub fn join(mailbox: &dyn Mailbox, store: &Keystore, device: &DeviceKey, binding: Binding, code: PairingCode, me: NewDevice, timing: &Timing) -> Result<Joined, JoinFailed> {
-    let (seq, name) = match steps(mailbox, store, device, binding, code, &me, timing) {
+#[allow(clippy::too_many_arguments)]
+pub fn join(mailbox: &dyn Mailbox, store: &Keystore, device: &DeviceKey, binding: Binding, code: PairingCode, me: NewDevice, timing: &Timing, keep_locks: &KeepLocks<'_>) -> Result<Joined, JoinFailed> {
+    let (seq, name) = match steps(mailbox, store, device, binding, code, &me, timing, keep_locks) {
         Ok(joined) => joined,
-        Err(saved) => {
+        Err(Stop { saved, locks }) => {
             mailbox.end();
             if saved {
                 let _ = store.forget_user_keys();
             }
-            return Err(JoinFailed::CodeUsedUp);
+            return Err(locks.map_or(JoinFailed::CodeUsedUp, JoinFailed::Locks));
         }
     };
     let deadline = Instant::now() + timing.posted;
@@ -138,10 +169,11 @@ pub fn join(mailbox: &dyn Mailbox, store: &Keystore, device: &DeviceKey, binding
 
 /// From the hello to the ack: the chain head on success, and the name the
 /// list gave this device (its own, or with the suffix the signer added for
-/// a clash). Every failure is
-/// `Err(saved)`, whether this run kept keys the caller must forget.
-fn steps(mailbox: &dyn Mailbox, store: &Keystore, device: &DeviceKey, binding: Binding, code: PairingCode, me: &NewDevice, timing: &Timing) -> Result<(u64, String), bool> {
-    let a_device = binding.a_device;
+/// a clash). Every failure is a `Stop`: whether this run kept keys the
+/// caller must forget, and why the locks were not kept, when that was it.
+#[allow(clippy::too_many_arguments)]
+fn steps(mailbox: &dyn Mailbox, store: &Keystore, device: &DeviceKey, binding: Binding, code: PairingCode, me: &NewDevice, timing: &Timing, keep_locks: &KeepLocks<'_>) -> Result<(u64, String), Stop> {
+    let (a_device, person) = (binding.a_device, binding.user_id.clone());
     let (b, hello) = PairB::start(binding, code, me.clone()).map_err(|_| false)?;
     mailbox.step(PairingStep::Join, &hello).map_err(|_| false)?;
     let spake = wait_for(mailbox, Field::InitiatorMessage, timing).ok_or(false)?;
@@ -151,6 +183,10 @@ fn steps(mailbox: &dyn Mailbox, store: &Keystore, device: &DeviceKey, binding: B
     let received = await_reply.receive_reply(&reply).map_err(|_| false)?;
     let checked = pairing_payload::check(received.payload(), a_device, me, device).map_err(|_| false)?;
     let name = checked.chain.devices().iter().find(|d| d.device == me.device).map_or_else(|| me.name.clone(), |d| d.name.clone());
+    // Lock mode first (D9): taken before the keys, so no device here holds
+    // the user key without the locks A carried. They only ever add a lock,
+    // so a join that fails after leaves nothing weaker.
+    keep_locks(&person, &checked.chain, &checked.locks).map_err(|why| Stop { saved: false, locks: Some(why) })?;
     // Kept before the ack, so an ack that lands always leaves the keys
     // here; a failure after this forgets them again. A user key an earlier
     // pairing left goes only now, on A's authenticated word that this
@@ -164,7 +200,7 @@ fn steps(mailbox: &dyn Mailbox, store: &Keystore, device: &DeviceKey, binding: B
         // Nothing is sent again either way.
         Ok(()) => Ok((checked.chain.head().seq, name)),
         Err(e) if e.status == 0 => Ok((checked.chain.head().seq, name)),
-        Err(_) => Err(true),
+        Err(_) => Err(true.into()),
     }
 }
 
