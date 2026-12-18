@@ -89,7 +89,14 @@ unit = "bytes"
 # unchanged since 2026.12.16; about 16,900 lines of Rust). 2026.12.16
 # measured 20,379,416 bytes (19.44 MiB); this release's tag measured
 # 21,400,984 (20.41 MiB), 1,667,688 under this.
-max = { x86_64-linux = 23_068_672 }
+# Raised 22.00 -> 23.00 MiB to release 2026.12.29, the add-a-machine-by-link
+# build (gruntas/gruntas#937, #953, #954, #955): the add act, the approval
+# rule, the claim and lock mode, the keyless request and the new machine's
+# side, the restore blob and /restore, the lock carry and the language
+# rewrite of setup and pairing, with no new crate (Cargo.lock unchanged since
+# 2026.12.28). This release's tag measured 23,483,032 bytes (22.40 MiB),
+# 682,216 under this.
+max = { x86_64-linux = 24_117_248 }
 status = "enforced"
 
 # --- Startup: a new process each run, no daemon ---
