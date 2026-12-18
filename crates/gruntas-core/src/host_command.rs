@@ -19,6 +19,10 @@
 //! its reply. A plan step and a rule answer carry their basis
 //! (`assistant::basis`), which the target checks in place of `steer` and
 //! `decide`.
+//! And `direct`, Direction's one action (its D1): start or continue work
+//! from a sentence, answered `directed` with the action's decision
+//! (`direction::Decision`). A host older than it answers `unknown_command`,
+//! as does one whose daemon has no action installed yet.
 //! And `lower`, a setting narrowed (Telegram spec, D10, D11): `remote`,
 //! `steer`, `decide` or `permissions`, applied only when it narrows.
 //! A browser device sends what the host's `remote` setting takes
@@ -195,6 +199,10 @@ pub enum HostCommand {
     /// The packet goes only to that subnet's broadcast address, never to
     /// one the command names.
     Wake { mac: String, subnet: String },
+    /// Start or continue work from a sentence (Direction, D1): answered
+    /// `directed` with the action's decision, or refused `unknown_command`
+    /// by a host older than it or with no action installed yet.
+    Direct(crate::direction::Request),
 }
 
 /// What a `repoRead` asks (the assistant's D6): one read of the repository
@@ -726,7 +734,7 @@ impl RunRefusal {
 }
 
 /// The command types a host runs.
-const KNOWN: [&str; 20] = ["start", "take", "run", "exec", "ping", "read", "changes", "message", "interrupt", "lists", "decide", "repoRead", "ledger", "planStep", "ruleAnswer", "assistantRequest", "lower", "ring", "showDecision", "wake"];
+const KNOWN: [&str; 21] = ["direct", "start", "take", "run", "exec", "ping", "read", "changes", "message", "interrupt", "lists", "decide", "repoRead", "ledger", "planStep", "ruleAnswer", "assistantRequest", "lower", "ring", "showDecision", "wake"];
 
 /// The assistant's command types: a host before them refuses each
 /// `unknown_command`, said as `NEEDS_UPDATING`.
@@ -790,6 +798,8 @@ pub enum HostAnswer {
     /// `elsewhere`, `failed`, or the refusal's code. Sent so the registry
     /// stops delivering it; nothing here is the browser's to act on.
     AddEnded { outcome: String },
+    /// The answer to a `direct`: what the action did.
+    Directed(Box<crate::direction::Decision>),
 }
 
 impl HostAnswer {
@@ -981,6 +991,7 @@ fn god_unfit(c: &HostCommand, browser: bool) -> Option<String> {
         HostCommand::Take { origin: Some(o), .. } => no_role(o),
         HostCommand::AssistantRequest(a) => agent_origin(&a.origin, browser).or_else(|| (a.text.trim().is_empty() || a.text.len() > MAX_STEER_TEXT).then(|| format!("the request is empty or longer than {MAX_STEER_TEXT} bytes"))),
         HostCommand::Wake { mac, subnet } => crate::presence::mac_bytes(mac).is_none().then(|| "the wake command names no hardware address this host takes".into()).or_else(|| crate::presence::subnet_of(subnet).is_none().then(|| "the wake command names no subnet this host takes".into())),
+        HostCommand::Direct(r) => r.unfit(),
         HostCommand::Lower { setting, value } => setting.rank(value).is_none().then(|| format!("{:?} is no {} setting. Use {}", value.escape_debug().to_string(), setting.name(), setting.values().join(", "))),
         _ => None,
     }

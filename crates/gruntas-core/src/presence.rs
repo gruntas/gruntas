@@ -197,6 +197,12 @@ pub struct Announcement {
     /// most `MAX_FETCH_FROM`. Empty from a host older than it.
     #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "lenient_list")]
     pub cant_fetch: Vec<String>,
+    /// It routes the person's chats (Direction, U06; gruntas/cloud's
+    /// U12): the machine a chat's sentence is sent to as a `direct`
+    /// command. False from a host older than it; a reader older than it
+    /// ignores it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub routes_chats: bool,
 }
 
 /// How many of a machine's trusted repositories another checks it can
@@ -505,6 +511,8 @@ impl Announcement {
             // teammate's task needs a clone its owner trusted.
             clones_on_demand: false,
             cloned: Vec::new(),
+            // A teammate's chats are routed by their own machines.
+            routes_chats: false,
             fetch_from: None,
             cant_fetch: Vec::new(),
         })

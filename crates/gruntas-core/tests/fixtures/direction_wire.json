@@ -1,0 +1,143 @@
+{
+  "requests": [
+    {
+      "sentence": "fix the flaky login test",
+      "entrance": "terminal"
+    },
+    {
+      "sentence": "fix the flaky login test in gruntas",
+      "entrance": "chat",
+      "replyTo": {
+        "kind": "session",
+        "session": "0190f3c2-0000-7000-8000-00000000d101"
+      },
+      "project": "gruntas",
+      "harness": "codex",
+      "folder": "/home/someone/gruntas",
+      "wait": true,
+      "answer": {
+        "question": "project",
+        "choice": "gruntas"
+      }
+    }
+  ],
+  "decisions": [
+    {
+      "decision": "started",
+      "session": "0190f3c2-0000-7000-8000-00000000d101",
+      "title": "Fix the login test",
+      "project": "gruntas",
+      "harness": "claude",
+      "machine": "studio"
+    },
+    {
+      "decision": "sent",
+      "session": "0190f3c2-0000-7000-8000-00000000d101",
+      "title": "Fix the login test",
+      "project": "gruntas",
+      "harness": "claude",
+      "machine": "studio"
+    },
+    {
+      "decision": "asked",
+      "id": "project",
+      "question": "Which project is this for?",
+      "choices": [
+        {
+          "id": "gruntas",
+          "label": "gruntas"
+        },
+        {
+          "id": "cloud",
+          "label": "cloud"
+        }
+      ]
+    },
+    {
+      "decision": "refused",
+      "code": "queued",
+      "line": "Queued on studio until a session there ends",
+      "fix": {
+        "label": "See what runs there",
+        "command": "gruntas status"
+      }
+    },
+    {
+      "decision": "unknown"
+    }
+  ],
+  "refusals": [
+    {
+      "code": "no_clone",
+      "line": "No machine of yours can get gruntas",
+      "fix": {
+        "label": "Clone it on one, then in the clone run",
+        "command": "gruntas trust"
+      }
+    },
+    {
+      "code": "untrusted",
+      "line": "gruntas is not trusted yet",
+      "fix": {
+        "label": "In its clone, run",
+        "command": "gruntas trust"
+      }
+    },
+    {
+      "code": "queued",
+      "line": "Queued on studio until a session there ends",
+      "fix": {
+        "label": "See what runs there",
+        "command": "gruntas status"
+      }
+    },
+    {
+      "code": "not_signed_in",
+      "line": "Codex is not signed in",
+      "fix": {
+        "label": "Sign it in",
+        "command": "gruntas connect openai"
+      }
+    },
+    {
+      "code": "not_opted_in",
+      "line": "gruntas does not take new sessions yet",
+      "fix": {
+        "label": "In its clone, opt it in",
+        "command": "gruntas config set direction.start on"
+      }
+    },
+    {
+      "code": "at_cap",
+      "line": "You are at your cap of 6 sessions",
+      "fix": {
+        "label": "See them, and end one",
+        "command": "gruntas status"
+      }
+    },
+    {
+      "code": "assistant_asleep",
+      "line": "studio is asleep, and the assistant runs there",
+      "fix": {
+        "label": "Wake it",
+        "command": "gruntas machines wake studio"
+      }
+    },
+    {
+      "code": "crashed",
+      "line": "Fix the login test stopped. Its work is kept",
+      "fix": {
+        "label": "Pick it up again",
+        "command": "gruntas sessions attach \"Fix the login test\""
+      }
+    },
+    {
+      "code": "out_of_usage",
+      "line": "Every account is out of usage until 18:30",
+      "fix": {
+        "label": "Connect another",
+        "command": "gruntas connect"
+      }
+    }
+  ]
+}
