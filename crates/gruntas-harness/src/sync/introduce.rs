@@ -89,6 +89,10 @@ pub struct Introducer {
     /// Keeps the list with the new entry on its end as this machine's pin,
     /// once it is posted (`Keystore::save_device_list`); None keeps none.
     pub keep: Option<Keep>,
+    /// gruntas's home, where lock mode is kept (`add_link::FILE`): the
+    /// reply that adds a machine carries the lock records held there
+    /// (`add_link::carried`, D9). None, a test's, carries none.
+    pub home: Option<std::path::PathBuf>,
 }
 
 /// Saves a device list. Errors are said, never fatal: the next read of the
@@ -515,10 +519,18 @@ pub(super) fn sign_on(i: &Introducer, id: &str, confirmed: gruntas_client::pairi
     let mut all = i.entries.clone();
     all.extend(batch.entries.iter().cloned());
     // A machine only (above): no account to show, and no restore blob to
-    // seal. No lock records ride either: under lock mode this machine
-    // refuses the add (`add_link::judge`, judged again just before), so it
-    // holds no open lock to carry (D9).
-    let bytes = pairing_payload::seal(&all, &i.keys, next.generation(), &wrapped, &i.signing.public(), None, false, &[]);
+    // seal. Lock mode travels as the records held here, so the new machine
+    // is locked from its first start (D9): on a relayed code's pairing,
+    // which lock mode allows, and on an add by link too, which it refuses
+    // (`add_link::judge`, judged again just before), so that carries
+    // whatever the two ever disagree on. Held to the person the pairing
+    // bound; a carry that would not lock the new machine while this one is
+    // locked refuses the add.
+    let locks = match &i.home {
+        Some(home) => super::add_link::carried(home, &confirmed.binding().user_id, &next, &i.device, &i.signing).map_err(quiet)?,
+        None => Vec::new(),
+    };
+    let bytes = pairing_payload::seal(&all, &i.keys, next.generation(), &wrapped, &i.signing.public(), None, false, &locks);
     let (await_ack, reply) = confirmed.approve(&bytes).map_err(|_| quiet(ended(None)))?;
     send_reply(&i.api, id, &reply).map_err(|e| quiet(ended(Some(e))))?;
     let added = next.devices().iter().find(|d| d.id() == new.id()).map_or(0, |d| d.added);

@@ -15,8 +15,8 @@ use wasm_bindgen_test::wasm_bindgen_test as test;
 use gruntas_core::device_chain::{Batch, Change, Chain, Kind, SignedEntry, Subject};
 use gruntas_core::e2e::{DeviceKey, SigningKey};
 use gruntas_core::pairing::NewDevice;
-use gruntas_core::add_machine::{AtTerminal, LockMode, Locks};
-use gruntas_core::pairing_payload::{check, seal, MAX_LOCKS};
+use gruntas_core::add_machine::{AtTerminal, LockMode, Locks, MAX_RECORD_ENTRIES};
+use gruntas_core::pairing_payload::{check, seal};
 use gruntas_core::user_key::UserKeys;
 
 const TIME: u64 = 1_790_000_000;
@@ -235,7 +235,7 @@ fn b06_a_payload_names_the_account_for_the_browser_to_show() {
 /// them as it takes any it reads (`Locks::take`): only what a machine on
 /// the chain the reply verified signed for the person, so a forged lock
 /// locks nothing and a forged unlock lifts nothing. A payload without them
-/// is the old format, and one carrying more than any list keeps is refused.
+/// is the old format, and one carrying more than a record holds is refused.
 #[test]
 fn lc_a_payload_carries_the_lock_records_a_holds() {
     let a = a();
@@ -273,5 +273,8 @@ fn lc_a_payload_carries_the_lock_records_a_holds() {
     let plain = sealed(&[]);
     assert!(!String::from_utf8_lossy(&plain).contains("locks"), "a payload without them is the old format");
     assert!(check(&plain, a.device.key.id(), &b.me(), &b.key).unwrap().locks.is_empty());
-    assert!(refused(&sealed(&vec![lock; MAX_LOCKS + 1]), &a, &b).contains("lock records"));
+    // The cap is what a published record may hold (the review's m3): B
+    // never keeps more lock records from a reply than from the registry.
+    assert_eq!(check(&sealed(&vec![lock.clone(); MAX_RECORD_ENTRIES]), a.device.key.id(), &b.me(), &b.key).unwrap().locks.len(), MAX_RECORD_ENTRIES);
+    assert!(refused(&sealed(&vec![lock; MAX_RECORD_ENTRIES + 1]), &a, &b).contains("lock records"));
 }

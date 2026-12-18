@@ -1364,22 +1364,41 @@ fn lc_added_under_lock_mode(w: &world::World) -> std::path::PathBuf {
     assert!(ok, "{said}");
     assert!(add_link::Kept::read(&w.adding(1).home).unwrap().locks.on(), "the server holds the lock it set");
     assert!(!w.locked_afresh(), "the registry serves no lock record");
+    let (ok, said, b) = lc_studio_added_by(w, 1, true);
+    assert!(ok, "{said}");
+    b
+}
+
+/// A new machine, `studio`, joined by its own real `gruntas sync join`,
+/// typing the code machine `n`'s real `gruntas machines add` shows; when
+/// `adds`, the add is waited for as one that succeeds. Whether the add
+/// succeeded, what machine `n` said (its lines joined, the pty's wraps
+/// undone), and studio's gruntas home.
+fn lc_studio_added_by(w: &world::World, n: usize, adds: bool) -> (bool, String, std::path::PathBuf) {
     let b = w.new_home();
-    let mut a = pty::Pty::spawn(w.gruntas_on(1, &["machines", "add"]), 120, 40);
+    let mut a = pty::Pty::spawn(w.gruntas_on(n, &["machines", "add"]), 120, 40);
     assert!(a.wait_on_screen("Ctrl-C to stop", world::WAIT).is_some(), "{}", a.screen());
     let screen = a.screen();
     let code = screen.lines().find_map(|l| l.trim().strip_prefix("Code: ")).and_then(|l| l.split_whitespace().next()).unwrap_or_else(|| panic!("no code: {screen}")).to_string();
     let mut t = pty::Pty::spawn(w.gruntas_at(&b, &["sync", "join"]), 120, 40);
     assert!(t.wait_on_screen("? Code:", world::WAIT).is_some(), "{}", t.screen());
     t.write(format!("{code}\r").as_bytes());
-    assert!(t.wait_on_screen("Start the server", world::WAIT).is_some(), "{}", t.screen());
-    t.write(b"n\r");
-    assert!(t.wait(world::WAIT).is_some_and(|s| s.success()), "{}", t.screen());
-    assert!(a.wait(world::WAIT).is_some_and(|s| s.success()), "{}", a.screen());
-    let studio = gruntas_client::keystore::Keystore::new(&b).device_key().unwrap().id();
-    assert!(w.listed().iter().any(|(id, name)| *id == studio && name == "studio"), "studio is listed: {:?}", w.listed());
-    w.reread();
-    b
+    if adds {
+        assert!(t.wait_on_screen("Start the server", world::WAIT).is_some(), "{}", t.screen());
+        t.write(b"n\r");
+        assert!(t.wait(world::WAIT).is_some_and(|s| s.success()), "{}", t.screen());
+    }
+    let ok = a.wait(world::WAIT).is_some_and(|s| s.success());
+    let said = a.text().replace(['\r', '\n'], "");
+    if !adds {
+        let _ = t.wait(world::WAIT);
+    }
+    if ok {
+        let studio = gruntas_client::keystore::Keystore::new(&b).device_key().unwrap().id();
+        assert!(w.listed().iter().any(|(id, name)| *id == studio && name == "studio"), "studio is listed: {:?}", w.listed());
+        w.reread();
+    }
+    (ok, said, b)
 }
 
 /// To-do 10619423892 (D9; the advisor rerun's M3, B11): a machine added
@@ -1412,4 +1431,44 @@ fn lc_an_unlock_taken_later_lifts_the_carried_lock() {
     assert!(ok, "{said}");
     assert!(!add_link::Kept::read(&w.adding(1).home).unwrap().locks.on() && !w.locked_afresh(), "lifted on the server and read afresh");
     assert!(!w.learn_at(&b), "and on studio, which read the unlock");
+}
+
+/// To-do 10619423892's review, M1: a lock whose setter was removed is
+/// carried by the machine that adds one later, from the lock it holds,
+/// when the remover's carry never reached it. The server sets lock mode
+/// and the laptop reads it; the registry then freezes the lock records and
+/// the server is removed, so the record the laptop kept no longer
+/// verifies and no carry is served. The laptop's real `machines add` signs
+/// the carry itself, keeps it, and studio is locked from its first start.
+#[test]
+fn lc_hostile_a_lock_whose_setter_was_removed_still_locks_a_machine_added_after() {
+    let w = world::World::new(world::Pinned::Yes);
+    let (ok, said) = b10_join_at_terminal(&w, 1, &["code"], false);
+    assert!(ok, "{said}");
+    assert!(w.learn_on(0), "the laptop read the server's lock");
+    w.stand_in("POST", "/_records/hostile?act=withhold&kind=approver_pins");
+    w.remove(w.machines[1].id());
+    assert!(!w.locked_afresh(), "the server's lock no longer verifies, and no carry is served");
+    let (ok, said, b) = lc_studio_added_by(&w, 0, true);
+    assert!(ok, "{said}");
+    let kept = add_link::Kept::read(&w.adding(0).home).unwrap();
+    assert!(kept.locks.on() && kept.record.locks.iter().any(|l| l.on && l.machine == w.machines[0].id().to_string()), "the laptop kept the carry it signed");
+    assert!(add_link::Kept::read(&b).unwrap().locks.on(), "studio is locked from its first start");
+    assert!(w.learn_at(&b), "and stays so on its server's first read");
+}
+
+/// To-do 10619423892's review, M2: a registry that names another person
+/// to both sides of a pairing (its `GET /v1/key`) gets no unlocked
+/// machine. The carry, verified for that person, would lock nothing, so
+/// the server, which holds lock mode, refuses the add rather than seal it.
+#[test]
+fn lc_hostile_a_registry_naming_another_person_adds_no_unlocked_machine() {
+    let w = world::World::new(world::Pinned::Yes);
+    w.stand_in("POST", "/_records/hostile?act=withhold&kind=approver_pins");
+    assert!(b10_join_at_terminal(&w, 1, &["code"], false).0);
+    w.stand_in("POST", "/_key/hostile?user_id=usr_0123456789abcdef01234567");
+    let (ok, said, b) = lc_studio_added_by(&w, 1, false);
+    assert!(!ok && said.contains("would not lock the new machine"), "{said}");
+    assert!(!w.listed().iter().any(|(_, name)| name == "studio"), "nothing added: {:?}", w.listed());
+    assert!(gruntas_client::keystore::Keystore::new(&b).user_keys().unwrap().is_none(), "studio holds no user key");
 }

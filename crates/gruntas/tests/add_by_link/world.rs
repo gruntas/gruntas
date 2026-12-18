@@ -296,11 +296,16 @@ impl World {
     /// the list and keys that machine holds, and what it keeps written.
     /// Then whether lock mode is on there, as its `judge` reads it.
     pub fn learn_at(&self, home: &std::path::Path) -> bool {
+        self.learn_as(home, &format!("{TOKEN}#studio"))
+    }
+
+    /// `learn_at`, the machine signed in with `token`.
+    fn learn_as(&self, home: &std::path::Path, token: &str) -> bool {
         let store = Keystore::new(home);
         let (key, signing) = (store.device_key().unwrap(), store.signing_key().unwrap());
         let id = key.id();
         let i = Introducer {
-            api: Arc::new(Client::new(&self.url, &format!("{TOKEN}#studio")).signed_by(DeviceSigner::new(id, SigningKey::from_secret(&*signing.secret_bytes()).unwrap()).shared())),
+            api: Arc::new(Client::new(&self.url, token).signed_by(DeviceSigner::new(id, SigningKey::from_secret(&*signing.secret_bytes()).unwrap()).shared())),
             keys: store.user_keys().unwrap().unwrap(),
             chain: store.device_list().unwrap().unwrap(),
             entries: Vec::new(),
@@ -308,9 +313,22 @@ impl World {
             key,
             signing,
             keep: None,
+            home: None,
         };
         add_link::learn(&i, &self.person, &Adding { sessions: home.join("sessions"), home: home.to_path_buf() }).unwrap();
         add_link::Kept::read(home).unwrap().locks.on()
+    }
+
+    /// `learn_at` on machine `n`, holding the list and the person's keys
+    /// as the machines hold them now: whether lock mode is on there.
+    pub fn learn_on(&self, n: usize) -> bool {
+        let store = Keystore::new(&self.homes[n]);
+        {
+            let l = self.list.lock().unwrap();
+            store.save_user_keys(&UserKeys::new(l.2.clone(), self.links.lock().unwrap().clone()).unwrap()).unwrap();
+            store.save_device_list(&l.1).unwrap();
+        }
+        self.learn_as(&self.homes[n], &self.machines[n].key)
     }
 
     /// Machine `n` carries `removed`'s open locks, as `gruntas machines
@@ -390,6 +408,7 @@ impl World {
     pub fn host_waiting(&self, n: usize, wait: Duration) -> Arc<Introductions> {
         let (url, list, key, links) = (self.url.clone(), self.list.clone(), self.machines[n].key.clone(), self.links.clone());
         let (device, signing) = (self.machines[n].device, self.machines[n].signing);
+        let home = self.adding(n).home;
         let build = move || {
             let (chain, entries, user) = list.lock().unwrap().clone();
             let id = DeviceKey::from_secret(&device).unwrap().id();
@@ -409,6 +428,7 @@ impl World {
                 key: DeviceKey::from_secret(&device).unwrap(),
                 signing: SigningKey::from_secret(&signing).unwrap(),
                 keep: Some(keep),
+                home: Some(home.clone()),
             })
         };
         Introductions::with_timing(Box::new(build), Timing { poll: Duration::from_millis(20), wait })

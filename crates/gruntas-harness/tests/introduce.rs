@@ -83,6 +83,11 @@ fn person() -> Person {
 impl Person {
     /// The host `n`'s answer to requests, as the daemon builds it.
     fn introductions(&self, n: usize) -> Arc<Introductions> {
+        self.introductions_at(n, None)
+    }
+
+    /// `introductions`, lock mode kept under gruntas's home `home`.
+    fn introductions_at(&self, n: usize, home: Option<std::path::PathBuf>) -> Arc<Introductions> {
         let (url, user, chain, entries) = (self.url.clone(), self.user.clone(), self.chain.clone(), self.entries.clone());
         let me = &self.hosts[n];
         let (device, signing, key, device_key) = (me.device.id(), me.signing, me.key.clone(), *me.device.secret_bytes());
@@ -96,6 +101,7 @@ impl Person {
                 key: gruntas_client::e2e::DeviceKey::from_secret(&device_key).unwrap(),
                 signing: SigningKey::from_secret(&signing).unwrap(),
                 keep: None,
+                home: home.clone(),
             })
         };
         Introductions::with_timing(Box::new(build), Timing { poll: Duration::from_millis(20), wait: Duration::from_secs(30) })
@@ -147,6 +153,12 @@ impl Mailbox for Mail {
 
 /// The new machine, signed in as the person, joining with `typed`.
 fn join(p: &Person, name: &str, typed: &str) -> std::thread::JoinHandle<Result<pairing_join::Joined, JoinFailed>> {
+    join_locking(p, name, typed, Arc::default())
+}
+
+/// `join`, saying into `locked` whether the lock records A's reply carried
+/// turn lock mode on for a machine that held none (`Locks::take`).
+fn join_locking(p: &Person, name: &str, typed: &str, locked: Arc<std::sync::Mutex<Option<bool>>>) -> std::thread::JoinHandle<Result<pairing_join::Joined, JoinFailed>> {
     let (url, name, typed) = (p.url.clone(), name.to_string(), typed.to_string());
     std::thread::spawn(move || {
         let b = Machine::new("b");
@@ -159,7 +171,13 @@ fn join(p: &Person, name: &str, typed: &str) -> std::thread::JoinHandle<Result<p
         let me = NewDevice { kind: Kind::Device, device: device.public(), signing: signing.public(), name, os: "Linux".into() };
         let binding = Binding { kind: PeerKind::SamePersonDevice, user_id: user, a_device: DeviceId::parse(&open.initiator_device.id).unwrap(), b_device: device.id(), b_kind: Kind::Device };
         let mail = Mail { client: client.signed_by(DeviceSigner::new(device.id(), signing).shared()), id: open.id };
-        pairing_join::join(&mail, &store, &device, binding, PairingCode::parse(&typed).unwrap(), me, &pairing_join::Timing { poll: Duration::from_millis(20), ..Default::default() }, &|_, _, _| Ok(()))
+        let keep = |person: &str, chain: &Chain, carried: &[gruntas_client::add_machine::LockMode]| {
+            let mut fresh = gruntas_client::add_machine::Locks::default();
+            fresh.take(person, chain, carried);
+            *locked.lock().unwrap() = Some(fresh.on());
+            Ok(())
+        };
+        pairing_join::join(&mail, &store, &device, binding, PairingCode::parse(&typed).unwrap(), me, &pairing_join::Timing { poll: Duration::from_millis(20), ..Default::default() }, &keep)
     })
 }
 
@@ -285,4 +303,34 @@ fn a_request_under_a_listed_name_is_shown() {
     host.deliver(&p.requests(0));
     let shown = stage(&host, OfferStage::Waiting);
     assert_eq!(shown.name, "Desktop", "{shown:?}");
+}
+
+/// To-do 10619423892 (D9; its review's m1): a host that holds lock mode
+/// carries its lock in the reply of a pairing it opened on a request, as a
+/// code lock mode allows (`introduce::sign_on`, shared with an add by
+/// link): the new machine takes it and is locked from its first start.
+#[test]
+fn lc_a_locked_host_carries_its_lock_on_a_requested_pairing() {
+    use gruntas_client::add_machine::{AtTerminal, Locks};
+    use gruntas_harness::sync::add_link;
+    let p = person();
+    let home = std::env::temp_dir().join(format!("gruntas-introduce-lc-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let a = &p.hosts[0];
+    let person = a.client(&p.url).user_id().unwrap();
+    let lock = Locks::default().lock(&person, jiff::Timestamp::now(), &a.device.id(), &a.signing(), AtTerminal::confirm(true, true, false).unwrap()).unwrap();
+    let mut kept = add_link::Kept::default();
+    kept.record.locks.push(lock.clone());
+    kept.locks.take(&person, &p.chain, &[lock]);
+    kept.write(&home).unwrap();
+
+    let host = p.introductions_at(0, Some(home.clone()));
+    Client::new(&p.url, &Machine::new("b").key).request_pairing("laptop", "Linux").unwrap();
+    host.deliver(&p.requests(0));
+    let waiting = stage(&host, OfferStage::Waiting);
+    let locked = Arc::default();
+    join_locking(&p, "laptop", &waiting.code, Arc::clone(&locked)).join().unwrap().unwrap();
+    assert_eq!(*locked.lock().unwrap(), Some(true), "the reply carried the host's lock");
+    let _ = std::fs::remove_dir_all(&home);
 }

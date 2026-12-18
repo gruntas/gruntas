@@ -65,9 +65,10 @@ struct Payload {
     locks: Vec<LockMode>,
 }
 
-/// The most lock records a reply carries: what `Record::published` keeps
-/// is a few per machine, so a reply over this is refused, not trimmed.
-pub const MAX_LOCKS: usize = 4 * crate::add_machine::MAX_NAMED;
+/// The most lock records a reply carries: what a published record may
+/// hold (`Record::published` keeps a few per machine), so what B keeps is
+/// never more than a record may; a reply over this is refused, not trimmed.
+pub const MAX_LOCKS: usize = crate::add_machine::MAX_RECORD_ENTRIES;
 
 /// The longest account label a payload carries: an email's limit.
 pub const MAX_ACCOUNT: usize = 254;
@@ -152,7 +153,7 @@ fn check_as(payload: &[u8], a_device: DeviceId, me: &NewDevice, device: &DeviceK
         return Err("the reply is from a newer gruntas".into());
     }
     if p.locks.len() > MAX_LOCKS {
-        return Err("the reply carries more lock records than any list keeps".into());
+        return Err("the reply carries more lock records than a record holds".into());
     }
     let entries = p
         .entries

@@ -977,7 +977,7 @@ fn an_account_with_machines_goes_to_the_add_a_machine_flow() {
     let host = {
         let (laptop, signing) = (laptop.clone(), signing.clone());
         Introductions::with_timing(
-            Box::new(move || Ok(Introducer { api: Arc::new(laptop()), keys: UserKeys::new(user.clone(), []).unwrap(), chain: chain.clone(), entries: entries.clone(), device, key: gruntas_client::e2e::DeviceKey::from_secret(&*device_key.secret_bytes()).unwrap(), signing: signing(), keep: None })),
+            Box::new(move || Ok(Introducer { api: Arc::new(laptop()), keys: UserKeys::new(user.clone(), []).unwrap(), chain: chain.clone(), entries: entries.clone(), device, key: gruntas_client::e2e::DeviceKey::from_secret(&*device_key.secret_bytes()).unwrap(), signing: signing(), keep: None, home: None })),
             Timing { poll: Duration::from_millis(50), wait: Duration::from_secs(60) },
         )
     };
@@ -1411,7 +1411,7 @@ impl Machine {
         let me = Machine { token: self.token.clone(), key: self.key(), signing: self.signing.clone() };
         let (api, user, chain, entries) = (api.to_string(), user.clone(), chain.clone(), entries.to_vec());
         let refresh = me.client(&api);
-        let build = move || Ok(Introducer { api: Arc::new(me.client(&api)), keys: gruntas_client::user_key::UserKeys::new(user.clone(), []).unwrap(), chain: chain.clone(), entries: entries.clone(), device: me.key.id(), key: me.key(), signing: me.signing(), keep: None });
+        let build = move || Ok(Introducer { api: Arc::new(me.client(&api)), keys: gruntas_client::user_key::UserKeys::new(user.clone(), []).unwrap(), chain: chain.clone(), entries: entries.clone(), device: me.key.id(), key: me.key(), signing: me.signing(), keep: None, home: None });
         let notify = Box::new(move |line: &str| {
             let _ = Command::new(&notifier).arg(line).status();
         });

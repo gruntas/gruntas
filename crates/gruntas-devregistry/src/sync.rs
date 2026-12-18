@@ -277,6 +277,10 @@ pub struct SyncStore {
     pub pairing_links: HashMap<String, crate::pairing_links::PairingLink>,
     /// How the add link's stand-in misbehaves for a test.
     pub pairing_links_hostile: crate::pairing_links::Hostile,
+    /// The person id the stand-in names every key for, lying, for a test
+    /// (`POST /_key/hostile?user_id=`): `GET /v1/key` says it, and a path
+    /// under `/v1/users/` naming it is taken as the key's own person.
+    pub key_person: Option<String>,
     /// Passkey credential id → a browser's sealed restore blob
     /// (`browser_blobs`).
     pub browser_blobs: HashMap<String, crate::browser_blobs::BrowserBlob>,

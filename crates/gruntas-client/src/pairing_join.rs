@@ -87,7 +87,9 @@ pub struct Joined {
 /// an attacker needs: either way the pairing is ended, the code is used up,
 /// and whatever this join kept is forgotten (best effort: a forget that
 /// fails is not reported). Keys the device held before it are left alone.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The one reason said is this machine's own: the lock records A's reply
+/// carried could not be kept here (`Locks`), which the person can fix.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JoinFailed {
     /// Before A could post the entry: a step, a read, a check or the wait
     /// failed.
@@ -95,6 +97,23 @@ pub enum JoinFailed {
     /// The keys were kept and the ack sent, but A did not post the entry
     /// (or the registry could not be reached to see it) in time.
     NotAdded,
+    /// A's reply checked, and the lock records it carried could not be
+    /// kept on this machine (`KeepLocks`'s error, as it said it): nothing
+    /// was kept, and the code is used up.
+    Locks(String),
+}
+
+/// How `steps` failed: whether this run kept keys the caller must forget,
+/// and, when the locks could not be kept, why.
+struct Stop {
+    saved: bool,
+    locks: Option<String>,
+}
+
+impl From<bool> for Stop {
+    fn from(saved: bool) -> Stop {
+        Stop { saved, locks: None }
+    }
 }
 
 /// A message field of the pairing, as `Mailbox::read` serves it.
@@ -128,12 +147,12 @@ impl Field {
 pub fn join(mailbox: &dyn Mailbox, store: &Keystore, device: &DeviceKey, binding: Binding, code: PairingCode, me: NewDevice, timing: &Timing, keep_locks: &KeepLocks<'_>) -> Result<Joined, JoinFailed> {
     let (seq, name) = match steps(mailbox, store, device, binding, code, &me, timing, keep_locks) {
         Ok(joined) => joined,
-        Err(saved) => {
+        Err(Stop { saved, locks }) => {
             mailbox.end();
             if saved {
                 let _ = store.forget_user_keys();
             }
-            return Err(JoinFailed::CodeUsedUp);
+            return Err(locks.map_or(JoinFailed::CodeUsedUp, JoinFailed::Locks));
         }
     };
     let deadline = Instant::now() + timing.posted;
@@ -150,10 +169,10 @@ pub fn join(mailbox: &dyn Mailbox, store: &Keystore, device: &DeviceKey, binding
 
 /// From the hello to the ack: the chain head on success, and the name the
 /// list gave this device (its own, or with the suffix the signer added for
-/// a clash). Every failure is
-/// `Err(saved)`, whether this run kept keys the caller must forget.
+/// a clash). Every failure is a `Stop`: whether this run kept keys the
+/// caller must forget, and why the locks were not kept, when that was it.
 #[allow(clippy::too_many_arguments)]
-fn steps(mailbox: &dyn Mailbox, store: &Keystore, device: &DeviceKey, binding: Binding, code: PairingCode, me: &NewDevice, timing: &Timing, keep_locks: &KeepLocks<'_>) -> Result<(u64, String), bool> {
+fn steps(mailbox: &dyn Mailbox, store: &Keystore, device: &DeviceKey, binding: Binding, code: PairingCode, me: &NewDevice, timing: &Timing, keep_locks: &KeepLocks<'_>) -> Result<(u64, String), Stop> {
     let (a_device, person) = (binding.a_device, binding.user_id.clone());
     let (b, hello) = PairB::start(binding, code, me.clone()).map_err(|_| false)?;
     mailbox.step(PairingStep::Join, &hello).map_err(|_| false)?;
@@ -167,7 +186,7 @@ fn steps(mailbox: &dyn Mailbox, store: &Keystore, device: &DeviceKey, binding: B
     // Lock mode first (D9): taken before the keys, so no device here holds
     // the user key without the locks A carried. They only ever add a lock,
     // so a join that fails after leaves nothing weaker.
-    keep_locks(&person, &checked.chain, &checked.locks).map_err(|_| false)?;
+    keep_locks(&person, &checked.chain, &checked.locks).map_err(|why| Stop { saved: false, locks: Some(why) })?;
     // Kept before the ack, so an ack that lands always leaves the keys
     // here; a failure after this forgets them again. A user key an earlier
     // pairing left goes only now, on A's authenticated word that this
@@ -181,7 +200,7 @@ fn steps(mailbox: &dyn Mailbox, store: &Keystore, device: &DeviceKey, binding: B
         // Nothing is sent again either way.
         Ok(()) => Ok((checked.chain.head().seq, name)),
         Err(e) if e.status == 0 => Ok((checked.chain.head().seq, name)),
-        Err(_) => Err(true),
+        Err(_) => Err(true.into()),
     }
 }
 

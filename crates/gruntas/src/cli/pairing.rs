@@ -536,7 +536,8 @@ pub(super) fn introducer(ctx: &Ctx) -> Result<gruntas_harness::sync::introduce::
     // The list this machine keeps as its pin, taken up to the new entry once
     // it is posted, as `devices add` does.
     let keep: gruntas_harness::sync::introduce::Keep = Box::new(move |entries| store.save_device_list(entries).map(|_| ()));
-    Ok(gruntas_harness::sync::introduce::Introducer { api: std::sync::Arc::new(client), keys, chain, entries, device: device.id(), key: device, signing, keep: Some(keep) })
+    let home = gruntas_api::home::dir(ctx.io.env).map_err(|e| fail("sync_setup_failed", e.to_string()))?;
+    Ok(gruntas_harness::sync::introduce::Introducer { api: std::sync::Arc::new(client), keys, chain, entries, device: device.id(), key: device, signing, keep: Some(keep), home: Some(home) })
 }
 
 /// The device list as the registry has it now, kept only if it extends
@@ -768,7 +769,7 @@ fn exchange(
     // from its first start whatever the registry withholds (D9); a browser
     // holds no lock mode of its own. A kept state that doesn't read adds
     // nothing.
-    let locks = if new.kind == Kind::Device { carried_locks(ctx, person, &next).map_err(|e| fail("pairing_failed", e))? } else { Vec::new() };
+    let locks = if new.kind == Kind::Device { carried_locks(ctx, person, &next, &device.id(), signing).map_err(|e| fail("pairing_failed", e))? } else { Vec::new() };
     let bytes = pairing_payload::seal(&all, keys, next.generation(), &wrapped, &signing.public(), account, restore_off, &locks);
     let (await_ack, reply) = confirmed.approve(&bytes).map_err(|_| a_failed(None))?;
     send_reply(client, id, &reply)?;
@@ -794,16 +795,18 @@ fn lock_mode(ctx: &Ctx) -> bool {
 }
 
 /// The lock records this machine keeps (`add_link::carried`), for the
-/// reply that adds a machine to carry (D9). Off unix none is kept.
-pub(super) fn carried_locks(ctx: &Ctx, person: &str, chain: &Chain) -> Result<Vec<gruntas_client::add_machine::LockMode>, String> {
+/// reply that adds a machine to carry (D9), carrying again with `signing`,
+/// this machine's (`me`), a lock it holds whose signer was removed. Off
+/// unix none is kept.
+pub(super) fn carried_locks(ctx: &Ctx, person: &str, chain: &Chain, me: &DeviceId, signing: &SigningKey) -> Result<Vec<gruntas_client::add_machine::LockMode>, String> {
     #[cfg(unix)]
     {
         let home = gruntas_api::home::dir(ctx.io.env).map_err(|e| e.to_string())?;
-        gruntas_harness::sync::add_link::carried(&home, person, chain)
+        gruntas_harness::sync::add_link::carried(&home, person, chain, me, signing)
     }
     #[cfg(not(unix))]
     {
-        let _ = (ctx, person, chain);
+        let _ = (ctx, person, chain, me, signing);
         Ok(Vec::new())
     }
 }
@@ -1174,6 +1177,14 @@ fn join_once(ctx: &mut Ctx, client: &Client, key: &gruntas_api::Key, store: &Key
     match joined {
         Ok(pairing_join::Joined { seq, name }) => Ok((seq, name, device.id(), a_device)),
         Err(JoinFailed::CodeUsedUp) => Err(Spent::Code(from, open.id, asked)),
+        // This machine's own disk said no, not the code: said as it is,
+        // and no new code asked for, which would fail the same way.
+        Err(JoinFailed::Locks(why)) => Err(Error::from(
+            Problem::new("pairing_failed", "This machine could not keep the lock records its pairing carried, so nothing was kept")
+                .why(gruntas_client::board::sanitise(&why, 400))
+                .fix("Then, for a new code", "gruntas"),
+        )
+        .into()),
         Err(JoinFailed::NotAdded) => Err(Error::from(
             Problem::new("pairing_failed", format!("'{}' did not add this machine, nothing was kept", gruntas_client::board::sanitise(&from, 20)))
                 .why("Or it could not be seen to. A code works once")
