@@ -47,6 +47,26 @@ export interface Paired {
   seq: number;
   generation: number;
   devices: DeviceSummary[];
+  /** The account the pairing machine is signed in as, as the pairing authenticated it; null when it sent none. */
+  account: string | null;
+  /** Whether the pairing carried this browser's approval key for the machine to pin: false from an older CLI, or the byte stripped. */
+  approval: boolean;
+  /**
+   * What the pairing did about the restore blob (onboarding-link spec D11): `sealed`, for `signRestoreBlob` to publish;
+   * else none, and why: `lockMode` (the machine said lock mode is on), `noApprovalKey`, or `tooLarge` (over the registry's 4096 bytes).
+   */
+  restore: RestoreBlob;
+}
+
+/** What a pairing did about this browser's restore blob (`Paired.restore`). */
+export type RestoreBlob = "sealed" | "lockMode" | "noApprovalKey" | "tooLarge";
+
+/** Who a restore blob says this browser is (`restoreOpen`): the person, whose device list to read next, and the account its pairing named. */
+export interface Restored {
+  userId: string;
+  account: string | null;
+  /** The browser it restores: its own key wrap is the other read the restore signs. */
+  device: string;
 }
 
 /** One entry of the registry's device list, as it serves it (hex). */
@@ -218,7 +238,8 @@ export type HostAnswer =
   | { type: "ring"; class: string; item: RingItem; at: string; remote?: "off" | "answer" | "steer" | "full" }
   | { type: "reply"; text: string; plan?: string | null; brief?: string | null }
   | { type: "ledger"; entries: LedgerEntry[]; next?: string | null }
-  | { type: "lowered"; setting: string; value: string };
+  | { type: "lowered"; setting: string; value: string }
+  | { type: "addEnded"; outcome: string };
 
 /** What a ring's nonce named, on the machine that rang (`ring::Item`): a hint for what to open, never authority. */
 export type RingItem =
@@ -281,6 +302,21 @@ export interface Approval {
   signature: string;
 }
 
+/**
+ * The `AddMachine` act (the onboarding-link spec, D7 step 3), as the approval key signs it: the person, the add
+ * link's request (its route), the kind (only a machine is signed), the link's key hash (16 symbols), the new
+ * machine's proposed name and OS, and when it lapses, RFC 3339 in UTC in whole seconds, at most 10 minutes ahead.
+ */
+export interface AddMachine {
+  person: string;
+  request: string;
+  kind: "machine";
+  keyHash: string;
+  name: string;
+  os: string;
+  expires: string;
+}
+
 /** A browser's write of the assistant record (Telegram spec, D11, D14). Step-up writes (approvePlan, acceptRule, deleteRule, renewLease, resume) are made with the approval key; times are `HH:MM`, 24-hour. */
 export type RecordWrite =
   | { type: "approvePlan"; plan: string; steps: string[] }
@@ -311,6 +347,8 @@ export interface ApprovalRecordPut {
   revision: number;
   replaces: number;
   request: SignedRequest;
+  /** The record already holds this key as this device published it: the PUT changes nothing, and needn't be sent. */
+  unchanged: boolean;
 }
 
 /** One step of a plan, exactly what the designated machine sends, to whom. `machine` is a device id. */

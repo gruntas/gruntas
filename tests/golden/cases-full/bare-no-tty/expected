@@ -762,7 +762,7 @@ stdout:
           "args": [
             {
               "name": "key",
-              "summary": "A configuration key: workspace, or defaultMode, rollover, steer, decide, rename, assistant, remote, permissions, autoUpgrade and autoUpgradeWindow, which always write the global config",
+              "summary": "A configuration key: workspace, or defaultMode, rollover, steer, decide, rename, assistant, remote, permissions, autoUpgrade and autoUpgradeWindow, which always write the global config; or join, code or link, at a terminal only",
               "required": true
             },
             {
@@ -849,10 +849,22 @@ stdout:
       ],
       "flags": [
         {
+          "name": "code",
+          "type": "bool",
+          "default": "false",
+          "usage": "Join your other machines with a code one of them shows, not by a link"
+        },
+        {
           "name": "code-stdin",
           "type": "bool",
           "default": "false",
           "usage": "Join your other machines with the code one of them shows, read as one line on stdin: never an argument. An agent asks the person for it"
+        },
+        {
+          "name": "show-code",
+          "type": "bool",
+          "default": "false",
+          "usage": "Join your other machines with a code this machine shows, typed on one of them: gruntas machines add <code>"
         },
         {
           "name": "no-plugins",
@@ -1977,7 +1989,7 @@ stdout:
           "args": [
             {
               "name": "host",
-              "summary": "Add the machine at this ssh host (an alias or user@host), over your ssh, with no code",
+              "summary": "Add the machine at this address over your ssh, with no code: ssh://user@host:port, user@host, an ssh alias or a Tailscale name. An agent no one watches gets a link for you to approve. Or the code a new machine shows (K7QF-9M3X), typed at a terminal here",
               "required": false
             }
           ],
@@ -3240,6 +3252,12 @@ stdout:
               "type": "string",
               "default": "",
               "usage": "What the workspace's device list calls this machine; its host name when absent (also GRUNTAS_DEVICE_NAME)"
+            },
+            {
+              "name": "show-code",
+              "type": "bool",
+              "default": "false",
+              "usage": "Show a code of this machine's instead, typed on one of yours: gruntas machines add <code>"
             }
           ],
           "hidden": false
@@ -4596,7 +4614,7 @@ tty:
           "args": [
             {
               "name": "key",
-              "summary": "A configuration key: workspace, or defaultMode, rollover, steer, decide, rename, assistant, remote, permissions, autoUpgrade and autoUpgradeWindow, which always write the global config",
+              "summary": "A configuration key: workspace, or defaultMode, rollover, steer, decide, rename, assistant, remote, permissions, autoUpgrade and autoUpgradeWindow, which always write the global config; or join, code or link, at a terminal only",
               "required": true
             },
             {
@@ -4683,10 +4701,22 @@ tty:
       ],
       "flags": [
         {
+          "name": "code",
+          "type": "bool",
+          "default": "false",
+          "usage": "Join your other machines with a code one of them shows, not by a link"
+        },
+        {
           "name": "code-stdin",
           "type": "bool",
           "default": "false",
           "usage": "Join your other machines with the code one of them shows, read as one line on stdin: never an argument. An agent asks the person for it"
+        },
+        {
+          "name": "show-code",
+          "type": "bool",
+          "default": "false",
+          "usage": "Join your other machines with a code this machine shows, typed on one of them: gruntas machines add <code>"
         },
         {
           "name": "no-plugins",
@@ -5811,7 +5841,7 @@ tty:
           "args": [
             {
               "name": "host",
-              "summary": "Add the machine at this ssh host (an alias or user@host), over your ssh, with no code",
+              "summary": "Add the machine at this address over your ssh, with no code: ssh://user@host:port, user@host, an ssh alias or a Tailscale name. An agent no one watches gets a link for you to approve. Or the code a new machine shows (K7QF-9M3X), typed at a terminal here",
               "required": false
             }
           ],
@@ -7074,6 +7104,12 @@ tty:
               "type": "string",
               "default": "",
               "usage": "What the workspace's device list calls this machine; its host name when absent (also GRUNTAS_DEVICE_NAME)"
+            },
+            {
+              "name": "show-code",
+              "type": "bool",
+              "default": "false",
+              "usage": "Show a code of this machine's instead, typed on one of yours: gruntas machines add <code>"
             }
           ],
           "hidden": false

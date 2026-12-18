@@ -18,7 +18,7 @@
 // is typed fields, a registry request a method and a target the module checks
 // against its allowlist.
 
-import type { Announcement, Board, CommandPost, CommandRequest, HostAnswer, KeyWraps, ListEntry, NamesChange, NamesOutcome, NamesView, SignedRequest, State } from "./gruntas_wasm";
+import type { Announcement, Board, CommandPost, CommandRequest, HostAnswer, KeyWraps, ListEntry, NamesChange, NamesOutcome, NamesView, RestoreBlob, SignedRequest, State } from "./gruntas_wasm";
 
 export type { Announcement, Board, CommandPost, CommandRequest, HostAnswer, KeyWraps, ListEntry, NamesChange, NamesOutcome, NamesView, SignedRequest, State };
 
@@ -352,14 +352,25 @@ export type PairingIncoming = Extract<Request, { op: "pairingMessage" }>;
 export type PairingPageRequest = { id: string } & (
   /** The new passkey's credential id and the key its PRF output derives: the first message, before the worker keeps anything. */
   | { op: "enroll"; credentialId: Uint8Array; key: CryptoKey }
-  | { op: "pairBegin"; name: string; os: string; userId: string; aDevice: string; code: string }
+  /**
+   * `approvalSeed`: this browser's approval key's seed (the passkey's PRF
+   * under the approval salt), whose fingerprint rides in the pairing for the
+   * machine to pin (onboarding spec D9). Wiped once the hello is made.
+   */
+  | { op: "pairBegin"; name: string; os: string; userId: string; aDevice: string; code: string; approvalSeed?: Uint8Array }
   | { op: "pairCancel" }
   /** D24: after `none`, asks the dashboard whether a pairing has opened (`PairingOutgoing` `check`). */
   | { op: "pairCheck" }
+  /** Once paired: the signed PUT of the restore blob the pairing sealed (the onboarding-link spec, D11), or null when it sealed none (lock mode). */
+  | { op: "restorePublish" }
 );
 
 export type PairingPageEvent =
-  | { kind: "pairing"; state: "waiting" | "paired" }
+  | { kind: "pairing"; state: "waiting" }
+  /** Paired: `account` is the one the pairing machine named, as the pairing authenticated it (R-ONB2-13); null when it named none. */
+  /** `approval`: whether the pairing carried this browser's approval key for the machine to pin (D9). */
+  /** `restore`: what the pairing did about the restore blob (D11, `Paired.restore`), for the page to say. */
+  | { kind: "pairing"; state: "paired"; account?: string | null; approval?: boolean; restore?: RestoreBlob }
   /**
    * D24: the pairing ended before A answered the hello: no pairing was open,
    * or the one the dashboard joined had ended. No code is waiting; the code

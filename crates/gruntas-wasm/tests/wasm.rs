@@ -53,7 +53,10 @@ impl Api for Wasm {
         self.0.state().map(json).map_err(words)
     }
     fn pair_start(&mut self, name: &str, os: &str, user: &str, a: &str, code: &str) -> Result<Vec<u8>, String> {
-        self.0.pair_start(name, os, user, a, code).map_err(words)
+        self.0.pair_start(name, os, user, a, code, None).map_err(words)
+    }
+    fn pair_start_with_approval(&mut self, name: &str, os: &str, user: &str, a: &str, code: &str, seed: &[u8]) -> Result<Vec<u8>, String> {
+        self.0.pair_start(name, os, user, a, code, Some(seed.to_vec())).map_err(words)
     }
     fn pair_receive_spake(&mut self, m: &[u8]) -> Result<Vec<u8>, String> {
         self.0.pair_receive_spake(m).map_err(words)
@@ -66,6 +69,19 @@ impl Api for Wasm {
     }
     fn pair_cancel(&mut self) {
         self.0.pair_cancel()
+    }
+    fn sign_restore_blob(&mut self, credential_id: &str, now: i64) -> Result<Value, String> {
+        self.0.sign_restore_blob(credential_id, now as f64).map(json).map_err(words)
+    }
+    fn sign_restore_reseal(&mut self, user: &str, account: Option<&str>, seed: &[u8], credential_id: &str, now: i64) -> Result<Value, String> {
+        self.0.sign_restore_reseal(user, account.map(str::to_owned), &mut seed.to_vec(), credential_id, now as f64).map(json).map_err(words)
+    }
+    fn restore_open(&mut self, seed: &[u8], sealed: &[u8]) -> Result<Value, String> {
+        self.0.restore_open(&mut seed.to_vec(), sealed).map(json).map_err(words)
+    }
+    fn restore_finish(&mut self, entries: &[SignedEntry], wraps: Option<Value>) -> Result<Value, String> {
+        let list: Vec<Value> = entries.iter().map(|e| serde_json::json!({"entry": e2e::hex(&e.bytes), "signatures": e2e::hex(&e.signatures_bytes())})).collect();
+        self.0.restore_finish(to_js(&list), wraps.map_or(JsValue::NULL, |w| to_js(&w))).map(json).map_err(words)
     }
     fn adopt_device_list(&mut self, entries: &[SignedEntry]) -> Result<Value, String> {
         let list: Vec<Value> = entries.iter().map(|e| serde_json::json!({"entry": e2e::hex(&e.bytes), "signatures": e2e::hex(&e.signatures_bytes())})).collect();
@@ -91,6 +107,9 @@ impl Api for Wasm {
     }
     fn sign_telegram_binding(&mut self, user: &str, init_data: &str, now: i64) -> Result<Value, String> {
         self.0.sign_telegram_binding(user, init_data, now as f64).map(json).map_err(words)
+    }
+    fn sign_preferences(&mut self, user: &str, preferences: Value, now: i64) -> Result<Value, String> {
+        self.0.sign_preferences(user, to_js(&preferences), now as f64).map(json).map_err(words)
     }
     fn seal_host_command(&mut self, user: &str, to: &str, command: Value, now: i64) -> Result<Value, String> {
         self.0.seal_host_command(user, to, to_js(&command), now as f64).map(json).map_err(words)
@@ -134,6 +153,15 @@ impl Api for Wasm {
     fn names_retry(&mut self, user: &str, now: i64) -> Result<Value, String> {
         self.0.names_retry(user, now as f64).map(json).map_err(words)
     }
+    fn approve_add_machine(&mut self, seed: &[u8], act: Value, now: i64) -> Result<Value, String> {
+        let mut copy = seed.to_vec();
+        let r = self.0.approve_add_machine(&mut copy, to_js(&act), now as f64).map(json).map_err(words);
+        assert!(copy.iter().all(|b| *b == 0), "the seed is wiped");
+        r
+    }
+    fn seal_add_machine(&mut self, user: &str, to: &str, act: Value, approval: Value, code: &str, now: i64) -> Result<Value, String> {
+        self.0.seal_add_machine(user, to, to_js(&act), to_js(&approval), code, now as f64).map(json).map_err(words)
+    }
     fn lock(&mut self) {
         self.0.lock()
     }
@@ -160,6 +188,18 @@ scenarios!(
     a_removed_browser_is_told_so,
     a_reply_that_does_not_check_is_refused_and_kept_nowhere,
     a_pairing_is_ended_by_what_changes_under_it,
+    b05_the_add_act_signs_as_the_shared_vectors_say,
+    b05_an_add_is_sealed_to_a_machine_only,
+    b06_a_browsers_pairing_carries_its_approval_key_for_the_machine_to_pin,
+    b09_a_fresh_browser_restores_from_the_blob_and_approves,
+    b09_a_rolled_back_list_is_refused,
+    b09_a_removed_browsers_blob_restores_nothing,
+    b09_lock_mode_publishes_nothing,
+    b09_a_swapped_forged_or_withheld_blob_restores_nothing,
+    b09_a_restore_after_a_rotation_takes_up_the_wrap_before_keeping_anything,
+    b09_a_restore_and_a_pairing_do_not_interleave,
+    b09_a_restoring_browser_signs_nothing_but_its_two_reads,
+    b09_an_add_re_seals_the_blob_at_the_head_it_took,
     approves_as_the_shared_vectors_say,
     hashes_a_permission_input_as_the_shared_vectors_say,
     publishes_its_approval_key_signed_by_its_device,

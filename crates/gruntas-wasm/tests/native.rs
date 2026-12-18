@@ -31,7 +31,10 @@ impl Api for Native {
         v(self.0.state())
     }
     fn pair_start(&mut self, name: &str, os: &str, user: &str, a: &str, code: &str) -> Result<Vec<u8>, String> {
-        self.0.pair_start(name, os, user, a, code)
+        self.0.pair_start(name, os, user, a, code, None)
+    }
+    fn pair_start_with_approval(&mut self, name: &str, os: &str, user: &str, a: &str, code: &str, seed: &[u8]) -> Result<Vec<u8>, String> {
+        self.0.pair_start(name, os, user, a, code, Some(seed))
     }
     fn pair_receive_spake(&mut self, m: &[u8]) -> Result<Vec<u8>, String> {
         self.0.pair_receive_spake(m)
@@ -44,6 +47,20 @@ impl Api for Native {
     }
     fn pair_cancel(&mut self) {
         self.0.pair_cancel()
+    }
+    fn sign_restore_blob(&mut self, credential_id: &str, now: i64) -> Result<Value, String> {
+        v(self.0.sign_restore_blob(credential_id, now))
+    }
+    fn sign_restore_reseal(&mut self, user: &str, account: Option<&str>, seed: &[u8], credential_id: &str, now: i64) -> Result<Value, String> {
+        v(self.0.sign_restore_reseal(user, account, seed, credential_id, now))
+    }
+    fn restore_open(&mut self, seed: &[u8], sealed: &[u8]) -> Result<Value, String> {
+        v(self.0.restore_open(seed, sealed))
+    }
+    fn restore_finish(&mut self, entries: &[SignedEntry], wraps: Option<Value>) -> Result<Value, String> {
+        let list: Vec<ListEntry> = entries.iter().map(|e| ListEntry { entry: e2e::hex(&e.bytes), signatures: e2e::hex(&e.signatures_bytes()) }).collect();
+        let wraps: Option<KeyWraps> = wraps.map(|w| serde_json::from_value(w).map_err(|e| e.to_string())).transpose()?;
+        v(self.0.restore_finish(&list, wraps.as_ref()))
     }
     fn adopt_device_list(&mut self, entries: &[SignedEntry]) -> Result<Value, String> {
         let list: Vec<ListEntry> = entries.iter().map(|e| ListEntry { entry: e2e::hex(&e.bytes), signatures: e2e::hex(&e.signatures_bytes()) }).collect();
@@ -70,6 +87,10 @@ impl Api for Native {
     }
     fn sign_telegram_binding(&mut self, user: &str, init_data: &str, now: i64) -> Result<Value, String> {
         v(self.0.sign_telegram_binding(user, init_data, now))
+    }
+    fn sign_preferences(&mut self, user: &str, preferences: Value, now: i64) -> Result<Value, String> {
+        let preferences: gruntas_core::ring::Preferences = serde_json::from_value(preferences).map_err(|e| e.to_string())?;
+        v(self.0.sign_preferences(user, &preferences, now))
     }
     fn seal_host_command(&mut self, user: &str, to: &str, command: Value, now: i64) -> Result<Value, String> {
         let command: CommandRequest = serde_json::from_value(command).map_err(|e| e.to_string())?;
@@ -106,6 +127,15 @@ impl Api for Native {
     fn names_retry(&mut self, user: &str, now: i64) -> Result<Value, String> {
         v(self.0.names_retry(user, now))
     }
+    fn approve_add_machine(&mut self, seed: &[u8], act: Value, now: i64) -> Result<Value, String> {
+        let act = serde_json::from_value(act).map_err(|e| e.to_string())?;
+        v(self.0.approve_add_machine(seed, &act, now))
+    }
+    fn seal_add_machine(&mut self, user: &str, to: &str, act: Value, approval: Value, code: &str, now: i64) -> Result<Value, String> {
+        let act = serde_json::from_value(act).map_err(|e| e.to_string())?;
+        let approval = serde_json::from_value(approval).map_err(|e| e.to_string())?;
+        v(self.0.seal_add_machine(user, to, &act, &approval, code, now))
+    }
     fn lock(&mut self) {
         self.0.lock()
     }
@@ -128,6 +158,18 @@ scenarios!(
     a_removed_browser_is_told_so,
     a_reply_that_does_not_check_is_refused_and_kept_nowhere,
     a_pairing_is_ended_by_what_changes_under_it,
+    b05_the_add_act_signs_as_the_shared_vectors_say,
+    b05_an_add_is_sealed_to_a_machine_only,
+    b06_a_browsers_pairing_carries_its_approval_key_for_the_machine_to_pin,
+    b09_a_fresh_browser_restores_from_the_blob_and_approves,
+    b09_a_rolled_back_list_is_refused,
+    b09_a_removed_browsers_blob_restores_nothing,
+    b09_lock_mode_publishes_nothing,
+    b09_a_swapped_forged_or_withheld_blob_restores_nothing,
+    b09_a_restore_after_a_rotation_takes_up_the_wrap_before_keeping_anything,
+    b09_a_restore_and_a_pairing_do_not_interleave,
+    b09_a_restoring_browser_signs_nothing_but_its_two_reads,
+    b09_an_add_re_seals_the_blob_at_the_head_it_took,
     approves_as_the_shared_vectors_say,
     hashes_a_permission_input_as_the_shared_vectors_say,
     publishes_its_approval_key_signed_by_its_device,
@@ -193,6 +235,21 @@ fn the_allowlist_is_the_routes_the_key_origin_reads() {
     assert!(!allowed("PUT", "/v1/users/u1/ring_preferences", me), "a PUT is made by sign_preferences alone");
     assert!(!allowed("PUT", "/v1/users/u1/telegram_binding", me), "a PUT is made by sign_telegram_binding alone");
     assert!(!allowed("GET", "/v1/users/u1/sessions", me));
+}
+
+/// An add link's request (the onboarding-link spec, D7): read, and claimed
+/// by a POST; and the approval keys' record, which /add reads to publish
+/// this browser's key.
+#[test]
+fn the_allowlist_reads_and_claims_an_add_links_request() {
+    use gruntas_wasm::device::allowed;
+    let me = "0123456789abcdef0123456789abcdef";
+    assert!(allowed("GET", "/v1/users/u1/records/approvalKeys", me));
+    assert!(allowed("GET", "/v1/pairing_links/7k2m9x4hq3n8d", me));
+    assert!(allowed("POST", "/v1/pairing_links/7k2m9x4hq3n8d/claim", me));
+    assert!(!allowed("POST", "/v1/pairing_links/7k2m9x4hq3n8d", me));
+    assert!(!allowed("GET", "/v1/pairing_links/7k2m9x4hq3n8", me), "a route is 13 symbols");
+    assert!(!allowed("GET", "/v1/pairing_mailboxes/7k2m9x4hq3n8d", me), "a mailbox is the new machine's alone");
 }
 
 // ------------------------------------------------------------- the store

@@ -117,10 +117,12 @@ impl Default for Timing {
 /// (which delivers the requests) and its daemon (which tells clients the
 /// offer and takes the answer).
 pub struct Introductions {
-    build: Build,
-    timing: Timing,
-    notify: Notify,
+    pub(super) build: Build,
+    pub(super) timing: Timing,
+    pub(super) notify: Notify,
     state: Mutex<State>,
+    /// The adds by link under way and taken up (`add_link`).
+    pub(super) adds: Mutex<super::add_link::Adds>,
 }
 
 #[derive(Default)]
@@ -184,7 +186,7 @@ fn shown(request: &DeliveredPairingRequest) -> Option<(String, String)> {
 
 /// Why a pairing stopped before the reply: `Said` is also notified, since
 /// the person watching the code needs to know it was not their machine.
-enum Stopped {
+pub(super) enum Stopped {
     Quiet(String),
     Said(String),
 }
@@ -216,7 +218,7 @@ impl Introductions {
 
     /// With `notify` in place of the desktop's notifier.
     pub fn notifying(build: Build, timing: Timing, notify: Notify) -> Arc<Introductions> {
-        Arc::new(Introductions { build, timing, notify, state: Mutex::default() })
+        Arc::new(Introductions { build, timing, notify, state: Mutex::default(), adds: Mutex::default() })
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
@@ -395,7 +397,7 @@ impl Introductions {
         // A request whose name or OS cannot be shown safely is never shown,
         // and nothing is opened for it.
         let Some((name, os)) = shown(request) else {
-            return failed("a new machine asked to join under a name or OS that cannot be shown safely — nothing was opened".into());
+            return failed("A new machine asked to join under a name or OS that cannot be shown safely, so nothing was opened.".into());
         };
         let a = match PairA::new(PeerKind::SamePersonDevice, user, i.device) {
             Ok(a) => a,
@@ -413,7 +415,7 @@ impl Introductions {
         // Up to the reply, anything that goes wrong ends the pairing on the
         // registry too, so the new machine hears it at once, and adds nothing.
         // A panic in it is a failure like any other, so the pairing is ended.
-        let sealed = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.seal_reply(&i, &opened.id, a, (&name, &os)))).unwrap_or_else(|_| Err(Stopped::Quiet("the pairing code panicked — nothing was added".into()))) {
+        let sealed = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.seal_reply(&i, &opened.id, a, (&name, &os)))).unwrap_or_else(|_| Err(Stopped::Quiet("Something went wrong, so nothing was added.".into()))) {
             Ok(s) => s,
             Err(stopped) => {
                 let _ = i.api.end_pairing();
@@ -453,7 +455,7 @@ impl Introductions {
         match (acked, posted) {
             (Ok(_), Ok(())) => Over::Added(name, os),
             (Err(_), Ok(())) => failed(format!("'{name}' was sent your key but never confirmed it. It is on your devices so you can take it off and rotate your key away from it: gruntas machines remove '{name}'")),
-            (_, Err(e)) => failed(format!("'{name}' was sent your key, but it could not be added to your devices ({}) — it may hold your key without being listed. Check gruntas machines; rotate your key with the next gruntas machines remove", e.code())),
+            (_, Err(e)) => failed(format!("'{name}' was sent your key, but it could not be added to your list ({}). It may hold your key without being listed. Run gruntas machines to check, then remove it to change your key.", e.code())),
         }
     }
 
@@ -462,53 +464,72 @@ impl Introductions {
     /// reply sealed and sent. Nothing is asked: the code was the consent.
     fn seal_reply(&self, i: &Introducer, id: &str, a: PairA, (shown_name, shown_os): (&str, &str)) -> Result<Sealed, Stopped> {
         let quiet = |why: String| Stopped::Quiet(why);
-        let ended = |e: Option<Error>| format!("the pairing ended before the new machine was added{} — nothing was added", e.map(|e| format!(" ({})", e.code())).unwrap_or_default());
+        let ended = |e: Option<Error>| format!("the pairing ended before the new machine was added{}; nothing was added", e.map(|e| format!(" ({})", e.code())).unwrap_or_default());
         let hello = self.wait_for(&i.api, id, Field::JoinerMessage).map_err(quiet)?;
         let (await_confirm, spake) = a.receive_hello(&hello).map_err(|_| quiet(ended(None)))?;
         a_step(&i.api, id, PairingStep::Answer, Field::InitiatorMessage, &spake).map_err(|e| quiet(ended(Some(e))))?;
         let confirmation = self.wait_for(&i.api, id, Field::JoinerConfirmation).map_err(quiet)?;
         // A wrong code fails here: the pairing ends, and nothing is added.
-        let confirmed = await_confirm.receive_confirm(&confirmation).map_err(|_| quiet("the new machine's confirmation did not check — the code was wrong, or someone else tried it; nothing was added".to_string()))?;
-        let new = confirmed.device().clone();
-        // The daemon's offer is to a machine that signed in, which pairs by
-        // v1; a browser is added by a person at a terminal (`machines add`).
-        if new.kind != Kind::Device {
-            return Err(quiet("the new device is not a machine — nothing was added; a browser is added with gruntas machines add".into()));
-        }
+        let confirmed = await_confirm.receive_confirm(&confirmation).map_err(|_| quiet("The new machine's confirmation did not check, so nothing was added. The code was wrong, or someone else tried it.".to_string()))?;
+        let new = confirmed.device();
         // The name and OS the confirmation's MAC covers are the new
         // machine's own: anything but the ones shown beside the code means
         // the code was typed somewhere else than the person was told.
-        if new.name != shown_name || new.os != shown_os {
+        if new.kind == Kind::Device && (new.name != shown_name || new.os != shown_os) {
             return Err(Stopped::Said(format!("Pairing stopped: the machine that typed the code isn't '{shown_name} ({shown_os})'. Nothing was added.")));
         }
-        // Checked on the request already, and again on what the MAC covers.
-        if new.name.chars().chain(new.os.chars()).any(refused_in_name) {
-            return Err(quiet("the new machine's name or OS has characters that cannot be shown safely — nothing was added; rename the new machine, then run `gruntas` on it again".into()));
-        }
-        // A name that reads like a listed one's is signed on with a suffix
-        // (D4), which the new machine's own check takes.
-        let listed: Vec<(DeviceId, String)> = i.chain.devices().iter().map(|d| (d.id(), d.name.clone())).collect();
-        let listed_as = enrol::final_name(new.kind, &new.name, new.id(), &listed).ok_or_else(|| quiet("the new machine's name reads like a hundred on your list already — nothing was added".into()))?;
-        let (name, os) = (printable(&listed_as), printable(&new.os));
-        let subject = Subject { kind: new.kind, name: listed_as, os: new.os.clone(), device: new.device, signing: new.signing };
-        let (next, batch) = i.chain.batch(i.keys.newest(), vec![Change::Add(subject)], i.device, &i.signing, now()).map_err(|e| quiet(e.0))?;
-        let wrapped = batch.wraps.iter().find(|(d, _)| *d == new.id()).map(|(_, w)| w.clone()).ok_or_else(|| quiet("the new machine's entry carried no wrap for it".into()))?;
-        // The entries the verified chain was built from, with the new one.
-        let mut all = i.entries.clone();
-        all.extend(batch.entries.iter().cloned());
-        let bytes = pairing_payload::seal(&all, &i.keys, next.generation(), &wrapped, &i.signing.public());
-        let (await_ack, reply) = confirmed.approve(&bytes).map_err(|_| quiet(ended(None)))?;
-        send_reply(&i.api, id, &reply).map_err(|e| quiet(ended(Some(e))))?;
-        let added = next.devices().iter().find(|d| d.id() == new.id()).map_or(0, |d| d.added);
-        Ok(Sealed { batch, entries: all, await_ack, name, os, added: (new.id(), added) })
+        sign_on(i, id, confirmed)
     }
+}
 
+/// The new machine whose confirmation checked, signed on: its entry under
+/// its final name, the reply sealed with the list and the user key wrapped
+/// to it, and sent. Nothing is posted yet.
+pub(super) fn sign_on(i: &Introducer, id: &str, confirmed: gruntas_client::pairing::Confirmed) -> Result<Sealed, Stopped> {
+    let quiet = |why: String| Stopped::Quiet(why);
+    let ended = |e: Option<Error>| format!("the pairing ended before the new machine was added{}; nothing was added", e.map(|e| format!(" ({})", e.code())).unwrap_or_default());
+    let new = confirmed.device().clone();
+    // The daemon's offer is to a machine that signed in, which pairs by
+    // v1; a browser is added by a person at a terminal (`machines add`).
+    if new.kind != Kind::Device {
+        return Err(quiet("That is not a machine, so nothing was added. Add a client with gruntas machines add.".into()));
+    }
+    // Checked on the request already, and again on what the MAC covers.
+    if new.name.chars().chain(new.os.chars()).any(refused_in_name) {
+        return Err(quiet("The new machine's name or OS cannot be shown safely, so nothing was added. Rename it, then run gruntas on it again.".into()));
+    }
+    // A name a removal command would read as a flag, or that names another
+    // machine once trimmed, is never listed.
+    if new.name.starts_with('-') || new.name.trim() != new.name {
+        return Err(quiet("the new machine's name starts with - or a space, or ends with one, so no command could name it; nothing was added. Rename the new machine, then run gruntas on it again".into()));
+    }
+    // A name that reads like a listed one's is signed on with a suffix
+    // (D4), which the new machine's own check takes.
+    let listed: Vec<(DeviceId, String)> = i.chain.devices().iter().map(|d| (d.id(), d.name.clone())).collect();
+    let listed_as = enrol::final_name(new.kind, &new.name, new.id(), &listed).ok_or_else(|| quiet("The new machine's name is too like a hundred on your list, so nothing was added.".into()))?;
+    let (name, os) = (printable(&listed_as), printable(&new.os));
+    let subject = Subject { kind: new.kind, name: listed_as, os: new.os.clone(), device: new.device, signing: new.signing };
+    let (next, batch) = i.chain.batch(i.keys.newest(), vec![Change::Add(subject)], i.device, &i.signing, now()).map_err(|e| quiet(e.0))?;
+    let wrapped = batch.wraps.iter().find(|(d, _)| *d == new.id()).map(|(_, w)| w.clone()).ok_or_else(|| quiet("the new machine's entry carried no wrap for it".into()))?;
+    // The entries the verified chain was built from, with the new one.
+    let mut all = i.entries.clone();
+    all.extend(batch.entries.iter().cloned());
+    // A machine only (above): no account to show, and no restore blob to
+    // seal, so lock mode has nothing to say.
+    let bytes = pairing_payload::seal(&all, &i.keys, next.generation(), &wrapped, &i.signing.public(), None, false);
+    let (await_ack, reply) = confirmed.approve(&bytes).map_err(|_| quiet(ended(None)))?;
+    send_reply(&i.api, id, &reply).map_err(|e| quiet(ended(Some(e))))?;
+    let added = next.devices().iter().find(|d| d.id() == new.id()).map_or(0, |d| d.added);
+    Ok(Sealed { batch, entries: all, await_ack, name, os, added: (new.id(), added) })
+}
+
+impl Introductions {
     /// The pairing read until `field` has arrived. A pairing that ended, or
     /// the window closing, is the failure. This side holds no guess, so a
     /// read the network lost is only a read, asked again.
-    fn wait_for(&self, api: &Client, id: &str, field: Field) -> Result<Vec<u8>, String> {
+    pub(super) fn wait_for(&self, api: &Client, id: &str, field: Field) -> Result<Vec<u8>, String> {
         let deadline = Instant::now() + self.timing.wait;
-        let ended = |e: Option<Error>| format!("the pairing ended before the new machine was added{} — nothing was added", e.map(|e| format!(" ({})", e.code())).unwrap_or_default());
+        let ended = |e: Option<Error>| format!("the pairing ended before the new machine was added{}; nothing was added", e.map(|e| format!(" ({})", e.code())).unwrap_or_default());
         loop {
             let p = match api.show_pairing(id) {
                 Ok(p) => p,
@@ -530,18 +551,18 @@ impl Introductions {
 }
 
 /// A's side once the reply is out.
-struct Sealed {
-    batch: gruntas_client::device_chain::Batch,
+pub(super) struct Sealed {
+    pub(super) batch: gruntas_client::device_chain::Batch,
     /// The whole list with the new entry on its end.
-    entries: Vec<SignedEntry>,
-    await_ack: gruntas_client::pairing::AwaitAck,
-    name: String,
-    os: String,
+    pub(super) entries: Vec<SignedEntry>,
+    pub(super) await_ack: gruntas_client::pairing::AwaitAck,
+    pub(super) name: String,
+    pub(super) os: String,
     /// The new device and the seq of its add entry.
-    added: (DeviceId, u64),
+    pub(super) added: (DeviceId, u64),
 }
 
-fn now() -> u64 {
+pub(super) fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
@@ -553,7 +574,7 @@ pub(crate) fn printable(s: &str) -> String {
 /// One step, sent once. When its answer is lost, the pairing is read back:
 /// the step landed if it holds what was sent, and the pairing is over
 /// otherwise — sending it again would be out of turn.
-fn a_step(api: &Client, id: &str, step: PairingStep, field: Field, message: &[u8]) -> Result<(), Error> {
+pub(super) fn a_step(api: &Client, id: &str, step: PairingStep, field: Field, message: &[u8]) -> Result<(), Error> {
     match api.pairing_step(step, message) {
         Ok(_) => Ok(()),
         Err(e) if e.status == 0 => match api.show_pairing(id) {
@@ -569,7 +590,7 @@ fn a_step(api: &Client, id: &str, step: PairingStep, field: Field, message: &[u8
 /// taken as sent, and the ack and the post follow, which list a machine
 /// that may hold the key. Only a refusal, or a read-back that shows it did
 /// not land, ends the pairing with nothing added.
-fn send_reply(api: &Client, id: &str, reply: &[u8]) -> Result<(), Error> {
+pub(super) fn send_reply(api: &Client, id: &str, reply: &[u8]) -> Result<(), Error> {
     match api.pairing_step(PairingStep::Reply, reply) {
         Ok(_) => Ok(()),
         Err(e) if matches!(e.status, 0 | 502..=504) => match api.show_pairing(id) {
@@ -582,7 +603,7 @@ fn send_reply(api: &Client, id: &str, reply: &[u8]) -> Result<(), Error> {
 
 /// Posts the new device's entry and wrap, once. When the answer is lost the
 /// list is read back: the post landed if the entry is on it.
-fn post_add(api: &Client, batch: &gruntas_client::device_chain::Batch) -> Result<(), Error> {
+pub(super) fn post_add(api: &Client, batch: &gruntas_client::device_chain::Batch) -> Result<(), Error> {
     let hex = e2e::hex;
     let post = ListPost {
         entries: batch.entries.iter().map(|e| (hex(&e.bytes), hex(&e.signatures_bytes()))).collect(),

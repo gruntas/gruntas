@@ -21,7 +21,11 @@
 // inboxOpenAnswer {command, host, sealed, record?} · inboxOpenAssistant
 // {userId, record?, recordRevision, notebook?, notebookRevision} ·
 // inboxCommand {userId, to, command, seed?}, every command carrying
-// `via: "telegram"`; and the Gruntas tab's, `assistant/ops.ts` (`gruntas…`).
+// `via: "telegram"`; the Gruntas tab's, `assistant/ops.ts` (`gruntas…`);
+// and the add page's (onboarding spec R-ONB2-14, `add/gate.ts`): addSign ·
+// addState · addAdoptDeviceList · addApprove · addPublish, for the scan
+// route's approval (`add.ts`), each approval seed handed in by the page from
+// its own Face ID and wiped.
 //
 // Pairing's outgoing messages and the pairing page's events are pushed as
 // `{ kind: "event", event: "pairing", outgoing }` and `{ kind: "pairing", … }`:
@@ -35,6 +39,7 @@ import { Store } from "../worker/store";
 import { Pairing, PairingError } from "../worker/pairing.ts";
 import { INBOX_OPS, InboxGate, VIA_TELEGRAM } from "../inbox/gate.ts";
 import { gruntasOp } from "../assistant/ops.ts";
+import { ADD_OPS, AddError, AddGate } from "../add/gate.ts";
 
 /** The Mini App's enrollment names no passkey: its key comes from Telegram's biometric token. */
 const TOKEN_CREDENTIAL = new TextEncoder().encode("telegram-biometric-token");
@@ -42,7 +47,7 @@ const TOKEN_CREDENTIAL = new TextEncoder().encode("telegram-biometric-token");
 const post = (m: unknown) => (self as unknown as Worker).postMessage(m);
 
 function failure(e: unknown): { code: ErrorCode; message: string } {
-  if (e instanceof KeyError || e instanceof PairingError) return { code: e.code, message: e.message };
+  if (e instanceof KeyError || e instanceof PairingError || e instanceof AddError) return { code: e.code, message: e.message };
   const message = e instanceof Error ? e.message : String(e);
   return { code: message.includes("not paired") ? "not_paired" : "refused", message };
 }
@@ -55,6 +60,7 @@ const keys: Promise<Keys> = (async () => {
 
 let pairing: Pairing | undefined;
 let inbox: InboxGate | undefined;
+let add: AddGate | undefined;
 /** The approval seed (a pairing's one Face ID, or a step-up's), until the page says it is done with it. */
 let approvalSeed: Uint8Array | null = null;
 function forgetSeed(): void {
@@ -109,7 +115,9 @@ async function answer(k: Keys, m: Incoming): Promise<unknown> {
     case "unlock":
       return k.unlockWith(m.key);
     case "pairBegin":
-      return pairingOf(k).begin(m as never);
+      // The approval key the reset holds rides in the pairing, for the
+      // machine pairing this phone to pin (onboarding spec D9).
+      return pairingOf(k).begin({ ...m, ...(approvalSeed ? { approvalSeed: approvalSeed.slice() } : {}) } as never);
     case "pairingMessage":
       return pairingOf(k).incoming(m as never);
     case "pairCancel":
@@ -144,6 +152,7 @@ async function answer(k: Keys, m: Incoming): Promise<unknown> {
       return {};
     default: {
       if ((INBOX_OPS as readonly unknown[]).includes(m.op)) return (inbox ??= new InboxGate(k, VIA_TELEGRAM)).answer(m);
+      if ((ADD_OPS as readonly unknown[]).includes(m.op)) return (add ??= new AddGate(k)).answer(m);
       const tab = gruntasOp(k, m);
       if (tab) return tab;
       throw new KeyError("refused", `${String(m.op)} is not an operation the Mini App's worker has`);

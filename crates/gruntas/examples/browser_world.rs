@@ -7,7 +7,9 @@
 //! without knowing any of the above:
 //!
 //!   → (on start)  {"api", "user", "token", "reader", "host"}  (`token` is the browser's key, `reader` the session's)
-//!   ← {"cmd":"add"}      `gruntas devices add` starts: {"code", "machine"}
+//!   ← {"cmd":"add", "answers"}  `gruntas devices add` starts, its yes to the
+//!                        new client given by `answers` (`y`, as the person
+//!                        types it; none is a no): {"code", "machine"}
 //!   ← {"cmd":"telegram", "answers"}  `gruntas telegram` starts, its questions
 //!                        answered by `answers` (`y|y|y`…): {"code", "session", "machine"}
 //!   ← {"cmd":"added"}    waits for either to end: {"ok", "said", "listed": [[name, kind]…], "config"}
@@ -19,6 +21,17 @@
 //!                        `gruntas remote full` lists and pins it (the desktop
 //!                        inbox, TG10, and the Mini App after pairing, TG08):
 //!                        {"pins", "fingerprint"} (none until it is there)
+//!   ← {"cmd":"lock"}     lock mode on at the studio, as it keeps it
+//!                        (`add_link::Kept`), so the next `devices add`
+//!                        tells the browser it pairs: {"locked"}
+//!   ← {"cmd":"rotate"}   a spare machine added and removed by the studio,
+//!                        rotating the user key, which the studio takes up:
+//!                        {"generation"}
+//!   ← {"cmd":"first"}    a first-ever machine (the onboarding-link spec, D12):
+//!                        a fresh home's plain `gruntas setup`, on a
+//!                        terminal, prints its add link: {"link"}
+//!   ← {"cmd":"first-done"}  waits for that setup to end: {"ok", "said",
+//!                        "listed": [[name, kind]…], "config"} of its home
 //!   ← {"cmd":"quit"}
 //!
 //! The host publishes a presence and a status board, and answers what a
@@ -50,6 +63,11 @@
 //! (the session-held pairing relay is the registry's to build): the browser
 //! test relays the pairing itself, as the browser's own key, which is how
 //! `gruntas sync join` talks to it too.
+
+#[path = "../tests/common/pty.rs"]
+mod pty;
+#[path = "../tests/common/plugins.rs"]
+mod plugins;
 
 use gruntas_client::approval::{Pin, PINS_KEY};
 use gruntas_client::assistant::attributed::{self, Floors};
@@ -96,6 +114,39 @@ fn gruntas(bin: &PathBuf, home: &PathBuf, api: &str, args: &[&str], answers: &st
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    c
+}
+
+/// A fresh machine's plain `gruntas setup` in `root`: no account, the
+/// server declined (so setup at a terminal asks nothing), a signed-in fake
+/// `claude` and the current plugin, over ssh (no browser to open), as
+/// crates/gruntas/tests/new_machine_join.rs runs it.
+fn first_setup(bin: &PathBuf, root: &std::path::Path, api: &str) -> Command {
+    let _ = std::fs::remove_dir_all(root);
+    let home = root.join("home");
+    for d in [home.join(".gruntas"), root.join("bin"), home.join(".claude")] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    std::fs::write(home.join(".gruntas/config.json"), "{\"server\": {\"declined\": true}}\n").unwrap();
+    std::os::unix::fs::symlink(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../gruntas-harness/tests/fixtures/claude/fake-claude"), root.join("bin/claude")).unwrap();
+    std::fs::write(home.join(".claude/fake-login"), "").unwrap();
+    plugins::install_current(&home);
+    let mut c = Command::new(bin);
+    c.args(["setup"])
+        .env_clear()
+        .env("PATH", format!("{}:/usr/bin:/bin", root.join("bin").display()))
+        .env("HOME", &home)
+        .env("TERM", "xterm-256color")
+        .env("NO_COLOR", "1")
+        .env("SSH_CONNECTION", "x 1 y 2")
+        .env("GRUNTAS_NO_UPDATE_CHECK", "1")
+        .env("GRUNTAS_API_URL", api)
+        .env("GRUNTAS_DEVICE_NAME", "studio-first")
+        .env("GRUNTAS_TAILSCALE_SOCKET", root.join("no-tailscale.sock"))
+        .env("GRUNTAS_TEST_ADD_LINK_POLL_MS", "100")
+        .env("GRUNTAS_TEST_ROOT", "0")
+        .env("GRUNTAS_TEST_CONTAINER", "0")
+        .current_dir(root);
     c
 }
 
@@ -156,6 +207,10 @@ fn main() {
     // The host: a presence and a board, refreshed, and every command a
     // browser may send answered as a host answers it.
     let world = Arc::new(Mutex::new(Host { heard: Vec::new(), lists: fixture() }));
+    // Held by the host for each round, and by a rotation while the list
+    // and the studio's keys disagree.
+    let pause = Arc::new(Mutex::new(()));
+    let host_pause = Arc::clone(&pause);
     let host_api = api.clone();
     let host_world = Arc::clone(&world);
     let host_config = config.clone();
@@ -194,6 +249,7 @@ fn main() {
             load_history: vec![status::LoadSample { at: "2026-11-30T05:50:00Z".into(), in_use: 1, total: 4, percent: 25 }, status::LoadSample { at: "2026-11-30T06:00:00Z".into(), in_use: 2, total: 4, percent: 50 }],
         };
         loop {
+            let round = host_pause.lock().unwrap();
             let chain = Chain::verify(&entries(&host_api, LAPTOP), None).unwrap();
             let keys = store.user_keys().unwrap().unwrap();
             let generation = chain.generation();
@@ -224,6 +280,7 @@ fn main() {
             }
             *following.lock().unwrap() = designated.follow(&keys, &chain, &pins, remote);
             drop(chain);
+            drop(round);
             std::thread::sleep(Duration::from_millis(300));
         }
     });
@@ -235,6 +292,7 @@ fn main() {
     out(serde_json::json!({ "api": api, "user": user, "token": BROWSER, "reader": LAPTOP, "host": host.to_string() }));
 
     let mut adding: Option<(Child, Receiver<String>)> = None;
+    let mut first: Option<(pty::Pty, PathBuf)> = None;
     for line in std::io::stdin().lock().lines().map_while(Result::ok) {
         let cmd: serde_json::Value = serde_json::from_str(&line).unwrap();
         match cmd["cmd"].as_str() {
@@ -263,6 +321,28 @@ fn main() {
                 std::fs::write(&config, serde_json::to_vec_pretty(&raw).unwrap()).unwrap();
                 out(serde_json::json!({ "remote": level.name() }));
             }
+            Some("first") => {
+                let root = std::env::temp_dir().join(format!("gruntas-browser-first-{}", std::process::id()));
+                let t = pty::Pty::spawn(first_setup(&bin, &root, &api), 100, 40);
+                let link = t.wait_for("https://gruntas.com/add#", Duration::from_secs(30)).map(|_| {
+                    std::thread::sleep(Duration::from_millis(300));
+                    let text = t.text();
+                    let at = text.find("https://gruntas.com/add#").unwrap();
+                    text[at..].split_whitespace().next().unwrap().to_owned()
+                });
+                out(serde_json::json!({ "link": link, "said": link.is_none().then(|| t.text()) }));
+                first = Some((t, root));
+            }
+            Some("first-done") => {
+                let (mut t, root) = first.take().expect("first first");
+                let status = t.wait(Duration::from_secs(60));
+                let said = t.text();
+                let home = root.join("home");
+                let listed: Vec<_> = Keystore::new(&home.join(".gruntas")).device_list().ok().flatten().map(|c| c.devices().iter().map(|d| serde_json::json!([d.name, format!("{:?}", d.kind).to_lowercase()])).collect()).unwrap_or_default();
+                let config: serde_json::Value = std::fs::read(home.join(".gruntas/config.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+                out(serde_json::json!({ "ok": status.is_some_and(|s| s.success()), "said": said, "listed": listed, "config": config }));
+                let _ = std::fs::remove_dir_all(&root);
+            }
             Some("heard") => out(serde_json::json!({ "heard": world.lock().unwrap().heard })),
             Some("assistant") => out(follows.lock().unwrap().clone()),
             Some("pin") => {
@@ -287,6 +367,46 @@ fn main() {
                 raw.insert(PINS_KEY.into(), serde_json::to_value(&pins).unwrap());
                 std::fs::write(&config, serde_json::to_vec_pretty(&raw).unwrap()).unwrap();
                 out(serde_json::json!({ "pins": pins.len(), "fingerprint": key.fingerprint }));
+            }
+            Some("lock") => {
+                use gruntas_client::add_machine::AtTerminal;
+                use gruntas_harness::sync::add_link::Kept;
+                let gruntas_home = home.join(".gruntas");
+                let keystore = Keystore::new(&gruntas_home);
+                let chain = Chain::verify(&entries(&api, LAPTOP), None).unwrap();
+                let mut kept = Kept::read(&gruntas_home).unwrap();
+                let lock = kept.locks.lock(&user, jiff::Timestamp::now(), &host, &keystore.signing_key().unwrap(), AtTerminal::confirm(true, true, false).unwrap()).unwrap();
+                kept.locks.take(&user, &chain, &[lock]);
+                kept.write(&gruntas_home).unwrap();
+                out(serde_json::json!({ "locked": kept.locks.on() }));
+            }
+            Some("rotate") => {
+                use gruntas_client::device_chain::Change;
+                let _held = pause.lock().unwrap();
+                let keystore = Keystore::new(&home.join(".gruntas"));
+                let (device, signing) = (keystore.device_key().unwrap(), keystore.signing_key().unwrap());
+                let client = gruntas_api::Client::new(&api, LAPTOP).signed_by(DeviceSigner::new(host, keystore.signing_key().unwrap()).shared());
+                let post = |b: &gruntas_client::device_chain::Batch| gruntas_api::sync::ListPost {
+                    entries: b.entries.iter().map(|e| (e2e::hex(&e.bytes), e2e::hex(&e.signatures_bytes()))).collect(),
+                    links: b.links.iter().map(|l| e2e::hex(l)).collect(),
+                    wraps: b.wraps.iter().map(|(d, w)| (d.to_string(), e2e::hex(w))).collect(),
+                    start_over: false,
+                };
+                let mut all = entries(&api, LAPTOP);
+                let chain = Chain::verify(&all, None).unwrap();
+                let keys = keystore.user_keys().unwrap().unwrap();
+                let spare = Subject { kind: Kind::Device, name: "spare".into(), os: "Linux".into(), device: e2e::DeviceKey::generate().public(), signing: e2e::SigningKey::generate().public() };
+                let (chain, added) = chain.batch(keys.newest(), vec![Change::Add(spare.clone())], host, &signing, now()).unwrap();
+                client.append_device_list(&post(&added)).unwrap();
+                all.extend(added.entries.iter().cloned());
+                let (chain, removed) = chain.batch(keys.newest(), vec![Change::Remove(spare)], host, &signing, now()).unwrap();
+                client.append_device_list(&post(&removed)).unwrap();
+                all.extend(removed.entries.iter().cloned());
+                let mine = &removed.wraps.iter().find(|(d, _)| *d == host).unwrap().1;
+                let adopted = UserKeys::adopt(keys.newest(), mine, chain.generation(), chain.key_id(), &device, removed.links.clone()).unwrap();
+                keystore.save_user_keys(&adopted).unwrap();
+                keystore.save_device_list(&all).unwrap();
+                out(serde_json::json!({ "generation": chain.generation() }));
             }
             Some("added") => {
                 let (mut a, rx) = adding.take().expect("add first");

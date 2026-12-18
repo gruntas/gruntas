@@ -23,6 +23,7 @@
 //!   plaintext go out.
 
 use gruntas_core::Zeroizing;
+use gruntas_core::add_machine::{self, AddMachine, Order};
 use gruntas_core::assistant::attributed;
 use gruntas_core::assistant::{RecordKind, StoredRecommendation};
 pub use gruntas_core::assistant::attributed::BrowserWrite;
@@ -30,6 +31,7 @@ use gruntas_core::device_chain::{Chain, Kind, SignedEntry};
 use gruntas_core::e2e::{self, DeviceId, DeviceKey, DeviceSigner};
 use gruntas_core::host_command::{self, DecideRequest, HostAnswer, HostCommand, ListsQuery, MAX_SESSION_ID, MAX_STEER_TEXT, session_id_shaped};
 use gruntas_core::keystore::{KeyStorage, Keystore, MemoryStorage, Slot, StorageLock};
+use gruntas_core::restore_blob;
 use gruntas_core::lists::{self, Choice};
 use gruntas_core::pairing::{AwaitReply, Binding, NewDevice, PairB, PairingCode, PeerKind};
 use gruntas_core::pairing_payload;
@@ -329,6 +331,34 @@ pub struct Paired {
     pub seq: u64,
     pub generation: u32,
     pub devices: Vec<DeviceSummary>,
+    /// The account the machine that paired this browser is signed in as,
+    /// as the pairing authenticated it (`pairing_payload::Checked::account`):
+    /// what the /add page names (R-ONB2-13). None from a machine that sent
+    /// none.
+    pub account: Option<String>,
+    /// Whether the pairing carried this browser's approval key for the
+    /// machine to pin (D9): false when the browser had none, or the machine
+    /// didn't say it reads one (an older CLI, or the byte stripped). Every
+    /// machine then refuses its approvals, so /add says so.
+    pub approval: bool,
+    /// Whether a restore blob was sealed, for `sign_restore_blob` to
+    /// publish, and if not, why, for /pair to say.
+    pub restore: RestoreBlob,
+}
+
+/// What a pairing did about this browser's restore blob (D11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RestoreBlob {
+    /// Sealed, for `sign_restore_blob` to publish.
+    Sealed,
+    /// None: the machine that paired it said lock mode is on there.
+    LockMode,
+    /// None: the pairing carried no approval key, whose seed seals it.
+    NoApprovalKey,
+    /// None: it would be over the registry's 4096 bytes (a person with
+    /// many user key generations); the pairing stands, unrestorable.
+    TooLarge,
 }
 
 /// Everything the operations need once the browser is paired, loaded and
@@ -343,8 +373,33 @@ struct Loaded {
 }
 
 enum Pairing {
-    Started { b: Box<PairB>, me: NewDevice, a: DeviceId },
-    Confirmed { r: Box<AwaitReply>, me: NewDevice, a: DeviceId },
+    Started { b: Box<PairB>, me: NewDevice, a: DeviceId, restore: Option<Restore> },
+    Confirmed { r: Box<AwaitReply>, me: NewDevice, a: DeviceId, restore: Option<Restore> },
+}
+
+/// What a pairing seals this browser's restore blob with (D11): the person,
+/// and the key from the approval seed, never the seed itself.
+struct Restore {
+    person: String,
+    key: restore_blob::BlobKey,
+}
+
+/// A restore under way (`restore_open`): the blob opened, nothing kept yet,
+/// and its keys signing only the reads of the device list.
+struct Restoring {
+    contents: restore_blob::Contents,
+    signer: DeviceSigner,
+}
+
+/// Who a restore blob says this browser is: the person, whose device list
+/// the page reads next, and the account its pairing named.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Restored {
+    pub user_id: String,
+    pub account: Option<String>,
+    /// The browser it restores, whose own key wrap the page reads next.
+    pub device: String,
 }
 
 /// This browser's approval key put into the person's `approvalKeys` record
@@ -357,6 +412,9 @@ pub struct ApprovalRecordPut {
     pub revision: u64,
     pub replaces: u64,
     pub request: SignedRequest,
+    /// The record already holds this key as this device published it: the
+    /// PUT changes nothing, and needn't be sent (the /add page's check).
+    pub unchanged: bool,
 }
 
 /// An approval key published (`Browser::publish_approval_key`).
@@ -386,6 +444,9 @@ pub struct Browser {
     /// The machine names record as this browser read it (`crate::names`):
     /// none until Settings → Devices opens it.
     names: Option<crate::names::State>,
+    /// The restore blob this browser's pairing sealed, until it is published.
+    restore_blob: Option<Vec<u8>>,
+    restoring: Option<Restoring>,
 }
 
 impl Browser {
@@ -396,7 +457,7 @@ impl Browser {
             return Err(format!("{origin:?} is not a registry origin (http or https, a host, a port only when it is not the default, no path)"));
         }
         let slots = Arc::new(Slots::default());
-        Ok(Browser { keystore: Keystore::with(slots.clone()), slots, origin, pairing: None, ack: None, loaded: None, last_ms: 0, store: None, names: None })
+        Ok(Browser { keystore: Keystore::with(slots.clone()), slots, origin, pairing: None, ack: None, loaded: None, last_ms: 0, store: None, names: None, restore_blob: None, restoring: None })
     }
 
     /// Forgets everything held, wiping it: a lock. The keys are in the
@@ -487,30 +548,53 @@ impl Browser {
     ///
     /// `a_device` is the machine showing the code, as the registry routes
     /// it; a registry that lies makes the pairing fail at A.
-    pub fn pair_start(&mut self, name: &str, os: &str, user_id: &str, a_device: &str, code: &str) -> Result<Vec<u8>, String> {
+    ///
+    /// `approval_seed`, when given, is this browser's approval key's seed
+    /// (the passkey's PRF under the approval salt): its fingerprint rides
+    /// in the confirmation, under B's MAC, for the machine pairing this
+    /// browser to pin (onboarding spec D9), when that machine's SPAKE2
+    /// message says it reads one; a machine on an older CLI gets none, and
+    /// the browser pairs as before. The seed is wiped here, and the
+    /// key is not published: that stays `approval_key_put`'s.
+    pub fn pair_start(&mut self, name: &str, os: &str, user_id: &str, a_device: &str, code: &str, approval_seed: Option<&[u8]>) -> Result<Vec<u8>, String> {
         if self.pairing.is_some() {
             self.pairing = None;
             return Err("a pairing was already open — it is ended, and its code is used up; ask for a new one".into());
+        }
+        if self.restoring.is_some() {
+            return Err("this browser is being restored from a passkey, so it does not pair".into());
         }
         if self.keystore.holds(Slot::UserKeys)? || self.keystore.holds(Slot::DeviceList)? {
             return Err("this browser is paired already — remove it from Settings, then pair it again".into());
         }
         let a = DeviceId::parse(a_device).ok_or("that is not a device id")?;
         let code = PairingCode::parse(code).ok_or("that is not a pairing code")?;
+        let (approval, restore) = match approval_seed {
+            Some(seed) => {
+                let key = gruntas_core::approval::ApprovalKey::from_seed(&Zeroizing::new(seed.to_vec()))?;
+                let fp: [u8; gruntas_core::pairing::APPROVAL] = gruntas_core::e2e::unhex(&key.fingerprint()).and_then(|f| f.try_into().ok()).ok_or("the approval key's fingerprint is not 16 bytes")?;
+                (Some(fp), Some(Restore { person: user_id.into(), key: restore_blob::BlobKey::from_seed(seed)? }))
+            }
+            None => (None, None),
+        };
         let device = self.keystore.device_key()?;
         let signing = self.keystore.signing_key()?;
         let me = NewDevice { kind: Kind::Browser, device: device.public(), signing: signing.public(), name: name.into(), os: os.into() };
         let binding = Binding { kind: PeerKind::SamePersonDevice, user_id: user_id.into(), a_device: a, b_device: device.id(), b_kind: Kind::Browser };
-        let (b, hello) = PairB::start(binding, code, me.clone()).map_err(|e| e.0)?;
-        self.pairing = Some(Pairing::Started { b: Box::new(b), me, a });
+        let (b, hello) = match approval {
+            Some(fp) => PairB::start_with_approval(binding, code, me.clone(), fp),
+            None => PairB::start(binding, code, me.clone()),
+        }
+        .map_err(|e| e.0)?;
+        self.pairing = Some(Pairing::Started { b: Box::new(b), me, a, restore });
         Ok(hello)
     }
 
     /// A's SPAKE2 message in, B's confirmation out.
     pub fn pair_receive_spake(&mut self, msg: &[u8]) -> Result<Vec<u8>, String> {
-        let Some(Pairing::Started { b, me, a }) = self.pairing.take() else { return Err("no pairing is waiting for that message".into()) };
+        let Some(Pairing::Started { b, me, a, restore }) = self.pairing.take() else { return Err("no pairing is waiting for that message".into()) };
         let (r, confirm) = (*b).receive_spake(msg).map_err(|e| e.0)?;
-        self.pairing = Some(Pairing::Confirmed { r: Box::new(r), me, a });
+        self.pairing = Some(Pairing::Confirmed { r: Box::new(r), me, a, restore });
         Ok(confirm)
     }
 
@@ -521,7 +605,7 @@ impl Browser {
     /// asks for the acknowledgement (`pair_acknowledge`): A adds this browser
     /// to the list on the strength of it.
     pub fn pair_receive_reply(&mut self, reply: &[u8]) -> Result<Paired, String> {
-        let Some(Pairing::Confirmed { r, me, a }) = self.pairing.take() else { return Err("no pairing is waiting for that message".into()) };
+        let Some(Pairing::Confirmed { r, me, a, restore }) = self.pairing.take() else { return Err("no pairing is waiting for that message".into()) };
         // Nothing was loaded or kept since the pairing started: what is
         // forgotten below is only what this pairing is about to replace.
         if self.keystore.holds(Slot::UserKeys)? || self.keystore.holds(Slot::DeviceList)? {
@@ -531,6 +615,7 @@ impl Browser {
         if device.public() != me.device || !self.keystore.holds(Slot::Signing)? || self.keystore.signing_key()?.public() != me.signing {
             return Err("this browser's keys changed since the pairing started, so it is ended".into());
         }
+        let approval = r.carries_approval();
         let received = r.receive_reply(reply).map_err(|e| e.0)?;
         let checked = pairing_payload::check(received.payload(), a, &me, &device)?;
         self.loaded = None;
@@ -542,8 +627,142 @@ impl Browser {
         }
         let (_, ack) = received.acknowledge();
         self.ack = Some(ack);
-        Ok(Paired { seq: checked.chain.head().seq, generation: checked.chain.generation(), devices: summaries(&checked.chain, &device.id()) })
+        // The restore blob (D11), unless the pairing machine said lock mode
+        // is on. One that doesn't seal (over the registry's size) is none,
+        // and said: the pairing stands, and this browser can't be restored.
+        let me = device.id();
+        let paired = Paired { seq: checked.chain.head().seq, generation: checked.chain.generation(), devices: summaries(&checked.chain, &me), account: checked.account.clone(), approval, restore: RestoreBlob::NoApprovalKey };
+        let (blob, said) = match restore {
+            None => (None, RestoreBlob::NoApprovalKey),
+            Some(_) if checked.restore_off => (None, RestoreBlob::LockMode),
+            Some(r) => {
+                let contents = restore_blob::Contents { person: r.person, account: checked.account, signing: self.keystore.signing_key()?, device, keys: checked.keys, root: checked.chain.root(), head: checked.chain.head() };
+                match contents.seal(&r.key) {
+                    Ok(b) => (Some(b), RestoreBlob::Sealed),
+                    Err(_) => (None, RestoreBlob::TooLarge),
+                }
+            }
+        };
+        self.restore_blob = blob;
+        Ok(Paired { restore: said, ..paired })
     }
+
+    /// The PUT that keeps the restore blob this browser's pairing sealed
+    /// (D11) under its passkey's credential id (unpadded base64url), signed
+    /// as this browser: the body is the module's, never the caller's. None
+    /// when the pairing sealed none (lock mode, or no approval key).
+    pub fn sign_restore_blob(&mut self, credential_id: &str, now_ms: i64) -> Result<Option<SignedRequest>, String> {
+        credential_shaped(credential_id)?;
+        if self.restoring.is_some() {
+            return Err("a browser being restored publishes no restore blob".into());
+        }
+        let Some(sealed) = self.restore_blob.as_ref().map(|b| e2e::hex(b)) else { return Ok(None) };
+        let body = serde_json::json!({ "browser_blob": { "sealed": sealed } }).to_string();
+        self.sign("PUT", format!("{API_PREFIX}/browser_blobs/{credential_id}"), Some(body), now_ms).map(Some)
+    }
+
+    /// The restore blob sealed again (D11) over what this paired browser
+    /// holds now: its keys, the user keys at the generation it took up, and
+    /// the device list's head it verified last (the add's ceremony reads
+    /// and takes the list first), under the key from `seed`, the same
+    /// ceremony's approval seed. The PUT that keeps it under this browser's
+    /// passkey's credential id, signed as this browser. So a registry that
+    /// rolls a restoring browser's list back can hide no more than what came
+    /// after this browser's last add, not everything since its pairing.
+    ///
+    /// The caller re-seals only a browser whose pairing sealed one (not
+    /// under lock mode) and only after an add the registry took: under
+    /// lock mode its claim is refused, and nothing is re-sealed.
+    pub fn sign_restore_reseal(&mut self, user_id: &str, account: Option<&str>, seed: &[u8], credential_id: &str, now_ms: i64) -> Result<SignedRequest, String> {
+        credential_shaped(credential_id)?;
+        if !user_shaped(user_id) {
+            return Err("that is not a user id".into());
+        }
+        let key = restore_blob::BlobKey::from_seed(seed)?;
+        let signing = self.paired_signing_key()?;
+        let device = self.keystore.device()?.ok_or("this browser holds no device key")?;
+        let chain = self.keystore.device_list()?.ok_or("this browser is not paired")?;
+        let keys = self.keystore.user_keys()?.ok_or("this browser holds no user key")?.verified_by(&chain).map_err(|e| e.0)?;
+        if keys.newest().generation() != chain.generation() {
+            return Err(format!("user_key_behind: the device list names user key generation {}, and this browser holds {}", chain.generation(), keys.newest().generation()));
+        }
+        let account = account.filter(|a| gruntas_core::pairing_payload::readable_account(a)).map(str::to_owned);
+        let contents = restore_blob::Contents { person: user_id.into(), account, signing, device, keys, root: chain.root(), head: chain.head() };
+        let sealed = contents.seal(&key).map_err(|e| format!("restore_blob_too_large: {e}"))?;
+        let body = serde_json::json!({ "browser_blob": { "sealed": e2e::hex(&sealed) } }).to_string();
+        self.sign("PUT", format!("{API_PREFIX}/browser_blobs/{credential_id}"), Some(body), now_ms)
+    }
+
+    /// The restore blob kept by this passkey's credential id, opened with
+    /// the approval seed the same passkey prompt gave (D11): who it says this
+    /// browser is. Nothing is kept until `restore_finish` holds it to the
+    /// device list; until then the blob's keys sign only that list's reads.
+    /// Only in a browser that holds no keys.
+    pub fn restore_open(&mut self, seed: &[u8], sealed: &[u8]) -> Result<Restored, String> {
+        for slot in [Slot::Device, Slot::Signing, Slot::UserKeys, Slot::DeviceList] {
+            if self.keystore.holds(slot)? {
+                return Err("this browser holds keys already, so it is not restored over them".into());
+            }
+        }
+        if self.pairing.is_some() || self.ack.is_some() {
+            return Err("a pairing is under way in this browser, so it is not restored".into());
+        }
+        self.restoring = None;
+        let contents = restore_blob::Contents::open(&restore_blob::BlobKey::from_seed(seed)?, sealed)?;
+        if !user_shaped(&contents.person) {
+            return Err("the restore blob names no person".into());
+        }
+        let signer = DeviceSigner::new(contents.device.id(), gruntas_core::e2e::SigningKey::from_secret(&contents.signing.secret_bytes()[..]).map_err(|e| e.0)?);
+        let restored = Restored { user_id: contents.person.clone(), account: contents.account.clone(), device: contents.device.id().to_string() };
+        self.restoring = Some(Restoring { contents, signer });
+        Ok(restored)
+    }
+
+    /// The registry's device list, held to the opened blob
+    /// (`restore_blob::Contents::chain`: from its root, reaching its head,
+    /// listing this browser), the user key brought up to the generation
+    /// that list names with this browser's wrap of it (`wraps`, needed only
+    /// when a rotation came after the blob was sealed, held as
+    /// `adopt_key_generation` holds it), and only then the browser's keys,
+    /// user keys and that list kept. Any refusal ends the restore, keeping
+    /// nothing.
+    pub fn restore_finish(&mut self, entries: &[ListEntry], wraps: Option<&KeyWraps>) -> Result<State, String> {
+        let r = self.restoring.take().ok_or("no restore is under way")?;
+        let bad = || "the registry served the device list in a shape gruntas does not read".to_string();
+        let signed = entries
+            .iter()
+            .map(|e| SignedEntry::from_parts(e2e::unhex(&e.entry).ok_or_else(bad)?, &e2e::unhex(&e.signatures).ok_or_else(bad)?).map_err(|_| bad()))
+            .collect::<Result<Vec<_>, _>>()?;
+        let chain = r.contents.chain(&signed)?;
+        let held = r.contents.keys.newest();
+        let keys = if held.generation() >= chain.generation() {
+            UserKeys::new(held.clone(), r.contents.keys.wraps().map(|(_, w)| w.to_vec()).collect::<Vec<_>>()).and_then(|k| k.verified_by(&chain)).map_err(|e| format!("user_key_refused: {}", e.0))?
+        } else {
+            let wraps = wraps.ok_or_else(|| format!("user_key_behind: the device list names user key generation {}, and the restore blob holds {} — this browser's wrap of it is needed", chain.generation(), held.generation()))?;
+            if wraps.generation != chain.generation() {
+                return Err(format!("the wrap is of generation {}, and the device list names {}", wraps.generation, chain.generation()));
+            }
+            let bad = || "the registry served a key wrap in a shape gruntas does not read".to_string();
+            let blob = e2e::unhex(&wraps.wrapped_key).ok_or_else(bad)?;
+            let links = wraps.links.iter().map(|l| e2e::unhex(l).ok_or_else(bad)).collect::<Result<Vec<_>, _>>()?;
+            UserKeys::adopt(held, &blob, wraps.generation, chain.key_id(), &r.contents.device, links).and_then(|k| k.verified_by(&chain)).map_err(|e| format!("user_key_refused: {}", e.0))?
+        };
+        self.loaded = None;
+        // Kept as one: a write that fails takes back the ones before it, in
+        // memory and in the writes the caller is still to take, so a refusal
+        // keeps nothing (`restore_open` found every slot empty).
+        let before = self.slots.log().len();
+        let kept = self.keystore.restore_identity(&r.contents.device, &r.contents.signing).and_then(|()| self.keystore.save_user_keys(&keys)).and_then(|()| self.keystore.save_device_list(&signed).map(|_| ()));
+        if let Err(e) = kept {
+            self.slots.log().truncate(before);
+            for slot in [Slot::Device, Slot::Signing, Slot::UserKeys, Slot::DeviceList] {
+                let _ = self.slots.inner.remove(slot);
+            }
+            return Err(e);
+        }
+        self.state()
+    }
+
 
     /// B's acknowledgement of the reply it kept, once: refused while the
     /// writes that keep it are still to be taken, so an ack never goes to A
@@ -561,6 +780,7 @@ impl Browser {
     /// holding keys is one that cannot pair again.
     pub fn pair_cancel(&mut self) {
         self.pairing = None;
+        self.restore_blob = None;
         if self.ack.take().is_some() {
             self.loaded = None;
             let _ = self.keystore.forget_user_keys();
@@ -649,15 +869,27 @@ impl Browser {
 
     // ------------------------------------------------------------- signing
 
-    /// Signs a GET of one of the routes `allowed` names, as this browser. A
-    /// request outside them is refused; a POST is made only by
-    /// `seal_host_command`.
+    /// Signs a GET of one of the routes `allowed` names, as this browser, or
+    /// the bodiless POST that claims an add link's request. A request
+    /// outside them is refused; any other POST is made only by
+    /// `seal_host_command` and `seal_add_machine`.
     pub fn sign_request(&mut self, method: &str, target: &str, now_ms: i64) -> Result<SignedRequest, String> {
-        let me = self.ready()?.device.id().to_string();
-        if method != "GET" || !allowed(method, target, &me) {
-            return Err(format!("the key origin signs no {method} {target}: it signs only a GET of the device list, this browser's own wrapped key, a machine's status board, a command's answer and its answer record, the assistant's records, the approval keys and the ring preferences"));
+        if let Some(r) = &self.restoring {
+            // A restore under way signs the reads of its person's device
+            // list and of its own wrap of their user key, and nothing else.
+            let list = format!("{API_PREFIX}/users/{}/devices", r.contents.person);
+            let own_key = format!("{list}/{}/key", r.contents.device.id());
+            let page = target.strip_prefix(list.as_str()).is_some_and(|q| q.is_empty() || q.strip_prefix("?after=").is_some_and(|n| (1..=18).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit())));
+            if method != "GET" || !(page || target == own_key) {
+                return Err("a browser being restored signs only the reads of its device list and of its own key".into());
+            }
+            return self.sign_restoring(target.to_string(), now_ms);
         }
-        self.sign("GET", target.to_string(), None, now_ms)
+        let me = self.ready()?.device.id().to_string();
+        if !allowed(method, target, &me) {
+            return Err(format!("the key origin signs no {method} {target}: it signs only a GET of the device list, this browser's own wrapped key, a machine's status board, a command's answer and its answer record, the assistant's records, the approval keys, the ring preferences and an add link's request, and the POST that claims that request"));
+        }
+        self.sign(if method == "GET" { "GET" } else { "POST" }, target.to_string(), None, now_ms)
     }
 
     /// A command to host `to`, built from typed fields with the person as its
@@ -701,6 +933,43 @@ impl Browser {
         gruntas_core::approval::ApprovalKey::from_seed(&Zeroizing::new(seed.to_vec()))?.approve(act, epoch)
     }
 
+    /// The `AddMachine` act approved by the approval key from `seed` (the
+    /// onboarding-link spec, D7 step 3): a seed only an unlock of its own
+    /// derived, held here only for the call. Only a machine's request, and
+    /// only one that lapses after `now_ms` and at most
+    /// `add_machine::MAX_LIFETIME` past it, whatever the page asked.
+    pub fn approve_add_machine(&self, seed: &[u8], act: &AddMachine, now_ms: i64) -> Result<gruntas_core::approval::Approval, String> {
+        let expires: jiff::Timestamp = act.expires.parse().map_err(|_| "the act's expiry is not a time")?;
+        let (now, at) = (now_ms.div_euclid(1000), expires.as_second());
+        if at <= now {
+            return Err("the request has expired: on the new machine, run gruntas again for a new link".into());
+        }
+        if at > now + add_machine::MAX_LIFETIME {
+            return Err("an add is approved for at most 10 minutes".into());
+        }
+        act.approve(&gruntas_core::approval::ApprovalKey::from_seed(&Zeroizing::new(seed.to_vec()))?)
+    }
+
+    /// An add's order, the act, its approval and B's `code`, sealed to the
+    /// machine `to` and signed as the POST that carries it, as
+    /// `seal_host_command` carries a command (D7 step 4): only from this
+    /// browser, only to a machine on the verified list, only for the act's
+    /// own person. The registry reads neither the act nor the code.
+    pub fn seal_add_machine(&mut self, user_id: &str, to: &str, act: &AddMachine, approval: &gruntas_core::approval::Approval, code: &str, now_ms: i64) -> Result<CommandPost, String> {
+        if !user_shaped(user_id) || act.person != user_id {
+            return Err("an add is sealed for the person its act names".into());
+        }
+        let to = device_id(to)?;
+        let code = PairingCode::parse(code).ok_or("that is not the new machine's pairing code")?;
+        let id = uuid();
+        let l = self.ready()?;
+        let sealed = Order::new(act.clone(), approval.clone(), code).seal(&id, &l.device.id(), &to, &l.chain, &l.keys)?;
+        let body = serde_json::json!({ "command": { "id": id, "sealed": e2e::hex(&sealed) } }).to_string();
+        let target = format!("{API_PREFIX}/users/{user_id}/devices/{to}/commands");
+        let request = self.sign("POST", target, Some(body), now_ms)?;
+        Ok(CommandPost { command_id: id, to: to.to_string(), request })
+    }
+
     /// The approval key from `seed`, its public half signed by this
     /// browser's own device key for the person `user_id` (D10): the entry
     /// it writes into the person's `approvalKeys` record, and the
@@ -731,8 +1000,8 @@ impl Browser {
             return Err("that is not a user id".into());
         }
         let key = gruntas_core::approval::ApprovalKey::from_seed(&Zeroizing::new(seed.to_vec()))?;
-        let signing = self.keystore.signing_key()?;
-        let (sealed, replaces) = {
+        let signing = self.paired_signing_key()?;
+        let (sealed, replaces, unchanged) = {
             let l = self.ready()?;
             let me = l.device.id();
             let published = gruntas_core::approval::publish(user_id, &me, &signing, &key)?;
@@ -749,14 +1018,15 @@ impl Browser {
             };
             // Every other device's key kept, even one this browser's device list
             // doesn't hold yet: a machine lists only keys its own list vouches for.
+            let unchanged = current.keys.iter().filter(|k| k.device == published.device).eq([&published]);
             let mut keys: Vec<_> = current.keys.into_iter().filter(|k| k.device != published.device).collect();
             keys.push(published);
             let next = ApprovalKeys { keys };
-            (seal_record(&next, user_id, replaces + 1, &me, &signing, &l.keys, l.chain.generation()).map_err(|e| e.to_string())?, replaces)
+            (seal_record(&next, user_id, replaces + 1, &me, &signing, &l.keys, l.chain.generation()).map_err(|e| e.to_string())?, replaces, unchanged)
         };
         let body = serde_json::json!({ "record": { "sealed": e2e::hex(&sealed), "revision": replaces + 1, "replaces": replaces } }).to_string();
         let request = self.sign("PUT", format!("{API_PREFIX}/users/{user_id}/records/{}", RecordKind::ApprovalKeys.wire()), Some(body), now_ms)?;
-        Ok(ApprovalRecordPut { fingerprint: key.fingerprint(), revision: replaces + 1, replaces, request })
+        Ok(ApprovalRecordPut { fingerprint: key.fingerprint(), revision: replaces + 1, replaces, request, unchanged })
     }
 
     /// The assistant record (`sealed`, as the registry holds it at
@@ -771,7 +1041,7 @@ impl Browser {
             return Err("that is not a user id".into());
         }
         let key = seed.map(|s| gruntas_core::approval::ApprovalKey::from_seed(&Zeroizing::new(s.to_vec()))).transpose()?;
-        let signing = self.keystore.signing_key()?;
+        let signing = self.paired_signing_key()?;
         let put = {
             let l = self.ready()?;
             let me = l.device.id();
@@ -905,7 +1175,7 @@ impl Browser {
     /// and signed as the PUT that writes it once.
     #[allow(clippy::too_many_arguments)]
     pub fn store_answer(&mut self, user_id: &str, list: &str, decision: &str, choice: &Choice, seed: Option<&[u8]>, via: Option<String>, now_ms: i64) -> Result<crate::store::AnswerPut, String> {
-        let signing = self.keystore.signing_key()?;
+        let signing = self.paired_signing_key()?;
         let (id, sealed, answer) = self.with_store(|state, l| {
             if state.person() != user_id {
                 return Err("the store is open for another person".into());
@@ -1018,22 +1288,62 @@ impl Browser {
         self.sign("PUT", format!("{API_PREFIX}/users/{user_id}/{TELEGRAM_BINDING}"), Some(body), now_ms)
     }
 
+    /// Signs as this paired browser. Refused while a restore is under way:
+    /// the blob's keys are not this browser's until `restore_finish` keeps
+    /// them, and they sign only that restore's two reads (`sign_restoring`).
     fn sign(&mut self, method: &'static str, target: String, body: Option<String>, now_ms: i64) -> Result<SignedRequest, String> {
+        if self.restoring.is_some() {
+            return Err("a browser being restored signs only the reads of its device list and of its own key".into());
+        }
+        let at = self.stamp(now_ms)?;
+        let origin = self.origin.clone();
+        let l = self.ready()?;
+        let signed = signed_as(&l.signer, &l.device.id().to_string(), &origin, method, target, body, at);
+        self.last_ms = at;
+        Ok(signed)
+    }
+
+    /// This paired browser's signing key, for what it signs beside a
+    /// request (an approval key's publication, a record, an answer). Asked
+    /// first whether the browser is paired and not restoring: the keystore
+    /// makes a signing key where it holds none, and one made in a browser
+    /// being restored would stand in the way of the keys it restores.
+    fn paired_signing_key(&mut self) -> Result<gruntas_core::e2e::SigningKey, String> {
+        if self.restoring.is_some() {
+            return Err("a browser being restored signs only the reads of its device list and of its own key".into());
+        }
+        self.ready()?;
+        self.keystore.signing_key()
+    }
+
+    /// A GET signed with the restoring blob's keys: called only from
+    /// `sign_request`, once it has held the target to the restore's two reads.
+    fn sign_restoring(&mut self, target: String, now_ms: i64) -> Result<SignedRequest, String> {
+        let at = self.stamp(now_ms)?;
+        let r = self.restoring.as_ref().ok_or("no restore is under way")?;
+        let signed = signed_as(&r.signer, &r.contents.device.id().to_string(), &self.origin, "GET", target, None, at);
+        self.last_ms = at;
+        Ok(signed)
+    }
+
+    /// The timestamp to sign at: one past the last signed, when the clock
+    /// has not moved (a signature is deterministic, and the registry refuses
+    /// a second request of one shape in one millisecond as a replay). More
+    /// than a second ahead means the clock stepped back, and it is taken again.
+    fn stamp(&self, now_ms: i64) -> Result<i64, String> {
         if now_ms <= 0 {
             return Err("the time is not a Unix time in milliseconds".into());
         }
-        // One past the last signed, when the clock has not moved: a
-        // signature is deterministic, and the registry refuses a second
-        // request of one shape in one millisecond as a replay. More than a
-        // second ahead means the clock stepped back, and it is taken again.
-        let at = if self.last_ms - now_ms > 1_000 { now_ms } else { now_ms.max(self.last_ms + 1) };
-        let device = self.ready()?.device.id().to_string();
-        let input = signing_input(method, &target, &at.to_string(), body.as_deref().unwrap_or("").as_bytes(), &device, &self.origin);
-        let signature = self.ready()?.signer.sign(&input);
-        self.last_ms = at;
-        let headers = BTreeMap::from([("X-Krowk-Device", device), ("X-Krowk-Timestamp", at.to_string()), ("X-Krowk-Signature", e2e::hex(&signature)), ("X-Krowk-Signature-Version", "2".to_string())]);
-        Ok(SignedRequest { method, target, body, headers })
+        Ok(if self.last_ms - now_ms > 1_000 { now_ms } else { now_ms.max(self.last_ms + 1) })
     }
+}
+
+/// A registry request signed by `signer` as `device` at `at`.
+fn signed_as(signer: &DeviceSigner, device: &str, origin: &str, method: &'static str, target: String, body: Option<String>, at: i64) -> SignedRequest {
+    let input = signing_input(method, &target, &at.to_string(), body.as_deref().unwrap_or("").as_bytes(), device, origin);
+    let signature = signer.sign(&input);
+    let headers = BTreeMap::from([("X-Krowk-Device", device.to_string()), ("X-Krowk-Timestamp", at.to_string()), ("X-Krowk-Signature", e2e::hex(&signature)), ("X-Krowk-Signature-Version", "2".to_string())]);
+    SignedRequest { method, target, body, headers }
 }
 
 // --------------------------------------------------------- the signing input
@@ -1053,15 +1363,24 @@ pub fn signing_input(method: &str, target: &str, timestamp: &str, body: &[u8], d
 /// device list (a page of it, by `after`), this browser's own wrapped key,
 /// the answer and answer record of a command sent to a device, the
 /// person's assistant record and notebook, their machine names record, and
-/// their ring preferences. Every
+/// their ring preferences; and an add link's request by its route, which a
+/// POST of no body also claims. Every
 /// other target, any other method and any other query is refused; the
 /// person's id is a slug, never a path of its own.
 pub fn allowed(method: &str, target: &str, me: &str) -> bool {
+    let (path, query) = target.split_once('?').map_or((target, None), |(p, q)| (p, Some(q)));
+    let segs: Vec<&str> = path.split('/').collect();
+    // An add link's request, by its route (the onboarding-link spec, D7):
+    // read, and claimed for the person with a POST of no body.
+    if let (["", prefix, "pairing_links", route, rest @ ..], None) = (&segs[..], query)
+        && *prefix == API_PREFIX.trim_start_matches('/')
+        && gruntas_core::add_link::Route::parse(route).is_some()
+    {
+        return matches!((method, rest), ("GET", []) | ("POST", ["claim"]));
+    }
     if method != "GET" {
         return false;
     }
-    let (path, query) = target.split_once('?').map_or((target, None), |(p, q)| (p, Some(q)));
-    let segs: Vec<&str> = path.split('/').collect();
     if segs.len() < 5 || segs[..3] != ["", API_PREFIX.trim_start_matches('/'), "users"] || !user_shaped(segs[3]) {
         return false;
     }
@@ -1091,6 +1410,15 @@ fn feed_query(q: &str) -> bool {
     let digits = |n: &str, most: usize| (1..=most).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit());
     let Some((since, wait)) = q.split_once('&') else { return false };
     since.strip_prefix("since=").is_some_and(|n| digits(n, 18)) && wait.strip_prefix("wait=").is_some_and(|n| digits(n, 2) && n.parse::<u8>().is_ok_and(|w| w <= 25))
+}
+
+/// A WebAuthn credential id in unpadded base64url, 16 to 1023 bytes.
+fn credential_shaped(id: &str) -> Result<(), String> {
+    if (22..=1364).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+        Ok(())
+    } else {
+        Err("that is not a passkey credential id in unpadded base64url".into())
+    }
 }
 
 fn device_shaped(s: &str) -> bool {

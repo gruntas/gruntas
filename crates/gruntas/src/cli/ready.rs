@@ -140,7 +140,8 @@ pub(super) fn lines(r: &Ready, name: &str, host: Option<&str>) -> Vec<String> {
     let not = |why: &str| format!("! Not ready for work yet: {why}");
     let mut out = match (&r.account, r.reason.as_str()) {
         (Some(a), _) => vec![format!("✓ Ready for work · {a} signed in")],
-        (None, "no_account") => vec![not("no account is signed in"), "→ Sign one in:".into(), run("connect")],
+        // The amendment's words (A15 in B10): the machine named.
+        (None, "no_account") => vec![format!("! No account is signed in on {}", gruntas_client::board::sanitise(name, 40)), "→ Sign one in:".into(), run("connect")],
         (None, "usage_limit") => vec![not("its account is at its usage limit"), "→ Sign another in:".into(), run("connect")],
         (None, "not_running") => {
             let (how, command) = match r.start.as_str() {
@@ -189,7 +190,7 @@ pub(super) fn cant_fetch(name: &str, origins: &[String]) -> Option<String> {
 
 /// `host` as the person types it at a shell, quoted when it must be.
 fn shown_host(host: &str) -> String {
-    if host.chars().all(|c| c.is_ascii_alphanumeric() || "@._-:%".contains(c)) { host.to_string() } else { super::way_a::quote(host) }
+    if host.chars().all(|c| c.is_ascii_alphanumeric() || "@._-:%/".contains(c)) { host.to_string() } else { super::way_a::quote(host) }
 }
 
 #[cfg(test)]
@@ -223,7 +224,7 @@ mod tests {
         let not = |reason: &str| Ready { reason: reason.into(), on_path: true, ..Default::default() };
         let ready = Ready { account: Some("Claude Code".into()), ..Default::default() };
         assert_eq!(lines(&ready, "studio", Some("ada@studio")), ["✓ Ready for work · Claude Code signed in"]);
-        assert_eq!(lines(&not("no_account"), "studio", Some("ada@studio")), ["! Not ready for work yet: no account is signed in", "→ Sign one in:", "    ssh -t ada@studio gruntas connect"]);
+        assert_eq!(lines(&not("no_account"), "studio", Some("ada@studio")), ["! No account is signed in on studio", "→ Sign one in:", "    ssh -t ada@studio gruntas connect"]);
         assert_eq!(lines(&not("no_account"), "studio", None)[2], "    gruntas connect");
         assert_eq!(lines(&Ready { on_path: false, ..not("no_account") }, "studio", Some("studio"))[2], "    ssh -t studio .local/bin/gruntas connect");
         assert_eq!(lines(&not("no_account"), "studio", Some("a;b"))[2], "    ssh -t 'a;b' gruntas connect");

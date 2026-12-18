@@ -35,6 +35,8 @@ mod moves;
 mod page;
 mod pairing_codes;
 mod pairing_requests;
+mod pairing_links;
+mod browser_blobs;
 mod pairings;
 mod invites;
 mod projects;
@@ -292,8 +294,8 @@ fn route(app: &Arc<App>, req: &mut Req) -> Resp {
         ("POST", ["v1", "cli", "authorizations", "approval"]) => auth::approve_cli_authorization(a, req),
         (_, ["v1", "cli", "authorizations", slug]) if get => auth::show_cli_authorization(app, req, slug),
         (_, ["_approve", "cli", "authorizations", "new"]) if get => auth::cli_authorization_page(a, req),
-        ("POST", ["_approve", "cli", "authorizations", code, "approval"]) => auth::decide_cli_authorization(a, code, true),
-        ("POST", ["_approve", "cli", "authorizations", code, "denial"]) => auth::decide_cli_authorization(a, code, false),
+        ("POST", ["_approve", "cli", "authorizations", code, "approval"]) => auth::decide_cli_authorization(a, req, code, true),
+        ("POST", ["_approve", "cli", "authorizations", code, "denial"]) => auth::decide_cli_authorization(a, req, code, false),
         ("POST", ["v1", "runs"]) => runs::create(a, req),
         (_, ["v1", "runs"]) if get => runs::list(a, req),
         (_, ["v1", "runs", slug]) if get => runs::show(a, req, slug),
@@ -304,6 +306,9 @@ fn route(app: &Arc<App>, req: &mut Req) -> Resp {
         // for any key. Its device listing has no route left at all.
         ("POST", ["v1", "devices"]) | (_, ["v1", "device_approvals", ..]) => auth::require_key(req).map_or_else(|r| r, |_| sync::sync_reset()),
         (_, ["v1", "users", user, rest @ ..]) => users_route(a, req, &m, user, rest),
+        // The add link's keyless request, its claim, B's mailbox and the
+        // browser's restore blob (`pairing_links.rs`, `browser_blobs.rs`).
+        (_, ["v1", "pairing_links" | "pairing_mailboxes" | "browser_blobs", ..]) => pairing_links::route(a, req, &m, &segs[1..]).unwrap_or_else(no_such_endpoint),
         // A workspace's people list and cluster records (the clusters
         // spec, R-CLU-26), signed by a device: `clusters.rs`.
         (_, ["v1", "workspaces", ws, rest @ ..]) => projects::route(a, req, &m, ws, rest).unwrap_or_else(|| clusters::route(a, req, &m, ws, rest)),
@@ -354,7 +359,7 @@ fn route(app: &Arc<App>, req: &mut Req) -> Resp {
             sync::signed(a, req, |a, req, by| sync::show_transport(a, req, slug, &site, by))
         }
         ("DELETE", ["v1", "transports", slug]) => sync::signed(a, req, |a, req, by| sync::spend_transport(a, req, slug, by)),
-        (_, ["_settings" | "_presences" | "_host_commands" | "_status_layer" | "_state_store" | "_people_list" | "_pushes" | "_rings" | "_chat" | "_telegram_consent" | "_pairing_codes" | "_records", ..]) => stand_in_route(a, req, &m, &segs),
+        (_, ["_settings" | "_presences" | "_host_commands" | "_status_layer" | "_state_store" | "_people_list" | "_pushes" | "_rings" | "_chat" | "_telegram_consent" | "_pairing_codes" | "_records" | "_pairing_links", ..]) => stand_in_route(a, req, &m, &segs),
         (_, ["a", slug]) if get => page::artifact_page(a, req, slug),
         _ => no_such_endpoint(),
     }
@@ -380,6 +385,7 @@ fn stand_in_route(a: &App, req: &mut Req, m: &str, segs: &[&str]) -> Resp {
         ("POST", ["_state_store", "hostile"]) => state::hostile(a, req),
         // The person records misbehaving on purpose (machine names MN01).
         ("POST", ["_records", "hostile"]) => records::hostile(a, req),
+        ("POST", ["_pairing_links", "hostile"]) => pairing_links::hostile(a, req),
         ("POST", ["_people_list", "inject"]) => clusters::inject(a, req),
         ("POST", ["_people_list", "cut_device_list"]) => clusters::cut_device_list(a, req),
         // The pairing codes held, and one planted as a hostile registry would

@@ -1,7 +1,9 @@
 # The key origin's headers on keys.gruntas.localhost, for development: as
 # _headers, with the app origin app.gruntas.localhost on any port (the frame
-# itself answers only the app on its own scheme and port), and the Mini App's
-# and the inbox's connect-src the development registry, api.gruntas.localhost.
+# itself answers only the app on its own scheme and port), and the Mini App's,
+# the inbox's, the add page's and the pairing page's connect-src the
+# development registry,
+# api.gruntas.localhost.
 
 /*
   Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; worker-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types keys-worker; frame-ancestors 'none'
@@ -30,5 +32,21 @@
   Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; worker-src 'self'; connect-src https://api.gruntas.localhost; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types keys-worker; frame-ancestors 'none'
 
 /inbox.html
+  ! Content-Security-Policy
+  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; worker-src 'self'; connect-src https://api.gruntas.localhost; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types keys-worker; frame-ancestors 'none'
+
+/add
+  ! Content-Security-Policy
+  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; worker-src 'self'; connect-src https://api.gruntas.localhost; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types keys-worker; frame-ancestors 'none'
+
+/add.html
+  ! Content-Security-Policy
+  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; worker-src 'self'; connect-src https://api.gruntas.localhost; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types keys-worker; frame-ancestors 'none'
+
+/pair
+  ! Content-Security-Policy
+  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; worker-src 'self'; connect-src https://api.gruntas.localhost; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types keys-worker; frame-ancestors 'none'
+
+/pair.html
   ! Content-Security-Policy
   Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; worker-src 'self'; connect-src https://api.gruntas.localhost; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types keys-worker; frame-ancestors 'none'

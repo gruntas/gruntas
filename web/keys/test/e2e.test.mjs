@@ -243,14 +243,14 @@ test("a browser pairs against `devices add`, unlocks, opens a board, and a ping'
   const s = await scenario();
   try {
     const { info, keysTab, ask, dash } = s;
-    const added = await info.ask("add");
+    const added = await info.ask("add", { answers: "y" });
     info.machine = added.machine;
     await pair(s, added.code);
     assert.equal(await relay(s), "acknowledged");
     await keysTab.waitForFunction(() => document.getElementById("message")?.textContent?.includes("This browser is paired"), null, { timeout: 15000 });
     const done = await info.ask("added");
     assert.ok(done.ok, done.said);
-    assert.ok(done.said.includes("Add the browser 'Chrome on Linux' (Linux)"), done.said);
+    assert.ok(done.said.includes("Add the client 'Chrome on Linux' (Linux)? [y/n] yes"), done.said);
     assert.deepEqual(done.listed.find((d) => d[0] === "Chrome on Linux"), ["Chrome on Linux", "browser"]);
 
     // Paired is unlocked for the day; Lock, then one tap on /unlock.
@@ -328,6 +328,328 @@ async function carryRegistry(context, world) {
   });
 }
 
+/** A keyless call to the stand-in registry, as the new machine (B) makes it. */
+function keyless(info, method, path, body) {
+  const url = new URL(info.api.replace(/\/v1$/, "") + path);
+  return new Promise((resolve, reject) => {
+    const req = request(url, { method, headers: { host: "api.gruntas.localhost", "x-forwarded-proto": "https", "content-type": "application/json" } }, (res) => {
+      const chunks = [];
+      res.on("data", (c) => chunks.push(c));
+      res.on("end", () => resolve({ status: res.statusCode, json: JSON.parse(Buffer.concat(chunks).toString() || "null") }));
+    });
+    req.on("error", reject);
+    req.end(body);
+  });
+}
+
+/** Writes a screenshot and a line of the transcript into $EVIDENCE, when it is set. */
+async function evidence(page, name, lines) {
+  const dir = process.env.EVIDENCE;
+  if (!dir) return;
+  const { appendFileSync, mkdirSync } = await import("node:fs");
+  mkdirSync(dir, { recursive: true });
+  await page.screenshot({ path: join(dir, `${name}.png`) });
+  appendFileSync(join(dir, "add-page-e2e.txt"), `== ${name}\n${lines.join("\n")}\n`);
+}
+
+test("B06: a browser paired by `devices add` is pinned inside its pairing, and approves an add link on /add: the request names its account, one armed click and the passkey seal the act to the machine, Done, and the fragment is gone", async () => {
+  const s = await scenario();
+  try {
+    const { info, keysTab, ask } = s;
+    const added = await info.ask("add", { answers: "y" });
+    info.machine = added.machine;
+    await pair(s, added.code);
+    assert.equal(await relay(s), "acknowledged");
+    await keysTab.waitForFunction(() => document.getElementById("message")?.textContent?.includes("This browser is paired"), null, { timeout: 15000 });
+    const done = await info.ask("added");
+    assert.ok(done.ok, done.said);
+    // D9: the machine pinned the approval key this pairing carried, signed, apart from step-up pins.
+    const pins = done.config.approverPins ?? [];
+    assert.equal(pins.length, 1, JSON.stringify(done.config));
+    assert.equal(pins[0].machine, info.host);
+    assert.match(pins[0].fingerprint, /^[0-9a-f]{32}$/);
+    assert.equal(done.config.approvalPins, undefined, "no step-up pin from a pairing");
+    // R-ONB2-13: the browser kept the account the pairing named.
+    const person = JSON.parse(await keysTab.evaluate(() => localStorage.getItem("gruntas-browser-person")));
+    assert.ok(typeof person.account === "string" && person.account.includes("@"), JSON.stringify(person));
+
+    // B opens its keyless request by a route it drew; the link carries the route, the code and the key hash.
+    const symbols = "0123456789abcdefghjkmnpqrstvwxyz";
+    const draw = (n, from = symbols) => Array.from(crypto.getRandomValues(new Uint8Array(n)), (b) => from[b % from.length]).join("");
+    const route = draw(13);
+    const code = draw(8, "23456789abcdefghjkmnpqrstvwxyz");
+    const keyHash = draw(16);
+    const opened = await keyless(info, "POST", "/v1/pairing_links", JSON.stringify({ pairing_link: { route, name: "studio-mac", os: "macOS", sign_in: "ABCD-1234" } }));
+    assert.equal(opened.status, 201, JSON.stringify(opened.json));
+
+    // The page's calls go to the registry's API, as the stand-in serves it on the browser's key; every one captured.
+    const sent = [];
+    await keysTab.context().route("https://api.gruntas.localhost/**", async (r) => {
+      const req = r.request();
+      const url = new URL(req.url());
+      const cors = { "access-control-allow-origin": keysOrigin };
+      if (req.method() === "OPTIONS") return r.fulfill({ status: 204, headers: { ...cors, "access-control-allow-methods": "GET, POST, PUT", "access-control-allow-headers": req.headers()["access-control-request-headers"] ?? "*", "access-control-max-age": "600" } });
+      const headers = Object.fromEntries(Object.entries(req.headers()).filter(([k]) => k.startsWith("x-krowk-")));
+      sent.push({ method: req.method(), url: req.url(), headers, body: req.postData() ?? "" });
+      const answer = await registry(info, req.method(), url.pathname + url.search, { body: req.postData() ?? undefined, headers });
+      sent.at(-1).status = answer.status;
+      await r.fulfill({ status: answer.status, contentType: "application/json", headers: cors, body: JSON.stringify(answer.json) });
+    });
+    const pageUrls = [];
+    keysTab.on("request", (r) => pageUrls.push(r.url()));
+    const ceremonies = await s.ceremonies();
+    await keysTab.goto(`${keysOrigin}/add#${route}-${code}-${keyHash}`);
+    await keysTab.waitForFunction(() => document.getElementById("detail")?.hidden === false, null, { timeout: 15000 });
+    const title = await keysTab.textContent("#title");
+    const detail = await keysTab.textContent("#detail");
+    assert.equal(title, `Add a machine to ${person.account}?`);
+    assert.match(detail, /^studio-mac · macOS · asked \d+ seconds ago$/);
+    assert.equal(await keysTab.textContent("#add"), "Add studio-mac");
+    assert.equal(await keysTab.isDisabled("#add"), true, "inert as it shows");
+    await evidence(keysTab, "add-request", [`title: ${title}`, `detail: ${detail}`, `message: ${await keysTab.textContent("#message")}`, `add: ${await keysTab.textContent("#add")} (disabled: true)`]);
+    await keysTab.waitForFunction(() => document.getElementById("add")?.disabled === false, null, { timeout: 5000 });
+    await keysTab.click("#add");
+    await keysTab.waitForFunction(() => /^Done\./.test(document.getElementById("message")?.textContent ?? ""), null, { timeout: 20000 });
+    assert.equal(await keysTab.textContent("#message"), "Done. studio-mac is joining.");
+    assert.equal(new URL(keysTab.url()).hash, "", "the fragment is gone from the address bar");
+    assert.ok((await s.ceremonies()) > ceremonies, "the passkey was asked");
+
+    // Network capture: the route in paths only; the code, the key hash and the act nowhere in the clear.
+    const posts = sent.filter((x) => x.method === "POST").map((x) => new URL(x.url).pathname);
+    assert.deepEqual(posts, [`/v1/pairing_links/${route}/claim`, `/v1/users/${info.user}/devices/${info.host}/commands`]);
+    for (const x of [...sent, ...pageUrls.map((url) => ({ url, headers: {}, body: "" }))]) {
+      const all = [x.url, JSON.stringify(x.headers), x.body].join("\n");
+      for (const secret of [code, code.toUpperCase(), keyHash, "studio-mac\",\"os", "addMachine"]) assert.ok(!all.includes(secret), `${secret} in ${x.url}`);
+    }
+    const order = JSON.parse(sent.find((x) => x.url.endsWith("/commands")).body);
+    assert.deepEqual(Object.keys(order.command).sort(), ["id", "sealed"]);
+    // The registry took the claim and the order. (The dashboard's frame can't
+    // read the link: only /add's gate signs it.)
+    assert.deepEqual(sent.filter((x) => x.method === "POST").map((x) => x.status), [200, 201]);
+    // D9: the first add published this browser's approval key, the one its pairing pinned, before the claim;
+    // D11: once the add went through, its restore blob sealed again at the list the add took.
+    for (let i = 0; i < 50 && !sent.some((x) => x.method === "PUT" && x.url.includes("/v1/browser_blobs/") && x.status); i++) await sleep(100);
+    const writes = sent.filter((x) => x.method !== "GET").map((x) => `${x.method} ${new URL(x.url).pathname} ${x.status}`);
+    assert.deepEqual(writes.slice(0, 3), [`PUT /v1/users/${info.user}/records/approvalKeys 200`, `POST /v1/pairing_links/${route}/claim 200`, `POST /v1/users/${info.user}/devices/${info.host}/commands 201`]);
+    assert.match(writes[3] ?? "", /^PUT \/v1\/browser_blobs\/[A-Za-z0-9_-]{22,} 200$/);
+    assert.equal(writes.length, 4);
+    const browser = done.listed.find(([, kind]) => kind === "browser")?.[0];
+    const published = await info.ask("pin", { name: browser });
+    assert.equal(published.fingerprint, pins[0].fingerprint, "the key published is the key pinned at pairing");
+    assert.equal((await ask({ op: "signRequest", method: "GET", target: `/v1/pairing_links/${route}` })).ok, false);
+    await evidence(keysTab, "add-done", [`message: ${await keysTab.textContent("#message")}`, `url: ${keysTab.url()}`, `requests: ${JSON.stringify(sent.map((x) => `${x.method} ${new URL(x.url).pathname}`))}`, `code or key hash in any request: false`, `approverPins: ${JSON.stringify(pins.map((p) => ({ machine: p.machine, device: p.device, fingerprint: p.fingerprint })))}`]);
+    assert.deepEqual(s.errors, []);
+  } finally {
+    await s.close();
+  }
+});
+
+/** The page's calls to the registry's API, answered by the stand-in on the person's key (keyless when unsigned), every one captured. */
+async function proxyApi(context, info) {
+  const sent = [];
+  await context.route("https://api.gruntas.localhost/**", async (r) => {
+    const req = r.request();
+    const url = new URL(req.url());
+    const cors = { "access-control-allow-origin": keysOrigin };
+    if (req.method() === "OPTIONS") return r.fulfill({ status: 204, headers: { ...cors, "access-control-allow-methods": "GET, POST, PUT", "access-control-allow-headers": req.headers()["access-control-request-headers"] ?? "*", "access-control-max-age": "600" } });
+    const headers = Object.fromEntries(Object.entries(req.headers()).filter(([k]) => k.startsWith("x-krowk-")));
+    sent.push({ method: req.method(), url: req.url(), headers, body: req.postData() ?? "" });
+    const path = url.pathname + url.search;
+    const answer = headers["x-krowk-device"] ? await registry(info, req.method(), path, { body: req.postData() ?? undefined, headers }) : await keyless(info, req.method(), path, req.postData() ?? undefined);
+    sent.at(-1).status = answer.status;
+    await r.fulfill({ status: answer.status, contentType: "application/json", headers: cors, body: JSON.stringify(answer.json) });
+  });
+  return sent;
+}
+
+test("B09: pairing publishes the restore blob; a browser with the synced passkey and no keys restores in one prompt, shows the request, and the armed click approves it with no second prompt", async () => {
+  const s = await scenario();
+  try {
+    const { info, keysTab, dash } = s;
+    const sent = await proxyApi(keysTab.context(), info);
+    const added = await info.ask("add", { answers: "y" });
+    info.machine = added.machine;
+    await pair(s, added.code);
+    assert.equal(await relay(s), "acknowledged");
+    assert.ok((await info.ask("added")).ok);
+    // D11: once the machine lists it, the pairing page's one request keeps the blob, signed as this browser.
+    await keysTab.waitForFunction(() => document.getElementById("message")?.textContent === "This browser is paired. You can close this tab.", null, { timeout: 30000 });
+    const puts = sent.filter((x) => x.method === "PUT" && new URL(x.url).pathname.startsWith("/v1/browser_blobs/"));
+    assert.equal(puts.at(-1)?.status, 200, JSON.stringify(puts.map((x) => x.status)));
+    assert.ok(puts.every((x) => x.headers["x-krowk-device"] && x.headers["x-krowk-signature"]), "signed as this browser");
+    const credential = new URL(puts.at(-1).url).pathname.split("/").at(-1);
+    const me = puts.at(-1).headers["x-krowk-device"];
+    const kept = await keyless(info, "GET", `/v1/browser_blobs/${credential}`);
+    assert.match(kept.json.browser_blob.sealed, /^01[0-9a-f]+$/, "sealed, its format byte first");
+    const person = JSON.parse(await keysTab.evaluate(() => localStorage.getItem("gruntas-browser-person")));
+    for (const word of [info.user, person.account]) assert.ok(!kept.json.browser_blob.sealed.includes(Buffer.from(word).toString("hex")), `nothing in the clear: ${word}`);
+    assert.equal(person.restore, true, "it keeps a blob, which each add seals again");
+    await evidence(keysTab, "restore-1-paired", [`message: ${await keysTab.textContent("#message")}`, `blob PUTs: ${JSON.stringify(puts.map((x) => `${x.method} ${new URL(x.url).pathname} ${x.status}`))}`, `kept: ${kept.json.browser_blob.sealed.length / 2} sealed bytes under ${credential}`]);
+
+    // A machine removed since the pairing (the review's rotation case): the user key moves to generation 2, past the blob's.
+    assert.equal((await info.ask("rotate")).generation, 2);
+
+    // A fresh browser: the key origin's storage gone and its worker with it; the passkey, synced, stays.
+    await dash.close();
+    await keysTab.goto("about:blank");
+    await sleep(1500);
+    const cdp = await keysTab.context().newCDPSession(keysTab);
+    await cdp.send("Storage.clearDataForOrigin", { origin: keysOrigin, storageTypes: "all" });
+    sent.length = 0;
+
+    const symbols = "0123456789abcdefghjkmnpqrstvwxyz";
+    const draw = (n, from = symbols) => Array.from(crypto.getRandomValues(new Uint8Array(n)), (b) => from[b % from.length]).join("");
+    const route = draw(13);
+    const code = draw(8, "23456789abcdefghjkmnpqrstvwxyz");
+    const keyHash = draw(16);
+    assert.equal((await keyless(info, "POST", "/v1/pairing_links", JSON.stringify({ pairing_link: { route, name: "studio-mac", os: "macOS", sign_in: "ABCD-1234" } }))).status, 201);
+    await keysTab.goto(`${keysOrigin}/add#${route}-${code}-${keyHash}`);
+    await keysTab.waitForFunction(() => document.getElementById("restore")?.hidden === false, null, { timeout: 15000 });
+    await evidence(keysTab, "restore-2-unpaired", [`title: ${await keysTab.textContent("#title")}`, `message: ${await keysTab.textContent("#message")}`]);
+    const before = await s.ceremonies();
+    await keysTab.click("#restore");
+    await keysTab.waitForFunction(() => document.getElementById("detail")?.hidden === false, null, { timeout: 20000 });
+    const title = await keysTab.textContent("#title");
+    assert.match(title, /^Add a machine to .+@.+\?$/, "the account the blob kept");
+    assert.match(await keysTab.textContent("#detail"), /^studio-mac · macOS · asked \d+ seconds ago$/);
+    assert.equal((await s.ceremonies()) - before, 1, "one passkey prompt restored it");
+    const reads = sent.map((x) => `${x.method} ${new URL(x.url).pathname}`);
+    assert.deepEqual(reads, [`GET /v1/browser_blobs/${credential}`, `GET /v1/users/${info.user}/devices`, `GET /v1/users/${info.user}/devices/${me}/key`, `GET /v1/pairing_links/${route}`], "prompt, restore, fetch the request");
+    assert.deepEqual(sent[0].headers, {}, "the blob is read keyless");
+    await evidence(keysTab, "restore-3-request", [`title: ${title}`, `detail: ${await keysTab.textContent("#detail")}`, `passkey prompts so far: 1`, `requests: ${JSON.stringify(reads)}`]);
+    await keysTab.waitForFunction(() => document.getElementById("add")?.disabled === false, null, { timeout: 5000 });
+    await keysTab.click("#add");
+    await keysTab.waitForFunction(() => /^Done\./.test(document.getElementById("message")?.textContent ?? ""), null, { timeout: 20000 });
+    assert.equal((await s.ceremonies()) - before, 1, "and the armed click asked for no second one");
+    const writes = sent.filter((x) => x.method !== "GET").map((x) => `${x.method} ${new URL(x.url).pathname} ${x.status}`);
+    // The add went through, and then the blob was sealed again over the list it took (generation 2), as the restored browser.
+    for (let i = 0; i < 50 && !sent.some((x) => x.method === "PUT" && x.url.includes("/v1/browser_blobs/") && x.status); i++) await sleep(100);
+    const resealed = sent.filter((x) => x.method === "PUT" && x.url.includes("/v1/browser_blobs/"));
+    assert.deepEqual(writes.slice(0, 3), [`PUT /v1/users/${info.user}/records/approvalKeys 200`, `POST /v1/pairing_links/${route}/claim 200`, `POST /v1/users/${info.user}/devices/${info.host}/commands 201`]);
+    assert.equal(resealed.length, 1, JSON.stringify(writes));
+    assert.equal(resealed[0].status, 200);
+    assert.equal(resealed[0].headers["x-krowk-device"], me, "signed as the restored browser");
+    const now = await keyless(info, "GET", `/v1/browser_blobs/${credential}`);
+    assert.notEqual(now.json.browser_blob.sealed, kept.json.browser_blob.sealed, "sealed again, at the list's head now");
+    await evidence(keysTab, "restore-4-done", [`message: ${await keysTab.textContent("#message")}`, `passkey prompts from Restore to Done: ${(await s.ceremonies()) - before}`, `writes: ${JSON.stringify(sent.filter((x) => x.method !== "GET").map((x) => `${x.method} ${new URL(x.url).pathname} ${x.status}`))}`, `user key generation at restore: 2 (rotated after the pairing)`]);
+    assert.deepEqual(s.errors, []);
+  } finally {
+    await s.close();
+  }
+});
+
+test("B09 (review): under lock mode at the machine, a real devices add pairs the browser with no restore blob, and /pair says so", async () => {
+  const s = await scenario();
+  try {
+    const { info, keysTab } = s;
+    const sent = await proxyApi(keysTab.context(), info);
+    assert.equal((await info.ask("lock")).locked, true);
+    const added = await info.ask("add", { answers: "y" });
+    info.machine = added.machine;
+    await pair(s, added.code);
+    assert.equal(await relay(s), "acknowledged");
+    assert.ok((await info.ask("added")).ok);
+    const said = "This browser is paired. Lock mode is on, so your passkey won't restore it on a new computer. You can close this tab.";
+    await keysTab.waitForFunction((t) => document.getElementById("message")?.textContent === t, said, { timeout: 30000 });
+    await sleep(1500);
+    assert.deepEqual(sent.filter((x) => x.url.includes("/v1/browser_blobs/")), [], "no blob sealed, so none sent");
+    const person = JSON.parse(await keysTab.evaluate(() => localStorage.getItem("gruntas-browser-person")));
+    assert.equal(person.restore, false, "and no add seals one later");
+    await evidence(keysTab, "lock-mode-paired", [`message: ${await keysTab.textContent("#message")}`, `blob requests: 0`, `Person.restore: ${person.restore}`]);
+    assert.deepEqual(s.errors, []);
+  } finally {
+    await s.close();
+  }
+});
+
+test("B08: a first-ever machine's plain `gruntas setup` signs in through its link in a fresh browser, which pairs as the person's first approver, pinned, with its passkey", async () => {
+  const s = await scenario();
+  try {
+    const { info, keysTab } = s;
+    const started = await info.ask("first");
+    assert.ok(started.link, started.said);
+    const fragment = started.link.split("#")[1];
+    const [, code, keyHash] = fragment.split("-");
+    // The person, signed in by the fake identity provider: a session that speaks for no device, with no machine yet.
+    const session = "krowk_sk_e2efirst#browser";
+    const context = keysTab.context();
+    const sent = [];
+    await context.route("https://api.gruntas.localhost/**", async (r) => {
+      const req = r.request();
+      const url = new URL(req.url());
+      const cors = { "access-control-allow-origin": keysOrigin, "access-control-allow-credentials": "true" };
+      if (req.method() === "OPTIONS") return r.fulfill({ status: 204, headers: { ...cors, "access-control-allow-methods": "GET, POST, PUT, DELETE", "access-control-allow-headers": req.headers()["access-control-request-headers"] ?? "*", "access-control-max-age": "600" } });
+      const headers = req.headers();
+      const signed = Object.fromEntries(Object.entries(headers).filter(([k]) => k.startsWith("x-krowk-")));
+      sent.push({ method: req.method(), url: req.url(), header: headers["x-gruntas-add"], signed, body: req.postData() ?? "" });
+      const answer = await registry(info, req.method(), url.pathname + url.search, { body: req.postData() ?? undefined, headers: signed, token: session });
+      sent.at(-1).status = answer.status;
+      await r.fulfill({ status: answer.status, contentType: "application/json", headers: cors, body: JSON.stringify(answer.json) });
+    });
+    // The registry's fixed sign-in for /add signs the person in and comes back to /add; the new machine's sign-in page approves it.
+    const visited = [];
+    await context.route(`${appOrigin}/sign_in/add`, (r) => (visited.push(r.request().url()), r.fulfill({ status: 200, contentType: "text/html", body: `<meta http-equiv="refresh" content="0;url=${keysOrigin}/add">` })));
+    await context.route(`${appOrigin}/cli/**`, async (r) => {
+      const signIn = new URL(r.request().url()).pathname.split("/").pop();
+      visited.push(r.request().url());
+      const approved = await registry(info, "POST", `/_approve/cli/authorizations/${signIn}/approval`, { token: session });
+      await r.fulfill({ status: 200, contentType: "text/html", body: approved.status === 200 ? "Done. Go back to your terminal." : "No." });
+    });
+    const ceremonies = await s.ceremonies();
+    await keysTab.goto(`${keysOrigin}/add#${fragment}`);
+    await keysTab.waitForSelector("#first:not([hidden])", { timeout: 15000 });
+    await keysTab.click("#first");
+    // Back from the sign-in: the machine shown, nothing claimed before the armed click.
+    await keysTab.waitForFunction(() => document.getElementById("title")?.textContent === "Add your first machine?", null, { timeout: 15000 });
+    assert.equal(new URL(keysTab.url()).hash, "", "the fragment never left in an address");
+    assert.deepEqual(visited, [`${appOrigin}/sign_in/add`]);
+    assert.match(await keysTab.textContent("#detail"), /^studio-first · Linux · asked \d+ seconds ago$/);
+    assert.equal(await keysTab.isDisabled("#add"), true, "inert as it shows");
+    assert.ok(!sent.some((x) => x.method === "POST"), "no claim yet");
+    await evidence(keysTab, "first-consent", [`title: ${await keysTab.textContent("#title")}`, `detail: ${await keysTab.textContent("#detail")}`, `message: ${await keysTab.textContent("#message")}`]);
+    await keysTab.waitForFunction(() => document.getElementById("add")?.disabled === false, null, { timeout: 5000 });
+    await keysTab.click("#add");
+    await keysTab.waitForSelector("#passkey:not([hidden])");
+    await keysTab.click("#passkey");
+    // Claimed, saying this browser will pair; the machine's own sign-in offered in a new tab.
+    await keysTab.waitForSelector("#signin:not([hidden])", { timeout: 15000 });
+    const [signInTab] = await Promise.all([context.waitForEvent("page"), keysTab.click("#signin")]);
+    await signInTab.waitForLoadState();
+    assert.match(await signInTab.textContent("body"), /Done\. Go back to your terminal\./);
+    await keysTab.waitForFunction(() => /^Done\./.test(document.getElementById("message")?.textContent ?? ""), null, { timeout: 60000 }).catch(async (e) => {
+      const said = (await info.ask("first-done")).said;
+      throw new Error(`${e.message}\npage: ${await keysTab.textContent("#message")}\nrequests: ${sent.map((x) => `${x.method} ${new URL(x.url).pathname} ${x.status}`).join(", ")}\nsetup: ${said}\nerrors: ${s.errors}`);
+    });
+    assert.equal(await keysTab.textContent("#message"), "Done. studio-first is signed in, and this browser approves your new machines.");
+    assert.ok((await s.ceremonies()) > ceremonies, "the passkey was made");
+    const done = await info.ask("first-done");
+    assert.ok(done.ok, done.said);
+    assert.match(done.said, /Signed in as /);
+    assert.match(done.said, /can approve your new machines\./);
+    assert.deepEqual(done.listed.map(([, kind]) => kind).sort(), ["browser", "device"], JSON.stringify(done.listed));
+    // D9: the first browser pinned automatically, with its pairing as witness.
+    const pins = done.config.approverPins ?? [];
+    assert.equal(pins.length, 1, JSON.stringify(done.config));
+    assert.match(pins[0].fingerprint, /^[0-9a-f]{32}$/);
+    // D11 (B09): once paired, the blob its pairing sealed is kept, as /pair keeps it: signed as this browser, not on the session.
+    const blobs = sent.filter((x) => new URL(x.url).pathname.startsWith("/v1/browser_blobs/"));
+    assert.deepEqual(blobs.map((x) => `${x.method} ${x.status}`).slice(-1), ["PUT 200"], JSON.stringify(blobs.map((x) => `${x.method} ${x.status}`)));
+    assert.ok(blobs.every((x) => x.header === undefined && x.signed["x-krowk-device"] && x.signed["x-krowk-signature"]), "the blob's PUT is the browser's, with no session header");
+    // The network: the session alone with its header; the claim said it pairs; neither the code nor the key hash anywhere.
+    assert.ok(sent.filter((x) => !blobs.includes(x)).every((x) => x.header === "1"), JSON.stringify(sent.map((x) => x.url)));
+    const claim = sent.find((x) => x.url.endsWith("/claim"));
+    assert.deepEqual(JSON.parse(claim.body), { claim: { approver: true } });
+    for (const x of sent) for (const secret of [code, code.toUpperCase(), keyHash]) assert.ok(!`${x.url}\n${x.body}`.includes(secret), `${secret} in ${x.url}`);
+    const person = JSON.parse(await keysTab.evaluate(() => localStorage.getItem("gruntas-browser-person")));
+    assert.equal(person.approval, true);
+    assert.equal(person.restore, true, "it keeps a restore blob, which each add seals again");
+    await evidence(keysTab, "first-done", [`message: ${await keysTab.textContent("#message")}`, `setup said: ${done.said.split("\n").filter((l) => /Signed in|approve/.test(l)).join(" | ")}`, `listed: ${JSON.stringify(done.listed)}`, `approverPins: ${JSON.stringify(pins.map((p) => ({ machine: p.machine, device: p.device, fingerprint: p.fingerprint })))}`, `requests: ${JSON.stringify(sent.map((x) => `${x.method} ${new URL(x.url).pathname} ${x.status}`))}`]);
+    assert.deepEqual(s.errors, []);
+  } finally {
+    await s.close();
+  }
+});
+
 test("the desktop inbox, /inbox: unpaired it points at pairing; the passkey unlocks it; a ring's link opens its item; a decision is answered; a plan is approved in a second ceremony, which the machine checks", async () => {
   const s = await scenario();
   try {
@@ -346,7 +668,7 @@ test("the desktop inbox, /inbox: unpaired it points at pairing; the passkey unlo
     assert.equal(await keysTab.isVisible("a#pair[href='/pair']"), true);
 
     // Paired with `gruntas devices add`, then locked: /inbox, opened from a ring's url button, asks for the passkey.
-    const added = await info.ask("add");
+    const added = await info.ask("add", { answers: "y" });
     info.machine = added.machine;
     await pair(s, added.code);
     assert.equal(await relay(s), "acknowledged");
@@ -419,7 +741,7 @@ test("a wrong code ends the pairing on both sides, and the browser keeps nothing
   const s = await scenario();
   try {
     const { info, keysTab, ask } = s;
-    const added = await info.ask("add");
+    const added = await info.ask("add", { answers: "y" });
     info.machine = added.machine;
     const wrong = added.code === "2222-2222" ? "3333-3333" : "2222-2222";
     await pair(s, wrong);
@@ -468,7 +790,7 @@ test("D23, D24: with no pairing, or an ended one, the page says no code is waiti
     await keysTab.evaluate(() => (window.__sameDocument = true));
 
     // A pairing opens: the page asks for its code. A wrong one ends it on both sides.
-    const first = await info.ask("add");
+    const first = await info.ask("add", { answers: "y" });
     await prompt();
     await type(first.code === "2222-2222" ? "3333-3333" : "2222-2222");
     assert.equal(await relay(s), "ended");
@@ -482,7 +804,7 @@ test("D23, D24: with no pairing, or an ended one, the page says no code is waiti
     assert.ok(!(await keysTab.textContent("#message")).includes("has ended"));
 
     // A fresh pairing, perhaps on another machine: its code pairs, in the same document.
-    const second = await info.ask("add");
+    const second = await info.ask("add", { answers: "y" });
     await prompt();
     await type(second.code);
     assert.equal(await relay(s), "acknowledged");
@@ -1088,6 +1410,189 @@ test("TC07: the tabs are gone: Confirm, Settings and Pairing are the three scree
     const unknown = await confirmOn(s, info, "ffffffffffffffffffffffffffffffff", "notice");
     assert.equal(await unknown.textContent("#title"), "This is no longer open");
     await unknown.close();
+    assert.deepEqual(s.errors, []);
+  } finally {
+    info.quit();
+    await s?.close();
+  }
+});
+
+// ------------------------------------- the Mini App's scan route (B07)
+
+/** A new machine's keyless add request at the stand-in registry, and the link its QR shows. */
+async function addRequest(info, name = "studio-mac") {
+  const symbols = "0123456789abcdefghjkmnpqrstvwxyz";
+  const draw = (n, from = symbols) => Array.from(crypto.getRandomValues(new Uint8Array(n)), (b) => from[b % from.length]).join("");
+  const route = draw(13);
+  const code = draw(8, "23456789abcdefghjkmnpqrstvwxyz");
+  const keyHash = draw(16);
+  const opened = await keyless(info, "POST", "/v1/pairing_links", JSON.stringify({ pairing_link: { route, name, os: "macOS", sign_in: "ABCD-1234" } }));
+  assert.equal(opened.status, 201, JSON.stringify(opened.json));
+  return { route, code, keyHash, link: `https://gruntas.com/add#${route}-${code}-${keyHash}` };
+}
+
+/** Whether `selector` lies wholly within the viewport. */
+function onScreen(page, selector) {
+  return page.evaluate((sel) => {
+    const r = document.querySelector(sel)?.getBoundingClientRect();
+    return !!r && r.height > 0 && r.top >= 0 && r.bottom <= window.innerHeight && r.left >= 0 && r.right <= window.innerWidth;
+  }, selector);
+}
+
+/** Every request the Mini App sends the registry, with its answer's status once it comes. */
+function capture(s) {
+  const sent = [];
+  s.context.on("request", (r) => {
+    if (r.url().startsWith("https://api.gruntas.localhost/") && r.method() !== "OPTIONS") sent.push({ r, method: r.method(), url: r.url(), headers: r.headers(), body: r.postData() ?? "" });
+  });
+  s.context.on("response", (a) => {
+    const x = sent.find((y) => y.r === a.request());
+    if (x) x.status = a.status();
+  });
+  return sent;
+}
+
+test("B07: with the fake Telegram bridge, a scanned link shows the request, and Face ID signs and seals", async () => {
+  const info = await startWorld();
+  let s;
+  try {
+    s = await telegramScenario(info, { asPerson: true });
+    await pairedPhone(info, s);
+    const { route, code, keyHash, link } = await addRequest(info);
+    const sent = capture(s);
+
+    // Settings scans: Telegram's scanner reads the new machine's QR, and the Mini App shows its request.
+    const page = await s.open(IOS);
+    await page.waitForSelector('[data-screen="settings"]', { timeout: 60000 });
+    // Settings pings each machine as it opens (its row's level): that command is Settings', not the scan's.
+    await page.waitForFunction((id) => document.querySelector(`[data-machine="${id}"]`)?.dataset.level === "full", info.host, { timeout: 30000 });
+    const before = sent.length;
+    s.tg.native.qr = link;
+    const auths = s.tg.native.auths;
+    const posted = s.tg.native.posted.length;
+    await page.click("#scan-add");
+    await page.waitForSelector('[data-screen="add"] #add', { timeout: 30000 });
+    assert.deepEqual(s.tg.native.posted.slice(posted, posted + 2), ["web_app_open_scan_qr_popup", "web_app_close_scan_qr_popup"]);
+    const title = await page.textContent("#title");
+    const detail = await page.textContent("#detail");
+    // R-ONB2-13: the account the pairing machine named, which the phone kept at its pairing.
+    const person = JSON.parse(await page.evaluate(() => localStorage.getItem("gruntas-telegram-person")));
+    assert.ok(typeof person.account === "string" && person.account.includes("@"), JSON.stringify(person));
+    assert.equal(title, `Add a machine to ${person.account}?`);
+    assert.match(detail, /^studio-mac · macOS · asked \d+ seconds ago$/);
+    assert.equal(await page.textContent("#message"), "It will read every session on your machines. Only continue if you just installed gruntas on it yourself. Nobody at Gruntas will send you this link.");
+    assert.equal((await page.textContent("#add")).trim(), "Add studio-mac");
+    assert.equal(await page.isDisabled("#add"), true, "inert as it shows");
+    await evidence(page, "b07-scan-request", [`scanned: https://gruntas.com/add#<route>-<code>-<key>`, `title: ${title}`, `detail: ${detail}`, `add: ${(await page.textContent("#add")).trim()} (disabled: true)`]);
+    assert.equal(s.tg.native.auths, auths, "no Face ID until the tap");
+
+    // One armed tap, one Face ID: the act signed and sealed to the machine, the request claimed.
+    await armed(page);
+    await page.click("#add");
+    await page.waitForSelector('[data-screen="done"]', { timeout: 30000 });
+    assert.equal(await page.textContent("#title"), "Approved");
+    assert.equal(await page.textContent(".done .body"), "studio-mac is joining.");
+    assert.equal(s.tg.native.auths, auths + 1, "one Face ID");
+    for (let i = 0; i < 50 && !s.tg.native.posted.slice(posted).includes("web_app_close"); i++) await sleep(100);
+    assert.ok(s.tg.native.posted.slice(posted).includes("web_app_close"), "the Mini App closes itself");
+
+    // Network capture: the route in paths only; the code, the key hash and the act nowhere in the clear.
+    const writes = sent.slice(before).filter((x) => x.method !== "GET" && !x.url.endsWith("/ring_preferences") && !x.url.endsWith("/telegram_binding"));
+    assert.deepEqual(writes.map((x) => `${x.method} ${new URL(x.url).pathname} ${x.status}`), [`POST /v1/pairing_links/${route}/claim 200`, `POST /v1/users/${info.user}/devices/${info.host}/commands 201`]);
+    for (const x of [...sent, ...s.urls.map((url) => ({ url, headers: {}, body: "" }))]) {
+      const all = [x.url, JSON.stringify(x.headers), x.body].join("\n");
+      for (const secret of [code, code.toUpperCase(), keyHash, "addMachine"]) assert.ok(!all.includes(secret), `${secret} in ${x.url}`);
+    }
+    const order = JSON.parse(writes[1].body);
+    assert.deepEqual(Object.keys(order.command).sort(), ["id", "sealed"]);
+    await evidence(page, "b07-scan-done", [`title: ${await page.textContent("#title")}`, `body: ${await page.textContent(".done .body")}`, `Face IDs for the add: 1`, `writes: ${JSON.stringify(writes.map((x) => `${x.method} ${new URL(x.url).pathname} ${x.status}`))}`, `code or key hash in any request: false`]);
+    assert.deepEqual(s.errors, []);
+  } finally {
+    info.quit();
+    await s?.close();
+  }
+});
+
+test("B07: a Face ID that doesn't finish adds nothing, says so with Face ID's name, and the person can scan again", async () => {
+  const info = await startWorld();
+  let s;
+  try {
+    s = await telegramScenario(info, { asPerson: true });
+    await pairedPhone(info, s);
+    const { link } = await addRequest(info);
+    const sent = capture(s);
+    const page = await s.open(IOS);
+    await page.waitForSelector('[data-screen="settings"]', { timeout: 60000 });
+    await page.waitForFunction((id) => document.querySelector(`[data-machine="${id}"]`)?.dataset.level === "full", info.host, { timeout: 30000 });
+    const before = sent.length;
+    s.tg.native.qr = link;
+    await page.click("#scan-add");
+    await page.waitForSelector('[data-screen="add"] #add', { timeout: 30000 });
+
+    // Face ID refused at the act: nothing signed, claimed or sent.
+    await armed(page);
+    const auths = s.tg.native.auths;
+    s.tg.native.granted = false;
+    await page.click("#add");
+    await page.waitForSelector("#scan-again", { timeout: 30000 });
+    s.tg.native.granted = true;
+    assert.equal(s.tg.native.auths, auths + 1, "one Face ID asked");
+    const message = await page.textContent("#message");
+    assert.equal(message, "Face ID didn't finish, so nothing was added. Scan the QR again.");
+    assert.ok(await page.isVisible("#back"), "and Back to the chat");
+    const writes = sent.slice(before).filter((x) => x.method !== "GET" && !x.url.endsWith("/ring_preferences") && !x.url.endsWith("/telegram_binding"));
+    assert.deepEqual(writes.map((x) => `${x.method} ${new URL(x.url).pathname}`), [], "no claim, no command");
+    await evidence(page, "b07-scan-faceid-failed", [`message: ${message}`, `buttons: ${(await page.$$eval("button", (bs) => bs.map((b) => b.textContent.trim()))).join(" | ")}`, `writes: []`]);
+
+    // Scan again: anything else is refused on this screen; the link opens its request again.
+    s.tg.native.qr = "hello";
+    await page.click("#scan-again");
+    await page.waitForFunction((line) => document.getElementById("message")?.textContent === line, "That QR isn't a new machine's add link, so nothing was opened.", { timeout: 10000 });
+    s.tg.native.qr = link;
+    await page.click("#scan-again");
+    await page.waitForSelector('[data-screen="add"] #add', { timeout: 30000 });
+    assert.match(await page.textContent("#detail"), /^studio-mac · macOS · asked \d+ seconds ago$/);
+    assert.deepEqual(s.errors, []);
+  } finally {
+    info.quit();
+    await s?.close();
+  }
+});
+
+test("B07: a scan of anything else is refused, with one line", async () => {
+  const info = await startWorld();
+  let s;
+  try {
+    s = await telegramScenario(info, { asPerson: true });
+    await pairedPhone(info, s);
+    const { route, code, keyHash } = await addRequest(info);
+    const sent = capture(s);
+    const page = await s.open(IOS);
+    await page.waitForSelector('[data-screen="settings"]', { timeout: 60000 });
+    const scans = [
+      `https://t.me/gruntas_bot?startapp=${"0".repeat(32)}`,
+      `https://gruntas.com.evil.example/add#${route}-${code}-${keyHash}`,
+      `https://keys.gruntas.com/add#${route}-${code}-${keyHash}`,
+      `https://gruntas.com/add#${route}-${code}`,
+      "hello",
+    ];
+    for (const qr of scans) {
+      s.tg.native.qr = qr;
+      const posted = s.tg.native.posted.length;
+      await page.click("#scan-add");
+      await page.waitForFunction(() => document.getElementById("scan-said")?.textContent !== "", null, { timeout: 10000 });
+      assert.equal(await page.textContent("#scan-said"), "That QR isn't a new machine's add link, so nothing was opened.", qr);
+      // Seen where the person tapped: under the button, on screen, not at the top of the scroll.
+      assert.ok(await page.isVisible("#scan-said"), "the line shows");
+      assert.ok(await onScreen(page, "#scan-said"), "the line is in view");
+      assert.ok(await onScreen(page, "#scan-add"), "beside the button tapped");
+      assert.equal(await page.textContent("#settings-said"), "", "nothing said at the top");
+      assert.equal(await page.locator('[data-screen="settings"]').count(), 1, "Settings stays");
+      assert.deepEqual(s.tg.native.posted.slice(posted), ["web_app_open_scan_qr_popup", "web_app_close_scan_qr_popup"]);
+    }
+    await evidence(page, "b07-scan-refused", [`scanned: ${scans.join(" | ")}`, `said (under the scan button, in view): ${await page.textContent("#scan-said")}`]);
+    assert.ok(!sent.some((x) => x.url.includes("/pairing_links")), "nothing was fetched for a refused scan");
+    assert.equal(await page.evaluate(() => window.pwned), undefined);
     assert.deepEqual(s.errors, []);
   } finally {
     info.quit();

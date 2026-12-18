@@ -82,6 +82,11 @@ mod tg08 {
             std::fs::read(self.home.join(".gruntas/config.json")).ok().map(|b| serde_json::from_slice(&b).unwrap())
         }
 
+        /// The approval keys this machine pinned at a browser's pairing (D9).
+        fn approver_pins(&self) -> Vec<gruntas_client::add_machine::Pin> {
+            gruntas_client::add_machine::Pin::read(self.config().as_ref().and_then(|c| c.get(gruntas_client::add_machine::SIGNED_PINS_KEY)))
+        }
+
         /// One request to the stand-in registry, as the Mini App makes it: no key, no cookie.
         fn http(&self, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
             let mut s = std::net::TcpStream::connect(&self.addr).unwrap();
@@ -114,8 +119,10 @@ mod tg08 {
     }
 
     /// The phone: the Mini App's side of the pairing over its routes, then
-    /// its approval key, published as the Mini App publishes it.
-    fn phone(w: &World, session: &str, code: &str) -> (String, String) {
+    /// its approval key, published as the Mini App publishes it. With
+    /// `approval`, its pairing carries that approval key's fingerprint, as a
+    /// Mini App holding one would. None when the laptop ended the pairing.
+    fn phone(w: &World, session: &str, code: &str, approval: Option<[u8; 16]>) -> Option<(String, String)> {
         let path = format!("/v1/telegram/pairing/{session}");
         let (status, served) = w.http("GET", &path, None);
         assert_eq!(status, 200, "{served}");
@@ -126,7 +133,10 @@ mod tg08 {
         assert_eq!(served["names_taken"], json!(["Telegram on iPhone"]));
         let me = NewDevice { kind: Kind::Browser, device: device.public(), signing: signing.public(), name: "Telegram on iPhone 2".into(), os: "iOS".into() };
         let binding = Binding { kind: PeerKind::SamePersonDevice, user_id: person.clone(), a_device, b_device: device.id(), b_kind: Kind::Browser };
-        let (b, hello) = PairB::start(binding, PairingCode::parse(code).unwrap(), me).unwrap();
+        let (b, hello) = match approval {
+            Some(fp) => PairB::start_with_approval(binding, PairingCode::parse(code).unwrap(), me, fp).unwrap(),
+            None => PairB::start(binding, PairingCode::parse(code).unwrap(), me).unwrap(),
+        };
         let put = |step: &str, field: &str, bytes: &[u8]| {
             let (status, body) = w.http("POST", &format!("{path}/{step}"), Some(json!({ "pairing": { field: e2e::hex(bytes) } })));
             assert_eq!(status, 200, "{step}: {body}");
@@ -134,24 +144,27 @@ mod tg08 {
         let field = |name: &str| {
             let deadline = Instant::now() + WAIT;
             loop {
-                let (_, p) = w.http("GET", &path, None);
+                let (status, p) = w.http("GET", &path, None);
                 if let Some(h) = p[name].as_str() {
-                    return e2e::unhex(h).unwrap();
+                    return Some(e2e::unhex(h).unwrap());
+                }
+                if status != 200 || p["state"] == "dead" {
+                    return None;
                 }
                 assert!(Instant::now() < deadline, "no {name}: {p}");
                 std::thread::sleep(Duration::from_millis(200));
             }
         };
         put("join", "joiner_message", &hello);
-        let (await_reply, confirm) = b.receive_spake(&field("initiator_message")).unwrap();
+        let (await_reply, confirm) = b.receive_spake(&field("initiator_message")?).unwrap();
         put("confirmation", "joiner_confirmation", &confirm);
-        let received = await_reply.receive_reply(&field("sealed_reply")).unwrap();
+        let received = await_reply.receive_reply(&field("sealed_reply")?).unwrap();
         let (_, ack) = received.acknowledge();
         put("acknowledgement", "joiner_ack", &ack);
         let key = ApprovalKey::from_seed(&[9; 32]).unwrap();
         let published = publish(&person, &device.id(), &signing, &key).unwrap();
         put("approval_key", "approval_key", serde_json::to_string(&published).unwrap().as_bytes());
-        (device.id().to_string(), key.fingerprint())
+        Some((device.id().to_string(), key.fingerprint()))
     }
 
     /// The stand-in holds one consent, given and not withdrawn, in the
@@ -199,12 +212,16 @@ mod tg08 {
         assert!(!link_line.contains(&code) && !link_line.contains(&code.replace('-', "")), "the code is never in the link: {link_line}");
 
         let phone = std::thread::scope(|s| {
-            let paired = s.spawn(|| phone(&w, &session, &code));
-            assert!(t.wait_for("Add the browser \"Telegram on iPhone 2\" (iOS) to your devices? [Y/n]", WAIT).is_some(), "{:?}", t.text());
-            t.write(b"\r");
+            let paired = s.spawn(|| phone(&w, &session, &code, None));
+            assert!(t.wait_for("Add the client \"Telegram on iPhone 2\" (iOS)? [y/n]", WAIT).is_some(), "{:?}", t.text());
+            // B11 (advisor M1): a pairing that carried no approval key is
+            // granted no approvals, and the question says none.
+            assert!(!t.text().contains("approve new machines"), "{:?}", t.text());
+            // Only a yes adds it: Enter alone is no answer (B13).
+            t.write(b"y\r");
             assert!(t.wait_for("Let this phone do everything on this machine, approvals included? [y/N]", WAIT).is_some(), "{:?}", t.text());
             t.write(b"y\r");
-            paired.join().unwrap()
+            paired.join().unwrap().expect("the laptop's reply")
         });
         assert!(t.wait_for("Remove 'Telegram on iPhone' (paired ", WAIT).is_some(), "{:?}", t.text());
         t.write(b"\r");
@@ -222,6 +239,57 @@ mod tg08 {
         assert_ne!(w.http("POST", &format!("/v1/telegram/pairing/{session}/join"), Some(json!({ "pairing": { "joiner_message": "00" } }))).0, 200);
         // The old phone removed, the new one paired: the consent stands.
         given_by_the_laptop(&w);
+    }
+
+    /// B11 (advisor M1): a Mini App whose pairing carries an approval key is
+    /// pinned on the yes, so the line before the question says it can
+    /// approve new machines added by a link: a yes pins that key, a no pins
+    /// nothing and adds nothing.
+    #[test]
+    fn b11_a_mini_app_carrying_an_approval_key_is_told_it_can_approve() {
+        const ASKED: &str = "Add the client \"Telegram on iPhone 2\" (iOS)? [y/n]";
+        const GRANTS: &str = "This one can also approve new machines you add by a link.";
+        let w = world("approver");
+        let before = w.listed();
+        for yes in [false, true] {
+            let mut t = Pty::spawn(w.gruntas(&["telegram"]), 200, 80);
+            assert!(t.wait_for("Send rings and the chat through Telegram on that basis? [y/N]", WAIT).is_some(), "{:?}", t.text());
+            t.write(b"y\r");
+            assert!(t.wait_for("Code: ", WAIT).is_some(), "{:?}", t.text());
+            std::thread::sleep(Duration::from_millis(300));
+            let text = t.text();
+            let session = text.split("https://t.me/gruntas_bot?startapp=").nth(1).unwrap()[..32].to_string();
+            let code = text.split("Code: ").nth(1).unwrap().split_whitespace().next().unwrap().to_string();
+            let phone = std::thread::scope(|s| {
+                let paired = s.spawn(|| phone(&w, &session, &code, Some([0x5A; 16])));
+                assert!(t.wait_for(ASKED, WAIT).is_some(), "{:?}", t.text());
+                let text = t.text();
+                let said = text.find(GRANTS).unwrap_or_else(|| panic!("the question says what the yes grants: {text}"));
+                assert!(said < text.rfind(ASKED).unwrap(), "said before the question: {text}");
+                if !yes {
+                    t.write(b"n\r");
+                    return paired.join().unwrap();
+                }
+                t.write(b"y\r");
+                assert!(t.wait_for("Let this phone do everything on this machine, approvals included? [y/N]", WAIT).is_some(), "{:?}", t.text());
+                t.write(b"y\r");
+                paired.join().unwrap()
+            });
+            if !yes {
+                assert!(t.wait(WAIT).is_some_and(|s| !s.success()), "{:?}", t.text());
+                assert!(phone.is_none(), "a no sends the phone no reply");
+                assert_eq!(w.approver_pins(), Vec::new(), "a no pins nothing");
+                assert_eq!(w.listed(), before, "a no adds nothing");
+                continue;
+            }
+            assert!(t.wait_for("Remove 'Telegram on iPhone' (paired ", WAIT).is_some(), "{:?}", t.text());
+            t.write(b"\r");
+            assert!(t.wait(WAIT).is_some_and(|s| s.success()), "{:?}", t.text());
+            // The yes pinned the key the pairing carried, for the new phone.
+            let (device, _) = phone.expect("the laptop's reply");
+            let pins = w.approver_pins();
+            assert_eq!(pins.iter().map(|p| (p.device.as_str(), p.fingerprint.as_str())).collect::<Vec<_>>(), [(device.as_str(), "5a".repeat(16).as_str())], "{pins:?}");
+        }
     }
 
     /// A registry that couldn't record the yes: why, nothing paired, no

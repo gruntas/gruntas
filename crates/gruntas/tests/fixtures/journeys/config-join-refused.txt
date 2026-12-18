@@ -1,0 +1,4 @@
+✗ How machines join is set at a terminal only
+
+→ In a terminal, run:
+    gruntas config set join code

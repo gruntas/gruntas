@@ -3,7 +3,7 @@
 // unlocked keys for all of them (`keys.ts`).
 //
 // Each port's first message says who is on it, `{ hello: "frame" | "popup" |
-// "pairing" }`, and the port answers only that one's messages:
+// "pairing" | "inbox" | "add" }`, and the port answers only that one's messages:
 //
 //  - **frame**: protocol.ts's `Request`s, answered with `Reply`s, and
 //    `FrameEvent`s pushed. `unlock` arrives with the key the frame derived
@@ -12,9 +12,17 @@
 //    `names.ts`'s.
 //  - **pairing**: `enroll`, with the new passkey's credential id and key,
 //    then `pairBegin` and `pairCancel`, and `pairCheck` while no code is
-//    waiting (`pairing.ts`). The frames carry
+//    waiting (`pairing.ts`); once paired, `restorePublish`, the signed PUT
+//    of the restore blob the pairing sealed (D11), or null under lock mode. The frames carry
 //    the pairing's messages to the dashboard and A's back (`pairingMessage`);
-//    the page hears `PairingPageEvent`s.
+//    the page hears `PairingPageEvent`s. A key-origin page that relays a
+//    pairing itself says `pairRelay` first: /add, pairing a first-ever
+//    machine's browser on the person's session (the onboarding-link spec,
+//    D12), where no dashboard is. Its port then gets the messages for the
+//    machine, and hands the machine's back with `pairingMessage`, as a key
+//    frame does; only a port that said `pairRelay` may. It says it just
+//    before `pairBegin` and `pairUnrelay` once that pairing ends, so it
+//    never takes a dashboard's frames while it isn't pairing.
 //  - **popup**: the confirmation's, which the confirmation gate answers
 //    (`popup/confirmations.ts`). The gate also takes every `hostCommand`:
 //    a steer or a decision answer is signed only on a popup port's
@@ -29,6 +37,14 @@
 //    passkey ceremony under the approval salt (wiped), put into the
 //    person's `approvalKeys` record for `gruntas remote full` to list. It hears
 //    `locked` and `unlocked` as the frames do.
+//  - **add**: the add page, `/add` (the onboarding-link spec, D7): `status`,
+//    `unlock` as the inbox's, and the add gate's ops (`add/gate.ts`): the
+//    add link's request read and claimed, the device list, and the
+//    `AddMachine` act approved with a passkey ceremony's seed (wiped) and
+//    sealed to each machine; and a fresh browser's restore from the person's
+//    synced passkey (`addRestoreOpen`, then `addRestoreFinish` or
+//    `addRestoreCancel` with the token the open gave, D11). It hears
+//    `locked` and `unlocked`.
 //
 // Only same-origin documents can reach a SharedWorker, so a port is always a
 // key-origin page's; what the dashboard sends arrives through the frame.
@@ -40,22 +56,27 @@ import { Store } from "./store";
 import { Pairing, PairingError } from "./pairing.ts";
 import { ConfirmationError, Confirmations } from "../popup/confirmations.ts";
 import { INBOX_OPS, InboxGate } from "../inbox/gate.ts";
+import { ADD_OPS, AddError, AddGate } from "../add/gate.ts";
 import { gruntasOp } from "../assistant/ops.ts";
+import { credentialName } from "../passkey/credential.ts";
 import { idbNames, namesConflict, namesOpen, namesWrite } from "./names.ts";
 
-type Role = "frame" | "popup" | "pairing" | "inbox";
+type Role = "frame" | "popup" | "pairing" | "inbox" | "add";
 type Incoming = { id?: unknown; op?: unknown; [field: string]: unknown };
 
 const frames = new Set<MessagePort>();
 const pairingPages = new Set<MessagePort>();
 const inboxes = new Set<MessagePort>();
+const addPages = new Set<MessagePort>();
+/** Pairing ports that relay a pairing themselves (`pairRelay`): /add's, for a first machine's browser. */
+const relays = new Set<MessagePort>();
 /** Each inbox port's gate: what that page opened, forgotten at every lock. */
 const inboxGates = new Set<InboxGate>();
 
 function broadcast(event: FrameEvent): void {
   for (const port of frames) port.postMessage(event);
   if (event.event === "locked") for (const g of inboxGates) g.lock();
-  if (event.event === "locked" || event.event === "unlocked") for (const port of inboxes) port.postMessage(event);
+  if (event.event === "locked" || event.event === "unlocked") for (const port of [...inboxes, ...addPages]) port.postMessage(event);
 }
 
 const gate = new Confirmations({
@@ -82,7 +103,7 @@ function codeOf(message: string): ErrorCode {
 }
 
 function failure(e: unknown): { code: ErrorCode; message: string } {
-  if (e instanceof KeyError || e instanceof PairingError) return { code: e.code, message: e.message };
+  if (e instanceof KeyError || e instanceof PairingError || e instanceof AddError) return { code: e.code, message: e.message };
   if (e instanceof ConfirmationError) return e.error;
   const message = e instanceof Error ? e.message : String(e);
   return { code: codeOf(message), message };
@@ -92,8 +113,9 @@ const pairingOf = (k: Keys) =>
   (pairings ??= new Pairing({
     keys: k,
     outgoing(outgoing) {
-      // One dashboard relays a pairing, so the registry never sees a step twice.
-      const relay = frames.values().next().value;
+      // One relay carries a pairing, so the registry never sees a step
+      // twice: a page relaying its own first, else one dashboard.
+      const relay = relays.values().next().value ?? frames.values().next().value;
       relay?.postMessage({ kind: "event", event: "pairing", outgoing } satisfies FrameEvent);
       return relay !== undefined;
     },
@@ -195,7 +217,21 @@ async function popup(k: Keys, m: Incoming): Promise<PopupReply> {
   }
 }
 
-async function pairing(k: Keys, m: Incoming): Promise<unknown> {
+async function pairing(k: Keys, m: Incoming, port: MessagePort): Promise<unknown> {
+  if (m.op === "pairRelay") {
+    relays.add(port);
+    port.addEventListener("close", () => relays.delete(port));
+    return null;
+  }
+  // The page's pairing has ended: a dashboard relays the next one.
+  if (m.op === "pairUnrelay") {
+    relays.delete(port);
+    return null;
+  }
+  if (m.op === "pairingMessage") {
+    if (!relays.has(port)) throw new KeyError("refused", "only a page that relays the pairing hands it the machine's messages");
+    return pairingOf(k).incoming(m as never);
+  }
   if (m.op === "enroll") {
     if (!bytes(m.credentialId)) bad("enroll takes the passkey's credential id");
     return k.enroll(m.credentialId, m.key);
@@ -203,6 +239,12 @@ async function pairing(k: Keys, m: Incoming): Promise<unknown> {
   if (m.op === "pairBegin") return pairingOf(k).begin(m as never);
   if (m.op === "pairCancel") return pairingOf(k).cancel();
   if (m.op === "pairCheck") return pairingOf(k).check();
+  if (m.op === "restorePublish") {
+    // The restore blob the pairing sealed (D11), as the signed PUT that keeps it: null when none was (lock mode).
+    const id = await k.credential();
+    if (!id) throw new KeyError("not_paired", "this browser has no passkey");
+    return k.use((d) => d.signRestoreBlob(credentialName(id), Date.now()));
+  }
   throw new KeyError("refused", `${String(m.op)} is not an operation the pairing page has`);
 }
 
@@ -234,6 +276,51 @@ async function inbox(k: Keys, m: Incoming, gate: InboxGate): Promise<unknown> {
   }
 }
 
+/** The add page's request, answered. */
+/** The restore each add port opened, by its token: cancelled when the port closes (its tab went). */
+const addRestores = new Map<MessagePort, string>();
+
+async function add(k: Keys, m: Incoming, gate: AddGate, port: MessagePort): Promise<unknown> {
+  switch (m.op) {
+    case "status":
+      return k.status();
+    case "unlock": {
+      const status = await k.unlockWith(m.key);
+      broadcast({ kind: "event", event: "unlocked", status });
+      return status;
+    }
+    // A fresh browser restored from its passkey (D11): the blob opened with
+    // the prompt's approval seed (wiped), then the person's list held to it.
+    case "addRestoreOpen": {
+      const { credentialId, key, seed, sealed } = m;
+      try {
+        if (!bytes(credentialId) || credentialId.length === 0 || !bytes(seed) || seed.length !== 32 || !bytes(sealed)) bad("a restore takes the passkey's credential id and key, the approval seed and the blob");
+        // A pairing under way in another tab would lose its keys to the restore's passkey, and its code is spent.
+        if (pairings?.underWay()) throw new KeyError("refused", "a pairing is under way in another tab: finish or cancel it first");
+        const { opened, token } = await k.restoreOpen(credentialId, key, (d) => d.restoreOpen(seed, sealed));
+        addRestores.set(port, token);
+        return { ...opened, token };
+      } finally {
+        if (bytes(seed)) seed.fill(0);
+      }
+    }
+    case "addRestoreFinish": {
+      if (!Array.isArray(m.entries) || (m.wraps !== null && (typeof m.wraps !== "object" || m.wraps === undefined))) bad("a restore takes the device list's entries, and this browser's key wraps or null");
+      if (addRestores.get(port) === m.token) addRestores.delete(port);
+      const state = await k.restoreFinish(m.token, (d) => d.restoreFinish(m.entries as never, m.wraps as never));
+      void k.status().then((status) => broadcast({ kind: "event", event: "unlocked", status }));
+      return state;
+    }
+    case "addRestoreCancel":
+      if (addRestores.get(port) === m.token) addRestores.delete(port);
+      await k.restoreCancel(m.token);
+      return null;
+    default:
+      if ((ADD_OPS as readonly unknown[]).includes(m.op)) return gate.answer(m);
+      throw new KeyError("refused", `${String(m.op)} is not an operation the add page has`);
+  }
+}
+
 function gateFor(k: Keys): InboxGate {
   const g = new InboxGate(k, null);
   inboxGates.add(g);
@@ -246,6 +333,16 @@ function serve(port: MessagePort, role: Role): void {
     port.addEventListener("close", () => frames.delete(port));
   }
   if (role === "pairing") pairingPages.add(port);
+  if (role === "add") {
+    addPages.add(port);
+    port.addEventListener("close", () => {
+      addPages.delete(port);
+      // The tab went with a restore opened: it ends, keeping nothing.
+      const token = addRestores.get(port);
+      addRestores.delete(port);
+      if (token !== undefined) void keys.then((k) => k.restoreCancel(token)).catch(() => {});
+    });
+  }
   let gate: InboxGate | null = null;
   if (role === "inbox") {
     inboxes.add(port);
@@ -263,7 +360,7 @@ function serve(port: MessagePort, role: Role): void {
         port.postMessage(await popup(k, m));
         return;
       }
-      const result = role === "frame" ? await frame(k, m) : role === "inbox" ? await inbox(k, m, (gate ??= gateFor(k))) : await pairing(k, m);
+      const result = role === "frame" ? await frame(k, m) : role === "inbox" ? await inbox(k, m, (gate ??= gateFor(k))) : role === "add" ? await add(k, m, new AddGate(k), port) : await pairing(k, m, port);
       port.postMessage({ id, ok: true, op: m.op, result } as Reply);
     } catch (e) {
       port.postMessage({ id, ok: false, error: failure(e) });
@@ -276,7 +373,7 @@ function serve(port: MessagePort, role: Role): void {
   if (!port) return;
   port.onmessage = (first: MessageEvent) => {
     const hello = (first.data as { hello?: unknown } | null)?.hello;
-    if (hello === "frame" || hello === "popup" || hello === "pairing" || hello === "inbox") serve(port, hello);
+    if (hello === "frame" || hello === "popup" || hello === "pairing" || hello === "inbox" || hello === "add") serve(port, hello);
     else port.close();
   };
   port.start();

@@ -55,6 +55,8 @@ mod god;
 #[cfg(all(feature = "harness", unix))]
 mod host;
 #[cfg(all(feature = "harness", unix))]
+mod add_link;
+#[cfg(all(feature = "harness", unix))]
 mod accept;
 #[cfg(all(feature = "harness", unix))]
 mod server;
@@ -77,12 +79,17 @@ pub mod account;
 mod enrol;
 #[cfg(all(feature = "harness", unix))]
 mod way_a;
+#[cfg(all(feature = "harness", unix))]
+mod join_mode;
 #[cfg(feature = "harness")]
 mod pairing;
 #[cfg(all(feature = "harness", unix))]
 mod people;
 #[cfg(feature = "harness")]
 mod telegram;
+/// A QR for a terminal, as setup and pairing draw it.
+#[cfg(feature = "harness")]
+pub use telegram::qr;
 #[cfg(all(feature = "harness", unix))]
 mod pi;
 #[cfg(feature = "harness")]
@@ -385,8 +392,10 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
         #[cfg(feature = "harness")]
         let bare = positionals.is_empty() && !ctx.f.help;
         #[cfg(feature = "harness")]
-        if bare && interactive(&ctx) && ctx.io.stdin_tty && ctx.io.err_tty {
-            setup::bare(&mut ctx);
+        if bare && interactive(&ctx) && ctx.io.stdin_tty && ctx.io.err_tty
+            && let Some(code) = setup::bare(&mut ctx)
+        {
+            return code;
         }
         // Once setup has run, bare `gruntas` is the end screen, not the
         // catalog (R-ONB-16); `gruntas help` is the catalog.
@@ -491,6 +500,9 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         ["enrol", ..] => enrol::run(ctx),
         ["config", "show", ..] => workspace::config_show(ctx),
         ["config", "get", ..] => workspace::config_get(ctx, rest(2)),
+        // Lock mode (D9): at a terminal only.
+        #[cfg(all(feature = "harness", unix))]
+        ["config", "set", "join", ..] => join_mode::set(ctx, rest(3)),
         ["config", "set", ..] => workspace::config_set(ctx, rest(2)),
         ["config", "unset", ..] => workspace::config_unset(ctx, rest(2)),
         #[cfg(feature = "harness")]

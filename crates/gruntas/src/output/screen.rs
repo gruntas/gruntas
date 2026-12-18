@@ -240,12 +240,14 @@ fn help_row(line: &str) -> &str {
 /// D13): D18's width and, for errors and one-thing screens, its 12 lines;
 /// the banned characters and words outside what is exempt; a second `→`;
 /// a `✓` line with "but". Lines that show what was typed (`$ gruntas …`)
-/// are not counted, and the words typed on them are echoed input.
+/// are not counted, and the words typed on them are echoed input; nor
+/// are a QR block's (decision 01a28525), which [`qr_rows`] recognises.
 pub fn lint_kind(screen: &str, kind: Kind) -> Vec<Rule> {
     let lines: Vec<&str> = screen.lines().collect();
     let typed: Vec<String> = lines.iter().filter_map(|l| l.trim_start().strip_prefix("$ ")).flat_map(|l| l.split_whitespace().map(str::to_string)).collect();
     let mut out = Vec::new();
-    let shown = lines.iter().filter(|l| !l.trim_start().starts_with("$ ")).count();
+    let qr = qr_rows(&lines);
+    let shown = lines.iter().enumerate().filter(|(i, l)| !l.trim_start().starts_with("$ ") && !qr[*i]).count();
     if kind.capped() && shown > LINES {
         out.push(Rule::D18(Breach::Long { lines: shown }));
     }
@@ -275,6 +277,25 @@ pub fn lint_kind(screen: &str, kind: Kind) -> Vec<Rule> {
         if line.trim_start().starts_with('✓') && lower.split(|c: char| !c.is_alphanumeric()).any(|w| w == "but") {
             out.push(Rule::But { line: n });
         }
+    }
+    out
+}
+
+/// Which of `lines` are a QR block as `telegram::qr` draws it: a run of
+/// at least 15 lines (the smallest QR's 21 modules and its quiet zone of
+/// four, two modules a line) of one width, each made only of `█`, `▀`, `▄` and spaces and opening
+/// and closing on its light quiet zone, `█`.
+fn qr_rows(lines: &[&str]) -> Vec<bool> {
+    let row = |l: &str| l.starts_with('█') && l.ends_with('█') && l.chars().all(|c| matches!(c, '█' | '▀' | '▄' | ' '));
+    let mut out = vec![false; lines.len()];
+    let mut i = 0;
+    while i < lines.len() {
+        let width = lines[i].chars().count();
+        let run = lines[i..].iter().take_while(|l| row(l) && l.chars().count() == width).count();
+        if run >= 15 {
+            out[i..i + run].iter_mut().for_each(|r| *r = true);
+        }
+        i += run.max(1);
     }
     out
 }
@@ -344,6 +365,20 @@ mod tests {
         assert_eq!(lint_kind("✓ Server running, but slow", k), [Rule::But { line: 1 }]);
         assert_eq!(lint_kind("! Server running, but slow", k), []);
         assert_eq!(lint_kind("✓ Contributed by butler", k), [], "a word holding \"but\" is fine");
+    }
+
+    /// Decision 01a28525: a QR block is not counted toward the 12 lines;
+    /// the text around it still is.
+    #[test]
+    fn a_qr_block_is_not_counted_toward_the_twelve_lines() {
+        let qr = "█▀▄ ▄▀██ ▀▄█\n".repeat(15);
+        let k = Kind::OneThing;
+        assert_eq!(lint_kind(&format!("$ gruntas setup\n{}{qr}{}", "a\n".repeat(3), "a\n".repeat(9)), k), []);
+        assert_eq!(lint_kind(&format!("{}{qr}{}", "a\n".repeat(3), "a\n".repeat(10)), k), [Rule::D18(Breach::Long { lines: 13 })]);
+        // Too few rows, or rows of more than one width, are no QR.
+        assert_eq!(lint_kind(&"█▀▄ █\n".repeat(14), k), [Rule::D18(Breach::Long { lines: 14 })]);
+        let ragged = format!("{}█▀▄█\n", "█▀▄ █\n".repeat(14));
+        assert_eq!(lint_kind(&ragged, k), [Rule::D18(Breach::Long { lines: 15 })]);
     }
 
     #[test]

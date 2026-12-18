@@ -48,6 +48,23 @@
 //! Failures read alike, "the pairing failed", and never say which check it
 //! was, which is all an attacker should learn.
 //!
+//! **A browser's approval key.** A browser pairing (v2) may carry the
+//! fingerprint of the browser's approval key (`approval::fingerprint`,
+//! 16 bytes) after its OS in B's confirmation, and the transcript binds it
+//! (`PairB::start_with_approval`). A sees it in `Paired::approval` only
+//! once B's MAC and ack checked, and pins that key, and no other, for the
+//! browser it paired (`add_machine::pin`, onboarding spec D9). A
+//! confirmation without it encodes exactly as before; a registry that adds,
+//! strips or changes it makes B's MAC fail at A.
+//!
+//! B carries it only when A says it reads one: A's SPAKE2 message to a
+//! browser ends in one more byte, `READS_APPROVAL`. A machine on a CLI from
+//! before it sends none, and the browser pairs with it as before, carrying
+//! no key, so it still pairs (and approves nothing until a machine pins it).
+//! The byte is not in the transcript: a registry that strips it only gets a
+//! browser paired without a pinned key, which fails closed; one that adds it
+//! for an older A gets a pairing that fails, which it could cause anyway.
+//!
 //! **What is not wiped.** The code, the derived keys, the payload and the
 //! states' own secrets are zeroized on drop. What the `spake2` crate holds
 //! is not: its `Password` copy of the code and its two scalars have no
@@ -104,6 +121,11 @@ const ACK: u8 = 5;
 /// A SPAKE2 message on the Ed25519 group: a side byte and a point.
 const SPAKE_MSG: usize = 33;
 const MAC: usize = 32;
+/// An approval key's fingerprint, a browser's pairing may carry.
+pub const APPROVAL: usize = 16;
+/// The byte after A's SPAKE2 message to a browser: A reads an approval
+/// key's fingerprint in the confirmation, so B may carry one.
+const READS_APPROVAL: u8 = 1;
 const NONCE: usize = 24;
 const TAG: usize = 16;
 
@@ -453,7 +475,9 @@ impl Keys {
 
 /// SHA-256 over everything both sides said and bound: the identities, both
 /// SPAKE2 messages, and B's keys, name and OS; v2 adds B's kind.
-fn transcript(identities: &[u8], msg_a: &[u8], msg_b: &[u8], me: &NewDevice) -> Result<[u8; 32], Error> {
+/// A browser's approval key, when it carries one, adds `1 ‖ fingerprint`
+/// after its kind; without one, v2's bytes are unchanged.
+fn transcript(identities: &[u8], msg_a: &[u8], msg_b: &[u8], me: &NewDevice, approval: Option<&[u8; APPROVAL]>) -> Result<[u8; 32], Error> {
     let version = version_of(me.kind)?;
     let mut v = Vec::new();
     v.extend_from_slice(label_of(version));
@@ -466,6 +490,12 @@ fn transcript(identities: &[u8], msg_a: &[u8], msg_b: &[u8], me: &NewDevice) -> 
     put_str(&mut v, &me.os, MAX_OS)?;
     if version == V2 {
         v.push(me.kind as u8);
+        if let Some(fp) = approval {
+            v.push(1);
+            v.extend_from_slice(fp);
+        }
+    } else if approval.is_some() {
+        return Err(failed());
     }
     Ok(Sha256::digest(&v).into())
 }
@@ -525,6 +555,22 @@ pub struct PairA {
     a_device: DeviceId,
     /// A workspace invite's workspace and invitee; B's hello names the root.
     invite: Option<(String, String)>,
+    /// An approved add's machine (`with_code`): B's MAC'd keys, name and
+    /// OS must be these.
+    expect: Option<Expected>,
+    /// A first-ever machine's first browser (`first_browser`): only a
+    /// browser's hello is answered.
+    browser_only: bool,
+}
+
+/// The new machine an add's act approved (`add_machine::Taken`): the hash
+/// of its keys as the link carries it (`add_link::key_hash`), its name and
+/// its OS.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Expected {
+    pub key_hash: String,
+    pub name: String,
+    pub os: String,
 }
 
 impl PairA {
@@ -538,7 +584,40 @@ impl PairA {
         if kind != PeerKind::SamePersonDevice {
             return Err(Error("a workspace invite is opened by PairA::invite".into()));
         }
-        Ok(PairA { code: PairingCode::generate(), kind, user_id, a_device, invite: None })
+        Ok(PairA { code: PairingCode::generate(), kind, user_id, a_device, invite: None, expect: None, browser_only: false })
+    }
+
+    /// A pairing with the new machine's own code, which an approved add
+    /// brought (D7 step 5): the same SPAKE2 pairing, of a machine only,
+    /// that aborts at B's confirmation unless the keys, name and OS B's MAC
+    /// covers are `expect`'s.
+    pub fn with_code(user_id: impl Into<String>, a_device: DeviceId, code: PairingCode, expect: Expected) -> Result<PairA, Error> {
+        let mut a = PairA::new(PeerKind::SamePersonDevice, user_id, a_device)?;
+        a.code = code;
+        a.expect = Some(expect);
+        Ok(a)
+    }
+
+    /// A pairing with the code the new machine shows, typed on this one
+    /// (`gruntas machines add <code>`, the onboarding-link spec, D13, D21):
+    /// the same SPAKE2 pairing of a machine, run with B's code instead of
+    /// one A drew.
+    pub fn typed(user_id: impl Into<String>, a_device: DeviceId, code: PairingCode) -> Result<PairA, Error> {
+        let mut a = PairA::new(PeerKind::SamePersonDevice, user_id, a_device)?;
+        a.code = code;
+        Ok(a)
+    }
+
+    /// A first-ever machine's pairing of the browser that signed it in
+    /// (the onboarding-link spec, D12): the same SPAKE2 pairing, under the
+    /// code the machine's own add link carried, which only that browser
+    /// read from the fragment, so the code is the consent. Only a
+    /// browser's hello is answered: a machine is never added by it.
+    pub fn first_browser(user_id: impl Into<String>, a_device: DeviceId, code: PairingCode) -> Result<PairA, Error> {
+        let mut a = PairA::new(PeerKind::SamePersonDevice, user_id, a_device)?;
+        a.code = code;
+        a.browser_only = true;
+        Ok(a)
     }
 
     /// A workspace invite (kind 2): the admin `inviter`'s device `a_device`
@@ -554,6 +633,8 @@ impl PairA {
             user_id: inviter.into(),
             a_device,
             invite: Some((workspace.into(), invitee.into())),
+            expect: None,
+            browser_only: false,
         })
     }
 
@@ -566,8 +647,8 @@ impl PairA {
     pub fn receive_hello(self, hello: &[u8]) -> Result<(AwaitConfirm, Vec<u8>), Error> {
         // v1 is a machine's hello; v2 names the kind it binds, a browser.
         let (b_kind, mut r) = match hello {
-            [V1, HELLO, rest @ ..] => (Kind::Device, Reader(rest)),
-            [V2, HELLO, k, rest @ ..] if *k == Kind::Browser as u8 && self.invite.is_none() => (Kind::Browser, Reader(rest)),
+            [V1, HELLO, rest @ ..] if !self.browser_only => (Kind::Device, Reader(rest)),
+            [V2, HELLO, k, rest @ ..] if *k == Kind::Browser as u8 && self.invite.is_none() && self.expect.is_none() => (Kind::Browser, Reader(rest)),
             _ => return Err(failed()),
         };
         let b_device = DeviceId(r.array()?);
@@ -583,8 +664,11 @@ impl PairA {
         let (state, msg_a) =
             Spake2::<Ed25519Group>::start_a_with_rng(&Password::new(self.code.as_bytes()), &id_a, &id_b, OsRng);
         let shared = spake_key(state, &msg_b)?;
-        let out = [&[version_of(b_kind)?, SPAKE_A][..], &msg_a].concat();
-        Ok((AwaitConfirm { binding, member, identities, msg_a, msg_b: msg_b.to_vec(), shared }, out))
+        let mut out = [&[version_of(b_kind)?, SPAKE_A][..], &msg_a].concat();
+        if b_kind == Kind::Browser {
+            out.push(READS_APPROVAL);
+        }
+        Ok((AwaitConfirm { binding, member, identities, msg_a, msg_b: msg_b.to_vec(), shared, expect: self.expect }, out))
     }
 }
 
@@ -596,6 +680,7 @@ pub struct AwaitConfirm {
     msg_a: Vec<u8>,
     msg_b: Vec<u8>,
     shared: Zeroizing<Vec<u8>>,
+    expect: Option<Expected>,
 }
 
 impl AwaitConfirm {
@@ -608,15 +693,21 @@ impl AwaitConfirm {
         let signing = SigningPublic(r.array()?);
         let name = r.string(MAX_NAME)?;
         let os = r.string(MAX_OS)?;
+        let approval = if self.binding.b_kind == Kind::Browser && r.0.len() == APPROVAL + MAC { Some(r.array::<APPROVAL>()?) } else { None };
         let tag = r.array::<MAC>()?;
         r.end()?;
         let new = NewDevice { kind: self.binding.b_kind, device, signing, name, os };
-        let keys = Keys::derive(version_of(new.kind)?, &self.shared, transcript(&self.identities, &self.msg_a, &self.msg_b, &new)?);
+        let keys = Keys::derive(version_of(new.kind)?, &self.shared, transcript(&self.identities, &self.msg_a, &self.msg_b, &new, approval.as_ref())?);
         keys.verify(MAC_B_CONFIRM, &[], &tag)?;
         if new.id() != self.binding.b_device {
             return Err(failed());
         }
-        Ok(Confirmed { binding: self.binding, member: self.member, new, keys })
+        if let Some(e) = &self.expect
+            && (crate::add_link::key_hash(&new.device, &new.signing).as_str() != e.key_hash || new.name != e.name || new.os != e.os)
+        {
+            return Err(failed());
+        }
+        Ok(Confirmed { binding: self.binding, member: self.member, new, approval, keys })
     }
 }
 
@@ -626,6 +717,7 @@ pub struct Confirmed {
     binding: Binding,
     member: Option<Member>,
     new: NewDevice,
+    approval: Option<[u8; APPROVAL]>,
     keys: Keys,
 }
 
@@ -643,6 +735,13 @@ impl Confirmed {
         self.member.as_ref()
     }
 
+    /// Whether this browser's pairing carried an approval key, as B's MAC
+    /// covered it: the key A will pin once the pairing ends (D9), so the
+    /// person's question can say the browser will approve new machines.
+    pub fn carries_approval(&self) -> bool {
+        self.approval.is_some()
+    }
+
     /// The person said yes: seals `payload` (opaque here — the signed chain
     /// with the new `add` entry, the user key wrapped to B, A's signing key)
     /// with A's MAC, for B. Declining is dropping this.
@@ -656,7 +755,7 @@ impl Confirmed {
             .map_err(|_| failed())?;
         let reply = [&[self.keys.version, REPLY][..], &nonce, &sealed].concat();
         let reply_hash: [u8; 32] = Sha256::digest(&reply).into();
-        Ok((AwaitAck { binding: self.binding, member: self.member, new: self.new, keys: self.keys, reply_hash }, reply))
+        Ok((AwaitAck { binding: self.binding, member: self.member, new: self.new, approval: self.approval, keys: self.keys, reply_hash }, reply))
     }
 }
 
@@ -665,6 +764,7 @@ pub struct AwaitAck {
     binding: Binding,
     member: Option<Member>,
     new: NewDevice,
+    approval: Option<[u8; APPROVAL]>,
     keys: Keys,
     reply_hash: [u8; 32],
 }
@@ -677,7 +777,7 @@ impl AwaitAck {
         let tag = r.array::<MAC>()?;
         r.end()?;
         self.keys.verify(MAC_B_ACK, &self.reply_hash, &tag)?;
-        Ok(Paired { binding: self.binding, member: self.member, device: self.new })
+        Ok(Paired { binding: self.binding, member: self.member, device: self.new, approval: self.approval })
     }
 }
 
@@ -688,6 +788,7 @@ pub struct Paired {
     binding: Binding,
     member: Option<Member>,
     device: NewDevice,
+    approval: Option<[u8; APPROVAL]>,
 }
 
 impl Paired {
@@ -703,6 +804,21 @@ impl Paired {
     pub fn member(&self) -> Option<&Member> {
         self.member.as_ref()
     }
+
+    /// A `Paired` as no exchange makes one today (a workspace invite of a
+    /// browser carrying a key), for the witness rule's own test.
+    #[cfg(test)]
+    pub(crate) fn forged(binding: Binding, member: Option<Member>, device: NewDevice, approval: Option<[u8; APPROVAL]>) -> Paired {
+        Paired { binding, member, device, approval }
+    }
+
+    /// The fingerprint of the approval key a browser's pairing carried, in
+    /// lowercase hex, as B's MAC covered it: the only key this pairing
+    /// lets A pin (`add_machine::pin`). None for a machine, or a browser
+    /// that carried none.
+    pub fn approval(&self) -> Option<String> {
+        self.approval.map(|fp| crate::e2e::hex(&fp))
+    }
 }
 
 // ------------------------------------------------------ B, the new device
@@ -713,6 +829,7 @@ pub struct PairB {
     binding: Binding,
     member: Option<Member>,
     me: NewDevice,
+    approval: Option<[u8; APPROVAL]>,
     identities: Vec<u8>,
     msg_b: Vec<u8>,
     state: Spake2<Ed25519Group>,
@@ -731,7 +848,18 @@ impl PairB {
     /// A one more guess, since B's confirmation MAC lets it test one code
     /// offline. The caller must not keep the typed string to parse again.
     pub fn start(binding: Binding, code: PairingCode, me: NewDevice) -> Result<(PairB, Vec<u8>), Error> {
-        PairB::begin(binding, None, code, me)
+        PairB::begin(binding, None, code, me, None)
+    }
+
+    /// `start` for a browser that carries its approval key's fingerprint
+    /// (`approval::fingerprint`, 16 bytes) in its confirmation, for the
+    /// machine pairing it to pin (onboarding spec D9). Refused for any kind
+    /// but a browser. The same rules: the code is consumed.
+    pub fn start_with_approval(binding: Binding, code: PairingCode, me: NewDevice, approval: [u8; APPROVAL]) -> Result<(PairB, Vec<u8>), Error> {
+        if me.kind != Kind::Browser {
+            return Err(Error("only a browser's pairing carries an approval key".into()));
+        }
+        PairB::begin(binding, None, code, me, Some(approval))
     }
 
     /// `start` for a workspace invite (kind 2): `member` names the
@@ -739,10 +867,10 @@ impl PairB {
     /// `binding.user_id` the inviting admin. The same rules: the code is
     /// consumed, and never started again.
     pub fn join_workspace(binding: Binding, member: Member, code: PairingCode, me: NewDevice) -> Result<(PairB, Vec<u8>), Error> {
-        PairB::begin(binding, Some(member), code, me)
+        PairB::begin(binding, Some(member), code, me, None)
     }
 
-    fn begin(binding: Binding, member: Option<Member>, code: PairingCode, me: NewDevice) -> Result<(PairB, Vec<u8>), Error> {
+    fn begin(binding: Binding, member: Option<Member>, code: PairingCode, me: NewDevice, approval: Option<[u8; APPROVAL]>) -> Result<(PairB, Vec<u8>), Error> {
         if binding.b_device != me.id() || binding.b_kind != me.kind || !printable(&me.name, MAX_NAME) || !printable(&me.os, MAX_OS) {
             return Err(Error("the new device's name or OS cannot be sent: use printable text, 64 and 32 bytes at most".into()));
         }
@@ -753,7 +881,7 @@ impl PairB {
             (V1, None) => [&[V1, HELLO][..], &binding.b_device.0, &msg_b].concat(),
             (v, _) => [&[v, HELLO, binding.b_kind as u8][..], &binding.b_device.0, &msg_b].concat(),
         };
-        Ok((PairB { binding, member, me, identities, msg_b, state }, hello))
+        Ok((PairB { binding, member, me, approval, identities, msg_b, state }, hello))
     }
 
     /// Takes A's SPAKE2 message, and answers with B's confirmation.
@@ -761,16 +889,26 @@ impl PairB {
         let version = version_of(self.binding.b_kind)?;
         let mut r = Reader::header(msg, version, SPAKE_A)?;
         let msg_a = r.array::<SPAKE_MSG>()?;
+        // A browser's A that reads an approval key says so; one on an older
+        // CLI doesn't, and gets a confirmation as it knows it, with no key.
+        let reads = version == V2 && r.0 == [READS_APPROVAL];
+        if reads {
+            r.0 = &[];
+        }
         r.end()?;
+        let approval = if reads { self.approval } else { None };
         let shared = spake_key(self.state, &msg_a)?;
-        let keys = Keys::derive(version, &shared, transcript(&self.identities, &msg_a, &self.msg_b, &self.me)?);
+        let keys = Keys::derive(version, &shared, transcript(&self.identities, &msg_a, &self.msg_b, &self.me, approval.as_ref())?);
         let mut out = vec![version, CONFIRM];
         out.extend_from_slice(&self.me.device.0);
         out.extend_from_slice(&self.me.signing.0);
         put_str(&mut out, &self.me.name, MAX_NAME)?;
         put_str(&mut out, &self.me.os, MAX_OS)?;
+        if let Some(fp) = &approval {
+            out.extend_from_slice(fp);
+        }
         out.extend_from_slice(&keys.mac(MAC_B_CONFIRM, &[]));
-        Ok((AwaitReply { binding: self.binding, member: self.member, keys }, out))
+        Ok((AwaitReply { binding: self.binding, member: self.member, keys, approval: approval.is_some() }, out))
     }
 }
 
@@ -779,9 +917,16 @@ pub struct AwaitReply {
     binding: Binding,
     member: Option<Member>,
     keys: Keys,
+    approval: bool,
 }
 
 impl AwaitReply {
+    /// Whether B's confirmation carried an approval key's fingerprint for A
+    /// to pin: false when B had none, or A didn't say it reads one.
+    pub fn carries_approval(&self) -> bool {
+        self.approval
+    }
+
     /// Opens A's reply and checks A's MAC. The payload is not yet to be
     /// kept: the caller checks the chain adds exactly B's keys, and only
     /// then acknowledges.
@@ -863,17 +1008,21 @@ mod tests {
         let id_a = v1.identity(None, &v1.a_device).unwrap();
         assert_eq!(hex(&id_a), format!("{}01{:04x}{}{}", hex(LABEL), 6, hex(b"user-1"), "a1".repeat(16)), "v1 is unchanged: label, peer kind, user id, device id");
         let (_, _, both1) = v1.identities(None).unwrap();
-        let t1 = transcript(&both1, &msg_a, &msg_b, &me1).unwrap();
+        let t1 = transcript(&both1, &msg_a, &msg_b, &me1, None).unwrap();
         let (v2, me2) = fixed(Kind::Browser);
         let id_a = v2.identity(None, &v2.a_device).unwrap();
         assert_eq!(hex(&id_a), format!("{}0103{:04x}{}{}", hex(LABEL_V2), 6, hex(b"user-1"), "a1".repeat(16)), "v2 binds the new device's kind after the peer kind");
         let (_, _, both2) = v2.identities(None).unwrap();
-        let t2 = transcript(&both2, &msg_a, &msg_b, &me2).unwrap();
+        let t2 = transcript(&both2, &msg_a, &msg_b, &me2, None).unwrap();
+        let t3 = transcript(&both2, &msg_a, &msg_b, &me2, Some(&[0x33; APPROVAL])).unwrap();
+        assert!(transcript(&both1, &msg_a, &msg_b, &me1, Some(&[0x33; APPROVAL])).is_err(), "v1 carries no approval key");
         assert_ne!(t1, t2);
+        assert_eq!(hex(&t3), V2_APPROVAL_TRANSCRIPT, "v2 transcript with an approval key");
         assert_eq!(hex(&t1), V1_TRANSCRIPT, "v1 transcript");
         assert_eq!(hex(&t2), V2_TRANSCRIPT, "v2 transcript");
     }
 
     const V1_TRANSCRIPT: &str = "19ff6d2d5e65a20dff30ac4d8cdb19e969f3a88c919b284d1e9a4375584b3048";
     const V2_TRANSCRIPT: &str = "7d884baf017ea6353931ee5bd49be6802e75caf6fd12c1b7248d4bc420570256";
+    const V2_APPROVAL_TRANSCRIPT: &str = "132592b58efb2049f7f85451c17b9619fdcf8db7615da4412762a4c84287fa46";
 }

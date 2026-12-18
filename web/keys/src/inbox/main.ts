@@ -146,7 +146,7 @@ async function open(): Promise<void> {
     const seed = await stepUp("Publish this browser's approval key");
     const put = await worker.call<ApprovalRecordPut>("approvalKeyPut", { userId: me.userId, seed, record: record?.sealed ?? null, recordRevision: record?.revision ?? 0 }, [seed.buffer as ArrayBuffer]);
     await registry.send(put.request);
-    remember({ userId: me.userId, fingerprint: put.fingerprint }, localStorage, BROWSER_KEY);
+    remember({ ...me, fingerprint: put.fingerprint }, localStorage, BROWSER_KEY);
     return put.fingerprint;
   };
   const gruntas = mountGruntas({ worker, stepUp, person: me, words: { proof: PROOF, device: "browser" }, reveal });

@@ -11,7 +11,8 @@ patterns='
 ^scripts/journey_
 ^scripts/install\.sh$
 ^npm/(cli|mcp)/
-^crates/gruntas/src/cli/(setup|first_run|accept|auth|journey)\.rs$
+^crates/gruntas/src/cli/(setup|first_run|accept|auth|journey|add_link)\.rs$
+^crates/gruntas/examples/journey_browser\.rs$
 ^crates/gruntas/src/cli/(server|server_on|host|status|doctor|health|mod)\.rs$
 ^crates/gruntas/src/cli/(way_a|enrol|pairing|chain|devices|cluster|origin)\.rs$
 ^crates/gruntas/src/cli/(machine|rename|board)\.rs$
@@ -19,10 +20,10 @@ patterns='
 ^crates/gruntas/src/(mcp|bin/gruntas-mcp)\.rs$
 ^crates/gruntas-api/src/(autoupgrade/|login\.rs$|home\.rs$)
 ^crates/gruntas-client/src/(enrol|pairing_join|sync/join)\.rs$
-^crates/gruntas-core/src/(enrol|pairing.*|machine_names|device_chain|store/joined)\.rs$
+^crates/gruntas-core/src/(enrol|pairing.*|machine_names|device_chain|store/joined|add_link|add_machine|approval)\.rs$
 ^crates/gruntas-devregistry/src/
 ^crates/gruntas-harness/src/daemon/
-^crates/gruntas-harness/src/sync/(announce|introduce|machine_names|renames|joins|join_requests|hosts|fleet|fleet_view|tailscale|release|upgrades)\.rs$
+^crates/gruntas-harness/src/sync/(announce|introduce|add_link|machine_names|renames|joins|join_requests|hosts|fleet|fleet_view|tailscale|release|upgrades)\.rs$
 '
 patterns=$(printf '%s' "$patterns" | sed '/^$/d')
 

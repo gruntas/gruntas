@@ -34,7 +34,24 @@ struct Payload {
     generation: u32,
     wrapped_key: String,
     signing_key: String,
+    /// The account A is signed in as (its email), for a browser to name on
+    /// its approval page (onboarding spec R-ONB2-13). Optional, so a reader
+    /// from before it reads a payload that carries it, and the reverse.
+    /// A takes it from the registry (`verify_key`'s email): the pairing
+    /// authenticates that A sent it, not that it is true, so it is held to
+    /// an email's shape and nothing more is drawn from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    account: Option<String>,
+    /// Lock mode is on at A (onboarding spec D9, D11): a browser keeps no
+    /// restore blob. Optional, absent when off, so a reader from before it
+    /// reads every payload; one from before it seals a blob regardless,
+    /// which the registry refuses under lock mode (`restore_locked`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    restore_off: bool,
 }
+
+/// The longest account label a payload carries: an email's limit.
+pub const MAX_ACCOUNT: usize = 254;
 
 /// What B keeps once the reply checks: the user keys, the chain's entries
 /// as sent, and the chain they verify to.
@@ -45,12 +62,23 @@ pub struct Checked {
     pub keys: UserKeys,
     pub entries: Vec<SignedEntry>,
     pub chain: Chain,
+    /// The account A named, as the pairing authenticated it (A's word,
+    /// which A had from the registry); none when A sent none, or one that
+    /// isn't email-shaped (`readable_account`).
+    pub account: Option<String>,
+    /// A said lock mode is on, so this browser seals no restore blob
+    /// (`restore_blob`): A's word, under the pairing's MAC.
+    pub restore_off: bool,
 }
 
 /// A's half: `entries` is the whole chain with the new device's `add` on
 /// its end, `generation` the one that chain leaves current, `wrapped_key`
 /// the user key wrapped to the new device, and `signing` A's own key.
-pub fn seal(entries: &[SignedEntry], keys: &UserKeys, generation: u32, wrapped_key: &[u8], signing: &SigningPublic) -> Zeroizing<Vec<u8>> {
+/// `account` names the account A is signed in as, for a browser to show.
+/// `restore_off` says lock mode is on at A, so a browser seals no restore
+/// blob (D11): every caller says which, as there is no default to fall
+/// open to. A machine reads neither.
+pub fn seal(entries: &[SignedEntry], keys: &UserKeys, generation: u32, wrapped_key: &[u8], signing: &SigningPublic, account: Option<&str>, restore_off: bool) -> Zeroizing<Vec<u8>> {
     let payload = Payload {
         v: 1,
         entries: entries.iter().map(|e| (e2e::hex(&e.bytes), e2e::hex(&e.signatures_bytes()))).collect(),
@@ -58,6 +86,8 @@ pub fn seal(entries: &[SignedEntry], keys: &UserKeys, generation: u32, wrapped_k
         generation,
         wrapped_key: e2e::hex(wrapped_key),
         signing_key: e2e::hex(&signing.0),
+        account: account.filter(|a| readable_account(a)).map(str::to_owned),
+        restore_off,
     };
     Zeroizing::new(serde_json::to_vec(&payload).expect("the payload serializes"))
 }
@@ -120,5 +150,20 @@ fn check_as(payload: &[u8], a_device: DeviceId, me: &NewDevice, device: &DeviceK
     let newest = UserKey::unwrap(&wrapped, chain.generation(), chain.key_id(), device).map_err(|e| e.0)?;
     let previous = p.previous.iter().map(|w| e2e::unhex(w).ok_or("not hex")).collect::<Result<Vec<_>, _>>()?;
     let keys = UserKeys::new(newest, previous).and_then(|k| k.verified_by(&chain)).map_err(|e| e.0)?;
-    Ok(Checked { keys, entries, chain })
+    let account = p.account.filter(|a| readable_account(a));
+    Ok(Checked { keys, entries, chain, account, restore_off: p.restore_off })
+}
+
+/// An email a page can print as it stands: `MAX_ACCOUNT` bytes at most,
+/// one `@` between a local part and a domain, no space, and none of the
+/// characters a device name refuses. The label is the registry's word, so
+/// a sentence or anything else that would read as the page's own copy is
+/// refused.
+pub fn readable_account(a: &str) -> bool {
+    let Some((local, domain)) = a.split_once('@') else { return false };
+    a.len() <= MAX_ACCOUNT
+        && !local.is_empty()
+        && !domain.is_empty()
+        && !domain.contains('@')
+        && !a.chars().any(|c| c.is_whitespace() || crate::device_chain::refused_in_name(c))
 }

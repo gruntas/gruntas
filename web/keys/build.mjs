@@ -2,7 +2,7 @@
 // SharedWorker (`/worker.js`, an ES module carrying the WebAssembly module
 // it runs, src/worker/module.ts), with the pages' HTML and CSS beside them:
 // /frame (the key frame), /confirm (the confirmation popup), /unlock, /pair (the pairing page),
-// /inbox (the desktop inbox) and /tg/ (the Telegram Mini App, with its dedicated worker `/tg-worker.js`
+// /inbox (the desktop inbox), /add (adding a machine by link) and /tg/ (the Telegram Mini App, with its dedicated worker `/tg-worker.js`
 // and its fonts under /fonts/). The
 // module and its glue come from `make wasm-pkg` (target/wasm-pkg, or
 // GRUNTAS_WASM_PKG). `--test` also builds the browser tests' harness into
@@ -26,7 +26,7 @@ for (const f of ["gruntas_wasm.js", "gruntas_wasm_bg.wasm"]) {
 }
 
 /** The site's scripts: one entry each, served at the site's root by name. */
-const entries = { worker: "src/worker/worker.ts", frame: "src/frame/main.ts", confirm: "src/popup/main.ts", unlock: "src/unlock/main.ts", pair: "src/pair/main.ts", inbox: "src/inbox/main.ts", tg: "src/tg/main.ts", "tg-worker": "src/tg/worker.ts" };
+const entries = { worker: "src/worker/worker.ts", frame: "src/frame/main.ts", confirm: "src/popup/main.ts", unlock: "src/unlock/main.ts", pair: "src/pair/main.ts", inbox: "src/inbox/main.ts", add: "src/add/main.ts", tg: "src/tg/main.ts", "tg-worker": "src/tg/worker.ts" };
 
 const common = {
   bundle: true,

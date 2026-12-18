@@ -53,14 +53,14 @@ async function launch(dir) {
 }
 
 /** A tab on the harness, with a virtual authenticator unless `prf` is null. */
-async function tab(context, prf = true) {
+async function tab(context, prf = true, resident = true) {
   const page = await context.newPage();
   const cdp = await context.newCDPSession(page);
   let authenticatorId;
   if (prf !== null) {
     await cdp.send("WebAuthn.enable");
     ({ authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", {
-      options: { protocol: "ctap2", ctap2Version: "ctap2_1", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true, hasPrf: prf },
+      options: { protocol: "ctap2", ctap2Version: "ctap2_1", transport: "internal", hasResidentKey: resident, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true, hasPrf: prf },
     }));
   }
   page.on("pageerror", (e) => console.error("page error:", e));
@@ -257,6 +257,92 @@ test("the SharedWorker: one unlock serves every tab, reopening the browser needs
     const dump = await four.h("dump", "gruntas-keys");
     assert.deepEqual(dump.unlock, {});
     assert.deepEqual(dump.unlocked, {});
+  } finally {
+    await context.close();
+  }
+});
+
+// D11, the review's Major: the worker's restore lifecycle against the real
+// module and IndexedDB. A restore is ended only by the token its open gave;
+// a way out never wipes a browser that paired meanwhile.
+test("a restore: a wrong or stale token is refused and wipes nothing; a pairing elsewhere survives the restore's end; a lock ends it; a failed open keeps no passkey; an abandoned one times out", { timeout: 60_000 }, async () => {
+  const context = await launch(profile());
+  try {
+    const { h } = await tab(context);
+    const db = "restore";
+    const enrolled = async () => Object.keys((await h("dump", db)).passkey).length > 0;
+
+    // A wrong token, then a stale one, are refused and wipe nothing.
+    await h("open", db);
+    const opened = await h("restoreOpen", "ok");
+    assert.ok(opened.ok, JSON.stringify(opened));
+    const token = opened.value;
+    for (const wrong of ["0".repeat(32), "", null, token.toUpperCase()]) {
+      const r = await h("restoreFinish", wrong);
+      assert.equal(r.ok, false, String(wrong));
+      assert.equal(r.error.code, "refused");
+      assert.ok(await enrolled(), `${wrong}: the restore's passkey still enrolled`);
+      await h("restoreCancel", wrong);
+      assert.ok(await enrolled(), `${wrong}: a cancel by it wipes nothing`);
+    }
+    assert.ok((await h("restoreFinish", token)).ok, "its own token finishes it");
+    assert.equal((await h("restoreFinish", token)).ok, false, "once");
+    await h("restoreCancel", token);
+    assert.ok(await enrolled(), "a stale token's cancel wipes nothing");
+
+    // Another tab paired while this restore was open: the restore's late cancel or finish leaves that pairing whole.
+    await h("open", "restore-2");
+    const second = await h("restoreOpen", "ok");
+    assert.ok(second.ok);
+    assert.ok((await h("pairElsewhere", "restore-2")).ok);
+    const before = await h("dump", "restore-2");
+    assert.ok(before.sealed["user-keys"] && before.sealed["device-list"] && Object.keys(before.passkey).length > 0);
+    assert.equal((await h("restoreFinish", second.value)).ok, false, "the pairing's passkey ended the restore");
+    await h("restoreCancel", second.value);
+    const after = await h("dump", "restore-2");
+    assert.deepEqual(Object.keys(after.sealed).sort(), Object.keys(before.sealed).sort(), "the paired store intact");
+    assert.deepEqual(after.passkey, before.passkey, "its enrollment intact");
+
+    // A lock during a restore ends it: the finish is refused.
+    await h("open", "restore-3");
+    const third = await h("restoreOpen", "ok");
+    assert.ok(third.ok);
+    assert.ok((await h("lock")).ok);
+    const late = await h("restoreFinish", third.value);
+    assert.equal(late.ok, false);
+    assert.equal(late.error.code, "refused");
+
+    // The module refuses the bytes: the open fails, and no passkey is left enrolled for an unpaired browser.
+    await h("open", "restore-4");
+    const failed = await h("restoreOpen", "garbage");
+    assert.equal(failed.ok, false);
+    const dump = await h("dump", "restore-4");
+    assert.deepEqual([dump.passkey, dump.sealed, dump.unlocked, dump.unlock], [{}, {}, {}, {}], "nothing kept");
+    assert.equal((await h("status")).value.paired, false);
+
+    // Abandoned (its page never came back): cancelled at its timeout, keeping nothing.
+    await h("open", "restore-5");
+    await h("setRestoreTimeout", 200);
+    const fifth = await h("restoreOpen", "ok");
+    assert.ok(fifth.ok);
+    await new Promise((r) => setTimeout(r, 600));
+    assert.equal((await h("restoreFinish", fifth.value)).ok, false, "timed out");
+    const gone = await h("dump", "restore-5");
+    assert.deepEqual([gone.passkey, gone.sealed], [{}, {}], "its passkey and keys gone");
+  } finally {
+    await context.close();
+  }
+});
+
+test("D11: a passkey made at pairing says whether a fresh browser can find it (credProps), so /pair can say when it can't", { timeout: 60_000 }, async () => {
+  const context = await launch(profile());
+  try {
+    for (const resident of [true, false]) {
+      const { h } = await tab(context, true, resident);
+      const r = await h("createPasskey", "Chromium on Linux");
+      assert.ok(r.ok, JSON.stringify(r));
+      assert.equal(r.value.discoverable, resident, `resident ${resident}`);
+    }
   } finally {
     await context.close();
   }

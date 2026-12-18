@@ -90,13 +90,13 @@ impl Act {
     }
 }
 
-fn framed(m: &mut Vec<u8>, b: &[u8]) {
+pub(crate) fn framed(m: &mut Vec<u8>, b: &[u8]) {
     m.extend_from_slice(&(b.len() as u32).to_be_bytes());
     m.extend_from_slice(b);
 }
 
 /// 32 bytes from 64 lowercase hex characters, the one spelling taken.
-fn hash32(what: &str, s: &str) -> Result<[u8; 32], String> {
+pub(crate) fn hash32(what: &str, s: &str) -> Result<[u8; 32], String> {
     e2e::unhex(s).filter(|b| e2e::hex(b) == s).and_then(|b| b.try_into().ok()).ok_or_else(|| format!("{what} is not 64 lowercase hex characters"))
 }
 
@@ -202,6 +202,17 @@ impl ApprovalKey {
         fingerprint(&self.public())
     }
 
+    /// The key's signature over an add's message
+    /// (`add_machine::AddMachine::approve`), refused for any message not
+    /// under the add's label, so it is never a step-up act's.
+    pub(crate) fn sign_add(&self, m: &[u8]) -> Result<[u8; 64], String> {
+        use ed25519_dalek::Signer as _;
+        if !m.starts_with(crate::add_machine::LABEL_ACT) {
+            return Err("an add's approval signs an add's message".into());
+        }
+        Ok(self.0.sign(m).to_bytes())
+    }
+
     /// `act` approved under `epoch`: the key and its signature over
     /// `message`.
     pub fn approve(&self, act: &Act, epoch: u64) -> Result<Approval, String> {
@@ -300,6 +311,13 @@ pub fn verify(act: &Act, epoch: u64, from: &DeviceId, approval: &Approval, pins:
     let key = ed25519_dalek::VerifyingKey::from_bytes(&key).map_err(|_| invalid("the key is no Ed25519 key"))?;
     let sig: [u8; 64] = e2e::unhex(&approval.signature).and_then(|s| s.try_into().ok()).ok_or_else(|| invalid("the signature is not 64 bytes of hex"))?;
     key.verify_strict(&m, &ed25519_dalek::Signature::from_bytes(&sig)).map_err(|_| invalid("it signs another act, or the same under another epoch"))
+}
+
+/// Whether `signature`, 64 bytes in lowercase hex, is `key`'s over `m`,
+/// strictly.
+pub(crate) fn signed(key: &[u8; 32], m: &[u8], signature: &str) -> bool {
+    let Some(sig) = e2e::unhex(signature).filter(|s| e2e::hex(s) == signature).and_then(|s| <[u8; 64]>::try_from(s).ok()) else { return false };
+    ed25519_dalek::VerifyingKey::from_bytes(key).is_ok_and(|k| k.verify_strict(m, &ed25519_dalek::Signature::from_bytes(&sig)).is_ok())
 }
 
 /// The target as it judges a step-up act.

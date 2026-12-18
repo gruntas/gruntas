@@ -11,10 +11,7 @@ use std::path::{Path, PathBuf};
 const READS: [&str; 6] = ["inquire::", ".read_line(", "event::read", "libc::read(0", "stdin().take(", "stdin().lock().take("];
 
 /// `(file under src/, ticket)`: not moved yet.
-const MOVING: &[(&str, &str)] = &[
-    ("cli/pairing.rs", "onboarding B12–B14"),
-    ("cli/setup.rs", "onboarding B12–B14"),
-];
+const MOVING: &[(&str, &str)] = &[];
 
 fn src() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("src")

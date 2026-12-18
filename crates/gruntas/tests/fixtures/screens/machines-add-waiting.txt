@@ -1,0 +1,7 @@
+$ gruntas machines add
+Code: K7QF-9M3X · for the new machine · once, within 10 minutes
+→ On the new machine, run this, then type the code:
+    gruntas
+  Or add one over ssh from here:
+    gruntas machines add <host>
+  Waiting for it · Ctrl-C to stop

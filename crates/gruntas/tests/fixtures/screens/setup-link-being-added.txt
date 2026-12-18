@@ -1,0 +1,4 @@
+$ gruntas setup
+! This machine is being added to your others.
+→ To see where it stands:
+    gruntas status

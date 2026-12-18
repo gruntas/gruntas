@@ -5,7 +5,10 @@
 //! `BrowserDevice` is the whole surface. Its methods, and `free`, are all the
 //! module exports (`tests/exports.rs` fails when another appears): pair as
 //! device B (`pairStart`, `pairReceiveSpake`, `pairReceiveReply`,
-//! `pairAcknowledge`, `pairCancel`), keep keys through a provided storage (`loadSlot`,
+//! `pairAcknowledge`, `pairCancel`), publish the restore blob a pairing
+//! sealed, seal it again at an add, and restore from one (`signRestoreBlob`,
+//! `signRestoreReseal`, `restoreOpen`,
+//! `restoreFinish`, the onboarding-link spec D11), keep keys through a provided storage (`loadSlot`,
 //! `takeWrites`, `state`), adopt the device list and a rotated key
 //! generation (`adoptDeviceList`, `adoptKeyGeneration`), open what machines
 //! sealed (`openPresence`, `openBoard`, `openAnswer`, `openAnswerRecord`),
@@ -13,6 +16,9 @@
 //! (`sealHostCommand`), approve a step-up act with the approval key and
 //! publish that key (`approve`, `publishApprovalKey`, Telegram spec D10;
 //! the desktop's into the person's `approvalKeys` record, `approvalKeyPut`),
+//! approve a machine's add and seal it to a machine as the `addMachine`
+//! command (`approveAddMachine`, `sealAddMachine`, the onboarding-link
+//! spec D7),
 //! write the assistant record (`recordWrite`, D14), open it and the
 //! notebook for the Mini App's Gruntas tab (`openAssistant`, D9), sign the
 //! ring preferences (`signPreferences`, D8), hash a permission prompt's
@@ -93,10 +99,21 @@ impl BrowserDevice {
         out(&self.0.state().map_err(js)?)
     }
 
-    /// Pairing as device B, a browser: the hello for A.
+    /// Pairing as device B, a browser: the hello for A. With `approvalSeed`
+    /// (wiped here), the approval key's fingerprint rides in the pairing
+    /// for the machine to pin (onboarding spec D9).
     #[wasm_bindgen(js_name = pairStart)]
-    pub fn pair_start(&mut self, name: &str, os: &str, #[wasm_bindgen(js_name = userId)] user_id: &str, #[wasm_bindgen(js_name = aDevice)] a_device: &str, code: &str) -> Result<Vec<u8>, JsError> {
-        self.0.pair_start(name, os, user_id, a_device, code).map_err(js)
+    pub fn pair_start(
+        &mut self,
+        name: &str,
+        os: &str,
+        #[wasm_bindgen(js_name = userId)] user_id: &str,
+        #[wasm_bindgen(js_name = aDevice)] a_device: &str,
+        code: &str,
+        #[wasm_bindgen(js_name = approvalSeed)] approval_seed: Option<Vec<u8>>,
+    ) -> Result<Vec<u8>, JsError> {
+        let seed = approval_seed.map(gruntas_core::Zeroizing::new);
+        self.0.pair_start(name, os, user_id, a_device, code, seed.as_deref().map(|s| s.as_slice())).map_err(js)
     }
 
     /// A's SPAKE2 message in, B's confirmation out.
@@ -122,6 +139,45 @@ impl BrowserDevice {
     #[wasm_bindgen(js_name = pairCancel)]
     pub fn pair_cancel(&mut self) {
         self.0.pair_cancel();
+    }
+
+    /// The PUT that keeps this browser's restore blob under its passkey's
+    /// credential id (D11), signed, with the module's own body; null when
+    /// the pairing sealed none.
+    #[wasm_bindgen(js_name = signRestoreBlob, unchecked_return_type = "SignedRequest | null")]
+    pub fn sign_restore_blob(&mut self, #[wasm_bindgen(js_name = credentialId)] credential_id: &str, #[wasm_bindgen(js_name = nowMs)] now_ms: f64) -> Result<JsValue, JsError> {
+        out(&self.0.sign_restore_blob(credential_id, millis(now_ms)?).map_err(js)?)
+    }
+
+    /// The restore blob sealed again over what this browser holds now,
+    /// under the key from an add ceremony's approval seed (wiped by the
+    /// call), as the PUT that keeps it under the passkey's credential id.
+    #[wasm_bindgen(js_name = signRestoreReseal, unchecked_return_type = "SignedRequest")]
+    pub fn sign_restore_reseal(&mut self, #[wasm_bindgen(js_name = userId)] user_id: &str, account: Option<String>, #[wasm_bindgen(js_name = approvalSeed)] approval_seed: &mut [u8], #[wasm_bindgen(js_name = credentialId)] credential_id: &str, #[wasm_bindgen(js_name = nowMs)] now_ms: f64) -> Result<JsValue, JsError> {
+        let put = millis(now_ms).and_then(|now| self.0.sign_restore_reseal(user_id, account.as_deref(), approval_seed, credential_id, now).map_err(js));
+        approval_seed.fill(0);
+        out(&put?)
+    }
+
+    /// A restore blob opened with the approval seed of the passkey prompt
+    /// that found it (wiped by the call): who it says this browser is.
+    /// Nothing is kept until `restoreFinish`.
+    #[wasm_bindgen(js_name = restoreOpen, unchecked_return_type = "Restored")]
+    pub fn restore_open(&mut self, #[wasm_bindgen(js_name = approvalSeed)] approval_seed: &mut [u8], sealed: &[u8]) -> Result<JsValue, JsError> {
+        let opened = self.0.restore_open(approval_seed, sealed).map_err(js);
+        approval_seed.fill(0);
+        out(&opened?)
+    }
+
+    /// The registry's device list, held to the opened blob's head and
+    /// listing this browser, and the user key brought up to it with this
+    /// browser's wrap (`wraps`, from its own `…/key`; null when the list
+    /// names the generation the blob holds); only then the keys kept.
+    #[wasm_bindgen(js_name = restoreFinish, unchecked_return_type = "State")]
+    pub fn restore_finish(&mut self, #[wasm_bindgen(unchecked_param_type = "ListEntry[]")] entries: JsValue, #[wasm_bindgen(unchecked_param_type = "KeyWraps | null")] wraps: JsValue) -> Result<JsValue, JsError> {
+        let entries: Vec<ListEntry> = from(entries)?;
+        let wraps: Option<KeyWraps> = from(wraps)?;
+        out(&self.0.restore_finish(&entries, wraps.as_ref()).map_err(js)?)
     }
 
     /// The registry's device list, verified and kept.
@@ -162,8 +218,9 @@ impl BrowserDevice {
         out(&self.0.open_answer_record(command, host, sealed).map_err(js)?)
     }
 
-    /// Signs a GET of the device list, this browser's own wrapped key, or a
-    /// command's answer or answer record; refuses any other request.
+    /// Signs a GET of the device list, this browser's own wrapped key, a
+    /// command's answer or answer record, or an add link's request, or the
+    /// POST that claims that request; refuses any other request.
     #[wasm_bindgen(js_name = signRequest, unchecked_return_type = "SignedRequest")]
     pub fn sign_request(&mut self, method: &str, target: &str, #[wasm_bindgen(js_name = nowMs)] now_ms: f64) -> Result<JsValue, JsError> {
         out(&self.0.sign_request(method, target, millis(now_ms)?).map_err(js)?)
@@ -192,6 +249,31 @@ impl BrowserDevice {
         })();
         approval_seed.fill(0);
         out(&approved?)
+    }
+
+    /// The `AddMachine` act (the onboarding-link spec, D7 step 3) approved
+    /// with the approval key its own unlock derived (`approvalSeed`, wiped
+    /// by the call as `approve` wipes it): refused unless it lapses after
+    /// `nowMs` and at most 10 minutes past it.
+    #[wasm_bindgen(js_name = approveAddMachine, unchecked_return_type = "Approval")]
+    pub fn approve_add_machine(&mut self, #[wasm_bindgen(js_name = approvalSeed)] approval_seed: &mut [u8], #[wasm_bindgen(unchecked_param_type = "AddMachine")] act: JsValue, #[wasm_bindgen(js_name = nowMs)] now_ms: f64) -> Result<JsValue, JsError> {
+        let approved = (|| {
+            let act: gruntas_core::add_machine::AddMachine = from(act)?;
+            self.0.approve_add_machine(approval_seed, &act, millis(now_ms)?).map_err(js)
+        })();
+        approval_seed.fill(0);
+        out(&approved?)
+    }
+
+    /// The add's order, the act, its approval and the new machine's code,
+    /// sealed to the machine `to` as the `addMachine` host command and
+    /// signed as the POST that carries it (D7 step 4): to a machine on the
+    /// verified list only.
+    #[wasm_bindgen(js_name = sealAddMachine, unchecked_return_type = "CommandPost")]
+    pub fn seal_add_machine(&mut self, #[wasm_bindgen(js_name = userId)] user_id: &str, to: &str, #[wasm_bindgen(unchecked_param_type = "AddMachine")] act: JsValue, #[wasm_bindgen(unchecked_param_type = "Approval")] approval: JsValue, code: &str, #[wasm_bindgen(js_name = nowMs)] now_ms: f64) -> Result<JsValue, JsError> {
+        let act: gruntas_core::add_machine::AddMachine = from(act)?;
+        let approval: gruntas_core::approval::Approval = from(approval)?;
+        out(&self.0.seal_add_machine(user_id, to, &act, &approval, code, millis(now_ms)?).map_err(js)?)
     }
 
     /// The approval key from `approvalSeed`, published: its public half

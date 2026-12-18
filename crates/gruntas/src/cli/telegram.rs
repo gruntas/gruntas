@@ -77,7 +77,7 @@ pub(super) fn telegram(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         return Err(fail("bad_argument", "gruntas telegram takes no arguments. It shows a QR and a code for your phone"));
     }
     // Refused off a terminal before anything is read or opened.
-    pairing::terminal(ctx, "gruntas telegram hands your key to your phone once a person has said yes to it, so it needs a person at a terminal. Run it in one")?;
+    pairing::terminal(ctx, "gruntas telegram hands your key to a client once a person has said yes to it, so it needs a person at a terminal. Run it in one")?;
     let me = Me::load(ctx)?;
     let before = chain::verified(ctx, &keyed_client(ctx, "gruntas telegram")?, &me)?;
     let old: Vec<(String, String)> = before.chain.devices().iter().filter(|d| is_telegram(d)).map(|d| (d.id().to_string(), day(entry_time(&before.entries, d.added)))).collect();
@@ -198,7 +198,7 @@ fn pin_of(published: PublishedKey, person: &str, chain: &Chain, device: &str) ->
 
 /// `text` as a QR for a terminal: two modules a character, with half
 /// blocks, dark on light and a quiet zone of four.
-pub(super) fn qr(text: &str) -> String {
+pub fn qr(text: &str) -> String {
     use qrcodegen::{QrCode, QrCodeEcc};
     let Ok(code) = QrCode::encode_text(text, QrCodeEcc::Low) else { return String::new() };
     let (size, quiet) = (code.size(), 4);
