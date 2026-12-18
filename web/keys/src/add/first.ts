@@ -40,7 +40,10 @@
 // **Its network rule.** The rest of /add signs every request as this
 // browser device and sends no cookie. Here the browser is no device yet,
 // so the registry knows the person by their signed-in web session alone,
-// which a fetch carries only with `credentials: "include"`. Each such call
+// which a fetch carries only with `credentials: "include"`. That cookie is
+// the dashboard's (`__Host-`, on the app origin), so these calls go to the
+// app origin (`appOrigin`), never the API's, where no cookie would reach;
+// everything else /add sends stays on the API origin. Each such call
 // carries the custom header `X-Gruntas-Add`, so it is never a simple
 // request: the registry answers it only after a preflight from the key
 // origin, and a same-site page can't make it on the person's cookie
@@ -102,10 +105,8 @@ export function machineSignInAddress(at: Place, code: string): string {
 export interface FirstDeps {
   /** This tab's session storage on the key origin. */
   storage: Pick<Storage, "getItem" | "setItem" | "removeItem">;
-  /** The key origin's address, which names the registry. */
+  /** The key origin's address, which names the registry: its app origin takes every session call. */
   location: Place;
-  /** The registry's API origin. */
-  api: string;
   /** Leaves the page for `url`. */
   go(url: string): void;
   fetch?: typeof fetch;
@@ -175,9 +176,9 @@ export function restoreNote(restore: RestoreBlob | undefined, outcome: "kept" | 
 
 const NOT_SIGNED_IN = "The new machine didn't finish signing in in time. On it, run gruntas setup again.";
 
-/** The person's session, on the registry's API: JSON, the cookie, the custom header, no referrer. */
+/** The person's session, on the registry's app origin, where its cookie is: JSON, the cookie, the custom header, no referrer. */
 async function session(d: FirstDeps, method: "GET" | "POST" | "PUT" | "DELETE", target: string, body?: unknown): Promise<{ status: number; json: Record<string, unknown> | null }> {
-  const r = await (d.fetch ?? fetch.bind(globalThis))(d.api + target, {
+  const r = await (d.fetch ?? fetch.bind(globalThis))(site(d.location) + target, {
     method,
     credentials: "include",
     cache: "no-store",

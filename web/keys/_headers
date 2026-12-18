@@ -11,9 +11,10 @@
 # spec, D7, D8): the same CSP with connect-src the registry's API alone,
 # for the pairing's messages under the pairing session's id, the inbox's
 # device-signed reads and commands, and the add page's device-signed read
-# and claim of a machine's request and its sealed orders (a first-ever
-# machine's browser, no device yet, reads, claims and pairs on the person's
-# session instead, each call with the X-Gruntas-Add header: crypto.md, The
+# and claim of a machine's request and its sealed orders; /add alone also
+# connects to the app origin, for a first-ever machine's browser, no device
+# yet, which reads, claims and pairs on the person's session there, where
+# its cookie is, each call with the X-Gruntas-Add header (crypto.md, The
 # add page's session calls); and the pairing page, /pair, for its one
 # request: once paired, the device-signed PUT of the restore blob the
 # pairing sealed (the onboarding-link spec, D11). Their
@@ -52,11 +53,11 @@
 
 /add
   ! Content-Security-Policy
-  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; worker-src 'self'; connect-src https://api.gruntas.com; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types keys-worker; frame-ancestors 'none'
+  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; worker-src 'self'; connect-src https://api.gruntas.com https://app.gruntas.com; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types keys-worker; frame-ancestors 'none'
 
 /add.html
   ! Content-Security-Policy
-  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; worker-src 'self'; connect-src https://api.gruntas.com; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types keys-worker; frame-ancestors 'none'
+  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; worker-src 'self'; connect-src https://api.gruntas.com https://app.gruntas.com; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types keys-worker; frame-ancestors 'none'
 
 /pair
   ! Content-Security-Policy

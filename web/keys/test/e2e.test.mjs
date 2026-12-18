@@ -574,7 +574,8 @@ test("B08: a first-ever machine's plain `gruntas setup` signs in through its lin
     const session = "krowk_sk_e2efirst#browser";
     const context = keysTab.context();
     const sent = [];
-    await context.route("https://api.gruntas.localhost/**", async (r) => {
+    // The stand-in registry on both of its origins: the session calls on the app origin, where the dashboard's cookie is; the signed ones on the API.
+    const standIn = async (r) => {
       const req = r.request();
       const url = new URL(req.url());
       const cors = { "access-control-allow-origin": keysOrigin, "access-control-allow-credentials": "true" };
@@ -585,7 +586,9 @@ test("B08: a first-ever machine's plain `gruntas setup` signs in through its lin
       const answer = await registry(info, req.method(), url.pathname + url.search, { body: req.postData() ?? undefined, headers: signed, token: session });
       sent.at(-1).status = answer.status;
       await r.fulfill({ status: answer.status, contentType: "application/json", headers: cors, body: JSON.stringify(answer.json) });
-    });
+    };
+    await context.route("https://api.gruntas.localhost/**", standIn);
+    await context.route(`${appOrigin}/v1/**`, standIn);
     // The registry's fixed sign-in for /add signs the person in and comes back to /add; the new machine's sign-in page approves it.
     const visited = [];
     await context.route(`${appOrigin}/sign_in/add`, (r) => (visited.push(r.request().url()), r.fulfill({ status: 200, contentType: "text/html", body: `<meta http-equiv="refresh" content="0;url=${keysOrigin}/add">` })));
@@ -637,6 +640,9 @@ test("B08: a first-ever machine's plain `gruntas setup` signs in through its lin
     assert.ok(blobs.every((x) => x.header === undefined && x.signed["x-krowk-device"] && x.signed["x-krowk-signature"]), "the blob's PUT is the browser's, with no session header");
     // The network: the session alone with its header; the claim said it pairs; neither the code nor the key hash anywhere.
     assert.ok(sent.filter((x) => !blobs.includes(x)).every((x) => x.header === "1"), JSON.stringify(sent.map((x) => x.url)));
+    // The session calls on the app origin, where the session's cookie is (the page's CSP lets them through); the blob's signed PUT on the API.
+    assert.ok(sent.filter((x) => !blobs.includes(x)).every((x) => new URL(x.url).origin === appOrigin), JSON.stringify(sent.map((x) => x.url)));
+    assert.ok(blobs.every((x) => new URL(x.url).origin === "https://api.gruntas.localhost"), JSON.stringify(blobs.map((x) => x.url)));
     const claim = sent.find((x) => x.url.endsWith("/claim"));
     assert.deepEqual(JSON.parse(claim.body), { claim: { approver: true } });
     for (const x of sent) for (const secret of [code, code.toUpperCase(), keyHash]) assert.ok(!`${x.url}\n${x.body}`.includes(secret), `${secret} in ${x.url}`);

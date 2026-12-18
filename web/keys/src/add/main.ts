@@ -163,7 +163,7 @@ unlockButton.addEventListener("click", async () => {
 });
 // A first machine's sign-in (B08): this tab's session storage, and the
 // registry's fixed addresses, from the key origin's own.
-const first: FirstDeps = { storage: sessionStorage, location, api: registryOrigin(), go: (url) => location.assign(url) };
+const first: FirstDeps = { storage: sessionStorage, location, go: (url) => location.assign(url) };
 firstButton.addEventListener("click", async () => {
   const fragment = readFragment(location.hash);
   if (fragment) {
