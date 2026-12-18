@@ -20,8 +20,12 @@ import { credentialName } from "../passkey/credential.ts";
 
 /** Why a restore restored nothing. */
 export type RestoreFailure =
-  /** The prompt ended without a passkey, or one without PRF. */
+  /** The prompt ended without a passkey. */
   | "passkey"
+  /** The passkey has no PRF, so no retry can restore anything with it. */
+  | "no-prf"
+  /** The worker refused: a pairing is under way in another tab. */
+  | "pairing"
   /** No blob is kept under the passkey's id: none was sealed (lock mode, a browser paired before D11), or it was dropped. */
   | "no-blob"
   /** The browser the blob restores was removed from the person's list. */
@@ -45,28 +49,40 @@ export class RestoreError extends Error {
 export function restoreReason(e: unknown): RestoreFailure {
   if (e instanceof RestoreError) return e.reason;
   const m = e instanceof Error ? e.message : "";
+  if (m.includes("a pairing is under way")) return "pairing";
   if (m.includes("device_removed")) return "removed";
   if (m.includes("device_list_reset")) return "reset";
   if (m.includes("device_list")) return "stale";
   return "failed";
 }
 
-/** The worker's `add` port, as a restore calls it. */
+/** What either page says when the worker refuses a restore because a pairing is under way in another tab. */
+export const PAIRING_ELSEWHERE = "A pairing is under way in another tab, so nothing was restored. Finish or cancel it there, then try again.";
+
+/** The worker's `add` port, or the restore page's `restore` port, as a restore calls it. */
 export type Call = <T>(op: string, fields?: Record<string, unknown>, transfer?: Transferable[]) => Promise<T>;
 
 /** A registry request signed by the worker as this browser (`addSign`). */
 export type Signed = (method: "GET" | "POST", target: string) => Promise<Response>;
 
-/** A signed request, sent to the registry's API with no cookie. */
-export function send(api: string, r: SignedRequest, f: typeof fetch = fetch.bind(globalThis)): Promise<Response> {
+/**
+ * How long a restore's registry read may take, when a page bounds them: well
+ * under the worker's own restore timeout (`RESTORE_MS` in worker/keys.ts, two
+ * minutes), so a registry that hangs a read fails the restore, which the page
+ * can try again, rather than holding it open.
+ */
+export const READ_MS = 30 * 1000;
+
+/** A signed request, sent to the registry's API with no cookie; aborted after `timeoutMs`, when given. */
+export function send(api: string, r: SignedRequest, f: typeof fetch = fetch.bind(globalThis), timeoutMs?: number): Promise<Response> {
   const headers: Record<string, string> = { ...r.headers };
   if (r.body !== null) headers["content-type"] = "application/json";
-  return f(api + r.target, { method: r.method, headers, body: r.body ?? undefined, credentials: "omit", cache: "no-store", referrerPolicy: "no-referrer" });
+  return f(api + r.target, { method: r.method, headers, body: r.body ?? undefined, credentials: "omit", cache: "no-store", referrerPolicy: "no-referrer", ...(timeoutMs === undefined ? {} : { signal: AbortSignal.timeout(timeoutMs) }) });
 }
 
-/** `addSign`'s request, sent. */
-export function signer(call: Call, api: string, f?: typeof fetch): Signed {
-  return async (method, target) => send(api, await call<SignedRequest>("addSign", { method, target }), f);
+/** `addSign`'s request, sent (aborted after `timeoutMs`, when given). */
+export function signer(call: Call, api: string, f?: typeof fetch, timeoutMs?: number): Signed {
+  return async (method, target) => send(api, await call<SignedRequest>("addSign", { method, target }), f, timeoutMs);
 }
 
 /** Every page of the person's device list, signed as this browser; `unread()` is thrown when any page doesn't read, or the list is empty. */
@@ -123,13 +139,21 @@ export interface RestoreDeps {
   prompted?(): void;
   /** Every page of the list; a page's own refusal when it doesn't read (`deviceList`). */
   list(userId: string): Promise<ListEntry[]>;
+  /**
+   * Whether the approval seed the prompt gave is handed back once restored
+   * (/add, which approves with it). False (/restore, which approves
+   * nothing): it is wiped as soon as the worker has its copy.
+   */
+  keepSeed: boolean;
+  /** How long the blob's and the key wrap's reads may take (`READ_MS`); unbounded when absent. */
+  readTimeoutMs?: number;
 }
 
-/** A browser restored: who it is now, and the approval seed the prompt gave, the caller's to use or wipe. */
+/** A browser restored: who it is now, and the approval seed the prompt gave, the caller's to use or wipe (null unless `keepSeed`). */
 export interface RestoredBrowser {
   userId: string;
   account: string | null;
-  seed: Uint8Array;
+  seed: Uint8Array | null;
 }
 
 /**
@@ -158,20 +182,26 @@ export class BrowserRestore {
       let passkey: Awaited<ReturnType<RestoreDeps["restorePasskey"]>>;
       try {
         passkey = await d.restorePasskey();
-      } catch {
-        throw new RestoreError("passkey");
+      } catch (e) {
+        // `passkey.ts`'s `PasskeyError`, by its reason: a passkey without PRF can't restore, however often it is tried.
+        throw new RestoreError((e as { reason?: unknown } | null)?.reason === "no_prf" ? "no-prf" : "passkey");
       }
       seed = passkey.seed;
       d.prompted?.();
-      const r = await (d.fetch ?? fetch.bind(globalThis))(`${d.api}/v1/browser_blobs/${credentialName(passkey.credentialId)}`, { method: "GET", credentials: "omit", cache: "no-store", referrerPolicy: "no-referrer" });
+      const r = await (d.fetch ?? fetch.bind(globalThis))(`${d.api}/v1/browser_blobs/${credentialName(passkey.credentialId)}`, { method: "GET", credentials: "omit", cache: "no-store", referrerPolicy: "no-referrer", ...(d.readTimeoutMs === undefined ? {} : { signal: AbortSignal.timeout(d.readTimeoutMs) }) });
       if (r.status === 404) throw new RestoreError("no-blob");
       const blob = r.ok ? ((await r.json().catch(() => null)) as { browser_blob?: { sealed?: unknown } } | null)?.browser_blob?.sealed : null;
       if (typeof blob !== "string" || !HEX.test(blob)) throw new RestoreError("failed");
       const copy = seed.slice();
       const opened = await d.call<Restored & { token: string }>("addRestoreOpen", { credentialId: passkey.credentialId, key: passkey.key, seed: copy, sealed: unhex(blob) }, [copy.buffer as ArrayBuffer]);
       this.token = opened.token;
+      // The worker has its copy: a page that approves nothing holds the seed no longer.
+      if (!d.keepSeed) {
+        seed.fill(0);
+        seed = null;
+      }
       const entries = await d.list(opened.userId);
-      const wraps = await ownWraps(signer(d.call, d.api, d.fetch), opened.userId, opened.device);
+      const wraps = await ownWraps(signer(d.call, d.api, d.fetch, d.readTimeoutMs), opened.userId, opened.device);
       // The page went meanwhile (`abandon`): cancelled, never finished.
       const token = this.token;
       if (token === null) throw new RestoreError("failed");

@@ -345,7 +345,10 @@ export function confirmUrl(keyOrigin: string, requestId: string): string {
  * `pair`, when given, is what the dashboard would open the pairing page
  * with (the person, and the machine showing a code), carried in the fragment
  * as /pair's is, so the page links straight to it; without it, the page
- * points the person to Settings → Devices.
+ * points the person to Settings → Devices. `pair.userId` is the person's
+ * registry user id, and `pair.machineId` must be the 32-hex (lowercase)
+ * device id of the machine showing the code, exactly as /pair expects: the
+ * page drops a fragment that isn't, and links nothing.
  */
 export function restoreUrl(keyOrigin: string, pair?: { userId: string; machineId: string }): string {
   return pair ? `${keyOrigin}/restore#user=${encodeURIComponent(pair.userId)}&machine=${encodeURIComponent(pair.machineId)}` : `${keyOrigin}/restore`;

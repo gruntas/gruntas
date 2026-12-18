@@ -1,9 +1,9 @@
 // The restore page, `keys.gruntas.com/restore` (the onboarding-link spec,
 // D25): a top-level key-origin window the dashboard opens for "Use your
 // passkey", as it opens /pair. Its CSP and network rules are /pair's:
-// connect-src the registry's API alone. It speaks to the SharedWorker on the
-// add page's port (`hello: "add"`), whose `status`, restore and `addSign`
-// ops are all it uses.
+// connect-src the registry's API alone. It speaks to the SharedWorker on a
+// port of its own (`hello: "restore"`), which answers only `status`, the
+// restore's three ops and `addSign`'s reads of the list and its own key wrap.
 //
 // The logic is `restore.ts`; this file draws it, every word as text.
 
@@ -12,27 +12,32 @@ import { connectWorker } from "../frame/worker.ts";
 import { restorePasskey } from "../passkey/passkey";
 import { registryOrigin } from "../worker/registry.ts";
 import { BROWSER_KEY, remember } from "../assistant/person.ts";
+import { cannotPair } from "../pair/pair.ts";
 import { ARM_MS, RestorePage, copy, type View } from "./restore.ts";
 
 const message = document.getElementById("message")!;
 const button = document.getElementById("restore") as HTMLButtonElement;
 const pair = document.getElementById("pair") as HTMLAnchorElement;
 
-const port = connectWorker() as unknown as { postMessage(m: unknown, transfer?: Transferable[]): void; onmessage: ((e: { data: unknown }) => void) | null };
+// A browser with no SharedWorker gets no port: `cannotPair` says why, before anything is asked of it.
+const port = typeof window.SharedWorker === "function" ? (connectWorker() as unknown as { postMessage(m: unknown, transfer?: Transferable[]): void; onmessage: ((e: { data: unknown }) => void) | null }) : null;
 const waiting = new Map<string, (r: Reply) => void>();
 let n = 0;
-port.onmessage = ({ data }) => {
-  // Only replies: the `locked` and `unlocked` events the add port hears are not this page's.
-  const m = data as Reply & { kind?: string };
-  if (m.kind === "event" || !m.id) return;
-  waiting.get(m.id)?.(m);
-  waiting.delete(m.id);
-};
-port.postMessage({ hello: "add" });
+if (port) {
+  port.onmessage = ({ data }) => {
+    // Only replies: the `locked` and `unlocked` events the port hears are not this page's.
+    const m = data as Reply & { kind?: string };
+    if (m.kind === "event" || !m.id) return;
+    waiting.get(m.id)?.(m);
+    waiting.delete(m.id);
+  };
+  port.postMessage({ hello: "restore" });
+}
 
 function call<T>(op: string, fields: Record<string, unknown> = {}, transfer: Transferable[] = []): Promise<T> {
   const id = `r${++n}`;
   return new Promise<T>((resolve, reject) => {
+    if (!port) return reject(new Error("this browser has no SharedWorker"));
     waiting.set(id, (r) => (r.ok ? resolve(r.result as T) : reject(new Error(r.error?.message ?? "the keys refused it"))));
     port.postMessage({ ...fields, op, id }, transfer);
   });
@@ -74,6 +79,7 @@ const page = new RestorePage({
   hash: location.hash,
   restorePasskey,
   remember: (p) => remember({ userId: p.userId, fingerprint: null, account: p.account, approval: true, restore: true }, localStorage, BROWSER_KEY),
+  cannotPair: () => cannotPair({ SharedWorker: window.SharedWorker, PublicKeyCredential: window.PublicKeyCredential, credentials: navigator.credentials }),
   show,
 });
 

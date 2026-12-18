@@ -19,6 +19,7 @@
 
 import { LABEL, Store } from "../worker/store";
 import { APPROVAL_PRF_SALT, approvalSeedFromPrf } from "../approval/approval";
+import { NO_PRF_MESSAGE } from "./credential.ts";
 
 /** The PRF input, the same for every browser device (D6). */
 export const PRF_SALT = new TextEncoder().encode(LABEL);
@@ -34,9 +35,7 @@ export class PasskeyError extends Error {
   }
 }
 
-export const NO_PRF_MESSAGE =
-  "This passkey can't keep this browser's keys: it doesn't support the PRF extension, which is what seals them. " +
-  "Pair again with a passkey provider or security key that supports PRF.";
+export { NO_PRF_MESSAGE };
 
 function random(n: number): Uint8Array<ArrayBuffer> {
   return crypto.getRandomValues(new Uint8Array(n));

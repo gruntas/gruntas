@@ -24,7 +24,8 @@
 import type { CommandPost, ListEntry, SignedRequest, State } from "gruntas-wasm";
 import type { Status } from "gruntas-protocol";
 import { CODE, KEY_HASH, ROUTE } from "./gate.ts";
-import { BrowserRestore, deviceList, restoreReason, send } from "../restore/browser.ts";
+import { BrowserRestore, deviceList, PAIRING_ELSEWHERE, restoreReason, send } from "../restore/browser.ts";
+import { NO_PRF_MESSAGE } from "../passkey/credential.ts";
 
 /** A link's fragment, read: exact lengths and lowercase alphabets, or nothing (`add_link::Fragment`). */
 export interface Fragment {
@@ -220,6 +221,10 @@ function restoreRefusal(e: unknown): Refused {
       return new Refused(RESET, false);
     case "stale":
       return new Refused(STALE, false);
+    case "no-prf":
+      return new Refused(NO_PRF_MESSAGE, false);
+    case "pairing":
+      return new Refused(PAIRING_ELSEWHERE, false);
     case "failed":
       return new Refused(NOT_RESTORED, false);
   }
@@ -456,6 +461,7 @@ export class AddPage {
       restorePasskey: this.d.restorePasskey,
       prompted: () => this.d.show({ kind: "restoring" }),
       list: (userId) => this.list(userId),
+      keepSeed: true,
     }));
     try {
       const restored = await run.run();
@@ -463,8 +469,9 @@ export class AddPage {
       this.account = restored.account;
       this.approval = true;
       this.restoring = true;
-      this.d.remember?.({ userId: restored.userId, account: restored.account, restore: true });
+      // Held before anything else can throw, so a failure below (`failed`) wipes it.
       this.held = restored.seed;
+      this.d.remember?.({ userId: restored.userId, account: restored.account, restore: true });
     } catch (e) {
       this.busy = false;
       this.failed(restoreRefusal(e), NOT_RESTORED);

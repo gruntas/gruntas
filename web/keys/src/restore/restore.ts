@@ -19,7 +19,9 @@
 
 import type { Status } from "gruntas-protocol";
 import { fromFragment } from "../pair/pair.ts";
-import { BrowserRestore, deviceList, restoreReason, signer, RestoreError, type Call, type RestoreDeps } from "./browser.ts";
+import { NO_PRF_MESSAGE } from "../passkey/credential.ts";
+import { emailShaped } from "../assistant/person.ts";
+import { BrowserRestore, deviceList, PAIRING_ELSEWHERE, READ_MS, restoreReason, signer, RestoreError, type Call, type RestoreDeps } from "./browser.ts";
 
 /** What the page says. */
 export type View =
@@ -35,7 +37,7 @@ export type View =
   | { kind: "pair-instead"; why: string; pair: string | null }
   /** It didn't go through, and trying again may: the button again. */
   | { kind: "retry"; why: string }
-  /** The page itself didn't start (the worker didn't answer): said, and nothing offered. */
+  /** The page itself didn't start (the worker didn't answer, or this browser can't hold keys): said, and nothing offered. */
   | { kind: "failed"; why: string };
 
 /** A button arms this long after it shows (as /add's and the popup's do). */
@@ -47,6 +49,7 @@ export const RESET = "Your list of machines was started over since your passkey'
 export const STALE = "Your list of machines didn't match what your passkey's browser last saw, so nothing was restored. Try again.";
 export const PASSKEY = "The passkey didn't finish, so nothing was restored. Try again.";
 export const NOT_RESTORED = "This browser wasn't restored. Try again.";
+export { NO_PRF_MESSAGE, PAIRING_ELSEWHERE };
 
 /** What a view says: the message, the button's words when it shows, and the pairing link's when it shows. */
 export interface Copy {
@@ -83,7 +86,7 @@ export function pairLink(hash: string): string | null {
 }
 
 export interface Deps {
-  /** The worker's `add` port: `status`, the restore's three ops and `addSign`. */
+  /** The worker's `restore` port, which answers only `status`, the restore's three ops and `addSign`'s two reads. */
   call: Call;
   /** The registry's API origin. */
   api: string;
@@ -91,12 +94,16 @@ export interface Deps {
   hash: string;
   /** The one prompt (`passkey.ts`'s `restorePasskey`). */
   restorePasskey: RestoreDeps["restorePasskey"];
-  /** Keeps who this browser is now (`assistant/person.ts`), as /add does once restored. */
+  /** Keeps who this browser is now (`assistant/person.ts`), as /add does once restored. It may throw (storage blocked or full): the browser is restored all the same. */
   remember(p: { userId: string; account: string | null }): void;
+  /** Why this browser can't hold keys at all (`pair.ts`'s `cannotPair`), or null; checked before the button is offered, as /pair checks it. */
+  cannotPair?(): Promise<string | null>;
   /** Draws a view. */
   show(v: View): void;
   fetch?: typeof fetch;
   now?: () => number;
+  /** How long each registry read may take (`READ_MS`). */
+  readTimeoutMs?: number;
 }
 
 export class RestorePage {
@@ -123,6 +130,11 @@ export class RestorePage {
   /** The page opened: a paired browser is told so; an unpaired one is offered the button. */
   async open(): Promise<void> {
     this.d.show({ kind: "opening" });
+    const refusal = (await this.d.cannotPair?.()) ?? null;
+    if (refusal !== null) {
+      this.offered = false;
+      return this.d.show({ kind: "failed", why: refusal });
+    }
     const status = await this.d.call<Status>("status");
     if (status.paired) {
       this.offered = false;
@@ -152,31 +164,42 @@ export class RestorePage {
     if (!this.armed()) return;
     this.busy = true;
     const d = this.d;
+    const readMs = d.readTimeoutMs ?? READ_MS;
     const run = (this.run = new BrowserRestore({
       call: d.call,
       api: d.api,
       fetch: d.fetch,
       restorePasskey: d.restorePasskey,
       prompted: () => d.show({ kind: "restoring" }),
-      list: (userId) => deviceList(signer(d.call, d.api, d.fetch), userId, () => new RestoreError("failed")),
+      list: (userId) => deviceList(signer(d.call, d.api, d.fetch, readMs), userId, () => new RestoreError("failed")),
+      // This page approves nothing: the seed the prompt gave goes once the worker has its copy.
+      keepSeed: false,
+      readTimeoutMs: readMs,
     }));
+    let restored: Awaited<ReturnType<BrowserRestore["run"]>>;
     try {
-      const restored = await run.run();
-      // This page approves nothing: the seed the prompt gave goes now.
-      restored.seed.fill(0);
-      this.offered = false;
-      d.remember({ userId: restored.userId, account: restored.account });
-      d.show({ kind: "restored", account: restored.account });
+      restored = await run.run();
     } catch (e) {
       const reason = restoreReason(e);
-      if (reason === "no-blob" || reason === "removed" || reason === "reset") {
+      if (reason === "no-blob" || reason === "removed" || reason === "reset" || reason === "no-prf") {
         this.offered = false;
-        d.show({ kind: "pair-instead", why: reason === "no-blob" ? NO_BLOB : reason === "removed" ? REMOVED : RESET, pair: pairLink(d.hash) });
-      } else this.offer({ kind: "retry", why: reason === "passkey" ? PASSKEY : reason === "stale" ? STALE : NOT_RESTORED });
+        d.show({ kind: "pair-instead", why: reason === "no-blob" ? NO_BLOB : reason === "removed" ? REMOVED : reason === "reset" ? RESET : NO_PRF_MESSAGE, pair: pairLink(d.hash) });
+      } else this.offer({ kind: "retry", why: reason === "passkey" ? PASSKEY : reason === "stale" ? STALE : reason === "pairing" ? PAIRING_ELSEWHERE : NOT_RESTORED });
+      return;
     } finally {
       this.busy = false;
       if (this.run === run) this.run = null;
     }
+    // The worker kept the keys: restored, whether or not it can be remembered here.
+    this.offered = false;
+    // The account the worker read, kept and said only when it is an email's shape, as /pair keeps it.
+    const account = emailShaped(restored.account) ? restored.account : null;
+    try {
+      d.remember({ userId: restored.userId, account });
+    } catch {
+      // Storage blocked or full: the next visit asks the worker instead.
+    }
+    d.show({ kind: "restored", account });
   }
 
   /** The page went (`pagehide`): a restore opened and not yet finished is cancelled in the worker. */
