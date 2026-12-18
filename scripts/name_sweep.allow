@@ -12,6 +12,8 @@ krowk/[a-z-]+/v[0-9]+
 krowk mdns v1
 _krowk\._tcp
 (?i:x-krowk-)[A-Za-z-]+
+# The tests' filter on those headers' prefix itself, as sent on the wire.
+in web/keys/test/*.mjs :: (?i:x-krowk-)
 krowk_(sk|claim)_
 # The registry's share-link token, minted by the registry like krowk_sk_.
 krowk_share_
