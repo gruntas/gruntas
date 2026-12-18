@@ -828,8 +828,14 @@ mod tests {
 
     /// (btrfs) A worktree of this repository, from a clone of it: the
     /// first makes the template, the next are snapshots of it, each costing
-    /// under a second of CPU, and the fastest of them under a second from
-    /// start to end.
+    /// under a second of CPU and writing none of its files: every tracked
+    /// file is the template's own, its inode, mtime and ctime untouched,
+    /// where a checkout of the same commit (measured beside them) writes
+    /// every one. What a snapshot costs, not what a loaded machine makes it
+    /// wait: wall time is printed, not held to a budget, as a snapshot
+    /// commits a btrfs transaction that queues behind whatever writeback
+    /// other builds have left on the disk (seven seconds seen in a full
+    /// gate, tens of milliseconds alone).
     #[test]
     fn wt11_a_worktree_of_this_repository_takes_under_a_second() {
         let this = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -874,10 +880,11 @@ mod tests {
             };
             used(libc::RUSAGE_SELF) + used(libc::RUSAGE_CHILDREN)
         };
-        // A snapshot commits a btrfs transaction, which queues behind the
-        // writeback the file system has left over (the build's output, the
-        // earlier tests' files). Written back before the clock starts, so
-        // it times the snapshot, not the backlog it found.
+        // A snapshot commits a btrfs transaction, which first writes back
+        // what the file system has left over (the build's output, the
+        // checkout below), charged to the `btrfs` that commits it. Written
+        // back before the count starts, so it counts the snapshot, not the
+        // backlog it found.
         let written_back = || {
             #[cfg(target_os = "linux")]
             if let Ok(f) = std::fs::File::open(&base) {
@@ -900,24 +907,46 @@ mod tests {
             eprintln!("no snapshots here: not measured");
             return;
         }
-        let mut times = Vec::new();
+        // Each tracked file's inode, mtime and ctime under `dir`: the same
+        // as the template's only where the file is the template's, shared
+        // by the snapshot and not written again.
+        let files = git_ok(&main, &["ls-tree", "-r", "-z", "--name-only", &first.base]);
+        let tracked = |dir: &Path| {
+            use std::os::unix::fs::MetadataExt;
+            files
+                .split('\0')
+                .filter(|f| !f.is_empty())
+                .map(|f| {
+                    let m = dir.join(f).symlink_metadata().unwrap();
+                    (f.to_string(), (m.ino(), m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec()))
+                })
+                .collect::<BTreeMap<_, _>>()
+        };
+        // The files of `dir` that are not the template's own.
+        let written = |dir: &Path, template: &BTreeMap<String, (u64, i64, i64, i64, i64)>| {
+            let here = tracked(dir);
+            assert_eq!(here.keys().collect::<Vec<_>>(), template.keys().collect::<Vec<_>>());
+            here.iter().filter(|(f, s)| template[*f] != **s).count()
+        };
+        let template = tracked(&first.repo_dir().join(TEMPLATE_DIR));
+        assert!(template.len() > 100, "{} tracked files", template.len());
+        let second = std::time::Duration::from_secs(1);
         for i in 0..3 {
             let ((w, _h, how), took, used) = timed(&format!("s{}", i + 2));
             eprintln!("a snapshot worktree of this repository ({how:?}): {took:?}, {used:?} of CPU");
             assert!(matches!(how, Made::Snapshot { .. }));
             assert_eq!(git_ok(&w.path, &["status", "--porcelain"]), "");
-            times.push((took, used));
+            assert_eq!(written(&w.path, &template), 0, "a snapshot writes none of the template's files");
+            assert!(used < second, "{used:?} of CPU");
         }
-        // Each is a snapshot (asserted above) and costs under a second of
-        // CPU. From start to end, which also counts waiting on the disk,
-        // the fastest is under a second: a disk other builds keep busy
-        // (another checkout's, an agent's) holds up most snapshots by
-        // hundreds of milliseconds, which nextest's running this test alone
-        // can't prevent, while a fall back to copying the checkout takes
-        // many seconds every time.
-        let second = std::time::Duration::from_secs(1);
-        assert!(times.iter().all(|(_, used)| *used < second), "{times:?}");
-        assert!(times.iter().any(|(took, _)| *took < second), "{times:?}");
+        // The baseline: a plain checkout of the same commit writes every
+        // file, so the check above tells a snapshot from a checkout. Made
+        // last: a worktree more makes the next creation do more.
+        let plain = base.join("plain");
+        let (at, cpu_at) = (std::time::Instant::now(), cpu());
+        git_ok(&main, &["worktree", "add", "-q", "--detach", plain.to_str().unwrap(), &first.base]);
+        eprintln!("a plain checkout of this repository: {:?}, {:?} of CPU", at.elapsed(), cpu() - cpu_at);
+        assert_eq!(written(&plain, &template), template.len(), "a checkout writes every file");
         drop(first);
     }
 
