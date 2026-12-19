@@ -476,13 +476,29 @@ impl Routing {
     /// words fit none. With a focus, the focus takes it unless the words
     /// point at another session: one they fit wholly (rule 2), or one that
     /// shares two or more of them, and in either case more of them than
-    /// the focus does. Then rule 2 and the focus disagree, and it asks:
-    /// the focus and those sessions.
+    /// the focus does, or as many (two or more) when both fit wholly. Then rule 2 and the
+    /// focus disagree, and it asks: the focus and those sessions. A project
+    /// named other than the focus's (rule 3) beats the focus: the words
+    /// are read as with no focus, and `None` goes on to rule 3.
     fn by_lead(&self, req: &Request, cx: &Cx, rest: &str, act: Act) -> Option<Routed> {
         if req.answer(AskKind::Session).is_some() || req.not.is_some() {
             return Some(self.ask(req, cx.pool.clone(), act));
         }
-        let Some(f) = self.focused(req, cx) else {
+        let focus = self.focused(req, cx).filter(|f| {
+            let mut named = req
+                .project
+                .iter()
+                .map(String::as_str)
+                .chain(req.answer(AskKind::Project))
+                .map(str::to_string)
+                .chain(
+                    named_projects(&req.sentence, &cx.projects)
+                        .into_iter()
+                        .map(|n| n.0),
+                );
+            named.all(|p| p.trim().eq_ignore_ascii_case(&f.project))
+        });
+        let Some(f) = focus else {
             return match self.matching(rest, &cx.pool) {
                 Match::Some(m) => Some(self.pick(req, m, act)),
                 Match::None => None,
@@ -501,7 +517,10 @@ impl Routing {
             .filter(|h| h.session != f.session)
             .filter(|h| {
                 let s = score(h);
-                s > mine && (s == want.len() || s >= 2)
+                let whole = !want.is_empty() && s == want.len();
+                // A whole tie of two or more words is two matches (D7);
+                // one shared word ("continue to fix") leaves the focus.
+                (s > mine && (whole || s >= 2)) || (whole && s == mine && s >= 2)
             })
             .cloned()
             .collect();
@@ -841,7 +860,7 @@ fn verb_phrase(sentence: &str) -> Option<VerbPhrase> {
         // save a list's comma ("stop login, checkout and webhooks"): that
         // name reads on, and asks.
         if t.ends_with([',', ':', ';']) {
-            if t.ends_with(',') && lists_on(&rest[i + 1..]) {
+            if t.ends_with(',') && lists_on(&name.join(" "), &rest[i + 1..]) {
                 list = true;
                 continue;
             }
@@ -858,8 +877,10 @@ fn verb_phrase(sentence: &str) -> Option<VerbPhrase> {
 
 /// Whether the words after a name's comma go on with a list: `and` / `or`
 /// next, or one word then `and` / `or` or another comma ("login, checkout
-/// and webhooks", "pairing, login, checkout").
-fn lists_on(after: &[&str]) -> bool {
+/// and webhooks", "pairing, login, checkout"), or, after a `named` item
+/// that says something, one last word that does too ("login, checkout";
+/// "it, rebase" is an instruction).
+fn lists_on(named: &str, after: &[&str]) -> bool {
     let joins = |t: &str| matches!(norm(t).as_str(), "and" | "or");
     match after {
         [next, ..] if joins(next) => true,
@@ -867,7 +888,10 @@ fn lists_on(after: &[&str]) -> bool {
             !content_words(item).is_empty()
                 && (joins(then) || (item.ends_with(',') && content_words(then).len() == 1))
         }
-        [item] => item.ends_with(','),
+        [item] => {
+            item.ends_with(',')
+                || (!content_words(named).is_empty() && !content_words(item).is_empty())
+        }
         [] => false,
     }
 }

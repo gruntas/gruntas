@@ -1433,6 +1433,43 @@ fn thirty_sentences_route_with_0_wrong_acts() {
             Want::Asks(AskKind::Session),
         ),
         (
+            "stop login, checkout",
+            Chat,
+            None,
+            Box::new(none),
+            Want::Asks(AskKind::Session),
+        ),
+        // A leading end with a named project: rule 3 beats the focus.
+        (
+            "continue to add a refund button in docs",
+            Terminal,
+            Some(1),
+            Box::new(none),
+            Want::Asks(AskKind::NewOrReply),
+        ),
+        (
+            "continue to add a refund button",
+            Terminal,
+            Some(1),
+            Box::new(|q| q.project = Some("web".into())),
+            Want::Act(start("web", "Continue to add a refund button")),
+        ),
+        (
+            "continue to fix the login test in gruntas",
+            Terminal,
+            Some(1),
+            Box::new(none),
+            Want::Act(cont(1, Act::Message)),
+        ),
+        // A whole tie with the focus: two matches, a pick-one.
+        (
+            "ask about checkout totals",
+            Terminal,
+            Some(4),
+            Box::new(none),
+            Want::Asks(AskKind::Session),
+        ),
+        (
             "continue now",
             Terminal,
             Some(1),
@@ -1622,32 +1659,85 @@ fn the_sweep_names_route_by_d7() {
     }
     // A leading end or dash: no name, the instruction is the evidence.
     // Without a focus, or with the focus it fits, it acts there; with
-    // another focus, rule 2 and the focus disagree, and it asks.
+    // another focus, rule 2 and the focus disagree, and it asks. A project
+    // named (` in <project>` or the request's) other than the focus's
+    // beats the focus (rule 3): the words name a session only if they fit
+    // one wholly, else rule 3 places it (docs: id 7 waits, New or Reply;
+    // web, gruntas: nothing waits, new work), and a stop asks.
+    #[derive(Debug, PartialEq)]
+    enum Lead {
+        Cont(u32),
+        Asks(AskKind),
+        Start(String),
+        Other(String),
+    }
     let leads = [" to ", " about ", " if ", " whether ", " - "];
+    // (suffix, the request's project, the project named)
+    let projects: [(&str, Option<&str>, Option<&str>); 4] = [
+        ("", None, None),
+        (" in docs", None, Some("docs")),
+        (" in gruntas", None, Some("gruntas")),
+        ("", Some("web"), Some("web")),
+    ];
+    let project_of = |n: u32| match n {
+        1 => "gruntas",
+        3 => "cloud",
+        _ => unreachable!(),
+    };
     for entrance in [Entrance::Terminal, Entrance::Chat] {
         for focused in [None, Some(1), Some(3)] {
             for (verb, act) in verbs {
                 for (instruction, instructed) in instructions {
                     for lead in leads {
-                        let sentence = format!("{verb}{lead}{instruction}");
-                        let want = match focused {
-                            Some(n) if n != instructed => Want::Asks(AskKind::Session),
-                            _ => Want::Act(cont(instructed, act)),
-                        };
-                        let (r, _) = router();
-                        if let Some(n) = focused {
-                            focus(&r, n, entrance, None);
-                        }
-                        let got = match r.route(&req(&sentence, entrance)) {
-                            Routed::Ask(a) => Want::Asks(a.kind),
-                            Routed::Unplaced => Want::Unplaced,
-                            routed => Want::Act(routed),
-                        };
-                        cases += 1;
-                        if got != want {
-                            wrong.push(format!(
-                                "{entrance:?} focus {focused:?} {sentence:?}: want {want:?}, got {got:?}"
-                            ));
+                        for (suffix, given, named) in projects {
+                            let sentence = format!("{verb}{lead}{instruction}{suffix}");
+                            // The session the words fit wholly: the
+                            // project's word is a word of its sessions.
+                            let fits = match named {
+                                Some(p) if !suffix.is_empty() => {
+                                    Some(instructed).filter(|&n| project_of(n) == p)
+                                }
+                                _ => Some(instructed),
+                            };
+                            let focus_counts =
+                                focused.filter(|&f| named.is_none_or(|p| p == project_of(f)));
+                            let want = match (focus_counts, fits) {
+                                (Some(f), _) if f != instructed => Lead::Asks(AskKind::Session),
+                                (Some(f), _) => Lead::Cont(f),
+                                (None, Some(n)) => Lead::Cont(n),
+                                (None, None) if act == Act::Stop => Lead::Asks(AskKind::Session),
+                                (None, None) => match named {
+                                    Some("docs") => Lead::Asks(AskKind::NewOrReply),
+                                    Some(p) => Lead::Start(p.into()),
+                                    None => unreachable!(),
+                                },
+                            };
+                            let (r, _) = router();
+                            if let Some(n) = focused {
+                                focus(&r, n, entrance, None);
+                            }
+                            let q = with(&sentence, entrance, |q| {
+                                q.project = given.map(str::to_string)
+                            });
+                            let got = match r.route(&q) {
+                                Routed::Ask(a) => Lead::Asks(a.kind),
+                                Routed::Route(Route::Continue { session, act: a })
+                                    if a == act && session.len() == id(0).len() =>
+                                {
+                                    match (1..=15).find(|&n| id(n) == session) {
+                                        Some(n) => Lead::Cont(n),
+                                        None => Lead::Other(session),
+                                    }
+                                }
+                                Routed::Route(Route::Start { project, .. }) => Lead::Start(project),
+                                routed => Lead::Other(format!("{routed:?}")),
+                            };
+                            cases += 1;
+                            if got != want {
+                                wrong.push(format!(
+                                    "{entrance:?} focus {focused:?} project {given:?} {sentence:?}: want {want:?}, got {got:?}"
+                                ));
+                            }
                         }
                     }
                 }
