@@ -103,16 +103,18 @@ struct OptIns {
     repositories: Vec<OptedIn>,
 }
 
-/// The identity of `root`'s `.git` on this machine's disk: its device and
-/// inode. A clone made again, even at the same path, has another. None
-/// where there is no `.git`, or on a system with no inodes (nothing is
-/// opted in there).
+/// The identity of `root`'s `.git` on this machine's disk: its device,
+/// inode and, where the file system keeps it, its birth time. A clone made
+/// again, even at the same path, has another, even where an inode number
+/// is reused. None where there is no `.git`, or on a system with no inodes
+/// (nothing is opted in there).
 fn identity(root: &Path) -> Option<String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
         let m = std::fs::symlink_metadata(root.join(".git")).ok()?;
-        Some(format!("{}:{}", m.dev(), m.ino()))
+        let born = m.created().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or_else(String::new, |d| format!(":{}", d.as_nanos()));
+        Some(format!("{}:{}{born}", m.dev(), m.ino()))
     }
     #[cfg(not(unix))]
     {
@@ -134,6 +136,10 @@ impl ChatOptIns {
     }
 
     fn read(&self) -> Result<OptIns, String> {
+        // A file swapped for a link could be a repository's own.
+        if std::fs::symlink_metadata(&self.path).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(format!("{} is a link, so it opts nothing in", self.path.display()));
+        }
         match std::fs::read(&self.path) {
             Ok(raw) => serde_json::from_slice(&raw).map_err(|e| format!("{} is not valid JSON: {e}", self.path.display())),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(OptIns::default()),
@@ -141,12 +147,15 @@ impl ChatOptIns {
         }
     }
 
-    /// Whether the file lies inside `root`'s tree: then it is the
-    /// repository's, which a session in it could write, and it opts
-    /// nothing in.
+    /// Whether the file lies inside `root`'s tree, by its path as given or
+    /// as it resolves: then it is the repository's, which a session in it
+    /// could write, and it opts nothing in. A home that does not resolve is
+    /// read as inside.
     fn inside(&self, root: &Path) -> bool {
-        let dir = self.path.parent().map(|d| d.canonicalize().unwrap_or_else(|_| d.to_path_buf()));
-        dir.is_some_and(|d| d.starts_with(root))
+        let Some(dir) = self.path.parent() else { return true };
+        let Ok(canonical) = dir.canonicalize() else { return true };
+        let given = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
+        canonical.starts_with(root) || given.starts_with(root)
     }
 
     /// Whether `root`, a repository's root, takes sessions started from a
@@ -159,6 +168,11 @@ impl ChatOptIns {
             return false;
         }
         let (Ok(listed), Some(git)) = (self.read(), identity(&root)) else { return false };
+        // Kept inside any repository it lists, a session there could have
+        // written every entry: none counts.
+        if listed.repositories.iter().any(|r| self.inside(Path::new(&r.root))) {
+            return false;
+        }
         let key = root.display().to_string();
         listed.repositories.iter().any(|r| r.root == key && r.git == git)
     }
@@ -245,8 +259,11 @@ impl ChatStarts for Count {
     fn take(&self, cap: usize) -> Result<(), Refusal> {
         // The daemon asks from the threads it answers on: one count at a
         // time.
+        // And from other processes on this home (a CLI, a daemon being
+        // replaced), by a lock on the disk.
         static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _one = ONE.lock().unwrap_or_else(|p| p.into_inner());
+        let _disk = crate::usage::lock(&self.path.with_extension("lock")).map_err(|_| policy::uncounted())?;
         let mut d: Day = match std::fs::read(&self.path) {
             Ok(raw) => serde_json::from_slice(&raw).map_err(|_| policy::uncounted())?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Day::default(),
@@ -361,8 +378,23 @@ mod tests {
         assert!(ins.opt_out(&again).unwrap());
         assert!(!ins.opted_in(&again));
         assert!(!ins.opt_out(&again).unwrap());
-        // A file that does not read opts nothing in.
+        // A file swapped for a link opts nothing in.
         ins.opt_in(&again, at()).unwrap();
+        let real = home.join("elsewhere.json");
+        std::fs::rename(home.join(OPT_IN_FILE), &real).unwrap();
+        std::os::unix::fs::symlink(&real, home.join(OPT_IN_FILE)).unwrap();
+        assert!(!ins.opted_in(&again));
+        std::fs::remove_file(home.join(OPT_IN_FILE)).unwrap();
+        std::fs::rename(&real, home.join(OPT_IN_FILE)).unwrap();
+        assert!(ins.opted_in(&again));
+        // A home inside any repository it lists: none counts, the others
+        // included (a session there could have written them all).
+        let inner = again.join("nested-home");
+        std::fs::create_dir_all(&inner).unwrap();
+        let listed = OptIns { repositories: vec![OptedIn { root: again.display().to_string(), git: identity(&again).unwrap() }, OptedIn { root: clone.display().to_string(), git: identity(&clone).unwrap() }] };
+        std::fs::write(inner.join(OPT_IN_FILE), serde_json::to_vec(&listed).unwrap()).unwrap();
+        assert!(!ChatOptIns::new(&inner).opted_in(&clone));
+        // A file that does not read opts nothing in.
         std::fs::write(home.join(OPT_IN_FILE), "{").unwrap();
         assert!(!ins.opted_in(&again));
         let _ = std::fs::remove_dir_all(&b);

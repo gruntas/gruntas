@@ -103,9 +103,16 @@ pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     } else {
         None
     };
-    store.trust(&root).map_err(|e| fail("cannot_trust", e))?;
+    // The opt-in first: one that fails leaves the repository as it was,
+    // never trusted by a command that errored.
     if let Some(at) = at {
         chats.opt_in(&root, at).map_err(|e| fail("cannot_trust", e))?;
+    }
+    if let Err(e) = store.trust(&root) {
+        if at.is_some() {
+            let _ = chats.opt_out(&root);
+        }
+        return Err(fail("cannot_trust", e));
     }
     if ctx.format != Format::Human {
         let mut data = json!({ "directory": shown, "trusted": true });

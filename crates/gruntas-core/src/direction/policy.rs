@@ -29,6 +29,13 @@
 //! with an OS sandbox. It needs no opt-in and is not counted: the session
 //! is already running, started by someone who was not a chat.
 //!
+//! **What `Allow(Profile::Chat)` obliges.** The policy judges the machine,
+//! not the process: for a start or a turn it answers `Allow(Profile::Chat)`,
+//! the start path (U03) runs that start or turn inside the OS sandbox,
+//! under the chat profile, or refuses it (`no_sandbox`). A session running
+//! unsandboxed (started at a terminal with no `--sandbox`) takes a chat
+//! turn only once it is confined, never as it is.
+//!
 //! **No nested start.** A start whose origin is a session this machine
 //! holds as chat-started (`chat_started`) is refused, wherever it came
 //! from (layer 2 of `hooks::StartPolicy`). An origin session it does not
@@ -112,7 +119,8 @@ impl Policy<'_> {
     /// start.
     fn chat(&self, ask: &PolicyAsk) -> Result<bool, Refusal> {
         let derived = Request { origin: ask.origin.clone(), ..Request::new("", ask.entrance.or_narrowest()) }.started_by();
-        let mut chat = derived == StartedBy::Chat || matches!(ask.entrance.or_narrowest(), Entrance::Chat | Entrance::Assistant);
+        // A chat origin is a chat's, whatever entrance it came with.
+        let mut chat = derived == StartedBy::Chat || matches!(ask.entrance.or_narrowest(), Entrance::Chat | Entrance::Assistant) || matches!(ask.origin, Some(Origin::Chat { .. } | Origin::Unknown));
         // For a start, `started_by` is the asker's; for a turn, the
         // session's, which says nothing of who sent the message.
         if ask.turn == Turn::Start {
@@ -277,6 +285,9 @@ mod tests {
         // believed over its entrance.
         assert_eq!(p.may(&ask(Turn::Start, Entrance::Chat, StartedBy::Terminal, None, None)), PolicyAnswer::Allow(Profile::Chat));
         assert_eq!(p.may(&ask(Turn::Start, Entrance::Unknown, StartedBy::Unknown, None, None)), PolicyAnswer::Allow(Profile::Chat));
+        // A chat origin behind the terminal's entrance is still a chat's.
+        let chat = Some(Origin::Chat { chat: "telegram".into(), message: 7 });
+        assert_eq!(p.may(&ask(Turn::Start, Entrance::Terminal, StartedBy::Terminal, chat, None)), PolicyAnswer::Allow(Profile::Chat));
     }
 
 }
