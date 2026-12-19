@@ -17,8 +17,8 @@
 //!
 //! Anything else is asked about. The layer only adds: a deny rule, an ask
 //! rule, a fenced directory (`.git`, `.claude`, gruntas's home), plan mode
-//! and a line gruntas cannot follow come before it, as they come before
-//! an allow rule.
+//! and a line outside the permissions grammar (`rules::grammar`) come
+//! before it, as they come before an allow rule.
 //!
 //! **The profiles.** `Safe` is the layer with the person's own allow rules
 //! (gruntas's config, Claude Code's user settings, grants they remembered),
