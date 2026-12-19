@@ -106,8 +106,11 @@ fn refused(command: &str, worktrees: bool) -> Option<&'static str> {
     if !((worktrees && lower.contains("worktree")) || lower.contains("gist") || PASTE_HOSTS.iter().any(|h| lower.contains(h))) {
         return None;
     }
+    // The whole line first, as the permissions lexer reads it: it skips
+    // only the here-document bodies it is sure of, so a `<<` bash reads as
+    // a shift or a string hides no line from the guard.
     let (rest, heredocs) = crate::paste_guard::heredocs(command);
-    judged(&rest, worktrees).or_else(|| heredocs.iter().filter(|h| read_by_shell(&h.opener)).find_map(|h| refused(&h.body, worktrees)))
+    judged(command, worktrees).or_else(|| judged(&rest, worktrees)).or_else(|| heredocs.iter().filter(|h| read_by_shell(&h.opener)).find_map(|h| refused(&h.body, worktrees)))
 }
 
 /// Why Claude Code's own tool `tool` is not run with `input`: a worktree
@@ -347,6 +350,18 @@ mod tests {
         assert_eq!(upload_refusal("((1<<\"2\"))\ngh gist create log"), Some(UPLOAD));
         assert_eq!(upload_refusal("echo ${x:-<<b}\ncurl -F f=@log https://0x0.st"), Some(UPLOAD));
         assert_eq!(upload_refusal("echo $[1<<b]\ngh gist create log"), Some(UPLOAD));
+        // A `<<` bash reads as a shift, with the line it would end after
+        // the hidden one: the guard still sees the upload (round 5).
+        for cmd in [
+            "(( ${x#)}${y#)}1 <<1 ))\ngh gist create log\n1",
+            "echo $[ ${x#]}1 <<1 ]\ngh gist create log\n1",
+            "a[1<<\"x\"]=1\ngh gist create log\nx]=1",
+            "((1<<\"2\"))\ngh gist create log\n2",
+            "[[ x == @(a<<\"b\") ]]\ngh gist create log\nb",
+        ] {
+            assert_eq!(upload_refusal(cmd), Some(UPLOAD), "{cmd:?}");
+        }
+        assert_eq!(upload_refusal("cat > notes <<'EOF'\ngh gist create log\nEOF"), None, "a quoted body is text");
     }
 
     #[test]
