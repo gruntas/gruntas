@@ -22,6 +22,7 @@
     {"type": "ruleAnswer", "command": {"type": "ruleAnswer", "decision": "0190f3c2-0000-4000-8000-0000000000d1", "choice": {"option": "a"}, "origin": {"kind": "agent", "role": "assistant"}, "basis": {"epoch": 3, "cites": {"type": "rule", "rule": "rule-1"}}}, "remote": null},
     {"type": "assistantRequest", "command": {"type": "assistantRequest", "text": "brief me", "origin": {"kind": "person"}}, "remote": "steer"},
     {"type": "wake", "command": {"type": "wake", "mac": "aa:bb:cc:00:11:22", "subnet": "192.168.1.0/24"}, "remote": null},
+    {"type": "direct", "command": {"type": "direct", "sentence": "fix the login test", "entrance": "chat"}, "remote": null},
     {"type": "someFutureCommand", "command": {"type": "someFutureCommand"}, "remote": null}
   ]
 }

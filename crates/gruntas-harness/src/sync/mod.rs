@@ -17,6 +17,7 @@ pub mod chat;
 pub mod commands;
 pub mod designated;
 pub mod direct;
+pub mod direction;
 pub mod exec;
 pub mod fetchable;
 pub mod feed;
