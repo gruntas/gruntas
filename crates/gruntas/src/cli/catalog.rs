@@ -817,7 +817,9 @@ pub fn catalog(version: &str) -> Catalog {
     #[cfg(all(feature = "harness", unix))]
     if let Some(sessions) = c.commands.iter_mut().find(|c| c.name == "sessions") {
         sessions.subcommands.extend(vintage_commands());
-        sessions.subcommands.extend(machine_commands());
+        // What a person does to a session (start, stop, message, follow,
+        // take) leads its help, before reading and keeping them (Direction).
+        sessions.subcommands.splice(0..0, machine_commands());
     }
     for cmd in &mut c.commands {
         cmd.hidden = ALL_ONLY.contains(&cmd.name.as_str());
