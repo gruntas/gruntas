@@ -23,6 +23,8 @@
 //!   with a fake in [`fake`]: the held-session record and its store,
 //!   routing, naming, starting, the start policy, the question hold, the
 //!   PR and outcomes, and the action itself.
+//! - [`routing`]: D5's rules and D7's naming (U02): [`routing::Routing`],
+//!   the `Router` and `Namer` the action is handed.
 //! - [`pi_gate`]: the pi gate's handshake (U04 the gate, U07 the engine).
 //! - [`policy`]: the start policy (U08, D13), over this machine's settings.
 //! - The announcement field that says a machine routes chats is
@@ -71,6 +73,7 @@ pub mod fake;
 pub mod hooks;
 pub mod pi_gate;
 pub mod policy;
+pub mod routing;
 pub mod words;
 
 pub use failure::{Failure, Fix, Refusal};
