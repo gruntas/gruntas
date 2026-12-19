@@ -86,7 +86,7 @@ export class Gate {
   private next = 0
   private buffered = ''
   private readonly waiting = new Map<string, (a: Answer | undefined) => void>()
-  private readonly judged = new WeakMap<object, Promise<string | undefined>>()
+  private readonly judged = new WeakMap<object, Map<string, Promise<string | undefined>>>()
 
   /** A gate on `line`, proving itself with `nonce`; no line or nonce is a gate that refuses every call. */
   private readonly nonce: string | undefined
@@ -170,12 +170,17 @@ export class Gate {
       return Promise.resolve(NOT_PLAIN)
     }
     // Keyed by the input object itself, which both handlers of a twice
-    // loaded extension see: never a later call that only looks the same.
+    // loaded extension see, and the tool's name: never a later call that
+    // only looks the same, nor another tool handed the same input.
     const key = typeof input === 'object' && input !== null ? input : undefined
-    const again = key && this.judged.get(key)
+    const byTool = key && (this.judged.get(key) ?? new Map<string, Promise<string | undefined>>())
+    const again = byTool && byTool.get(tool)
     if (again) return again
     const verdict = this.ask(line, signal)
-    if (key) this.judged.set(key, verdict)
+    if (key && byTool) {
+      byTool.set(tool, verdict)
+      this.judged.set(key, byTool)
+    }
     return verdict
   }
 
@@ -269,9 +274,18 @@ export function installGate(on: On, gate: Held): void {
     // pi runs the call it holds, by its own name and input: an event whose
     // name or input another extension turned into a getter can't be
     // judged as it will run.
+    // Each is held to what is judged: a later handler that assigns the
+    // event a new input throws, as one changing the input does.
     for (const k of ['toolName', 'input']) {
       const d = e && Object.getOwnPropertyDescriptor(e, k)
       if (!d || !('value' in d)) return { block: true, reason: NOT_PLAIN }
+      if (d.writable || d.configurable) {
+        try {
+          Object.defineProperty(e, k, { value: d.value, writable: false, configurable: false })
+        } catch {
+          return { block: true, reason: NOT_PLAIN }
+        }
+      }
     }
     let signal: AbortSignal | undefined
     try {

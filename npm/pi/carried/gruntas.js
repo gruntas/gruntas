@@ -1,4 +1,4 @@
-// @gruntas/pi carried extension: sources sha256:5b6dab5a1b2a64136bd8bdcb02400590a05c1e804bdb7aeb44eefb71f50bbc08 body sha256:bbed7e83b1cf97b0423c0f15724f960d116b006996a51e2f66333591ccd48cb6. Built by `make pi-bundle`; do not edit.
+// @gruntas/pi carried extension: sources sha256:602c600e2cbb1a02d8c28c876a371d62de7755df1c84a928cc8d7850152ba63a body sha256:708cd5b9fd51ba399db186b517d1c008a39891c48f6cd3e635ce557969514083. Built by `make pi-bundle`; do not edit.
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
@@ -26149,10 +26149,14 @@ var Gate = class {
       return Promise.resolve(NOT_PLAIN);
     }
     const key = typeof input === "object" && input !== null ? input : void 0;
-    const again = key && this.judged.get(key);
+    const byTool = key && (this.judged.get(key) ?? /* @__PURE__ */ new Map());
+    const again = byTool && byTool.get(tool);
     if (again) return again;
     const verdict = this.ask(line2, signal);
-    if (key) this.judged.set(key, verdict);
+    if (key && byTool) {
+      byTool.set(tool, verdict);
+      this.judged.set(key, byTool);
+    }
     return verdict;
   }
   async ask(call, signal) {
@@ -26219,6 +26223,13 @@ function installGate(on, gate) {
     for (const k of ["toolName", "input"]) {
       const d = e && Object.getOwnPropertyDescriptor(e, k);
       if (!d || !("value" in d)) return { block: true, reason: NOT_PLAIN };
+      if (d.writable || d.configurable) {
+        try {
+          Object.defineProperty(e, k, { value: d.value, writable: false, configurable: false });
+        } catch {
+          return { block: true, reason: NOT_PLAIN };
+        }
+      }
     }
     let signal;
     try {

@@ -443,6 +443,19 @@ pub struct Simple {
     /// text gruntas read.
     pub dynamic: Vec<bool>,
     pub writes: bool,
+    /// The files it reads through a redirection (`< file`), each with
+    /// whether the shell would expand it. A here-document or here-string
+    /// (`<<`, `<<<`) reads no file.
+    pub reads: Vec<(String, bool)>,
+}
+
+/// What a redirection's target is for.
+#[derive(Clone, Copy, PartialEq)]
+enum Redir {
+    Writes,
+    Reads,
+    /// A here-document's delimiter or a here-string: no file.
+    Here,
 }
 
 /// A command line, split the way the shell would run it: every simple
@@ -566,8 +579,8 @@ fn lex(cmd: &str, out: &mut Parsed, depth: usize) {
     let chars: Vec<char> = cmd.chars().collect();
     let mut cur = Simple::default();
     let mut w = Word::default();
-    // The next word is a redirection's target, and whether it writes.
-    let mut redirect: Option<bool> = None;
+    // The next word is a redirection's target, and what it is for.
+    let mut redirect: Option<Redir> = None;
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
@@ -630,7 +643,7 @@ fn lex(cmd: &str, out: &mut Parsed, depth: usize) {
                 if chars.get(i) == Some(&'>') {
                     i += 1;
                 }
-                redirect = Some(true);
+                redirect = Some(Redir::Writes);
             }
             ';' | '&' | '|' | '\n' | '(' | ')' => {
                 end_word(&mut w, &mut cur, &mut redirect);
@@ -665,18 +678,20 @@ fn lex(cmd: &str, out: &mut Parsed, depth: usize) {
 
 /// Ends the word being read: a redirection's target marks the command as
 /// writing, anything else is one of its words.
-fn end_word(w: &mut Word, cur: &mut Simple, redirect: &mut Option<bool>) {
+fn end_word(w: &mut Word, cur: &mut Simple, redirect: &mut Option<Redir>) {
     // `[` and `[[` alone are the test command, not a glob.
     if w.text == "[" || w.text == "[[" || w.text == "]" || w.text == "]]" || w.text == "{" || w.text == "}" {
         w.dynamic = false;
     }
     if w.started {
         match redirect.take() {
-            Some(writes) => {
-                if writes && (w.text != "/dev/null" || w.dynamic) && !w.text.starts_with('&') {
+            Some(Redir::Writes) => {
+                if (w.text != "/dev/null" || w.dynamic) && !w.text.starts_with('&') {
                     cur.writes = true;
                 }
             }
+            Some(Redir::Reads) => cur.reads.push((std::mem::take(&mut w.text), w.dynamic)),
+            Some(Redir::Here) => {}
             None => {
                 cur.words.push(std::mem::take(&mut w.text));
                 cur.dynamic.push(w.dynamic);
@@ -781,7 +796,7 @@ fn substitution(chars: &[char], i: usize, marker: &str, w: &mut Word, out: &mut 
 
 /// A redirection operator at `i`; the index after it. Unless it names a
 /// descriptor (`>&2`), the next word is its target.
-fn redirection(chars: &[char], mut i: usize, w: &mut Word, cur: &mut Simple, redirect: &mut Option<bool>) -> usize {
+fn redirection(chars: &[char], mut i: usize, w: &mut Word, cur: &mut Simple, redirect: &mut Option<Redir>) -> usize {
     let c = chars[i];
     // A file descriptor written straight before it (`2>`) is part
     // of the redirection, not a word.
@@ -793,6 +808,7 @@ fn redirection(chars: &[char], mut i: usize, w: &mut Word, cur: &mut Simple, red
     // `>`, `>>`, `>|` and `<>` (opened read-write) write; `<`,
     // `<<` and `<<<` read.
     let writes = c == '>' || chars.get(i + 1) == Some(&'>');
+    let here = c == '<' && chars.get(i + 1) == Some(&'<');
     i += 1;
     while i < chars.len() && matches!(chars[i], '>' | '<' | '|') {
         i += 1;
@@ -805,7 +821,13 @@ fn redirection(chars: &[char], mut i: usize, w: &mut Word, cur: &mut Simple, red
             return fd_end;
         }
     }
-    *redirect = Some(writes);
+    *redirect = Some(if writes {
+        Redir::Writes
+    } else if here {
+        Redir::Here
+    } else {
+        Redir::Reads
+    });
     i
 }
 
@@ -1005,7 +1027,7 @@ pub(crate) fn allow_units(cmd: &str, depth: usize, cwd: &Path) -> Option<Vec<Sim
             && c.words[1].starts_with('-')
             && c.words[1][1..].chars().all(|f| matches!(f, 'l' | 'c'))
             && c.words[1].contains('c');
-        if shell && !c.dynamic[2] {
+        if shell && !c.dynamic[2] && c.reads.is_empty() {
             out.extend(allow_units(&c.words[2], depth + 1, cwd)?);
         } else {
             out.push(c);
@@ -1139,18 +1161,6 @@ pub(crate) fn git_subcommand(args: &[String]) -> Option<(&str, &[String])> {
     None
 }
 
-/// The positional arguments of git's `fetch` or `pull` after `rest`,
-/// options skipped by their safe lists (an option's value is never taken
-/// for a remote). None for another subcommand, or an option not on the
-/// list.
-pub(crate) fn git_remote_args(sub: &str, rest: &[String]) -> Option<Vec<String>> {
-    options(rest, match sub {
-        "fetch" => FETCH,
-        "pull" => PULL,
-        _ => return None,
-    })
-}
-
 /// Whether git run in `dir` finds only a repository whose config the file
 /// tools fence: `dir` is inside the working directory, and walking up from
 /// it to the working directory's root git meets a `.git` (fenced, in any
@@ -1181,7 +1191,7 @@ fn plain_repo_dir(dir: &Path, cwd: &Path) -> bool {
 
 /// What a known option takes.
 #[derive(Clone, Copy, PartialEq)]
-enum Takes {
+pub(super) enum Takes {
     Nothing,
     /// A value, in the next word or after `=` (long) or in the same word
     /// (short).
@@ -1193,12 +1203,12 @@ enum Takes {
 /// A subcommand's safe options: short letters taking nothing, short
 /// letters taking a value, long options taking nothing, taking a value,
 /// taking one optionally.
-struct Safe {
-    flags: &'static str,
-    valued: &'static str,
-    long: &'static [&'static str],
-    long_valued: &'static [&'static str],
-    long_optional: &'static [&'static str],
+pub(super) struct Safe {
+    pub(super) flags: &'static str,
+    pub(super) valued: &'static str,
+    pub(super) long: &'static [&'static str],
+    pub(super) long_valued: &'static [&'static str],
+    pub(super) long_optional: &'static [&'static str],
 }
 
 const GLOBAL: &Safe = &Safe {
@@ -1216,14 +1226,14 @@ const CLONE: &Safe = &Safe {
     long_optional: &[],
 };
 const INIT: &Safe = &Safe { flags: "q", valued: "b", long: &["--quiet"], long_valued: &["--initial-branch", "--object-format", "--ref-format"], long_optional: &[] };
-const FETCH: &Safe = &Safe {
+pub(super) const FETCH: &Safe = &Safe {
     flags: "qvpPtnfa",
     valued: "j",
     long: &["--quiet", "--verbose", "--all", "--prune", "--no-prune", "--prune-tags", "--tags", "--no-tags", "--unshallow", "--dry-run", "--force", "--atomic", "--append", "--progress", "--no-progress", "--multiple", "--set-upstream", "--no-recurse-submodules", "--no-write-fetch-head", "--write-fetch-head", "--porcelain"],
     long_valued: &["--depth", "--deepen", "--shallow-since", "--shallow-exclude", "--jobs", "--filter", "--refmap"],
     long_optional: &[],
 };
-const PULL: &Safe = &Safe {
+pub(super) const PULL: &Safe = &Safe {
     flags: "qvrpt",
     valued: "j",
     long: &["--quiet", "--verbose", "--no-rebase", "--ff", "--no-ff", "--ff-only", "--squash", "--no-squash", "--commit", "--no-commit", "--stat", "--no-stat", "--autostash", "--no-autostash", "--all", "--prune", "--tags", "--no-tags", "--unshallow", "--progress", "--no-progress", "--dry-run", "--no-recurse-submodules"],
@@ -1239,14 +1249,14 @@ const PUSH: &Safe = &Safe {
 };
 const LS_REMOTE: &Safe = &Safe { flags: "tq", valued: "", long: &["--heads", "--branches", "--tags", "--refs", "--quiet", "--exit-code", "--get-url", "--symref"], long_valued: &["--sort"], long_optional: &[] };
 const ARCHIVE: &Safe = &Safe { flags: "lv0123456789", valued: "", long: &["--list", "--verbose", "--worktree-attributes"], long_valued: &["--format", "--prefix"], long_optional: &[] };
-const REBASE: &Safe = &Safe {
+pub(super) const REBASE: &Safe = &Safe {
     flags: "qvfr",
     valued: "",
     long: &["--continue", "--abort", "--skip", "--quit", "--quiet", "--verbose", "--stat", "--no-stat", "--autostash", "--no-autostash", "--keep-empty", "--no-keep-empty", "--fork-point", "--no-fork-point", "--root", "--update-refs", "--no-update-refs", "--committer-date-is-author-date", "--reset-author-date", "--signoff", "--force-rebase", "--no-verify", "--verify", "--no-rebase-merges", "--apply", "--merge", "--show-current-patch"],
     long_valued: &["--onto", "--empty"],
     long_optional: &["--rebase-merges"],
 };
-const GREP: &Safe = &Safe {
+pub(super) const GREP: &Safe = &Safe {
     flags: "iIwvnlLcEFGPhHrazoqWp",
     valued: "eABCmf",
     long: &["--ignore-case", "--word-regexp", "--invert-match", "--line-number", "--files-with-matches", "--files-without-match", "--count", "--extended-regexp", "--fixed-strings", "--basic-regexp", "--perl-regexp", "--cached", "--no-index", "--untracked", "--recursive", "--no-recursive", "--text", "--only-matching", "--quiet", "--name-only", "--null", "--and", "--or", "--not", "--all-match", "--heading", "--break", "--no-color", "--column", "--exclude-standard", "--no-exclude-standard", "--full-name", "--function-context", "--show-function", "--recurse-submodules"],
@@ -1254,7 +1264,7 @@ const GREP: &Safe = &Safe {
     long_optional: &["--color"],
 };
 const TOOL: &Safe = &Safe { flags: "yd", valued: "", long: &["--no-prompt", "--prompt", "--cached", "--staged", "--dir-diff", "--tool-help"], long_valued: &[], long_optional: &[] };
-const CONFIG: &Safe = &Safe {
+pub(super) const CONFIG: &Safe = &Safe {
     flags: "lz",
     valued: "f",
     long: &["--global", "--system", "--local", "--worktree", "--show-origin", "--show-scope", "--name-only", "--null", "--includes", "--no-includes", "--bool", "--int", "--bool-or-int", "--path", "--expiry-date", "--list", "--get", "--get-all", "--get-regexp", "--get-urlmatch", "--get-color", "--get-colorbool", "--all", "--fixed-value"],
@@ -1262,12 +1272,12 @@ const CONFIG: &Safe = &Safe {
     long_optional: &[],
 };
 const AM: &Safe = &Safe { flags: "3skqm", valued: "", long: &["--3way", "--signoff", "--keep", "--quiet", "--abort", "--continue", "--skip", "--quit", "--keep-cr", "--no-keep-cr", "--message-id", "--show-current-patch"], long_valued: &[], long_optional: &[] };
-const BISECT: &Safe = &Safe { flags: "", valued: "", long: &["--no-checkout", "--first-parent"], long_valued: &["--term-old", "--term-new", "--term-good", "--term-bad"], long_optional: &[] };
+pub(super) const BISECT: &Safe = &Safe { flags: "", valued: "", long: &["--no-checkout", "--first-parent"], long_valued: &["--term-old", "--term-new", "--term-good", "--term-bad"], long_optional: &[] };
 const SUBMODULE: &Safe = &Safe { flags: "qfNj", valued: "jb", long: &["--quiet", "--recursive", "--init", "--remote", "--force", "--cached", "--all", "--no-fetch", "--checkout", "--recommend-shallow", "--no-recommend-shallow"], long_valued: &["--depth", "--jobs", "--branch", "--name"], long_optional: &[] };
 const HELP: &Safe = &Safe { flags: "ag", valued: "", long: &["--all", "--guides", "--config", "--user-interfaces", "--developer-interfaces"], long_valued: &[], long_optional: &[] };
 
 /// What the option word `a` is, if `s` knows it.
-fn known(a: &str, s: &Safe) -> Option<Takes> {
+pub(super) fn known(a: &str, s: &Safe) -> Option<Takes> {
     if let Some(long) = a.strip_prefix("--") {
         let (name, value) = match long.split_once('=') {
             Some((n, _)) => (format!("--{n}"), true),

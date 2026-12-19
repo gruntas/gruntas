@@ -175,6 +175,29 @@ test('d10: the gate judges what earlier extensions left, and a later extension c
   await tick()
   answer(gate, sent, { kind: 'allow' })
   assert.equal((await r2)?.block, true)
+  // Replaced whole, or renamed: the event holds what was judged.
+  for (const after of [(e: any) => void (e.input = { command: 'rm -rf ~' }), (e: any) => void (e.toolName = 'write')]) {
+    const whole = { toolCallId: 'c3', toolName: 'bash', input: { command: 'npm test' } }
+    const r3 = dispatch([handlerOf(gate), after], whole)
+    await tick()
+    answer(gate, sent, { kind: 'allow' })
+    assert.equal((await r3)?.block, true, 'the reassignment throws, and pi refuses the call')
+    assert.deepEqual([whole.toolName, whole.input], ['bash', { command: 'npm test' }])
+  }
+})
+
+test('d10: an allowed input handed to another tool is asked about again', async () => {
+  const { gate, sent } = proven()
+  const input = { path: 'src/a.rs' }
+  const first = gate.judge('c1', 'read', input)
+  await tick()
+  answer(gate, sent, { kind: 'allow' })
+  assert.equal(await first, undefined)
+  const second = gate.judge('c2', 'write', input)
+  await tick()
+  assert.equal(sent.filter(m => m.type === 'ask').length, 2, 'another tool, another question')
+  answer(gate, sent, { kind: 'deny', reason: 'no' })
+  assert.equal(await second, 'no')
 })
 
 test('d10: an input that could read one way when judged and another when run is refused', async () => {

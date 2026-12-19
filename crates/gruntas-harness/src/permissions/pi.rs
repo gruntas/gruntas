@@ -25,11 +25,15 @@ pub fn judge(gate: &Gate, ask: &CallAsk) -> Verdict {
 /// pi's call of `tool` with `input`, in `cwd`.
 pub fn call_of(tool: &str, input: &Value, cwd: &Path, home: Option<&Path>) -> Call {
     let field = |k: &str| input.get(k).and_then(Value::as_str);
+    // A field there but not a string, or one a tool needs missing, is an
+    // input gruntas can't say what it reaches: `Other`, so asked about.
+    let odd = |k: &str| input.get(k).is_some_and(|v| !v.is_string());
     let path = field("path").map(|p| resolve(p, cwd, home));
     let access = match tool {
-        "bash" => Access::Bash(field("command").unwrap_or_default().to_string()),
-        "read" => Access::Read(path.into_iter().collect()),
-        "write" | "edit" => Access::Edit(path.into_iter().collect()),
+        "bash" | "read" | "write" | "edit" | "grep" | "find" | "ls" if !input.is_object() || ["path", "command", "pattern", "glob"].iter().any(|k| odd(k)) => Access::Other,
+        "bash" => field("command").map_or(Access::Other, |c| Access::Bash(c.to_string())),
+        "read" => path.map_or(Access::Other, |p| Access::Read(vec![p])),
+        "write" | "edit" => path.map_or(Access::Other, |p| Access::Edit(vec![p])),
         "grep" | "find" | "ls" => {
             let base = path.unwrap_or_else(|| cwd.to_path_buf());
             let glob = field(if tool == "find" { "pattern" } else { "glob" }).filter(|g| climbs(g)).map(|g| fixed(&resolve(g, &base, home)));
@@ -57,6 +61,8 @@ fn resolve(p: &str, cwd: &Path, home: Option<&Path>) -> PathBuf {
     let p = match (p, home) {
         ("~", Some(h)) => h.to_path_buf(),
         (p, Some(h)) if p.starts_with("~/") => h.join(&p[2..]),
+        // pi expands `~` to a home gruntas doesn't know: somewhere outside.
+        (p, None) if p == "~" || p.starts_with("~/") => PathBuf::from("/"),
         (p, _) => PathBuf::from(p.strip_prefix("file://").unwrap_or(p)),
     };
     let joined = if p.is_absolute() { p } else { cwd.join(p) };

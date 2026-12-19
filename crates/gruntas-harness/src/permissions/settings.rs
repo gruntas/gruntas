@@ -37,6 +37,7 @@ use super::rules::{self, Kind, Rule};
 use crate::permissions::hooks::{self, Hooks};
 use crate::protocol::PermissionMode;
 use serde_json::Value;
+use sha2::Digest as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -131,6 +132,14 @@ pub struct Loaded {
     /// The repository's own settings files, as their rules name their
     /// `source`: whose allow rules are its allow profile (`profile`).
     pub repo_sources: Vec<String>,
+    /// Every file the repository's settings could be in, as `load` read
+    /// it: a digest of its bytes, or None when it was not there
+    /// (`profile::Pin`).
+    pub repo_digests: Vec<(String, Option<String>)>,
+    /// The directories and hooks the repository's files added (only when
+    /// it is trusted), which a profile without them takes back out.
+    pub repo_dirs: Vec<PathBuf>,
+    pub user_hooks: Hooks,
 }
 
 /// One settings file's worth, before it is believed or not.
@@ -228,7 +237,13 @@ fn resolve_dir(d: &str, base: &Path, home: Option<&Path>) -> PathBuf {
 /// Reads a settings file, if there is one. A file that is there and cannot
 /// be read or parsed is an error, never an empty file.
 fn read_file(path: &Path, root: &Path, base: &Path, home: Option<&Path>) -> Result<Option<File>, String> {
-    let Some(v) = read_json(path)? else { return Ok(None) };
+    let Some(v) = read_json(path, None)? else { return Ok(None) };
+    read_object(&v, &path.display().to_string(), root, base, home).map(Some)
+}
+
+/// `read_file` for a repository's file, its digest noted in `digests`.
+fn read_repo_file(path: &Path, root: &Path, base: &Path, home: Option<&Path>, digests: &mut Vec<(String, Option<String>)>) -> Result<Option<File>, String> {
+    let Some(v) = read_json(path, Some(digests))? else { return Ok(None) };
     read_object(&v, &path.display().to_string(), root, base, home).map(Some)
 }
 
@@ -273,8 +288,19 @@ pub(crate) fn read_plain(path: &Path, max: u64, follow: bool) -> std::io::Result
 /// A settings file's JSON, if there is one: `read_file`'s first half. Read
 /// as `read_plain` reads, since `widens` reads a repository's before the
 /// trust question: a FIFO there is an error naming it, never a hang.
-fn read_json(path: &Path) -> Result<Option<Value>, String> {
-    let raw = match read_plain(path, MAX_SETTINGS, true) {
+/// With `digests`, the digest of the bytes read (None: not there) is
+/// noted, the very bytes believed: never a second read a swap could race.
+fn read_json(path: &Path, digests: Option<&mut Vec<(String, Option<String>)>>) -> Result<Option<Value>, String> {
+    let read = read_plain(path, MAX_SETTINGS, true);
+    if let Some(d) = digests {
+        let digest = match &read {
+            Ok(raw) => Some(sha2::Sha256::digest(raw).iter().map(|b| format!("{b:02x}")).collect()),
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => None,
+            Err(e) => Some(format!("unread: {e}")),
+        };
+        d.push((path.display().to_string(), digest));
+    }
+    let raw = match read {
         Ok(r) => r,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) if e.kind() == std::io::ErrorKind::NotADirectory => return Ok(None),
@@ -333,8 +359,9 @@ pub fn load(cfg: &Config, cwd: &Path) -> Result<Loaded, String> {
     let mut project: Vec<File> = Vec::new();
     let mut worktrees = None;
     let mut rollover = None;
+    let mut digests = Vec::new();
     let own = root.join(".gruntas/config.json");
-    if let Some(v) = read_json(&own)? {
+    if let Some(v) = read_json(&own, Some(&mut digests))? {
         let source = own.display().to_string();
         if let Some(w) = v.get("worktrees") {
             worktrees = Some(crate::instances::WorktreesConfig::parse(w).map_err(|e| format!("{source}: {e}"))?);
@@ -347,7 +374,7 @@ pub fn load(cfg: &Config, cwd: &Path) -> Result<Loaded, String> {
     }
     for dir in chain(&root, cwd) {
         for name in ["settings.json", "settings.local.json"] {
-            if let Some(f) = read_file(&dir.join(".claude").join(name), &root, &dir, home)? {
+            if let Some(f) = read_repo_file(&dir.join(".claude").join(name), &root, &dir, home, &mut digests)? {
                 project.push(f);
             }
         }
@@ -382,6 +409,8 @@ pub fn load(cfg: &Config, cwd: &Path) -> Result<Loaded, String> {
         out.hooks.extend(f.hooks);
     }
     out.repo_sources = project.iter().map(|f| f.source.clone()).collect();
+    out.repo_digests = digests;
+    out.user_hooks = out.hooks.clone();
     for f in project {
         let widens = f.rules.iter().any(|(k, _)| *k == Kind::Allow) || !f.dirs.is_empty() || f.default_mode.is_some() || !f.hooks.is_empty();
         out.widens |= widens;
@@ -391,6 +420,7 @@ pub fn load(cfg: &Config, cwd: &Path) -> Result<Loaded, String> {
             let (mode, notice) = f.mode(home, &config);
             said(mode.filter(|m| !m.asks_nothing()), notice);
             out.rules.extend(f.rules);
+            out.repo_dirs.extend(f.dirs.iter().cloned());
             out.dirs.extend(f.dirs);
             out.default_mode = mode.filter(|m| !m.asks_nothing()).or(out.default_mode);
             out.hooks.extend(f.hooks);
