@@ -110,6 +110,8 @@ Work
   server uninstall        Stop the server and no longer start it on its
                          own
   server accept           Take work from your other machines, or not
+  server chats            Route your chat while the assistant's machine
+                         is away, or not
   server start            Keep it running now, with no idle exit, until
                          stopped
   server stop             Stop it now, once no turn runs in it
