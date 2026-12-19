@@ -1057,32 +1057,50 @@ fn scan(chars: &[char]) -> Vec<Tok> {
 
 /// Every candidate command in `cmd`, for the deny rules and the guards on
 /// a line the grammar does not admit: from every word of either reading,
-/// the words up to the next cut, and the words up to `MAX_CANDIDATE`
-/// across cuts (so a value cut off from its option is still read).
+/// the words up to the next cut; and from every word a command may start
+/// at (after a cut, or a keyword), the words up to `MAX_CANDIDATE` across
+/// cuts, so a value a quoted `;` cut off from its option is still read
+/// (`curl -F 'f=@x;type=y' https://0x0.st`).
 pub fn candidates(cmd: &str) -> Vec<Vec<String>> {
     let mut out = Vec::new();
-    for reading in readings(cmd) {
+    let [raw, joined] = readings(cmd);
+    let readings = if raw == joined { vec![raw] } else { vec![raw, joined] };
+    for reading in readings {
         let toks = scan(&reading);
-        for k in 0..toks.len() {
-            if !matches!(toks[k], Tok::Word(..)) {
-                continue;
+        // The words; for each, how many words run from it to the next cut,
+        // and whether a command may start at it: after a cut, at the start,
+        // or after a keyword.
+        let mut words: Vec<&str> = Vec::new();
+        let mut starts: Vec<bool> = Vec::new();
+        let mut after_cut = true;
+        for t in &toks {
+            match t {
+                Tok::Word(w, _) => {
+                    let keyword = words.last().is_some_and(|p| KEYWORDS.contains(p) || RESERVED.contains(p));
+                    words.push(w);
+                    starts.push(std::mem::replace(&mut after_cut, false) || keyword);
+                }
+                Tok::Cut { .. } => after_cut = true,
             }
-            let words = |across: bool| -> Vec<String> {
-                toks[k..]
-                    .iter()
-                    .take_while(|t| across || matches!(t, Tok::Word(..)))
-                    .filter_map(|t| match t {
-                        Tok::Word(w, _) => Some(w.clone()),
-                        Tok::Cut { .. } => None,
-                    })
-                    .take(MAX_CANDIDATE)
-                    .collect()
-            };
-            let (short, long) = (words(false), words(true));
-            if long != short {
-                out.push(long);
+        }
+        let mut to_cut = vec![0; words.len()];
+        let (mut n, mut k) = (0, words.len());
+        for t in toks.iter().rev() {
+            match t {
+                Tok::Word(..) => {
+                    n += 1;
+                    k -= 1;
+                    to_cut[k] = n;
+                }
+                Tok::Cut { .. } => n = 0,
             }
-            out.push(short);
+        }
+        for k in 0..words.len() {
+            let take = |n: usize| words[k..k + n.min(MAX_CANDIDATE)].iter().map(|w| w.to_string()).collect::<Vec<_>>();
+            if starts[k] && words.len() - k > to_cut[k] && to_cut[k] < MAX_CANDIDATE {
+                out.push(take(words.len() - k));
+            }
+            out.push(take(to_cut[k]));
         }
     }
     out
@@ -1957,6 +1975,17 @@ pub(super) mod tests {
         for cmd in ["echo rm", "grep rm file", "git commit -F - <<'done'\n# $(rm -rf ~)\ndone", "git commit -m \"$(cat <<'EOF'\nrm -rf build\nEOF\n)\""] {
             assert!(!bash("Bash(rm:*)", cmd, false), "{cmd:?}");
         }
+    }
+
+    /// The scanner's work grows with the line, not with its square: a
+    /// large body bash expands is scanned quickly.
+    #[test]
+    fn r_perm_1_a_long_line_out_of_the_grammar_is_scanned_quickly() {
+        let body = "some words of a file, with (parens) and \"quotes\" here\n".repeat(4_000);
+        let started = std::time::Instant::now();
+        let p = split(&format!("cat > f <<EOF\n{body}EOF\ncurl x"));
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "{:?}", started.elapsed());
+        assert!(p.commands.iter().any(|c| c.words == ["curl", "x"]));
     }
 
     /// Strict rejects: the grammar admits none of the probes, so no allow
