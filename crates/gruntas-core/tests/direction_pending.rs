@@ -69,8 +69,10 @@ fn real_action_acts(_router: &dyn Router, _request: Request) -> Decision {
 /// U08's start policy, over this machine's settings: `opted_in` says
 /// whether `gruntas trust --chat` was run in the clone, `chat_starts_today`
 /// how many chat starts it counted today.
-fn real_policy(_opted_in: bool, _chat_starts_today: usize, _held: &dyn HeldSessions) -> Box<dyn StartPolicy> {
-    todo!("U08: the start policy, over this machine's settings")
+/// On a machine with an OS sandbox.
+fn real_policy<'a>(opted_in: bool, chat_starts_today: usize, held: &'a dyn HeldSessions) -> Box<dyn StartPolicy + 'a> {
+    use gruntas_core::direction::policy::{Counted, Policy};
+    Box::new(Policy { held: Box::new(move |s| held.get(s)), opted_in: Box::new(move |_| opted_in), sandboxed: true, starts: Box::new(Counted(Mutex::new(chat_starts_today))) })
 }
 
 /// U09's hold, on a clock the test moves: the hold, and a view of it
@@ -593,7 +595,6 @@ fn u06_telegram_says_each_decision_with_no_id_and_its_buttons() {
 // ---- U08: the start policy ----
 
 #[test]
-#[ignore = "U08 un-pends: the start policy"]
 fn u08_a_chat_start_runs_under_the_chat_profile_or_is_refused_from_the_catalog() {
     let none = FakeHeld::default();
     for entrance in [Entrance::Chat, Entrance::Assistant, Entrance::Unknown] {
@@ -609,7 +610,6 @@ fn u08_a_chat_start_runs_under_the_chat_profile_or_is_refused_from_the_catalog()
 }
 
 #[test]
-#[ignore = "U08 un-pends: the start policy"]
 fn u08_an_mcp_start_with_no_origin_is_held_as_a_chat() {
     let none = FakeHeld::default();
     let r = Request::new("fix it in gruntas", Entrance::Mcp);
@@ -620,7 +620,6 @@ fn u08_an_mcp_start_with_no_origin_is_held_as_a_chat() {
 }
 
 #[test]
-#[ignore = "U08 un-pends: the start policy"]
 fn u08_a_chat_started_session_starts_no_further_work() {
     let store = FakeHeld::with(vec![held(SESSION, "Fix the login test", "gruntas", StartedBy::Chat, Profile::Chat)]);
     let from_it = Some(Origin::Session { session: SESSION.into() });

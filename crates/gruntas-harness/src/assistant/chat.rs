@@ -24,6 +24,7 @@ use crate::engine::BoxFuture;
 use gruntas_client::assistant::basis::{Basis, Cites};
 use gruntas_client::assistant::Step;
 use gruntas_client::chat::Label;
+use gruntas_client::direction::{Action, Decision, Entrance, Intent, Origin, Request};
 use gruntas_client::host_command::{HostAnswer, HostCommand, PlanStepRequest, RuleAnswerRequest};
 use gruntas_client::lists::{clean, Choice};
 use gruntas_client::remote::Remote;
@@ -220,7 +221,7 @@ impl Tools for Gated<'_> {
                     self.full("A transcript")?;
                     (self.read)(session, s("page"))
                 }
-                tool::MESSAGE | tool::INTERRUPT | tool::DECIDE | tool::SHOW => self.acts.call(name, arguments),
+                tool::MESSAGE | tool::INTERRUPT | tool::DECIDE | tool::SHOW | tool::START => self.acts.call(name, arguments),
                 other => self.inner.call(other, arguments).await,
             }
         })
@@ -290,6 +291,9 @@ pub struct Acts<'a> {
     /// The ids a tool listed to this run, two or more matching the words:
     /// the only ids it names a target by (D9).
     offered: std::sync::Mutex<Vec<String>>,
+    /// The daemon's one action (Direction D1), for `assistant_start`: none
+    /// until one is installed (`sync::direction::installed`).
+    action: Option<&'a dyn Action>,
 }
 
 /// Whether a `bad_command` refusal is a machine before this build's: one
@@ -319,7 +323,44 @@ fn named(want: &[String], have: &str) -> bool {
 
 impl<'a> Acts<'a> {
     pub fn new(message: i64, epoch: u64, sessions: Vec<Known>, decisions: Vec<OpenDecision>, names: Vec<(String, String)>, ask: &'a Ask<'a>) -> Acts<'a> {
-        Acts { message, epoch, sessions, decisions, names, ask, offered: std::sync::Mutex::default() }
+        Acts { message, epoch, sessions, decisions, names, ask, offered: std::sync::Mutex::default(), action: None }
+    }
+
+    /// With the daemon's action, which `assistant_start` hands its starts.
+    pub fn with_action(self, action: Option<&'a dyn Action>) -> Acts<'a> {
+        Acts { action, ..self }
+    }
+
+    /// `assistant_start` (Direction R-DIR-15): the person's words handed to
+    /// the one action as new work from the assistant's entrance, for this
+    /// chat message. So the start is a chat's (`Request::started_by`), held
+    /// to D13's limits by the start policy of the machine that runs it:
+    /// the opt-in, the sandbox, the day's cap and the chat profile. Says
+    /// what the action answered, never an id (D19).
+    fn start(&self, sentence: &str, project: Option<&str>) -> Result<Value, String> {
+        let mut request = Request::new(sentence, Entrance::Assistant);
+        request.origin = Some(Origin::Chat { chat: gruntas_client::chat::VIA.into(), message: self.message });
+        request.intent = Some(Intent::New);
+        request.project = project.map(String::from);
+        if let Some(why) = request.unfit() {
+            return Err(format!("Nothing was started: {why}"));
+        }
+        let Some(action) = self.action else { return Err("This machine doesn't start work from a sentence yet, so nothing was started. On it, run gruntas upgrade".into()) };
+        match action.direct(request) {
+            Decision::Started(s) => {
+                let mut said = json!({ "started": clean(&s.title), "project": clean(&s.project), "chatMessage": self.message });
+                if let Some(n) = &s.notice {
+                    said["notice"] = json!(clean(&n.line));
+                }
+                Ok(said)
+            }
+            Decision::Asked(a) => {
+                let choices: Vec<String> = a.choices.iter().map(|c| clean(&c.label)).collect();
+                Ok(json!({ "asked": clean(&a.question), "choices": choices, "note": "Nothing was started yet: ask the person this, in their words. When they name a project, start again with it.", "chatMessage": self.message }))
+            }
+            Decision::Refused(r) => Err(format!("Nothing was started: {}. {}: {}", clean(&r.line), clean(&r.fix.label), clean(&r.fix.command))),
+            other => Err(format!("Nothing was started: the action answered {}", other.kind())),
+        }
     }
 
     /// The one of `all` that `words` names: every one of its words starts
@@ -388,6 +429,10 @@ impl<'a> Acts<'a> {
         let s = |k: &str| arguments.get(k).and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty());
         let origin = crate::sync::plans::origin();
         match name {
+            tool::START => {
+                let Some(sentence) = s("sentence") else { return Err(format!("{} takes sentence, and project when the person named one", tool::START)) };
+                self.start(sentence, s("project"))
+            }
             tool::MESSAGE => {
                 let (Some(words), Some(text)) = (s("session"), s("text")) else { return Err(format!("{} takes session and text", tool::MESSAGE)) };
                 let k = self.session(words)?;
@@ -573,6 +618,72 @@ mod tests {
         *answer.lock().unwrap() = Ok(HostAnswer::refused("bad_command", "a rule answers with an option, a to f"));
         let e = acts.call(tool::INTERRUPT, &json!({ "session": "db" })).unwrap_err();
         assert!(!e.contains("upgrade") && e.contains("a to f"), "{e}");
+    }
+
+    /// An action standing in for U11's: it asks the real start policy as
+    /// the start path does (`Starter`, with `from_here` for a request from
+    /// this machine) and answers started or its refusal.
+    struct Policed<'a> {
+        policy: gruntas_client::direction::policy::Policy<'a>,
+        asked: Mutex<Vec<Request>>,
+    }
+
+    impl Action for Policed<'_> {
+        fn direct(&self, request: Request) -> Decision {
+            use gruntas_client::direction::hooks::{PolicyAnswer, PolicyAsk, StartPolicy, Turn};
+            self.asked.lock().unwrap().push(request.clone());
+            let project = request.project.clone().unwrap_or_else(|| "gruntas".into());
+            let ask = PolicyAsk { turn: Turn::Start, project: project.clone(), entrance: request.entrance.or_narrowest(), started_by: request.started_by(), harness: gruntas_client::direction::Harness::Claude, session: None, origin: request.origin.clone(), from_here: !request.remote };
+            match self.policy.may(&ask) {
+                PolicyAnswer::Allow(profile) => {
+                    assert_eq!(profile, gruntas_client::direction::Profile::Chat, "the assistant's start is a chat's");
+                    let title = gruntas_client::direction::words::title(&request.sentence, None);
+                    Decision::Started(gruntas_client::direction::SessionRef { title, project, ..gruntas_client::direction::fake::session_ref() })
+                }
+                PolicyAnswer::Refuse(r) => Decision::Refused(r),
+            }
+        }
+    }
+
+    /// R-DIR-15: the assistant's start tool hands the person's words to
+    /// the one action as a chat's new work, for this chat message, and its
+    /// starts obey D13's limits: the opt-in, the sandbox and the day's cap.
+    /// It names no id, and with no action installed it starts nothing.
+    #[test]
+    fn r_dir_15_the_start_tool_starts_a_chat_s_work_under_its_limits() {
+        use gruntas_client::direction::failure;
+        use gruntas_client::direction::policy::{self, Counted, Policy};
+        let none = |_: &str, _: &HostCommand| Err(("none".to_string(), "no machine".to_string()));
+        let policed = |opted_in: bool, sandboxed: bool| Policed { policy: Policy { held: Box::new(|_| None), opted_in: Box::new(move |_| opted_in), sandboxed, starts: Box::new(Counted::default()) }, asked: Mutex::default() };
+        let start = json!({ "sentence": "fix the login test in gruntas", "project": "gruntas" });
+        // Dark until an action is installed.
+        let e = Acts::new(42, 1, Vec::new(), Vec::new(), Vec::new(), &none).call(tool::START, &start).unwrap_err();
+        assert!(e.contains("nothing was started") && e.contains("gruntas upgrade"), "{e}");
+        let action = policed(true, true);
+        let acts = Acts::new(42, 1, Vec::new(), Vec::new(), Vec::new(), &none).with_action(Some(&action));
+        for _ in 0..failure::CHAT_STARTS_A_DAY {
+            let said = acts.call(tool::START, &start).unwrap();
+            assert_eq!((said["started"].as_str(), said["project"].as_str(), said["chatMessage"].as_i64()), (Some("Fix the login test in gruntas"), Some("gruntas"), Some(42)));
+            assert!(!said.to_string().contains(gruntas_client::direction::fake::SESSION), "no id");
+        }
+        let r = action.asked.lock().unwrap()[0].clone();
+        assert_eq!((r.entrance, r.started_by(), &r.intent, &r.origin), (Entrance::Assistant, gruntas_client::direction::StartedBy::Chat, &Some(Intent::New), &Some(Origin::Chat { chat: "telegram".into(), message: 42 })));
+        assert!(!r.remote, "this machine's own entrance");
+        // The 21st of the day.
+        let e = acts.call(tool::START, &start).unwrap_err();
+        assert!(e.contains("You started 20 sessions from a chat today") && e.contains("gruntas sessions new"), "{e}");
+        // Not opted in; no sandbox (a Mac).
+        let action = policed(false, true);
+        let e = Acts::new(42, 1, Vec::new(), Vec::new(), Vec::new(), &none).with_action(Some(&action)).call(tool::START, &start).unwrap_err();
+        assert!(e.contains(failure::OPT_IN_COMMAND), "{e}");
+        let action = policed(true, false);
+        let e = Acts::new(42, 1, Vec::new(), Vec::new(), Vec::new(), &none).with_action(Some(&action)).call(tool::START, &start).unwrap_err();
+        assert!(e.contains(&policy::no_sandbox().line), "{e}");
+        // No sentence: nothing asked of the action.
+        let acts = Acts::new(42, 1, Vec::new(), Vec::new(), Vec::new(), &none).with_action(Some(&action));
+        assert!(acts.call(tool::START, &json!({ "project": "gruntas" })).unwrap_err().contains("takes sentence"));
+        assert!(acts.call(tool::START, &json!({ "sentence": "fix it", "project": "gru\nntas" })).unwrap_err().starts_with("Nothing was started"));
+        assert_eq!(action.asked.lock().unwrap().len(), 1, "only the one with no sandbox reached it");
     }
 
     #[tokio::test]
