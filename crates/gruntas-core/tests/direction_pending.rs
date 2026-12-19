@@ -6,11 +6,13 @@
 //! test beside its code if it likes. The assertions are the contract; a
 //! unit that needs one changed says so in its PR.
 //!
-//! The acceptance script (T3a–c, T4a–c, T-undo) is U11's:
-//! crates/gruntas/tests/direction_acceptance.rs.
+//! The acceptance script (T3a–c, T4a–c, T-undo) is U11's, and runs:
+//! crates/gruntas/tests/direction_acceptance.rs. What stays ignored here
+//! waits on a unit still in flight (U04, U05, U06, U09), named in each
+//! reason.
 
 use gruntas_core::direction::failure::{self, Failure};
-use gruntas_core::direction::fake::{self, FakeCheck, FakeHeld, FakeOutcomes, FakePolicy, FakePrOpener, FakeRouter, OTHER, SESSION};
+use gruntas_core::direction::fake::{self, FakeCheck, FakeHeld, FakeOutcomes, FakePrOpener, FakeRouter, OTHER, SESSION};
 use gruntas_core::direction::hooks::*;
 use gruntas_core::direction::routing::{Project, Routing};
 use gruntas_core::direction::pi_gate::{self, CallAsk, GateAnswer, PermissionCheck, Verdict};
