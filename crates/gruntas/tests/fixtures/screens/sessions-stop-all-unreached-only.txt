@@ -1,0 +1,5 @@
+$ gruntas sessions stop --all --yes
+✓ Stopped no session gruntas started
++ 2 of yours left running
+Could not reach studio-mac-mini, build-box-in-the-office and 4 more
+What runs there is not known to be stopped

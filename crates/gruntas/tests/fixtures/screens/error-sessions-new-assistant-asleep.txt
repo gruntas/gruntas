@@ -1,0 +1,5 @@
+$ gruntas sessions new 'fix the login test assistant_asleep'
+✗ studio is asleep, and the assistant runs there
+
+→ Wake it:
+    gruntas machines wake 'studio'

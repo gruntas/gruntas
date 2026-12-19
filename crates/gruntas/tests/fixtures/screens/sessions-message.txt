@@ -1,0 +1,2 @@
+$ gruntas sessions message login 'use the fake clock'
+✓ Sent to "Fix the login test" in gruntas

@@ -68,6 +68,7 @@ fn full_request() -> Request {
         origin: Some(Origin::Chat { chat: "telegram".into(), message: 4242 }),
         intent: Some(Intent::Message { to: "the login one".into() }),
         needs: vec!["not".into(), "intent".into()],
+        sent_at_ms: Some(1_790_000_000_000),
         attendance: Some(gruntas_core::protocol::Attendance::Unattended),
         remote: false,
         sent_from: None,

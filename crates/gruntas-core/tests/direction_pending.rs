@@ -97,22 +97,6 @@ fn real_gate_tool_env(_env: &[(&str, &str)]) -> Vec<(String, String)> {
     todo!("U04: the pi gate")
 }
 
-/// U05's terminal entrance: the screen it prints for a decision.
-fn real_terminal_screen(_d: &Decision) -> String {
-    todo!("U05: the terminal entrance")
-}
-
-/// U05's terminal entrance: the request `gruntas sessions new` sends for
-/// its arguments.
-fn real_terminal_request(_args: &[&str]) -> Request {
-    todo!("U05: the terminal entrance")
-}
-
-/// U05's MCP tool: its result for a decision, as the agent reads it.
-fn real_mcp_result(_d: &Decision) -> serde_json::Value {
-    todo!("U05: the MCP entrance")
-}
-
 /// U06's Telegram adapter: the message it sends for a decision, and its
 /// buttons' labels.
 fn real_telegram(_d: &Decision) -> (String, Vec<String>) {
@@ -410,42 +394,9 @@ fn u04_no_tool_inherits_the_nonce_or_the_socket() {
 // the gate proves itself loaded) are un-pended beside the engine:
 // crates/gruntas-harness/tests/pi_engine.rs.
 
-// ---- U05 and U06: the entrances, against the fake action ----
-
-#[test]
-#[ignore = "U05 un-pends: the terminal and MCP entrances"]
-fn u05_the_terminal_says_each_decision_with_no_id_and_names_the_machine_after() {
-    for d in [fake::started(), fake::queued(), fake::sent(), fake::stopped(), fake::stopped_all(), fake::asked(), fake::confirm(), fake::pick_session(), fake::refused(Failure::AtCap)] {
-        let screen = real_terminal_screen(&d);
-        assert!(!screen.contains(SESSION) && !screen.contains(OTHER), "D19: no ids: {screen}");
-    }
-    assert!(real_terminal_screen(&fake::started()).lines().last().unwrap().contains("studio"), "D19: the after-line names the machine");
-    assert!(real_terminal_screen(&fake::stopped_all()).contains("+ 2 of yours left running"), "D11");
-    let r = real_mcp_result(&fake::asked());
-    assert!(r.to_string().contains("Where?"));
-}
-
-#[test]
-#[ignore = "U05 un-pends: the terminal entrance"]
-fn u05_flags_answer_every_question() {
-    let r = real_terminal_request(&["new", "fix it", "--project", "gruntas", "--yes"]);
-    assert_eq!(r.answer(AskKind::Project), Some("gruntas"));
-    assert_eq!(r.answer(AskKind::ConfirmStart), Some(choice::YES));
-    assert_eq!(r.entrance, Entrance::Terminal);
-    let r = real_terminal_request(&["stop", "--all", "--yes"]);
-    assert_eq!((r.intent.clone(), r.answer(AskKind::ConfirmStopAll)), (Some(Intent::StopAll), Some(choice::YES)));
-}
-
-#[test]
-#[ignore = "U05 un-pends: the terminal entrance"]
-fn u05_each_command_says_its_intent() {
-    assert_eq!(real_terminal_request(&["new", "stop the login flicker"]).intent, Some(Intent::New));
-    let stop = real_terminal_request(&["stop"]);
-    assert_eq!((stop.intent.clone(), stop.sentence.as_str()), (Some(Intent::Stop), ""), "the focus");
-    assert_eq!(real_terminal_request(&["stop", "the", "checkout", "one"]).sentence, "the checkout one");
-    let msg = real_terminal_request(&["message", "checkout", "use cents"]);
-    assert_eq!((msg.intent.clone(), msg.sentence.as_str()), (Some(Intent::Message { to: "checkout".into() }), "use cents"));
-}
+// ---- U06: the Telegram entrance, against the fake action ----
+// (U05's, the terminal and MCP entrances, live beside their code:
+// crates/gruntas/src/cli/direct.rs and src/mcp/start.rs.)
 
 #[test]
 #[ignore = "U06 un-pends: the Telegram entrance"]
