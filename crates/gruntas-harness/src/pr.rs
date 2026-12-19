@@ -13,14 +13,17 @@
 //! - open a second PR for a branch that has one open (a reply to Done
 //!   continued the session, D14): the new commits are pushed, and that PR
 //!   is the answer. Only a PR from this repository whose head is the commit
-//!   just pushed is that PR, never a fork's of the same branch name;
+//!   just pushed, or one before it (GitHub moves a PR's head after the
+//!   push, not with it), is that PR, never a fork's of the same branch name;
 //! - let `gh` find a repository itself: it runs from an empty directory of
 //!   gruntas's, always with `--repo`, and not at all when `origin` is not a
 //!   GitHub repository's address.
 //!
-//! git runs through `gruntas_api::git`: no hooks (the directory's or
-//! config's), fsmonitor or signing, nor `ext::` transports or submodules
-//! recursed into on push. The rest of the repository's config still applies
+//! git runs through `gruntas_api::git`: no hooks from the hooks directory
+//! or `core.hooksPath`, no fsmonitor or signing. The push adds
+//! `--no-verify`, which is what keeps a hook config names (`hook.<name>.*`,
+//! git 2.54 and later) from running on it, and no `ext::` transport or
+//! submodule recursed into. The rest of the repository's config still applies
 //! to the push (`core.sshCommand`, `credential.helper`, `url.*.insteadOf`):
 //! on a chat start the sandbox (D13) fences the repository's config from
 //! the session. Neither git nor `gh` may prompt: the daemon has nobody to
@@ -89,6 +92,8 @@ impl GhPrOpener {
             c.env("GIT_CEILING_DIRECTORIES", up);
         }
         for k in [
+            "GH_HOST",
+            "GH_REPO",
             "GIT_DIR",
             "GIT_WORK_TREE",
             "GIT_COMMON_DIR",
@@ -111,9 +116,10 @@ impl GhPrOpener {
     }
 
     /// The link of the PR open from `branch` in this repository whose head
-    /// is `oid`, the commit just pushed: not a fork's PR of the same branch
-    /// name, nor one whose head is someone else's commit.
-    fn existing(&self, target: &Target<'_>, oid: &str) -> Option<String> {
+    /// is `oid`, the commit just pushed in `dir`, or one before it: not a
+    /// fork's PR of the same branch name, nor one whose head is a commit
+    /// this branch never had.
+    fn existing(&self, target: &Target<'_>, dir: &Path, oid: &str) -> Option<String> {
         let o = self
             .gh(&[
                 "pr",
@@ -124,11 +130,13 @@ impl GhPrOpener {
                 target.branch,
                 "--state",
                 "open",
+                "--limit",
+                "100",
                 "--json",
                 "url,isCrossRepository,headRefOid",
             ])
             .filter(|o| o.status.success())?;
-        ours(&o.stdout, oid)
+        ours(&o.stdout, |head| had(dir, head, oid))
     }
 
     fn create(&self, target: &Target<'_>) -> Option<String> {
@@ -150,14 +158,21 @@ struct Listed {
     head_ref_oid: String,
 }
 
-/// The link of the first PR in `json` from this repository whose head is
-/// `oid`.
-fn ours(json: &[u8], oid: &str) -> Option<String> {
+/// The link of the first PR in `json` from this repository whose head
+/// `ours_head` takes.
+fn ours(json: &[u8], ours_head: impl Fn(&str) -> bool) -> Option<String> {
     let listed: Vec<Listed> = serde_json::from_slice(json).ok()?;
     listed
         .into_iter()
-        .find(|p| !p.is_cross_repository && p.head_ref_oid == oid)
+        .find(|p| !p.is_cross_repository && ours_head(&p.head_ref_oid))
         .and_then(|p| link(p.url.as_bytes()))
+}
+
+/// Whether `head` is `oid`, or a commit before it, by `dir`'s own objects:
+/// a PR's head GitHub has not yet moved to the commit pushed.
+fn had(dir: &Path, head: &str, oid: &str) -> bool {
+    let hex = head.len() >= 40 && head.chars().all(|c| c.is_ascii_hexdigit());
+    hex && (head == oid || git_ok(dir, &["merge-base", "--is-ancestor", head, oid]))
 }
 
 impl PrOpener for GhPrOpener {
@@ -208,10 +223,15 @@ impl PrOpener for GhPrOpener {
                 command: target.command(),
             };
         }
-        if let Some(url) = self.existing(&target, &oid) {
+        if let Some(url) = self.existing(&target, dir, &oid) {
             return Pr::Opened { url };
         }
-        match self.create(&target) {
+        // A create that failed may have lost to a PR GitHub had not listed
+        // yet: one more look before saying it did not open.
+        match self
+            .create(&target)
+            .or_else(|| self.existing(&target, dir, &oid))
+        {
             Some(url) => Pr::Opened { url },
             None => Pr::Failed(not_opened(&title)),
         }
@@ -252,13 +272,14 @@ impl<'a> Target<'a> {
     }
 }
 
-/// The repository `origin` names: its `gh` `--repo` and host, read from
+/// The repository `origin` names: its `gh` `--repo` (`host/owner/repo`,
+/// so no `GH_HOST` moves it) and host, read from
 /// `remote.origin.url` as written, and its default branch.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct OriginRepo {
     /// `remote.origin.url`, what is pushed to.
     url: Option<String>,
-    /// `owner/repo` on github.com, else `host/owner/repo`.
+    /// `host/owner/repo`.
     repo: Option<String>,
     host: Option<String>,
     default: Option<String>,
@@ -311,11 +332,7 @@ fn slug(url: &str) -> Option<(String, String)> {
     if parts.len() != 2 || !parts.iter().all(|p| plain(p)) || !plain(&host) {
         return None;
     }
-    let repo = if host == "github.com" {
-        path.to_string()
-    } else {
-        format!("{host}/{path}")
-    };
+    let repo = format!("{host}/{path}");
     Some((host, repo))
 }
 
