@@ -199,6 +199,12 @@ pub struct Options {
     /// packet through it (FL23, `wake`): none uses the real one, and a
     /// test's is its own.
     pub wire: Option<Arc<dyn crate::wake::Wire>>,
+    /// Where a session started from another device hands its questions
+    /// (the Direction spec; U01's `QuestionHold`, U09's): its start follows
+    /// the first turn to its end, each question waiting for the person,
+    /// none refused after a minute. None hands them nowhere: they wait for
+    /// the session's bridge or an attached client.
+    pub questions: Option<Arc<dyn gruntas_client::direction::hooks::QuestionHold>>,
 }
 
 impl Options {

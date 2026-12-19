@@ -1877,6 +1877,19 @@
           "format": "uint32",
           "minimum": 0,
           "default": 0
+        },
+        "notStopped": {
+          "description": "Sessions gruntas started that were not stopped: the `steer` setting\nkept them, or their stop failed. Said, never dropped silently.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "unreached": {
+          "description": "The machines that could not be asked, or did not answer: what runs\nthere is not known to be stopped.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       }
     },

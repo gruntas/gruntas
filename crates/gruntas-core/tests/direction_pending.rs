@@ -10,7 +10,7 @@
 //! crates/gruntas/tests/direction_acceptance.rs.
 
 use gruntas_core::direction::failure::{self, Failure};
-use gruntas_core::direction::fake::{self, FakeCheck, FakeHeld, FakeHold, FakeOutcomes, FakePolicy, FakePrOpener, FakeRouter, OTHER, SESSION};
+use gruntas_core::direction::fake::{self, FakeCheck, FakeHeld, FakeOutcomes, FakePolicy, FakePrOpener, FakeRouter, OTHER, SESSION};
 use gruntas_core::direction::hooks::*;
 use gruntas_core::direction::routing::{Project, Routing};
 use gruntas_core::direction::pi_gate::{self, CallAsk, GateAnswer, PermissionCheck, Verdict};
@@ -34,32 +34,7 @@ fn real_namer(everywhere: &dyn HeldSessions) -> Box<dyn Namer> {
     Box::new(Routing::new(Arc::new(FakeHeld::with(everywhere.list())), Vec::new))
 }
 
-/// U03's start path, with the policy, hold and store it is given; a
-/// machine with `room` free slots.
-fn real_starter(_policy: &dyn StartPolicy, _hold: &dyn QuestionHold, _held: &dyn HeldSessions, _room: usize) -> Box<dyn Starter> {
-    todo!("U03: the start path")
-}
-
-/// U03's start path, as `real_starter`, with a view of the messages each
-/// session has not read yet, by their ids.
-fn real_starter_with_inbox(_policy: &dyn StartPolicy, _held: &dyn HeldSessions, _room: usize) -> (Box<dyn Starter>, Unread) {
-    todo!("U03: the start path")
-}
-
-/// The ids of the messages `session` has not read yet.
-type Unread = Box<dyn Fn(&str) -> Vec<String>>;
-
-/// U03's start path, as `real_starter`, over a fake harness that reads no
-/// message until told: the starter, and a call that has `session` read its
-/// next unread message and end that turn (Done, idle once none is left).
-fn real_starter_with_turns(_policy: &dyn StartPolicy, _held: &dyn HeldSessions) -> (Box<dyn Starter>, EndTurn) {
-    todo!("U03: the start path")
-}
-
-/// Has `session` read its next unread message and end that turn.
-type EndTurn = Box<dyn Fn(&str)>;
-
-/// U03's start path, as `real_starter`, over a fake harness on a machine
+/// U03's start path, over a fake harness on a machine
 /// whose OS sandbox works when `sandbox` is true. Every session in `held`
 /// was started at a terminal without the sandbox. The starter, and a call
 /// that says whether `session`'s last start or turn ran inside the OS
@@ -383,113 +358,9 @@ fn u02_session_words_name_any_session_and_two_fits_are_a_pick_one() {
 }
 
 // ---- U03: the start path ----
-
-#[test]
-#[ignore = "U03 un-pends: the start path"]
-fn u03_the_start_path_asks_the_policy_and_refuses_on_its_word() {
-    let policy = FakePolicy::refuse(Failure::NotOptedIn);
-    let start = real_starter(&policy, &FakeHold::default(), &FakeHeld::default(), 1);
-    let mut req = Request::new("fix the login test", Entrance::Chat);
-    req.origin = Some(Origin::Chat { chat: "telegram".into(), message: 7 });
-    let d = start.start(&req, &Route::Start { project: "gruntas".into(), title: "Fix the login test".into(), harness: None });
-    assert_eq!(d, Decision::Refused(failure::example(Failure::NotOptedIn)));
-    let asked = policy.asked.lock().unwrap();
-    assert_eq!((asked[0].turn, asked[0].entrance, asked[0].origin.clone()), (Turn::Start, Entrance::Chat, req.origin.clone()));
-    assert!(asked[0].from_here, "a local request: from_here = !remote");
-}
-
-#[test]
-#[ignore = "U03 un-pends: the start path"]
-fn u03_a_remote_request_reaches_the_policy_as_not_from_here() {
-    let policy = FakePolicy::allow(Profile::Safe);
-    let start = real_starter(&policy, &FakeHold::default(), &FakeHeld::default(), 1);
-    let req = with("fix the login test", Entrance::Mcp, |q| {
-        q.origin = Some(Origin::Session { session: OTHER.into() });
-        q.remote = true;
-    });
-    start.start(&req, &Route::Start { project: "gruntas".into(), title: "Fix the login test".into(), harness: None });
-    let asked = policy.asked.lock().unwrap();
-    assert!(!asked[0].from_here, "another machine's direct, origin unheld here");
-    assert_eq!(asked[0].started_by, StartedBy::Agent, "re-derived here from the entrance and origin the sender let through");
-}
-
-#[test]
-#[ignore = "U03 un-pends: the start path"]
-fn u03_a_message_has_an_id_and_its_withdrawal_takes_back_only_it() {
-    // A queued session (no room) reads nothing yet.
-    let store = FakeHeld::default();
-    let (start, unread) = real_starter_with_inbox(&FakePolicy::allow(Profile::Safe), &store, 0);
-    let Decision::Started(s) = start.start(&Request::new("fix it in gruntas", Entrance::Terminal), &Route::Start { project: "gruntas".into(), title: "Fix it".into(), harness: None }) else { panic!("started") };
-    let send = |text: &str| match start.start(&Request::new(text, Entrance::Chat), &Route::Continue { session: s.session.clone(), act: Act::Message }) {
-        Decision::Sent(r) => r.message.expect("a sent message always carries its id"),
-        d => panic!("{d:?}"),
-    };
-    let (first, second) = (send("use cents"), send("and round down"));
-    assert_ne!(first, second);
-    let withdraw = Route::Withdraw { session: s.session.clone(), message: first.clone() };
-    assert!(matches!(start.start(&Request::new("use cents", Entrance::Chat), &withdraw), Decision::Sent(r) if r.act == Act::Withdraw && r.message.as_deref() == Some(first.as_str())));
-    assert_eq!(unread(&s.session), std::slice::from_ref(&second), "only that one message, the session untouched");
-    // Idempotent: again, nothing more is done.
-    assert!(matches!(start.start(&Request::new("use cents", Entrance::Chat), &withdraw), Decision::Sent(r) if r.act == Act::Withdraw && r.message.is_none()), "nothing withdrawn: no id");
-    assert_eq!(unread(&s.session), [second]);
-    assert_ne!(store.get(&s.session).map(|h| h.state), Some(SessionState::Ended));
-}
-
-#[test]
-#[ignore = "U03 un-pends: the start path"]
-fn u03_a_start_is_held_with_its_origin_and_its_question_goes_to_the_hold() {
-    let (hold, store) = (FakeHold::default(), FakeHeld::default());
-    let start = real_starter(&FakePolicy::allow(Profile::Safe), &hold, &store, 1);
-    let mut req = Request::new("ask me something in gruntas", Entrance::Mcp);
-    req.origin = Some(Origin::Session { session: OTHER.into() });
-    let Decision::Started(s) = start.start(&req, &Route::Start { project: "gruntas".into(), title: "Ask me something".into(), harness: None }) else { panic!("started") };
-    assert_eq!(s.state, SessionState::Running);
-    let h = store.get(&s.session).expect("held");
-    assert_eq!((h.title.as_str(), h.origin.clone(), h.started_by), ("Ask me something", req.origin.clone(), StartedBy::Agent));
-    assert!(!h.worktree.is_empty() && !h.branch.is_empty() && !h.machine.is_empty());
-    assert_eq!(hold.held.lock().unwrap().len(), 1, "the start path holds no question itself");
-    // A start the policy holds to a chat's limits is held as chat-started,
-    // whoever asked for it.
-    let capped = FakeHeld::default();
-    let start = real_starter(&FakePolicy::allow(Profile::Chat), &FakeHold::default(), &capped, 1);
-    let Decision::Started(c) = start.start(&req, &Route::Start { project: "gruntas".into(), title: "Ask me something".into(), harness: None }) else { panic!("started") };
-    let h = capped.get(&c.session).expect("held");
-    assert_eq!((h.started_by, h.profile), (StartedBy::Chat, Profile::Chat));
-}
-
-#[test]
-#[ignore = "U03 un-pends: the start path"]
-fn u03_a_chat_turn_is_marked_on_the_record_never_in_its_profile() {
-    // A chat's message to a terminal-started session: the policy holds the
-    // turn to a chat's limits, and the starter marks it.
-    let store = FakeHeld::with(vec![held(SESSION, "Ship it", "gruntas", StartedBy::Terminal, Profile::Safe)]);
-    let (start, end_turn) = real_starter_with_turns(&FakePolicy::allow(Profile::Chat), &store);
-    let to_it = Route::Continue { session: SESSION.into(), act: Act::Message };
-    let chat = |text: &str, id: i64| with(text, Entrance::Chat, |q| q.origin = Some(Origin::Chat { chat: "telegram".into(), message: id }));
-    assert!(matches!(start.start(&chat("also bump tokio", 9), &to_it), Decision::Sent(_)));
-    let h = store.get(SESSION).expect("held");
-    assert!(h.chat_turn, "in a chat turn");
-    assert_eq!((h.profile, h.started_by), (Profile::Safe, StartedBy::Terminal), "the session's own profile and starter untouched");
-    // A second chat message before the first is read: two outstanding.
-    assert!(matches!(start.start(&chat("and serde", 10), &to_it), Decision::Sent(_)));
-    end_turn(SESSION);
-    assert!(store.get(SESSION).expect("held").chat_turn, "still set while a second chat message is outstanding");
-    end_turn(SESSION);
-    let h = store.get(SESSION).expect("held");
-    assert!(!h.chat_turn, "cleared once idle with every chat-held message read");
-    assert_eq!((h.profile, h.started_by), (Profile::Safe, StartedBy::Terminal));
-}
-
-#[test]
-#[ignore = "U03 un-pends: the start path"]
-fn u03_a_full_machine_queues_and_says_so() {
-    let start = real_starter(&FakePolicy::allow(Profile::Safe), &FakeHold::default(), &FakeHeld::default(), 0);
-    let d = start.start(&Request::new("fix it in gruntas", Entrance::Terminal), &Route::Start { project: "gruntas".into(), title: "Fix it".into(), harness: None });
-    let Decision::Started(s) = d else { panic!("queued work is accepted (D8): {d:?}") };
-    assert_eq!(s.state, SessionState::Queued);
-    assert!(s.machine.is_some(), "D19: the machine is named when queued");
-    assert_eq!(s.notice.and_then(|n| n.failure()), Some(Failure::Queued));
-}
+//
+// Un-pended by U03 and moved beside its code:
+// crates/gruntas-harness/src/sync/start.rs (`u03_*`).
 
 // ---- U03 and U11: what Allow(Profile::Chat) obliges (U08) ----
 

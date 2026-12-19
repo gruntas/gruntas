@@ -82,7 +82,7 @@ pub fn withdrawn() -> Decision {
 
 /// `stop --all`: one stopped, two of the person's own left running.
 pub fn stopped_all() -> Decision {
-    Decision::StoppedAll(StoppedAll { stopped: vec![session_ref()], left_running: 2 })
+    Decision::StoppedAll(StoppedAll { stopped: vec![session_ref()], left_running: 2, ..StoppedAll::default() })
 }
 
 /// A pick-one between two projects.

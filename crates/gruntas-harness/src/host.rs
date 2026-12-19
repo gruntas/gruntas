@@ -1381,7 +1381,11 @@ impl Shared {
         let teammates = hosted.is_some();
         #[cfg(not(unix))]
         let teammates = false;
-        let fence = match past.fenced || (session_id.is_none() && begin.fenced) || teammates {
+        // A prompt that asks for the fence gets it for its turn even on a
+        // session begun without one (the Direction spec, D13: a chat-held
+        // turn of a session started at a terminal); one begun fenced stays
+        // fenced, whatever a later prompt asks.
+        let fence = match past.fenced || begin.fenced || teammates {
             false => None,
             true if !matches!(wire, WireApi::CodexAppServer | WireApi::ClaudeCode) => return Err(staying(EngineError::new("fence_unsupported", format!("this session is kept out of the gruntas home, which gruntas holds on Claude Code and Codex only, and {} is neither", instance.name)))),
             true => {

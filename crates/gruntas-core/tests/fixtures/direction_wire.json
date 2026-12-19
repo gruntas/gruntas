@@ -44,7 +44,8 @@
       "needs": [
         "not",
         "intent"
-      ]
+      ],
+      "attendance": "unattended"
     },
     {
       "sentence": "stop the login flicker",

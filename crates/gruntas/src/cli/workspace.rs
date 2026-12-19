@@ -108,6 +108,9 @@ fn config_set_global(ctx: &mut Ctx, key: &str, value: Option<&str>) -> Result<()
     if key == "assistant" {
         return config_set_assistant(ctx, value);
     }
+    if key == gruntas_harness::sync::start_engine::HARNESS_KEY {
+        return config_set_harness(ctx, value);
+    }
     if key == gruntas_client::remote::KEY {
         return config_set_remote(ctx, value);
     }
@@ -183,6 +186,25 @@ fn config_set_start(ctx: &mut Ctx, value: Option<&str>) -> Result<(), Error> {
     let home = path.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
     start_settings::set_dial(&home, dial, at).map_err(|e| fail("config_unwritable", e))?;
     let rendered = render::config_wrote(start_settings::KEY, dial.name(), &path.display().to_string(), ctx.format, ctx.f.quiet, ctx.colour);
+    ctx.emit(&rendered)
+}
+
+/// `config set harness claude|codex|pi` (the Direction spec, D8): the
+/// harness a session started from a sentence runs on, when the sentence
+/// names none. Global only; read at each start.
+#[cfg(feature = "harness")]
+fn config_set_harness(ctx: &mut Ctx, value: Option<&str>) -> Result<(), Error> {
+    use gruntas_harness::sync::start_engine::{harness_word, parse_harness, HARNESS_KEY, HARNESS_WORDS};
+    let Some(value) = value else {
+        return Err(Problem::new("missing_argument", "Pass the value").fix("Like this", format!("gruntas config set {HARNESS_KEY} <{}>", HARNESS_WORDS.join("|"))).into());
+    };
+    let word = harness_word(parse_harness(value).map_err(|e| fail("bad_config_value", e))?);
+    let path = config::global_path()?;
+    config::edit(&path, |raw| {
+        raw.insert(HARNESS_KEY.into(), serde_json::Value::String(word.into()));
+    })
+    .map_err(|e| fail("config_unwritable", format!("could not write {}: {e}", path.display())))?;
+    let rendered = render::config_wrote(HARNESS_KEY, word, &path.display().to_string(), ctx.format, ctx.f.quiet, ctx.colour);
     ctx.emit(&rendered)
 }
 
@@ -586,6 +608,18 @@ pub(super) fn effective_global(ctx: &Ctx, key: &str) -> Result<(String, String),
                 Some(s) => (s.into(), "global".into()),
                 None => return Err(fail("bad_config", format!("{}: permissionPrompts is not off, deny or allow, so this machine holds no permission prompt", config::global_text()))),
             },
+        });
+    }
+    if key == gruntas_harness::sync::start_engine::HARNESS_KEY {
+        use gruntas_harness::sync::start_engine::{harness_word, parse_harness, DEFAULT_HARNESS};
+        // Global only, as a start reads it; a value that does not read is
+        // said, never shown as the default.
+        return Ok(match raw.get(key).filter(|v| !v.is_null()) {
+            None => (harness_word(DEFAULT_HARNESS).into(), "default".into()),
+            Some(v) => {
+                let h = v.as_str().map(parse_harness).transpose().map_err(|e| fail("bad_config", format!("{}: harness: {e}", config::global_text())))?;
+                (harness_word(h.ok_or_else(|| fail("bad_config", format!("{}: harness is not a string", config::global_text())))?).into(), "global".into())
+            }
         });
     }
     if key == gruntas_client::remote::KEY {
