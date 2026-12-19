@@ -158,7 +158,7 @@ fn safe_git(c: &Simple, cwd: &Path, branch: Option<&str>) -> bool {
         rest.iter().any(|a| {
             names.iter().any(|n| match n.strip_prefix("--") {
                 Some(_) => a == n || a.starts_with(&format!("{n}=")),
-                None => (a.starts_with('-') && !a.starts_with("--") && n.len() == 2 && a[1..].contains(&n[1..])),
+                None => a.starts_with('-') && !a.starts_with("--") && n.len() == 2 && a[1..].contains(&n[1..]),
             })
         })
     };
