@@ -242,12 +242,15 @@ pub(super) fn allows(p: &Policy, call: &Call, outside: bool) -> bool {
             // command with no words that reads or writes (`( … ) < f`,
             // `$(< f)`, `{ …; } > f`) is a unit of its own, judged by its
             // reads and writes alone. A write is held to the deny and ask
-            // rules an edit of its file meets.
+            // rules an edit of its file meets, and must lead inside.
             Some(units) => units.iter().all(|c| {
                 let fixed_inside = |(t, dynamic): &(String, bool)| !dynamic && (t == "/dev/null" || path_inside(t));
+                // Where it leads, not only how it is spelled: a link in the
+                // worktree (one a checkout made) may lead out of it.
                 let edit = |(t, _): &(String, bool)| {
                     let call = Call { tool: "Write".into(), access: Access::Edit(vec![p.cwd.join(t)]), subject: None };
-                    !p.loaded.rules.iter().any(|(k, r)| matches!(k, Kind::Deny | Kind::Ask) && rules::matches(r, &call, &p.places(), false))
+                    p.scope(super::Opens::default()).reach(&p.cwd.join(t), true) == super::scope::Reach::Inside
+                        && !p.loaded.rules.iter().any(|(k, r)| matches!(k, Kind::Deny | Kind::Ask) && rules::matches(r, &call, &p.places(), false))
                 };
                 c.reads.iter().all(fixed_inside) && c.writes_to.iter().all(|w| fixed_inside(w) && edit(w)) && (c.words.is_empty() || safe_git(c, &p.cwd, started.branch.as_deref()) || manifest_command(c, &p.cwd))
             }),

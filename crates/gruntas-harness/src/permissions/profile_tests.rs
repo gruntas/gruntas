@@ -356,6 +356,20 @@ fn r_dir_5_the_safe_profile_runs_the_worktrees_git_tests_and_builds_and_asks_the
     let ruled = gate(start(ruled, Profile::Safe, Some(BRANCH)), PermissionMode::Default);
     assert_eq!(bash(&ruled, "git status > notes.txt"), '?');
     assert_eq!(bash(&ruled, "git status > other.txt"), 'Y');
+    // A redirected write is judged by where it leads: a link in the
+    // worktree (one a checkout made) leading out of it is asked.
+    #[cfg(unix)]
+    {
+        let out = std::env::temp_dir().join(format!("gruntas-profile-outside-{}", std::process::id()));
+        std::fs::write(&out, "").unwrap();
+        let _ = std::fs::remove_file(d.join("link"));
+        std::os::unix::fs::symlink(&out, d.join("link")).unwrap();
+        assert_eq!(bash(&g, "git status > link"), '?');
+        assert_eq!(bash(&g, "git status >> link"), '?');
+        std::os::unix::fs::symlink(d.join("src"), d.join("inner")).unwrap();
+        assert_eq!(bash(&g, "git status > inner/notes.txt"), 'Y', "a link that stays inside is inside");
+        let _ = std::fs::remove_file(&out);
+    }
     // No own branch: no push unasked.
     let nameless = gate(start(loaded(&d), Profile::Safe, None), PermissionMode::Default);
     assert_eq!(bash(&nameless, &own("git push origin <own>")), '?');
