@@ -42,6 +42,16 @@
 //! that looks while anything is queued (`QUEUE_EVERY`), so a slot the
 //! person's own session frees is found too.
 //!
+//! **A stop wins.** A stop while a message's turn is being handed to the
+//! engine is answered `Ended`, and once the engine answers, the turn is
+//! stopped (`stop_if_ended`): nothing runs after a stop is answered. A stop
+//! the engine could not carry out is refused, never answered `Ended`.
+//!
+//! **Found while it begins.** Until its first turn has started, a start is
+//! held under the id it was accepted with: a check its first calls make (U04)
+//! finds it by its worktree (`HeldSession::worktree`), named before that turn
+//! runs; by its harness's id once the engine answers.
+//!
 //! **Questions** a started session asks are handed to the question hold
 //! (U09) through [`Events::asked`]: nothing here waits on them, and nothing
 //! refuses them after a minute.
@@ -97,10 +107,12 @@ pub struct Begun {
 pub trait Engine: Send + Sync {
     /// Its name on the person's device list.
     fn machine(&self) -> String;
-    /// A free slot for one more session to run: the slots the machine
-    /// announces, whoever's sessions take them (`placement::room_in`, the
-    /// Placer's own reading). None on a machine announcing no slots.
-    fn has_room(&self) -> bool;
+    /// A free slot for one more session to run, past the `placed` starts
+    /// being begun here that the slots do not count yet: the slots the
+    /// machine announces, whoever's sessions take them
+    /// (`placement::room_in`, the Placer's own reading). None on a machine
+    /// announcing no slots.
+    fn has_room(&self, placed: usize) -> bool;
     /// The sessions running here that the start path does not hold: the
     /// person's own, left running by `stop --all` (D11).
     fn others_running(&self) -> u32;
@@ -125,8 +137,10 @@ pub trait Engine: Send + Sync {
     /// own rollover and the mode it began in; inside the sandbox when
     /// `confined`. `events` hears of the turn.
     fn deliver(&self, held: &HeldSession, text: &str, confined: bool, events: Events) -> Result<(), Refusal>;
-    /// Stop `held`, its worktree and branch kept.
-    fn stop(&self, held: &HeldSession);
+    /// Stop `held`, its worktree and branch kept: its running turn
+    /// interrupted, none running is stopped already. `Err` when it could
+    /// not be asked, or refused.
+    fn stop(&self, held: &HeldSession) -> Result<(), Refusal>;
     /// Whether the `steer` setting lets `request`'s sender act on `held`
     /// (R-SEC-4), as a message from another device is held to it.
     fn may_steer(&self, request: &Request, held: &HeldSession) -> Result<(), Refusal>;
@@ -147,6 +161,9 @@ pub enum Placement {
     NoClone,
     /// The only clones there are are not trusted.
     Untrusted,
+    /// The project's name is the last part of more than one origin the
+    /// machines announce: these, for the person to tell apart (D5).
+    Ambiguous(Vec<String>),
 }
 
 /// The Placer, as the start path asks it (D8), and the way to the other
@@ -194,6 +211,10 @@ struct State {
     /// Sessions whose first turn ended before they were held: their end is
     /// taken up as they are.
     early: HashSet<String>,
+    /// A start sent to another machine, by the id that machine answered it
+    /// with, to that machine: queued or cloning there, it is announced by
+    /// no harness id yet, and becomes one only there.
+    elsewhere: HashMap<String, String>,
 }
 
 struct Inner {
@@ -320,6 +341,12 @@ pub fn no_sandbox() -> Refusal {
     Refusal { code: NO_SANDBOX.into(), line: "This machine has no sandbox for sessions from a chat".into(), fix: Fix { label: "Start it at a terminal".into(), command: "gruntas sessions new".into() } }
 }
 
+/// The refusal of a start whose project's name fits more than one origin:
+/// never placed by a guess (D5).
+pub fn ambiguous(project: &str, origins: &[String]) -> Refusal {
+    Refusal { code: "ambiguous_project".into(), line: format!("\"{project}\" could be {}", origins.join(" or ")), fix: Fix { label: "Say which, by its full name".into(), command: "gruntas projects".into() } }
+}
+
 /// The refusal of a start stopped before its first turn ran.
 fn stopped_before() -> Refusal {
     Refusal { code: "stopped".into(), line: "It was stopped before it started".into(), fix: Fix { label: "See what runs".into(), command: "gruntas status".into() } }
@@ -382,9 +409,18 @@ impl Inner {
     fn start(self: &Arc<Self>, request: &Request, project: &str, title: &str, harness: Option<Harness>) -> Decision {
         let route = Route::Start { project: project.into(), title: title.into(), harness };
         let how = match self.place.place(project, self.may_leave(request)) {
-            Placement::There(machine) => return self.place.forward(&machine, request, &route),
+            Placement::There(machine) => {
+                let d = self.place.forward(&machine, request, &route);
+                // Stoppable from here by the id it was answered with, even
+                // while it queues or clones there.
+                if let Decision::Started(s) = &d {
+                    self.lock().elsewhere.insert(s.session.clone(), s.machine.clone().unwrap_or(machine));
+                }
+                return d;
+            }
             Placement::NoClone => return Decision::Refused(failure::no_clone(project)),
             Placement::Untrusted => return Decision::Refused(failure::untrusted(project)),
+            Placement::Ambiguous(origins) => return Decision::Refused(ambiguous(project, &origins)),
             how => how,
         };
         let harness = self.engine.harness(harness.or(request.harness));
@@ -422,8 +458,17 @@ impl Inner {
             state,
             chat_turn: false,
         };
+        // Room for it past the starts being begun, its slot taken at once.
+        let room = how == Placement::Here && {
+            let mut st = self.lock();
+            let room = self.engine.has_room(st.beginning.len());
+            if room {
+                st.beginning.insert(plan.held_as.clone());
+            }
+            room
+        };
         match how {
-            Placement::Here if self.engine.has_room() => {
+            Placement::Here if room => {
                 // Held, with its profile, before anything of it runs.
                 self.held.put(held(SessionState::Running));
                 match self.begin(&plan) {
@@ -514,7 +559,9 @@ impl Inner {
             st.early.remove(&begun.session);
             self.held.put(held.clone());
             drop(st);
-            self.engine.stop(&held);
+            if let Err(r) = self.engine.stop(&held) {
+                eprintln!("gruntas: the session {:?}, stopped as it began, could not be stopped: {}", held.title, r.line);
+            }
             return Ok(held);
         }
         let chat_turn = st.inbox.get(&begun.session).is_some_and(|q| q.iter().any(|m| m.chat));
@@ -532,6 +579,7 @@ impl Inner {
     /// A queued or cloning start begun, or failed with its work kept.
     fn begin_waiting(self: &Arc<Self>, plan: Plan) {
         if self.held.get(&plan.held_as).is_none_or(|h| h.state == SessionState::Ended) {
+            self.lock().beginning.remove(&plan.held_as);
             return;
         }
         if let Err(r) = self.begin(&plan) {
@@ -542,9 +590,21 @@ impl Inner {
         }
     }
 
+    /// Begins queued starts while there is room: room read past every
+    /// start being begun (this drain's and any other's), and the slot taken
+    /// under the same lock as the pop, so drains at once never begin more
+    /// starts than there are free slots.
     fn drain(self: &Arc<Self>) {
-        while self.engine.has_room() {
-            let Some(plan) = self.lock().queue.pop_front() else { return };
+        loop {
+            let plan = {
+                let mut st = self.lock();
+                if st.queue.is_empty() || !self.engine.has_room(st.beginning.len()) {
+                    return;
+                }
+                let Some(plan) = st.queue.pop_front() else { return };
+                st.beginning.insert(plan.held_as.clone());
+                plan
+            };
             self.begin_waiting(plan);
         }
     }
@@ -584,6 +644,11 @@ impl Inner {
         // does not hold (`Starter`'s placing rule).
         if !self.may_leave(request) {
             return Err(Box::new(Decision::Refused(no_session())));
+        }
+        // A start this machine sent elsewhere: there, by the id it was
+        // answered with, which that machine resolves.
+        if let Some(machine) = self.lock().elsewhere.get(session).cloned() {
+            return Err(Box::new(self.place.forward(&machine, request, route)));
         }
         match self.place.holder(session) {
             Some(machine) => Err(Box::new(self.place.forward(&machine, request, route))),
@@ -645,12 +710,19 @@ impl Inner {
         if let Err(r) = self.engine.deliver(&held, &m.text, chat, self.events(&held.title)) {
             let mut st = self.lock();
             st.chat_running.remove(&held.session);
-            if self.held.get(&held.session).is_some_and(|h| h.state == SessionState::Running) {
-                self.held.put(was);
+            // What came meanwhile is kept: a message queued for this turn
+            // (and its chat mark), which no turn reads now, holds it failed,
+            // its fix attach; with none, it is idle as it was.
+            if let Some(now) = self.held.get(&held.session).filter(|h| h.state == SessionState::Running) {
+                let waiting = st.inbox.get(&held.session).filter(|q| !q.is_empty());
+                let chat_turn = was.chat_turn || waiting.is_some_and(|q| q.iter().any(|m| m.chat));
+                let state = if waiting.is_some() { SessionState::Failed } else { was.state };
+                self.held.put(HeldSession { state, chat_turn, ..now });
             }
             drop(st);
             return Decision::Refused(r);
         }
+        self.stop_if_ended(&held.session);
         Decision::Sent(SessionRef { message: Some(id), ..session_ref(&held) })
     }
 
@@ -667,28 +739,62 @@ impl Inner {
         if let Err(r) = self.engine.may_steer(request, &held) {
             return Decision::Refused(r);
         }
-        let held = self.end(held);
+        let ended = self.end(held);
         self.drain();
-        Decision::Sent(SessionRef { act: Act::Stop, ..session_ref(&held) })
+        match ended {
+            Ok(held) => Decision::Sent(SessionRef { act: Act::Stop, ..session_ref(&held) }),
+            Err(r) => Decision::Refused(r),
+        }
+    }
+
+    /// A turn just handed to the engine, in a session stopped while it was:
+    /// that stop was answered `Ended`, so the turn is stopped now.
+    fn stop_if_ended(&self, session: &str) {
+        let ended = {
+            let _st = self.lock();
+            self.held.get(session).filter(|h| h.state == SessionState::Ended)
+        };
+        if let Some(h) = ended
+            && let Err(r) = self.engine.stop(&h)
+        {
+            eprintln!("gruntas: the session {:?}, stopped as a turn began, could not be stopped: {}", h.title, r.line);
+        }
     }
 
     /// `held` stopped and held as ended, its worktree and branch kept. One
     /// still waiting, or being begun, has nothing running to stop yet: the
-    /// begin stops it once the engine answers (`begin`).
-    fn end(&self, held: HeldSession) -> HeldSession {
+    /// begin stops it once the engine answers (`begin`). Held as ended
+    /// before the engine is asked, so a turn handed to it meanwhile is
+    /// stopped too (`stop_if_ended`); a stop the engine could not carry out
+    /// puts the record back and is refused.
+    fn end(&self, held: HeldSession) -> Result<HeldSession, Refusal> {
         let mut st = self.lock();
         let held = self.held.get(&held.session).unwrap_or(held);
         let waiting = matches!(held.state, SessionState::Queued | SessionState::Cloning) || st.beginning.contains(&held.session);
-        st.queue.retain(|p| p.held_as != held.session);
-        st.inbox.remove(&held.session);
-        st.chat_running.remove(&held.session);
+        let queued = st.queue.iter().position(|p| p.held_as == held.session).and_then(|i| st.queue.remove(i));
+        let unread = st.inbox.remove(&held.session);
+        let chat_running = st.chat_running.remove(&held.session);
         let ended = HeldSession { state: SessionState::Ended, chat_turn: false, ..held.clone() };
         self.held.put(ended.clone());
         drop(st);
-        if !waiting && held.state != SessionState::Failed {
-            self.engine.stop(&held);
+        if !waiting
+            && held.state != SessionState::Failed
+            && let Err(r) = self.engine.stop(&held)
+        {
+            let mut st = self.lock();
+            if self.held.get(&held.session).is_some_and(|h| h.state == SessionState::Ended) {
+                self.held.put(held.clone());
+                st.queue.extend(queued);
+                if let Some(q) = unread {
+                    st.inbox.insert(held.session.clone(), q);
+                }
+                if chat_running {
+                    st.chat_running.insert(held.session.clone());
+                }
+            }
+            return Err(r);
         }
-        ended
+        Ok(ended)
     }
 
     fn withdraw(&self, request: &Request, session: &str, message: &str) -> Decision {
@@ -716,22 +822,29 @@ impl Inner {
         {
             return Decision::Refused(no_session());
         }
-        let mut stopped = Vec::new();
+        // The person's own sessions here are left running, and counted:
+        // read before any is stopped, which their slots still count.
+        let mut all = StoppedAll { left_running: self.engine.others_running(), ..StoppedAll::default() };
         for held in self.held.list() {
             if held.state == SessionState::Ended {
                 continue;
             }
+            // One the steer setting keeps, or whose stop failed, is counted.
             if self.engine.may_steer(request, &held).is_err() {
+                all.not_stopped += 1;
                 continue;
             }
-            stopped.push(SessionRef { act: Act::Stop, ..session_ref(&self.end(held)) });
+            match self.end(held) {
+                Ok(h) => all.stopped.push(SessionRef { act: Act::Stop, ..session_ref(&h) }),
+                Err(_) => all.not_stopped += 1,
+            }
         }
-        // The person's own sessions here are left running, and counted.
-        let mut all = StoppedAll { stopped, left_running: self.engine.others_running() };
         if self.may_leave(request) {
             let elsewhere = self.place.stop_all_elsewhere(request);
             all.stopped.extend(elsewhere.stopped);
             all.left_running += elsewhere.left_running;
+            all.not_stopped += elsewhere.not_stopped;
+            all.unreached.extend(elsewhere.unreached);
         }
         self.drain();
         Decision::StoppedAll(all)
@@ -776,7 +889,9 @@ impl Inner {
             if let Some(h) = self.held.get(&session).filter(|h| h.state == SessionState::Running) {
                 self.held.put(HeldSession { state: SessionState::Failed, ..h });
             }
+            return;
         }
+        self.stop_if_ended(&session);
     }
 }
 
@@ -785,6 +900,11 @@ impl Inner {
 pub mod fakes {
     use super::*;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    /// Events that tell nothing: for an engine asked outside a start path.
+    pub fn events_for_test() -> Events {
+        Events { inner: Weak::new(), title: String::new() }
+    }
 
     /// Where a fake begin waits for the test to let it go on.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -847,11 +967,17 @@ pub mod fakes {
         pub others: u32,
         /// Every turn it is handed fails to start.
         pub fail_deliver: AtomicBool,
+        /// Where a turn it is handed waits, before it starts, for the test.
+        pub deliver_gate: Option<Arc<Gate>>,
+        /// The sessions with a turn running now: a stop ends it.
+        pub running: Mutex<HashSet<String>>,
+        /// Every stop it is asked for fails.
+        pub fail_stop: AtomicBool,
     }
 
     impl FakeEngine {
         pub fn new(room: usize) -> FakeEngine {
-            FakeEngine { room: AtomicUsize::new(room), turns: Mutex::new(Vec::new()), begun: Mutex::new(Vec::new()), stopped: Mutex::new(Vec::new()), steer: Mutex::new(None), sandbox: true, confined: Mutex::new(Vec::new()), held_at_turn: Mutex::new(Vec::new()), gate: None, cannot: None, others: 0, fail_deliver: AtomicBool::new(false) }
+            FakeEngine { room: AtomicUsize::new(room), turns: Mutex::new(Vec::new()), begun: Mutex::new(Vec::new()), stopped: Mutex::new(Vec::new()), steer: Mutex::new(None), sandbox: true, confined: Mutex::new(Vec::new()), held_at_turn: Mutex::new(Vec::new()), gate: None, cannot: None, others: 0, fail_deliver: AtomicBool::new(false), deliver_gate: None, running: Mutex::new(HashSet::new()), fail_stop: AtomicBool::new(false) }
         }
     }
 
@@ -859,8 +985,8 @@ pub mod fakes {
         fn machine(&self) -> String {
             "studio".into()
         }
-        fn has_room(&self) -> bool {
-            self.room.load(Ordering::SeqCst) > 0
+        fn has_room(&self, placed: usize) -> bool {
+            self.room.load(Ordering::SeqCst) > placed
         }
         fn others_running(&self) -> u32 {
             self.others
@@ -886,7 +1012,6 @@ pub mod fakes {
             }
             // The first turn runs: what a check its calls make would find.
             self.held_at_turn.lock().unwrap().push(events.held(&plan.held_as));
-            self.room.fetch_sub(1, Ordering::SeqCst);
             self.begun.lock().unwrap().push(plan.clone());
             if plan.confined() && self.sandbox {
                 self.confined.lock().unwrap().push(session.clone());
@@ -898,11 +1023,17 @@ pub mod fakes {
             if let Some(g) = self.gate.as_ref().filter(|g| g.at == GateAt::AfterTurn) {
                 g.wait();
             }
+            // Its slot is counted as the daemon counts one: once its turn
+            // runs, after the engine has begun it, never as it is asked.
+            self.room.fetch_sub(1, Ordering::SeqCst);
             Ok(Begun { session, worktree, branch })
         }
         fn deliver(&self, held: &HeldSession, text: &str, confined: bool, _events: Events) -> Result<(), Refusal> {
             if confined && !self.sandbox {
                 return Err(no_sandbox());
+            }
+            if let Some(g) = &self.deliver_gate {
+                g.wait();
             }
             if self.fail_deliver.load(Ordering::SeqCst) {
                 return Err(Refusal { code: "not_started".into(), line: "The turn did not start".into(), fix: Fix { label: "See what runs".into(), command: "gruntas status".into() } });
@@ -910,12 +1041,18 @@ pub mod fakes {
             if confined {
                 self.confined.lock().unwrap().push(held.session.clone());
             }
+            self.running.lock().unwrap().insert(held.session.clone());
             self.turns.lock().unwrap().push((held.session.clone(), text.into(), held.rollover, held.profile));
             Ok(())
         }
-        fn stop(&self, held: &HeldSession) {
+        fn stop(&self, held: &HeldSession) -> Result<(), Refusal> {
+            if self.fail_stop.load(Ordering::SeqCst) {
+                return Err(Refusal { code: "host_unavailable".into(), line: "gruntas is not running in the background here".into(), fix: Fix { label: "See what runs".into(), command: "gruntas status".into() } });
+            }
             self.room.fetch_add(1, Ordering::SeqCst);
+            self.running.lock().unwrap().remove(&held.session);
             self.stopped.lock().unwrap().push(held.session.clone());
+            Ok(())
         }
         fn may_steer(&self, _request: &Request, _held: &HeldSession) -> Result<(), Refusal> {
             self.steer.lock().unwrap().clone().map_or(Ok(()), Err)
@@ -954,7 +1091,7 @@ pub mod fakes {
             self.holder.clone()
         }
         fn stop_all_elsewhere(&self, _request: &Request) -> StoppedAll {
-            StoppedAll { stopped: Vec::new(), left_running: 2 }
+            StoppedAll { left_running: 2, ..StoppedAll::default() }
         }
     }
 }
@@ -1402,7 +1539,8 @@ mod tests {
         assert_eq!(s.state, SessionState::Queued);
         w.engine.room.store(1, std::sync::atomic::Ordering::SeqCst);
         w.path.room_freed();
-        assert_eq!(w.engine.begun.lock().unwrap().len(), 1);
+        // The watch may have begun it first, and still be inside the begin.
+        until(|| w.engine.begun.lock().unwrap().len() == 1);
         // With no hook called, the watch finds it.
         let w = here(FakePolicy::allow(Profile::Safe), FakeHeld::default(), 0);
         w.path.start(&Request::new("fix it", Entrance::Terminal), &start_in("gruntas", "Fix it"));
@@ -1452,5 +1590,149 @@ mod tests {
         let path = &w.path;
         assert!(matches!(path.start(&chat("fix it", 1), &start_in("gruntas", "Fix it")), Decision::Refused(r) if r.failure() == Some(Failure::NotSignedIn)));
         assert!(w.policy.asked.lock().unwrap().is_empty());
+    }
+
+    // ---- Round 2: what review found ----
+
+    /// A stop that comes while a message's turn is being handed to the
+    /// engine is answered `Ended`, and wins: the turn that then starts is
+    /// stopped, never left running in a session the person was told is
+    /// stopped. Both ways a turn is handed over: a message to an idle
+    /// session, and the next unread message as a turn ends.
+    #[test]
+    fn d11_a_stop_while_a_turn_is_handed_over_wins() {
+        for via_turn_end in [false, true] {
+            let gate = fakes::Gate::new(fakes::GateAt::AfterTurn);
+            let state = if via_turn_end { SessionState::Running } else { SessionState::Idle };
+            let start = HeldSession { state, ..held(SESSION, "Ship it", StartedBy::Terminal, Profile::Safe) };
+            let w = world_with(FakePolicy::allow(Profile::Safe), FakeHeld::with(vec![start]), 1, Placement::Here, |e| e.deliver_gate = Some(gate.clone()));
+            let to_it = Route::Continue { session: SESSION.into(), act: Act::Message };
+            let path = w.path.clone();
+            let handing = if via_turn_end {
+                assert!(matches!(w.path.start(&Request::new("now the docs", Entrance::Terminal), &to_it), Decision::Sent(_)), "queued for the running turn");
+                std::thread::spawn(move || path.turn_ended(SESSION))
+            } else {
+                std::thread::spawn(move || drop(path.start(&Request::new("now the docs", Entrance::Terminal), &to_it)))
+            };
+            until(|| gate.reached.load(std::sync::atomic::Ordering::SeqCst));
+            let stop = Route::Continue { session: SESSION.into(), act: Act::Stop };
+            assert!(matches!(w.path.start(&Request::new("stop", Entrance::Terminal), &stop), Decision::Sent(r) if r.state == SessionState::Ended));
+            gate.open();
+            handing.join().unwrap();
+            assert_eq!(w.engine.turns.lock().unwrap().len(), 1, "the turn was handed over");
+            assert!(w.engine.running.lock().unwrap().is_empty(), "via turn end {via_turn_end}: a turn runs after the stop was answered");
+            assert_eq!(w.held.get(SESSION).unwrap().state, SessionState::Ended);
+        }
+    }
+
+    /// A stop the engine could not carry out is refused, never answered
+    /// `Ended` while the session runs on; `stop --all` counts it.
+    #[test]
+    fn d11_a_stop_that_fails_says_so() {
+        let w = here(FakePolicy::allow(Profile::Safe), FakeHeld::with(vec![held(SESSION, "Ship it", StartedBy::Terminal, Profile::Safe)]), 1);
+        w.engine.fail_stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        let stop = Route::Continue { session: SESSION.into(), act: Act::Stop };
+        assert!(matches!(w.path.start(&Request::new("stop", Entrance::Terminal), &stop), Decision::Refused(r) if r.code == "host_unavailable"));
+        assert_eq!(w.held.get(SESSION).unwrap().state, SessionState::Running, "held as it was");
+        let Decision::StoppedAll(all) = w.path.start(&Request::new("", Entrance::Terminal), &Route::StopAll) else { panic!() };
+        assert_eq!((all.stopped.len(), all.not_stopped), (0, 1));
+    }
+
+    /// `stop --all` says how many of the sessions gruntas started the steer
+    /// setting kept running, never skipping them silently.
+    #[test]
+    fn d11_stop_all_counts_what_the_steer_setting_kept() {
+        let w = here(FakePolicy::allow(Profile::Safe), FakeHeld::with(vec![held(SESSION, "A", StartedBy::Terminal, Profile::Safe), held(OTHER, "B", StartedBy::Chat, Profile::Chat)]), 1);
+        *w.engine.steer.lock().unwrap() = Some(no_session());
+        let Decision::StoppedAll(all) = w.path.start(&Request::new("", Entrance::Mcp), &Route::StopAll) else { panic!() };
+        assert_eq!((all.stopped.len(), all.not_stopped), (0, 2));
+        assert!(w.held.list().iter().all(|h| h.state == SessionState::Running));
+    }
+
+    /// A start sent to another machine, queued or cloning there, is stopped
+    /// (or messaged) from here by the id it was answered with: sent to that
+    /// machine, which resolves it, though no machine announces that id.
+    #[test]
+    fn d11_a_start_sent_elsewhere_is_stopped_from_where_it_was_asked() {
+        let w = world(FakePolicy::allow(Profile::Safe), FakeHeld::default(), 1, Placement::There("attic".into()));
+        let Decision::Started(s) = w.path.start(&Request::new("fix it in shop", Entrance::Terminal), &start_in("shop", "Fix it")) else { panic!() };
+        assert_eq!(w.place.holder, None, "announced nowhere");
+        for act in [Act::Stop, Act::Message] {
+            let route = Route::Continue { session: s.session.clone(), act };
+            assert!(!matches!(w.path.start(&Request::new("stop", Entrance::Terminal), &route), Decision::Refused(_)));
+            assert_eq!(w.place.forwarded.lock().unwrap().last().unwrap(), &("attic".to_string(), route));
+        }
+    }
+
+    /// Drains at once never begin more queued starts than there are free
+    /// slots: the room a start being begun will take is counted before the
+    /// machine's slots count it, which is only once its turn runs.
+    #[test]
+    fn d8_a_drain_never_begins_more_starts_than_free_slots() {
+        let gate = fakes::Gate::new(fakes::GateAt::AfterTurn);
+        let w = world_with(FakePolicy::allow(Profile::Safe), FakeHeld::default(), 0, Placement::Queued, |e| e.gate = Some(gate.clone()));
+        for n in 0..3 {
+            let Decision::Started(s) = w.path.start(&Request::new("fix it", Entrance::Terminal), &start_in("gruntas", &format!("Fix {n}"))) else { panic!() };
+            assert_eq!(s.state, SessionState::Queued);
+        }
+        // One slot frees; the first drain begins one start and is held
+        // inside the begin, the slot not yet counted taken.
+        w.engine.room.store(1, std::sync::atomic::Ordering::SeqCst);
+        let path = w.path.clone();
+        let first = std::thread::spawn(move || path.room_freed());
+        until(|| gate.reached.load(std::sync::atomic::Ordering::SeqCst));
+        // Every other way a drain comes, meanwhile: none begins another
+        // (one that did would wait at the gate too, so it is watched for).
+        let path = w.path.clone();
+        let others = std::thread::spawn(move || {
+            path.room_freed();
+            path.drain();
+            path.start(&Request::new("fix it", Entrance::Terminal), &start_in("gruntas", "Fix 3"))
+        });
+        until(|| others.is_finished() || w.engine.begun.lock().unwrap().len() > 1);
+        assert_eq!(w.engine.begun.lock().unwrap().len(), 1, "more begun than the one free slot");
+        assert!(matches!(others.join().unwrap(), Decision::Started(s) if s.state == SessionState::Queued));
+        gate.open();
+        first.join().unwrap();
+        w.path.drain();
+        assert_eq!(w.engine.begun.lock().unwrap().len(), 1, "the slot is taken now");
+        assert_eq!(w.held.list().iter().filter(|h| h.state == SessionState::Queued).count(), 3);
+    }
+
+    /// A start with room here takes its slot as it is accepted: two at once
+    /// with one slot free begin one, and queue the other.
+    #[test]
+    fn d8_two_starts_at_once_take_one_free_slot_once() {
+        let gate = fakes::Gate::new(fakes::GateAt::AfterTurn);
+        let w = world_with(FakePolicy::allow(Profile::Safe), FakeHeld::default(), 1, Placement::Here, |e| e.gate = Some(gate.clone()));
+        let path = w.path.clone();
+        let first = std::thread::spawn(move || path.start(&Request::new("one", Entrance::Terminal), &start_in("gruntas", "One")));
+        until(|| gate.reached.load(std::sync::atomic::Ordering::SeqCst));
+        let Decision::Started(second) = w.path.start(&Request::new("two", Entrance::Terminal), &start_in("gruntas", "Two")) else { panic!() };
+        assert_eq!(second.state, SessionState::Queued);
+        gate.open();
+        assert!(matches!(first.join().unwrap(), Decision::Started(s) if s.state == SessionState::Running));
+        assert_eq!(w.engine.begun.lock().unwrap().len(), 1);
+    }
+
+    /// A message whose turn could not start keeps what came meanwhile: a
+    /// message queued for that turn stays unread, its chat mark with it, and
+    /// the session is held failed (its fix attach), never put back idle.
+    #[test]
+    fn d9_a_failed_delivery_keeps_what_came_meanwhile() {
+        let gate = fakes::Gate::new(fakes::GateAt::AfterTurn);
+        let idle = HeldSession { state: SessionState::Idle, ..held(SESSION, "Ship it", StartedBy::Terminal, Profile::Safe) };
+        let w = world_with(FakePolicy::allow(Profile::Chat), FakeHeld::with(vec![idle]), 1, Placement::Here, |e| e.deliver_gate = Some(gate.clone()));
+        w.engine.fail_deliver.store(true, std::sync::atomic::Ordering::SeqCst);
+        let to_it = Route::Continue { session: SESSION.into(), act: Act::Message };
+        let path = w.path.clone();
+        let first = std::thread::spawn(move || path.start(&Request::new("now the docs", Entrance::Terminal), &Route::Continue { session: SESSION.into(), act: Act::Message }));
+        until(|| gate.reached.load(std::sync::atomic::Ordering::SeqCst));
+        let Decision::Sent(queued) = w.path.start(&chat("and the tests", 3), &to_it) else { panic!() };
+        gate.open();
+        assert!(matches!(first.join().unwrap(), Decision::Refused(_)));
+        let h = w.held.get(SESSION).unwrap();
+        assert_eq!((h.state, h.chat_turn), (SessionState::Failed, true));
+        assert_eq!(w.path.unread(SESSION), [queued.message.unwrap()]);
     }
 }

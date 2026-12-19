@@ -2,17 +2,20 @@
 //! `HeldSessions`): the sessions this machine started from a sentence, by
 //! id, in `held.json` beside the daemon's registrations, written as they
 //! are (`registry::write_private`). Only the start path writes it
-//! (`super::start`). A file that cannot be read is kept aside
-//! (`held.json.unread`), said so, and started over: the records it held,
-//! and their chat marks, are never silently dropped.
+//! (`super::start`). A file that cannot be read, or parsed, is kept aside
+//! (`held.json.unread.<time>`, one per time), said so, and started over:
+//! the records it held, and their chat marks, are never silently dropped.
 //!
 //! **Across a restart.** A start that was queued or getting its clone when
 //! the daemon went did not keep its sentence: it is read back failed, with
 //! nothing begun, never left looking queued forever. One running a turn,
 //! or waiting on a question, had that turn ended with the daemon: it is
 //! read back idle, so it takes a message as its next turn and never counts
-//! as a slot taken. A held chat turn is kept as it was: the start path
-//! clears it only once the session is idle (`HeldSession::chat_turn`).
+//! as a slot taken; one held before its harness's session existed (no
+//! worktree named yet) has none to take a message, and is read back failed.
+//! A session read back idle has no chat-held message unread (the unread
+//! ones were in memory), so its chat mark is cleared, as U01 says of an
+//! idle session (`HeldSession::chat_turn`).
 
 use gruntas_client::direction::hooks::{HeldSession, HeldSessions};
 use gruntas_client::direction::SessionState;
@@ -33,21 +36,27 @@ impl HeldStore {
     /// The store in the daemon's directory `dir`, read now.
     pub fn open(dir: &Path) -> HeldStore {
         let file = dir.join(FILE);
+        let unreadable = |e: String| {
+            let aside = dir.join(format!("{FILE}.unread.{}", jiff::Timestamp::now().as_nanosecond()));
+            let kept = std::fs::rename(&file, &aside).map_or_else(|e| format!("and could not be kept aside: {e}"), |()| format!("kept at {}", aside.display()));
+            eprintln!("gruntas: the held sessions in {} could not be read ({e}), {kept}. Starting over", file.display());
+            Vec::new()
+        };
         let mut held: Vec<HeldSession> = match std::fs::read(&file) {
-            Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|e| {
-                let aside = dir.join(format!("{FILE}.unread"));
-                let kept = std::fs::rename(&file, &aside).map_or_else(|e| format!("and could not be kept aside: {e}"), |()| format!("kept at {}", aside.display()));
-                eprintln!("gruntas: the held sessions in {} could not be read ({e}), {kept}. Starting over", file.display());
-                Vec::new()
-            }),
-            Err(_) => Vec::new(),
+            Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|e| unreadable(e.to_string())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => unreadable(e.to_string()),
         };
         for h in &mut held {
             h.state = match h.state {
                 SessionState::Queued | SessionState::Cloning => SessionState::Failed,
+                SessionState::Running | SessionState::Waiting if h.worktree.is_empty() => SessionState::Failed,
                 SessionState::Running | SessionState::Waiting => SessionState::Idle,
                 s => s,
             };
+            if h.state == SessionState::Idle {
+                h.chat_turn = false;
+            }
         }
         HeldStore { dir: dir.to_path_buf(), held: Mutex::new(held) }
     }
@@ -111,6 +120,8 @@ mod tests {
         s.put(HeldSession { session: fake::OTHER.into(), state: SessionState::Queued, ..fake::held_session() });
         s.put(HeldSession { title: "Renamed".into(), ..fake::held_session() });
         s.put(HeldSession { session: "waiting".into(), state: SessionState::Waiting, chat_turn: true, ..fake::held_session() });
+        // Held running before its harness's session existed: no worktree.
+        s.put(HeldSession { session: "unbegun".into(), state: SessionState::Running, worktree: String::new(), ..fake::held_session() });
         assert_eq!(s.get(fake::SESSION).unwrap().state, SessionState::Running);
         let again = HeldStore::open(&dir);
         assert_eq!(again.get(fake::SESSION).unwrap().title, "Renamed");
@@ -118,15 +129,26 @@ mod tests {
         // A turn the daemon's end ended: idle, never a slot taken forever.
         assert_eq!(again.get(fake::SESSION).unwrap().state, SessionState::Idle);
         let w = again.get("waiting").unwrap();
-        assert_eq!((w.state, w.chat_turn), (SessionState::Idle, true), "its chat mark kept");
+        assert_eq!((w.state, w.chat_turn), (SessionState::Idle, false), "idle with nothing chat-held unread: its mark cleared");
+        assert_eq!(again.get("unbegun").unwrap().state, SessionState::Failed, "never idle: no session takes its messages");
         assert!(!again.list().iter().any(|h| matches!(h.state, SessionState::Running | SessionState::Waiting)));
-        assert_eq!(again.list().len(), 3);
+        assert_eq!(again.list().len(), 4);
         again.remove(fake::SESSION);
         assert!(HeldStore::open(&dir).get(fake::SESSION).is_none());
-        // One that cannot be read is kept aside, not lost.
+        // One that cannot be read is kept aside, not lost; a second one
+        // beside it, not over it.
+        let asides = || std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().starts_with(&format!("{FILE}.unread."))).map(|e| std::fs::read(e.path()).unwrap()).collect::<Vec<_>>();
         std::fs::write(dir.join(FILE), b"{not json").unwrap();
         assert!(HeldStore::open(&dir).list().is_empty());
-        assert_eq!(std::fs::read(dir.join(format!("{FILE}.unread"))).unwrap(), b"{not json");
+        assert_eq!(asides(), [b"{not json".to_vec()]);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        std::fs::write(dir.join(FILE), b"[oops").unwrap();
+        assert!(HeldStore::open(&dir).list().is_empty());
+        assert_eq!(asides().len(), 2, "the first kept");
+        // A file there that cannot be read at all: kept aside the same.
+        std::fs::create_dir(dir.join(FILE)).unwrap();
+        assert!(HeldStore::open(&dir).list().is_empty());
+        assert!(!dir.join(FILE).exists(), "moved aside, never written over");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

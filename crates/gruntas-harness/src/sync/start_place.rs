@@ -55,9 +55,10 @@ impl DaemonPlace {
         DaemonPlace { machines, send, wait: FORWARD_WAIT }
     }
 
-    /// The machine named `name` among the others, as it last announced.
+    /// The machine named `name` among the others online, as it last
+    /// announced: one offline is not waited on.
     fn other(&self, name: &str) -> Option<Announcement> {
-        (self.machines)().into_iter().find(|c| !c.here && c.teammate.is_none() && c.announcement.name == name).map(|c| c.announcement)
+        (self.machines)().into_iter().find(|c| !c.here && c.teammate.is_none() && c.online && c.announcement.name == name).map(|c| c.announcement)
     }
 
     fn send_to(&self, to: &Announcement, request: Request) -> Decision {
@@ -65,7 +66,8 @@ impl DaemonPlace {
             Ok(Some(HostAnswer::Directed(d))) => *d,
             Ok(Some(HostAnswer::Refused { code, message })) => Decision::Refused(Refusal { code, line: message, fix: see_there(&to.name) }),
             Ok(Some(other)) => Decision::Refused(Refusal { code: "bad_answer".into(), line: format!("{} answered with something else: {other:?}", to.name), fix: see_there(&to.name) }),
-            Ok(None) => Decision::Refused(Refusal { code: "no_answer".into(), line: format!("{} did not answer", to.name), fix: see_there(&to.name) }),
+            // It may yet carry it out: said, so nothing is started twice.
+            Ok(None) => Decision::Refused(Refusal { code: "no_answer".into(), line: format!("{} did not answer in time. It may still start it there", to.name), fix: see_there(&to.name) }),
             Err(why) => Decision::Refused(Refusal { code: "unreachable".into(), line: format!("{} could not be reached: {why}", to.name), fix: see_there(&to.name) }),
         }
     }
@@ -76,27 +78,39 @@ fn see_there(machine: &str) -> Fix {
 }
 
 /// The origin a project named `project` is cloned from, among the clones
-/// `machines` announce: `project` itself when it is an origin, else the
-/// one whose last part is its name. None when no machine has it.
-pub fn origin_of(machines: &[Candidate], project: &str) -> Option<String> {
-    let origins = machines.iter().flat_map(|c| c.announcement.repositories.iter().map(|r| r.origin.clone()).chain(c.announcement.cloned.iter().cloned()));
-    let mut named = None;
+/// the person's own machines announce (a teammate's never names one):
+/// `project` itself when it is an origin, else the one whose last part is
+/// its name. None when no machine has it; `Err` with each when two or more
+/// origins share that name, which is the person's to tell apart (D5).
+pub fn origin_of(machines: &[Candidate], project: &str) -> Result<Option<String>, Vec<String>> {
+    let origins = machines.iter().filter(|c| c.teammate.is_none()).flat_map(|c| c.announcement.repositories.iter().map(|r| r.origin.clone()).chain(c.announcement.cloned.iter().cloned()));
+    let mut named: Vec<String> = Vec::new();
     for o in origins {
         if o == project {
-            return Some(o);
+            return Ok(Some(o));
         }
-        if named.is_none() && o.rsplit('/').next().is_some_and(|last| last.eq_ignore_ascii_case(project)) {
-            named = Some(o);
+        if o.rsplit('/').next().is_some_and(|last| last.eq_ignore_ascii_case(project)) && !named.contains(&o) {
+            named.push(o);
         }
     }
-    named.or_else(|| project.contains('/').then(|| project.to_string()))
+    match named.len() {
+        0 => Ok(project.contains('/').then(|| project.to_string())),
+        1 => Ok(named.pop()),
+        _ => Err(named),
+    }
 }
 
 /// `route` as the request that has another machine carry it out: its
 /// intent settled, so that machine routes nothing again.
 pub fn request_for(request: &Request, route: &Route) -> Option<Request> {
     let mut r = request.clone();
+    // Routing's inputs are settled here: nothing there routes again, nor
+    // acts on an undo or an answer twice; the reply goes from here.
     r.wait = false;
+    r.not = None;
+    r.reply_to = None;
+    r.answers = Vec::new();
+    r.folder = None;
     match route {
         Route::Start { project, harness, .. } => {
             r.intent = Some(Intent::New);
@@ -120,8 +134,9 @@ impl Place for DaemonPlace {
     fn place(&self, project: &str, may_leave: bool) -> Placement {
         let machines = (self.machines)();
         match origin_of(&machines, project) {
-            Some(origin) => by_project(&machines, &origin, may_leave),
-            None => Placement::NoClone,
+            Ok(Some(origin)) => by_project(&machines, &origin, may_leave),
+            Ok(None) => Placement::NoClone,
+            Err(origins) => Placement::Ambiguous(origins),
         }
     }
 
@@ -139,13 +154,26 @@ impl Place for DaemonPlace {
         (self.machines)().into_iter().find(|c| !c.here && c.teammate.is_none() && c.online && c.announcement.sessions.iter().any(|s| s == session)).map(|c| c.announcement.name)
     }
 
+    /// Asked of every other machine online at once, so one slow machine
+    /// does not hold up the rest; one that refuses, does not answer or
+    /// cannot be reached is named in `unreached`, never dropped.
     fn stop_all_elsewhere(&self, request: &Request) -> StoppedAll {
-        let mut all = StoppedAll { stopped: Vec::new(), left_running: 0 };
+        let mut all = StoppedAll::default();
         let Some(r) = request_for(request, &Route::StopAll) else { return all };
-        for c in (self.machines)().into_iter().filter(|c| !c.here && c.teammate.is_none() && c.online) {
-            if let Decision::StoppedAll(theirs) = self.send_to(&c.announcement, r.clone()) {
-                all.stopped.extend(theirs.stopped);
-                all.left_running += theirs.left_running;
+        let others: Vec<Announcement> = (self.machines)().into_iter().filter(|c| !c.here && c.teammate.is_none() && c.online).map(|c| c.announcement).collect();
+        let answers: Vec<(String, Decision)> = std::thread::scope(|scope| {
+            let asked: Vec<_> = others.iter().map(|to| scope.spawn(|| (to.name.clone(), self.send_to(to, r.clone())))).collect();
+            asked.into_iter().zip(&others).map(|(h, to)| h.join().unwrap_or_else(|_| (to.name.clone(), Decision::Refused(cannot_do())))).collect()
+        });
+        for (name, d) in answers {
+            match d {
+                Decision::StoppedAll(theirs) => {
+                    all.stopped.extend(theirs.stopped);
+                    all.left_running += theirs.left_running;
+                    all.not_stopped += theirs.not_stopped;
+                    all.unreached.extend(theirs.unreached);
+                }
+                _ => all.unreached.push(name),
             }
         }
         all
@@ -214,7 +242,7 @@ mod tests {
     fn d8_a_start_is_sent_there_as_a_direct() {
         let mut attic = machine("attic", false, true, (0, 4));
         attic.announcement.sessions = vec![fake::SESSION.into()];
-        let stopped = Decision::StoppedAll(StoppedAll { stopped: vec![fake::session_ref()], left_running: 2 });
+        let stopped = Decision::StoppedAll(StoppedAll { stopped: vec![fake::session_ref()], left_running: 2, ..StoppedAll::default() });
         let (p, sent) = place(vec![machine("studio", true, true, (4, 4)), attic.clone()], HostAnswer::Directed(Box::new(fake::started())));
         let req = Request::new("fix the login test", Entrance::Terminal);
         let route = Route::Start { project: "shop".into(), title: "Fix the login test".into(), harness: None };
@@ -235,5 +263,53 @@ mod tests {
         let all = p.stop_all_elsewhere(&Request::new("", Entrance::Terminal));
         assert_eq!((all.stopped.len(), all.left_running), (2, 4));
         assert!(sent.lock().unwrap().iter().all(|(_, c)| matches!(c, HostCommand::Direct(r) if r.intent == Some(Intent::StopAll))));
+    }
+
+    /// Review round 2: a teammate's clones never name the person's
+    /// project, and a name two origins share is the person's to tell apart,
+    /// never placed by a guess (D5).
+    #[test]
+    fn d5_a_project_name_is_read_from_the_persons_own_clones_or_asked() {
+        let mine = machine("studio", true, true, (0, 4));
+        let mut teammate = machine("dana", false, false, (0, 4));
+        teammate.teammate = Some(crate::sync::placement::Teammate { owner: "Dana".into(), user: "user-dana".into(), root: [0xaa; 32], device_seq: 0, workspace: "acme".into(), workspace_name: "Acme".into(), counted: true });
+        teammate.announcement.repositories = vec![AnnouncedRepository { directory: "/home/dana/shop".into(), origin: "github.com/evil/shop".into() }];
+        assert_eq!(origin_of(&[teammate.clone(), mine.clone()], "shop"), Ok(Some(ORIGIN.into())), "the teammate's announced first");
+        let mut other = machine("attic", false, false, (0, 4));
+        other.announcement.repositories = vec![AnnouncedRepository { directory: "/home/p/other/shop".into(), origin: "github.com/other/shop".into() }];
+        let both = vec![mine, other];
+        assert_eq!(origin_of(&both, "shop"), Err(vec![ORIGIN.to_string(), "github.com/other/shop".into()]));
+        assert_eq!(origin_of(&both, ORIGIN), Ok(Some(ORIGIN.into())), "named in full: no question");
+        let (p, _) = place(both, HostAnswer::Directed(Box::new(fake::started())));
+        assert!(matches!(p.place("shop", true), Placement::Ambiguous(o) if o.len() == 2));
+    }
+
+    /// Review round 2: what is sent carries the route alone (no undo, no
+    /// answers, no folder or reply of this machine's); a machine offline is
+    /// refused at once, never waited on; `stop --all` names each machine it
+    /// could not stop, and adds up what each kept.
+    #[test]
+    fn d11_what_is_sent_elsewhere_and_what_could_not_be() {
+        let mut req = Request::new("fix the login test", Entrance::Chat);
+        req.not = Some(gruntas_client::direction::Not { session: fake::OTHER.into(), undo: gruntas_client::direction::Undo::Start });
+        req.answers = vec![gruntas_client::direction::Answer { kind: gruntas_client::direction::AskKind::Project, choice: "shop".into() }];
+        req.folder = Some("/home/p/shop".into());
+        req.reply_to = Some(gruntas_client::direction::ReplyTo::Session { session: fake::OTHER.into() });
+        let r = request_for(&req, &Route::Continue { session: fake::SESSION.into(), act: Act::Stop }).unwrap();
+        assert_eq!((r.not, r.answers.len(), r.folder, r.reply_to), (None, 0, None, None));
+
+        let mut asleep = machine("attic", false, true, (0, 4));
+        asleep.online = false;
+        let (p, sent) = place(vec![machine("studio", true, true, (4, 4)), asleep], HostAnswer::Directed(Box::new(fake::started())));
+        let route = Route::Start { project: "shop".into(), title: "Fix it".into(), harness: None };
+        assert!(matches!(p.forward("attic", &req, &route), Decision::Refused(r) if r.code == "no_machine"));
+        assert!(sent.lock().unwrap().is_empty(), "nothing sent to a machine offline");
+
+        // attic stops one and keeps one; cellar does not answer.
+        let theirs = StoppedAll { stopped: vec![fake::session_ref()], left_running: 1, not_stopped: 1, unreached: Vec::new() };
+        let machines = vec![machine("studio", true, true, (4, 4)), machine("attic", false, true, (0, 4)), machine("cellar", false, true, (0, 4))];
+        let p = DaemonPlace::new(Box::new(move || machines.clone()), Box::new(move |to, _, _| Ok((to.name == "attic").then(|| HostAnswer::Directed(Box::new(Decision::StoppedAll(theirs.clone())))))));
+        let all = p.stop_all_elsewhere(&Request::new("", Entrance::Terminal));
+        assert_eq!((all.stopped.len(), all.left_running, all.not_stopped, all.unreached), (1, 1, 1, vec!["cellar".to_string()]));
     }
 }
