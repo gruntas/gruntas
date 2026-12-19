@@ -485,7 +485,8 @@ fn inside(arg: &str) -> bool {
 /// `inside` for a value: a refspec or a revision range names refs, not
 /// paths, so its sides are judged one by one.
 fn path_inside(value: &str) -> bool {
-    value.split([':', '=']).all(|p| {
+    // A control character in a name is not one a path is judged by.
+    !value.chars().any(char::is_control) && value.split([':', '=']).all(|p| {
         let path = Path::new(p);
         !path.is_absolute()
             && !p.starts_with('~')
