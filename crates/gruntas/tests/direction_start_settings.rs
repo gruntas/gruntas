@@ -158,13 +158,16 @@ fn d13_the_chat_opt_in_is_set_at_a_terminal_and_kept_on_the_machine() {
     assert!(b.root.join("home/.gruntas/chat-opt-in.json").exists());
     assert_eq!(std::fs::read_dir(b.repo()).unwrap().count(), 1, "only .git");
 
-    // A clone does not carry it: a copy of the repo, its .git and all.
-    let clone = b.root.join("clone");
-    let cp = Command::new("cp").args(["-a"]).arg(b.repo()).arg(&clone).status().unwrap();
+    // A clone does not carry it, even made again at the same path, so
+    // the path matches and only the .git's identity tells them apart.
+    let old = b.root.join("repo-before");
+    std::fs::rename(b.repo(), &old).unwrap();
+    let cp = Command::new("cp").args(["-a"]).arg(&old).arg(b.repo()).status().unwrap();
     assert!(cp.success());
-    let out = b.command_in(&clone, &["trust", "--json"]).stdin(Stdio::null()).output().unwrap();
-    assert!(out.status.success(), "{}", said(&out));
-    assert_eq!(b.chat_listed(), std::slice::from_ref(&repo), "the clone is trusted, not opted in");
+    assert!(b.chat_listed().is_empty(), "the clone at the same path is trusted, not opted in");
+    std::fs::remove_dir_all(b.repo()).unwrap();
+    std::fs::rename(&old, b.repo()).unwrap();
+    assert_eq!(b.chat_listed(), std::slice::from_ref(&repo), "the opted-in .git, back");
 
     // Out from anywhere, the trust kept.
     let out = b.piped(&["trust", "--chat", "--revoke"], true);

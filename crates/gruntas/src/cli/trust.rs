@@ -105,11 +105,13 @@ pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     };
     // The opt-in first: one that fails leaves the repository as it was,
     // never trusted by a command that errored.
+    // Taken back on failure only when this command put it there.
+    let chat_before = at.is_some() && chats.opted_in(&root);
     if let Some(at) = at {
         chats.opt_in(&root, at).map_err(|e| fail("cannot_trust", e))?;
     }
     if let Err(e) = store.trust(&root) {
-        if at.is_some() {
+        if at.is_some() && !chat_before {
             let _ = chats.opt_out(&root);
         }
         return Err(fail("cannot_trust", e));

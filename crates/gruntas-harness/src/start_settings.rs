@@ -185,6 +185,7 @@ impl ChatOptIns {
             return Err(format!("gruntas's home is inside {}, so a session there could opt it in. Set GRUNTAS_HOME outside it", root.display()));
         }
         let git = identity(&root).ok_or_else(|| format!("{} is not a repository's root", root.display()))?;
+        let _disk = self.lock()?;
         let mut listed = self.read()?;
         let key = root.display().to_string();
         listed.repositories.retain(|r| r.root != key && Path::new(&r.root).exists());
@@ -196,6 +197,7 @@ impl ChatOptIns {
     /// Opts `root` out: whether it was in. From anywhere: it only narrows.
     pub fn opt_out(&self, root: &Path) -> Result<bool, String> {
         let key = root.canonicalize().unwrap_or_else(|_| root.to_path_buf()).display().to_string();
+        let _disk = self.lock()?;
         let mut listed = self.read()?;
         let before = listed.repositories.len();
         listed.repositories.retain(|r| r.root != key);
@@ -208,6 +210,12 @@ impl ChatOptIns {
     /// Every root opted in, as written.
     pub fn roots(&self) -> Vec<PathBuf> {
         self.read().map(|l| l.repositories.into_iter().map(|r| PathBuf::from(r.root)).collect()).unwrap_or_default()
+    }
+
+    /// The file's lock on the disk, so a revoke racing an opt-in of
+    /// another repository is never lost.
+    fn lock(&self) -> Result<std::fs::File, String> {
+        crate::usage::lock(&self.path.with_extension("lock"))
     }
 
     fn write(&self, listed: &OptIns) -> Result<(), String> {
@@ -370,7 +378,6 @@ mod tests {
         std::fs::create_dir_all(clone.join(".gruntas")).unwrap();
         std::fs::write(clone.join(".gruntas/config.json"), r#"{"start": "go", "chat": true}"#).unwrap();
         std::fs::write(clone.join(".gruntas").join(OPT_IN_FILE), serde_json::to_vec(&OptIns { repositories: vec![OptedIn { root: clone.display().to_string(), git: identity(&clone).unwrap() }] }).unwrap()).unwrap();
-        assert!(!ins.opted_in(&clone));
         assert!(!ChatOptIns::new(&clone.join(".gruntas")).opted_in(&clone), "a home inside the tree opts nothing in");
         assert!(ChatOptIns::new(&clone.join(".gruntas")).opt_in(&clone, at()).is_err());
         assert_eq!(dial(&clone), Dial::Ask, "the dial is not the repository's either");

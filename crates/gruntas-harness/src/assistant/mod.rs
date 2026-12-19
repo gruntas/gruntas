@@ -316,7 +316,7 @@ fn description(name: &str) -> &'static str {
         MESSAGE => "In a chat request only: give a session text, as far as the person's chat message asks. Takes session (the person's words for it) and text.",
         INTERRUPT => "In a chat request only: stop a session's running turn, as the person's chat message asks. Takes session (the person's words for it).",
         DECIDE => "In a chat request only: answer a reversible decision with one of its options, as the person's chat message asks. Takes decision (the person's words for it) and option (its id or label).",
-        START => "In a chat request only: start new work the person's chat message asks for, when no running session takes it. Takes sentence (the person's own words for the work, copied from their message as they wrote them) and project (only when they named one). One message starts at most one session. It starts under a chat's limits, or asks or refuses: say what it answered.",
+        START => "In a chat request only: start new work the person's chat message asks for, when no running session takes it. Takes sentence (the person's whole message, as they wrote it, less only a greeting, thanks or the project they named; it starts nothing for a part of a message, or one that says not to) and project (only when they named one, as in \"in gruntas\"). One message starts at most one session. It starts under a chat's limits, or asks or refuses: say what it answered.",
         SHOW => "In a chat request only: show open decisions in the chat as cards the person answers with a tap. Takes decisions: \"all\", or a list of the person's words for each. Up to 5 at a time.",
         _ => "",
     }

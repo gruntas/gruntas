@@ -43,7 +43,7 @@ pub enum Profile {
     /// permission rules).
     SafeAllow,
     /// Started from a chat (D13): the safe profile's rules only, never the
-    /// allow profile; run only on a machine with an OS sandbox; it starts
+    /// allow profile; runs inside the OS sandbox; it starts
     /// no further work; it ends as a PR and never merges; a risky Allow
     /// needs Face ID. No third, narrower rule set.
     Chat,

@@ -10,9 +10,10 @@
 //! **A chat start** runs only when all of these hold, else it is refused
 //! with one line and one fix (D18):
 //!
-//! 1. the project is opted in on this machine (`gruntas trust --chat`,
+//! 1. this machine has an OS sandbox (Linux today: `sandboxed`), first,
+//!    so a Mac is never sent to an opt-in that could not help;
+//! 2. the project is opted in on this machine (`gruntas trust --chat`,
 //!    kept on the machine, never in the repo: `opted_in`);
-//! 2. this machine has an OS sandbox (Linux today: `sandboxed`);
 //! 3. the person has started fewer than `failure::CHAT_STARTS_A_DAY` from a
 //!    chat today, counted here, on the machine that runs the work
 //!    (`ChatStarts`).
@@ -23,6 +24,11 @@
 //! merges, and a permission prompt's Allow from a chat already takes Face
 //! ID (the chat-first Telegram spec's D4, `sync::acts`), while a rule never
 //! answers one (`sync::rules`).
+//!
+//! **Asking counts.** An allowed chat start is counted when the policy
+//! answers it, not when the session starts: ask once per start, on the
+//! machine that runs it, after any confirm (U03, U11). A pre-check, a
+//! retry or a queued start asked again counts again, which fails closed.
 //!
 //! **A chat turn** (a chat's message to a session not started from one)
 //! runs under the same limits (D13): `Profile::Chat`, and only on a machine
@@ -95,6 +101,7 @@ pub trait ChatStarts: Send + Sync {
     /// when counted; else the refusal, `failure::at_cap` when the cap is
     /// reached, or why the count could not be kept (the start is refused:
     /// an uncounted start would slip past the cap).
+    /// Called once per allowed chat start, as the policy answers it.
     fn take(&self, cap: usize) -> Result<(), Refusal>;
 }
 
@@ -163,11 +170,11 @@ impl StartPolicy for Policy<'_> {
                 PolicyAnswer::Allow(held.map_or(Profile::Safe, |h| h.profile.or_narrowest()))
             }
             Turn::Start if chat => {
-                if !(self.opted_in)(&ask.project) {
-                    return PolicyAnswer::Refuse(failure::not_opted_in(&ask.project));
-                }
                 if !self.sandboxed {
                     return PolicyAnswer::Refuse(no_sandbox());
+                }
+                if !(self.opted_in)(&ask.project) {
+                    return PolicyAnswer::Refuse(failure::not_opted_in(&ask.project));
                 }
                 match self.starts.take(failure::CHAT_STARTS_A_DAY) {
                     Ok(()) => PolicyAnswer::Allow(Profile::Chat),
@@ -228,6 +235,8 @@ mod tests {
         let a = ask(Turn::Start, Entrance::Chat, StartedBy::Chat, None, None);
         assert_eq!(p.may(&a), PolicyAnswer::Refuse(no_sandbox()));
         assert_eq!(*count.0.lock().unwrap(), 0, "not counted");
+        // Not opted in either: the sandbox is said first, since opting in can't fix it.
+        assert_eq!(policy(false, false, 0, &none).may(&a), PolicyAnswer::Refuse(no_sandbox()));
         // A terminal start there is not a chat's, and runs.
         assert_eq!(p.may(&ask(Turn::Start, Entrance::Terminal, StartedBy::Terminal, None, None)), PolicyAnswer::Allow(Profile::SafeAllow));
     }

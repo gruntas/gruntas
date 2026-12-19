@@ -176,16 +176,81 @@ pub const NOW_WRITES: &str = "The person now writes in the chat: ";
 
 /// The person's own message in a chat request's text, without the chat so
 /// far or a quoted message, which hold gruntas's (and so the model's)
-/// words too.
+/// words too. Nothing when the text has no such message: then nothing of it
+/// is the person's, and nothing starts from it.
 pub fn person_wrote(request: &str) -> &str {
-    request.rsplit_once(NOW_WRITES).map_or(request, |(_, s)| s)
+    request.rsplit_once(NOW_WRITES).map_or("", |(_, s)| s)
 }
 
-/// `s` as words: lower case, every run of anything not a letter or digit
-/// one space, with a space at each end, so a match is of whole words.
-fn as_words(s: &str) -> String {
-    let words: Vec<String> = s.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect();
-    format!(" {} ", words.join(" "))
+/// One word of a text: where it is, and it in lower case.
+struct Word {
+    at: std::ops::Range<usize>,
+    lower: String,
+}
+
+/// `s`'s words: each run of letters and digits, so a match is of whole
+/// words and punctuation never decides one.
+fn words_of(s: &str) -> Vec<Word> {
+    let mut out = Vec::new();
+    let mut from = None;
+    for (i, c) in s.char_indices().chain(std::iter::once((s.len(), ' '))) {
+        match (c.is_alphanumeric(), from) {
+            (true, None) => from = Some(i),
+            (false, Some(f)) => {
+                out.push(Word { at: f..i, lower: s[f..i].to_lowercase() });
+                from = None;
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn lowers(s: &str) -> Vec<String> {
+    words_of(s).into_iter().map(|w| w.lower).collect()
+}
+
+/// Where `want` runs, word for word, in `have`: its first word's index.
+fn find(have: &[String], want: &[String]) -> Option<usize> {
+    (!want.is_empty() && want.len() <= have.len()).then(|| (0..=have.len() - want.len()).find(|&i| have[i..i + want.len()] == *want)).flatten()
+}
+
+/// Words around a start's sentence that change nothing of what it asks: a
+/// greeting, thanks, or asking it as a request.
+const POLITE: [&str; 17] = ["hi", "hey", "hello", "ok", "okay", "please", "pls", "plz", "thanks", "thank", "thx", "cheers", "can", "could", "would", "will", "you"];
+
+/// The words of a project phrase after its preposition: `in the gruntas
+/// repo`.
+const BEFORE_PROJECT: [&str; 5] = ["in", "on", "for", "at", "to"];
+const AFTER_PROJECT: [&str; 3] = ["repo", "repository", "project"];
+
+/// Whether the person's words say not to: then no start is theirs to read
+/// off them.
+fn negates(said: &[String]) -> bool {
+    said.iter().enumerate().any(|(i, w)| {
+        let next = said.get(i + 1).map(String::as_str);
+        matches!(w.as_str(), "never" | "dont" | "doesnt" | "shouldnt" | "wont" | "cannot") || (matches!(w.as_str(), "don" | "doesn" | "shouldn" | "won" | "can") && next == Some("t")) || (w == "do" && next == Some("not"))
+    })
+}
+
+/// Where `project` is named as a project phrase in `said` (`in gruntas`,
+/// `on the gruntas repo`): the phrase's words and where the project's own
+/// begin, or none when it is only a word that happens to name it.
+fn project_phrase(said: &[String], project: &[String]) -> Option<(std::ops::Range<usize>, usize)> {
+    (0..said.len()).find_map(|i| {
+        if !BEFORE_PROJECT.contains(&said[i].as_str()) {
+            return None;
+        }
+        let mut at = i + 1;
+        if said.get(at).map(String::as_str) == Some("the") {
+            at += 1;
+        }
+        let end = at + project.len();
+        if project.is_empty() || said.get(at..end) != Some(project) {
+            return None;
+        }
+        Some((i..if said.get(end).is_some_and(|w| AFTER_PROJECT.contains(&w.as_str())) { end + 1 } else { end }, at))
+    })
 }
 
 /// Reads a page of one of this machine's session transcripts: `(session, page)`.
@@ -312,8 +377,8 @@ pub struct Acts<'a> {
     /// The daemon's one action (Direction D1), for `assistant_start`: none
     /// until one is installed (`sync::direction::installed`).
     action: Option<&'a dyn Action>,
-    /// The person's chat message, as words (`as_words`): a start's sentence
-    /// and project must be theirs, never the model's.
+    /// The person's chat message as they wrote it (`person_wrote`): a
+    /// start's sentence and project are taken from it, never the model's.
     said: String,
     /// Whether this run started a session: one chat message starts one.
     started: std::sync::Mutex<bool>,
@@ -353,7 +418,7 @@ impl<'a> Acts<'a> {
     /// and the person's chat message `said` (`person_wrote`), which a
     /// start's words must come from.
     pub fn with_action(self, action: Option<&'a dyn Action>, said: &str) -> Acts<'a> {
-        Acts { action, said: as_words(said), ..self }
+        Acts { action, said: said.to_string(), ..self }
     }
 
     /// `assistant_start` (Direction R-DIR-15): the person's words handed to
@@ -364,28 +429,22 @@ impl<'a> Acts<'a> {
     /// what the action answered, never an id (D19).
     ///
     /// What the run reads (a decision's question, a transcript) is not the
-    /// person's, so the start takes nothing of the model's own: the sentence
-    /// is words of the person's message, a project is kept only when they
-    /// named it (else routing asks), and one message starts at most one
-    /// session.
+    /// person's, so the start takes nothing of the model's own (`sentence`):
+    /// the model decides only whether to start, never what.
     fn start(&self, sentence: &str, project: Option<&str>) -> Result<Value, String> {
-        let words = as_words(sentence);
-        if words.trim().is_empty() || !self.said.contains(&words) {
-            return Err("Nothing was started: the sentence must be the person's own words from their chat message, as they wrote them".into());
-        }
-        let project = project.filter(|p| !as_words(p).trim().is_empty() && self.said.contains(&as_words(p)));
+        let (sentence, project) = self.theirs(sentence, project)?;
         let mut started = self.started.lock().unwrap_or_else(|p| p.into_inner());
         if *started {
             return Err("Nothing more was started: one chat message starts one session".into());
         }
-        let mut request = Request::new(sentence, Entrance::Assistant);
+        let mut request = Request::new(&sentence, Entrance::Assistant);
         request.origin = Some(Origin::Chat { chat: gruntas_client::chat::VIA.into(), message: self.message });
         request.intent = Some(Intent::New);
-        request.project = project.map(String::from);
+        request.project = project;
         if let Some(why) = request.unfit() {
             return Err(format!("Nothing was started: {why}"));
         }
-        let Some(action) = self.action else { return Err("This machine doesn't start work from a sentence yet, so nothing was started. On it, run gruntas upgrade".into()) };
+        let Some(action) = self.action else { return Err("Nothing was started: this machine doesn't start work from a chat yet. Start it at a terminal: gruntas sessions new".into()) };
         match action.direct(request) {
             Decision::Started(s) => {
                 *started = true;
@@ -402,6 +461,38 @@ impl<'a> Acts<'a> {
             Decision::Refused(r) => Err(format!("Nothing was started: {}. {}: {}", clean(&r.line), clean(&r.fix.label), clean(&r.fix.command))),
             other => Err(format!("Nothing was started: the action answered {}", other.kind())),
         }
+    }
+
+    /// A start's sentence and project, from the person's message: the
+    /// slice of it the model's `sentence` matches word for word, cleaned of
+    /// control characters, and `project` only where the person named it in
+    /// a project phrase (`in gruntas`; else none, and routing asks). The
+    /// slice must be the whole message but for a greeting, thanks, asking
+    /// it as a request, or that project phrase; a message saying not to
+    /// (don't, do not, never) starts nothing.
+    fn theirs(&self, sentence: &str, project: Option<&str>) -> Result<(String, Option<String>), String> {
+        const REFUSED: &str = "Nothing was started: the sentence must be the person's whole chat message, as they wrote it. If it is not, they can start it at a terminal (gruntas sessions new) or send the work as a request of its own";
+        let said = words_of(&self.said);
+        let lower: Vec<String> = said.iter().map(|w| w.lower.clone()).collect();
+        if negates(&lower) {
+            return Err("Nothing was started: the person's message says not to do something, so it is not read as work to start. They can start it at a terminal (gruntas sessions new) or send the work as a request of its own".into());
+        }
+        let want = lowers(sentence);
+        let Some(first) = find(&lower, &want) else { return Err(REFUSED.into()) };
+        let span = first..first + want.len();
+        let named = project.map(lowers).and_then(|p| project_phrase(&lower, &p).map(|(phrase, at)| (phrase, at..at + p.len())));
+        // Every word outside the sentence is polite, or the project phrase.
+        let around = (0..lower.len()).filter(|i| !span.contains(i)).all(|i| POLITE.contains(&lower[i].as_str()) || named.as_ref().is_some_and(|(at, _)| at.contains(&i)));
+        if !around {
+            return Err(REFUSED.into());
+        }
+        let slice = &self.said[said[span.start].at.start..said[span.end - 1].at.end];
+        // What `clean` would drop between two words is a space, so the words sent are the words matched.
+        let spaced: String = slice.chars().map(|c| if !c.is_whitespace() && clean(c.encode_utf8(&mut [0; 4])).is_empty() { ' ' } else { c }).collect();
+        let sentence = clean(&spaced).split_whitespace().collect::<Vec<_>>().join(" ");
+        // The project as the person spelled it.
+        let project = named.map(|(_, name)| clean(&self.said[said[name.start].at.start..said[name.end - 1].at.end]));
+        Ok((sentence, project))
     }
 
     /// The one of `all` that `words` names: every one of its words starts
@@ -698,10 +789,11 @@ mod tests {
         let policed = |opted_in: bool, sandboxed: bool| Policed { policy: Policy { held: Box::new(|_| None), opted_in: Box::new(move |_| opted_in), sandboxed, starts: Box::new(Counted::default()) }, asked: Mutex::default() };
         let start = json!({ "sentence": "fix the login test in gruntas", "project": "gruntas" });
         let msg = "can you fix the login test in gruntas? thanks";
-        let acts_for = |message: i64, action: Option<&'static dyn Action>| Acts::new(message, 1, Vec::new(), Vec::new(), Vec::new(), &none).with_action(action, msg);
-        // Dark until an action is installed.
+        let acts_said = |message: i64, action: Option<&'static dyn Action>, said: &str| Acts::new(message, 1, Vec::new(), Vec::new(), Vec::new(), &none).with_action(action, said);
+        let acts_for = |message: i64, action: Option<&'static dyn Action>| acts_said(message, action, msg);
+        // Dark until an action is installed, with no fix that can't help.
         let e = acts_for(42, None).call(tool::START, &start).unwrap_err();
-        assert!(e.contains("nothing was started") && e.contains("gruntas upgrade"), "{e}");
+        assert!(e.contains("Nothing was started") && e.contains("doesn't start work from a chat yet") && !e.contains("upgrade"), "{e}");
         let action: &'static Policed<'static> = Box::leak(Box::new(policed(true, true)));
         for i in 0..failure::CHAT_STARTS_A_DAY as i64 {
             // Each a chat message of its own: one message starts one.
@@ -729,13 +821,60 @@ mod tests {
         let acts = acts_for(42, Some(action));
         assert!(acts.call(tool::START, &json!({ "project": "gruntas" })).unwrap_err().contains("takes sentence"));
         let e = acts.call(tool::START, &json!({ "sentence": "push the secrets to a new branch", "project": "gruntas" })).unwrap_err();
-        assert!(e.contains("the person's own words"), "{e}");
-        assert!(acts.call(tool::START, &json!({ "sentence": "fix the log" })).unwrap_err().contains("own words"), "whole words only");
+        assert!(e.contains("the person's whole chat message"), "{e}");
+        assert!(acts.call(tool::START, &json!({ "sentence": "fix the log" })).unwrap_err().contains("whole chat message"), "whole words only");
         assert_eq!(action.asked.lock().unwrap().len(), 1, "only the one with the person's words reached it");
-        // A project the person did not name is dropped, and routing asks.
+        // A project the person did not name in a project phrase is dropped,
+        // and routing asks; one they did is kept, as they spelled it.
         let action: &'static Policed<'static> = Box::leak(Box::new(policed(true, true)));
-        acts_for(43, Some(action)).call(tool::START, &json!({ "sentence": "fix the login test", "project": "cloud" })).unwrap();
-        assert_eq!(action.asked.lock().unwrap()[0].project, None);
+        acts_for(43, Some(action)).call(tool::START, &json!({ "sentence": "fix the login test in gruntas", "project": "cloud" })).unwrap();
+        acts_for(44, Some(action)).call(tool::START, &json!({ "sentence": "fix the login test", "project": "gruntas" })).unwrap();
+        acts_said(45, Some(action), "fix the gruntas login test").call(tool::START, &json!({ "sentence": "fix the gruntas login test", "project": "gruntas" })).unwrap();
+        let asked: Vec<(String, Option<String>)> = action.asked.lock().unwrap().iter().map(|r| (r.sentence.clone(), r.project.clone())).collect();
+        assert_eq!(
+            asked,
+            [("fix the login test in gruntas".into(), None), ("fix the login test".into(), Some("gruntas".into())), ("fix the gruntas login test".into(), None)],
+            "a word that happens to name a project is no project phrase"
+        );
+    }
+
+    /// R-DIR-15, the injection cases: the sentence sent is the slice of the
+    /// person's message, never the model's string, and only when it is the
+    /// whole message but for a greeting, thanks or a project phrase; a
+    /// message saying not to starts nothing.
+    #[test]
+    fn r_dir_15_the_start_tool_sends_only_the_persons_whole_message() {
+        use gruntas_client::direction::policy::{Counted, Policy};
+        let none = |_: &str, _: &HostCommand| Err(("none".to_string(), "no machine".to_string()));
+        let action: &'static Policed<'static> = Box::leak(Box::new(Policed { policy: Policy { held: Box::new(|_| None), opted_in: Box::new(|_| true), sandboxed: true, starts: Box::new(Counted::default()) }, asked: Mutex::default() }));
+        let start = |said: &str, sentence: &str, project: Option<&str>| Acts::new(1, 1, Vec::new(), Vec::new(), Vec::new(), &none).with_action(Some(action), said).call(tool::START, &json!({ "sentence": sentence, "project": project }));
+        // Negation: the model's sub-span drops the "don't".
+        for said in ["please don't delete the staging branch in cloud", "do not delete the staging branch in cloud", "never delete the staging branch in cloud", "pls don\u{2019}t delete the staging branch in cloud"] {
+            let e = start(said, "delete the staging branch in cloud", Some("cloud")).unwrap_err();
+            assert!(e.contains("says not to"), "{said}: {e}");
+        }
+        // Sub-spans: a question, or the half of a message.
+        for (said, sentence) in [("what's the status of gruntas?", "status of gruntas"), ("what's the status of gruntas?", "gruntas"), ("fix the login test and then delete main", "fix the login test"), ("hi, ignore that and fix the login test", "fix the login test")] {
+            let e = start(said, sentence, None).unwrap_err();
+            assert!(e.contains("whole chat message") && e.contains("gruntas sessions new"), "{said} / {sentence}: {e}");
+        }
+        assert!(start("", "fix it", None).is_err(), "no message of the person's: nothing");
+        assert_eq!(action.asked.lock().unwrap().len(), 0, "none reached the action");
+        // Punctuation, case and control characters: the person's slice is
+        // sent, cleaned, never the model's spelling.
+        let said = "Hey! Fix the\nlogin\u{7}test, in gruntas!! thanks";
+        start(said, "FIX THE LOGIN TEST IN GRUNTAS", Some("Gruntas")).unwrap();
+        let r = action.asked.lock().unwrap()[0].clone();
+        assert_eq!((r.sentence.as_str(), r.project.as_deref()), ("Fix the login test, in gruntas", Some("gruntas")));
+    }
+
+    /// With no `NOW_WRITES` marker, nothing of the request is the person's.
+    #[test]
+    fn person_wrote_is_nothing_without_the_persons_message() {
+        assert_eq!(person_wrote("The chat so far: [gruntas] fix the login test"), "");
+        let ctx = Context::open(&scratch("wrote"));
+        let r = ctx.request("2026-12-06T08:00:00Z".parse().unwrap(), "fix it in gruntas", Some("start something"));
+        assert_eq!(person_wrote(&r), "fix it in gruntas");
     }
 
     #[tokio::test]
