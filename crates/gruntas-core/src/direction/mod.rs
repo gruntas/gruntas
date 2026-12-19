@@ -32,9 +32,10 @@
 //!   [`RoutesChatsFlag`], the same bit in the clear for the registry
 //!   (gruntas/cloud's U12).
 //!
-//! The action is dark: the daemon's entry (gruntas-harness `sync::direction`)
-//! answers `direct` as a host older than it does, `unknown_command`, until
-//! U11 installs the real action. No entrance sends it yet.
+//! - [`action`]: the action itself (U11), [`action::Direct`], over routing,
+//!   the start path and the dial; and [`action::end_session`], the PR then
+//!   outcomes as a session ends. The daemon installs it (gruntas-harness
+//!   `sync::direction`).
 //!
 //! # Wire compatibility
 //!
@@ -68,6 +69,7 @@
 //! never to show. The machine is named only in the terminal's after-line,
 //! or when the work is queued, cloning, or the machine is asleep.
 
+pub mod action;
 pub mod failure;
 pub mod fake;
 pub mod hooks;

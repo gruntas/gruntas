@@ -72,9 +72,25 @@ fn real_local_direct(_held: &dyn HeldSessions, _room: usize, _request: Request) 
     todo!("U11: the local path, with U05's entrance")
 }
 
-/// U11's action, with `router` for its routing, handed `request`.
-fn real_action_acts(_router: &dyn Router, _request: Request) -> Decision {
-    todo!("U11: the action")
+/// U11's action, with `router` for its routing, handed `request`, on a
+/// machine whose dial is Go ahead.
+fn real_action_acts(router: &dyn Router, request: Request) -> Decision {
+    use gruntas_core::direction::action::Direct;
+    use gruntas_core::direction::fake::FakeStarter;
+    struct By<'a>(&'a dyn Router);
+    impl Router for By<'_> {
+        fn route(&self, r: &Request) -> Routed {
+            self.0.route(r)
+        }
+        fn acted(&self, r: &Request, d: &Decision) {
+            self.0.acted(r, d)
+        }
+    }
+    let d = match router.route(&request) {
+        Routed::Route(Route::Start { .. }) => fake::started(),
+        _ => fake::sent(),
+    };
+    Direct::new(By(router), FakeStarter::new(d), FakeHeld::default(), || false).direct(request)
 }
 
 /// U08's start policy, over this machine's settings: `opted_in` says
@@ -314,7 +330,6 @@ fn u02_the_focus_learns_of_a_start() {
 }
 
 #[test]
-#[ignore = "U11 un-pends: the local path, with U05's entrance"]
 fn u11_a_placed_start_is_not_this_machines_focus() {
     // Machine B answers A's placed start: the action reports it to the
     // focus only for a local request, so B's terminal's bare stop does
