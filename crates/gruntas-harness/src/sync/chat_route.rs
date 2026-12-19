@@ -240,8 +240,8 @@ pub fn ours(dir: &Path, update: &ChatUpdate, now: Timestamp) -> bool {
 /// A press of a route line's button, or a reply to one, taken: the same
 /// sentence sent again with what the press adds, and the line edited with
 /// the action's decision. A press that no longer fits what the line shows
-/// does nothing. Whether it was taken: false only when it could not be
-/// kept now, and the registry keeps it.
+/// does nothing. Whether what it says was kept: the desk takes the update
+/// before this runs, so it acts at most once either way.
 ///
 /// `routes`: whether this machine routes the person's chats now (it is the
 /// assistant's, or `Host::routes_chats`). A machine that does not takes

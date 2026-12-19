@@ -2573,4 +2573,47 @@ mod u06 {
         assert!(bot.acked(&r));
         assert!(m.asked.lock().unwrap().is_empty());
     }
+
+    /// The route line's file can't be written: `chat-lines.json`'s temporary
+    /// file is a directory.
+    fn unwritable_lines(d: &std::path::Path) {
+        std::fs::create_dir_all(d.join(format!("{}.{}.tmp", chat_route::LINES, std::process::id()))).unwrap();
+    }
+
+    /// One tap acts once: a press whose line can't be written again is
+    /// taken anyway, and never runs the action a second time; nor does the
+    /// same press delivered again.
+    #[test]
+    fn u06_one_tap_acts_once_when_its_line_cannot_be_written() {
+        let (bot, m, d) = (Bot::default(), Machine::new(false, vec![fake::confirm(), fake::started(), fake::started()]), dir("tap-once"));
+        bot.text(1, 10, "fix the login test in gruntas");
+        desk(&d).pass(&bot, &m, now());
+        let line = shown(one(&bot.drain())).0;
+        unwritable_lines(&d);
+        let press = bot.press(2, &line, "dir:start");
+        desk(&d).pass(&bot, &m, now());
+        desk(&d).pass(&bot, &m, now());
+        assert_eq!(m.requests().len(), 2, "the press ran the action once: {:?}", m.requests());
+        assert!(bot.acked(&press));
+        // The registry hands the same press again: acknowledged, not run.
+        bot.acked.lock().unwrap().clear();
+        desk(&d).pass(&bot, &m, now());
+        assert_eq!(m.requests().len(), 2);
+    }
+
+    /// A failure to write the route line after the action placed free text
+    /// never runs it again, nor through the assistant.
+    #[test]
+    fn u06_placed_text_whose_line_cannot_be_written_acts_once() {
+        for designated in [true, false] {
+            let (bot, m, d) = (Bot::default(), Machine::new(designated, vec![fake::started(), fake::started()]), dir(&format!("text-once-{designated}")));
+            unwritable_lines(&d);
+            let t = bot.text(1, 10, "fix the login test in gruntas");
+            desk(&d).pass(&bot, &m, now());
+            desk(&d).pass(&bot, &m, now());
+            assert_eq!(m.requests().len(), 1, "designated {designated}");
+            assert!(m.asked.lock().unwrap().is_empty(), "never also the assistant's");
+            assert!(bot.acked(&t));
+        }
+    }
 }

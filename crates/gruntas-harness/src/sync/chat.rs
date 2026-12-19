@@ -547,12 +547,13 @@ impl Desk {
                 if self.takes == Takes::Gruntas {
                     continue;
                 }
-                let handled = self.on_line(host, &u, now);
-                if handled == Handled::Done {
-                    taken.add(&self.dir, &u.id, now);
-                    let _ = link.ack(&u.id);
-                    took = true;
-                }
+                // At most once, as free text: taken before it acts, and
+                // acknowledged whether or not what it says could be kept,
+                // so a failure to write the line never runs it again.
+                taken.add(&self.dir, &u.id, now);
+                let _ = self.on_line(host, &u, now);
+                let _ = link.ack(&u.id);
+                took = true;
                 continue;
             }
             let handled = match u.check().and_then(|()| u.act()) {
