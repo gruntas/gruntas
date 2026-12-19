@@ -584,7 +584,7 @@ pub(crate) mod testing {
         match (how, fake::stopped_all()) {
             ("kept", Decision::StoppedAll(a)) => Decision::StoppedAll(StoppedAll { stopped: vec![], not_stopped: 1, ..a }),
             ("unreached", Decision::StoppedAll(a)) => Decision::StoppedAll(StoppedAll { unreached: vec!["studio".into(), "laptop".into()], ..a }),
-            ("unreached-only", Decision::StoppedAll(a)) => Decision::StoppedAll(StoppedAll { stopped: vec![], unreached: ["studio-mac.local", "DESKTOP-RC87616.localdomain", "build-box.lan", "laptop", "nas", "pi"].map(String::from).to_vec(), ..a }),
+            ("unreached-only", Decision::StoppedAll(a)) => Decision::StoppedAll(StoppedAll { stopped: vec![], unreached: ["studio-mac-mini", "build-box-in-the-office", "the-long-named-laptop", "laptop", "nas", "pi"].map(String::from).to_vec(), ..a }),
             (_, d) => d,
         }
     }
@@ -733,7 +733,7 @@ mod tests {
         // Many long names: as many as fit in 72 columns, then the rest counted.
         let many = screen(&testing::stopped_all("unreached-only"));
         assert!(many.starts_with("✓ Stopped no session gruntas started\n"), "{many}");
-        assert!(many.contains("Could not reach studio-mac.local, DESKTOP-RC87616.localdomain and 4 more\n"), "{many}");
+        assert!(many.contains("Could not reach studio-mac-mini, build-box-in-the-office and 4 more\n"), "{many}");
         assert!(many.lines().all(|l| l.chars().count() <= 72), "{many}");
         assert_eq!(super::unreached(&["x".repeat(80)]), "Could not reach 1 machine");
         assert_eq!(super::unreached(&["x".repeat(80), "y".into()]), "Could not reach 2 machines");
