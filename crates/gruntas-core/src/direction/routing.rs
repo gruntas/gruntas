@@ -17,12 +17,17 @@
 //!    work it asks `Where?` (rules 3 to 5 skipped) until answered.
 //! 2. A **verb with a session's title words** (stop, message, tell, ask,
 //!    continue): "stop the checkout one", "tell the pairing task to …".
-//!    The name runs from after the verb to the first `to`, `that`,
-//!    `whether`, `if`, `about` or `with` once it holds a content word or
-//!    is a bare pronoun ("tell it to …"; "the one about the login test"
-//!    reads on), or a `,` `:` `;`. One fit acts; two or more ask a pick-one; only session
-//!    words ("stop the agent") ask; a pronoun or nothing ("stop it") is
-//!    the focus. Words that fit none: a stop asks which; another verb goes
+//!    The name runs from after the verb to the first `to`, `whether` or
+//!    `if`, a dash on its own, or a word ending in `,` `:` `;`; and to
+//!    the first `that`, `about` or `with` once it says something (a
+//!    content word, a session word, a bare pronoun): "ask the agent about
+//!    …" names "the agent", but "the one about the login test" reads on.
+//!    With no name yet, `to`, `whether`, `if` and `about` open the
+//!    instruction ("continue to fix …"): the name is empty. Instruction
+//!    words never name a session. One fit acts; two or more ask a
+//!    pick-one; words with no content ("stop the agent", "the one") ask;
+//!    a bare pronoun or nothing ("stop it", "this one") is the focus, and
+//!    asks without one. Words that fit none: a stop asks which; another verb goes
 //!    on to rule 3 when the sentence names a project ("ask codex to … in
 //!    gruntas"), else asks. `stop everything` / `stop all` stops all.
 //!    **Words that single out no session always ask**, even with one
@@ -83,12 +88,22 @@ pub const VERBS: [&str; 5] = ["stop", "message", "tell", "ask", "continue"];
 /// to …" names "the agent", and asks).
 const NAME_ENDS: [&str; 3] = ["to", "whether", "if"];
 
-/// These end a name only once it has a content word or is a bare pronoun:
-/// "the one about the login test" reads on to its content words.
+/// These end a name once it says something: a content word, a session
+/// word or a bare pronoun. Only a name of stop words ("the one") reads
+/// on: "the one about the login test" reads on to its content words.
 const SOFT_NAME_ENDS: [&str; 3] = ["that", "about", "with"];
 
-/// A bare pronoun: a name that ends at a SOFT_NAME_ENDS word on its own.
+/// With no name yet, these open the instruction, and the name is empty
+/// (the focus): "continue to fix the login test", "ask if it passed",
+/// "ask about the health check".
+const LEADING_ENDS: [&str; 4] = ["to", "whether", "if", "about"];
+
+/// A bare pronoun's words, alone or as "this one" / "that one".
 const PRONOUNS: [&str; 4] = ["it", "this", "that", "them"];
+
+/// Words a bare pronoun may carry and still be one: "stop it now",
+/// "continue with it".
+const FILLER: [&str; 6] = ["please", "pls", "now", "just", "with", "on"];
 
 /// What a sentence may open with before its verb.
 const OPENERS: [&str; 13] = [
@@ -504,7 +519,7 @@ impl Routing {
 
     /// The sessions among `pool` that `phrase` names.
     fn matching(&self, phrase: &str, pool: &[HeldSession]) -> Match {
-        let t = phrase.trim();
+        let t = phrase.trim().trim_end_matches([',', ':', ';']);
         if session_id_shaped(t) {
             let m: Vec<HeldSession> = pool
                 .iter()
@@ -519,10 +534,14 @@ impl Routing {
         }
         let want = content_words(t);
         if want.is_empty() {
-            return if t.split(|c: char| !in_word(c)).any(is_session_word) {
-                Match::Vague
-            } else {
+            // Only nothing or a bare pronoun is the focus: "the agent" and
+            // "the one" describe no session, and ask.
+            let session_word = t.split(|c: char| !in_word(c)).any(is_session_word);
+            let nothing = t.split_whitespace().all(|w| norm(w).is_empty());
+            return if !session_word && (nothing || bare_pronoun(t)) {
                 Match::Pronoun
+            } else {
+                Match::Vague
             };
         }
         let m: Vec<HeldSession> = pool
@@ -602,9 +621,10 @@ struct Cx {
 
 enum Match {
     Some(Vec<HeldSession>),
-    /// No content words, and a session word: "the agent". Asks.
+    /// No content words, and not a bare pronoun: "the agent", "the one".
+    /// Asks.
     Vague,
-    /// No content words, no session word: "it", "". The focus.
+    /// Nothing, or a bare pronoun: "", "it", "this one". The focus.
     Pronoun,
     /// Content words that fit no session.
     None,
@@ -710,24 +730,62 @@ fn verb_phrase(sentence: &str) -> Option<(String, String)> {
     }
     let mut name: Vec<&str> = Vec::new();
     for t in &tokens[at + 1..] {
-        // Any name ends at a NAME_ENDS word; a name with a content word,
-        // or a bare pronoun ("tell it that …"), also at a SOFT_NAME_ENDS
-        // word, so "the one about the login test" reads on.
         let word = norm(t);
-        let named_something = !content_words(&name.join(" ")).is_empty();
-        let pronoun = matches!(name.as_slice(), [w] if PRONOUNS.contains(&norm(w).as_str()));
-        if !name.is_empty() && NAME_ENDS.contains(&word.as_str()) {
+        // A dash on its own ends any name: "tell it - add a health check".
+        if is_dash(t) {
             break;
         }
-        if (named_something || pronoun) && SOFT_NAME_ENDS.contains(&word.as_str()) {
+        // A NAME_ENDS word ends any name, and with no name yet it is the
+        // instruction's ("continue to fix the login test", "ask about …"):
+        // the name is empty.
+        if NAME_ENDS.contains(&word.as_str()) && !name.is_empty()
+            || LEADING_ENDS.contains(&word.as_str()) && name.is_empty()
+        {
             break;
+        }
+        // A SOFT_NAME_ENDS word ends a name that already says something:
+        // a content word, a session word ("ask the agent about …"), or a
+        // bare pronoun ("tell this one that …"). Only stop words ("the
+        // one") read on: "the one about the login test".
+        if !name.is_empty() && SOFT_NAME_ENDS.contains(&word.as_str()) {
+            let said = name.join(" ");
+            if !content_words(&said).is_empty()
+                || name.iter().any(|w| is_session_word(&norm(w)))
+                || bare_pronoun(&said)
+            {
+                break;
+            }
         }
         name.push(t);
-        if named_something && t.ends_with([',', ':', ';']) {
+        // A `,` `:` or `;` ends any name: "tell the agent: …", "tell it, …".
+        if t.ends_with([',', ':', ';']) {
             break;
         }
     }
     Some((verb, name.join(" ")))
+}
+
+/// Whether `token` is a dash on its own: `-`, `--`, `–`, `—`.
+fn is_dash(token: &str) -> bool {
+    !token.is_empty()
+        && token
+            .chars()
+            .all(|c| matches!(c, '-' | '\u{2013}' | '\u{2014}'))
+}
+
+/// Whether `phrase` is a bare pronoun: "it", "this", "that", "them",
+/// "this one", "that one", with any politeness ("it now", "with it").
+fn bare_pronoun(phrase: &str) -> bool {
+    let w: Vec<String> = phrase
+        .split_whitespace()
+        .map(norm)
+        .filter(|w| !w.is_empty() && !FILLER.contains(&w.as_str()))
+        .collect();
+    match w.as_slice() {
+        [p] => PRONOUNS.contains(&p.as_str()),
+        [p, one] => (p == "this" || p == "that") && one == "one",
+        _ => false,
+    }
 }
 
 /// Whether a stop's words name every session: "everything", "all of them".
@@ -925,6 +983,48 @@ mod tests {
             vp("tell them to wait"),
             Some(("tell".into(), "them".into()))
         );
+        // Round 4: a session word stops at a soft end; `,` `:` `;` end any
+        // name.
+        assert_eq!(
+            vp("ask the agent about the health check"),
+            Some(("ask".into(), "the agent".into()))
+        );
+        assert_eq!(
+            vp("tell the agent: add a health check"),
+            Some(("tell".into(), "the agent:".into()))
+        );
+        assert_eq!(
+            vp("tell it, add a health check"),
+            Some(("tell".into(), "it,".into()))
+        );
+        // The sweep: a bare "this one" stops at a soft end, a dash ends a
+        // name, and a leading `to` / `if` / `about` is the instruction's.
+        assert_eq!(
+            vp("ask this one about the health check"),
+            Some(("ask".into(), "this one".into()))
+        );
+        assert_eq!(
+            vp("tell the agent - add a health check"),
+            Some(("tell".into(), "the agent".into()))
+        );
+        assert_eq!(
+            vp("continue to fix the login test"),
+            Some(("continue".into(), "".into()))
+        );
+        assert_eq!(
+            vp("ask if the login test passes"),
+            Some(("ask".into(), "".into()))
+        );
+        assert_eq!(
+            vp("ask about the health check"),
+            Some(("ask".into(), "".into()))
+        );
+        assert_eq!(
+            vp("tell that one that the login test passes"),
+            Some(("tell".into(), "that one".into()))
+        );
+        assert!(bare_pronoun("it") && bare_pronoun("this one") && bare_pronoun("with it"));
+        assert!(!bare_pronoun("the one") && !bare_pronoun("the agent") && !bare_pronoun(""));
         assert_eq!(vp("fix it"), None);
         assert!(
             names_all("everything")

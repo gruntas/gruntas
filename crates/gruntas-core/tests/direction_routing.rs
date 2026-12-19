@@ -674,7 +674,7 @@ fn another_machines_request_is_never_this_ones_focus() {
 }
 
 #[test]
-fn a_reply_to_work_no_longer_held_asks_never_the_focus() {
+fn a_reply_to_work_no_longer_held_never_takes_the_focus() {
     let (r, _) = router();
     focus(&r, 3, Entrance::Chat, None);
     let stopped = |s: &str| {
@@ -1315,6 +1315,57 @@ fn thirty_sentences_route_with_0_wrong_acts() {
             Box::new(|q| q.reply_to = Some(ReplyTo::Session { session: id(8) })),
             Want::Act(start("shop", "Fix the cart badge")),
         ),
+        // Round 4: "the agent" stops at about / that; `,` `:` end a name.
+        (
+            "ask the agent about the health check",
+            Terminal,
+            Some(1),
+            Box::new(none),
+            Want::Asks(AskKind::Session),
+        ),
+        (
+            "tell the agent that the login test is flaky",
+            Terminal,
+            Some(3),
+            Box::new(none),
+            Want::Asks(AskKind::Session),
+        ),
+        (
+            "tell the agent: add a health check",
+            Terminal,
+            Some(1),
+            Box::new(none),
+            Want::Asks(AskKind::Session),
+        ),
+        (
+            "tell it, add a health check",
+            Terminal,
+            Some(1),
+            Box::new(none),
+            Want::Act(cont(1, Act::Message)),
+        ),
+        // A stale reply: never the folder's project; a project given
+        // with the request (rule 3) still starts there.
+        (
+            "rotate the signing key",
+            Terminal,
+            None,
+            Box::new(|q| {
+                q.reply_to = Some(ReplyTo::Session { session: id(8) });
+                q.folder = Some("/home/p/src/keys".into());
+            }),
+            Want::Asks(AskKind::Project),
+        ),
+        (
+            "fix the cart badge",
+            Chat,
+            None,
+            Box::new(|q| {
+                q.reply_to = Some(ReplyTo::Session { session: id(8) });
+                q.project = Some("shop".into());
+            }),
+            Want::Act(start("shop", "Fix the cart badge")),
+        ),
         // Commands and undo.
         (
             "",
@@ -1385,4 +1436,108 @@ fn thirty_sentences_route_with_0_wrong_acts() {
         }
     }
     assert!(wrong.is_empty(), "wrong acts:\n{}", wrong.join("\n"));
+}
+
+// ---- The sweep: instruction words never pick a session ----
+
+/// What a sweep name names, by D7.
+#[derive(Clone, Copy)]
+enum Names {
+    /// A bare pronoun: the focus, or asks without one.
+    Pronoun,
+    /// Session or stop words alone: asks.
+    Vague,
+    /// "the one": vague, but it reads on past `about` / `with` / `that`
+    /// to its own words ("the one about the login test").
+    ReadsOn,
+    /// Two sessions: a pick-one.
+    Two,
+    /// Exactly this session.
+    One(u32),
+}
+
+#[test]
+fn the_sweep_instruction_words_never_pick_a_session() {
+    let verbs = [
+        ("stop", Act::Stop),
+        ("tell", Act::Message),
+        ("ask", Act::Message),
+        ("message", Act::Message),
+        ("continue", Act::Message),
+    ];
+    let names = [
+        ("it", Names::Pronoun),
+        ("this one", Names::Pronoun),
+        ("that one", Names::Pronoun),
+        ("the agent", Names::Vague),
+        ("the task", Names::Vague),
+        ("the one", Names::ReadsOn),
+        ("the checkout one", Names::Two),
+        ("the one about the login test", Names::One(1)),
+        ("the pairing task", Names::One(6)),
+    ];
+    // Each shares its words with one title: the login test's (1) or the
+    // health check's (3).
+    let instructions = [("fix the login test", 1), ("add a health check", 3)];
+    let endings: [(&str, bool); 10] = [
+        (" to ", false),
+        (" whether ", false),
+        (" if ", false),
+        (" about ", true),
+        (" with ", true),
+        (" that ", true),
+        (": ", false),
+        (", ", false),
+        (" - ", false),
+        ("", false),
+    ];
+    let mut cases = 0;
+    let mut wrong = Vec::new();
+    for entrance in [Entrance::Terminal, Entrance::Chat] {
+        for focused in [None, Some(1), Some(3)] {
+            for (verb, act) in verbs {
+                for (name, names) in names {
+                    for (instruction, instructed) in instructions {
+                        for (ending, soft) in endings {
+                            let sentence = if ending.is_empty() {
+                                format!("{verb} {name}")
+                            } else {
+                                format!("{verb} {name}{ending}{instruction}")
+                            };
+                            let to = |n: u32| Want::Act(cont(n, act));
+                            let ask = Want::Asks(AskKind::Session);
+                            let want = match names {
+                                Names::Pronoun => focused.map(to).unwrap_or(ask),
+                                Names::ReadsOn if soft && !ending.is_empty() => to(instructed),
+                                Names::Vague | Names::ReadsOn | Names::Two => ask,
+                                Names::One(n) => to(n),
+                            };
+                            let (r, _) = router();
+                            if let Some(n) = focused {
+                                focus(&r, n, entrance, None);
+                            }
+                            let got = match r.route(&req(&sentence, entrance)) {
+                                Routed::Ask(a) => Want::Asks(a.kind),
+                                Routed::Unplaced => Want::Unplaced,
+                                routed => Want::Act(routed),
+                            };
+                            cases += 1;
+                            if got != want {
+                                wrong.push(format!(
+                                    "{entrance:?} focus {focused:?} {sentence:?}: want {want:?}, got {got:?}"
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    println!("{cases} cases, {} wrong", wrong.len());
+    assert!(
+        wrong.is_empty(),
+        "{} of {cases} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
 }
