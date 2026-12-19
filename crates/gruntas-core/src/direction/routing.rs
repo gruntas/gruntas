@@ -79,10 +79,15 @@ pub const FOCUS_MS: i64 = 15 * 60 * 1000;
 /// Rule 2's verbs.
 pub const VERBS: [&str; 5] = ["stop", "message", "tell", "ask", "continue"];
 
-/// Where rule 2's session name ends.
-const NAME_ENDS: [&str; 6] = ["to", "that", "whether", "if", "about", "with"];
+/// Where rule 2's session name ends: these end any name ("tell the agent
+/// to …" names "the agent", and asks).
+const NAME_ENDS: [&str; 3] = ["to", "whether", "if"];
 
-/// A bare pronoun: a name that ends at a NAME_ENDS word on its own.
+/// These end a name only once it has a content word or is a bare pronoun:
+/// "the one about the login test" reads on to its content words.
+const SOFT_NAME_ENDS: [&str; 3] = ["that", "about", "with"];
+
+/// A bare pronoun: a name that ends at a SOFT_NAME_ENDS word on its own.
 const PRONOUNS: [&str; 4] = ["it", "this", "that", "them"];
 
 /// What a sentence may open with before its verb.
@@ -301,17 +306,15 @@ impl Routing {
         if undo {
             return self.where_(cx, cx.projects.clone(), cx.wrong.as_deref());
         }
-        // A reply to stopped work: never the focus's, nor rule 3's or 5's
-        // guess; Where?, and with the answer, rules 3 and 6 there.
-        if cx.stale {
-            return self.where_(cx, cx.projects.clone(), None);
-        }
         let named = named_projects(&req.sentence, &cx.projects);
         let focus = if routed { self.focused(req, cx) } else { None };
+        // A reply to stopped work: a project it names (rule 3) still
+        // counts, but never the focus's (`focused`) nor rule 5's guess;
+        // without a named project, Where? (rule 7).
         let folder = req
             .folder
             .as_deref()
-            .filter(|_| req.entrance.or_narrowest() == Entrance::Terminal)
+            .filter(|_| !cx.stale && req.entrance.or_narrowest() == Entrance::Terminal)
             .and_then(|f| folder_project(f, &(self.projects)()));
         if req.answer(AskKind::ConfirmStart) == Some(choice::ELSEWHERE) {
             let inferred = req
@@ -707,12 +710,16 @@ fn verb_phrase(sentence: &str) -> Option<(String, String)> {
     }
     let mut name: Vec<&str> = Vec::new();
     for t in &tokens[at + 1..] {
-        // A name with a content word, or a bare pronoun ("tell it to …"),
-        // ends at a NAME_ENDS word; "the one about the login test" reads
-        // on to its content words.
+        // Any name ends at a NAME_ENDS word; a name with a content word,
+        // or a bare pronoun ("tell it that …"), also at a SOFT_NAME_ENDS
+        // word, so "the one about the login test" reads on.
+        let word = norm(t);
         let named_something = !content_words(&name.join(" ")).is_empty();
         let pronoun = matches!(name.as_slice(), [w] if PRONOUNS.contains(&norm(w).as_str()));
-        if (named_something || pronoun) && NAME_ENDS.contains(&norm(t).as_str()) {
+        if !name.is_empty() && NAME_ENDS.contains(&word.as_str()) {
+            break;
+        }
+        if (named_something || pronoun) && SOFT_NAME_ENDS.contains(&word.as_str()) {
             break;
         }
         name.push(t);
@@ -905,6 +912,14 @@ mod tests {
         assert_eq!(
             vp("stop the one that keeps failing"),
             Some(("stop".into(), "the one that keeps failing".into()))
+        );
+        assert_eq!(
+            vp("tell the agent to add a health check"),
+            Some(("tell".into(), "the agent".into()))
+        );
+        assert_eq!(
+            vp("tell this one to rebase"),
+            Some(("tell".into(), "this one".into()))
         );
         assert_eq!(
             vp("tell them to wait"),

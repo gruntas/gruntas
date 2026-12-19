@@ -686,10 +686,12 @@ fn a_reply_to_work_no_longer_held_asks_never_the_focus() {
         asks(&r.route(&stopped("also rotate the signing key"))),
         Some(AskKind::Project)
     );
+    // A project it names still counts (rule 3); only the focus and the
+    // folder are guesses it never takes.
     assert_eq!(
-        asks(&r.route(&stopped("also rotate the signing key in cloud"))),
-        Some(AskKind::Project),
-        "nor rule 3's new work"
+        r.route(&stopped("also rotate the signing key in cloud")),
+        start("cloud", "Also rotate the signing key"),
+        "rule 3's new work"
     );
     // Answered: new work in that project.
     let mut answered = stopped("also rotate the signing key");
@@ -1290,6 +1292,28 @@ fn thirty_sentences_route_with_0_wrong_acts() {
             None,
             Box::new(|q| q.origin = tg(9)),
             Want::Unplaced,
+        ),
+        // Any name ends at "to"; a stale reply naming its project starts there.
+        (
+            "tell the agent to add a health check",
+            Terminal,
+            Some(1),
+            Box::new(none),
+            Want::Asks(AskKind::Session),
+        ),
+        (
+            "tell this one to rebase",
+            Terminal,
+            Some(3),
+            Box::new(none),
+            Want::Act(cont(3, Act::Message)),
+        ),
+        (
+            "fix the cart badge in shop",
+            Chat,
+            Some(3),
+            Box::new(|q| q.reply_to = Some(ReplyTo::Session { session: id(8) })),
+            Want::Act(start("shop", "Fix the cart badge")),
         ),
         // Commands and undo.
         (
