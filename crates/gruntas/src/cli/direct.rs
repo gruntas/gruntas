@@ -128,7 +128,7 @@ fn message_usage() -> Error {
 pub(crate) fn action(env: &dyn Fn(&str) -> String) -> Result<Box<dyn Action>, Error> {
     #[cfg(debug_assertions)]
     if env("GRUNTAS_TEST_DIRECTION") == "fake" {
-        return Ok(Box::new(testing::Fake { log: env("GRUNTAS_TEST_DIRECTION_LOG") }));
+        return Ok(Box::new(testing::Fake { log: env("GRUNTAS_TEST_DIRECTION_LOG"), stop_all: env("GRUNTAS_TEST_DIRECTION_STOP_ALL") }));
     }
     let _ = env;
     Err(dark())
@@ -376,12 +376,25 @@ pub(crate) fn said(d: &Decision, go_ahead: bool, colour: bool) -> Result<Vec<Str
         Decision::StoppedAll(a) => {
             let n = a.stopped.len();
             out.push(ok(match n {
+                0 if a.not_stopped > 0 => "Stopped no session gruntas started".into(),
                 0 => "No session gruntas started is running".into(),
                 1 => "Stopped 1 session gruntas started".into(),
                 n => format!("Stopped {n} sessions gruntas started"),
             }));
             if a.left_running > 0 {
                 out.push(format!("+ {} of yours left running", a.left_running));
+            }
+            // U03: what was not stopped, and where gruntas could not ask, is
+            // said, never dropped silently.
+            if a.not_stopped > 0 {
+                out.push(match a.not_stopped {
+                    1 => "1 session gruntas started still runs: steer kept it, or its stop failed".into(),
+                    n => format!("{n} sessions gruntas started still run: steer kept them, or a stop failed"),
+                });
+            }
+            if !a.unreached.is_empty() {
+                out.push(format!("Could not reach {}", a.unreached.join(", ")));
+                out.push("What runs there is not known to be stopped".into());
             }
         }
         Decision::Refused(r) => return Err(problem(r).into()),
@@ -544,6 +557,18 @@ pub(crate) mod testing {
     /// apiece: what the terminal sent, for its tests to read.
     pub(crate) struct Fake {
         pub(crate) log: String,
+        /// What a confirmed stop --all answers: `kept` (steer kept one, none
+        /// stopped), `unreached` (two machines not asked), else U01's fake.
+        pub(crate) stop_all: String,
+    }
+
+    /// stop --all's decision for `how`, as [`Fake::stop_all`] reads it.
+    pub(crate) fn stopped_all(how: &str) -> Decision {
+        match (how, fake::stopped_all()) {
+            ("kept", Decision::StoppedAll(a)) => Decision::StoppedAll(StoppedAll { stopped: vec![], not_stopped: 1, ..a }),
+            ("unreached", Decision::StoppedAll(a)) => Decision::StoppedAll(StoppedAll { unreached: vec!["studio".into(), "laptop".into()], ..a }),
+            (_, d) => d,
+        }
     }
 
     impl Action for Fake {
@@ -556,7 +581,7 @@ pub(crate) mod testing {
             }
             let answered = |k| r.answer(k);
             match &r.intent {
-                Some(Intent::StopAll) if answered(AskKind::ConfirmStopAll) == Some(choice::YES) => fake::stopped_all(),
+                Some(Intent::StopAll) if answered(AskKind::ConfirmStopAll) == Some(choice::YES) => stopped_all(&self.stop_all),
                 Some(Intent::StopAll) => Decision::Asked(Asked { kind: AskKind::ConfirmStopAll, question: "Stop 1 session gruntas started?".into(), choices: vec![] }),
                 Some(Intent::Stop) if r.sentence.ends_with("pick") && answered(AskKind::Session).is_none() => fake::pick_session(),
                 Some(Intent::Stop) => fake::stopped(),
@@ -668,6 +693,27 @@ mod tests {
         let r = mcp_result(&fake::asked()).unwrap();
         assert!(r.0.contains("Where?"));
         assert!(r.1.to_string().contains("Where?"));
+    }
+
+    /// U03: stop --all says the sessions gruntas started it did not stop
+    /// and the machines it could not reach, never dropping them silently;
+    /// with none stopped and one kept, it does not say none is running.
+    #[test]
+    fn u03_stop_all_says_what_it_did_not_stop_and_where_it_could_not_ask() {
+        let kept = screen(&testing::stopped_all("kept"));
+        assert!(kept.starts_with("✓ Stopped no session gruntas started\n"), "{kept}");
+        assert!(!kept.contains("is running"), "{kept}");
+        assert!(kept.contains("1 session gruntas started still runs: steer kept it, or its stop failed"), "{kept}");
+        let two = screen(&Decision::StoppedAll(StoppedAll { not_stopped: 2, ..StoppedAll::default() }));
+        assert!(two.starts_with("✓ Stopped no session gruntas started\n2 sessions gruntas started still run"), "{two}");
+        let unreached = screen(&testing::stopped_all("unreached"));
+        assert!(unreached.contains("✓ Stopped 1 session gruntas started"), "{unreached}");
+        assert!(unreached.contains("Could not reach studio, laptop\nWhat runs there is not known to be stopped"), "{unreached}");
+        let none = screen(&Decision::StoppedAll(StoppedAll::default()));
+        assert_eq!(none, "✓ No session gruntas started is running");
+        for s in [kept, unreached] {
+            assert!(!s.contains(SESSION) && !s.contains(OTHER), "D19: no ids: {s}");
+        }
     }
 
     /// Only the queued, cloning and after-line screens name the machine

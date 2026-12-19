@@ -45,6 +45,12 @@ impl World {
     /// inputs with `answers` (`|`-separated) when given: the screen opened
     /// by the line typed, stdout then stderr, and how long it took.
     fn run(&self, args: &[&str], answers: Option<&str>) -> (String, Duration, bool) {
+        self.run_with(args, answers, &[])
+    }
+
+    /// [`World::run`] with `env` set too: what the fake answers (its
+    /// `GRUNTAS_TEST_DIRECTION_*` knobs).
+    fn run_with(&self, args: &[&str], answers: Option<&str>, env: &[(&str, &str)]) -> (String, Duration, bool) {
         // The binary's first run on a machine is checked by the OS before it
         // starts: timed once that is done, as a person runs it.
         static WARM: std::sync::Once = std::sync::Once::new();
@@ -63,6 +69,7 @@ impl World {
             .env("GRUNTAS_REGISTRY_URL", "http://127.0.0.1:9")
             .env("GRUNTAS_TEST_DIRECTION", "fake")
             .env("GRUNTAS_TEST_DIRECTION_LOG", self.root.join("requests.jsonl"))
+            .envs(env.iter().copied())
             .current_dir(&self.cwd)
             .stdin(Stdio::null());
         if let Some(a) = answers {
@@ -229,6 +236,20 @@ fn d11_stop_and_message_by_words() {
     }
     let all = w.run(&["sessions", "stop", "--all", "--yes"], None);
     assert!(all.0.contains("+ 2 of yours left running"), "{}", all.0);
+}
+
+/// U03: stop --all says the sessions gruntas started that it did not stop
+/// (steer kept them, or their stop failed) and the machines it could not
+/// reach, by name; with none stopped it does not say none is running.
+#[test]
+fn u03_stop_all_says_what_it_did_not_stop_and_where_it_could_not_ask() {
+    let w = World::new("stop-all-short", false);
+    let kept = w.run_with(&["sessions", "stop", "--all", "--yes"], None, &[("GRUNTAS_TEST_DIRECTION_STOP_ALL", "kept")]);
+    assert!(kept.2 && kept.0.contains("Stopped no session gruntas started") && kept.0.contains("still runs") && !kept.0.contains("is running\n"), "{}", kept.0);
+    golden("sessions-stop-all-kept", &kept);
+    let unreached = w.run_with(&["sessions", "stop", "--all", "--yes"], None, &[("GRUNTAS_TEST_DIRECTION_STOP_ALL", "unreached")]);
+    assert!(unreached.2 && unreached.0.contains("Could not reach studio, laptop"), "{}", unreached.0);
+    golden("sessions-stop-all-unreached", &unreached);
 }
 
 /// R-DIR-18, D18: each failure is one short line and its one fix, the

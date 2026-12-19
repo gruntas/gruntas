@@ -1,0 +1,4 @@
+$ gruntas sessions stop --all --yes
+✓ Stopped no session gruntas started
++ 2 of yours left running
+1 session gruntas started still runs: steer kept it, or its stop failed
