@@ -210,6 +210,12 @@ pub enum Origin {
     /// A chat message: the chat adapter (`telegram`) and the message's id
     /// there, which outcomes reply to.
     Chat { chat: String, message: i64 },
+    /// A person at another of their machines' terminal: the device that
+    /// sent the `direct` (its signer), whose `gruntas status` keeps the
+    /// session's outcomes and questions. Set only by the machine that runs
+    /// the session, on its held record (`HeldSession::origin`), never
+    /// carried by a request: one that says it is unfit.
+    Terminal { device: String },
     /// One a newer side added: refused as needing an update.
     #[serde(other)]
     Unknown,
@@ -541,6 +547,7 @@ impl Request {
         }
         match &self.origin {
             Some(Origin::Session { session }) if !session_id_shaped(session) => return not_id(session),
+            Some(Origin::Terminal { .. }) => return Some("a terminal's origin is set by the machine that runs the session, never sent".into()),
             Some(Origin::Chat { chat, .. }) if chat.is_empty() || chat.len() > MAX_CHAT || !chat.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') => {
                 return Some(format!("the chat is not named as a chat adapter is: 1 to {MAX_CHAT} of a-z, 0-9 and -"));
             }

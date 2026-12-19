@@ -91,6 +91,17 @@ pub struct Plan {
     pub remote: bool,
 }
 
+/// Where a session started for `request` says its outcomes and questions
+/// (D14): its origin; for a person at another machine's terminal, that
+/// machine (`Origin::Terminal`, the device that signed the `direct`), so
+/// its `gruntas status` shows them, not this machine's.
+pub fn held_origin(request: &Request) -> Option<Origin> {
+    match (&request.origin, &request.sent_from) {
+        (None, Some(device)) if request.remote && request.entrance.or_narrowest() == Entrance::Terminal => Some(Origin::Terminal { device: device.clone() }),
+        _ => request.origin.clone(),
+    }
+}
+
 impl Plan {
     /// Whether its turns run inside the OS sandbox: a chat's limits.
     pub fn confined(&self) -> bool {
@@ -469,6 +480,7 @@ impl Inner {
         let started_by = if profile == Profile::Chat { StartedBy::Chat } else { ask.started_by };
         let plan = Plan { held_as: gruntas_store::new_id(), project: project.into(), title: title.into(), sentence: request.sentence.clone(), harness: ask.harness, profile, rollover: true, entrance: ask.entrance, origin: request.origin.clone(), started_by, remote: request.remote };
         let machine = self.engine.machine();
+        let origin = held_origin(request);
         let held = |state: SessionState| HeldSession {
             session: plan.held_as.clone(),
             title: plan.title.clone(),
@@ -477,7 +489,7 @@ impl Inner {
             worktree: String::new(),
             branch: String::new(),
             entrance: plan.entrance,
-            origin: plan.origin.clone(),
+            origin: origin.clone(),
             harness: plan.harness,
             profile: plan.profile,
             rollover: plan.rollover,
@@ -561,7 +573,9 @@ impl Inner {
             worktree: begun.worktree,
             branch: begun.branch,
             entrance: plan.entrance,
-            origin: plan.origin.clone(),
+            // As it was held while it waited: a terminal's on another
+            // machine names that machine (`held_origin`).
+            origin: waiting.as_ref().map_or_else(|| plan.origin.clone(), |h| h.origin.clone()),
             harness: plan.harness,
             profile: plan.profile,
             rollover: plan.rollover,

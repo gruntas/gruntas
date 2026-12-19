@@ -4560,6 +4560,23 @@
           ]
         },
         {
+          "description": "A person at another of their machines' terminal: the device that\nsent the `direct` (its signer), whose `gruntas status` keeps the\nsession's outcomes and questions. Set only by the machine that runs\nthe session, on its held record (`HeldSession::origin`), never\ncarried by a request: one that says it is unfit.",
+          "type": "object",
+          "properties": {
+            "device": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "terminal"
+            }
+          },
+          "required": [
+            "kind",
+            "device"
+          ]
+        },
+        {
           "description": "One a newer side added: refused as needing an update.",
           "type": "object",
           "properties": {

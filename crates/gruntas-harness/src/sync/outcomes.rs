@@ -153,6 +153,13 @@ pub trait Forward: Send + Sync {
     /// `text` given to `session`, as from `from`: why not, when it did not
     /// reach it.
     fn message(&self, session: &str, text: &str, from: &From) -> Result<(), String>;
+
+    /// `text` kept for `gruntas status` on `device`, the machine whose
+    /// terminal asked for the work: why not, when it did not reach it.
+    fn keep_on(&self, device: &str, text: &str) -> Result<(), String> {
+        let _ = (device, text);
+        Err("nothing forwards to another machine's status here".into())
+    }
 }
 
 /// The daemon's `Forward`: `HostCommand::Message`, sealed to the machine
@@ -179,6 +186,19 @@ impl Forward for Ask {
             Ok(HostAnswer::Delivered { .. }) => Ok(()),
             Ok(HostAnswer::Refused { message, .. }) => Err(message),
             Ok(other) => Err(format!("{name} answered {other:?}")),
+            Err((_, why)) => Err(why),
+        }
+    }
+
+    fn keep_on(&self, device: &str, text: &str) -> Result<(), String> {
+        use gruntas_client::host_command::{HostAnswer, HostCommand};
+        let to = gruntas_client::e2e::DeviceId::parse(device).ok_or_else(|| "its machine is not named by a device id".to_string())?;
+        let a = (self.keys)(false).map_err(|r| r.message)?;
+        let command = HostCommand::Outcome { text: text.to_string() };
+        match super::god::ask(&a, &to, "the machine it was asked on", &command, super::god::ASK_WAIT) {
+            Ok(HostAnswer::Recorded) => Ok(()),
+            Ok(HostAnswer::Refused { message, .. }) => Err(message),
+            Ok(other) => Err(format!("it answered {other:?}")),
             Err((_, why)) => Err(why),
         }
     }
@@ -221,6 +241,7 @@ impl Say for Tell {
                 follow::say(&self.dir, send, now)
             }
             Some(Origin::Session { session }) => to_caller(&self.dir, self.forward.as_deref(), held, session, &format!("gruntas: {text}")),
+            Some(Origin::Terminal { device }) => to_terminal(&self.dir, self.forward.as_deref(), held, device, text),
             _ => keep(&self.dir, text),
         };
         if let Err(e) = told {
@@ -233,9 +254,29 @@ impl Say for Tell {
 /// or through `forward`), in its inbox: the chat is rung and the terminal
 /// shows it on `gruntas status`, so they are told nothing here.
 pub fn needs_you(dir: &Path, forward: Option<&dyn Forward>, held: &HeldSession, question: &str) -> std::io::Result<()> {
-    let Some(Origin::Session { session }) = &held.origin else { return Ok(()) };
     let question = gruntas_client::lists::clean(question);
-    to_caller(dir, forward, held, session, &format!("gruntas: ? \"{}\" needs you: {question}", held.title))
+    let line = format!("? \"{}\" needs you: {question}", held.title);
+    match &held.origin {
+        Some(Origin::Session { session }) => to_caller(dir, forward, held, session, &format!("gruntas: {line}")),
+        // A person at another machine's terminal: there, on its status.
+        Some(Origin::Terminal { device }) => to_terminal(dir, forward, held, device, &line),
+        _ => Ok(()),
+    }
+}
+
+/// `text` to the `gruntas status` of `device`, the machine whose terminal
+/// asked for `held` (D14): through `forward`; kept on this machine's
+/// `status` when it does not reach it, and said so.
+fn to_terminal(dir: &Path, forward: Option<&dyn Forward>, held: &HeldSession, device: &str, text: &str) -> std::io::Result<()> {
+    let why = match forward {
+        Some(f) => match f.keep_on(device, text) {
+            Ok(()) => return Ok(()),
+            Err(why) => why,
+        },
+        None => "nothing forwards here".to_string(),
+    };
+    eprintln!("gruntas: session {}'s word to the machine it was asked on did not reach it ({why}); kept for gruntas status here", held.session);
+    keep(dir, text)
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -460,13 +501,48 @@ mod tests {
 
     /// U11: a terminal start placed on another machine (D8) has its outcome,
     /// and its held question, shown on the `status` of the machine the
-    /// person typed on. The held session does not name that machine today
-    /// (its origin is none for the terminal), so U11's start path must
-    /// record it and forward to it as `Forward` does for a caller.
+    /// person typed on: the running machine holds it with that machine as
+    /// its origin (`start::held_origin`, from the `direct`'s signer), and
+    /// says both there (`Forward::keep_on`, the sealed `outcome` command,
+    /// which that machine keeps for its `status`). Unreachable, they are
+    /// kept here, never lost.
     #[test]
-    #[ignore = "U11 un-pends: the terminal's machine recorded on the held session, and its outcome and questions forwarded there"]
     fn u11_a_terminal_start_placed_elsewhere_reports_to_the_typing_machines_status() {
-        todo!("U11: start from machine A's terminal, run on B; B's Done and held question show on A's gruntas status")
+        use gruntas_client::direction::Request;
+        const LAPTOP: &str = "0123456789abcdef0123456789abcdef";
+        // The `direct` from the laptop's terminal, as this machine's entry
+        // marks it: held with the laptop as its origin.
+        let r = Request { remote: true, sent_from: Some(LAPTOP.into()), ..Request::new("fix the login test", Entrance::Terminal) };
+        assert_eq!(super::super::start::held_origin(&r), Some(Origin::Terminal { device: LAPTOP.into() }));
+        assert_eq!(super::super::start::held_origin(&Request { remote: false, ..r.clone() }), None, "typed here: this machine's status");
+        let sealed = Request { origin: Some(Origin::Terminal { device: LAPTOP.into() }), ..Request::new("fix it", Entrance::Terminal) };
+        assert!(sealed.unfit().is_some(), "never carried by a request");
+        // The laptop keeps what the sealed command brings for its status.
+        struct Laptop(PathBuf, bool);
+        impl Forward for Laptop {
+            fn message(&self, _: &str, _: &str, _: &From) -> Result<(), String> {
+                panic!("no session asked for it")
+            }
+            fn keep_on(&self, device: &str, text: &str) -> Result<(), String> {
+                assert_eq!(device, LAPTOP);
+                if self.1 {
+                    return Err("laptop is asleep".into());
+                }
+                keep(&self.0, text).map_err(|e| e.to_string())
+            }
+        }
+        let (studio, laptop) = (dir("typed-elsewhere-studio"), dir("typed-elsewhere-laptop"));
+        let h = HeldSession { entrance: Entrance::Terminal, origin: super::super::start::held_origin(&r), ..fake::held_session() };
+        let forward = Arc::new(Laptop(laptop.clone(), false));
+        let outcome = Outcome { ended: ended(End::Done, true), pr: Pr::Opened { url: "https://github.com/acme/shop/pull/7".into() } };
+        Reporter::new(Arc::new(FakeHeld::with(vec![h.clone()])), Arc::new(Tell { dir: studio.clone(), forward: Some(forward.clone()) })).report(&outcome);
+        needs_you(&studio, Some(&*forward), &h, "Merge it?").unwrap();
+        assert_eq!(unseen(&laptop), ["✓ \"Fix the login test\" is done: https://github.com/acme/shop/pull/7", "? \"Fix the login test\" needs you: Merge it?"], "on the typing machine's status");
+        assert!(unseen(&studio).is_empty(), "not the running machine's");
+        // Unreachable: kept here.
+        let asleep = Arc::new(Laptop(laptop, true));
+        Reporter::new(Arc::new(FakeHeld::with(vec![h])), Arc::new(Tell { dir: studio.clone(), forward: Some(asleep) })).report(&outcome);
+        assert_eq!(unseen(&studio).len(), 1);
     }
 
     /// D14: a reply to Done continues the same session: the Done message
