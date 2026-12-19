@@ -991,6 +991,12 @@ impl Host for Live<'_> {
         self.assistant.clone()
     }
 
+    /// The person's held sessions on every machine, as installed
+    /// (`direction::held`): none until U11, and no pin is said.
+    fn sessions(&self) -> Option<Vec<HeldSession>> {
+        super::direction::held().map(|h| h.list())
+    }
+
     /// A tap or a reply on a decision to `handle` (TC03), a reply to a
     /// session to `follow::reply` (TC04), a Stop to `interrupt`; what they
     /// say goes through the chat's outbox.
