@@ -435,11 +435,13 @@ pub fn fill(record: &mut Announcement, policy: &super::auto::Policy, capacity: p
     record.routes_chats = routes_chats(policy, on_battery);
 }
 
-/// Whether this machine routes the person's chats (Direction D16): it
-/// accepts work (`sync.accept`, and not on battery), and the person did not
-/// turn routing off. The announcement and the chat's desk both say this.
+/// Whether this machine routes the person's chats (Direction D16): sync is
+/// on (`sync.auto`), it accepts work (`sync.accept`, and not on battery),
+/// and the person did not turn routing off. The announcement and the chat's
+/// desk both say this, so the registry is never told it routes what the
+/// desk would refuse.
 pub fn routes_chats(policy: &super::auto::Policy, on_battery: bool) -> bool {
-    acceptance(policy.accepting, on_battery).is_none() && policy.routes_chats
+    policy.on && acceptance(policy.accepting, on_battery).is_none() && policy.routes_chats
 }
 
 /// What this machine offers teammates (R-CLU-10), from what its owner set
@@ -1884,7 +1886,7 @@ mod tests {
     #[test]
     fn d16_routing_chats_is_announced_by_default_and_not_once_turned_off() {
         let policy = |v: serde_json::Value| super::super::auto::policy(&|_| String::new(), Some(&v)).unwrap();
-        for (config, on_battery, routes) in [(serde_json::json!({}), false, true), (serde_json::json!({"sync": {"routesChats": false}}), false, false), (serde_json::json!({"sync": {"accept": false}}), false, false), (serde_json::json!({}), true, false)] {
+        for (config, on_battery, routes) in [(serde_json::json!({}), false, true), (serde_json::json!({"sync": {"routesChats": false}}), false, false), (serde_json::json!({"sync": {"accept": false}}), false, false), (serde_json::json!({}), true, false), (serde_json::json!({"sync": {"auto": false}}), false, false)] {
             let mut a = record();
             fill(&mut a, &policy(config.clone()), presence::Capacity::default(), on_battery);
             assert_eq!(a.routes_chats, routes, "{config}, on battery {on_battery}");
