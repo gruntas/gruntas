@@ -344,6 +344,28 @@ pub enum Intent {
     Unknown,
 }
 
+/// A call from this machine's own entrances (the terminal's `gruntas
+/// sessions`, the MCP tools) on the daemon's action, over its unix socket
+/// (`protocol::ClientFrame::Direction`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "call", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum LocalCall {
+    /// `request`, run by the action as this machine's own: never `remote`,
+    /// and signed by no other device.
+    Direct { request: Request },
+    /// The person's held sessions on every machine, for naming (U02) at
+    /// the terminal.
+    Held,
+}
+
+/// The daemon's answer to a `LocalCall`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "reply", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum LocalReply {
+    Decided { decision: Decision },
+    Held { held: Vec<hooks::HeldSession> },
+}
+
 /// The action's one input (D1): start or continue work from `sentence`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]

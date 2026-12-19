@@ -1297,6 +1297,24 @@ pub(super) fn dispatch(state: &Shared, id: u64, frame: ClientFrame) {
             }
             tokio::task::spawn_local(lists_call(state.clone(), id, cmd_id, call));
         }
+        ClientFrame::Direction { id: cmd_id, call } => {
+            let local = state.borrow().clients.get(&id).is_some_and(|c| c.local);
+            if !local {
+                let error = Some(error_info(&EngineError::new("local_only", "a sentence is taken on the daemon's unix socket only")));
+                state.borrow_mut().send(id, "", control(&ServerFrame::Direction { id: cmd_id, error, reply: None }));
+                return;
+            }
+            let state = state.clone();
+            tokio::task::spawn_local(async move {
+                // The action blocks (a start's placing, a wait for its turn).
+                let answer = tokio::task::spawn_blocking(move || crate::sync::direction::local(call)).await.unwrap_or_else(|_| Err(("host_failed".into(), "the daemon's action stopped before it answered".into())));
+                let frame = match answer {
+                    Ok(reply) => ServerFrame::Direction { id: cmd_id, error: None, reply: Some(Box::new(reply)) },
+                    Err((code, message)) => ServerFrame::Direction { id: cmd_id, error: Some(error_info(&EngineError::new(&code, message))), reply: None },
+                };
+                state.borrow_mut().send(id, "", control(&frame));
+            });
+        }
         ClientFrame::Leave { session_id } => {
             let mut s = state.borrow_mut();
             if let Some(h) = s.hubs.get_mut(&session_id) {

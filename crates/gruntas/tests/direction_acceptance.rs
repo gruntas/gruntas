@@ -37,7 +37,7 @@ use gruntas_client::direction::routing::{Project, Routing};
 use gruntas_client::direction::{choice, Act, Action, Answer, AskKind, Asked, Decision, Entrance, Harness, Intent, Not, Origin, ReplyTo, Request, SessionState, Undo};
 use gruntas_client::host_command::{HostAnswer, HostCommand};
 use gruntas_client::presence::{AnnouncedRepository, Announcement, Capacity, Slots};
-use gruntas_harness::sync::direction::{build_routed, seams, Parts};
+use gruntas_harness::sync::direction::{build_routed, held_announced, held_to_announce, Parts};
 use gruntas_harness::sync::placement::Candidate;
 use gruntas_harness::sync::start::fakes::FakeEngine;
 use gruntas_harness::sync::start::{Begun, Engine, Events, Plan, StartPath};
@@ -221,9 +221,11 @@ impl World {
                 let r = Request { wait: false, entrance: r.entrance.or_narrowest(), remote: true, sent_from: Some(format!("{name}-device")), ..r.clone() };
                 Ok(Some(HostAnswer::Directed(Box::new(w.on(&to.name).action.direct(r)))))
             };
+            // Every other machine's held sessions, as its sealed
+            // announcement names them (D5): the daemon's own path.
             let others = move || {
                 let w = s3.get().expect("the world is built");
-                w.machines.iter().filter(|m| m.name != name).flat_map(|m| m.held.list()).collect()
+                w.machines.iter().filter(|m| m.name != name).flat_map(|m| held_announced(&w.candidate(m, false).announcement)).collect()
             };
             let h = held.clone();
             let policy = Arc::new(Policy { held: Box::new(move |s| h.get(s)), opted_in: Box::new(|_| true), sandboxed: true, starts: Box::new(Counted::default()) });
@@ -233,7 +235,7 @@ impl World {
                 others: Box::new(others),
                 projects: Box::new(projects),
                 policy,
-                hold: seams::question_hold(),
+                hold: Arc::new(gruntas_client::direction::fake::FakeHold::default()),
                 engine: engine.clone(),
                 place: Arc::new(DaemonPlace::new(Box::new(machines_view), Box::new(send))),
                 ask_first: Box::new(|| true),
@@ -262,7 +264,7 @@ impl World {
         let capacity = Capacity { cores: 8, load_1m: 0.0, free_memory: 16 << 30, memory_pressure: None, build_slots: Slots { in_use: 0, total: 4 }, agent_slots: Slots { in_use: 4, total: 8 } };
         let repositories = clones(m.name).iter().map(|p| AnnouncedRepository { directory: format!("/home/ann/src/{p}"), origin: format!("github.com/acme/{p}") }).collect();
         let sessions = m.held.list().into_iter().map(|h| h.session).collect();
-        let announcement = Announcement { device: format!("{}-device", m.name), name: m.name.into(), os: "linux".into(), version: "dev".into(), capacity: Some(capacity), repositories, accepting: true, sessions, ..Default::default() };
+        let announcement = Announcement { device: format!("{}-device", m.name), name: m.name.into(), os: "linux".into(), version: "dev".into(), capacity: Some(capacity), repositories, accepting: true, sessions, held: held_to_announce(&m.held.list()), ..Default::default() };
         Candidate { announcement, online: true, here, placed_recently: 0, teammate: None, chain_name: None }
     }
 

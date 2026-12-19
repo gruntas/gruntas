@@ -25,9 +25,10 @@
 //!   first ([`cleaned`]). A refusal is one short line and its command alone
 //!   on its own line (D18).
 //!
-//! The action is the daemon's (U11 wires this machine's local path into
-//! [`action`]); until then a sentence is refused as needing an update. A
-//! debug build's tests stand a fake in for it (`GRUNTAS_TEST_DIRECTION`).
+//! The action is the daemon's ([`action`]: U11's local path, over its
+//! unix socket, `ClientFrame::Direction`), and so is naming ([`namer`]:
+//! U02's, over the daemon's view of every machine's sessions). A debug
+//! build's tests stand a fake in for it (`GRUNTAS_TEST_DIRECTION`).
 
 use super::input;
 use super::Ctx;
@@ -122,27 +123,87 @@ fn message_usage() -> Error {
     Problem::new("missing_argument", "Name the session, then say the message").fix("Like this", "gruntas sessions message checkout 'use cents'").into()
 }
 
-/// The action this machine's entrances hand a sentence to: none until U11
-/// wires the daemon's local path here. A debug build's tests stand the fake
-/// in (`GRUNTAS_TEST_DIRECTION=fake`).
+/// The action this machine's entrances hand a sentence to: the daemon's
+/// (`sync::direction`), over its unix socket. A debug build's tests stand
+/// the fake in (`GRUNTAS_TEST_DIRECTION=fake`).
 pub(crate) fn action(env: &dyn Fn(&str) -> String) -> Result<Box<dyn Action>, Error> {
     #[cfg(debug_assertions)]
     if env("GRUNTAS_TEST_DIRECTION") == "fake" {
         return Ok(Box::new(testing::Fake { log: env("GRUNTAS_TEST_DIRECTION_LOG"), stop_all: env("GRUNTAS_TEST_DIRECTION_STOP_ALL") }));
     }
-    let _ = env;
-    Err(dark())
+    Ok(Box::new(Daemon::of(env)?))
 }
 
-/// Naming (U02) over every machine's sessions: none until U11 wires it
-/// here. A debug build's tests stand a fake in.
+/// Naming (U02) over every machine's sessions, as the daemon holds them:
+/// U02's own naming, run here over the daemon's view. A debug build's
+/// tests stand a fake in.
 pub(crate) fn namer(env: &dyn Fn(&str) -> String) -> Result<Box<dyn Namer>, Error> {
     #[cfg(debug_assertions)]
     if env("GRUNTAS_TEST_DIRECTION") == "fake" {
         return Ok(Box::new(testing::Names));
     }
-    let _ = env;
-    Err(namer_dark())
+    let daemon = Daemon::of(env)?;
+    match daemon.call(gruntas_client::direction::LocalCall::Held, None) {
+        Ok(gruntas_client::direction::LocalReply::Held { held }) => {
+            let held: std::sync::Arc<dyn gruntas_client::direction::HeldSessions> = std::sync::Arc::new(Seen(held));
+            Ok(Box::new(gruntas_client::direction::routing::Routing::new(held, Vec::new)))
+        }
+        _ => Err(namer_dark()),
+    }
+}
+
+/// The held sessions the daemon said, read-only.
+struct Seen(Vec<gruntas_client::direction::HeldSession>);
+
+impl gruntas_client::direction::HeldSessions for Seen {
+    fn get(&self, session: &str) -> Option<gruntas_client::direction::HeldSession> {
+        self.0.iter().find(|h| h.session == session).cloned()
+    }
+    fn list(&self) -> Vec<gruntas_client::direction::HeldSession> {
+        self.0.clone()
+    }
+    fn put(&self, _: gruntas_client::direction::HeldSession) {}
+    fn remove(&self, _: &str) {}
+}
+
+/// This machine's daemon, as an entrance reaches its action.
+struct Daemon {
+    socket: std::path::PathBuf,
+    cwd: String,
+}
+
+impl Daemon {
+    fn of(env: &dyn Fn(&str) -> String) -> Result<Daemon, Error> {
+        let socket = gruntas_harness::daemon::socket(env).map_err(|why| fail("no_daemon_dir", why))?;
+        let cwd = std::env::current_dir().map(|d| d.display().to_string()).unwrap_or_else(|_| "/".into());
+        Ok(Daemon { socket, cwd })
+    }
+
+    fn call(&self, call: gruntas_client::direction::LocalCall, wait: Option<std::time::Duration>) -> Result<gruntas_client::direction::LocalReply, (String, String)> {
+        gruntas_harness::sync::direction::call_local(&self.socket, &self.cwd, super::VERSION, call, wait)
+    }
+}
+
+/// How long an entrance that waits for the session's turn waits at most.
+const TURN_WAIT: std::time::Duration = std::time::Duration::from_secs(6 * 3600);
+
+impl Action for Daemon {
+    fn direct(&self, request: Request) -> Decision {
+        use gruntas_client::direction::{Fix, LocalCall, LocalReply};
+        let wait = request.wait.then_some(TURN_WAIT);
+        match self.call(LocalCall::Direct { request }, wait) {
+            Ok(LocalReply::Decided { decision }) => decision,
+            Ok(_) => Decision::Refused(Refusal { code: "host_failed".into(), line: "This machine's daemon answered something else".into(), fix: Fix { label: "Check it".into(), command: "gruntas doctor".into() } }),
+            Err((code, line)) => {
+                let fix = match code.as_str() {
+                    "needs_sync" => Fix { label: "Check sync".into(), command: "gruntas doctor".into() },
+                    "needs_updating" => Fix { label: "Restart it on this gruntas".into(), command: "gruntas doctor --fix".into() },
+                    _ => Fix { label: "Start it".into(), command: "gruntas doctor --fix".into() },
+                };
+                Decision::Refused(Refusal { code, line, fix })
+            }
+        }
+    }
 }
 
 /// Whether `given` is a session's id, or the start of one (8 or more of
@@ -152,14 +213,10 @@ pub(crate) fn id_like(given: &str) -> bool {
     gruntas_client::host_command::session_id_shaped(given) || (given.len() >= 8 && given.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'))
 }
 
-/// No naming on this build yet: a session is named by its id.
+/// No naming from the daemon (not running, sync off, or older): a session
+/// is named by its id.
 fn namer_dark() -> Error {
-    Problem::new("needs_updating", "Name the session by its id until this machine is updated").fix("See them", "gruntas status").into()
-}
-
-/// No action is installed on this build yet.
-fn dark() -> Error {
-    Problem::new("needs_updating", "This gruntas does not start work from a sentence yet").fix("Update it", "gruntas upgrade").into()
+    Problem::new("needs_updating", "Name the session by its id: this machine's daemon does not name sessions yet").fix("See them", "gruntas status").into()
 }
 
 /// `gruntas sessions new|stop|message`: the request sent, each question
@@ -478,11 +535,12 @@ fn finish(ctx: &mut Ctx, r: &Request, d: Decision, asked_first: bool) -> Result<
     Ok(())
 }
 
-/// Turns the dial back to Ask first (D3). The dial's setting is U08's:
-/// until it lands the dial is always Ask first, so there is nothing to
-/// write. U11 wires U08's setting here.
+/// Turns the dial back to Ask first (D3), U08's setting: set from
+/// anywhere, since it only narrows.
 fn ask_first_from_now(_ctx: &mut Ctx) -> Result<(), Error> {
-    Ok(())
+    let path = crate::config::global_path()?;
+    let home = path.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+    gruntas_harness::start_settings::set_dial(&home, gruntas_harness::start_settings::Dial::Ask, None).map_err(|e| fail("config_unwritable", e))
 }
 
 /// Where the last Go ahead start is remembered, in the daemon's runtime

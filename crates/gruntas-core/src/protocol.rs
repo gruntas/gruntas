@@ -1500,6 +1500,11 @@ pub enum ClientFrame {
     /// unix socket. A daemon that does not know it skips the line and
     /// answers nothing.
     Lists { id: u64, call: crate::lists::LocalCall },
+    /// Direction's one action, from this machine's own entrances (the
+    /// terminal's `gruntas sessions`, the MCP tools): answered by
+    /// `direction`. Taken only on the unix socket. A daemon that does not
+    /// know it skips the line and answers nothing.
+    Direction { id: u64, call: crate::direction::LocalCall },
     /// Reads the instances again — config.json and the credentials file —
     /// for every host, after a client connected or signed one out
     /// (`gruntas connect`): `changed` is that instance, whose backend processes are
@@ -1660,6 +1665,14 @@ pub enum ServerFrame {
         error: Option<ErrorInfo>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reply: Option<Box<crate::lists::LocalReply>>,
+    },
+    /// The answer to `direction`: the action's reply, or why not.
+    Direction {
+        id: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<ErrorInfo>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reply: Option<Box<crate::direction::LocalReply>>,
     },
 }
 

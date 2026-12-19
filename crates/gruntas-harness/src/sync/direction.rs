@@ -314,6 +314,62 @@ pub(crate) fn answer_at(action: Option<&dyn Action>, mut request: Request, from:
     }
 }
 
+/// A call from this machine's own entrances on the installed action
+/// (`ClientFrame::Direction`), on the daemon: a request run as this
+/// machine's own (never `remote`, no signer: the socket is the person's
+/// own), or the held sessions on every machine for naming. Before the
+/// action is installed, why not.
+pub fn local(call: gruntas_client::direction::LocalCall) -> Result<gruntas_client::direction::LocalReply, (String, String)> {
+    use gruntas_client::direction::{LocalCall, LocalReply};
+    let not_yet = || ("needs_sync".to_string(), "This machine's daemon starts work from a sentence once sync is on and it has announced itself".to_string());
+    match call {
+        LocalCall::Direct { mut request } => {
+            let action = installed().ok_or_else(not_yet)?;
+            request.remote = false;
+            request.sent_from = None;
+            request.entrance = request.entrance.or_narrowest();
+            Ok(LocalReply::Decided { decision: action.direct(request) })
+        }
+        LocalCall::Held => Ok(LocalReply::Held { held: held().ok_or_else(not_yet)?.list() }),
+    }
+}
+
+/// How long an entrance waits for the daemon's answer past a turn's own
+/// wait: a start places, and may ask another machine.
+pub const LOCAL_WAIT: std::time::Duration = std::time::Duration::from_secs(90);
+
+/// `call` on the daemon on `socket`, from an entrance in `cwd`: its reply,
+/// or a refusal's code and words. A daemon older than the frame says
+/// nothing, and is found within `LOCAL_WAIT` (or `wait`, for a request
+/// that waits on its turn).
+pub fn call_local(socket: &std::path::Path, cwd: &str, version: &str, call: gruntas_client::direction::LocalCall, wait: Option<std::time::Duration>) -> Result<gruntas_client::direction::LocalReply, (String, String)> {
+    use crate::protocol::{ClientFrame, ServerFrame, PROTOCOL_VERSION};
+    use std::io::{BufRead, BufReader, Write};
+    let gone = |why: String| ("no_daemon".to_string(), why);
+    let mut stream = std::os::unix::net::UnixStream::connect(socket).map_err(|e| gone(format!("no gruntas daemon on {}: {e}", socket.display())))?;
+    let _ = stream.set_read_timeout(wait.map(|w| w + LOCAL_WAIT).or(Some(LOCAL_WAIT)));
+    let _ = stream.set_write_timeout(Some(LOCAL_WAIT));
+    let hello = ClientFrame::Hello { protocol_version: PROTOCOL_VERSION, cwd: cwd.to_string(), gruntas_version: version.to_string(), answers_approvals: false, token: None, background: true };
+    let mut out = serde_json::to_vec(&hello).expect("a frame serializes");
+    out.push(b'\n');
+    out.extend(serde_json::to_vec(&ClientFrame::Direction { id: 1, call }).expect("a frame serializes"));
+    out.push(b'\n');
+    stream.write_all(&out).map_err(|e| gone(format!("the daemon did not take the sentence: {e}")))?;
+    for line in BufReader::new(stream).lines() {
+        let line = line.map_err(|e| match e.kind() {
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => ("needs_updating".to_string(), "This machine's gruntas daemon did not answer: it may be older than starting work from a sentence".to_string()),
+            _ => gone(format!("the daemon's answer could not be read: {e}")),
+        })?;
+        match serde_json::from_str::<ServerFrame>(&line) {
+            Ok(ServerFrame::Direction { id: 1, error: None, reply: Some(r) }) => return Ok(*r),
+            Ok(ServerFrame::Direction { id: 1, error, .. }) => return Err(error.map_or_else(|| ("host_failed".into(), "the daemon answered nothing".into()), |e| (e.code, e.message))),
+            Ok(ServerFrame::Refused { message, .. }) => return Err(gone(format!("the daemon refused the hello: {message}"))),
+            _ => {}
+        }
+    }
+    Err(("needs_updating".into(), "This machine's gruntas daemon closed without answering: it is older than starting work from a sentence. Restart it with gruntas doctor --fix".into()))
+}
+
 mod daemon;
 pub use daemon::{announced, install_daemon};
 
