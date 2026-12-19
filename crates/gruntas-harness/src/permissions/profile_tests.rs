@@ -485,7 +485,21 @@ fn r_dir_5_a_started_session_is_given_the_projects_instructions() {
         std::os::unix::fs::symlink(&secret, d.join("CLAUDE.md")).unwrap();
         let text = at(&d, Profile::Safe).unwrap();
         assert!(!text.contains("ssh-key-material") && text.contains("push to main"), "{text}");
+        // Nor a linked `.claude`.
+        let elsewhere = d.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::write(elsewhere.join("CLAUDE.md"), "linked-claude-dir").unwrap();
+        std::fs::rename(d.join(".claude"), d.join("claude-moved")).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, d.join(".claude")).unwrap();
+        let text = at(&d, Profile::Safe);
+        assert!(!text.as_deref().unwrap_or("").contains("linked-claude-dir"), "{text:?}");
     }
+    // An untrusted clone's file is not labelled the project's instructions.
+    let cfg = Config { user: None, trusted: None, ..Config::default() };
+    let mut untrusted = Policy::load(&cfg, &d).unwrap();
+    untrusted.cwd = d.join("src");
+    let text = start(untrusted, Profile::Safe, Some(BRANCH)).claude_instructions().expect("instructions");
+    assert!(text.contains("small functions") && text.contains("not trusted") && !text.contains("the project's instructions"), "{text}");
 }
 
 /// Under a profile the mode is default or plan: bypassPermissions would
