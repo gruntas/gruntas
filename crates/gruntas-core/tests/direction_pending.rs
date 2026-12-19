@@ -11,18 +11,26 @@
 use gruntas_core::direction::failure::{self, Failure};
 use gruntas_core::direction::fake::{self, FakeCheck, FakeHeld, FakeHold, FakeOutcomes, FakePolicy, FakePrOpener, FakeRouter, OTHER, SESSION};
 use gruntas_core::direction::hooks::*;
+use gruntas_core::direction::routing::{Project, Routing};
 use gruntas_core::direction::pi_gate::{self, CallAsk, GateAnswer, GateMessage, PermissionCheck, Verdict};
 use gruntas_core::direction::{choice, words, Act, Answer, AskKind, Decision, Entrance, Harness, Intent, Not, Origin, ReplyTo, Request, SessionState, Undo};
 use std::sync::{Arc, Mutex};
 
 /// U02's router, over the person's sessions on every machine (the board's
 /// view U11 hands it, `HeldSessions`).
-fn real_router(_everywhere: &dyn HeldSessions) -> Box<dyn Router> {
-    todo!("U02: the router")
+fn real_router(everywhere: &dyn HeldSessions) -> Box<dyn Router> {
+    real_router_knowing(everywhere, &[])
 }
 
-fn real_namer(_everywhere: &dyn HeldSessions) -> Box<dyn Namer> {
-    todo!("U02: naming, over the person's sessions on every machine")
+/// U02's router, as `real_router`, where the person also has `projects`
+/// with no session held in them.
+fn real_router_knowing(everywhere: &dyn HeldSessions, projects: &[&str]) -> Box<dyn Router> {
+    let projects: Vec<Project> = projects.iter().map(|p| Project::named(*p)).collect();
+    Box::new(Routing::new(Arc::new(FakeHeld::with(everywhere.list())), move || projects.clone()))
+}
+
+fn real_namer(everywhere: &dyn HeldSessions) -> Box<dyn Namer> {
+    Box::new(Routing::new(Arc::new(FakeHeld::with(everywhere.list())), Vec::new))
 }
 
 /// U03's start path, with the policy, hold and store it is given; a
@@ -184,15 +192,13 @@ fn span(sentence: &str, phrase: &str) -> Option<std::ops::Range<usize>> {
 // ---- U02: routing and naming ----
 
 #[test]
-#[ignore = "U02 un-pends: routing"]
 fn u02_a_sentence_naming_a_project_routes_to_a_new_session_titled_by_d7() {
     let s = "fix the flaky login test in gruntas";
-    let routed = real_router(&FakeHeld::default()).route(&Request::new(s, Entrance::Terminal));
+    let routed = real_router_knowing(&FakeHeld::default(), &["gruntas"]).route(&Request::new(s, Entrance::Terminal));
     assert_eq!(routed, Routed::Route(Route::Start { project: "gruntas".into(), title: words::title(s, span(s, "in gruntas")), harness: None }));
 }
 
 #[test]
-#[ignore = "U02 un-pends: routing"]
 fn u02_a_reply_to_a_session_continues_it() {
     let mut r = Request::new("also cover the signup page", Entrance::Chat);
     r.reply_to = Some(ReplyTo::Session { session: SESSION.into() });
@@ -200,13 +206,11 @@ fn u02_a_reply_to_a_session_continues_it() {
 }
 
 #[test]
-#[ignore = "U02 un-pends: routing"]
 fn u02_a_sentence_that_names_no_project_is_asked_not_guessed() {
     assert!(matches!(real_router(&FakeHeld::default()).route(&Request::new("fix it", Entrance::Chat)), Routed::Ask(a) if a.kind == AskKind::Project), "0 wrong acts");
 }
 
 #[test]
-#[ignore = "U02 un-pends: routing"]
 fn u02_stop_routes_a_stop_and_stop_all_stops_all() {
     let held = FakeHeld::with(vec![held(SESSION, "Fix the login test", "gruntas", StartedBy::Terminal, Profile::Safe)]);
     let r = real_router(&held);
@@ -219,7 +223,6 @@ fn u02_stop_routes_a_stop_and_stop_all_stops_all() {
 }
 
 #[test]
-#[ignore = "U02 un-pends: routing"]
 fn u02_an_intent_binds_whatever_the_words_say() {
     let held = FakeHeld::with(vec![held(SESSION, "Fix the login flicker", "gruntas", StartedBy::Terminal, Profile::Safe)]);
     let r = real_router(&held);
@@ -237,7 +240,6 @@ fn u02_an_intent_binds_whatever_the_words_say() {
 }
 
 #[test]
-#[ignore = "U02 un-pends: routing"]
 fn u02_only_a_chat_gets_unplaced_and_work_with_no_project_asks_where() {
     let r = real_router(&FakeHeld::default());
     assert_eq!(r.route(&Request::new("thanks, that's all for today", Entrance::Chat)), Routed::Unplaced, "the assistant's (D5)");
@@ -248,7 +250,6 @@ fn u02_only_a_chat_gets_unplaced_and_work_with_no_project_asks_where() {
 }
 
 #[test]
-#[ignore = "U02 un-pends: routing"]
 fn u02_two_sessions_titled_alike_ask_a_pick_one_told_apart() {
     let routed = real_router(&two_checkouts()).route(&Request::new("stop the checkout one", Entrance::Chat));
     let Routed::Ask(a) = routed else { panic!("asked, never guessed: {routed:?}") };
@@ -259,7 +260,6 @@ fn u02_two_sessions_titled_alike_ask_a_pick_one_told_apart() {
 }
 
 #[test]
-#[ignore = "U02 un-pends: routing"]
 fn u02_answers_chain_and_an_undo_asks_again_without_the_session() {
     let r = real_router(&two_checkouts());
     let mut req = Request::new("stop the checkout one", Entrance::Chat);
@@ -317,7 +317,6 @@ fn u02_answers_chain_and_an_undo_asks_again_without_the_session() {
 }
 
 #[test]
-#[ignore = "U02 un-pends: routing"]
 fn u02_the_focus_learns_of_a_start() {
     // T3b: a start is the focus at once, through `Router::acted`. The
     // starter holds it before the action reports it.
@@ -352,7 +351,6 @@ fn u11_a_placed_start_is_not_this_machines_focus() {
 }
 
 #[test]
-#[ignore = "U02 un-pends: naming"]
 fn u02_an_ended_session_is_never_named() {
     // Only a stopped session is Ended, and never named.
     let store = FakeHeld::with(vec![HeldSession { state: SessionState::Ended, ..held(SESSION, "Fix the login test", "gruntas", StartedBy::Terminal, Profile::Safe) }]);
@@ -373,7 +371,6 @@ fn u02_an_ended_session_is_never_named() {
 }
 
 #[test]
-#[ignore = "U02 un-pends: naming"]
 fn u02_session_words_name_any_session_and_two_fits_are_a_pick_one() {
     let n = real_namer(&two_checkouts());
     // D6: "the checkout task", "the checkout session", "my checkout agent's work".

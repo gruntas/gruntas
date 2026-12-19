@@ -1,0 +1,1029 @@
+//! U02: D5's routing rules and D7's naming, as pure functions over a
+//! fixture board: a test for each rule and their order, the focus's 15
+//! minutes per entrance, naming, and a table of 30 sentences with 0 wrong
+//! acts.
+
+use gruntas_core::direction::fake::{self, FakeHeld};
+use gruntas_core::direction::hooks::*;
+use gruntas_core::direction::routing::{FOCUS_MS, Project, Routing};
+use gruntas_core::direction::{
+    Act, Answer, AskKind, Entrance, Harness, Intent, Not, Origin, ReplyTo, Request, SessionState,
+    Undo, choice,
+};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
+
+/// Now, on the fixture's clock.
+const NOW: i64 = 1_790_000_000_000;
+const MIN: i64 = 60_000;
+
+fn id(n: u32) -> String {
+    format!("0190f3c2-0000-7000-8000-{n:012}")
+}
+
+/// The board: 15 sessions on three machines, two titled "Checkout totals
+/// are off", as the acceptance test has.
+fn board() -> Vec<HeldSession> {
+    let s = |n: u32,
+             title: &str,
+             project: &str,
+             state: SessionState,
+             mins_ago: i64,
+             machine: &str,
+             harness: Harness| HeldSession {
+        session: id(n),
+        title: title.into(),
+        project: project.into(),
+        machine: machine.into(),
+        state,
+        started_ms: NOW - mins_ago * MIN,
+        harness,
+        started_by: StartedBy::Terminal,
+        profile: Profile::Safe,
+        entrance: Entrance::Terminal,
+        origin: None,
+        ..fake::held_session()
+    };
+    use SessionState::*;
+    vec![
+        s(
+            1,
+            "Fix the flaky login test",
+            "gruntas",
+            Running,
+            60,
+            "studio",
+            Harness::Claude,
+        ),
+        s(
+            2,
+            "Bump serde to 1.0.140",
+            "gruntas",
+            Idle,
+            120,
+            "studio",
+            Harness::Claude,
+        ),
+        s(
+            3,
+            "Add a health check",
+            "cloud",
+            Running,
+            30,
+            "arch",
+            Harness::Codex,
+        ),
+        s(
+            4,
+            "Checkout totals are off",
+            "shop",
+            Running,
+            120,
+            "arch",
+            Harness::Claude,
+        ),
+        s(
+            5,
+            "Checkout totals are off",
+            "shop-api",
+            Running,
+            10,
+            "mbp",
+            Harness::Claude,
+        ),
+        s(
+            6,
+            "Fix pairing on a second machine",
+            "gruntas",
+            Running,
+            45,
+            "mbp",
+            Harness::Pi,
+        ),
+        s(
+            7,
+            "Rewrite the onboarding guide",
+            "docs",
+            Waiting,
+            20,
+            "studio",
+            Harness::Claude,
+        ),
+        s(
+            8,
+            "Rotate the registry keys",
+            "cloud",
+            Ended,
+            300,
+            "arch",
+            Harness::Claude,
+        ),
+        s(
+            9,
+            "Speed up the status board",
+            "gruntas",
+            Queued,
+            5,
+            "studio",
+            Harness::Codex,
+        ),
+        s(
+            10,
+            "Fix the dark mode toggle",
+            "web",
+            Failed,
+            90,
+            "mbp",
+            Harness::Claude,
+        ),
+        s(
+            11,
+            "Add a pricing page",
+            "web",
+            Cloning,
+            3,
+            "arch",
+            Harness::Claude,
+        ),
+        s(
+            12,
+            "Use cents in the cart",
+            "shop",
+            Idle,
+            200,
+            "arch",
+            Harness::Codex,
+        ),
+        s(
+            13,
+            "Trim the release notes",
+            "cloud",
+            Running,
+            15,
+            "studio",
+            Harness::Claude,
+        ),
+        s(
+            14,
+            "Do it",
+            "gruntas",
+            Running,
+            50,
+            "studio",
+            Harness::Claude,
+        ),
+        s(
+            15,
+            "Retry failed webhooks",
+            "shop-api",
+            Waiting,
+            25,
+            "mbp",
+            Harness::Claude,
+        ),
+    ]
+}
+
+fn projects() -> Vec<Project> {
+    [
+        "gruntas", "cloud", "shop", "shop-api", "docs", "web", "keys",
+    ]
+    .iter()
+    .map(|p| Project {
+        name: p.to_string(),
+        clones: vec![format!("/home/p/src/{p}")],
+    })
+    .collect()
+}
+
+/// A router over the board on a clock the test moves.
+fn router() -> (Routing, Arc<AtomicI64>) {
+    let clock = Arc::new(AtomicI64::new(NOW));
+    let c = clock.clone();
+    let r = Routing::new(Arc::new(FakeHeld::with(board())), projects)
+        .with_clock(move || c.load(Ordering::SeqCst));
+    (r, clock)
+}
+
+fn req(sentence: &str, entrance: Entrance) -> Request {
+    Request::new(sentence, entrance)
+}
+
+fn with(sentence: &str, entrance: Entrance, f: impl FnOnce(&mut Request)) -> Request {
+    let mut r = Request::new(sentence, entrance);
+    f(&mut r);
+    r
+}
+
+fn cont(n: u32, act: Act) -> Routed {
+    Routed::Route(Route::Continue {
+        session: id(n),
+        act,
+    })
+}
+
+fn start(project: &str, title: &str) -> Routed {
+    Routed::Route(Route::Start {
+        project: project.into(),
+        title: title.into(),
+        harness: None,
+    })
+}
+
+fn asks(routed: &Routed) -> Option<AskKind> {
+    match routed {
+        Routed::Ask(a) => Some(a.kind),
+        _ => None,
+    }
+}
+
+/// Make session `n` the focus of `entrance` (with `origin`), as the action
+/// does after a message to it.
+fn focus(r: &Routing, n: u32, entrance: Entrance, origin: Option<Origin>) {
+    let mut sent = fake::sent();
+    if let gruntas_core::direction::Decision::Sent(s) = &mut sent {
+        s.session = id(n);
+    }
+    r.acted(&with("anything", entrance, |q| q.origin = origin), &sent);
+}
+
+// ---- Each rule ----
+
+#[test]
+fn rule_1_a_reply_goes_to_that_work() {
+    let (r, _) = router();
+    assert_eq!(
+        r.route(&with("also cover refunds", Entrance::Chat, |q| q
+            .reply_to =
+            Some(ReplyTo::Session { session: id(4) }))),
+        cont(4, Act::Message)
+    );
+    // A title with no words ("Do it") is reached by a reply.
+    assert_eq!(
+        r.route(&with("go on", Entrance::Chat, |q| q.reply_to =
+            Some(ReplyTo::Session { session: id(14) }))),
+        cont(14, Act::Message)
+    );
+}
+
+#[test]
+fn rule_2_a_verb_with_title_words_goes_to_that_session() {
+    let (r, _) = router();
+    assert_eq!(
+        r.route(&req(
+            "tell the pairing task to use the new socket",
+            Entrance::Chat
+        )),
+        cont(6, Act::Message)
+    );
+    assert_eq!(
+        r.route(&req("stop the onboarding one", Entrance::Chat)),
+        cont(7, Act::Stop)
+    );
+    assert_eq!(
+        r.route(&req(
+            "ask the webhooks one whether it retried",
+            Entrance::Terminal
+        )),
+        cont(15, Act::Message)
+    );
+    assert_eq!(
+        r.route(&req("continue the onboarding guide", Entrance::Mcp)),
+        cont(7, Act::Message)
+    );
+    assert_eq!(
+        r.route(&req("message the dark mode one: try again", Entrance::Chat)),
+        cont(10, Act::Message)
+    );
+}
+
+#[test]
+fn rule_3_a_named_project_picks_it() {
+    let (r, _) = router();
+    assert_eq!(
+        r.route(&req("bump tokio in gruntas", Entrance::Chat)),
+        start("gruntas", "Bump tokio")
+    );
+    assert_eq!(
+        r.route(&with("bump tokio", Entrance::Mcp, |q| q.project =
+            Some("gruntas".into()))),
+        start("gruntas", "Bump tokio")
+    );
+    // A project the person does not have is never started in.
+    assert_eq!(
+        asks(&r.route(&with("bump tokio", Entrance::Mcp, |q| q.project =
+            Some("nope".into())))),
+        Some(AskKind::Project)
+    );
+    assert_eq!(
+        asks(&r.route(&with("bump tokio", Entrance::Mcp, |q| q.answers =
+            vec![Answer {
+                kind: AskKind::Project,
+                choice: "nope".into()
+            }]))),
+        Some(AskKind::Project)
+    );
+}
+
+#[test]
+fn rule_4_the_focus_takes_it() {
+    let (r, _) = router();
+    focus(&r, 3, Entrance::Terminal, None);
+    assert_eq!(
+        r.route(&req("also add a readiness probe", Entrance::Terminal)),
+        cont(3, Act::Message)
+    );
+}
+
+#[test]
+fn rule_4_sessions_new_always_starts_new_work() {
+    let (r, _) = router();
+    focus(&r, 3, Entrance::Terminal, None);
+    let new = with(
+        "also add a readiness probe in cloud",
+        Entrance::Terminal,
+        |q| q.intent = Some(Intent::New),
+    );
+    assert_eq!(r.route(&new), start("cloud", "Also add a readiness probe"));
+    // With no project named, it asks Where?, never the focus.
+    let new = with("also add a readiness probe", Entrance::Terminal, |q| {
+        q.intent = Some(Intent::New)
+    });
+    assert_eq!(asks(&r.route(&new)), Some(AskKind::Project));
+}
+
+#[test]
+fn rule_5_at_the_terminal_the_folder_picks_the_project() {
+    let (r, _) = router();
+    assert_eq!(
+        r.route(&with("fix the footer links", Entrance::Terminal, |q| q
+            .folder =
+            Some("/home/p/src/keys/site".into()))),
+        start("keys", "Fix the footer links")
+    );
+    // Only a trusted clone, only at the terminal.
+    assert_eq!(
+        asks(
+            &r.route(&with("fix the footer links", Entrance::Terminal, |q| q
+                .folder =
+                Some("/home/p/src/keys/../../../etc".into())))
+        ),
+        Some(AskKind::Project)
+    );
+    assert_eq!(
+        asks(
+            &r.route(&with("fix the footer links", Entrance::Terminal, |q| q
+                .folder =
+                Some("/tmp/keys".into())))
+        ),
+        Some(AskKind::Project)
+    );
+    assert_eq!(
+        asks(
+            &r.route(&with("fix the footer links", Entrance::Mcp, |q| q.folder =
+                Some("/home/p/src/keys".into())))
+        ),
+        Some(AskKind::Project)
+    );
+}
+
+#[test]
+fn rule_6_work_waiting_on_the_person_asks_new_or_reply() {
+    let (r, _) = router();
+    let s = "add a status badge on the docs repo";
+    let Routed::Ask(a) = r.route(&req(s, Entrance::Chat)) else {
+        panic!("asks")
+    };
+    assert_eq!(a.kind, AskKind::NewOrReply);
+    assert_eq!(
+        a.question,
+        "New work, or a reply to \"Rewrite the onboarding guide\"?"
+    );
+    assert_eq!(
+        a.choices.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
+        [choice::NEW, choice::REPLY]
+    );
+    let answered = |c: &str| {
+        with(s, Entrance::Chat, |q| {
+            q.answers = vec![Answer {
+                kind: AskKind::NewOrReply,
+                choice: c.into(),
+            }]
+        })
+    };
+    assert_eq!(
+        r.route(&answered(choice::NEW)),
+        start("docs", "Add a status badge")
+    );
+    assert_eq!(r.route(&answered(choice::REPLY)), cont(7, Act::Message));
+    // Through the folder too.
+    let folder = with("add a status badge", Entrance::Terminal, |q| {
+        q.folder = Some("/home/p/src/docs".into())
+    });
+    assert_eq!(asks(&r.route(&folder)), Some(AskKind::NewOrReply));
+}
+
+#[test]
+fn rule_7_nothing_names_a_project_asks_where_recent_work_first() {
+    let (r, _) = router();
+    let Routed::Ask(a) = r.route(&req("fix it", Entrance::Chat)) else {
+        panic!("T3c: asks")
+    };
+    assert_eq!(a.kind, AskKind::Project);
+    assert_eq!(a.question, "Where?");
+    let order: Vec<&str> = a.choices.iter().map(|c| c.id.as_str()).collect();
+    // web's pricing page 3 min ago, gruntas 5, shop-api 10, cloud 15, docs
+    // 20, shop 120, then keys with no work.
+    assert_eq!(
+        order,
+        [
+            "web", "gruntas", "shop-api", "cloud", "docs", "shop", "keys"
+        ]
+    );
+}
+
+#[test]
+fn a_chat_sentence_the_rules_leave_unplaced_says_so() {
+    let (r, _) = router();
+    assert_eq!(
+        r.route(&req("thanks, that's all for today", Entrance::Chat)),
+        Routed::Unplaced
+    );
+    assert_eq!(
+        r.route(&req("what's on today?", Entrance::Chat)),
+        Routed::Unplaced
+    );
+    // Even with a focus: the assistant's, never a message to it.
+    focus(
+        &r,
+        3,
+        Entrance::Chat,
+        Some(Origin::Chat {
+            chat: "telegram".into(),
+            message: 1,
+        }),
+    );
+    assert_eq!(
+        r.route(&with("how's it going?", Entrance::Chat, |q| q.origin =
+            Some(Origin::Chat {
+                chat: "telegram".into(),
+                message: 2
+            }))),
+        Routed::Unplaced
+    );
+    for e in [Entrance::Terminal, Entrance::Mcp, Entrance::Assistant] {
+        assert_eq!(
+            asks(&r.route(&req("what's on today?", e))),
+            Some(AskKind::Project),
+            "{e:?}"
+        );
+    }
+}
+
+// ---- The order ----
+
+#[test]
+fn a_reply_beats_everything() {
+    let (r, _) = router();
+    focus(&r, 3, Entrance::Chat, None);
+    // A verb with another session's words, a named project and a focus.
+    let s = with(
+        "tell the onboarding one to wait, in gruntas",
+        Entrance::Chat,
+        |q| q.reply_to = Some(ReplyTo::Session { session: id(5) }),
+    );
+    assert_eq!(r.route(&s), cont(5, Act::Message));
+}
+
+#[test]
+fn a_named_project_beats_the_focus() {
+    let (r, _) = router();
+    focus(&r, 3, Entrance::Terminal, None);
+    assert_eq!(
+        r.route(&req(
+            "also add a readiness probe in gruntas",
+            Entrance::Terminal
+        )),
+        start("gruntas", "Also add a readiness probe")
+    );
+    // The focus beats the folder.
+    assert_eq!(
+        r.route(&with(
+            "also add a readiness probe",
+            Entrance::Terminal,
+            |q| q.folder = Some("/home/p/src/keys".into())
+        )),
+        cont(3, Act::Message)
+    );
+}
+
+#[test]
+fn a_verb_with_title_words_beats_a_named_project_and_the_focus() {
+    let (r, _) = router();
+    focus(&r, 3, Entrance::Chat, None);
+    assert_eq!(
+        r.route(&req(
+            "tell the pairing task to rebase on main in gruntas",
+            Entrance::Chat
+        )),
+        cont(6, Act::Message)
+    );
+}
+
+#[test]
+fn an_undone_start_asks_even_when_its_session_is_gone() {
+    let (r, _) = router();
+    let gone = with("fix the cart badge in shop", Entrance::Chat, |q| q.not = Some(Not { session: id(99), undo: Undo::Start }));
+    assert_eq!(asks(&r.route(&gone)), Some(AskKind::Project));
+}
+
+// ---- The focus ----
+
+#[test]
+fn the_focus_expires_after_15_minutes() {
+    let (r, clock) = router();
+    focus(&r, 3, Entrance::Terminal, None);
+    clock.store(NOW + FOCUS_MS, Ordering::SeqCst);
+    assert_eq!(
+        r.route(&req("also add a readiness probe", Entrance::Terminal)),
+        cont(3, Act::Message),
+        "at 15 minutes, still the focus"
+    );
+    // Acting on it keeps it: 15 minutes from now.
+    clock.store(NOW + 2 * FOCUS_MS, Ordering::SeqCst);
+    assert_eq!(
+        r.route(&req("and a liveness probe", Entrance::Terminal)),
+        cont(3, Act::Message)
+    );
+    clock.store(NOW + 3 * FOCUS_MS + 1, Ordering::SeqCst);
+    assert_eq!(
+        asks(&r.route(&req("and a startup probe", Entrance::Terminal))),
+        Some(AskKind::Project),
+        "past 15 minutes, Where?"
+    );
+}
+
+#[test]
+fn the_focus_is_kept_per_entrance() {
+    let (r, _) = router();
+    let tg = |m| {
+        Some(Origin::Chat {
+            chat: "telegram".into(),
+            message: m,
+        })
+    };
+    focus(&r, 3, Entrance::Terminal, None);
+    focus(&r, 13, Entrance::Chat, tg(1));
+    assert_eq!(
+        r.route(&req("also add a readiness probe", Entrance::Terminal)),
+        cont(3, Act::Message)
+    );
+    assert_eq!(
+        r.route(&with("also add a readiness probe", Entrance::Chat, |q| q
+            .origin =
+            tg(2))),
+        cont(13, Act::Message),
+        "per adapter, not per message"
+    );
+    assert_eq!(
+        asks(&r.route(&req("also add a readiness probe", Entrance::Mcp))),
+        Some(AskKind::Project),
+        "the agent has none"
+    );
+    // An agent inside a session has its own.
+    let inside = Some(Origin::Session { session: id(1) });
+    focus(&r, 6, Entrance::Mcp, inside.clone());
+    assert_eq!(
+        r.route(&with("rebase it", Entrance::Mcp, |q| q.origin = inside.clone())),
+        cont(6, Act::Message)
+    );
+    assert_eq!(
+        asks(&r.route(&with("rebase it", Entrance::Mcp, |q| q.origin =
+            Some(Origin::Session { session: id(2) })))),
+        Some(AskKind::Project)
+    );
+}
+
+#[test]
+fn another_machines_request_is_never_this_ones_focus() {
+    let (r, _) = router();
+    let remote = with("anything", Entrance::Terminal, |q| q.remote = true);
+    r.acted(&remote, &fake::sent());
+    let _ = r.route(&with(
+        "tell the pairing task to rebase",
+        Entrance::Terminal,
+        |q| q.remote = true,
+    ));
+    assert_eq!(
+        asks(&r.route(&req("also add a readiness probe", Entrance::Terminal))),
+        Some(AskKind::Project)
+    );
+}
+
+// ---- Naming (D7) ----
+
+#[test]
+fn stop_the_agent_asks() {
+    let (r, _) = router();
+    assert_eq!(
+        asks(&r.route(&req("stop the agent", Entrance::Terminal))),
+        Some(AskKind::Session)
+    );
+    // Even with a focus: session words name no one.
+    focus(&r, 3, Entrance::Terminal, None);
+    assert_eq!(
+        asks(&r.route(&req("stop the agent", Entrance::Terminal))),
+        Some(AskKind::Session)
+    );
+    // A pronoun is the focus.
+    assert_eq!(
+        r.route(&req("stop it", Entrance::Terminal)),
+        cont(3, Act::Stop)
+    );
+    assert!(
+        matches!(r.name("the agent"), Named::Ask(a) if a.kind == AskKind::Session && a.choices.len() == 14),
+        "every session not stopped"
+    );
+}
+
+#[test]
+fn checkout_matching_two_sessions_asks_a_pick_one() {
+    let (r, _) = router();
+    let Routed::Ask(a) = r.route(&req("stop the checkout one", Entrance::Chat)) else {
+        panic!("asks")
+    };
+    assert_eq!(a.kind, AskKind::Session);
+    assert_eq!(
+        a.choices.iter().map(|c| c.id.clone()).collect::<Vec<_>>(),
+        [id(5), id(4)],
+        "latest first"
+    );
+    let details: Vec<&str> = a
+        .choices
+        .iter()
+        .map(|c| c.detail.as_deref().unwrap())
+        .collect();
+    assert_eq!(
+        details,
+        ["shop-api · running · 10 min", "shop · running · 2 h"],
+        "told apart by state and time"
+    );
+    assert!(
+        a.choices
+            .iter()
+            .all(|c| c.label == "Checkout totals are off"),
+        "D19: titles, no ids"
+    );
+    let Named::PickOne(c) = r.name("checkout") else {
+        panic!("a pick-one")
+    };
+    assert_eq!((c.len(), c[0].age_secs, c[1].age_secs), (2, 600, 7200));
+    // The project's name tells them apart in the words.
+    assert_eq!(r.name("the checkout one in shop"), Named::One(id(4)));
+}
+
+#[test]
+fn tell_the_pairing_task_resolves_and_an_id_still_resolves() {
+    let (r, _) = router();
+    assert_eq!(
+        r.route(&req(
+            "tell the pairing task to use the new socket",
+            Entrance::Chat
+        )),
+        cont(6, Act::Message)
+    );
+    assert_eq!(r.name("the pairing task"), Named::One(id(6)));
+    assert_eq!(r.name(&id(13)), Named::One(id(13)));
+    assert_eq!(
+        r.route(&with("trim more", Entrance::Terminal, |q| q.intent =
+            Some(Intent::Message { to: id(13) }))),
+        cont(13, Act::Message)
+    );
+    assert_eq!(
+        r.route(&with(&id(13), Entrance::Terminal, |q| q.intent =
+            Some(Intent::Stop))),
+        cont(13, Act::Stop)
+    );
+    // A stopped session's id names nothing.
+    assert!(matches!(r.name(&id(8)), Named::Ask(_)));
+}
+
+#[test]
+fn naming_is_by_whole_words_of_the_title() {
+    let (r, _) = router();
+    assert!(
+        matches!(r.name("the checkouts one"), Named::Ask(_)),
+        "checkouts is not checkout: whole words"
+    );
+    assert!(
+        matches!(r.name("the login fix"), Named::One(s) if s == id(1)),
+        "any order"
+    );
+    assert_eq!(
+        r.name("the codex one in cloud"),
+        Named::One(id(3)),
+        "harness and project words"
+    );
+    assert!(
+        matches!(r.name("do it"), Named::Ask(_)),
+        "words that leave nothing ask"
+    );
+}
+
+// ---- 30 sentences, 0 wrong acts ----
+
+/// What a sentence must come to: an act, or a question of a kind.
+#[derive(Debug, PartialEq)]
+enum Want {
+    Act(Routed),
+    Asks(AskKind),
+    Unplaced,
+}
+
+#[test]
+fn thirty_sentences_route_with_0_wrong_acts() {
+    use Entrance::*;
+    fn tg(m: i64) -> Option<Origin> {
+        Some(Origin::Chat {
+            chat: "telegram".into(),
+            message: m,
+        })
+    }
+    let none = |_: &mut Request| {};
+    type Setup = Box<dyn Fn(&mut Request)>;
+    let cases: Vec<(&str, Entrance, Option<u32>, Setup, Want)> = vec![
+        // The spec's examples.
+        (
+            "stop the checkout one",
+            Chat,
+            None,
+            Box::new(none),
+            Want::Asks(AskKind::Session),
+        ),
+        (
+            "tell the pairing task to use the new socket",
+            Chat,
+            None,
+            Box::new(none),
+            Want::Act(cont(6, Act::Message)),
+        ),
+        (
+            "fix it",
+            Chat,
+            None,
+            Box::new(none),
+            Want::Asks(AskKind::Project),
+        ),
+        (
+            "fix it",
+            Terminal,
+            None,
+            Box::new(none),
+            Want::Asks(AskKind::Project),
+        ),
+        // Rule 1.
+        (
+            "also cover refunds in cloud",
+            Chat,
+            None,
+            Box::new(|q| q.reply_to = Some(ReplyTo::Session { session: id(4) })),
+            Want::Act(cont(4, Act::Message)),
+        ),
+        (
+            "go on",
+            Chat,
+            None,
+            Box::new(|q| q.reply_to = Some(ReplyTo::Session { session: id(14) })),
+            Want::Act(cont(14, Act::Message)),
+        ),
+        // Rule 2.
+        (
+            "stop the checkout one in shop-api",
+            Chat,
+            None,
+            Box::new(none),
+            Want::Act(cont(5, Act::Stop)),
+        ),
+        (
+            "ask the webhooks one whether it retried",
+            Chat,
+            None,
+            Box::new(none),
+            Want::Act(cont(15, Act::Message)),
+        ),
+        (
+            "message the dark mode one: try again",
+            Chat,
+            None,
+            Box::new(none),
+            Want::Act(cont(10, Act::Message)),
+        ),
+        (
+            "please continue the onboarding guide",
+            Chat,
+            None,
+            Box::new(none),
+            Want::Act(cont(7, Act::Message)),
+        ),
+        (
+            "stop the agent",
+            Terminal,
+            None,
+            Box::new(none),
+            Want::Asks(AskKind::Session),
+        ),
+        (
+            "stop the rotate registry keys one",
+            Chat,
+            None,
+            Box::new(none),
+            Want::Asks(AskKind::Session),
+        ),
+        (
+            "stop everything",
+            Chat,
+            None,
+            Box::new(none),
+            Want::Act(Routed::Route(Route::StopAll)),
+        ),
+        (
+            "tell the deploy one to wait",
+            Chat,
+            Some(3),
+            Box::new(|q| q.origin = tg(9)),
+            Want::Asks(AskKind::Session),
+        ),
+        // Rule 3.
+        (
+            "bump tokio in gruntas",
+            Chat,
+            None,
+            Box::new(none),
+            Want::Act(start("gruntas", "Bump tokio")),
+        ),
+        (
+            "fix the cart badge in shop",
+            Chat,
+            None,
+            Box::new(none),
+            Want::Act(start("shop", "Fix the cart badge")),
+        ),
+        (
+            "fix the sync for cloud in gruntas",
+            Chat,
+            None,
+            Box::new(none),
+            Want::Asks(AskKind::Project),
+        ),
+        (
+            "also add a readiness probe in gruntas",
+            Terminal,
+            Some(3),
+            Box::new(none),
+            Want::Act(start("gruntas", "Also add a readiness probe")),
+        ),
+        // Rule 4.
+        (
+            "also add a readiness probe",
+            Terminal,
+            Some(3),
+            Box::new(none),
+            Want::Act(cont(3, Act::Message)),
+        ),
+        (
+            "stop it",
+            Terminal,
+            Some(3),
+            Box::new(none),
+            Want::Act(cont(3, Act::Stop)),
+        ),
+        (
+            "stop the checkout one in shop",
+            Terminal,
+            Some(3),
+            Box::new(|q| q.intent = Some(Intent::New)),
+            Want::Act(start("shop", "Stop the checkout one")),
+        ),
+        (
+            "",
+            Terminal,
+            Some(13),
+            Box::new(|q| q.intent = Some(Intent::Stop)),
+            Want::Act(cont(13, Act::Stop)),
+        ),
+        // Rule 5.
+        (
+            "fix the footer links",
+            Terminal,
+            None,
+            Box::new(|q| q.folder = Some("/home/p/src/keys/site".into())),
+            Want::Act(start("keys", "Fix the footer links")),
+        ),
+        (
+            "fix the footer links",
+            Terminal,
+            None,
+            Box::new(|q| q.folder = Some("/home/p/src/keys/../../etc".into())),
+            Want::Asks(AskKind::Project),
+        ),
+        // Rule 6.
+        (
+            "add a status badge on the docs repo",
+            Chat,
+            None,
+            Box::new(none),
+            Want::Asks(AskKind::NewOrReply),
+        ),
+        // Rule 7, and what the assistant gets.
+        (
+            "thanks, that's all for today",
+            Chat,
+            None,
+            Box::new(none),
+            Want::Unplaced,
+        ),
+        (
+            "what's on today?",
+            Chat,
+            Some(3),
+            Box::new(|q| q.origin = tg(9)),
+            Want::Unplaced,
+        ),
+        (
+            "what's on today?",
+            Mcp,
+            None,
+            Box::new(none),
+            Want::Asks(AskKind::Project),
+        ),
+        // Commands and undo.
+        (
+            "",
+            Terminal,
+            None,
+            Box::new(|q| q.intent = Some(Intent::StopAll)),
+            Want::Act(Routed::Route(Route::StopAll)),
+        ),
+        (
+            "tell the checkout one to use cents",
+            Chat,
+            None,
+            Box::new(|q| {
+                q.not = Some(Not {
+                    session: id(4),
+                    undo: Undo::Message {
+                        message: fake::MESSAGE.into(),
+                    },
+                })
+            }),
+            Want::Asks(AskKind::Session),
+        ),
+        (
+            "fix the cart badge in shop",
+            Chat,
+            None,
+            Box::new(|q| {
+                q.not = Some(Not {
+                    session: id(4),
+                    undo: Undo::Start,
+                })
+            }),
+            Want::Asks(AskKind::Project),
+        ),
+    ];
+    assert!(cases.len() >= 30, "{}", cases.len());
+    let mut wrong = Vec::new();
+    for (sentence, entrance, focused, setup, want) in &cases {
+        let (r, _) = router();
+        let mut q = req(sentence, *entrance);
+        setup(&mut q);
+        if let Some(n) = focused {
+            focus(
+                &r,
+                *n,
+                *entrance,
+                q.origin.clone().map(|o| match o {
+                    Origin::Chat { chat, .. } => Origin::Chat { chat, message: 1 },
+                    o => o,
+                }),
+            );
+        }
+        let got = match r.route(&q) {
+            Routed::Ask(a) => Want::Asks(a.kind),
+            Routed::Unplaced => Want::Unplaced,
+            routed => Want::Act(routed),
+        };
+        println!(
+            "{:<9} {:<48} {:?}",
+            format!("{entrance:?}"),
+            format!("{sentence:?}"),
+            got
+        );
+        if got != *want {
+            wrong.push(format!(
+                "{entrance:?} {sentence:?}: want {want:?}, got {got:?}"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "wrong acts:\n{}", wrong.join("\n"));
+}

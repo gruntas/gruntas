@@ -1,0 +1,900 @@
+//! Routing (D5) and naming (D7): U02's [`Router`] and [`Namer`], one
+//! [`Routing`] over the person's sessions on every machine (the board's
+//! view the action hands it, `HeldSessions`) and their projects
+//! ([`Project`]). No model: rules only, and where they cannot tell, a
+//! question (0 wrong acts).
+//!
+//! **The order**, for each request:
+//!
+//! 0. An `intent` binds (`Request::intent`): `stopAll` stops all; `stop`
+//!    stops the session its words name, or the focus when they name none
+//!    ("", "it"); `message` sends to the session `to` names; `new` is
+//!    always new work (rules 3, 5 and 7 pick its project; never the focus,
+//!    never rule 6).
+//! 1. A **reply** to a session still held goes to it.
+//! 2. A **verb with a session's title words** (stop, message, tell, ask,
+//!    continue): "stop the checkout one", "tell the pairing task to …".
+//!    The name runs from after the verb to the first `to`, `that`,
+//!    `whether`, `if`, `about` or `with`, or a `,` `:` `;`. One fit acts;
+//!    two or more ask a pick-one; only session words ("stop the agent")
+//!    ask; a pronoun or nothing ("stop it") is the focus. Words that fit
+//!    none: a stop asks which; another verb goes on to rule 3 when the
+//!    sentence names a project ("ask codex to … in gruntas"), else asks.
+//!    `stop everything` / `stop all` stops all.
+//!
+//!    From a chat, a sentence that is no request for work (thanks, a
+//!    greeting, a question: "what's on today?") is [`Routed::Unplaced`]
+//!    here, before any rule could start or message something with it.
+//! 3. A **named project** (`Request::project`, a `project` answer, or
+//!    `in`/`on`/`for` *name* or *name* `repo` in the sentence) picks it,
+//!    and beats the focus. Two named ask `Where?` between them.
+//! 4. The **focus** takes it: the session started, named or acted on last
+//!    at this entrance (and origin), within [`FOCUS_MS`]. Never a failed
+//!    or stopped one.
+//! 5. At the terminal, the **folder** picks the project: only a folder
+//!    inside one of a project's trusted clones on this machine, with no
+//!    `..` in it.
+//! 6. A project picked by 3 or 5 with work **waiting on the person** asks
+//!    once: `New work, or a reply to "<title>"?` (the latest waiting).
+//! 7. Nothing names a project: `Where?`, recent work first.
+//!
+//! **Answers are re-resolved**, never trusted as offered (requests are
+//! stateless): a `session` answer (an id from a button, or words from
+//! `--session`) is named again among the candidates the question would
+//! offer now; a `project` answer must be a project the person has; a
+//! `newOrReply` reply is the project's latest waiting session again.
+//!
+//! **An undo** (`Request::not`, D12) is never routed to its session, and
+//! asks until it carries an answer of the kind it would ask: `[Not that
+//! one]` a `session` pick-one, `[Wrong place]` `Where?` without the
+//! project that held it (unless it is the only one).
+//!
+//! **Naming (D7).** A session is named by whole words: every content word
+//! (`words::content_words`, stop words and session words gone) must be a
+//! word of its title, its project's name, or its harness's name. An id
+//! names it too, never shown. A stopped session (`Ended`) is never named.
+
+use super::hooks::{Candidate, HeldSession, HeldSessions, Named, Namer, Route, Routed, Router};
+use super::words::{self, content_words, in_word, is_session_word};
+use super::{
+    Act, AskKind, Asked, Choice, Decision, Entrance, Harness, Intent, Not, Origin, ReplyTo,
+    Request, SessionState, Undo, choice,
+};
+use crate::host_command::session_id_shaped;
+use std::collections::HashMap;
+use std::path::{Component, Path};
+use std::sync::{Arc, Mutex};
+
+/// How long the focus lasts (D5, rule 4): 15 minutes.
+pub const FOCUS_MS: i64 = 15 * 60 * 1000;
+
+/// Rule 2's verbs.
+pub const VERBS: [&str; 5] = ["stop", "message", "tell", "ask", "continue"];
+
+/// Where rule 2's session name ends.
+const NAME_ENDS: [&str; 6] = ["to", "that", "whether", "if", "about", "with"];
+
+/// What a sentence may open with before its verb.
+const OPENERS: [&str; 13] = [
+    "please", "pls", "can", "could", "would", "will", "you", "hey", "hi", "hello", "ok", "okay",
+    "just",
+];
+
+/// Words that open a chat sentence that is no request for work: thanks,
+/// acknowledgements, and questions (the assistant's, D5).
+const NOT_WORK: [&str; 37] = [
+    "thanks", "thank", "thx", "ty", "cheers", "ok", "okay", "cool", "great", "nice", "perfect",
+    "awesome", "good", "gm", "lol", "yes", "no", "yep", "nope", "sure", "bye", "what", "what's",
+    "whats", "how", "how's", "hows", "why", "when", "where", "who", "which", "is", "are", "was",
+    "were", "did",
+];
+
+/// A project the person has: its name, and where its trusted clones are
+/// on this machine (rule 5 reads a folder only against these).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Project {
+    pub name: String,
+    /// Absolute paths of this machine's trusted clones of it.
+    pub clones: Vec<String>,
+}
+
+impl Project {
+    pub fn named(name: impl Into<String>) -> Project {
+        Project {
+            name: name.into(),
+            clones: Vec::new(),
+        }
+    }
+}
+
+/// Milliseconds since the Unix epoch.
+pub type Clock = Box<dyn Fn() -> i64 + Send + Sync>;
+
+/// Routing and naming over the person's sessions and projects.
+pub struct Routing {
+    held: Arc<dyn HeldSessions>,
+    projects: Box<dyn Fn() -> Vec<Project> + Send + Sync>,
+    now: Clock,
+    /// The focus, per entrance and origin: a session and when.
+    focus: Mutex<HashMap<String, (String, i64)>>,
+}
+
+impl Routing {
+    /// Over `held` (every machine's sessions) and the person's `projects`
+    /// (read on each request; the held sessions' projects count too), on
+    /// the system clock.
+    pub fn new(
+        held: Arc<dyn HeldSessions>,
+        projects: impl Fn() -> Vec<Project> + Send + Sync + 'static,
+    ) -> Routing {
+        let now = || {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0)
+        };
+        Routing {
+            held,
+            projects: Box::new(projects),
+            now: Box::new(now),
+            focus: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// The same, on `now`.
+    pub fn with_clock(mut self, now: impl Fn() -> i64 + Send + Sync + 'static) -> Routing {
+        self.now = Box::new(now);
+        self
+    }
+
+    fn place(&self, req: &Request) -> Routed {
+        let all = self.held.list();
+        let excluded = req.not.as_ref().map(|n| n.session.as_str());
+        let mut pool: Vec<HeldSession> = all
+            .iter()
+            .filter(|h| h.state != SessionState::Ended && Some(h.session.as_str()) != excluded)
+            .cloned()
+            .collect();
+        pool.sort_by_key(|h| std::cmp::Reverse(h.started_ms));
+        let wrong = match &req.not {
+            Some(Not {
+                session,
+                undo: Undo::Start,
+            }) => all
+                .iter()
+                .find(|h| &h.session == session)
+                .map(|h| h.project.clone()),
+            _ => None,
+        };
+        let cx = Cx {
+            pool,
+            wrong,
+            projects: self.projects(&all),
+        };
+
+        match &req.intent {
+            Some(Intent::StopAll) => return Routed::Route(Route::StopAll),
+            Some(Intent::Stop) => {
+                return self
+                    .by_words(req, &cx, &req.sentence, Act::Stop)
+                    .unwrap_or_else(|| self.pick(req, cx.pool.clone(), Act::Stop));
+            }
+            Some(Intent::Message { to }) => {
+                return self
+                    .by_words(req, &cx, to, Act::Message)
+                    .unwrap_or_else(|| self.pick(req, cx.pool.clone(), Act::Message));
+            }
+            Some(Intent::New) => return self.new_work(req, &cx, false),
+            _ => {}
+        }
+
+        match &req.not {
+            // [Not that one]: another session, picked.
+            Some(Not {
+                undo: Undo::Message { .. },
+                ..
+            }) => {
+                let named = verb_phrase(&req.sentence).and_then(|(_, phrase)| {
+                    match self.matching(&phrase, &cx.pool) {
+                        Match::Some(m) => Some(m),
+                        _ => None,
+                    }
+                });
+                return self.pick(req, named.unwrap_or_else(|| cx.pool.clone()), Act::Message);
+            }
+            // [Wrong place]: Where?, without where it went.
+            Some(Not {
+                undo: Undo::Start, ..
+            }) => return self.new_work(req, &cx, true),
+            _ => {}
+        }
+
+        // Rule 1: a reply.
+        if let Some(ReplyTo::Session { session }) = &req.reply_to
+            && let Some(h) = cx.pool.iter().find(|h| &h.session == session)
+        {
+            return continued(&h.session, Act::Message);
+        }
+
+        // Rule 2: a verb with a session's title words.
+        if let Some((verb, phrase)) = verb_phrase(&req.sentence) {
+            let act = if verb == "stop" {
+                Act::Stop
+            } else {
+                Act::Message
+            };
+            if verb == "stop" && names_all(&phrase) {
+                return Routed::Route(Route::StopAll);
+            }
+            if let Some(routed) = self.by_words(req, &cx, &phrase, act) {
+                return routed;
+            }
+            if verb == "stop"
+                || (req.project.is_none()
+                    && req.answer(AskKind::Project).is_none()
+                    && named_projects(&req.sentence, &cx.projects).is_empty())
+            {
+                return self.pick(req, cx.pool.clone(), act);
+            }
+        }
+
+        if req.entrance.or_narrowest() == Entrance::Chat
+            && req.answers.is_empty()
+            && req.project.is_none()
+            && !is_work(&req.sentence)
+        {
+            return Routed::Unplaced;
+        }
+        self.new_work(req, &cx, true)
+    }
+
+    /// Rules 3 to 7: the project, or the focus. `routed` is false for an
+    /// intent of new work: no focus, no rule 6.
+    fn new_work(&self, req: &Request, cx: &Cx, routed: bool) -> Routed {
+        // An undone start asks, even when its session is no longer held
+        // and so its project unknown.
+        let undo = matches!(req.not, Some(Not { undo: Undo::Start, .. }));
+        let only = cx.projects.len() == 1;
+        let fits = |p: &str| !undo || only || cx.wrong.as_deref() != Some(p);
+        if let Some(answer) = req.answer(AskKind::Project) {
+            return match self.known(cx, answer) {
+                Some(p) if fits(&p) => self.in_project(req, cx, &p, routed),
+                _ => self.where_(cx, cx.projects.clone(), cx.wrong.as_deref()),
+            };
+        }
+        if undo {
+            return self.where_(cx, cx.projects.clone(), cx.wrong.as_deref());
+        }
+        let named = named_projects(&req.sentence, &cx.projects);
+        let focus = if routed { self.focused(req, cx) } else { None };
+        let folder = req
+            .folder
+            .as_deref()
+            .filter(|_| req.entrance.or_narrowest() == Entrance::Terminal)
+            .and_then(|f| folder_project(f, &(self.projects)()));
+        if req.answer(AskKind::ConfirmStart) == Some(choice::ELSEWHERE) {
+            let inferred = req
+                .project
+                .clone()
+                .or_else(|| named.first().map(|n| n.0.clone()))
+                .or_else(|| focus.as_ref().map(|f| f.project.clone()))
+                .or(folder);
+            return self.where_(cx, cx.projects.clone(), inferred.as_deref());
+        }
+        // Rule 3.
+        if let Some(p) = &req.project {
+            return match self.known(cx, p) {
+                Some(p) => self.in_project(req, cx, &p, routed),
+                None => self.where_(cx, cx.projects.clone(), None),
+            };
+        }
+        match named.as_slice() {
+            [(p, _)] => return self.in_project(req, cx, p, routed),
+            [_, _, ..] => return self.where_(cx, named.into_iter().map(|n| n.0).collect(), None),
+            [] => {}
+        }
+        // Rule 4.
+        if let Some(f) = focus {
+            return continued(&f.session, Act::Message);
+        }
+        // Rule 5.
+        if let Some(p) = folder.and_then(|p| self.known(cx, &p)) {
+            return self.in_project(req, cx, &p, routed);
+        }
+        // Rule 7.
+        self.where_(cx, cx.projects.clone(), None)
+    }
+
+    /// New work in `project`, unless rule 6 asks (`routed`), titled by D7.
+    fn in_project(&self, req: &Request, cx: &Cx, project: &str, routed: bool) -> Routed {
+        if routed {
+            let here: Vec<HeldSession> = cx
+                .pool
+                .iter()
+                .filter(|h| h.project == project)
+                .cloned()
+                .collect();
+            let waiting = here.iter().find(|h| h.state == SessionState::Waiting);
+            match req.answer(AskKind::NewOrReply) {
+                Some(choice::NEW) => {}
+                Some(choice::REPLY) => {
+                    return match waiting {
+                        Some(w) => continued(&w.session, Act::Message),
+                        None => self.pick(req, here, Act::Message),
+                    };
+                }
+                _ if req.answer(AskKind::Session).is_some() => {
+                    return self.pick(req, here, Act::Message);
+                }
+                _ => {
+                    if let Some(w) = waiting {
+                        return Routed::Ask(Asked {
+                            kind: AskKind::NewOrReply,
+                            question: format!("New work, or a reply to \"{}\"?", w.title),
+                            choices: vec![
+                                choice_of(choice::NEW, "New work"),
+                                choice_of(choice::REPLY, "Reply"),
+                            ],
+                        });
+                    }
+                }
+            }
+        }
+        let span = named_projects(&req.sentence, &cx.projects)
+            .into_iter()
+            .find(|(p, _)| p == project)
+            .and_then(|(_, span)| span);
+        Routed::Route(Route::Start {
+            project: project.to_string(),
+            title: words::title(&req.sentence, span),
+            harness: req.harness,
+        })
+    }
+
+    /// `Where?` among `among`, recent work first, without `not` unless
+    /// that leaves nothing to pick.
+    fn where_(&self, cx: &Cx, among: Vec<String>, not: Option<&str>) -> Routed {
+        let mut picks: Vec<String> = among
+            .iter()
+            .filter(|p| Some(p.as_str()) != not)
+            .cloned()
+            .collect();
+        if picks.is_empty() {
+            picks = among;
+        }
+        let latest = |p: &str| {
+            cx.pool
+                .iter()
+                .filter(|h| h.project == p)
+                .map(|h| h.started_ms)
+                .max()
+        };
+        picks.sort_by(|a, b| latest(b).cmp(&latest(a)).then_with(|| a.cmp(b)));
+        Routed::Ask(Asked {
+            kind: AskKind::Project,
+            question: "Where?".into(),
+            choices: picks.iter().map(|p| choice_of(p, p)).collect(),
+        })
+    }
+
+    /// The session `phrase` names, as rule 2 and the intents read it:
+    /// `None` when its words fit no session.
+    fn by_words(&self, req: &Request, cx: &Cx, phrase: &str, act: Act) -> Option<Routed> {
+        Some(match self.matching(phrase, &cx.pool) {
+            Match::Some(m) => self.pick(req, m, act),
+            Match::Pronoun => match self.focused(req, cx) {
+                Some(f) if req.not.is_none() => continued(&f.session, act),
+                _ => self.pick(req, cx.pool.clone(), act),
+            },
+            Match::Vague => self.pick(req, cx.pool.clone(), act),
+            Match::None => return None,
+        })
+    }
+
+    /// One of `among`: the one, or the one a `session` answer names among
+    /// them now; else a pick-one. An undo always asks.
+    fn pick(&self, req: &Request, among: Vec<HeldSession>, act: Act) -> Routed {
+        if let Some(answer) = req.answer(AskKind::Session) {
+            return match self.matching(answer, &among) {
+                Match::Some(m) if m.len() == 1 => continued(&m[0].session, act),
+                Match::Some(m) => Routed::Ask(self.pick_one(&m, "Which one?")),
+                _ => Routed::Ask(self.pick_one(&among, "Which session?")),
+            };
+        }
+        match among.as_slice() {
+            [one] if req.not.is_none() => continued(&one.session, act),
+            [_, _, ..] => Routed::Ask(self.pick_one(&among, "Which one?")),
+            _ => Routed::Ask(self.pick_one(&among, "Which session?")),
+        }
+    }
+
+    fn pick_one(&self, among: &[HeldSession], question: &str) -> Asked {
+        let now = (self.now)();
+        let choices = among
+            .iter()
+            .map(|h| {
+                let c = self.candidate(h, now);
+                Choice {
+                    id: c.session,
+                    label: c.title,
+                    detail: Some(format!(
+                        "{} · {} · {}",
+                        c.project,
+                        state_words(c.state),
+                        age(c.age_secs)
+                    )),
+                }
+            })
+            .collect();
+        Asked {
+            kind: AskKind::Session,
+            question: question.into(),
+            choices,
+        }
+    }
+
+    fn candidate(&self, h: &HeldSession, now: i64) -> Candidate {
+        Candidate {
+            session: h.session.clone(),
+            title: h.title.clone(),
+            project: h.project.clone(),
+            age_secs: (now.saturating_sub(h.started_ms).max(0) / 1000) as u64,
+            state: h.state,
+        }
+    }
+
+    /// The sessions among `pool` that `phrase` names.
+    fn matching(&self, phrase: &str, pool: &[HeldSession]) -> Match {
+        let t = phrase.trim();
+        if session_id_shaped(t) {
+            let m: Vec<HeldSession> = pool
+                .iter()
+                .filter(|h| h.session.eq_ignore_ascii_case(t))
+                .cloned()
+                .collect();
+            return if m.is_empty() {
+                Match::None
+            } else {
+                Match::Some(m)
+            };
+        }
+        let want = content_words(t);
+        if want.is_empty() {
+            return if t.split(|c: char| !in_word(c)).any(is_session_word) {
+                Match::Vague
+            } else {
+                Match::Pronoun
+            };
+        }
+        let m: Vec<HeldSession> = pool
+            .iter()
+            .filter(|h| want.iter().all(|w| vocabulary(h).contains(w)))
+            .cloned()
+            .collect();
+        if m.is_empty() {
+            Match::None
+        } else {
+            Match::Some(m)
+        }
+    }
+
+    /// The focus of `req`'s entrance and origin, while it lasts and its
+    /// session is held, not failed and not excluded.
+    fn focused(&self, req: &Request, cx: &Cx) -> Option<HeldSession> {
+        let (session, at) = self.focus.lock().unwrap().get(&focus_key(req)).cloned()?;
+        if (self.now)() - at > FOCUS_MS {
+            return None;
+        }
+        cx.pool
+            .iter()
+            .find(|h| h.session == session && h.state != SessionState::Failed)
+            .cloned()
+    }
+
+    fn set_focus(&self, req: &Request, session: &str) {
+        if req.remote {
+            return;
+        }
+        let now = (self.now)();
+        let mut focus = self.focus.lock().unwrap();
+        focus.retain(|_, (_, at)| now - *at <= FOCUS_MS);
+        focus.insert(focus_key(req), (session.to_string(), now));
+    }
+
+    /// The person's projects: the ones given, and every held session's.
+    fn projects(&self, all: &[HeldSession]) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for p in (self.projects)()
+            .into_iter()
+            .map(|p| p.name)
+            .chain(all.iter().map(|h| h.project.clone()))
+        {
+            if !p.is_empty() && !out.iter().any(|o| o.eq_ignore_ascii_case(&p)) {
+                out.push(p);
+            }
+        }
+        out
+    }
+
+    /// `name` as one of the person's projects, in their spelling.
+    fn known(&self, cx: &Cx, name: &str) -> Option<String> {
+        cx.projects
+            .iter()
+            .find(|p| p.eq_ignore_ascii_case(name.trim()))
+            .cloned()
+    }
+}
+
+struct Cx {
+    /// The sessions routing may name: held, not stopped, not excluded,
+    /// latest first.
+    pool: Vec<HeldSession>,
+    /// After `[Wrong place]`: the project that held the undone start.
+    wrong: Option<String>,
+    projects: Vec<String>,
+}
+
+enum Match {
+    Some(Vec<HeldSession>),
+    /// No content words, and a session word: "the agent". Asks.
+    Vague,
+    /// No content words, no session word: "it", "". The focus.
+    Pronoun,
+    /// Content words that fit no session.
+    None,
+}
+
+impl Router for Routing {
+    fn route(&self, request: &Request) -> Routed {
+        let routed = self.place(request);
+        if let Routed::Route(Route::Continue { session, .. }) = &routed {
+            self.set_focus(request, session);
+        }
+        routed
+    }
+
+    fn acted(&self, request: &Request, decision: &Decision) {
+        if let Decision::Started(s) | Decision::Sent(s) = decision
+            && matches!(s.act, Act::Message | Act::Stop)
+        {
+            self.set_focus(request, &s.session);
+        }
+    }
+}
+
+impl Namer for Routing {
+    fn name(&self, words: &str) -> Named {
+        let mut pool: Vec<HeldSession> = self
+            .held
+            .list()
+            .into_iter()
+            .filter(|h| h.state != SessionState::Ended)
+            .collect();
+        pool.sort_by_key(|h| std::cmp::Reverse(h.started_ms));
+        match self.matching(words, &pool) {
+            Match::Some(m) if m.len() == 1 => Named::One(m[0].session.clone()),
+            Match::Some(m) => {
+                let now = (self.now)();
+                Named::PickOne(m.iter().map(|h| self.candidate(h, now)).collect())
+            }
+            _ => Named::Ask(self.pick_one(&pool, "Which session?")),
+        }
+    }
+}
+
+fn continued(session: &str, act: Act) -> Routed {
+    Routed::Route(Route::Continue {
+        session: session.to_string(),
+        act,
+    })
+}
+
+fn choice_of(id: &str, label: &str) -> Choice {
+    Choice {
+        id: id.into(),
+        label: label.into(),
+        detail: None,
+    }
+}
+
+/// The focus's key: the entrance, and the origin's session or chat
+/// adapter, never a chat message's id.
+fn focus_key(req: &Request) -> String {
+    let origin = match &req.origin {
+        Some(Origin::Session { session }) => format!("session:{session}"),
+        Some(Origin::Chat { chat, .. }) => format!("chat:{chat}"),
+        _ => String::new(),
+    };
+    format!("{:?}/{origin}", req.entrance.or_narrowest())
+}
+
+/// The words that name `h`: its title's, its project's and its harness's.
+fn vocabulary(h: &HeldSession) -> Vec<String> {
+    let harness = match h.harness {
+        Harness::Claude => "claude code",
+        Harness::Codex => "codex",
+        Harness::Pi => "pi",
+        Harness::Unknown => "",
+    };
+    let mut v = content_words(&h.title);
+    v.extend(content_words(&h.project));
+    v.push(h.project.to_lowercase());
+    v.extend(content_words(harness));
+    v
+}
+
+/// A word as rule 2 and the project phrase read it: lower case, without
+/// the punctuation at its edges.
+fn norm(token: &str) -> String {
+    token
+        .trim_matches(|c: char| !c.is_alphanumeric())
+        .to_lowercase()
+}
+
+/// Rule 2: the verb a sentence opens with, and the session name after it.
+fn verb_phrase(sentence: &str) -> Option<(String, String)> {
+    let tokens: Vec<&str> = sentence.split_whitespace().collect();
+    let at = tokens
+        .iter()
+        .position(|t| !OPENERS.contains(&norm(t).as_str()))?;
+    let verb = norm(tokens[at]);
+    if !VERBS.contains(&verb.as_str()) {
+        return None;
+    }
+    let mut name: Vec<&str> = Vec::new();
+    for t in &tokens[at + 1..] {
+        let named_something = !content_words(&name.join(" ")).is_empty();
+        if named_something && NAME_ENDS.contains(&norm(t).as_str()) {
+            break;
+        }
+        name.push(t);
+        if named_something && t.ends_with([',', ':', ';']) {
+            break;
+        }
+    }
+    Some((verb, name.join(" ")))
+}
+
+/// Whether a stop's words name every session: "everything", "all of them".
+fn names_all(phrase: &str) -> bool {
+    let w = content_words(phrase);
+    !w.is_empty()
+        && w.iter()
+            .all(|w| ["all", "everything", "every", "everyone", "them"].contains(&w.as_str()))
+        && w.iter().any(|w| w != "them")
+}
+
+/// Whether a chat's sentence asks for work: not thanks, a greeting alone,
+/// or a question.
+fn is_work(sentence: &str) -> bool {
+    let tokens: Vec<String> = sentence
+        .split_whitespace()
+        .map(norm)
+        .filter(|t| !t.is_empty())
+        .collect();
+    let skip = [
+        "please", "pls", "hey", "hi", "hello", "can", "could", "would", "will", "you", "just",
+    ];
+    let first = tokens.iter().find(|t| !skip.contains(&t.as_str()));
+    match first {
+        None => false,
+        Some(t) => !NOT_WORK.contains(&t.as_str()),
+    }
+}
+
+/// The projects `sentence` names, each with the byte range of its phrase
+/// for the title (`in`/`on`/`for` [`the`] *name* [`repo`|`project`], or
+/// *name* `repo`|`project`), in the order named. A name with neither
+/// names nothing: "fix the shop cart" is not the shop project.
+fn named_projects(
+    sentence: &str,
+    projects: &[String],
+) -> Vec<(String, Option<std::ops::Range<usize>>)> {
+    let mut tokens: Vec<(usize, usize)> = Vec::new();
+    let mut start = None;
+    for (i, c) in sentence
+        .char_indices()
+        .chain(std::iter::once((sentence.len(), ' ')))
+    {
+        match (start, in_word(c) && i < sentence.len()) {
+            (None, true) => start = Some(i),
+            (Some(s), false) => {
+                tokens.push((s, i));
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    // Each word without the `-_.'` at its edges: "gruntas." is gruntas.
+    let tokens: Vec<(usize, usize)> = tokens
+        .into_iter()
+        .map(|(s, e)| {
+            let w = &sentence[s..e];
+            let lead = w.len() - w.trim_start_matches(|c: char| !c.is_alphanumeric()).len();
+            let trail = w.len() - w.trim_end_matches(|c: char| !c.is_alphanumeric()).len();
+            (s + lead, (e - trail).max(s + lead))
+        })
+        .filter(|(s, e)| s < e)
+        .collect();
+    let word = |i: usize| sentence[tokens[i].0..tokens[i].1].to_lowercase();
+    let mut out: Vec<(String, Option<std::ops::Range<usize>>)> = Vec::new();
+    for i in 0..tokens.len() {
+        let Some(p) = projects.iter().find(|p| p.to_lowercase() == word(i)) else {
+            continue;
+        };
+        let mut from = i;
+        if from > 0 && word(from - 1) == "the" {
+            from -= 1;
+        }
+        let lead = from > 0 && ["in", "on", "for"].contains(&word(from - 1).as_str());
+        let tail = i + 1 < tokens.len()
+            && ["repo", "repository", "project"].contains(&word(i + 1).as_str());
+        if !lead && !tail {
+            continue;
+        }
+        let a = if lead {
+            tokens[from - 1].0
+        } else {
+            tokens[from].0
+        };
+        let b = if tail { tokens[i + 1].1 } else { tokens[i].1 };
+        if !out.iter().any(|(q, _)| q == p) {
+            out.push((p.clone(), Some(a..b)));
+        }
+    }
+    out
+}
+
+/// The project whose trusted clone holds `folder` (rule 5), the deepest
+/// when clones nest. A folder with `.` or `..` in it, or not absolute,
+/// names none: it is the sender's to choose.
+fn folder_project(folder: &str, projects: &[Project]) -> Option<String> {
+    let f = Path::new(folder);
+    if !f.is_absolute()
+        || f.components()
+            .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
+    {
+        return None;
+    }
+    projects
+        .iter()
+        .flat_map(|p| p.clones.iter().map(move |c| (p, Path::new(c))))
+        .filter(|(_, c)| {
+            c.is_absolute()
+                && !c
+                    .components()
+                    .any(|x| matches!(x, Component::ParentDir | Component::CurDir))
+                && f.starts_with(c)
+        })
+        .max_by_key(|(_, c)| c.components().count())
+        .map(|(p, _)| p.name.clone())
+}
+
+/// A session's state as a pick-one says it.
+fn state_words(s: SessionState) -> &'static str {
+    match s {
+        SessionState::Running | SessionState::Unknown => "running",
+        SessionState::Waiting => "needs you",
+        SessionState::Idle => "ready",
+        SessionState::Failed => "failed",
+        SessionState::Ended => "stopped",
+        SessionState::Queued => "queued",
+        SessionState::Cloning => "cloning",
+    }
+}
+
+/// An age as a pick-one says it: "4 min", "2 h", "3 d".
+fn age(secs: u64) -> String {
+    match secs {
+        s if s < 3600 => format!("{} min", (s / 60).max(1)),
+        s if s < 86_400 => format!("{} h", s / 3600),
+        s => format!("{} d", s / 86_400),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rule_2_reads_the_verb_and_the_name_after_it() {
+        let vp = verb_phrase;
+        assert_eq!(
+            vp("stop the checkout one"),
+            Some(("stop".into(), "the checkout one".into()))
+        );
+        assert_eq!(
+            vp("tell the pairing task to use the new socket"),
+            Some(("tell".into(), "the pairing task".into()))
+        );
+        assert_eq!(
+            vp("please ask the webhooks one whether it retried"),
+            Some(("ask".into(), "the webhooks one".into()))
+        );
+        assert_eq!(
+            vp("message the dark mode one: try again"),
+            Some(("message".into(), "the dark mode one:".into()))
+        );
+        assert_eq!(
+            vp("continue with the login one"),
+            Some(("continue".into(), "with the login one".into()))
+        );
+        assert_eq!(vp("fix it"), None);
+        assert!(
+            names_all("everything")
+                && names_all("all of them")
+                && names_all("all sessions")
+                && !names_all("them")
+                && !names_all("the checkout one")
+        );
+    }
+
+    #[test]
+    fn a_project_is_named_by_a_phrase_never_a_bare_word() {
+        let p = vec![
+            "gruntas".to_string(),
+            "shop".to_string(),
+            "shop-api".to_string(),
+            "docs".to_string(),
+        ];
+        let s = "add a status badge on the docs repo";
+        assert_eq!(
+            named_projects(s, &p),
+            vec![("docs".to_string(), Some(19..35))]
+        );
+        assert_eq!(&s[19..35], "on the docs repo");
+        assert_eq!(named_projects("fix it in gruntas.", &p)[0].0, "gruntas");
+        assert!(named_projects("fix the shop cart", &p).is_empty());
+        assert_eq!(
+            named_projects("fix the bug in shop-api", &p)[0].0,
+            "shop-api",
+            "shop is not inside shop-api"
+        );
+    }
+
+    #[test]
+    fn the_folder_is_read_only_against_trusted_clones() {
+        let p = vec![
+            Project {
+                name: "web".into(),
+                clones: vec!["/home/p/src/web".into()],
+            },
+            Project {
+                name: "nested".into(),
+                clones: vec!["/home/p/src/web/nested".into()],
+            },
+        ];
+        assert_eq!(
+            folder_project("/home/p/src/web/app", &p).as_deref(),
+            Some("web")
+        );
+        assert_eq!(
+            folder_project("/home/p/src/web/nested/x", &p).as_deref(),
+            Some("nested")
+        );
+        assert_eq!(folder_project("/home/p/src/web/../../etc", &p), None);
+        assert_eq!(folder_project("/home/p/src/website", &p), None);
+        assert_eq!(folder_project("src/web", &p), None);
+    }
+
+    #[test]
+    fn a_chat_sentence_that_asks_no_work_is_the_assistants() {
+        for s in [
+            "thanks, that's all for today",
+            "what's on today?",
+            "how's the checkout one going?",
+            "hi",
+            "ok",
+        ] {
+            assert!(!is_work(s), "{s}");
+        }
+        for s in [
+            "fix it",
+            "can you fix the login test?",
+            "hey, bump serde",
+            "add a health check",
+        ] {
+            assert!(is_work(s), "{s}");
+        }
+    }
+}
