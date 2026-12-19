@@ -378,6 +378,21 @@ pub(crate) fn named_by(title: &str) -> String {
 
 /// A refusal as the terminal says it (D18): its line, then its one fix's
 /// label over its command, alone on its line.
+/// What the terminal shows for `d` (no colour, not a Go ahead start), and
+/// whether it is an error's screen: a refusal as its problem, a question
+/// as its prompt and choices. For the acceptance script's screen checks.
+pub fn screen(d: &Decision) -> (String, bool) {
+    match cleaned(d.clone()) {
+        Decision::Refused(r) => (problem(&r).human(false).join("\n"), true),
+        Decision::Asked(a) => {
+            let mut lines = vec![format!("? {}", a.question)];
+            lines.extend(a.choices.iter().map(|c| format!("  {}", c.label)));
+            (lines.join("\n"), false)
+        }
+        d => (said(&d, false, false).map(|l| l.join("\n")).unwrap_or_default(), false),
+    }
+}
+
 pub(crate) fn problem(r: &Refusal) -> Problem {
     let code = if gruntas_client::host_command::slug_shaped(&r.code) { r.code.as_str() } else { "refused" };
     Problem::new(code, &r.line).fix(&r.fix.label, &r.fix.command)

@@ -23,10 +23,12 @@
 //!   a pick-one's answer is the choice's id, as a button or the terminal's
 //!   pick sends it, never typed.
 //!
-//! Still pending, with their units: the screens each step reads (the
-//! terminal's golden lines, U05; the fake Bot API's messages and buttons,
-//! U06), held to D19 and `output::screen::lint_kind`. Here each step sends
-//! the request those entrances send.
+//! - the screens each step reads: the terminal's lines (U05's
+//!   `cli::direction_screen`) and the chat's route line with its buttons
+//!   (U06's `telegram::said`), naming no identifier (D19), the terminal's
+//!   held to `output::screen::lint_kind` (`World::screens`). The
+//!   terminal's golden transcripts and the fake Bot API's whole exchanges
+//!   are U05's and U06's own (`direction_screens`, harness `tests/chat`).
 #![cfg(feature = "harness")]
 
 use gruntas_client::direction::action::Direct;
@@ -282,7 +284,34 @@ impl World {
         let at = std::time::Instant::now();
         let d = self.on("studio").action.direct(request);
         assert!(at.elapsed() < std::time::Duration::from_secs(2), "D19: the route line within 2 s");
+        self.screens(&d);
         d
+    }
+
+    /// The screens `d` reads as, held to D19 and the CLI language: the
+    /// terminal's lines (U05) and the chat's route line with its buttons
+    /// (U06), each naming no session id, worktree, branch, account or
+    /// model, and the terminal's passing `screen::lint_kind`.
+    fn screens(&self, d: &Decision) {
+        use gruntas::output::screen;
+        let (terminal, error) = gruntas::cli::direction_screen(d);
+        let chat = gruntas_client::direction::telegram::said(d);
+        let chat = format!("{}\n{}", chat.text, chat.labels().join(" "));
+        for (at, shown) in [("terminal", &terminal), ("chat", &chat)] {
+            assert!(!shown.trim().is_empty(), "{at}: nothing said for {d:?}");
+            for h in self.all() {
+                assert!(!shown.contains(&h.session) && !shown.contains(&h.worktree) && !shown.contains(&h.branch), "D19, {at}: an identifier shown:\n{shown}");
+            }
+            assert!(!shown.contains("claude-") && !shown.contains("/home/"), "D19, {at}: a model or a path shown:\n{shown}");
+        }
+        // The person's own names (a project, a title) are theirs, as typed
+        // words are: the lint holds gruntas's words around them.
+        let mut ours = terminal.clone();
+        for name in self.all().iter().flat_map(|h| [h.title.clone(), h.project.clone()]) {
+            ours = ours.replace(&name, "x");
+        }
+        let kind = if error { screen::Kind::Error } else { screen::Kind::OneThing };
+        assert_eq!(screen::lint_kind(&ours, kind), [], "the terminal's screen:\n{terminal}");
     }
 
     fn all(&self) -> Vec<HeldSession> {
