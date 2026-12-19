@@ -44,7 +44,8 @@ type Unread = Box<dyn Fn(&str) -> Vec<String>>;
 /// `request` to the action, over this machine's held sessions, with `room`
 /// free slots here. One other enrolled machine is online, with a trusted
 /// clone of every project and room, and holds a running session titled
-/// "Checkout totals are off" in `shop`: so a `direct` could leave. Answers
+/// "Checkout totals are off" in `shop`: so a `direct` could leave. Every
+/// machine's dial is Go ahead (D3), so no start is asked first. Answers
 /// the decision, and how many `direct` commands it sent to other machines.
 fn real_local_direct(_held: &dyn HeldSessions, _room: usize, _request: Request) -> (Decision, usize) {
     todo!("U11: the local path, with U05's entrance")
@@ -283,6 +284,11 @@ fn u02_answers_chain_and_an_undo_asks_again_without_the_session() {
     // project is offered after all.
     let one = FakeHeld::with(vec![held(SESSION, "Fix the cart badge", "shop", StartedBy::Terminal, Profile::Safe)]);
     assert!(matches!(real_router(&one).route(&wrong), Routed::Ask(a) if !a.choices.is_empty()), "never a question with nothing to answer");
+    let picked_only = with("fix the cart badge", Entrance::Chat, |q| {
+        q.not = Some(Not { session: SESSION.into(), undo: Undo::Start });
+        q.answers = vec![Answer { kind: AskKind::Project, choice: "shop".into() }];
+    });
+    assert!(matches!(real_router(&one).route(&picked_only), Routed::Route(Route::Start { project, .. }) if project == "shop"), "the only project, picked: acted on, no loop");
     let stale_session = with("tell the checkout one to use cents", Entrance::Chat, |q| {
         q.not = Some(Not { session: SESSION.into(), undo: Undo::Message { message: fake::MESSAGE.into() } });
         q.answers = vec![Answer { kind: AskKind::Session, choice: SESSION.into() }];
@@ -432,6 +438,27 @@ fn u03_a_start_is_held_with_its_origin_and_its_question_goes_to_the_hold() {
     assert_eq!((h.title.as_str(), h.origin.clone(), h.started_by), ("Ask me something", req.origin.clone(), StartedBy::Agent));
     assert!(!h.worktree.is_empty() && !h.branch.is_empty() && !h.machine.is_empty());
     assert_eq!(hold.held.lock().unwrap().len(), 1, "the start path holds no question itself");
+    // A start the policy holds to a chat's limits is held as chat-started,
+    // whoever asked for it.
+    let capped = FakeHeld::default();
+    let start = real_starter(&FakePolicy::allow(Profile::Chat), &FakeHold::default(), &capped, 1);
+    let Decision::Started(c) = start.start(&req, &Route::Start { project: "gruntas".into(), title: "Ask me something".into(), harness: None }) else { panic!("started") };
+    let h = capped.get(&c.session).expect("held");
+    assert_eq!((h.started_by, h.profile), (StartedBy::Chat, Profile::Chat));
+}
+
+#[test]
+#[ignore = "U03 un-pends: the start path"]
+fn u03_a_chat_turn_is_marked_on_the_record_never_in_its_profile() {
+    // A chat's message to a terminal-started session: the policy holds the
+    // turn to a chat's limits, and the starter marks it.
+    let store = FakeHeld::with(vec![held(SESSION, "Ship it", "gruntas", StartedBy::Terminal, Profile::Safe)]);
+    let start = real_starter(&FakePolicy::allow(Profile::Chat), &FakeHold::default(), &store, 1);
+    let msg = with("also bump tokio", Entrance::Chat, |q| q.origin = Some(Origin::Chat { chat: "telegram".into(), message: 9 }));
+    assert!(matches!(start.start(&msg, &Route::Continue { session: SESSION.into(), act: Act::Message }), Decision::Sent(_)));
+    let h = store.get(SESSION).expect("held");
+    assert!(h.chat_turn, "in a chat turn");
+    assert_eq!(h.profile, Profile::Safe, "the session's own profile untouched");
 }
 
 #[test]
@@ -594,6 +621,12 @@ fn u08_a_chat_started_session_starts_no_further_work() {
     for from_here in [true, false] {
         assert!(matches!(real_policy(true, 0, &capped).may(&ask(Entrance::Mcp, StartedBy::Agent, from_capped.clone(), from_here)), PolicyAnswer::Refuse(_)), "held to a chat's limits, from_here={from_here}");
     }
+    // A terminal-started session in a chat turn (D13: that turn runs under
+    // a chat's limits) starts nothing either, here or anywhere.
+    let in_chat_turn = FakeHeld::with(vec![HeldSession { chat_turn: true, ..held(OTHER, "Ship it", "gruntas", StartedBy::Terminal, Profile::Safe) }]);
+    for from_here in [true, false] {
+        assert!(matches!(real_policy(true, 0, &in_chat_turn).may(&ask(Entrance::Mcp, StartedBy::Agent, from_capped.clone(), from_here)), PolicyAnswer::Refuse(_)), "in a chat turn, from_here={from_here}");
+    }
     let elsewhere = Some(Origin::Session { session: OTHER.into() });
     // Placed here by another machine (D8, R-DIR-13): this machine never
     // holds the caller's session, and trusts the sending daemon (layer 1
@@ -622,7 +655,9 @@ fn u11_the_daemon_holding_a_chat_started_session_refuses_its_start_before_any_di
     let store = FakeHeld::with(vec![held(SESSION, "Fix the login test", "gruntas", StartedBy::Chat, Profile::Chat)]);
     // Held to a chat's limits though started by an agent: chat-started too.
     let capped = FakeHeld::with(vec![held(SESSION, "Clean up", "gruntas", StartedBy::Agent, Profile::Chat)]);
-    for store in [&store, &capped] {
+    // Started at a terminal, but in a chat turn: chat-started for now.
+    let in_chat_turn = FakeHeld::with(vec![HeldSession { chat_turn: true, ..held(SESSION, "Ship it", "gruntas", StartedBy::Terminal, Profile::Safe) }]);
+    for store in [&store, &capped, &in_chat_turn] {
         for entrance in [Entrance::Mcp, Entrance::Terminal] {
             let r = with("start a cleanup in cloud", entrance, |q| q.origin = Some(Origin::Session { session: SESSION.into() }));
             let (d, sent) = real_local_direct(store, 1, r);
@@ -659,6 +694,11 @@ fn u11_a_daemon_never_forwards_an_origin_session_it_does_not_hold() {
     let terminal_started = FakeHeld::with(vec![held(OTHER, "Ship it", "gruntas", StartedBy::Terminal, Profile::Safe)]);
     let r = with("start a cleanup in cloud", Entrance::Mcp, |q| q.origin = Some(Origin::Session { session: OTHER.into() }));
     assert_eq!(real_local_direct(&terminal_started, 0, r).1, 1, "a held, terminal-started origin leaves");
+    let m = with("use cents", Entrance::Mcp, |q| {
+        q.origin = Some(Origin::Session { session: OTHER.into() });
+        q.intent = Some(Intent::Message { to: "the checkout one".into() });
+    });
+    assert_eq!(real_local_direct(&terminal_started, 0, m).1, 1, "and its message to the other machine's session leaves");
 }
 
 // ---- U09: held questions and outcomes ----

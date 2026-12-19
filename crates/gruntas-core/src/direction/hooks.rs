@@ -130,6 +130,16 @@ pub struct HeldSession {
     /// not know: never read as ended, so such a session stays nameable.
     #[serde(default = "unknown_state")]
     pub state: SessionState,
+    /// It is in a turn the start policy held to a chat's limits (D13: a
+    /// chat's message to a session not started from a chat runs that turn
+    /// under the same limits): set by the starter (U03) when the policy
+    /// answers a `Turn::Turn` with `Allow(Profile::Chat)`, cleared when the
+    /// turn ends. While set, the session is read as chat-started (both
+    /// `StartPolicy` layers). The turn's profile is never written to
+    /// `profile`, which stays the one the session started under. False
+    /// from a record older than it.
+    #[serde(default)]
+    pub chat_turn: bool,
 }
 
 fn unknown_state() -> SessionState {
@@ -292,10 +302,13 @@ pub trait Namer: Send + Sync {
 ///   `Origin::Session` this machine does not hold gets no `direct` of any
 ///   kind: a start runs here under this machine's policy (held to a
 ///   chat's limits) or is refused; a message or stop to a session on
-///   another machine is refused. A `direct` carries `Origin::Session` only
-///   for a session held here and not chat-started (`StartPolicy`, layer
-///   1), and not during a turn of it the policy held to a chat's limits:
-///   the starter keeps that mark for the turn on its own record.
+///   another machine is refused, and so is a stop of all (`StopAll`): it
+///   stops nothing, here or elsewhere. A `direct` carries
+///   `Origin::Session` only for a session held here and not chat-started
+///   (`StartPolicy`, layer 1), and not in a chat turn: the starter marks
+///   a turn the policy answered `Allow(Profile::Chat)` on the held record
+///   (`HeldSession::chat_turn`), never in its `profile`, and clears it
+///   when the turn ends.
 /// - **Held as chat-started.** A start the policy answers
 ///   `Allow(Profile::Chat)` is held with `started_by: Chat`, whatever
 ///   `Request::started_by` said, so its own next start is refused (layer
@@ -355,25 +368,28 @@ pub enum PolicyAnswer {
 /// layers. A held session is chat-started when its
 /// `started_by.or_narrowest()` is `Chat` or its `profile.or_narrowest()`
 /// is `Chat`: a start held to a chat's limits is one, whoever asked for it.
+/// While it is in a chat turn (`HeldSession::chat_turn`), any held session
+/// is read as chat-started too: both layers read that mark from the
+/// record.
 ///
 /// 1. **The daemon holding the origin session** refuses first, before any
 ///    `direct` leaves it: a request whose `Origin::Session` it holds as
-///    chat-started is refused, whatever the entrance (an agent's
+///    chat-started, or in a chat turn, is refused, whatever the entrance (an agent's
 ///    MCP call, or `gruntas sessions new` in that session's shell). Every
 ///    such request reaches that daemon first, through its own entrances.
 ///    **A daemon never forwards an origin it does not hold.** It sends a
 ///    `direct` carrying `Origin::Session` only for a session it holds that
-///    is not chat-started (by `started_by` or `profile`), nor in a turn
-///    the policy held to a chat's limits (D13: a chat's message to a
-///    terminal-started session runs that turn under the same limits). A
-///    local request whose `Origin::Session` it does
-///    not hold (stopped and removed, stale or made up) is never placed on
+///    is not chat-started (by `started_by` or `profile`), nor in a chat
+///    turn (D13: a chat's message to a terminal-started session runs that
+///    turn under the same limits). A local request whose
+///    `Origin::Session` it does not hold (stopped and removed, stale or made up) is never placed on
 ///    another machine: it runs here, under this machine's own policy
 ///    (layer 2), or not at all. The origin is never stripped to let it
 ///    leave: `terminal` with no origin would read as the person's own.
 /// 2. **Here**: an origin session this machine holds as chat-started (by
-///    `started_by` or `profile`) is refused, whatever `from_here`. With `from_here` true, one it does not
-///    hold has been vouched for by no one, and the start is held to a
+///    `started_by` or `profile`), or in a chat turn, is refused, whatever
+///    `from_here`: a start from inside a chat-driven turn runs nowhere.
+///    With `from_here` true, one it does not hold has been vouched for by no one, and the start is held to a
 ///    chat's limits.
 ///
 /// With `from_here` false (another machine's `direct`, a start the Placer

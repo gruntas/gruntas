@@ -288,9 +288,11 @@ pub struct Answer {
 /// naming it (which the entrance drops on an undo resend, as it drops
 /// answers), is not acted on, and the question is asked again. To start
 /// there after all, the person sends the sentence afresh, with no `not`.
-/// When leaving that project out would leave `Where?` with no choice (the
-/// person has one project), it is offered after all: the stop was the
-/// undo, and picking it is a fresh answer, acted on.
+/// The exception is by state: when that project is the person's only one,
+/// `Where?` offers it, and a `project` answer naming it is acted on (the
+/// stop was the undo). Routing cannot tell a fresh pick from a stale
+/// answer, so this case relies on the entrance dropping answers on an
+/// undo resend.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Not {

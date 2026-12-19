@@ -387,6 +387,7 @@ pub fn held_session() -> HeldSession {
         started_by: StartedBy::Chat,
         started_ms: 1_790_000_000_000,
         state: SessionState::Running,
+        chat_turn: false,
     }
 }
 

@@ -415,7 +415,8 @@
       "rollover": true,
       "startedBy": "chat",
       "startedMs": 1790000000000,
-      "state": "running"
+      "state": "running",
+      "chatTurn": false
     },
     "routesChatsFlag": {
       "account": "usr_1",
