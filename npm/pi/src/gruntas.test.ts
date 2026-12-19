@@ -17,6 +17,7 @@ import gruntas, { INSTALL_HINT, install, PROVIDER_ONLY, providerOnly } from './g
 import { argv, claudeToolName, onPath, run, sessionEnd, sessionStart, stop, toolEvent } from './hook.ts'
 import type { Host, Session } from './hook.ts'
 import { POLL_MS } from './inbox.ts'
+import { NO_ANSWER, NONCE_ENV, SOCKET_ENV } from './gate.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const pkg = join(here, '..')
@@ -536,4 +537,28 @@ test('the provider-only entry registers the gruntas provider on the asked accoun
   await providerOnly(api as never, win.host, { GRUNTAS_PI_ACCOUNT: 'claude:work' }, async () => ({ runtime: runtime as never }))
   assert.deepEqual(calls, [])
   assert.equal(PROVIDER_ONLY, 'GRUNTAS_PI_PROVIDER_ONLY')
+})
+
+// --- Direction D10: the gate, in a session gruntas started -------------------
+
+test('d10: in a session gruntas started the gate is the extension\'s last tool_call handler; under gruntas run pi there is none', async () => {
+  const today = fakePi()
+  await gruntas(today.api)
+  const plain = today.handlers.get('tool_call')?.length ?? 0
+  process.env[SOCKET_ENV] = '/nonexistent/gruntas-gate.sock'
+  process.env[NONCE_ENV] = 'n1'
+  try {
+    const pi = fakePi()
+    await gruntas(pi.api)
+    assert.equal(process.env[NONCE_ENV], undefined, 'taken as the extension loads')
+    assert.equal(process.env[SOCKET_ENV], undefined)
+    const hs = pi.handlers.get('tool_call')!
+    assert.equal(hs.length, plain + 1)
+    // The engine can't be reached: every call refused.
+    assert.deepEqual(await hs.at(-1)!({ toolCallId: 'c1', toolName: 'read', input: { path: 'a' } }, pi.ctx), { block: true, reason: NO_ANSWER })
+  } finally {
+    delete process.env[SOCKET_ENV]
+    delete process.env[NONCE_ENV]
+    delete (globalThis as any)[Symbol.for('gruntas.pi.gate')]
+  }
 })

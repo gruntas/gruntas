@@ -990,7 +990,7 @@ fn spec_matches(spec: Option<&str>, words: &[String]) -> bool {
 /// command line. A login shell wrapped around one command line — what Codex
 /// asks about, `bash -lc 'git status'` — is its command line, read by the
 /// same splitter.
-fn allow_units(cmd: &str, depth: usize, cwd: &Path) -> Option<Vec<Simple>> {
+pub(crate) fn allow_units(cmd: &str, depth: usize, cwd: &Path) -> Option<Vec<Simple>> {
     let parsed = split(cmd);
     if parsed.opaque || parsed.commands.is_empty() || depth > MAX_NESTING {
         return None;
@@ -1047,7 +1047,7 @@ fn allow_units(cmd: &str, depth: usize, cwd: &Path) -> Option<Vec<Simple>> {
 /// prefix of a long option (`--up` for `--upload-pack`), and a prefix is
 /// not on any list, so it fails closed. A bundle of short flags (`-ax`) is
 /// read letter by letter, and a letter that takes a value takes the rest.
-fn uncoverable(words: &[String], cwd: &Path) -> bool {
+pub(crate) fn uncoverable(words: &[String], cwd: &Path) -> bool {
     let Some(prog) = words.first() else { return false };
     if basename(prog) != "git" {
         return false;
@@ -1114,6 +1114,27 @@ fn uncoverable(words: &[String], cwd: &Path) -> bool {
         "submodule" => !matches!(positional.first().map(String::as_str), None | Some("status" | "init" | "deinit" | "update" | "sync" | "summary" | "absorbgitdirs" | "set-branch" | "set-url" | "add")),
         _ => false,
     }
+}
+
+/// git's subcommand in `args` (the words after `git`), and the words after
+/// it: past the global options `uncoverable` knows (`-C` among them). None
+/// when there is no subcommand, or an option before it is not one of those.
+pub(crate) fn git_subcommand(args: &[String]) -> Option<(&str, &[String])> {
+    let mut i = 0;
+    while let Some(a) = args.get(i) {
+        if !a.starts_with('-') {
+            return Some((a.as_str(), &args[i + 1..]));
+        }
+        i += match a.strip_prefix("-C") {
+            Some("") => 2,
+            Some(_) => 1,
+            None => match known(a, GLOBAL)? {
+                Takes::Next => 2,
+                _ => 1,
+            },
+        };
+    }
+    None
 }
 
 /// Whether git run in `dir` finds only a repository whose config the file

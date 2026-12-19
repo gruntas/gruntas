@@ -128,6 +128,9 @@ pub struct Loaded {
     pub worktrees: Option<crate::instances::WorktreesConfig>,
     /// The repository's own `rollover`, only when it is trusted (R-ROLL-5).
     pub rollover: Option<crate::instances::Rollover>,
+    /// The repository's own settings files, as their rules name their
+    /// `source`: whose allow rules are its allow profile (`profile`).
+    pub repo_sources: Vec<String>,
 }
 
 /// One settings file's worth, before it is believed or not.
@@ -378,6 +381,7 @@ pub fn load(cfg: &Config, cwd: &Path) -> Result<Loaded, String> {
         out.default_mode = mode.or(out.default_mode);
         out.hooks.extend(f.hooks);
     }
+    out.repo_sources = project.iter().map(|f| f.source.clone()).collect();
     for f in project {
         let widens = f.rules.iter().any(|(k, _)| *k == Kind::Allow) || !f.dirs.is_empty() || f.default_mode.is_some() || !f.hooks.is_empty();
         out.widens |= widens;

@@ -27,7 +27,10 @@
 //! 7. An allow rule, or a grant remembered for the session or the project,
 //!    allows it — all of it: every path it names, every command of a
 //!    command line.
-//! 8. Otherwise the mode decides: reading inside the working directory and
+//! 8. In a session gruntas started, its profile's layer (`profile`, the
+//!    Direction spec's D4) allows what it lists: editing inside the
+//!    worktree, its git, its test and build commands.
+//! 9. Otherwise the mode decides: reading inside the working directory and
 //!    the directories the settings add (`additionalDirectories`) runs; editing there runs under
 //!    `acceptEdits` and is asked about under `default`; anything reaching
 //!    outside them, every command, fetch and MCP tool is asked
@@ -44,6 +47,8 @@
 
 pub(crate) mod glob;
 pub mod hooks;
+pub mod pi;
+pub mod profile;
 pub mod rules;
 pub mod scope;
 pub mod settings;
@@ -101,6 +106,9 @@ pub struct Policy {
     /// What path rules that are not anchored are written against, when not
     /// `cwd` (`Places::rules_cwd`).
     pub rules_cwd: Option<PathBuf>,
+    /// A session gruntas started, and its profile (`profile`, Direction
+    /// D4): set by `Policy::started`.
+    pub started: Option<profile::Started>,
 }
 
 impl Policy {
@@ -116,7 +124,7 @@ impl Policy {
         let default = cfg.home.as_ref().map(|h| gruntas_api::home::lexical(h).join(".gruntas"));
         let krowk = default.as_deref().map(gruntas_api::migrate::krowk_home);
         let secrets = cfg.gruntas_dir.iter().chain(default.iter()).chain(krowk.iter()).flat_map(|d| gruntas_api::home::siblings(d)).flat_map(|d| [d.canonicalize().ok(), Some(d)]).flatten().collect();
-        Ok(Policy { loaded, cwd: cwd.to_path_buf(), home: cfg.home.clone(), read_dirs: Vec::new(), protected, secrets, sandbox: cfg.sandbox, walk: Default::default(), rules_cwd: None })
+        Ok(Policy { loaded, cwd: cwd.to_path_buf(), home: cfg.home.clone(), read_dirs: Vec::new(), protected, secrets, sandbox: cfg.sandbox, walk: Default::default(), rules_cwd: None, started: None })
     }
 
     /// A policy with no settings: the modes alone.
@@ -359,7 +367,10 @@ impl std::fmt::Debug for Gate {
 }
 
 impl Gate {
+    /// A gate in `mode`, or in what a started session's profile holds it
+    /// to (`Policy::mode_for`).
     pub fn new(policy: Policy, mode: PermissionMode, grants: SessionGrants, approvals: Option<Approvals>, grants_file: Option<PathBuf>, session_id: &str, turn_id: &str) -> Gate {
+        let mode = policy.mode_for(mode);
         Gate(Arc::new(Inner { policy, mode, grants, approvals, grants_file, session_id: session_id.into(), turn_id: turn_id.into() }))
     }
 
@@ -507,6 +518,9 @@ impl Gate {
         }
         if self.allowed(call) {
             return Verdict::Allow(Opens { outside: !outside.is_empty(), fences: false });
+        }
+        if profile::allows(p, call, !outside.is_empty()) {
+            return Verdict::Allow(Opens::default());
         }
         let out = |ps: &[PathBuf]| ps.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ");
         let reason = match &call.access {

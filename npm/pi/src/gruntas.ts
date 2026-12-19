@@ -19,6 +19,7 @@ import { installClaude, installProvider, systemAccounts } from './claude/extensi
 import type { Claude, Runtime } from './claude/extension.ts'
 import { argv, LIMIT_MS, sessionEnd, sessionStart, stop, systemHost, toolEvent } from './hook.ts'
 import type { HookEvent, Host, Session } from './hook.ts'
+import { gated, installGate } from './gate.ts'
 import { reader } from './inbox.ts'
 
 /** What the session-start hint says when gruntas is not on the PATH. */
@@ -228,7 +229,22 @@ async function loadRuntime(): Promise<{ runtime: Runtime }> {
 
 export default async function gruntas(pi: ExtensionAPI): Promise<void> {
   const host = systemHost()
-  if (process.env[PROVIDER_ONLY] === '1') return providerOnly(pi, host, process.env)
-  install(pi, host)
-  await claude(pi, host, process.env)
+  // In a session gruntas started (./gate.ts), the gate's variables are taken
+  // first, and its handler goes after every other of this extension's, then
+  // proves it. Nothing here may stop the extension loading once the gate is
+  // on: what fails is said as the session starts instead.
+  const gate = gated(process.env)
+  if (!gate) {
+    if (process.env[PROVIDER_ONLY] === '1') return providerOnly(pi, host, process.env)
+    install(pi, host)
+    await claude(pi, host, process.env)
+    return
+  }
+  try {
+    install(pi, host)
+    await claude(pi, host, process.env)
+  } catch (e) {
+    pi.on('session_start', (_event, ctx) => ctx.ui.notify(`gruntas: ${e instanceof Error ? e.message : String(e)}`, 'warning'))
+  }
+  installGate(pi.on.bind(pi) as On, gate)
 }

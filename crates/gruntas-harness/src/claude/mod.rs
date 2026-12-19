@@ -219,6 +219,12 @@ pub struct Launch {
     /// (`excludedCommands`), which run outside the sandbox, apply; and no
     /// credential is inherited from the environment.
     pub foreign: bool,
+    /// The settings Claude Code may read (`--setting-sources`), under a
+    /// started session's profile (`Policy::claude_setting_sources`): it
+    /// allows by their allow rules before it asks gruntas, so a profile
+    /// without the repository's allow rules, or without any, reads none of
+    /// them. None reads what it reads by default.
+    pub sources: Option<&'static str>,
     /// Started at the lowest priority, a delegated task's with a person at
     /// the keyboard (FL14, `keyboard::yields`). Not a reason to start a new
     /// process.
@@ -273,8 +279,8 @@ pub fn args(l: &Launch, extra: &[String]) -> Vec<String> {
         None => SETTINGS.into(),
     };
     a.extend(["--settings".into(), settings]);
-    if l.foreign {
-        a.extend(["--setting-sources".into(), String::new()]);
+    if let Some(sources) = if l.foreign { Some("") } else { l.sources } {
+        a.extend(["--setting-sources".into(), sources.into()]);
     }
     a.extend(["--model".into(), l.model.clone()]);
     if let Some(r) = &l.resume {
@@ -652,6 +658,7 @@ impl Engine for ClaudeEngine {
                 mcp: ctx.compat.mcp.servers().iter().map(|s| s.name.clone()).collect(),
                 fence: ctx.fence.clone(),
                 foreign: ctx.foreign,
+                sources: ctx.gate.policy().claude_setting_sources(),
                 lowest: crate::keyboard::yields(ctx.delegated),
             };
             let ask = Answers {
@@ -2207,7 +2214,7 @@ mod tests {
 
     #[test]
     fn r_back_1_the_process_is_launched_with_the_stream_json_protocol_and_gruntas_mcp_server() {
-        let l = Launch { model: "haiku".into(), resume: Some("cc-1".into()), effort: Some("high"), plan: false, disallowed: Vec::new(), mcp: Vec::new(), fence: None, foreign: false, lowest: false };
+        let l = Launch { model: "haiku".into(), resume: Some("cc-1".into()), effort: Some("high"), plan: false, disallowed: Vec::new(), mcp: Vec::new(), fence: None, foreign: false, sources: None, lowest: false };
         let a = args(&l, &["--add-dir".into(), "/x".into()]);
         let s = a.join(" ");
         assert!(s.starts_with("-p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --replay-user-messages --permission-prompt-tool stdio --mcp-config "), "{s}");
@@ -2223,6 +2230,10 @@ mod tests {
         let foreign = args(&Launch { foreign: true, ..l.clone() }, &[]);
         assert!(foreign.windows(2).any(|w| w[0] == "--setting-sources" && w[1].is_empty()), "{foreign:?}");
         assert!(!args(&l, &[]).join(" ").contains("--setting-sources"));
+        // Direction D4, D13: a started session's profile narrows the
+        // settings whose allow rules Claude Code applies by itself.
+        let safe = args(&Launch { sources: Some("user"), ..l.clone() }, &[]);
+        assert!(safe.windows(2).any(|w| w[0] == "--setting-sources" && w[1] == "user"), "{safe:?}");
         // R-PERM-1: gruntas's deny rules reach what Claude Code allows by itself.
         let denied = args(&Launch { disallowed: vec!["Bash(rm:*)".into(), "Read(.env)".into()], ..l }, &[]).join(" ");
         assert!(denied.contains("--disallowedTools Bash(rm:*) Read(.env) --permission-mode default"), "{denied}");

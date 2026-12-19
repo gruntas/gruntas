@@ -9,9 +9,9 @@
 //! crates/gruntas/tests/direction_acceptance.rs.
 
 use gruntas_core::direction::failure::{self, Failure};
-use gruntas_core::direction::fake::{self, FakeCheck, FakeHeld, FakeHold, FakeOutcomes, FakePolicy, FakePrOpener, FakeRouter, OTHER, SESSION};
+use gruntas_core::direction::fake::{self, FakeHeld, FakeHold, FakeOutcomes, FakePolicy, FakePrOpener, FakeRouter, OTHER, SESSION};
 use gruntas_core::direction::hooks::*;
-use gruntas_core::direction::pi_gate::{self, CallAsk, GateAnswer, GateMessage, PermissionCheck, Verdict};
+use gruntas_core::direction::pi_gate::GateMessage;
 use gruntas_core::direction::{choice, words, Act, Answer, AskKind, Decision, Entrance, Harness, Intent, Not, Origin, ReplyTo, Request, SessionState, Undo};
 use std::sync::{Arc, Mutex};
 
@@ -102,17 +102,6 @@ fn real_outcomes(_held: &dyn HeldSessions) -> (Box<dyn Outcomes>, Said) {
 /// and the PR titles the fake `gh` was asked to open.
 fn real_pr_opener(_gh_signed_in: bool) -> (Box<dyn PrOpener>, Arc<Mutex<Vec<String>>>) {
     todo!("U10: PR opening")
-}
-
-/// U04's gate: what it does with one call, given the daemon's check.
-fn real_gate_runs(_check: &dyn PermissionCheck, _session: &str, _call: &CallAsk) -> bool {
-    todo!("U04: the pi gate")
-}
-
-/// U04's gate: the environment its tools run with, after it loaded with
-/// the nonce and socket in it.
-fn real_gate_tool_env(_env: &[(&str, &str)]) -> Vec<(String, String)> {
-    todo!("U04: the pi gate")
 }
 
 /// U07's engine: whether it runs a turn, given what the gate sent first.
@@ -493,23 +482,10 @@ fn u03_a_full_machine_queues_and_says_so() {
 
 // ---- U04 and U07: the pi gate and engine ----
 
-#[test]
-#[ignore = "U04 un-pends: the pi gate"]
-fn u04_the_gate_runs_a_call_only_on_the_daemons_allow() {
-    let call = CallAsk { ask: "a1".into(), call: "c1".into(), tool: "bash".into(), input: serde_json::json!({"command": "rm -rf /"}) };
-    assert!(real_gate_runs(&FakeCheck::new(Some(Verdict::Allow)), SESSION, &call));
-    assert!(!real_gate_runs(&FakeCheck::new(Some(Verdict::Deny { reason: "no".into() })), SESSION, &call));
-    assert!(!real_gate_runs(&FakeCheck::new(None), SESSION, &call), "a lost channel refuses");
-    // The contract the gate is held to.
-    assert!(!pi_gate::allows(None::<&GateAnswer>, "a1"));
-}
-
-#[test]
-#[ignore = "U04 un-pends: the pi gate"]
-fn u04_no_tool_inherits_the_nonce_or_the_socket() {
-    let env = real_gate_tool_env(&[(pi_gate::NONCE_ENV, "n1"), (pi_gate::SOCKET_ENV, "/run/user/1/gruntas/pi.sock"), ("HOME", "/home/someone")]);
-    assert!(env.iter().all(|(k, _)| k != pi_gate::NONCE_ENV && k != pi_gate::SOCKET_ENV), "{env:?}");
-}
+// U04's two gate tests (a call runs only on the daemon's allow; no tool
+// inherits the nonce or the socket) moved beside the gate, which is the pi
+// extension's TypeScript: npm/pi/src/gate.test.ts, run by `make pi-test`,
+// with the same assertions and a live check against pi (U04's evidence).
 
 #[test]
 #[ignore = "U07 un-pends: the pi engine"]
