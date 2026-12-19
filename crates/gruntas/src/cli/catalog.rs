@@ -2003,7 +2003,7 @@ pub fn examples(path: &str) -> &'static [&'static str] {
     match path {
         "run" => &["gruntas run claude", "gruntas run claude --account claude:work", "gruntas run codex --unattended \"fix the flaky test\""],
         "status" => &["gruntas status", "gruntas status --detail", "gruntas status --watch"],
-        "sessions" => &["gruntas sessions", "gruntas sessions show <id>", "gruntas sessions --json"],
+        "sessions" => &["gruntas sessions new 'fix the login test'", "gruntas sessions stop checkout", "gruntas sessions show <id>"],
         "projects" => &["gruntas projects", "gruntas project gruntas"],
         "machines" => &["gruntas machines", "gruntas machines add user@host", "gruntas machines remove studio"],
         "machines add" => &["gruntas machines add user@host", "gruntas machines add"],
