@@ -337,7 +337,7 @@ fn plain(c: &Simple) -> Option<&[String]> {
 ///
 /// A file a git option reads (`commit -F`, `merge -F`, `tag -F`, `grep -f`)
 /// must also lead inside the worktree (`leads_inside`), not only be spelled
-/// so.
+/// so, read from where `-C` moves git.
 fn safe_git(c: &Simple, cwd: &Path, branch: Option<&str>, leads_inside: &dyn Fn(&str) -> bool) -> bool {
     let Some(words) = plain(c) else { return false };
     if words[0] != "git" || rules::uncoverable(words, cwd) {
@@ -362,8 +362,10 @@ fn safe_git(c: &Simple, cwd: &Path, branch: Option<&str>, leads_inside: &dyn Fn(
         "grep" => Some(('f', "")),
         _ => None,
     };
+    // Read where git runs: in the directory `-C` moves it to.
+    let Some((moved, _)) = rules::git_globals(&words[1..]) else { return false };
     if let Some((letter, long)) = reader
-        && !read_files(rest, list, letter, long).iter().all(|(_, f)| *f == "-" || leads_inside(f))
+        && !read_files(rest, list, letter, long).iter().all(|(_, f)| *f == "-" || moved.join(f).to_str().is_some_and(leads_inside))
     {
         return false;
     }

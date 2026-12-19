@@ -451,6 +451,15 @@ fn r_dir_5_the_safe_profile_runs_the_worktrees_git_tests_and_builds_and_asks_the
             assert_eq!(bash(&g, &own(cmd)), '?', "{cmd}");
         }
         assert_eq!(bash(&g, "git commit -F inner/a.rs"), 'Y', "a link that stays inside is inside");
+        // ... and read where `-C` moves git (round 8, M4).
+        std::fs::create_dir_all(d.join("sub")).unwrap();
+        let _ = std::fs::remove_file(d.join("sub/key"));
+        std::os::unix::fs::symlink(&out, d.join("sub/key")).unwrap();
+        for cmd in ["git -C sub commit -F key", "git -C sub grep -f key", "git -C sub commit --allow-empty -F key && git push origin <own>", "git -C sub commit --file=key", "git -C sub merge -F key main", "git -C sub tag -a v1 -F key", "git -Csub commit -F key"] {
+            assert_eq!(bash(&g, &own(cmd)), '?', "{cmd}");
+        }
+        std::fs::write(d.join("sub/msg"), "a message").unwrap();
+        assert_eq!(bash(&g, "git -C sub commit -F msg"), 'Y', "a file inside, read where git runs");
         // Nor does a `cd` follow a link out.
         std::os::unix::fs::symlink(std::env::temp_dir(), d.join("away")).unwrap();
         assert_eq!(bash(&g, "cd away && npm test"), '?');
