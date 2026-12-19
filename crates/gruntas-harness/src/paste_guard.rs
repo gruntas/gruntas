@@ -44,10 +44,22 @@ pub fn refusal(command: &str, cwd: &Path) -> Option<String> {
     let (rest, heredocs) = heredocs(command);
     let mut dir = cwd.to_path_buf();
     let mut bodies = Vec::new();
-    for c in rules::split(&rest).commands {
+    // On a line the permissions grammar does not admit, the commands are the
+    // scanner's candidates, whose words are not the shell's: a body flag's
+    // value is judged as one the shell computes, by the heredocs feeding it,
+    // and the line's own text, its heredoc bodies out, as a body too.
+    let parsed = rules::split(command);
+    for c in parsed.commands {
         match c.words.as_slice() {
             [cd, to] if cd == "cd" && !c.dynamic[1] => dir = dir.join(to),
-            _ => bodies.extend(gh_post(&c).map(|args| bodies_of(&args, &heredocs, &dir)).unwrap_or_default()),
+            _ => {
+                let Some(args) = gh_post(&c) else { continue };
+                if !parsed.exact {
+                    bodies.push(rest.clone());
+                }
+                let args: Vec<_> = args.into_iter().map(|(a, computed)| (a, computed || !parsed.exact)).collect();
+                bodies.extend(bodies_of(&args, &heredocs, &dir));
+            }
         }
     }
     let bare = bodies.iter().find_map(|b| bare_link(b))?;
@@ -194,9 +206,9 @@ fn read_body(path: &Path) -> Option<String> {
 /// One heredoc: the command it was opened in — the part of its command
 /// line, continuation lines joined, between the `;`, `&&`, `||` or `&` on
 /// either side of its `<<` — and its body.
-pub(crate) struct Heredoc {
-    pub(crate) opener: String,
-    pub(crate) body: String,
+struct Heredoc {
+    opener: String,
+    body: String,
 }
 
 impl Heredoc {
@@ -226,13 +238,12 @@ fn normal(path: &Path) -> PathBuf {
     path.components().filter(|c| *c != Component::CurDir).collect()
 }
 
-/// The command with every heredoc's body taken out, its closing line kept
-/// (so what is left is still a command line the shell, and
-/// `rules::split`, read the same way), and the heredocs.
+/// The command with every heredoc's body taken out, its closing line kept,
+/// and the heredocs: where a gh post's body is read from.
 /// `<<`, `<<-`, and the delimiter quoted or not; `<<<` is a here-string
 /// and has no body. A `<<` whose delimiter never closes a line is text — a
 /// shift in a quoted body — and is left where it is.
-pub(crate) fn heredocs(command: &str) -> (String, Vec<Heredoc>) {
+fn heredocs(command: &str) -> (String, Vec<Heredoc>) {
     let lines: Vec<&str> = command.split('\n').collect();
     // Where each line stands, as it is and with `<<-`'s leading tabs off,
     // so finding a delimiter's line is a lookup, not a scan.

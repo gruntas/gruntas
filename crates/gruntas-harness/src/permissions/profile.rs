@@ -10,8 +10,10 @@
 //!   other than its own branch to `origin`, never forced;
 //! - run the repository's test and build commands, read from its manifest
 //!   (`package.json`'s `test` and `build` scripts, `cargo test`/`build`
-//!   beside a `Cargo.toml`, a Makefile's `test` and `build` targets, `go
-//!   test`/`build` beside a `go.mod`).
+//!   beside a `Cargo.toml`, a Makefile's `test`, `build` and `check` targets, `go
+//!   test`/`build` beside a `go.mod`), in the working directory or a
+//!   directory of the worktree a `cd` on the line moved to, and a filter of
+//!   their output (`| tail -20`).
 //!
 //! Anything else is asked about. The layer only adds: a deny rule, an ask
 //! rule, a fenced directory (`.git`, `.claude`, gruntas's home), plan mode
@@ -242,31 +244,80 @@ pub(super) fn allows(p: &Policy, call: &Call, outside: bool) -> bool {
         Access::Read(ps) => !ps.is_empty() && !outside,
         // Under the worktree itself, not a directory the settings add.
         Access::Edit(ps) => !ps.is_empty() && !outside && ps.iter().all(|e| e.starts_with(&p.cwd) && !e.components().any(|c| c == std::path::Component::ParentDir)),
-        Access::Bash(cmd) => match rules::writing_units(cmd, &p.cwd) {
-            // A file read through `<` is judged as a git argument is: a
-            // commit message read from `~/.ssh/id_ed25519` is pushed next.
-            // A here-string or here-document the shell expands is a read
-            // marked dynamic. A file written through `>` is an edit, inside
-            // the worktree and out of its fences, its name fixed text. A
-            // command with no words that reads or writes (`( … ) < f`,
-            // `$(< f)`, `{ …; } > f`) is a unit of its own, judged by its
-            // reads and writes alone. A write is held to the deny and ask
-            // rules an edit of its file meets, and must lead inside.
-            Some(units) => units.iter().all(|c| {
-                let fixed_inside = |(t, dynamic): &(String, bool)| !dynamic && (t == "/dev/null" || path_inside(t));
-                // Where it leads, not only how it is spelled: a link in the
-                // worktree (one a checkout made) may lead out of it.
-                let edit = |(t, _): &(String, bool)| {
-                    let call = Call { tool: "Write".into(), access: Access::Edit(vec![p.cwd.join(t)]), subject: None };
-                    p.scope(super::Opens::default()).reach(&p.cwd.join(t), true) == super::scope::Reach::Inside
-                        && !p.loaded.rules.iter().any(|(k, r)| matches!(k, Kind::Deny | Kind::Ask) && rules::matches(r, &call, &p.places(), false))
-                };
-                c.reads.iter().all(fixed_inside) && c.writes_to.iter().all(|w| fixed_inside(w) && edit(w)) && (c.words.is_empty() || safe_git(c, &p.cwd, started.branch.as_deref()) || manifest_command(c, &p.cwd))
-            }),
-            None => false,
-        },
+        Access::Bash(cmd) => rules::writing_units(cmd, &p.cwd).is_some_and(|units| bash_allows(p, &units, started.branch.as_deref())),
         _ => false,
     }
+}
+
+/// Whether the safe profile runs every one of `units`, a line's commands.
+///
+/// A file is judged by where it leads, not only how it is spelled: a link
+/// in the worktree (one a checkout made) may lead out of it. A file read
+/// through `<`, or named to a git option that reads one (`commit -F`,
+/// `grep -f`), is judged as a git argument is — a commit message read from
+/// `~/.ssh/id_ed25519` is pushed next — and must lead inside the worktree.
+/// A file written through `>` is an edit: its name fixed text, inside the
+/// worktree and out of its fences, and held to the deny and ask rules an
+/// edit of it meets. A here-string the shell expands is asked about.
+///
+/// A `cd` into the worktree moves where the commands after it are judged:
+/// each is judged in every directory the line may then be in, since a `cd`
+/// that fails leaves the shell where it was. git after a `cd` is never run
+/// (`rules::allow_units`).
+fn bash_allows(p: &Policy, units: &[Simple], branch: Option<&str>) -> bool {
+    let leads_inside = |dir: &Path, t: &str, edit: bool| p.scope(super::Opens::default()).reach(&dir.join(t), edit) == super::scope::Reach::Inside;
+    let fixed = |(t, dynamic): &(String, bool), dir: &Path, edit: bool| !dynamic && (t == "/dev/null" || (path_inside(t) && leads_inside(dir, t, edit)));
+    let edit_ruled = |dir: &Path, t: &str| {
+        let call = Call { tool: "Write".into(), access: Access::Edit(vec![dir.join(t)]), subject: None };
+        p.loaded.rules.iter().any(|(k, r)| matches!(k, Kind::Deny | Kind::Ask) && rules::matches(r, &call, &p.places(), false))
+    };
+    let mut dirs = vec![p.cwd.clone()];
+    for c in units {
+        if let Some(to) = cd_into(c) {
+            if dirs.len() > 8 || !dirs.iter().all(|d| path_inside(to) && leads_inside(d, to, false)) {
+                return false;
+            }
+            let moved: Vec<_> = dirs.iter().map(|d| d.join(to)).collect();
+            dirs.extend(moved);
+            continue;
+        }
+        let ok = |dir: &Path| {
+            c.reads.iter().all(|r| fixed(r, dir, false))
+                && c.writes_to.iter().all(|w| fixed(w, dir, true) && !edit_ruled(dir, &w.0))
+                && c.input.iter().all(|(_, dynamic)| !dynamic)
+                && (safe_git(c, dir, branch, &|t| leads_inside(dir, t, false)) || manifest_command(c, dir) || filter(c))
+        };
+        if !dirs.iter().all(|d| ok(d)) {
+            return false;
+        }
+    }
+    true
+}
+
+/// The directory `c` moves into, when it is `cd` with one fixed argument
+/// and nothing else.
+fn cd_into(c: &Simple) -> Option<&str> {
+    match plain(c)? {
+        [cd, to] if cd == "cd" && c.reads.is_empty() && c.writes_to.is_empty() && c.input.is_empty() && to != "-" => Some(to.as_str()),
+        _ => None,
+    }
+}
+
+/// A filter of its input that reads no file: `tail`, `head`, `wc`, or
+/// `grep` with one pattern, each with only options from a short list
+/// (`cargo build 2>&1 | tail -20`).
+fn filter(c: &Simple) -> bool {
+    let Some(words) = plain(c) else { return false };
+    let list = match words[0].as_str() {
+        "head" | "tail" => &HEAD_TAIL,
+        "wc" => &WC,
+        "grep" => &GREP_INPUT,
+        _ => return false,
+    };
+    let Some((before, after)) = walk(&words[1..], list) else { return false };
+    let given = words[0] == "grep" && words[1..].iter().take_while(|a| *a != "--").any(|a| (a.starts_with('-') && !a.starts_with("--") && a.contains('e')) || a.starts_with("--regexp"));
+    let patterns = usize::from(words[0] == "grep" && !given);
+    before.len() + after.len() == patterns
 }
 
 /// A command the shell runs as written: no word it expands, no variable
@@ -283,22 +334,39 @@ fn plain(c: &Simple) -> Option<&[String]> {
 /// `rules::uncoverable` judges what can run a program: git takes a unique
 /// prefix of a long option (`--forc` for `--force`), and an option it
 /// learns in a later version, neither of which is on a list, so both ask.
-fn safe_git(c: &Simple, cwd: &Path, branch: Option<&str>) -> bool {
+///
+/// A file a git option reads (`commit -F`, `merge -F`, `tag -F`, `grep -f`)
+/// must also lead inside the worktree (`leads_inside`), not only be spelled
+/// so.
+fn safe_git(c: &Simple, cwd: &Path, branch: Option<&str>, leads_inside: &dyn Fn(&str) -> bool) -> bool {
     let Some(words) = plain(c) else { return false };
     if words[0] != "git" || rules::uncoverable(words, cwd) {
         return false;
     }
-    // Every word, `-C`'s value too, names only what is inside the
-    // worktree and outside its fences.
-    if words[1..].iter().any(|a| !inside(a)) {
+    let Some((sub, rest)) = rules::git_subcommand(&words[1..]) else { return false };
+    let list = safe_list(sub);
+    // Every word, `-C`'s value too, names only what is inside the worktree
+    // and outside its fences; a message (`-m`) is text, not a path.
+    let messages: Vec<usize> = list.map(|l| read_files(rest, l, 'm', "--message").into_iter().map(|(k, _)| k).collect()).unwrap_or_default();
+    let before = words.len() - 1 - rest.len();
+    if words[1..].iter().enumerate().any(|(k, a)| !(k >= before && messages.contains(&(k - before))) && !inside(a)) {
         return false;
     }
-    let Some((sub, rest)) = rules::git_subcommand(&words[1..]) else { return false };
     if sub == "push" {
         return own_push(rest, branch);
     }
-    let Some(list) = safe_list(sub) else { return false };
+    let Some(list) = list else { return false };
     let Some((positional, after)) = walk(rest, list) else { return false };
+    let reader = match sub {
+        "commit" | "merge" | "tag" => Some(('F', "--file")),
+        "grep" => Some(('f', "")),
+        _ => None,
+    };
+    if let Some((letter, long)) = reader
+        && !read_files(rest, list, letter, long).iter().all(|(_, f)| *f == "-" || leads_inside(f))
+    {
+        return false;
+    }
     // A pathspec is a glob, and `*` in it crosses `/`: `git rm '*'` or
     // `.cl*/settings.json` names what no argument spells, and `:(icase)`
     // magic does the same. Asked about where a pathspec changes the
@@ -360,6 +428,48 @@ fn walk<'a>(rest: &'a [String], list: &rules::Safe) -> Option<(Vec<&'a str>, Vec
         }
     }
     Some((before, Vec::new()))
+}
+
+/// The values `rest` gives an option that takes one: the short `letter`,
+/// in a bundle or not, or the long option `long` (none when empty). Each
+/// with the index of the word it is in.
+fn read_files<'a>(rest: &'a [String], list: &rules::Safe, letter: char, long: &str) -> Vec<(usize, &'a str)> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while let Some(a) = rest.get(i) {
+        i += 1;
+        if a == "--" {
+            break;
+        }
+        if let Some(l) = a.strip_prefix("--") {
+            let (name, value) = l.split_once('=').map_or((l, None), |(n, v)| (n, Some(v)));
+            if !long.is_empty() && format!("--{name}") == long {
+                match value {
+                    Some(v) => out.push((i - 1, v)),
+                    None => out.extend(rest.get(i).map(|v| (i, v.as_str()))),
+                }
+            }
+            if value.is_none() && rules::known(a, list) == Some(rules::Takes::Next) {
+                i += 1;
+            }
+        } else if let Some(letters) = a.strip_prefix('-').filter(|l| !l.is_empty()) {
+            // The first letter taking a value takes the rest of the word,
+            // or else the next one.
+            if let Some((k, c)) = letters.char_indices().find(|(_, c)| list.valued.contains(*c)) {
+                let value = &letters[k + c.len_utf8()..];
+                let value = if value.is_empty() {
+                    i += 1;
+                    rest.get(i - 1).map(|v| (i - 1, v.as_str()))
+                } else {
+                    Some((i - 1, value))
+                };
+                if c == letter {
+                    out.extend(value);
+                }
+            }
+        }
+    }
+    out
 }
 
 /// The git subcommands the safe profile runs, each with its safe options.
@@ -465,6 +575,10 @@ const SHOW_REF: rules::Safe = safe("qsd", "", &["--head", "--heads", "--branches
 const STASH: rules::Safe = safe("qkSp", "m", &["--keep-index", "--no-keep-index", "--staged", "--quiet", "--index", "--name-only", "--name-status"], &["--message"], &["--stat"]);
 const STATUS: rules::Safe = safe("sbvz", "", &["--short", "--branch", "--long", "--verbose", "--show-stash", "--ahead-behind", "--no-ahead-behind", "--no-renames", "--null", "--no-column"], &[], &["--porcelain", "--ignored", "--untracked-files", "--ignore-submodules", "--find-renames", "--column"]);
 const SWITCH: rules::Safe = safe("dqm", "c", &["--detach", "--quiet", "--discard-changes", "--merge", "--no-track", "--progress", "--no-progress", "--guess", "--no-guess"], &["--create", "--orphan", "--conflict"], &[]);
+const HEAD_TAIL: rules::Safe = safe("qv0123456789", "nc", &["--quiet", "--silent", "--verbose"], &["--lines", "--bytes"], &[]);
+const WC: rules::Safe = safe("lwcmL", "", &["--lines", "--words", "--bytes", "--chars", "--max-line-length"], &[], &[]);
+/// `grep` over its input: never `-f`, `-r`, `-R`, `-d` or `-D`, which read files.
+const GREP_INPUT: rules::Safe = safe("ivnEFGPcwoqxsHhbzaLl", "eABCm", &["--ignore-case", "--invert-match", "--line-number", "--extended-regexp", "--fixed-strings", "--basic-regexp", "--perl-regexp", "--count", "--word-regexp", "--only-matching", "--quiet", "--silent", "--line-regexp", "--no-messages", "--text"], &["--regexp", "--max-count", "--after-context", "--before-context", "--context"], &["--color", "--colour"]);
 const TAG: rules::Safe = safe("lan0123456789", "mF", &["--list", "--annotate", "--no-column", "--ignore-case", "--omit-empty", "--create-reflog"], &["--message", "--file", "--sort", "--points-at", "--format", "--cleanup"], &["--contains", "--no-contains", "--merged", "--no-merged", "--column", "--color"]);
 
 /// Whether a git argument names only what is inside the worktree and
@@ -542,7 +656,7 @@ fn manifest_command(c: &Simple, cwd: &Path) -> bool {
         }
         ["cargo", "test" | "build", args @ ..] => cwd.join("Cargo.toml").is_file() && args.iter().all(|a| !["--manifest-path", "--config", "-Z", "--target-dir"].iter().any(|o| a.starts_with(o))),
         ["go", "test" | "build", args @ ..] => cwd.join("go.mod").is_file() && args.iter().all(|a| !a.contains("..")) && args.iter().all(|a| a.starts_with("./") || *a == "." || matches!(*a, "-v" | "-race" | "-short") || a.starts_with("-run=") || a.starts_with("-count=")),
-        ["make", target @ ("test" | "build")] => make_target(cwd, target),
+        ["make", target @ ("test" | "build" | "check")] => make_target(cwd, target),
         _ => false,
     }
 }

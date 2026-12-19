@@ -453,14 +453,25 @@ fn r_perm_1_publish_is_held_to_what_an_edit_is_and_a_read_deny_keeps_a_file_from
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// A program the shell computes is asked about where a Bash deny rule
+/// applies, bypass or not (or denied, where a candidate matches). Any other line the grammar does not admit is
+/// held to the deny rules by its candidates: denied when one matches, and
+/// under bypass run when none does.
 #[test]
-fn r_perm_1_a_line_gruntas_cannot_read_is_asked_about_where_a_bash_deny_applies_even_in_bypass() {
+fn r_perm_1_a_program_the_shell_computes_is_asked_about_where_a_bash_deny_applies_even_in_bypass() {
     let d = repo("opaque");
     let p = policy(&d, &[(Kind::Deny, "Bash(rm:*)")]);
-    for cmd in ["$(printf rm) -rf x", "r{m,} -rf x", "$'\\cA'; rm x", "echo 'open"] {
+    for cmd in ["$(printf rm) -rf x", "r{m,} -rf x", "$X -rf x", "`printf rm` x", "eval \"$Y\"", "sudo $X x", "if $X; then :; fi", "x=1; trap \"$y\" EXIT"] {
         for m in [PermissionMode::Default, PermissionMode::AcceptEdits, PermissionMode::BypassPermissions] {
-            assert_ne!(letter(&gate(&p, m).verdict(&bash(cmd))), 'Y', "{cmd:?} in {m:?}");
+            assert_ne!(letter(&gate(&p, m).verdict(&bash(cmd))), 'Y', "{cmd:?} in {m:?}: asked, or denied where a candidate is rm");
         }
+    }
+    for cmd in ["$'\\cA'; rm x", "echo ${x:-y} # then rm -rf x", "(rm x)", "cat <<EOF\nit's\nEOF\nrm x"] {
+        assert_eq!(letter(&gate(&p, PermissionMode::BypassPermissions).verdict(&bash(cmd))), 'N', "{cmd:?}");
+    }
+    for cmd in ["echo 'open", "ls *.rs # what's here", "for f in a b; do echo $f; done", "echo \"$(git rev-parse HEAD)\""] {
+        assert_eq!(letter(&gate(&p, PermissionMode::BypassPermissions).verdict(&bash(cmd))), 'Y', "{cmd:?}: no candidate is rm");
+        assert_eq!(letter(&gate(&p, PermissionMode::Default).verdict(&bash(cmd))), '?', "{cmd:?}");
     }
     assert_eq!(letter(&gate(&policy(&d, &[]), PermissionMode::BypassPermissions).verdict(&bash("$(printf ls)"))), 'Y', "with no Bash deny rule, bypass is bypass");
     let _ = std::fs::remove_dir_all(&d);
