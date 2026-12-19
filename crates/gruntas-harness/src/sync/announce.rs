@@ -432,7 +432,14 @@ pub fn fill(record: &mut Announcement, policy: &super::auto::Policy, capacity: p
     record.clones_on_demand = record.accepting;
     // A machine that takes work routes the person's chats, unless they
     // turned it off (Direction D16).
-    record.routes_chats = record.accepting && policy.routes_chats;
+    record.routes_chats = routes_chats(policy, on_battery);
+}
+
+/// Whether this machine routes the person's chats (Direction D16): it
+/// accepts work (`sync.accept`, and not on battery), and the person did not
+/// turn routing off. The announcement and the chat's desk both say this.
+pub fn routes_chats(policy: &super::auto::Policy, on_battery: bool) -> bool {
+    acceptance(policy.accepting, on_battery).is_none() && policy.routes_chats
 }
 
 /// What this machine offers teammates (R-CLU-10), from what its owner set

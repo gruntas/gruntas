@@ -1008,11 +1008,13 @@ impl Host for Live<'_> {
         super::assistant::chat_request(self.c, text, message, take)
     }
 
-    /// While sync is on and this machine accepts work, unless
-    /// `sync.routesChats` is false (D16); a policy that does not read is
-    /// off.
+    /// While sync is on and this machine routes chats as its announcement
+    /// says (`announce::routes_chats`: it accepts work, not on battery,
+    /// unless `sync.routesChats` is false, D16); a policy that does not
+    /// read is off.
     fn routes_chats(&self) -> bool {
-        (self.c.policy)().is_ok_and(|p| p.on && p.accepting && p.routes_chats)
+        let on_battery = self.c.announce.as_ref().is_some_and(|o| (o.on_battery)());
+        (self.c.policy)().is_ok_and(|p| p.on && super::announce::routes_chats(&p, on_battery))
     }
 
     /// The installed action (`direction::installed`): none until U11, and
