@@ -513,17 +513,21 @@ impl Gate {
         if let Some((_, r)) = p.loaded.rules.iter().find(|(k, r)| *k == Kind::Ask && rules::matches(r, call, &at, false)) {
             return Verdict::Ask { reason: format!("the rule {} in {} asks first", r.text, r.source), remember: remember(call) };
         }
-        // A command line whose program the shell computes cannot be held
-        // to a deny rule: where one applies, it is asked about — in
-        // bypassPermissions too, and refused where nobody can be asked. A
-        // line the grammar does not admit is otherwise held to them by every
-        // candidate the scanner finds in it (`rules::split`), and runs under
-        // bypassPermissions unless one matches.
+        // A command line gruntas does not read exactly — one the grammar
+        // does not admit, or whose program the shell computes or builds —
+        // cannot be held to a deny rule or the tooling guard: where either
+        // applies, it is asked about in every mode, bypassPermissions
+        // included, and refused where nobody can be asked. Where neither
+        // does, it is judged as any line no allow rule covers.
         if let Access::Bash(cmd) = &call.access
-            && p.loaded.rules.iter().any(|(k, r)| *k == Kind::Deny && r.tool == "Bash")
-            && rules::split(cmd).unknown
+            && rules::split(cmd).opaque
         {
-            return Verdict::Ask { reason: "gruntas cannot tell which program it runs (a name the shell computes, or a line it builds), so a deny rule could not hold it".into(), remember: Vec::new() };
+            if p.loaded.rules.iter().any(|(k, r)| *k == Kind::Deny && r.tool == "Bash") {
+                return Verdict::Ask { reason: "gruntas cannot read exactly which programs it runs (a comment, a substitution, a name the shell computes or a line it builds), so a deny rule could not hold it".into(), remember: Vec::new() };
+            }
+            if crate::tooling_guard::unread(cmd, true) {
+                return Verdict::Ask { reason: crate::tooling_guard::UNREAD.into(), remember: Vec::new() };
+            }
         }
         if bypass {
             return Verdict::Allow(Opens { outside: true, fences: true });

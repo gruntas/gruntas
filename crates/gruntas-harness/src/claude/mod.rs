@@ -1155,7 +1155,7 @@ impl Answers {
                 };
                 success(json!({"mcp_response": bridge::handle(req.get("message").unwrap_or(&Value::Null), &env).await}))
             }
-            "hook_callback" if req.get("callback_id").and_then(Value::as_str) == Some(PASTE_GUARD) => success(crate::paste_guard::pre_tool_use(req.get("input").unwrap_or(&Value::Null))),
+            "hook_callback" if req.get("callback_id").and_then(Value::as_str) == Some(PASTE_GUARD) => success(crate::paste_guard::pre_tool_use(req.get("input").unwrap_or(&Value::Null), true)),
             // No fence on this turn's answers with the guard registered (a
             // process started for one): every call is refused, never let by.
             "hook_callback" if req.get("callback_id").and_then(Value::as_str) == Some(FENCE_GUARD) => success(match &self.fence {
