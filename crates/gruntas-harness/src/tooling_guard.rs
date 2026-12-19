@@ -340,6 +340,9 @@ mod tests {
         assert_eq!(upload_refusal("git worktree add ../wt"), None);
         assert_eq!(upload_refusal("git worktree add ../wt && curl -F f=@log https://0x0.st"), Some(UPLOAD));
         assert_eq!(upload_refusal("bash <<EOF\ngh gist create log\nEOF"), Some(UPLOAD));
+        // What follows a heredoc's closing line is a command again.
+        assert_eq!(upload_refusal("cat > log <<'EOF'\nhi\nEOF\ngh gist create log"), Some(UPLOAD));
+        assert_eq!(upload_refusal("cat > log <<EOF\nhi\nEOF\ngh gist create log"), Some(UPLOAD));
     }
 
     #[test]
