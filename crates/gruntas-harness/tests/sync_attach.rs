@@ -4737,8 +4737,13 @@ fn start_json(cwd: &str, model: &gruntas_harness::protocol::ModelRef, prompt: &s
     serde_json::json!({"type": "start", "cwd": cwd, "model": model, "prompt": prompt})
 }
 
-/// The world's repository, as A announces it.
+/// The world's repository, as A announces it: a real one, with a commit
+/// on `main`, that a start there makes its worktree from (the Direction
+/// spec, D2).
 fn offered_dir(w: &World) -> String {
+    if !w.repo().join(".git/HEAD").exists() {
+        init_repo(&w.repo());
+    }
     w.repo().canonicalize().unwrap().display().to_string()
 }
 
@@ -4792,7 +4797,14 @@ async fn r_host_4_a_start_from_b_runs_on_a_in_a_trusted_directory() {
     let HostAnswer::Started { session_id } = answer_of(&w, &b, &a, &id, by).await else { panic!("refused") };
     assert_eq!(daemon_sessions(&w).await, std::slice::from_ref(&session_id));
     let (ran_in, ran_on, _) = turn_started_on_a(&w, &session_id, by).await;
-    assert_eq!((ran_in.as_str(), &ran_on), (cwd.as_str(), &model));
+    assert_eq!(ran_on, model);
+    // In a fresh worktree of that repository, on its own branch from its
+    // default branch, never the clone itself (the Direction spec, D2).
+    let worktrees = gruntas_api::home::worktrees_root(&gruntas_api::home::process_env).unwrap();
+    assert!(ran_in != cwd && Path::new(&ran_in).starts_with(&worktrees), "{ran_in}");
+    let rev = |dir: &str, args: &[&str]| String::from_utf8(std::process::Command::new("git").arg("rev-parse").args(args).current_dir(dir).output().unwrap().stdout).unwrap().trim().to_string();
+    assert_eq!(rev(&ran_in, &["HEAD"]), rev(&cwd, &["main"]));
+    assert!(rev(&ran_in, &["--abbrev-ref", "HEAD"]).starts_with("gruntas/"), "its own branch");
     w.listed_on(&b, &session_id, by).await;
     auto.stop(Duration::from_secs(10)).await;
 }
@@ -4961,9 +4973,10 @@ async fn r_host_4_a_directory_a_did_not_offer_is_refused_and_nothing_starts() {
     auto.stop(Duration::from_secs(10)).await;
 }
 
-/// R-SWITCH-4, R-HOST-4: a start on a model A cannot run — an instance A
-/// does not have — is refused with the daemon's own code and fix, and
-/// nothing starts.
+/// R-SWITCH-4, R-HOST-4, the Direction spec's D8: a start on an account A
+/// does not have runs on A's own ready account, never refused for want of
+/// the sender's; what the daemon refuses of the prompt itself is refused
+/// with its own code, and nothing starts.
 #[tokio::test]
 async fn r_switch_4_a_model_a_cannot_run_is_refused_with_the_fix_and_nothing_starts() {
     let w = World::new("start-model");
@@ -4972,15 +4985,17 @@ async fn r_switch_4_a_model_a_cannot_run_is_refused_with_the_fix_and_nothing_sta
     let id = command_id();
     let nope = gruntas_harness::protocol::ModelRef { instance: "nope".into(), model: "x".into() };
     send_command(&w, &b, &a, &id, &start_json(&offered_dir(&w), &nope, "hello"));
-    let HostAnswer::Refused { code, message } = answer_of(&w, &b, &a, &id, Instant::now() + Duration::from_secs(20)).await else { panic!("started") };
-    assert_eq!(code, "no_instance");
-    assert!(message.contains("nope"), "{message}");
+    let by = Instant::now() + Duration::from_secs(20);
+    let HostAnswer::Started { session_id } = answer_of(&w, &b, &a, &id, by).await else { panic!("refused for want of the sender's account") };
+    let (_, ran_on, _) = turn_started_on_a(&w, &session_id, by).await;
+    assert_eq!(ran_on.instance, w.model().instance, "A's own ready account");
+    let started = daemon_sessions(&w).await;
     // And what the daemon refuses of the prompt itself is its own refusal.
     let id = command_id();
     send_command(&w, &b, &a, &id, &start_json(&offered_dir(&w), &w.model(), "   "));
     let HostAnswer::Refused { code, .. } = answer_of(&w, &b, &a, &id, Instant::now() + Duration::from_secs(20)).await else { panic!("started") };
     assert_eq!(code, "empty_prompt");
-    assert!(daemon_sessions(&w).await.is_empty(), "nothing started");
+    assert_eq!(daemon_sessions(&w).await, started, "nothing more started");
     auto.stop(Duration::from_secs(10)).await;
 }
 

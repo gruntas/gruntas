@@ -312,7 +312,7 @@ impl Engine for DaemonEngine {
         let clone = (self.m.clone_of)(&plan.project)?;
         let model = account_here(&(self.m.instances)(), plan.harness, now_ms())?;
         let mode = self.mode(&clone)?;
-        let (wt, live) = crate::worktree::create_from_default(&clone, &self.m.worktrees, &plan.held_as).map_err(|e| host_refusal("worktree_failed", &format!("No worktree for {}: {e:?}", plan.project)))?;
+        let (wt, live) = crate::worktree::create_from_default(&clone, &self.m.worktrees, &plan.held_as).map_err(|e| host_refusal("worktree_failed", &format!("No worktree for {}: {e}", plan.project)))?;
         (self.m.trust)(&wt.path);
         let started = run_turn(self.m.socket.clone(), wt.path.clone(), self.m.version.clone(), Some(model.clone()), first_prompt(&plan.sentence, model, mode, None), events.clone());
         let session = match started {

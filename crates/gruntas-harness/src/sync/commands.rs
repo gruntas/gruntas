@@ -874,7 +874,7 @@ fn run(me: &Arc<Commands>, c: &Config, host: &str, id: &str, from: &DeviceId, se
     let Some(worktrees) = gruntas_api::home::worktrees_root(&gruntas_api::home::process_env) else { return tell(HostAnswer::refused("host_failed", format!("{host} found no home directory to make worktrees under"))) };
     let (wt, live) = match crate::worktree::create_from_default(Path::new(&cwd), &worktrees, &gruntas_store::new_id()) {
         Ok(w) => w,
-        Err(e) => return tell(HostAnswer::refused("worktree_failed", format!("{host} could not make a worktree of {cwd}: {e:?}"))),
+        Err(e) => return tell(HostAnswer::refused("worktree_failed", format!("{host} could not make a worktree of {cwd}: {e}"))),
     };
     // The worktree is the trusted repository's, which a backend may run in.
     let _ = o.trusted.trust(&crate::trust::root(&wt.path));
