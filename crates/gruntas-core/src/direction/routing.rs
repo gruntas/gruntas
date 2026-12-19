@@ -11,26 +11,30 @@
 //!    ("", "it"); `message` sends to the session `to` names; `new` is
 //!    always new work (rules 3, 5 and 7 pick its project; never the focus,
 //!    never rule 6).
-//! 1. A **reply** to a session still held goes to it.
+//! 1. A **reply** to a session still held goes to it. A reply to one no
+//!    longer held asks `Where?`: never the focus, nor any other rule.
 //! 2. A **verb with a session's title words** (stop, message, tell, ask,
 //!    continue): "stop the checkout one", "tell the pairing task to …".
 //!    The name runs from after the verb to the first `to`, `that`,
-//!    `whether`, `if`, `about` or `with`, or a `,` `:` `;`. One fit acts;
-//!    two or more ask a pick-one; only session words ("stop the agent")
-//!    ask; a pronoun or nothing ("stop it") is the focus. Words that fit
-//!    none: a stop asks which; another verb goes on to rule 3 when the
-//!    sentence names a project ("ask codex to … in gruntas"), else asks.
-//!    `stop everything` / `stop all` stops all.
+//!    `whether`, `if`, `about` or `with` ("tell it to …" too), or a `,`
+//!    `:` `;`. One fit acts; two or more ask a pick-one; only session
+//!    words ("stop the agent") ask; a pronoun or nothing ("stop it") is
+//!    the focus. Words that fit none: a stop asks which; another verb goes
+//!    on to rule 3 when the sentence names a project ("ask codex to … in
+//!    gruntas"), else asks. `stop everything` / `stop all` stops all.
+//!    **Words that single out no session always ask**, even with one
+//!    session held: only a match acts.
 //!
 //!    From a chat, a sentence that is no request for work (thanks, a
 //!    greeting, a question: "what's on today?") is [`Routed::Unplaced`]
-//!    here, before any rule could start or message something with it.
+//!    here, before any rule could start or message something with it. With
+//!    a project named, only a question is.
 //! 3. A **named project** (`Request::project`, a `project` answer, or
 //!    `in`/`on`/`for` *name* or *name* `repo` in the sentence) picks it,
 //!    and beats the focus. Two named ask `Where?` between them.
 //! 4. The **focus** takes it: the session started, named or acted on last
 //!    at this entrance (and origin), within [`FOCUS_MS`]. Never a failed
-//!    or stopped one.
+//!    or stopped one, and never for another machine's request.
 //! 5. At the terminal, the **folder** picks the project: only a folder
 //!    inside one of a project's trusted clones on this machine, with no
 //!    `..` in it.
@@ -80,13 +84,18 @@ const OPENERS: [&str; 13] = [
     "just",
 ];
 
-/// Words that open a chat sentence that is no request for work: thanks,
-/// acknowledgements, and questions (the assistant's, D5).
-const NOT_WORK: [&str; 37] = [
-    "thanks", "thank", "thx", "ty", "cheers", "ok", "okay", "cool", "great", "nice", "perfect",
-    "awesome", "good", "gm", "lol", "yes", "no", "yep", "nope", "sure", "bye", "what", "what's",
-    "whats", "how", "how's", "hows", "why", "when", "where", "who", "which", "is", "are", "was",
-    "were", "did",
+/// Words that open a chat sentence that is no request for work: thanks
+/// and acknowledgements (the assistant's, D5). `ok` and `okay` are
+/// openers (`OPENERS`): "ok" alone is still no work.
+const NOT_WORK: [&str; 19] = [
+    "thanks", "thank", "thx", "ty", "cheers", "cool", "great", "nice", "perfect", "awesome",
+    "good", "gm", "lol", "yes", "no", "yep", "nope", "sure", "bye",
+];
+
+/// Words that open a question: the assistant's, even with a project named.
+const QUESTIONS: [&str; 16] = [
+    "what", "what's", "whats", "how", "how's", "hows", "why", "when", "where", "who", "which",
+    "is", "are", "was", "were", "did",
 ];
 
 /// A project the person has: its name, and where its trusted clones are
@@ -177,12 +186,12 @@ impl Routing {
             Some(Intent::Stop) => {
                 return self
                     .by_words(req, &cx, &req.sentence, Act::Stop)
-                    .unwrap_or_else(|| self.pick(req, cx.pool.clone(), Act::Stop));
+                    .unwrap_or_else(|| self.ask(req, cx.pool.clone(), Act::Stop));
             }
             Some(Intent::Message { to }) => {
                 return self
                     .by_words(req, &cx, to, Act::Message)
-                    .unwrap_or_else(|| self.pick(req, cx.pool.clone(), Act::Message));
+                    .unwrap_or_else(|| self.ask(req, cx.pool.clone(), Act::Message));
             }
             Some(Intent::New) => return self.new_work(req, &cx, false),
             _ => {}
@@ -209,11 +218,17 @@ impl Routing {
             _ => {}
         }
 
-        // Rule 1: a reply.
-        if let Some(ReplyTo::Session { session }) = &req.reply_to
-            && let Some(h) = cx.pool.iter().find(|h| &h.session == session)
-        {
-            return continued(&h.session, Act::Message);
+        // Rule 1: a reply. To work no longer held (stopped, gone), it is
+        // never the focus's nor another rule's guess: Where?, and with the
+        // answer, rules 3 and 6 in that project.
+        if let Some(ReplyTo::Session { session }) = &req.reply_to {
+            if let Some(h) = cx.pool.iter().find(|h| &h.session == session) {
+                return continued(&h.session, Act::Message);
+            }
+            return match req.answer(AskKind::Project) {
+                Some(_) => self.new_work(req, &cx, true),
+                None => self.where_(&cx, cx.projects.clone(), None),
+            };
         }
 
         // Rule 2: a verb with a session's title words.
@@ -234,14 +249,17 @@ impl Routing {
                     && req.answer(AskKind::Project).is_none()
                     && named_projects(&req.sentence, &cx.projects).is_empty())
             {
-                return self.pick(req, cx.pool.clone(), act);
+                return self.ask(req, cx.pool.clone(), act);
             }
         }
 
         if req.entrance.or_narrowest() == Entrance::Chat
             && req.answers.is_empty()
             && req.project.is_none()
-            && !is_work(&req.sentence)
+            && !is_work(
+                &req.sentence,
+                !named_projects(&req.sentence, &cx.projects).is_empty(),
+            )
         {
             return Routed::Unplaced;
         }
@@ -253,7 +271,13 @@ impl Routing {
     fn new_work(&self, req: &Request, cx: &Cx, routed: bool) -> Routed {
         // An undone start asks, even when its session is no longer held
         // and so its project unknown.
-        let undo = matches!(req.not, Some(Not { undo: Undo::Start, .. }));
+        let undo = matches!(
+            req.not,
+            Some(Not {
+                undo: Undo::Start,
+                ..
+            })
+        );
         let only = cx.projects.len() == 1;
         let fits = |p: &str| !undo || only || cx.wrong.as_deref() != Some(p);
         if let Some(answer) = req.answer(AskKind::Project) {
@@ -320,11 +344,11 @@ impl Routing {
                 Some(choice::REPLY) => {
                     return match waiting {
                         Some(w) => continued(&w.session, Act::Message),
-                        None => self.pick(req, here, Act::Message),
+                        None => self.ask(req, here, Act::Message),
                     };
                 }
                 _ if req.answer(AskKind::Session).is_some() => {
-                    return self.pick(req, here, Act::Message);
+                    return self.ask(req, here, Act::Message);
                 }
                 _ => {
                     if let Some(w) = waiting {
@@ -384,16 +408,31 @@ impl Routing {
             Match::Some(m) => self.pick(req, m, act),
             Match::Pronoun => match self.focused(req, cx) {
                 Some(f) if req.not.is_none() => continued(&f.session, act),
-                _ => self.pick(req, cx.pool.clone(), act),
+                _ => self.ask(req, cx.pool.clone(), act),
             },
-            Match::Vague => self.pick(req, cx.pool.clone(), act),
+            Match::Vague => self.ask(req, cx.pool.clone(), act),
             Match::None => return None,
         })
     }
 
-    /// One of `among`: the one, or the one a `session` answer names among
-    /// them now; else a pick-one. An undo always asks.
-    fn pick(&self, req: &Request, among: Vec<HeldSession>, act: Act) -> Routed {
+    /// One of `matches`, the sessions the person's words named: the one,
+    /// or the one a `session` answer names among them now; else a
+    /// pick-one. An undo always asks.
+    fn pick(&self, req: &Request, matches: Vec<HeldSession>, act: Act) -> Routed {
+        if req.answer(AskKind::Session).is_some() {
+            return self.ask(req, matches, act);
+        }
+        match matches.as_slice() {
+            [one] if req.not.is_none() => continued(&one.session, act),
+            [_, _, ..] => Routed::Ask(self.pick_one(&matches, "Which one?")),
+            _ => Routed::Ask(self.pick_one(&matches, "Which session?")),
+        }
+    }
+
+    /// Which of `among`, when no words single one out (D7: "words that
+    /// leave nothing ask"): always a pick-one, even of one session, unless
+    /// a `session` answer names one among them now.
+    fn ask(&self, req: &Request, among: Vec<HeldSession>, act: Act) -> Routed {
         if let Some(answer) = req.answer(AskKind::Session) {
             return match self.matching(answer, &among) {
                 Match::Some(m) if m.len() == 1 => continued(&m[0].session, act),
@@ -401,11 +440,7 @@ impl Routing {
                 _ => Routed::Ask(self.pick_one(&among, "Which session?")),
             };
         }
-        match among.as_slice() {
-            [one] if req.not.is_none() => continued(&one.session, act),
-            [_, _, ..] => Routed::Ask(self.pick_one(&among, "Which one?")),
-            _ => Routed::Ask(self.pick_one(&among, "Which session?")),
-        }
+        Routed::Ask(self.pick_one(&among, "Which session?"))
     }
 
     fn pick_one(&self, among: &[HeldSession], question: &str) -> Asked {
@@ -479,8 +514,13 @@ impl Routing {
     }
 
     /// The focus of `req`'s entrance and origin, while it lasts and its
-    /// session is held, not failed and not excluded.
+    /// session is held, not failed and not excluded. Another machine's
+    /// request has none here: it never reads this machine's focus, as it
+    /// never writes it.
     fn focused(&self, req: &Request, cx: &Cx) -> Option<HeldSession> {
+        if req.remote {
+            return None;
+        }
         let (session, at) = self.focus.lock().unwrap().get(&focus_key(req)).cloned()?;
         if (self.now)() - at > FOCUS_MS {
             return None;
@@ -624,10 +664,11 @@ fn vocabulary(h: &HeldSession) -> Vec<String> {
 }
 
 /// A word as rule 2 and the project phrase read it: lower case, without
-/// the punctuation at its edges.
+/// the punctuation at its edges, a phone's curly apostrophe (`’`) as `'`.
 fn norm(token: &str) -> String {
     token
         .trim_matches(|c: char| !c.is_alphanumeric())
+        .replace('\u{2019}', "'")
         .to_lowercase()
 }
 
@@ -643,10 +684,12 @@ fn verb_phrase(sentence: &str) -> Option<(String, String)> {
     }
     let mut name: Vec<&str> = Vec::new();
     for t in &tokens[at + 1..] {
-        let named_something = !content_words(&name.join(" ")).is_empty();
-        if named_something && NAME_ENDS.contains(&norm(t).as_str()) {
+        // "tell it to …" ends at `to` too: any name so far, a pronoun
+        // included, ends at a NAME_ENDS word.
+        if !name.is_empty() && NAME_ENDS.contains(&norm(t).as_str()) {
             break;
         }
+        let named_something = !content_words(&name.join(" ")).is_empty();
         name.push(t);
         if named_something && t.ends_with([',', ':', ';']) {
             break;
@@ -665,8 +708,10 @@ fn names_all(phrase: &str) -> bool {
 }
 
 /// Whether a chat's sentence asks for work: not thanks, a greeting alone,
-/// or a question.
-fn is_work(sentence: &str) -> bool {
+/// or a question. With a project `named`, only a question is not work
+/// ("no, use cents in shop" is rule 3's; "what's failing in shop?" the
+/// assistant's).
+fn is_work(sentence: &str, named: bool) -> bool {
     let tokens: Vec<String> = sentence
         .split_whitespace()
         .map(norm)
@@ -674,11 +719,13 @@ fn is_work(sentence: &str) -> bool {
         .collect();
     let skip = [
         "please", "pls", "hey", "hi", "hello", "can", "could", "would", "will", "you", "just",
+        "ok", "okay",
     ];
     let first = tokens.iter().find(|t| !skip.contains(&t.as_str()));
     match first {
         None => false,
-        Some(t) => !NOT_WORK.contains(&t.as_str()),
+        Some(t) if named => !QUESTIONS.contains(&t.as_str()),
+        Some(t) => !NOT_WORK.contains(&t.as_str()) && !QUESTIONS.contains(&t.as_str()),
     }
 }
 
@@ -819,6 +866,11 @@ mod tests {
             vp("continue with the login one"),
             Some(("continue".into(), "with the login one".into()))
         );
+        assert_eq!(vp("tell it to rebase"), Some(("tell".into(), "it".into())));
+        assert_eq!(
+            vp("ask it whether it retried"),
+            Some(("ask".into(), "it".into()))
+        );
         assert_eq!(vp("fix it"), None);
         assert!(
             names_all("everything")
@@ -885,16 +937,26 @@ mod tests {
             "how's the checkout one going?",
             "hi",
             "ok",
+            "what\u{2019}s on today?",
+            "how\u{2019}s it going?",
         ] {
-            assert!(!is_work(s), "{s}");
+            assert!(!is_work(s, false), "{s}");
         }
         for s in [
             "fix it",
             "can you fix the login test?",
             "hey, bump serde",
             "add a health check",
+            "ok, fix the login test",
+            "okay bump serde",
         ] {
-            assert!(is_work(s), "{s}");
+            assert!(is_work(s, false), "{s}");
         }
+        // A named project makes an acknowledgement's sentence work, never
+        // a question.
+        assert!(is_work("no, use cents in shop", true));
+        assert!(is_work("ok, fix the login test in gruntas", true));
+        assert!(!is_work("what's failing in shop?", true));
+        assert!(!is_work("how\u{2019}s it going in shop?", true));
     }
 }

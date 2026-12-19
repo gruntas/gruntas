@@ -471,6 +471,20 @@ fn a_chat_sentence_the_rules_leave_unplaced_says_so() {
             }))),
         Routed::Unplaced
     );
+    // A named project is rule 3's, unless the sentence is a question.
+    for s in ["no, use cents in shop", "ok, fix the login test in gruntas"] {
+        assert!(
+            matches!(
+                r.route(&req(s, Entrance::Chat)),
+                Routed::Route(Route::Start { .. })
+            ),
+            "{s}"
+        );
+    }
+    assert_eq!(
+        r.route(&req("what's failing in shop?", Entrance::Chat)),
+        Routed::Unplaced
+    );
     for e in [Entrance::Terminal, Entrance::Mcp, Entrance::Assistant] {
         assert_eq!(
             asks(&r.route(&req("what's on today?", e))),
@@ -533,7 +547,12 @@ fn a_verb_with_title_words_beats_a_named_project_and_the_focus() {
 #[test]
 fn an_undone_start_asks_even_when_its_session_is_gone() {
     let (r, _) = router();
-    let gone = with("fix the cart badge in shop", Entrance::Chat, |q| q.not = Some(Not { session: id(99), undo: Undo::Start }));
+    let gone = with("fix the cart badge in shop", Entrance::Chat, |q| {
+        q.not = Some(Not {
+            session: id(99),
+            undo: Undo::Start,
+        })
+    });
     assert_eq!(asks(&r.route(&gone)), Some(AskKind::Project));
 }
 
@@ -618,6 +637,168 @@ fn another_machines_request_is_never_this_ones_focus() {
         asks(&r.route(&req("also add a readiness probe", Entrance::Terminal))),
         Some(AskKind::Project)
     );
+    // Nor is it read: this machine's own focus never takes another
+    // machine's request, at the terminal or a forwarded chat.
+    focus(&r, 3, Entrance::Terminal, None);
+    let tg = Some(Origin::Chat {
+        chat: "telegram".into(),
+        message: 1,
+    });
+    focus(&r, 13, Entrance::Chat, tg.clone());
+    assert_eq!(
+        asks(&r.route(&with(
+            "also add a readiness probe",
+            Entrance::Terminal,
+            |q| q.remote = true
+        ))),
+        Some(AskKind::Project)
+    );
+    assert_eq!(
+        asks(&r.route(&with("stop it", Entrance::Terminal, |q| q.remote = true))),
+        Some(AskKind::Session)
+    );
+    assert_eq!(
+        asks(
+            &r.route(&with("also add a readiness probe", Entrance::Chat, |q| {
+                q.remote = true;
+                q.origin = tg.clone();
+            }))
+        ),
+        Some(AskKind::Project)
+    );
+    // This machine's own still is.
+    assert_eq!(
+        r.route(&req("also add a readiness probe", Entrance::Terminal)),
+        cont(3, Act::Message)
+    );
+}
+
+#[test]
+fn a_reply_to_work_no_longer_held_asks_never_the_focus() {
+    let (r, _) = router();
+    focus(&r, 3, Entrance::Chat, None);
+    let stopped = |s: &str| {
+        with(s, Entrance::Chat, |q| {
+            q.reply_to = Some(ReplyTo::Session { session: id(8) })
+        })
+    };
+    assert_eq!(
+        asks(&r.route(&stopped("also rotate the signing key"))),
+        Some(AskKind::Project)
+    );
+    assert_eq!(
+        asks(&r.route(&stopped("also rotate the signing key in cloud"))),
+        Some(AskKind::Project),
+        "nor rule 3's new work"
+    );
+    // Answered: new work in that project.
+    let mut answered = stopped("also rotate the signing key");
+    answered.answers = vec![Answer {
+        kind: AskKind::Project,
+        choice: "keys".into(),
+    }];
+    assert_eq!(
+        r.route(&answered),
+        start("keys", "Also rotate the signing key")
+    );
+}
+
+#[test]
+fn tell_it_to_goes_to_the_focus_and_without_one_asks() {
+    let (r, _) = router();
+    assert_eq!(
+        asks(&r.route(&req("tell it to rebase", Entrance::Terminal))),
+        Some(AskKind::Session)
+    );
+    focus(&r, 3, Entrance::Terminal, None);
+    assert_eq!(
+        r.route(&req("tell it to rebase", Entrance::Terminal)),
+        cont(3, Act::Message)
+    );
+    assert_eq!(
+        r.route(&req("ask it whether the probe passed", Entrance::Terminal)),
+        cont(3, Act::Message)
+    );
+}
+
+/// A router over one session: a new user's board.
+fn one_session_router() -> Routing {
+    let only = board().into_iter().find(|h| h.session == id(3)).unwrap();
+    let stopped = board().into_iter().find(|h| h.session == id(8)).unwrap();
+    Routing::new(Arc::new(FakeHeld::with(vec![only, stopped])), projects).with_clock(|| NOW)
+}
+
+#[test]
+fn with_one_session_held_words_that_name_nothing_still_ask() {
+    let r = one_session_router();
+    for (sentence, entrance) in [
+        ("stop the agent", Entrance::Terminal),
+        ("stop the deploy one", Entrance::Chat),
+        ("tell the deploy one to wait", Entrance::Chat),
+        ("tell it to rebase", Entrance::Terminal),
+        ("stop it", Entrance::Terminal),
+    ] {
+        let Routed::Ask(a) = r.route(&req(sentence, entrance)) else {
+            panic!("{sentence}: asks")
+        };
+        assert_eq!(a.kind, AskKind::Session, "{sentence}");
+        assert_eq!(a.choices.len(), 1, "{sentence}: the one there is");
+    }
+    // `sessions stop` with no focus, and a message to a stopped session.
+    assert_eq!(
+        asks(&r.route(&with("", Entrance::Terminal, |q| q.intent = Some(Intent::Stop)))),
+        Some(AskKind::Session)
+    );
+    assert_eq!(
+        asks(&r.route(&with("wait", Entrance::Terminal, |q| q.intent =
+            Some(Intent::Message { to: id(8) })))),
+        Some(AskKind::Session)
+    );
+    // Its words, its id, or the answer to the question act.
+    assert_eq!(
+        r.route(&req("stop the health check one", Entrance::Chat)),
+        cont(3, Act::Stop)
+    );
+    assert_eq!(
+        r.route(&with("", Entrance::Terminal, |q| {
+            q.intent = Some(Intent::Stop);
+            q.answers = vec![Answer {
+                kind: AskKind::Session,
+                choice: id(3),
+            }];
+        })),
+        cont(3, Act::Stop)
+    );
+}
+
+#[test]
+fn reply_answered_with_the_waiting_session_gone_asks() {
+    // The onboarding guide was docs' waiting work; by the time [Reply] is
+    // answered it is gone, and docs holds one other session: ask, never it.
+    let q = with("add a status badge on the docs repo", Entrance::Chat, |q| {
+        q.answers = vec![Answer {
+            kind: AskKind::NewOrReply,
+            choice: choice::REPLY.into(),
+        }]
+    });
+    let gone = Routing::new(
+        Arc::new(FakeHeld::with(
+            board()
+                .into_iter()
+                .filter(|h| h.session != id(7))
+                .chain(std::iter::once(HeldSession {
+                    session: id(16),
+                    title: "Fix typos".into(),
+                    project: "docs".into(),
+                    state: SessionState::Running,
+                    ..board()[0].clone()
+                }))
+                .collect(),
+        )),
+        projects,
+    )
+    .with_clock(|| NOW);
+    assert_eq!(asks(&gone.route(&q)), Some(AskKind::Session));
 }
 
 // ---- Naming (D7) ----
@@ -954,6 +1135,49 @@ fn thirty_sentences_route_with_0_wrong_acts() {
             Mcp,
             None,
             Box::new(none),
+            Want::Asks(AskKind::Project),
+        ),
+        (
+            "what\u{2019}s on today?",
+            Chat,
+            None,
+            Box::new(|q| q.origin = tg(9)),
+            Want::Unplaced,
+        ),
+        (
+            "how\u{2019}s it going?",
+            Chat,
+            Some(3),
+            Box::new(|q| q.origin = tg(9)),
+            Want::Unplaced,
+        ),
+        // A reply to stopped work, "tell it to …", another machine's.
+        (
+            "also rotate the signing key",
+            Chat,
+            Some(3),
+            Box::new(|q| q.reply_to = Some(ReplyTo::Session { session: id(8) })),
+            Want::Asks(AskKind::Project),
+        ),
+        (
+            "tell it to rebase",
+            Terminal,
+            Some(3),
+            Box::new(none),
+            Want::Act(cont(3, Act::Message)),
+        ),
+        (
+            "tell it to rebase",
+            Terminal,
+            None,
+            Box::new(none),
+            Want::Asks(AskKind::Session),
+        ),
+        (
+            "also add a readiness probe",
+            Terminal,
+            Some(3),
+            Box::new(|q| q.remote = true),
             Want::Asks(AskKind::Project),
         ),
         // Commands and undo.
