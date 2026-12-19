@@ -98,12 +98,6 @@ fn real_outcomes(_held: &dyn HeldSessions) -> (Box<dyn Outcomes>, Said) {
     todo!("U09: outcomes")
 }
 
-/// U10's PR opener, over a fake `gh` that is signed in or not: the opener,
-/// and the PR titles the fake `gh` was asked to open.
-fn real_pr_opener(_gh_signed_in: bool) -> (Box<dyn PrOpener>, Arc<Mutex<Vec<String>>>) {
-    todo!("U10: PR opening")
-}
-
 /// U04's gate: what it does with one call, given the daemon's check.
 fn real_gate_runs(_check: &dyn PermissionCheck, _session: &str, _call: &CallAsk) -> bool {
     todo!("U04: the pi gate")
@@ -756,26 +750,7 @@ fn u09_an_outcome_goes_back_where_the_work_was_asked() {
 }
 
 // ---- U10: the PR ----
-
-#[test]
-#[ignore = "U10 un-pends: PR opening"]
-fn u10_a_done_session_with_changes_opens_a_pr_titled_by_d7() {
-    let h = fake::held_session();
-    let ended = SessionEnded { session: SESSION.into(), branch: h.branch.clone(), changed: true, end: End::Done };
-    let (opener, titles) = real_pr_opener(true);
-    assert!(matches!(opener.open(&ended, &h), Pr::Opened { url } if url.starts_with("https://")));
-    assert_eq!(*titles.lock().unwrap(), std::slice::from_ref(&h.title), "D15: titled with the session's title");
-    // A reply to Done continued it (D14): the same PR, never a second.
-    let first = opener.open(&ended, &h);
-    assert_eq!(opener.open(&ended, &h), first);
-    assert_eq!(titles.lock().unwrap().len(), 1, "one PR per branch");
-    let (opener, titles) = real_pr_opener(false);
-    match opener.open(&ended, &h) {
-        Pr::NoSignIn { branch, command } => {
-            assert_eq!(branch, h.branch);
-            assert!(command.starts_with("gh pr create") && command.contains("'Fix the login test'"), "the one command, quoted: {command}");
-        }
-        other => panic!("no sign-in says so: {other:?}"),
-    }
-    assert!(titles.lock().unwrap().is_empty());
-}
+//
+// Moved beside its code, over a real git and a fake `gh`:
+// crates/gruntas-harness/src/pr/tests.rs
+// (`u10_a_done_session_with_changes_opens_a_pr_titled_by_d7`).

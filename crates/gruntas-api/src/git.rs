@@ -245,6 +245,13 @@ fn link(_to: &Path, _at: &Path) -> std::io::Result<()> {
     Err(std::io::Error::other("a sealed repository is made only on unix"))
 }
 
+/// An empty directory of gruntas's that is no repository, for a program
+/// that would otherwise find one from where it runs (`gh`): the one hooks
+/// are looked for in, judged again on every call.
+pub fn outside() -> std::io::Result<PathBuf> {
+    no_hooks()
+}
+
 /// A fallback made by this process, for when the home's will not do.
 static FRESH: Mutex<Option<PathBuf>> = Mutex::new(None);
 
