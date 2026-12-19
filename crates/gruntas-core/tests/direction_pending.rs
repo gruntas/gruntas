@@ -9,7 +9,7 @@
 //! crates/gruntas/tests/direction_acceptance.rs.
 
 use gruntas_core::direction::failure::{self, Failure};
-use gruntas_core::direction::fake::{self, FakeCheck, FakeHeld, FakeHold, FakePolicy, FakePrOpener, FakeRouter, OTHER, SESSION};
+use gruntas_core::direction::fake::{self, FakeCheck, FakeHeld, FakeHold, FakePolicy, FakeRouter, OTHER, SESSION};
 use gruntas_core::direction::hooks::*;
 use gruntas_core::direction::pi_gate::{self, CallAsk, GateAnswer, GateMessage, PermissionCheck, Verdict};
 use gruntas_core::direction::{choice, words, Act, Answer, AskKind, Decision, Entrance, Harness, Intent, Not, Origin, ReplyTo, Request, SessionState, Undo};

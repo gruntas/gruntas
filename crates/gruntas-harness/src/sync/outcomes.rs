@@ -34,14 +34,16 @@ use gruntas_client::direction::{End, HeldSession, HeldSessions, Origin, Outcome,
 use gruntas_client::protocol::{Origin as From, OriginKind};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 /// The outcomes waiting for this machine's `gruntas status`.
 pub const FILE: &str = "outcomes.json";
 /// The most kept; past it the oldest go.
 const MOST: usize = 50;
 
-static LOCK: Mutex<()> = Mutex::new(());
+/// Held while `FILE` is read and written: the daemon keeps outcomes, and
+/// `gruntas status` marks them seen.
+const LOCK: &str = "outcomes.lock";
 
 /// What an outcome says, for `held`; none when nothing is said (a stop).
 pub fn said(held: &HeldSession, outcome: &Outcome) -> Option<String> {
@@ -146,7 +148,7 @@ fn read(dir: &Path) -> Kept {
 
 /// `text` kept for `gruntas status`.
 pub fn keep(dir: &Path, text: &str) -> std::io::Result<()> {
-    let _held = LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let _held = super::questions::locked(dir, LOCK)?;
     let mut k = read(dir);
     k.unseen.push(text.to_string());
     let over = k.unseen.len().saturating_sub(MOST);
@@ -164,7 +166,7 @@ pub fn seen(dir: &Path, shown: &[String]) {
     if shown.is_empty() {
         return;
     }
-    let _held = LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let Ok(_held) = super::questions::locked(dir, LOCK) else { return };
     let mut k = read(dir);
     k.unseen.retain(|l| !shown.contains(l));
     if let Ok(b) = serde_json::to_vec(&k) {
@@ -175,6 +177,7 @@ pub fn seen(dir: &Path, shown: &[String]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
     use gruntas_client::chat::{ChatInput, ChatUpdate};
     use gruntas_client::direction::fake::{self, FakeHeld, FakeOutcomes, FakePrOpener, SESSION};
     use gruntas_client::direction::{Entrance, SessionEnded};
@@ -272,7 +275,7 @@ mod tests {
         assert_eq!(waiting[0]["send"]["item"]["session"], SESSION);
         assert!(waiting[0]["send"]["text"].as_str().unwrap().contains("pull/7"));
         // The MCP caller: one line in its inbox.
-        let inbox = std::fs::read_to_string(super::super::god::inbox::path(&dir, &CALLER.to_string())).unwrap();
+        let inbox = std::fs::read_to_string(super::super::god::inbox::path(&dir, CALLER)).unwrap();
         assert_eq!(inbox.lines().count(), 1);
         assert!(inbox.contains("is done: https://github.com/acme/shop/pull/7"), "{inbox}");
         // Needs you reaches the caller's inbox too; the chat and the
@@ -280,7 +283,7 @@ mod tests {
         for held in [&chat, &caller, &terminal] {
             needs_you(&dir, held, "Merge it?").unwrap();
         }
-        let inbox = std::fs::read_to_string(super::super::god::inbox::path(&dir, &CALLER.to_string())).unwrap();
+        let inbox = std::fs::read_to_string(super::super::god::inbox::path(&dir, CALLER)).unwrap();
         assert_eq!(inbox.lines().count(), 2, "{inbox}");
         assert!(inbox.contains("needs you: Merge it?"), "{inbox}");
         // The terminal: once on `status`.

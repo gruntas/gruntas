@@ -42,7 +42,7 @@ use gruntas_client::ring::{Class, Item};
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 /// The questions held and the offer's state, beside the daemon's other state.
 pub const FILE: &str = "held-questions.json";
@@ -61,7 +61,18 @@ pub const OFFER: [&str; 2] = ["→ Answer from Telegram:", "  gruntas telegram"]
 /// meanwhile (`gruntas decide <id> --text`).
 const YES_NO: [&str; 2] = ["Yes", "No"];
 
-static LOCK: Mutex<()> = Mutex::new(());
+/// Held while `FILE` is read and written: the daemon holds and answers
+/// questions, and `gruntas status` marks the offer shown.
+const LOCK: &str = "held-questions.lock";
+
+/// `name` in `dir`, locked: one reader-writer at a time, whichever thread
+/// or process on this machine (as the lists' store is).
+pub(super) fn locked(dir: &Path, name: &str) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).open(dir.join(name))?;
+    lock.lock()?;
+    Ok(lock)
+}
 
 /// One question held.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -100,7 +111,7 @@ struct State {
 }
 
 fn with<T>(dir: &Path, f: impl FnOnce(&mut State) -> T) -> std::io::Result<T> {
-    let _held = LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let _held = locked(dir, LOCK)?;
     let mut s = read(dir)?;
     let before = serde_json::to_vec(&s).map_err(std::io::Error::other)?;
     let out = f(&mut s);
@@ -315,7 +326,7 @@ pub fn waiting(dir: &Path, now: Timestamp) -> Vec<Waiting> {
         .into_iter()
         .map(|h| Waiting { age: h.since(now), session: h.session, title: h.title, project: h.project, question: if h.question.question.trim().is_empty() { h.question.header } else { h.question.question } })
         .collect();
-    v.sort_by(|a, b| b.age.cmp(&a.age));
+    v.sort_by_key(|w| std::cmp::Reverse(w.age));
     v
 }
 
@@ -343,6 +354,7 @@ pub fn decline_offer(dir: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
     use gruntas_client::chat::{ChatInput, ChatItem, ChatUpdate, Press};
     use gruntas_client::direction::fake::{self, FakeHeld, SESSION};
     use gruntas_client::host_command::DecideRequest;

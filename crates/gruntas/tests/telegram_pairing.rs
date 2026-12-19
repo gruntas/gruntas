@@ -192,6 +192,12 @@ mod tg08 {
         assert!(no.text().contains("Nothing was paired.") && !no.text().contains("Code: ") && !no.text().contains("startapp="), "{:?}", no.text());
         // Nothing sent: no consent recorded.
         assert_eq!(w.consents(), Vec::<Value>::new());
+        // The no declines the phone offer: `gruntas status` never shows it
+        // again (the Direction spec, D17).
+        let home = w.home.to_string_lossy().into_owned();
+        let daemon = gruntas_harness::daemon::dir(&|k| if k == "HOME" { home.clone() } else { String::new() }).unwrap();
+        let held: Value = serde_json::from_slice(&std::fs::read(daemon.join(gruntas_harness::sync::questions::FILE)).unwrap()).unwrap();
+        assert_eq!(held["declined"], true, "{held}");
 
         let mut t = Pty::spawn(w.gruntas(&["telegram"]), 200, 80);
         assert!(t.wait_for("Send rings and the chat through Telegram on that basis? [y/N]", WAIT).is_some(), "{:?}", t.text());

@@ -1050,6 +1050,32 @@ mod tests {
         t
     }
 
+    /// The Direction spec, D14: the top of `gruntas status` shows each held
+    /// question with its age, then the outcomes said to this terminal, each
+    /// once; the question waits on.
+    #[test]
+    fn u09_status_tops_with_held_questions_and_unseen_outcomes() {
+        use gruntas_client::direction::fake::{self, FakeHeld, SESSION};
+        use gruntas_client::direction::{HeldQuestion, QuestionHold};
+        use gruntas_harness::sync::{outcomes, questions};
+        let dir = std::env::temp_dir().join(format!("gruntas-u09-status-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let at: jiff::Timestamp = "2026-12-19T09:00:00Z".parse().unwrap();
+        let hold = questions::Hold::with_clock(dir.clone(), std::sync::Arc::new(FakeHeld::with(vec![fake::held_session()])), Box::new(move || at));
+        let question = gruntas_client::protocol::Question { id: "q".into(), header: String::new(), question: "Merge it?".into(), options: Vec::new(), multi_select: false, secret: false };
+        hold.hold(HeldQuestion { session: SESSION.into(), title: "Fix the login test".into(), request: "r1".into(), question });
+        outcomes::keep(&dir, "✓ \"Tidy the readme\" is done: https://github.com/acme/shop/pull/7").unwrap();
+        let later = at + jiff::SignedDuration::from_mins(4);
+        let top = direction_top(&dir, None, false, later);
+        assert_eq!(top.len(), 2, "{top:?}");
+        assert!(top[0].starts_with("  ? 4m") && top[0].contains("\"Fix the login test\" asks: Merge it?"), "{top:?}");
+        assert_eq!(top[1], "✓ \"Tidy the readme\" is done: https://github.com/acme/shop/pull/7");
+        let again = direction_top(&dir, None, false, later);
+        assert_eq!(again.len(), 1, "the outcome shown once, the question still waiting: {again:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// PJ02 (projects D3, D4, D6): `gruntas status` heads a session outside
     /// git `not a repo` and one whose remote can't be chosen with the fix;
     /// `(no project)` and a bare `local` are gone.
