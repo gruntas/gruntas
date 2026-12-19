@@ -24,8 +24,10 @@
 //! text only while it routes chats (`sync.routesChats`, on by default while
 //! it accepts work): the registry may hand it text whatever its flag says,
 //! so the machine enforces its own setting (`Host::routes_chats`). Placed
-//! text starts or steers from here. Unplaced text is left with the registry
-//! for the assistant, and the chat is told once that it waits.
+//! text starts or steers from here. Unplaced text is acknowledged and kept
+//! here for the assistant (`WAITING`), and the chat is told once that it
+//! waits; this machine runs it once it is the assistant's. Handing it to
+//! the assistant on another machine needs the registry's half (U12).
 //!
 //! **The pin (D17).** On the assistant's machine, the count of sessions is
 //! one message, sent and pinned once (`ChatSend::Pin`), then edited in place
@@ -219,6 +221,64 @@ pub fn take(dir: &Path, text: &str, message: i64, direct: Direct<'_>, now: Times
     line.shows(d);
     say(dir, &line, true, now)?;
     Ok(false)
+}
+
+/// Unplaced free text kept for the assistant on a machine that is not its
+/// (D16): acknowledged to the registry, so not handed out again, and kept
+/// here until this machine is the assistant's and runs it.
+pub const WAITING: &str = "chat-waiting.json";
+/// How long unplaced text waits for the assistant, and how much of it.
+const WAITS: jiff::SignedDuration = jiff::SignedDuration::from_hours(7 * 24);
+const MOST_WAITING: usize = 100;
+
+/// One unplaced text, waiting for the assistant.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Waiting {
+    /// The registry's update it came in.
+    pub id: String,
+    pub message: i64,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quoted: Option<String>,
+    /// When it was kept, RFC 3339.
+    pub at: String,
+}
+
+fn waiting_all(dir: &Path, now: Timestamp) -> Vec<Waiting> {
+    let mut all: Vec<Waiting> = std::fs::read(dir.join(WAITING)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    all.retain(|w| w.at.parse::<Timestamp>().is_ok_and(|at| now < at + WAITS));
+    all
+}
+
+fn waiting_write(dir: &Path, all: &[Waiting]) -> std::io::Result<()> {
+    let b = serde_json::to_vec(all).map_err(std::io::Error::other)?;
+    crate::daemon::registry::write_private_synced(dir, WAITING, &b)
+}
+
+/// `w` kept for the assistant (`WAITING`); whether it was not kept already.
+/// The oldest go past `MOST_WAITING`.
+pub fn wait(dir: &Path, w: Waiting, now: Timestamp) -> std::io::Result<bool> {
+    let _held = WRITING.lock().unwrap_or_else(|p| p.into_inner());
+    let mut all = waiting_all(dir, now);
+    if all.iter().any(|x| x.id == w.id) {
+        return Ok(false);
+    }
+    all.push(w);
+    let over = all.len().saturating_sub(MOST_WAITING);
+    all.drain(..over);
+    waiting_write(dir, &all).map(|()| true)
+}
+
+/// Every text kept for the assistant, oldest first, and kept no longer: the
+/// assistant's machine runs each at most once.
+pub fn waited(dir: &Path, now: Timestamp) -> Vec<Waiting> {
+    let _held = WRITING.lock().unwrap_or_else(|p| p.into_inner());
+    let all = waiting_all(dir, now);
+    if all.is_empty() || waiting_write(dir, &[]).is_err() {
+        return Vec::new();
+    }
+    all
 }
 
 /// What unplaced text says on a machine that is not the assistant's (D16):
