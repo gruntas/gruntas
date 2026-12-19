@@ -225,6 +225,35 @@ fn tg06_a_stall_rings_once_until_the_session_leaves_input_required() {
     let _ = std::fs::remove_dir_all(d);
 }
 
+/// Direction D14: a started session waiting on a question its daemon holds
+/// rang for the question (and rings its one reminder), never as a stall
+/// too: an open question's and a secret's alike.
+#[test]
+fn u09_a_session_on_a_held_question_never_rings_as_a_stall() {
+    use gruntas_client::direction::{HeldQuestion, QuestionHold, fake};
+    for secret in [false, true] {
+        let dir = scratch(&format!("held-question-{secret}"));
+        let d = dir.as_path();
+        let t0 = t("2026-12-02T10:00:00Z");
+        // The session runs here, so its list's holder is not gone.
+        registered(d, &[fake::SESSION]);
+        let hold = crate::sync::questions::Hold::with_clock(dir.clone(), std::sync::Arc::new(fake::FakeHeld::with(vec![fake::held_session()])), Box::new(move || t0));
+        let question = gruntas_client::protocol::Question { id: "q".into(), header: String::new(), question: "Merge it?".into(), options: Vec::new(), multi_select: false, secret };
+        hold.hold(HeldQuestion { session: fake::SESSION.into(), title: "Fix the login test".into(), request: "r1".into(), question });
+        let rang = Rang::default();
+        flush(d, &rang, "laptop", &me(), t0).unwrap();
+        let held_rings = rang.sent.borrow().len();
+        let mut w = changes::Watch::default();
+        let asking = [task(fake::SESSION, TaskState::InputRequired)];
+        for i in 1..=12 {
+            look_at(d, &mut w, &asking, None, plus(t0, i * 30));
+            flush(d, &rang, "laptop", &me(), plus(t0, i * 30)).unwrap();
+        }
+        assert_eq!(rang.sent.borrow().len(), held_rings, "secret {secret}: rung for the question only, {:?}", classes(&rang));
+        let _ = std::fs::remove_dir_all(d);
+    }
+}
+
 /// D7: a decision a rule of the person's could answer waits for the
 /// assistant's rule check: answered under the rule, it rings as a rule
 /// answer and never as a decision; still open after the check's time, it

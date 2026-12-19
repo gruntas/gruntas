@@ -35,7 +35,7 @@ use super::chat;
 use super::rings;
 use crate::daemon::lists::{Claim, Store};
 use crate::daemon::registry::write_private_synced;
-use gruntas_client::direction::{HeldQuestion, HeldSessions, QuestionHold};
+use gruntas_client::direction::{HeldQuestion, HeldSessions, QuestionHold, SessionState};
 use gruntas_client::lists::{self, Choice, DecisionState, NewDecision, Resolution};
 use gruntas_client::protocol::{Question, QuestionAnswer};
 use gruntas_client::ring::{Class, Item};
@@ -46,8 +46,8 @@ use std::sync::Arc;
 
 /// The questions held and the offer's state, beside the daemon's other state.
 pub const FILE: &str = "held-questions.json";
-/// The list a session's questions go on: `questions/<session>`.
-pub const LIST_PREFIX: &str = "questions/";
+/// The list a session's questions go on: `session-questions/<session>`.
+pub const LIST_PREFIX: &str = "session-questions/";
 /// The kind of the decision a question is.
 pub const KIND: &str = "question";
 /// How long a question is open before its one reminder (D14).
@@ -89,6 +89,11 @@ struct Held {
     at: String,
     /// How many times it rang: 1, then 2 after the reminder.
     rings: u32,
+    /// For each option its decision offers, a to f, the question's own
+    /// option it is (empty labels are not offered); empty when it offers
+    /// yes or no.
+    #[serde(default)]
+    picks: Vec<usize>,
 }
 
 impl Held {
@@ -110,8 +115,35 @@ struct State {
     declined: bool,
 }
 
+/// `name` in `dir`, locked if it frees within `BRIEFLY`: for the CLI
+/// (`gruntas status`, `gruntas telegram`), which never waits on the daemon.
+pub(super) fn locked_briefly(dir: &Path, name: &str) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).open(dir.join(name))?;
+    let until = std::time::Instant::now() + BRIEFLY;
+    loop {
+        match lock.try_lock() {
+            Ok(()) => return Ok(lock),
+            Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < until => std::thread::sleep(std::time::Duration::from_millis(20)),
+            Err(std::fs::TryLockError::WouldBlock) => return Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, format!("{name} is busy"))),
+            Err(std::fs::TryLockError::Error(e)) => return Err(e),
+        }
+    }
+}
+
+/// How long the CLI waits for the daemon's lock before it lets it be.
+const BRIEFLY: std::time::Duration = std::time::Duration::from_millis(500);
+
 fn with<T>(dir: &Path, f: impl FnOnce(&mut State) -> T) -> std::io::Result<T> {
-    let _held = locked(dir, LOCK)?;
+    with_lock(dir, locked(dir, LOCK)?, f)
+}
+
+/// `with`, for the CLI: never blocked on the daemon (`locked_briefly`).
+fn with_briefly<T>(dir: &Path, f: impl FnOnce(&mut State) -> T) -> std::io::Result<T> {
+    with_lock(dir, locked_briefly(dir, LOCK)?, f)
+}
+
+fn with_lock<T>(dir: &Path, _held: std::fs::File, f: impl FnOnce(&mut State) -> T) -> std::io::Result<T> {
     let mut s = read(dir)?;
     let before = serde_json::to_vec(&s).map_err(std::io::Error::other)?;
     let out = f(&mut s);
@@ -142,6 +174,7 @@ pub struct Hold {
     dir: PathBuf,
     sessions: Arc<dyn HeldSessions>,
     clock: Box<dyn Fn() -> Timestamp + Send + Sync>,
+    forward: Option<Arc<dyn super::outcomes::Forward>>,
 }
 
 impl Hold {
@@ -152,7 +185,14 @@ impl Hold {
 
     /// `new`, on `clock`: a test's.
     pub fn with_clock(dir: PathBuf, sessions: Arc<dyn HeldSessions>, clock: Box<dyn Fn() -> Timestamp + Send + Sync>) -> Hold {
-        Hold { dir, sessions, clock }
+        Hold { dir, sessions, clock, forward: None }
+    }
+
+    /// This hold, saying its questions to a caller on another machine
+    /// through `forward` (`outcomes::Ask`).
+    pub fn forwarding(mut self, forward: Arc<dyn super::outcomes::Forward>) -> Hold {
+        self.forward = Some(forward);
+        self
     }
 
     /// `q` held at `now`: its decision opened and rung, or for a secret,
@@ -160,20 +200,20 @@ impl Hold {
     pub fn hold_at(&self, q: HeldQuestion, now: Timestamp) -> std::io::Result<()> {
         let session = self.sessions.get(&q.session);
         if let Some(h) = &session
-            && let Err(e) = super::outcomes::needs_you(&self.dir, h, &q.question.question)
+            && let Err(e) = super::outcomes::needs_you(&self.dir, self.forward.as_deref(), h, &q.question.question)
         {
             eprintln!("gruntas: session {}'s question was not said to its caller: {e}", q.session);
         }
         let project = session.map(|h| h.project).unwrap_or_default();
-        let decision = if q.question.secret {
+        let (decision, picks) = if q.question.secret {
             rings::ring(&self.dir, Class::Stalled, 1, Item::Session { session: q.session.clone() }, &format!("question:{}:{}", q.session, q.request), now)?;
-            None
+            (None, Vec::new())
         } else {
-            let id = open(&self.dir, &q, &project, now)?;
+            let (id, picks) = open(&self.dir, &q, &project, now)?;
             ring(&self.dir, &id, "decision", now)?;
-            Some(id)
+            (Some(id), picks)
         };
-        let held = Held { session: q.session, title: q.title, project, request: q.request, question: q.question, decision, at: now.to_string(), rings: 1 };
+        let held = Held { session: q.session, title: q.title, project, request: q.request, question: q.question, decision, at: now.to_string(), rings: 1, picks };
         with(&self.dir, |s| {
             s.held.retain(|h| !(h.session == held.session && h.request == held.request && h.question.id == held.question.id));
             s.held.push(held);
@@ -184,6 +224,14 @@ impl Hold {
     /// and closed; each withdrawn one dropped; each open one `REMIND_AFTER`
     /// old rung once more. The daemon calls it every few seconds.
     pub fn tick(&self, answerer: &dyn Answerer, now: Timestamp) -> std::io::Result<()> {
+        // A question whose session is gone, or whose turn ended (done,
+        // failed, crashed or stopped), waits on nothing: withdrawn.
+        let held = read(&self.dir)?.held;
+        let mut over: Vec<&str> = held.iter().map(|h| h.session.as_str()).filter(|s| self.sessions.get(s).is_none_or(|h| matches!(h.state, SessionState::Idle | SessionState::Failed | SessionState::Ended))).collect();
+        over.dedup();
+        for session in over {
+            withdraw(&self.dir, session, now)?;
+        }
         let store = Store::read(&self.dir, now)?;
         let held = read(&self.dir)?.held;
         let (mut done, mut reminded) = (Vec::new(), Vec::new());
@@ -204,9 +252,14 @@ impl Hold {
                 }
                 Some(d) if d.state == DecisionState::Answered => {
                     let Some(a) = &d.answer else { continue };
-                    if answerer.answer(&h.session, &h.request, vec![answer_of(&h.question, &a.choice)]) {
-                        let _ = Store::update(&self.dir, now, |s| close(s, id, Resolution::Applied, now));
-                        done.push(key(h));
+                    if answerer.answer(&h.session, &h.request, vec![answer_of(&h.question, &h.picks, &a.choice)]) {
+                        // Held on when it would not close, to close on the
+                        // next look; the answer given again is the same one.
+                        match Store::update(&self.dir, now, |s| close(s, id, Resolution::Applied, now)) {
+                            Ok(Ok(())) => done.push(key(h)),
+                            Ok(Err(r)) => eprintln!("gruntas: question {id} was answered but did not close: {r}"),
+                            Err(e) => eprintln!("gruntas: question {id} was answered but did not close: {e}"),
+                        }
                     }
                 }
                 _ => done.push(key(h)),
@@ -220,19 +273,40 @@ impl Hold {
         })
     }
 
+    /// `session` ended, crashed or was stopped: every question it holds
+    /// withdrawn, so none rings or waits on `status` for it.
+    pub fn ended(&self, session: &str, now: Timestamp) -> std::io::Result<()> {
+        withdraw(&self.dir, session, now)
+    }
+
     /// `session`'s question for `request` answered where it was asked (an
     /// attached client answered the approval): its decision withdrawn.
     pub fn answered_elsewhere(&self, session: &str, request: &str, now: Timestamp) -> std::io::Result<()> {
-        let gone = with(&self.dir, |s| {
-            let gone: Vec<Held> = s.held.iter().filter(|h| h.session == session && h.request == request).cloned().collect();
-            s.held.retain(|h| !(h.session == session && h.request == request));
-            gone
-        })?;
-        for id in gone.iter().filter_map(|h| h.decision.as_deref()) {
-            let _ = Store::update(&self.dir, now, |s| close(s, id, Resolution::Withdrawn, now));
-        }
-        Ok(())
+        drop_where(&self.dir, now, |h| h.session == session && h.request == request)
     }
+}
+
+/// Every question `session` holds in `dir` withdrawn: what a session's end
+/// does (`Hold::ended`, and `outcomes::Reporter` as it reports one).
+pub fn withdraw(dir: &Path, session: &str, now: Timestamp) -> std::io::Result<()> {
+    drop_where(dir, now, |h| h.session == session)
+}
+
+/// The questions `which` picks no longer held, their decisions withdrawn.
+fn drop_where(dir: &Path, now: Timestamp, which: impl Fn(&Held) -> bool) -> std::io::Result<()> {
+    let gone = with(dir, |s| {
+        let gone: Vec<Held> = s.held.iter().filter(|h| which(h)).cloned().collect();
+        s.held.retain(|h| !which(h));
+        gone
+    })?;
+    for id in gone.iter().filter_map(|h| h.decision.as_deref()) {
+        match Store::update(dir, now, |s| close(s, id, Resolution::Withdrawn, now)) {
+            Ok(Ok(())) => {}
+            Ok(Err(r)) => eprintln!("gruntas: question {id} was not withdrawn: {r}"),
+            Err(e) => eprintln!("gruntas: question {id} was not withdrawn: {e}"),
+        }
+    }
+    Ok(())
 }
 
 impl QuestionHold for Hold {
@@ -249,15 +323,15 @@ fn key(h: &Held) -> (String, String, String) {
 }
 
 /// `q`'s decision opened on its session's own list, outside any project:
-/// its id.
-fn open(dir: &Path, q: &HeldQuestion, project: &str, now: Timestamp) -> std::io::Result<String> {
+/// its id, and the question's option each of its options is (`Held::picks`).
+fn open(dir: &Path, q: &HeldQuestion, project: &str, now: Timestamp) -> std::io::Result<(String, Vec<usize>)> {
     let cut = |s: &str, most: usize| -> String {
         let s = lists::clean(s);
         if s.chars().count() > most { format!("{}…", s.chars().take(most - 1).collect::<String>()) } else { s }
     };
-    let mut options: Vec<String> = q.question.options.iter().take(lists::MAX_OPTIONS).map(|o| cut(&o.label, lists::MAX_OPTION)).filter(|o| !o.is_empty()).collect();
+    let (mut picks, mut options): (Vec<usize>, Vec<String>) = q.question.options.iter().enumerate().map(|(i, o)| (i, cut(&o.label, lists::MAX_OPTION))).filter(|(_, o)| !o.is_empty()).take(lists::MAX_OPTIONS).unzip();
     if options.len() < lists::MIN_OPTIONS {
-        options = YES_NO.map(String::from).to_vec();
+        (picks, options) = (Vec::new(), YES_NO.map(String::from).to_vec());
     }
     let question = cut(if q.question.question.trim().is_empty() { &q.question.header } else { &q.question.question }, lists::MAX_QUESTION);
     let context = [cut(&q.title, 40), project.rsplit('/').next().unwrap_or_default().to_string()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
@@ -270,7 +344,7 @@ fn open(dir: &Path, q: &HeldQuestion, project: &str, now: Timestamp) -> std::io:
         }
         s.ask(home, &list, new, &q.session, now, gruntas_store::new_id).map(|d| d.id.clone())
     })?;
-    opened.map_err(|r| std::io::Error::other(r.to_string()))
+    opened.map_err(|r| std::io::Error::other(r.to_string())).map(|id| (id, picks))
 }
 
 /// The decision `id` rung, with its buttons, as `<what>:<id>`.
@@ -292,14 +366,15 @@ fn close(s: &mut Store, id: &str, outcome: Resolution, now: Timestamp) -> Result
 }
 
 /// The answer to `q` that `choice` gives: the option picked, by its label
-/// as the harness offered it, or the words written.
-fn answer_of(q: &Question, choice: &Choice) -> QuestionAnswer {
+/// as the harness offered it (through `picks`, the question's option each
+/// decision option is), or the words written.
+fn answer_of(q: &Question, picks: &[usize], choice: &Choice) -> QuestionAnswer {
     let text = |t: &str| QuestionAnswer { id: q.id.clone(), picked: Vec::new(), text: Some(t.to_string()) };
     match choice {
         Choice::Text(t) => text(t),
         Choice::Option(o) => {
             let i = lists::OPTION_IDS.iter().position(|id| id == o).unwrap_or(usize::MAX);
-            match q.options.get(i).filter(|_| q.options.len() >= lists::MIN_OPTIONS) {
+            match picks.get(i).and_then(|&p| q.options.get(p)) {
                 Some(picked) => QuestionAnswer { id: q.id.clone(), picked: vec![picked.label.clone()], text: None },
                 None => text(YES_NO.get(i).copied().unwrap_or_default()),
             }
@@ -338,7 +413,7 @@ pub fn offer(dir: &Path, machines: usize, phone: bool, now: Timestamp) -> bool {
     if machines < 2 || phone {
         return false;
     }
-    with(dir, |s| {
+    with_briefly(dir, |s| {
         let due = !s.offered && !s.declined && s.held.iter().any(|h| h.since(now) >= OFFER_AFTER);
         s.offered |= due;
         due
@@ -348,7 +423,7 @@ pub fn offer(dir: &Path, machines: usize, phone: bool, now: Timestamp) -> bool {
 
 /// The person said no to Telegram: the offer is never shown.
 pub fn decline_offer(dir: &Path) -> std::io::Result<()> {
-    with(dir, |s| s.declined = true)
+    with_briefly(dir, |s| s.declined = true)
 }
 
 #[cfg(test)]
@@ -452,6 +527,23 @@ mod tests {
         assert_eq!(approve.0.lock().unwrap().len(), 1);
     }
 
+    /// The option picked is the one shown: an option with no label is not
+    /// offered, and the letters after it still name theirs; with fewer than
+    /// two left, yes or no is offered and said in words.
+    #[test]
+    fn u09_the_option_picked_is_the_one_shown() {
+        let q = question(&["", "Merge", "Wait"]).question;
+        let (dir, _) = dirs("picks");
+        let hold = hold(&dir, Arc::new(Mutex::new(t0())));
+        hold.hold(question(&["", "Merge", "Wait"]));
+        let held = read(&dir).unwrap().held[0].clone();
+        assert_eq!(Store::read(&dir, t0()).unwrap().decision(held.decision.as_deref().unwrap()).unwrap().options.len(), 2);
+        assert_eq!(answer_of(&q, &held.picks, &Choice::Option("a".into())).picked, ["Merge"]);
+        assert_eq!(answer_of(&q, &held.picks, &Choice::Option("b".into())).picked, ["Wait"]);
+        let one = question(&["", "Merge"]).question;
+        assert_eq!(answer_of(&one, &[], &Choice::Option("a".into())), QuestionAnswer { id: "q".into(), picked: Vec::new(), text: Some("Yes".into()) });
+    }
+
     /// D14: answered by a ring's button in the chat: the card the ring
     /// carries has the options as buttons, and a press answers it.
     #[test]
@@ -491,6 +583,39 @@ mod tests {
         hold.answered_elsewhere(SESSION, "req-1", t0()).unwrap();
         assert!(waiting(&dir, t0()).is_empty());
         assert_eq!(Store::read(&dir, t0()).unwrap().decision(&id).unwrap().state, DecisionState::Withdrawn);
+    }
+
+    /// A question outlives no session: its session's end withdraws it, and
+    /// a look drops one whose session is gone or whose turn ended, a
+    /// secret's too.
+    #[test]
+    fn u09_a_sessions_end_withdraws_its_question() {
+        let (dir, _) = dirs("ended");
+        let hold = hold(&dir, Arc::new(Mutex::new(t0())));
+        hold.hold(question(&["Merge", "Wait"]));
+        let id = decision_of(&dir);
+        hold.ended(SESSION, t0()).unwrap();
+        assert!(waiting(&dir, t0()).is_empty(), "no longer at the top of status");
+        assert_eq!(Store::read(&dir, t0()).unwrap().decision(&id).unwrap().state, DecisionState::Withdrawn);
+        hold.tick(&Approve::default(), t0() + REMIND_AFTER).unwrap();
+        assert_eq!(rings::rung_for(&dir, &id).len(), 1, "no reminder for a session that ended");
+
+        // A crash nobody reported: the next look finds the session failed,
+        // or gone, and drops its questions, a secret's too.
+        for state in [Some(SessionState::Failed), None] {
+            let (dir, _) = dirs(&format!("gone-{state:?}"));
+            let sessions: Vec<_> = state.map(|state| gruntas_client::direction::HeldSession { state, ..fake::held_session() }).into_iter().collect();
+            let hold = Hold::with_clock(dir.clone(), Arc::new(FakeHeld::with(sessions)), Box::new(t0));
+            hold.hold(question(&["Merge", "Wait"]));
+            let mut secret = question(&[]);
+            (secret.request, secret.question.secret) = ("req-2".into(), true);
+            hold.hold(secret);
+            assert_eq!(waiting(&dir, t0()).len(), 2);
+            let id = decision_of(&dir);
+            hold.tick(&Approve::default(), t0()).unwrap();
+            assert!(waiting(&dir, t0()).is_empty(), "{state:?}");
+            assert_eq!(Store::read(&dir, t0()).unwrap().decision(&id).unwrap().state, DecisionState::Withdrawn);
+        }
     }
 
     /// A secret's answer is never kept in the lists: it is held and rung
