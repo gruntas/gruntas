@@ -51,6 +51,8 @@
 //!   a new thread seeded with gruntas's summary (R-SWITCH-2, R-INST-4).
 //! - `log` — the append-only JSONL session log and its layout on disk;
 //!   `images` — the images a prompt carries, kept beside it.
+//! - `pr` — the PR a started session's end opens (the Direction spec's
+//!   D15): its branch pushed to `origin`, opened with the person's `gh`.
 //! - `project` — the log as a `gruntas_import::Source`, so gruntas.db lists
 //!   gruntas's sessions beside imported ones.
 //! - `instances` — the named accounts in gruntas's config; `readiness` —
@@ -124,6 +126,7 @@ pub mod redact;
 pub mod oauth;
 pub mod paste_guard;
 pub mod permissions;
+pub mod pr;
 pub mod project;
 /// Declared in `gruntas-client`, which every client links without the
 /// engine (R-CLIENT-1); re-exported so `crate::protocol` paths hold.
