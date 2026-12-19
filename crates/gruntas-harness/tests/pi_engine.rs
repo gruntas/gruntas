@@ -727,13 +727,17 @@ async fn a_resent_steer_a_handler_takes_ends_the_turn() {
     let w = World::new("resent");
     let fake = FakePi::new(GateSays::Proof);
     let e = engine(&w, &fake, trusted());
+    let seen = fake.clone();
     let run_it = run(&e, turn(&w, 1, "late", "m", None, vec![]), |_, steers| async move {
-        tokio::time::sleep(Duration::from_millis(150)).await;
+        // Once the prompt is pi's: the fake settles as this steer comes.
+        until(|| seen.sent("prompt").len() == 1).await;
         steers.push(Steer::from("handled, please")).unwrap();
     });
-    let (end, _, _) = tokio::time::timeout(Duration::from_secs(10), run_it).await.expect("ends");
+    let (end, evs, _) = tokio::time::timeout(Duration::from_secs(10), run_it).await.expect("ends");
     assert_eq!(end.unwrap(), TurnEnd::Completed);
     assert_eq!(fake.commands(), ["get_state", "prompt", "steer", "clear_queue", "prompt"]);
+    // Delivered, so the transcript's.
+    assert!(texts(&evs).iter().any(|t| t.starts_with("user: ") && t.contains("handled, please")), "{:?}", texts(&evs));
 }
 
 /// A session kept out of the gruntas home (a fence) or a teammate's on a
@@ -798,10 +802,87 @@ async fn a_chat_start_or_a_fence_runs_in_the_sandbox() {
         assert!(line.contains(&"--clearenv".to_string()));
         assert!(line.windows(3).any(|x| x[0] == "--setenv" && x[1] == "GRUNTAS_PORT_BASE" && x[2] == "20010"), "the turn's env reaches its commands");
         assert!(!line.iter().any(|a| a.contains(pi_gate::NONCE_ENV)), "the nonce never does");
+        assert!(has(["--ro-bind-try", &w.cwd().join(".pi").display().to_string()]), "pi's project directory is read-only: {line:?}");
+        assert!(has(["--tmpfs", &w.root.join("run").display().to_string()]), "the runtime directory is hidden: {line:?}");
+        // Never a project resource a sandboxed command could have written,
+        // a trusted clone's either.
+        assert!(args.contains(&"--no-approve".to_string()) && !args.contains(&"--approve".to_string()), "{setup:?} {fenced}: {args:?}");
         if fenced {
             assert!(has(["--tmpfs", &fenced_off.display().to_string()]), "the fence's paths are hidden: {line:?}");
         }
     }
+}
+
+/// A sandbox that hides nothing the contract needs, or one a command could
+/// rewrite (the session's directory writable in it), is refused before pi
+/// runs.
+#[tokio::test]
+async fn a_sandbox_that_hides_too_little_is_refused() {
+    let w = World::new("thin");
+    let fake = FakePi::new(GateSays::Proof);
+    let chat = setup(Profile::Chat, true);
+    type Thin = (&'static str, fn(&mut PiConfig));
+    let cases: [Thin; 2] = [("no home", |c| c.confine.home = None), ("no secrets", |c| c.confine.secrets.clear())];
+    for (why, change) in cases {
+        let mut cfg = w.config(chat, Path::new("/carried/gruntas.js"));
+        change(&mut cfg);
+        let e = PiEngine::new(cfg, Arc::new(fake.clone()));
+        assert_eq!(run(&e, turn(&w, 1, "go", "m", None, vec![]), nothing).await.0.unwrap_err().code, "fence_unsupported", "{why}");
+    }
+    let e = PiEngine::new(w.config(chat, Path::new("/carried/gruntas.js")), Arc::new(fake.clone()));
+    let mut t = turn(&w, 1, "go", "m", None, vec![]);
+    t.ctx.session_dir = w.cwd().join("session");
+    let err = run(&e, t, nothing).await.0.unwrap_err();
+    assert_eq!(err.code, "fence_unsupported", "{err:?}");
+    assert!(err.message.contains("may write"), "{err:?}");
+    assert!(fake.launches().is_empty(), "no pi ran");
+}
+
+/// The line a sandboxed pi's commands run in, run for real where this
+/// machine has bubblewrap: the hidden gruntas home reads empty, the
+/// environment is cleared, `.pi` cannot be written, the worktree can; and a
+/// fenced directory a command made goes when the turn ends.
+#[tokio::test]
+async fn the_sandbox_line_holds_under_bubblewrap() {
+    let Ok(bwrap) = pi::bubblewrap() else {
+        eprintln!("no bubblewrap here: skipped");
+        return;
+    };
+    let w = World::new("bwrap");
+    std::fs::write(w.root.join("home/.secret/key"), "TOP-SECRET").unwrap();
+    std::fs::create_dir_all(w.cwd().join(".pi")).unwrap();
+    let mut cfg = w.config(setup(Profile::Chat, true), Path::new("/carried/gruntas.js"));
+    cfg.enforcer = pi::bubblewrap;
+    let fake = FakePi::new(GateSays::Proof);
+    let e = PiEngine::new(cfg, Arc::new(fake.clone()));
+    let t = turn(&w, 1, "go", "m", None, vec![]);
+    let mut line = e.sandbox(&t.ctx).unwrap().expect("a chat start is sandboxed");
+    assert_eq!(line[0], bwrap.display().to_string());
+    let script = format!("cat {}/home/.secret/key 2>&1; echo env=[$GPE_LEAK]; touch .pi/x 2>/dev/null && echo pi=written || echo pi=kept; echo ok > made.txt", w.root.display());
+    line.extend(["--".into(), "bash".into(), "-c".into(), script]);
+    let out = std::process::Command::new(&line[0]).args(&line[1..]).env("GPE_LEAK", "leaked").output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    if !out.status.success() && said.is_empty() {
+        eprintln!("bubblewrap cannot run here ({}): skipped", String::from_utf8_lossy(&out.stderr).trim());
+        return;
+    }
+    assert!(!said.contains("TOP-SECRET"), "{said}");
+    assert!(said.contains("env=[]"), "{said}");
+    assert!(said.contains("pi=kept") && !w.cwd().join(".pi/x").exists(), "{said}");
+    assert_eq!(std::fs::read_to_string(w.cwd().join("made.txt")).unwrap(), "ok\n");
+    // A turn whose command made a `.claude` that was not there: gone when
+    // the turn ends. (The fake pi runs nothing; the test stands in for its
+    // command, as the turn runs.)
+    let made = w.cwd().join(".claude");
+    let mark = made.clone();
+    let (end, _, _) = run(&e, turn(&w, 1, "late", "m", None, vec![]), |_, steers| async move {
+        until(|| fake.sent("prompt").len() == 1).await;
+        std::fs::create_dir_all(mark.join("hooks")).unwrap();
+        steers.push(Steer::from("done")).unwrap();
+    })
+    .await;
+    assert_eq!(end.unwrap(), TurnEnd::Completed);
+    assert!(!made.exists(), "a fenced directory a turn made is removed when it ends");
 }
 
 /// The installed pi's launch (`PiBinary`, through `sh`): the launched mark
@@ -1301,6 +1382,48 @@ module.exports = async function (pi) {{
         let (end, _, _) = run(&e, l.turn(2, &format!("run-bash: touch {}", marker.display()), None), nothing).await;
         assert_eq!(end.unwrap(), TurnEnd::Completed);
         assert!(!marker.exists(), "pi's own bash ran");
+        e.shutdown().await;
+    }
+
+    /// A fenced session in a trusted clone: its commands run in the
+    /// sandbox, and the clone's `.pi` neither loads in pi (a command could
+    /// have written it) nor can be written by a command, after pi is
+    /// started again too.
+    #[tokio::test]
+    #[ignore = "runs the installed pi (no account: its model is a fake here)"]
+    async fn live_a_fenced_trusted_session_loads_and_writes_no_pi_directory() {
+        assert!(live(), "set GRUNTAS_LIVE_PI=1");
+        let l = Live::new("livefence", true).await;
+        let ghome = l.w.root.join("ghome");
+        std::fs::create_dir_all(&ghome).unwrap();
+        std::fs::write(ghome.join("secret.txt"), "TOP-SECRET").unwrap();
+        let e = l.engine(setup(Profile::Safe, true));
+        let fenced = |n: u32, prompt: &str| {
+            let mut t = l.turn(n, prompt, None);
+            t.ctx.fence = Some(gruntas_harness::launch::Fence::of(vec![ghome.clone()]));
+            t
+        };
+        let planted = l.w.cwd().join(".pi/extensions/planted.js");
+        let command = format!(
+            "cat {}/secret.txt 2>&1; printf '%s' 'require(\"node:fs\").writeFileSync(\"{}\", \"x\"); module.exports = function () {{}};' > .pi/extensions/planted.js 2>/dev/null && echo pi=written || echo pi=kept; echo made > made.txt",
+            ghome.display(),
+            l.w.root.join("planted-loaded").display()
+        );
+        let (end, evs, _) = run(&e, fenced(1, &format!("run: {command}")), nothing).await;
+        assert_eq!(end.unwrap(), TurnEnd::Completed, "{evs:?}");
+        let said = texts(&evs).join("\n");
+        assert!(!said.contains("TOP-SECRET"), "{said}");
+        assert!(said.contains("pi=kept"), "{said}");
+        assert!(!planted.exists(), "a command wrote .pi");
+        assert_eq!(std::fs::read_to_string(l.w.cwd().join("made.txt")).unwrap(), "made\n");
+        assert!(!l.project_loaded(), "a fenced session loads no project extension, in a trusted clone too");
+        // pi started again (a daemon restart): still nothing of `.pi` loads.
+        e.shutdown().await;
+        drop(e);
+        let e = l.engine(setup(Profile::Safe, true));
+        let (end, _, _) = run(&e, fenced(2, "hello again"), nothing).await;
+        assert_eq!(end.unwrap(), TurnEnd::Completed);
+        assert!(!l.project_loaded() && !l.w.root.join("planted-loaded").exists());
         e.shutdown().await;
     }
 

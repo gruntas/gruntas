@@ -29,8 +29,14 @@
 //! - **A project's extensions** (and every other resource pi's project
 //!   trust guards: `.pi/` settings, MCP servers, skills, prompts) load only
 //!   in a clone this machine trusts, and never in a session started from a
-//!   chat ([`Setup::project_extensions`]): `--approve`, else `--no-approve`,
-//!   which pi applies before any extension or saved decision.
+//!   chat ([`Setup::project_extensions`]), and never in a sandboxed one:
+//!   `--approve`, else `--no-approve`, which pi applies before any
+//!   extension or saved decision. A sandboxed pi's commands could write
+//!   `.pi/` in the worktree, and what is there loads in pi's own process,
+//!   outside the sandbox, the next time pi starts: so its sandbox keeps
+//!   `.pi` read-only too (as Claude's keeps `.claude`), and what a turn's
+//!   commands leave of the fenced directories that were not there is
+//!   removed when the turn ends (`sandbox::Unfenced`).
 //! - **The sandbox** ([`Confine`]). pi has none of its own, and its model
 //!   provider runs in its own process, on the gruntas home, so pi itself
 //!   cannot be put in one. A session kept out of the gruntas home
@@ -60,8 +66,10 @@
 //!   backend session: after a daemon restart, the next turn's pi opens it
 //!   (`--session`), and only a file in that directory.
 //! - **Tested versions** ([`TESTED`]): any other pi is refused with one line.
-//! - **pi's process group** is pi's own: letting go of a pi stops what its
-//!   tools started too.
+//! - **Letting go of a pi** stops what its tools started too: pi runs each
+//!   command in a process group of its own, so each group under pi is
+//!   killed with pi's (`kill_tree`); a sandboxed command's goes with its
+//!   sandbox (`--die-with-parent`).
 
 pub mod gate;
 pub mod stream;
@@ -216,13 +224,14 @@ pub fn bubblewrap() -> Result<PathBuf, String> {
 /// pi's argument list (all after `pi`): `model` on the gruntas provider,
 /// its sessions kept in `sessions`, resuming `resume` (a session file) when
 /// there is one; with only the sandbox's `bash` when `sandboxed` names the
-/// sandbox extension.
+/// sandbox extension, and then no project resource, a trusted clone's
+/// either (its `.pi` is the sandbox's to reach).
 pub fn args(setup: &Setup, model: &str, extension: &Path, sessions: &Path, resume: Option<&str>, sandboxed: Option<&Path>) -> Vec<String> {
     let mut a: Vec<String> = vec!["--mode".into(), "rpc".into(), "--session-dir".into(), sessions.display().to_string()];
     if let Some(file) = resume {
         a.extend(["--session".into(), file.to_string()]);
     }
-    a.push(if setup.project_extensions() { "--approve" } else { "--no-approve" }.into());
+    a.push(if setup.project_extensions() && sandboxed.is_none() { "--approve" } else { "--no-approve" }.into());
     if let Some(ext) = sandboxed {
         a.extend(["--no-builtin-tools", "--tools", SANDBOX_TOOL, "--no-mcp", "-e"].map(String::from));
         a.push(ext.display().to_string());
@@ -270,8 +279,13 @@ pub fn version_said(stdout: &[u8], stderr: &[u8]) -> String {
 pub fn model_failed(error: &str, instance: &str) -> EngineError {
     let said = gruntas_client::lists::clean(error);
     let lower = said.to_lowercase();
-    let usage = ["usage limit", "out of usage", "hit your limit", "limit reached"].iter().any(|w| lower.contains(w));
-    let rate = lower.contains("rate limit") || lower.contains("rate_limit") || lower.contains("too many requests") || lower.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w == "429");
+    // An account's limit, as said: not a context window's ("context limit
+    // reached"), which another account would hit the same.
+    let usage = ["usage limit", "out of usage", "hit your limit"].iter().any(|w| lower.contains(w));
+    // A 429 only as the status: leading the message, or named as one.
+    let lead = lower.trim_start();
+    let status = (lead.starts_with("429") && !lead[3..].starts_with(|c: char| c.is_ascii_alphanumeric())) || ["status 429", "status: 429", "status code 429", "http 429"].iter().any(|w| lower.contains(w));
+    let rate = lower.contains("rate limit") || lower.contains("rate_limit") || lower.contains("too many requests") || status;
     if !usage && !rate {
         return EngineError::new("pi_error", format!("pi's model call failed: {said}"));
     }
@@ -308,6 +322,11 @@ impl PiBinary {
     /// pi as an absolute path: as given, or found on `PATH`'s absolute
     /// entries, never from a working directory.
     pub fn resolved(&self) -> Result<PathBuf, EngineError> {
+        self.resolved_on(&std::env::var("PATH").unwrap_or_default())
+    }
+
+    /// `resolved`, on `path` as `PATH`.
+    pub fn resolved_on(&self, path: &str) -> Result<PathBuf, EngineError> {
         let (a, b) = (TESTED.0.0, TESTED.0.1);
         if self.pi.is_absolute() {
             return Ok(self.pi.clone());
@@ -316,7 +335,6 @@ impl PiBinary {
         if self.pi.components().count() != 1 {
             return Err(missing());
         }
-        let path = std::env::var("PATH").unwrap_or_default();
         let absolute: Vec<&str> = path.split(':').filter(|d| Path::new(d).is_absolute()).collect();
         crate::instances::find_binary(&self.pi.to_string_lossy(), &absolute.join(":")).filter(|p| p.is_absolute()).ok_or_else(missing)
     }
@@ -381,15 +399,63 @@ struct Proc {
 
 impl Drop for Proc {
     fn drop(&mut self) {
-        // pi's whole group: what its tools started goes with it.
         #[cfg(unix)]
         if let Some(pid) = self.child.as_ref().and_then(|c| c.id()).and_then(|p| i32::try_from(p).ok()) {
-            // SAFETY: a signal to the group this engine made (process_group(0)).
-            unsafe {
-                libc::kill(-pid, libc::SIGKILL);
+            kill_tree(pid);
+        }
+    }
+}
+
+/// Kills `pid`'s process group (pi's own, `process_group(0)`) and the group
+/// of each process under it: pi 1.10 runs each command in a session and
+/// group of its own, which a signal to pi's group alone does not reach, and
+/// a SIGKILL gives pi no chance to end them itself. Never gruntas's own
+/// group.
+#[cfg(unix)]
+pub fn kill_tree(pid: i32) {
+    // SAFETY: getpgrp has no preconditions.
+    let ours = unsafe { libc::getpgrp() };
+    let mut groups: Vec<i32> = descendants(pid).into_iter().map(|(_, pgrp)| pgrp).filter(|g| *g > 1 && *g != ours && *g != pid).collect();
+    groups.sort_unstable();
+    groups.dedup();
+    // SAFETY: signals to process groups under the pi this engine started,
+    // and to pi's own group, which this engine made.
+    unsafe {
+        libc::kill(-pid, libc::SIGKILL);
+        for g in groups {
+            libc::kill(-g, libc::SIGKILL);
+        }
+    }
+}
+
+/// Every process under `pid`, as `/proc` holds them now: each one's pid
+/// and process group. Empty where there is no `/proc`.
+#[cfg(unix)]
+fn descendants(pid: i32) -> Vec<(i32, i32)> {
+    // (pid, parent, group), from `/proc/<pid>/stat`: after the command's
+    // `)`, the state, the parent, the group.
+    let procs: Vec<(i32, i32, i32)> = std::fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let p: i32 = e.file_name().to_str()?.parse().ok()?;
+            let stat = std::fs::read_to_string(e.path().join("stat")).ok()?;
+            let mut f = stat.get(stat.rfind(')')? + 1..)?.split_whitespace().skip(1);
+            Some((p, f.next()?.parse().ok()?, f.next()?.parse().ok()?))
+        })
+        .collect();
+    let mut out: Vec<(i32, i32)> = Vec::new();
+    let mut parents = vec![pid];
+    while let Some(parent) = parents.pop() {
+        for &(p, pp, g) in &procs {
+            if pp == parent && !out.iter().any(|(o, _)| *o == p) {
+                out.push((p, g));
+                parents.push(p);
             }
         }
     }
+    out
 }
 
 impl Proc {
@@ -468,6 +534,11 @@ impl PiEngine {
     /// command after it), when the turn runs in one; refused where it must
     /// and cannot.
     pub fn sandbox(&self, ctx: &TurnContext) -> Result<Option<Vec<String>>, EngineError> {
+        Ok(self.sandbox_plan(ctx)?.map(|(line, _)| line))
+    }
+
+    /// `sandbox`, with the plan the line is laid out from.
+    fn sandbox_plan(&self, ctx: &TurnContext) -> Result<Option<(Vec<String>, crate::sandbox::Plan)>, EngineError> {
         if ctx.foreign {
             return Err(unsupported("this is a teammate's session, which gruntas holds on Claude Code and Codex only, not on pi"));
         }
@@ -476,7 +547,17 @@ impl PiEngine {
         }
         let bwrap = (self.cfg.enforcer)().map_err(|why| unsupported(format!("this session runs only in a sandbox, and pi has none of its own: {why}")))?;
         let c = &self.cfg.confine;
+        // A sandbox that hides neither the person's home nor the gruntas
+        // home hides nothing the contract needs it to.
+        let Some(home) = c.home.as_deref() else {
+            return Err(unsupported("this session runs only in a sandbox, and gruntas was not told the person's home to hide from it"));
+        };
+        if c.secrets.is_empty() {
+            return Err(unsupported("this session runs only in a sandbox, and gruntas was not told the gruntas home to hide from it"));
+        }
+        // The daemon's runtime directory, where a gate socket may be, too.
         let mut secrets = c.secrets.clone();
+        secrets.push(self.cfg.runtime.clone());
         for h in ctx.fence.iter().flat_map(|f| &f.hidden) {
             if !secrets.contains(h) {
                 secrets.push(h.clone());
@@ -487,16 +568,26 @@ impl PiEngine {
             return Err(unsupported(format!("this session's folder, {}, is inside what its sandbox hides", ctx.cwd.display())));
         }
         use crate::sandbox::{By, Plan, Profile as Reach, Sandbox};
-        let plan = Plan::new(Sandbox { profile: Reach::Workspace, by: By::Bubblewrap }, &ctx.cwd, &[], &c.read_dirs, &c.protected, &secrets, c.home.as_deref());
+        // pi's own project directory: what loads in pi's process, outside
+        // the sandbox, when pi next starts.
+        let mut protected = c.protected.clone();
+        protected.push(ctx.cwd.join(".pi"));
+        let plan = Plan::new(Sandbox { profile: Reach::Workspace, by: By::Bubblewrap }, &ctx.cwd, &[], &c.read_dirs, &protected, &secrets, Some(home));
         if let Some(why) = &plan.refused {
             return Err(unsupported(format!("this session's sandbox cannot be made: {why}")));
+        }
+        // The session's directory holds the sandbox's own line and
+        // extension: a command that could write it would choose its own.
+        let session_dir = canon(&ctx.session_dir);
+        if plan.writable.iter().any(|w| session_dir.starts_with(w)) && !plan.hides(&session_dir) {
+            return Err(unsupported(format!("this session's directory, {}, is inside what its sandbox may write", ctx.session_dir.display())));
         }
         let mut line = vec![bwrap.display().to_string()];
         line.extend(plan.bwrap_args());
         for (k, v) in &ctx.env {
             line.extend(["--setenv".into(), k.clone(), v.clone()]);
         }
-        Ok(Some(line))
+        Ok(Some((line, plan)))
     }
 
     /// Starts this session's pi on `account`, resuming `resume`, and waits
@@ -632,7 +723,7 @@ impl Run {
     /// One of pi's records: the turn's end, when it ended.
     async fn on(&mut self, r: &Value, p: &mut Proc, ctx: &mut TurnContext, events: &Events) -> Result<Option<TurnEnd>, EngineError> {
         match r["type"].as_str() {
-            Some("response") => self.response(r, p, ctx).await,
+            Some("response") => self.response(r, p, ctx, events).await,
             Some("agent_start") => {
                 self.running = true;
                 Ok(None)
@@ -674,7 +765,7 @@ impl Run {
         }
     }
 
-    async fn response(&mut self, r: &Value, p: &mut Proc, ctx: &mut TurnContext) -> Result<Option<TurnEnd>, EngineError> {
+    async fn response(&mut self, r: &Value, p: &mut Proc, ctx: &mut TurnContext, events: &Events) -> Result<Option<TurnEnd>, EngineError> {
         let id = r["id"].as_str().unwrap_or_default().to_string();
         if self.prompts.remove(&id) {
             if r["success"] != true {
@@ -686,9 +777,12 @@ impl Run {
                 return Ok(None);
             }
             // Taken by an input handler of the person's: delivered, and no
-            // run follows for it. When nothing else is coming, pi is idle.
-            if let Some(i) = self.sent.iter().position(|(sid, _)| *sid == id) {
-                self.sent.remove(i);
+            // run follows for it, and it is the transcript's as a steer pi
+            // took is. When nothing else is coming, pi is idle.
+            if let Some((_, s)) = self.sent.iter().position(|(sid, _)| *sid == id).and_then(|i| self.sent.remove(i)) {
+                for ev in self.t.user(s.item()) {
+                    let _ = events.send(ev).await;
+                }
             }
             if self.prompts.is_empty() && !self.run_coming && !self.running {
                 return self.idle(p, ctx).await;
@@ -777,7 +871,13 @@ impl Engine for PiEngine {
         Box::pin(async move {
             // Refused before any pi runs: a fence or a chat start this
             // machine cannot sandbox.
-            let line = self.sandbox(&ctx)?;
+            let planned = self.sandbox_plan(&ctx)?;
+            // The fenced directories that are not there yet (`.git`,
+            // `.claude`, `.pi`...): what the turn's commands leave of them
+            // is removed when the turn ends (dropped), before any git, agent
+            // or pi starts there outside the sandbox.
+            let _unfenced = planned.as_ref().map(|(_, plan)| crate::sandbox::Unfenced::before(plan));
+            let line = planned.map(|(line, _)| line);
             let account = ctx.model.instance.clone();
             let mut slot = self.proc.lock().await;
             // A pi whose gate is no longer proven runs no turn, nor one on
@@ -852,6 +952,65 @@ mod tests {
             assert!(v.contains(&"--no-approve".to_string()) && !v.contains(&"--approve".to_string()), "{s:?}: {v:?}");
         }
         assert!(a(chat_by(StartedBy::Agent)).contains(&"--approve".to_string()));
+        // Sandboxed, a trusted clone's project resources do not load either:
+        // its commands could have written them.
+        let v = args(&setup(Profile::Safe, true), "m", Path::new("/c/gruntas.js"), Path::new("/s/pi"), None, Some(Path::new("/s/pi/gruntas-sandbox.js")));
+        assert!(v.contains(&"--no-approve".to_string()) && !v.contains(&"--approve".to_string()), "{v:?}");
+    }
+
+    /// pi on `PATH`: only an absolute entry is searched, and only a bare
+    /// name is looked for there.
+    #[cfg(unix)]
+    #[test]
+    fn pi_is_found_on_an_absolute_path_entry_only() {
+        let dir = std::env::temp_dir().join(format!("gpi-path-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("abs")).unwrap();
+        let pi = dir.join("abs/pi");
+        std::fs::write(&pi, "#!/bin/sh\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&pi, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let bare = PiBinary { pi: PathBuf::from("pi") };
+        assert_eq!(bare.resolved_on(&format!("rel:bin:{}", dir.join("abs").display())).unwrap(), pi);
+        assert_eq!(bare.resolved_on("rel:bin:.").unwrap_err().code, "pi_missing", "a relative entry is never searched");
+        for relative in ["./pi", "bin/pi"] {
+            assert_eq!(PiBinary { pi: PathBuf::from(relative) }.resolved_on(&dir.join("abs").display().to_string()).unwrap_err().code, "pi_missing", "{relative}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Letting go of pi kills what its commands started, in groups and
+    /// sessions of their own, as pi 1.10 runs them.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn letting_go_kills_the_groups_under_pi() {
+        use std::io::BufRead;
+        use std::os::unix::process::CommandExt;
+        let mut sh = std::process::Command::new("/bin/sh").args(["-c", "setsid -w sleep 300 & echo $!; wait"]).stdout(std::process::Stdio::piped()).process_group(0).spawn().unwrap();
+        let mut first = String::new();
+        std::io::BufReader::new(sh.stdout.take().unwrap()).read_line(&mut first).unwrap();
+        let pid = i32::try_from(sh.id()).unwrap();
+        // The command's own tree, in a session of its own.
+        let mut under = Vec::new();
+        for _ in 0..500 {
+            under = descendants(pid);
+            if under.iter().any(|(_, g)| *g != pid) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let own: Vec<i32> = under.iter().filter(|(_, g)| *g != pid).map(|(p, _)| *p).collect();
+        assert!(!own.is_empty(), "a command in a group of its own: {under:?}");
+        kill_tree(pid);
+        let _ = sh.wait();
+        let alive = |p: i32| std::fs::read_to_string(format!("/proc/{p}/stat")).is_ok_and(|s| s.rsplit(')').next().and_then(|r| r.split_whitespace().next()) != Some("Z"));
+        for _ in 0..500 {
+            if !own.iter().any(|p| alive(*p)) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("what pi's command started outlived it: {own:?}");
     }
 
     /// The person's setup loads: nothing of pi's is turned off; the
@@ -923,7 +1082,10 @@ mod tests {
         for said in ["429 {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\"}}", "Rate limit exceeded", "You've hit your limit · resets 3pm"] {
             assert!(model_failed(said, "claude:work").limited(), "{said}");
         }
-        for said in ["connection reset", "error at line 14290", "overloaded"] {
+        for said in ["429 Too Many Requests", "API error (status 429): slow down", "HTTP 429"] {
+            assert!(model_failed(said, "claude:work").limited(), "{said}");
+        }
+        for said in ["connection reset", "error at line 14290", "error at line 429", "context limit reached", "prompt is too long: context limit reached", "4290 tokens", "overloaded"] {
             let e = model_failed(said, "claude:work");
             assert!(!e.limited() && e.code == "pi_error", "{said}: {e:?}");
         }
