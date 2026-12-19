@@ -1043,6 +1043,10 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
         shared.spend = t.spend.clone();
     }
     fit(&mut record);
+    // Direction's action reads this machine as it announces itself, and
+    // is installed once it can (`direction::install_daemon`).
+    super::direction::announced(&record);
+    super::direction::install_daemon(c);
     // Told to stop while it gathered: nothing more is put, so the stop's
     // take-down is the last word.
     if t.stopping() {
