@@ -137,8 +137,11 @@ pub struct Ask {
     pub keys: super::announce::Keys,
     /// The machine that runs `session`, from the boards: its device, and
     /// its name to say.
-    pub holder: Box<dyn Fn(&str) -> Option<(gruntas_client::e2e::DeviceId, String)> + Send + Sync>,
+    pub holder: Holder,
 }
+
+/// Which machine runs a session: its device and its name, or none.
+pub type Holder = Box<dyn Fn(&str) -> Option<(gruntas_client::e2e::DeviceId, String)> + Send + Sync>;
 
 impl Forward for Ask {
     fn message(&self, session: &str, text: &str, from: &From) -> Result<(), String> {
