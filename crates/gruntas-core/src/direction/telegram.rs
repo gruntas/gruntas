@@ -480,7 +480,7 @@ mod tests {
     #[test]
     fn d14_done_says_the_pr_and_follow_up() {
         let h = fake::held_session();
-        let ended = SessionEnded { session: SESSION.into(), branch: h.branch.clone(), changed: true, end: End::Done };
+        let ended = SessionEnded { session: SESSION.into(), branch: h.branch.clone(), changed: true, end: End::Done, reason: None };
         let o = Outcome { ended: ended.clone(), pr: Pr::Opened { url: "https://github.com/gruntas/gruntas/pull/42".into() } };
         let s = outcome(&o, &h.title, &h.project);
         assert_eq!((s.text.as_str(), s.labels()), ("✓ Done · Fix the login test · gruntas", vec!["Open PR #42".to_string(), "Follow up".into()]));
