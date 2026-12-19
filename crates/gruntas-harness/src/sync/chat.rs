@@ -569,53 +569,7 @@ impl Desk {
                 Ok(chat) => match &chat.act {
                     Act::Ask { .. } if self.takes == Takes::Items || !(on || routing) || self.waiting.contains(&u.id) => Handled::Later,
                     Act::Ask { text, quoted } => {
-                        // At most once: a run a restart cut short is not
-                        // started again; the person can ask again.
-                        taken.add(&self.dir, &u.id, now);
-                        // Rules first (D5): only unplaced text is the
-                        // assistant's. Off its machine, one refused says
-                        // why here; on it, the assistant's path does.
-                        let unplaced = match chat.admit(host.remote(), &host.name(), true) {
-                            Err(refusal) if !on => {
-                                let said = ChatSend::Message { id: uuid(), label: None, text: refusal.to_string(), buttons: Vec::new(), item: None, ring: None };
-                                let _ = super::follow::say(&self.dir, said, now);
-                                let _ = link.ack(&u.id);
-                                took = true;
-                                continue;
-                            }
-                            Err(_) => true,
-                            // An error once the action was handed the
-                            // text is not unplaced: it may have acted.
-                            Ok(()) => super::chat_route::take(&self.dir, text, chat.message, &|r| host.direct(r), now).unwrap_or(false),
-                        };
-                        // Off the assistant's machine, unplaced text is
-                        // acknowledged and kept for the assistant, and the
-                        // chat told once that it waits (D16). Kept
-                        // nowhere, it stays with the registry.
-                        if unplaced && !on {
-                            let w = super::chat_route::Waiting { id: u.id.clone(), message: chat.message, text: text.clone(), quoted: quoted.clone(), at: now.to_string() };
-                            match super::chat_route::wait(&self.dir, w, now) {
-                                Ok(new) => {
-                                    if new {
-                                        let _ = super::chat_route::waiting(&self.dir, host.assistant_machine().as_deref(), now);
-                                    }
-                                    let _ = link.ack(&u.id);
-                                    took = true;
-                                }
-                                Err(_) => {
-                                    taken.remove(&self.dir, &u.id, now);
-                                    if self.waiting.insert(u.id.clone()) {
-                                        let _ = super::chat_route::waiting(&self.dir, host.assistant_machine().as_deref(), now);
-                                    }
-                                }
-                            }
-                            continue;
-                        }
-                        let _ = link.ack(&u.id);
-                        if unplaced {
-                            self.answer(link, host, now, text, quoted.as_deref(), &chat);
-                        }
-                        took = true;
+                        took |= self.free_text(link, host, &mut taken, &u.id, &chat, text, quoted.as_deref(), on, now);
                         continue;
                     }
                     _ if self.takes == Takes::Gruntas => Handled::Later,
@@ -628,11 +582,6 @@ impl Desk {
                 took = true;
             }
         }
-        // In use while this desk takes something; one left for the other
-        // desk or for later keeps no desk looking often.
-        if took {
-            self.last = Some(Instant::now());
-        }
         // Text kept for the assistant while this machine was not its, run
         // now that it is (D16).
         if on {
@@ -642,11 +591,69 @@ impl Desk {
                 took = true;
             }
         }
+        // In use while this desk takes something; one left for the other
+        // desk or for later keeps no desk looking often.
+        if took {
+            self.last = Some(Instant::now());
+        }
         // The pinned count, on the assistant's machine only (D17): one pin.
         if on && let Some(held) = host.sessions() {
             let _ = super::chat_route::pin(&self.dir, Counts::of(&held), now);
         }
         let _ = self.flush(link, now);
+    }
+
+    /// Free text `text` in the update `id`, at `now`: taken at most once,
+    /// handed to the action first, and only what it leaves unplaced the
+    /// assistant's (D5, D16). Whether it was taken.
+    #[allow(clippy::too_many_arguments)]
+    fn free_text(&mut self, link: &dyn Link, host: &dyn Host, taken: &mut Taken, id: &str, chat: &chat::ChatAct, text: &str, quoted: Option<&str>, on: bool, now: Timestamp) -> bool {
+        // At most once: a run a restart cut short is not
+        // started again; the person can ask again.
+        taken.add(&self.dir, id, now);
+        // Rules first (D5): only unplaced text is the
+        // assistant's. Off its machine, one refused says
+        // why here; on it, the assistant's path does.
+        let unplaced = match chat.admit(host.remote(), &host.name(), true) {
+            Err(refusal) if !on => {
+                let said = ChatSend::Message { id: uuid(), label: None, text: refusal.to_string(), buttons: Vec::new(), item: None, ring: None };
+                let _ = super::follow::say(&self.dir, said, now);
+                let _ = link.ack(id);
+                return true;
+            }
+            Err(_) => true,
+            // An error once the action was handed the
+            // text is not unplaced: it may have acted.
+            Ok(()) => super::chat_route::take(&self.dir, text, chat.message, &|r| host.direct(r), now).unwrap_or(false),
+        };
+        // Off the assistant's machine, unplaced text is
+        // acknowledged and kept for the assistant, and the
+        // chat told once that it waits (D16). Kept
+        // nowhere, it stays with the registry.
+        if unplaced && !on {
+            let w = super::chat_route::Waiting { id: id.to_string(), message: chat.message, text: text.to_string(), quoted: quoted.map(str::to_string), at: now.to_string() };
+            return match super::chat_route::wait(&self.dir, w, now) {
+                Ok(new) => {
+                    if new {
+                        let _ = super::chat_route::waiting(&self.dir, host.assistant_machine().as_deref(), now);
+                    }
+                    let _ = link.ack(id);
+                    true
+                }
+                Err(_) => {
+                    taken.remove(&self.dir, id, now);
+                    if self.waiting.insert(id.to_string()) {
+                        let _ = super::chat_route::waiting(&self.dir, host.assistant_machine().as_deref(), now);
+                    }
+                    false
+                }
+            };
+        }
+        let _ = link.ack(id);
+        if unplaced {
+            self.answer(link, host, now, text, quoted, chat);
+        }
+        true
     }
 
     /// A press or a reply on a route line, at `now`: held to this machine's
