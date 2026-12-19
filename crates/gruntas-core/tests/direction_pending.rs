@@ -34,7 +34,7 @@ fn real_namer(everywhere: &dyn HeldSessions) -> Box<dyn Namer> {
     Box::new(Routing::new(Arc::new(FakeHeld::with(everywhere.list())), Vec::new))
 }
 
-/// U03's start path, as `real_starter`, over a fake harness on a machine
+/// U03's start path, over a fake harness on a machine
 /// whose OS sandbox works when `sandbox` is true. Every session in `held`
 /// was started at a terminal without the sandbox. The starter, and a call
 /// that says whether `session`'s last start or turn ran inside the OS
