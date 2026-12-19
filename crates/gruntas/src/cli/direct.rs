@@ -74,9 +74,9 @@ pub(crate) fn request(verb: Verb, args: &[String], f: &super::flags::Flags, fold
                 r.project = Some(f.project.trim().to_string());
                 answer(&mut r, AskKind::Project, f.project.trim());
             }
-            if f.yes {
-                answer(&mut r, AskKind::ConfirmStart, choice::YES);
-            }
+            // `--yes` answers Ask first's question when it is asked
+            // (`ask`), never ahead: a start it was not asked of is Go
+            // ahead's, which says how to stop it (D3).
         }
         Verb::Stop if f.all => {
             if !clean(&words).is_empty() {
@@ -108,6 +108,10 @@ pub(crate) fn request(verb: Verb, args: &[String], f: &super::flags::Flags, fold
         answer(&mut r, AskKind::Session, f.session.trim());
     }
     r.origin = origin;
+    // A stop expires an hour after it was sent (D11): its machine judges.
+    if matches!(r.intent, Some(Intent::Stop | Intent::StopAll)) {
+        r.sent_at_ms = Some(super::sessions::now_ms());
+    }
     if let Some(why) = r.unfit() {
         return Err(fail("bad_args", output::fix::capitalised(&why)));
     }
@@ -124,7 +128,7 @@ fn message_usage() -> Error {
 pub(crate) fn action(env: &dyn Fn(&str) -> String) -> Result<Box<dyn Action>, Error> {
     #[cfg(debug_assertions)]
     if env("GRUNTAS_TEST_DIRECTION") == "fake" {
-        return Ok(Box::new(testing::Fake));
+        return Ok(Box::new(testing::Fake { log: env("GRUNTAS_TEST_DIRECTION_LOG") }));
     }
     let _ = env;
     Err(dark())
@@ -138,7 +142,19 @@ pub(crate) fn namer(env: &dyn Fn(&str) -> String) -> Result<Box<dyn Namer>, Erro
         return Ok(Box::new(testing::Names));
     }
     let _ = env;
-    Err(dark())
+    Err(namer_dark())
+}
+
+/// Whether `given` is a session's id, or the start of one (8 or more of
+/// its hex digits and dashes): taken as it is, as before words, never
+/// named (`cli::holder` matches a prefix).
+pub(crate) fn id_like(given: &str) -> bool {
+    gruntas_client::host_command::session_id_shaped(given) || (given.len() >= 8 && given.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'))
+}
+
+/// No naming on this build yet: a session is named by its id.
+fn namer_dark() -> Error {
+    Problem::new("needs_updating", "Name the session by its id until this machine is updated").fix("See them", "gruntas status").into()
 }
 
 /// No action is installed on this build yet.
@@ -183,9 +199,9 @@ fn ask(ctx: &mut Ctx, a: &Asked, r: &Request) -> Result<Answer, Error> {
             if ctx.f.yes {
                 return answer(AskKind::ConfirmStart, choice::YES);
             }
-            if offers_always(a) && input::terminal(ctx) {
+            if offers_always(a) {
                 let i = input::select(ctx, &start_pick(a), None)?;
-                return answer(AskKind::ConfirmStart, [choice::YES, choice::ALWAYS, choice::ELSEWHERE][i]);
+                return answer(AskKind::ConfirmStart, START_PICK[i].0);
             }
             let yes = input::confirm(ctx, &start_yes_no(a), None)?;
             answer(AskKind::ConfirmStart, if yes { choice::YES } else { choice::ELSEWHERE })
@@ -243,9 +259,13 @@ pub(crate) fn start_yes_no(a: &Asked) -> Question {
     Question::yes_no("start", question(a)).default("y").flag("--yes")
 }
 
-/// From the fifth start, at a terminal (D3): `Yes · Yes, and stop asking · No`.
+/// The fifth start's pick-one (D3), in order: each answer, and its label.
+/// No asks `Where instead?`, as the yes/no's n does.
+const START_PICK: [(&str, &str); 3] = [(choice::YES, "Yes"), (choice::ALWAYS, "Yes, and stop asking"), (choice::ELSEWHERE, "No")];
+
+/// From the fifth start (D3): `Yes · Yes, and stop asking · No`.
 pub(crate) fn start_pick(a: &Asked) -> Question {
-    Question::select("start", question(a), ["Yes", "Yes, and stop asking", "No"]).flag("--yes")
+    Question::select("start", question(a), START_PICK.map(|(_, label)| label)).flag("--yes")
 }
 
 /// `Where?`, or after an Ask-first no, `Where instead?` (D3).
@@ -394,8 +414,8 @@ pub(crate) fn screen(d: &Decision) -> String {
 /// The decision said, and remembered: a Go ahead start for 60 seconds, a
 /// stop of one within them asking whether to ask first from now on.
 fn finish(ctx: &mut Ctx, r: &Request, d: Decision, asked_first: bool) -> Result<(), Error> {
-    // Go ahead's start: nobody was asked, nor said yes ahead (`--yes`).
-    let go_ahead = matches!(&d, Decision::Started(s) if !asked_first && s.state == SessionState::Running) && r.intent == Some(Intent::New) && r.answer(AskKind::ConfirmStart).is_none();
+    // Go ahead's start: the action asked nobody, `--yes` or not.
+    let go_ahead = matches!(&d, Decision::Started(s) if !asked_first && s.state == SessionState::Running) && r.intent == Some(Intent::New);
     let human = ctx.format == Format::Human;
     let lines = said(&d, go_ahead, ctx.colour)?;
     let now = super::sessions::now_ms();
@@ -442,9 +462,14 @@ fn remembered(ctx: &Ctx) -> Option<std::path::PathBuf> {
     gruntas_harness::daemon::dir(ctx.io.env).ok().map(|d| d.join("direction-go-ahead.json"))
 }
 
-fn remember(ctx: &Ctx, session: &str, now_ms: i64) {
-    if let Some(p) = remembered(ctx) {
-        let _ = std::fs::write(p, json!({ "session": session, "atMs": now_ms }).to_string());
+fn remember(ctx: &mut Ctx, session: &str, now_ms: i64) {
+    let Some(p) = remembered(ctx) else { return };
+    // The daemon's directory may not be made yet.
+    if let Some(dir) = p.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Err(e) = std::fs::write(&p, json!({ "session": session, "atMs": now_ms }).to_string()) {
+        let _ = writeln!(ctx.io.stderr, "gruntas: a stop of it will not ask whether to ask first from now on ({e})");
     }
 }
 
@@ -471,7 +496,7 @@ pub(crate) fn within_go_ahead(started: Option<&str>, at_ms: Option<i64>, stopped
 /// session fits, answered by `--session` too. Ids are never shown.
 pub(super) fn resolve(ctx: &mut Ctx, args: &[String], verb: &str) -> Result<Vec<String>, Error> {
     let words = args.join(" ");
-    if args.len() == 1 && gruntas_client::host_command::session_id_shaped(&args[0]) {
+    if args.len() == 1 && id_like(&args[0]) {
         return Ok(args.to_vec());
     }
     if clean(&words).is_empty() {
@@ -496,7 +521,7 @@ pub(super) fn resolve(ctx: &mut Ctx, args: &[String], verb: &str) -> Result<Vec<
 }
 
 /// How long ago, as a pick-one tells two alike apart: `2 h`, `10 min`.
-fn age(d: std::time::Duration) -> String {
+pub(crate) fn age(d: std::time::Duration) -> String {
     match d.as_secs() {
         s if s < 60 => "just now".into(),
         s if s < 3600 => format!("{} min", s / 60),
@@ -515,10 +540,20 @@ pub(crate) mod testing {
     use gruntas_client::direction::fake::{self, FakeAction};
     use gruntas_client::direction::hooks::Candidate;
 
-    pub(crate) struct Fake;
+    /// `log`, when set, is a file each request is added to, one JSON line
+    /// apiece: what the terminal sent, for its tests to read.
+    pub(crate) struct Fake {
+        pub(crate) log: String,
+    }
 
     impl Action for Fake {
         fn direct(&self, r: Request) -> Decision {
+            if !self.log.is_empty()
+                && let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&self.log)
+            {
+                use std::io::Write as _;
+                let _ = writeln!(f, "{}", serde_json::to_string(&r).unwrap_or_default());
+            }
             let answered = |k| r.answer(k);
             match &r.intent {
                 Some(Intent::StopAll) if answered(AskKind::ConfirmStopAll) == Some(choice::YES) => fake::stopped_all(),
@@ -651,7 +686,7 @@ mod tests {
     fn u05_flags_answer_every_question() {
         let r = terminal_request(&["new", "fix it", "--project", "gruntas", "--yes"]);
         assert_eq!(r.answer(AskKind::Project), Some("gruntas"));
-        assert_eq!(r.answer(AskKind::ConfirmStart), Some(choice::YES));
+        assert_eq!(r.answer(AskKind::ConfirmStart), None, "--yes answers Ask first when it asks, so Go ahead is told apart");
         assert_eq!(r.entrance, Entrance::Terminal);
         let r = terminal_request(&["stop", "--all", "--yes"]);
         assert_eq!((r.intent.clone(), r.answer(AskKind::ConfirmStopAll)), (Some(Intent::StopAll), Some(choice::YES)));
@@ -665,6 +700,8 @@ mod tests {
         assert_eq!(terminal_request(&["new", "stop the login flicker"]).intent, Some(Intent::New));
         let stop = terminal_request(&["stop"]);
         assert_eq!((stop.intent.clone(), stop.sentence.as_str()), (Some(Intent::Stop), ""), "the focus");
+        assert!(stop.sent_at_ms.is_some() && terminal_request(&["stop", "--all"]).sent_at_ms.is_some(), "a stop says when it was sent (D11)");
+        assert_eq!(terminal_request(&["new", "fix it"]).sent_at_ms, None);
         assert_eq!(terminal_request(&["stop", "the", "checkout", "one"]).sentence, "the checkout one");
         let msg = terminal_request(&["message", "checkout", "use cents"]);
         assert_eq!((msg.intent.clone(), msg.sentence.as_str()), (Some(Intent::Message { to: "checkout".into() }), "use cents"));
@@ -698,6 +735,7 @@ mod tests {
         fifth.choices.push(Choice { id: choice::ALWAYS.into(), label: "Yes, and stop asking".into(), detail: None });
         assert!(offers_always(&fifth));
         assert_eq!(start_pick(&fifth).choices, ["Yes", "Yes, and stop asking", "No"]);
+        assert_eq!(START_PICK.map(|(id, _)| id), [choice::YES, choice::ALWAYS, choice::ELSEWHERE], "No asks Where instead?");
         // n asks Where instead?
         let mut r = Request::new("fix it", Entrance::Terminal);
         let Decision::Asked(w) = fake::asked() else { unreachable!() };
@@ -745,6 +783,13 @@ mod tests {
         let Decision::Asked(a) = fake::pick_session() else { unreachable!() };
         assert_eq!(labels(&a.choices), ["Checkout totals are off · shop · 2 h", "Checkout totals are off · shop-api · 10 min"]);
         assert_eq!(age(std::time::Duration::from_secs(7200)), "2 h");
+        // An id, or 8 or more of its first characters, is taken as it is.
+        for id in [SESSION, "01a0ec7b", "01A0EC7B-0000"] {
+            assert!(id_like(id), "{id}");
+        }
+        for words in ["checkout", "0190f3c", "fix the login test", "deadbeef pick"] {
+            assert!(!id_like(words), "{words}");
+        }
         assert_eq!(named_by("Fix the login test"), "'fix login test'");
         assert_eq!(named_by("Do it"), "'Do it'");
     }

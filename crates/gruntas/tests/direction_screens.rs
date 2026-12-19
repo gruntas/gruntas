@@ -8,6 +8,9 @@
 //! seconds.
 #![cfg(all(feature = "harness", unix))]
 
+#[path = "common/device_list.rs"]
+mod device_list;
+
 use gruntas::output::screen::{lint_kind, Kind};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -59,6 +62,7 @@ impl World {
             .env("NO_COLOR", "1")
             .env("GRUNTAS_REGISTRY_URL", "http://127.0.0.1:9")
             .env("GRUNTAS_TEST_DIRECTION", "fake")
+            .env("GRUNTAS_TEST_DIRECTION_LOG", self.root.join("requests.jsonl"))
             .current_dir(&self.cwd)
             .stdin(Stdio::null());
         if let Some(a) = answers {
@@ -76,6 +80,21 @@ impl World {
         }
         (text, took, out.status.success())
     }
+}
+
+impl World {
+    /// The requests the fake action was sent since the last call, in order.
+    fn sent(&self) -> Vec<serde_json::Value> {
+        let file = self.root.join("requests.jsonl");
+        let text = std::fs::read_to_string(&file).unwrap_or_default();
+        let _ = std::fs::remove_file(&file);
+        text.lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+    }
+}
+
+/// The choice `request` answers the question of `kind` with.
+fn answered<'a>(request: &'a serde_json::Value, kind: &str) -> Option<&'a str> {
+    request["answers"].as_array()?.iter().find(|a| a["kind"] == kind)?["choice"].as_str()
 }
 
 impl Drop for World {
@@ -138,11 +157,25 @@ fn d3_ask_first() {
     let blocked = w.run(&["sessions", "new", "fix login confirm"], None);
     assert!(!blocked.2 && blocked.0.contains("--yes"), "{}", blocked.0);
     golden("error-sessions-new-needs-yes", &blocked);
+    w.sent();
     let elsewhere = w.run(&["sessions", "new", "fix the login test confirm"], Some("n|2"));
     assert!(elsewhere.2, "{}", elsewhere.0);
     golden("sessions-new-where-instead", &elsewhere);
+    // n asked where instead: the action's next question was Where?, and
+    // the start went where it was answered.
+    let sent = w.sent();
+    assert_eq!(sent.len(), 3, "{sent:?}");
+    assert_eq!((answered(&sent[1], "confirmStart"), answered(&sent[1], "project")), (Some("elsewhere"), None));
+    assert!(answered(&sent[2], "project").is_some(), "Where instead? was asked and answered: {sent:?}");
     let fifth = w.run(&["sessions", "new", "fix the login test fifth", "--yes"], None);
     assert!(fifth.2, "{}", fifth.0);
+    w.sent();
+    // From the fifth start, the pick-one: its second, Yes, and stop asking.
+    let always = w.run(&["sessions", "new", "fix the login test fifth"], Some("2"));
+    assert!(always.2, "{}", always.0);
+    golden("sessions-new-fifth-always", &always);
+    let sent = w.sent();
+    assert_eq!(sent.last().and_then(|r| answered(r, "confirmStart")), Some("always"), "{sent:?}");
     let where_ = w.run(&["sessions", "new", "fix it asked"], None);
     assert!(!where_.2 && where_.0.contains("--project"), "{}", where_.0);
     golden("error-sessions-new-where", &where_);
@@ -222,4 +255,57 @@ fn d11_attach_and_take_take_words() {
     golden("error-sessions-attach-nothing", &none);
     let which = w.run(&["sessions", "take", "checkout", "pick"], None);
     assert!(!which.2 && which.0.contains("--session"), "{}", which.0);
+}
+
+/// R-DIR-19: a store holding 24 list records this machine cannot open
+/// says so in one line on `gruntas status`, run in a repository of a
+/// project, which reads the lists more than once.
+#[test]
+fn r_dir_19_status_says_24_refused_list_records_in_one_line() {
+    use gruntas_api::state::{Hint, Kind, Put};
+    use gruntas_client::e2e::AccountKey;
+    use gruntas_client::keystore::Keystore;
+    const TOKEN: &str = "krowk_sk_direction_refused_00000000000";
+    let root = PathBuf::from("/tmp").join(format!("gruntas-dir19-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("run")).unwrap();
+    let registry = gruntas_devregistry::start(std::net::TcpListener::bind("127.0.0.1:0").unwrap(), Default::default()).unwrap();
+    let api_url = format!("{}/v1", registry.url());
+    let home = root.join("laptop");
+    std::fs::create_dir_all(&home).unwrap();
+    let ks = Keystore::new(&home.join(".gruntas"));
+    ks.recover(AccountKey::generate()).unwrap();
+    let mut people = device_list::People::default();
+    people.enlist(&ks, "laptop");
+    people.publish(&api_url, TOKEN);
+    // 24 list records sealed by nobody: none opens here.
+    let api = people.client(&api_url, TOKEN, 0);
+    for i in 1..=24_u32 {
+        let id = format!("{i:064x}");
+        api.put_state_record(&Put { id: &id, kind: Kind::List, version: 1, replaces: 0, hint: Hint::None, sealed: b"not sealed by anyone" }).unwrap();
+    }
+    let repo = home.join("src/shop");
+    std::fs::create_dir_all(&repo).unwrap();
+    for args in [&["init", "-q"][..], &["remote", "add", "origin", "https://github.com/someone/shop.git"]] {
+        assert!(Command::new("git").args(args).current_dir(&repo).status().unwrap().success());
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_gruntas"))
+        .args(["status", "--format", "human"])
+        .env_clear()
+        .env("GRUNTAS_TEST_POWER", "ac")
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", &home)
+        .env("XDG_RUNTIME_DIR", root.join("run"))
+        .env("GRUNTAS_NO_UPDATE_CHECK", "1")
+        .env("GRUNTAS_API_URL", &api_url)
+        .env("GRUNTAS_TOKEN", device_list::key(TOKEN, "laptop"))
+        .env("NO_COLOR", "1")
+        .current_dir(&repo)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    let said: Vec<&str> = err.lines().filter(|l| l.contains("list record")).collect();
+    assert_eq!(said, ["gruntas: 24 list records in the store don't open (the first: the list record is 20 bytes, not padded to its size)"], "stdout: {}\nstderr: {err}", String::from_utf8_lossy(&out.stdout));
+    let _ = std::fs::remove_dir_all(&root);
 }

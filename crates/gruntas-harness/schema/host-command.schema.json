@@ -1567,6 +1567,14 @@
           "items": {
             "type": "string"
           }
+        },
+        "sentAtMs": {
+          "description": "When the entrance sent it, in ms since the epoch on the sender's\nclock. A stop carries it: one that reaches its machine over an hour\nlater does nothing (D11), judged on that machine's clock as it\narrives, however long the registry held it.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
         }
       },
       "required": [

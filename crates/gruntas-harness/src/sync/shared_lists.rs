@@ -113,14 +113,19 @@ const MOST_PAGES: usize = 1024;
 
 /// The list records that did not open, said in at most one line (the
 /// Direction spec, R-DIR-19): `gruntas status` once printed one per record,
-/// 24 on one machine. The first's id and why, and how many more.
+/// 24 on one machine. How many, and why the first did not: never its id.
 pub fn refused_line(refused: &[(String, String)]) -> Option<String> {
-    let ((id, why), rest) = refused.split_first()?;
+    let ((_, why), rest) = refused.split_first()?;
     Some(match rest.len() {
-        0 => format!("gruntas: list record {id} in the store is refused: {why}"),
-        n => format!("gruntas: {} list records in the store are refused; the first, {id}: {why}", n + 1),
+        0 => format!("gruntas: a list record in the store doesn't open ({why})"),
+        n => format!("gruntas: {} list records in the store don't open (the first: {why})", n + 1),
     })
 }
+
+/// Whether this process said its refused list records already: one
+/// command reads the lists several times (its project's catalog, its
+/// suggestions, each shared project's store), and says them once.
+static REFUSALS_SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// A list record as read from the store.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -395,7 +400,8 @@ impl Shared {
     }
 
     /// Every list record in the store, of `project` (canonical) when
-    /// given, opened; those that do not open are left out, each said.
+    /// given, opened; those that do not open are left out, said in one line
+    /// once a process (`refused_line`).
     pub fn lists(&self, project: Option<&str>) -> Result<Vec<Held>, String> {
         let mut m = self.catch_up()?;
         let ids: Vec<String> = m.live.iter().filter(|(_, e)| e.kind == wire::Kind::List).map(|(id, _)| id.clone()).collect();
@@ -407,7 +413,9 @@ impl Shared {
                 Err(why) => refused.push((id, why)),
             }
         }
-        if let Some(line) = refused_line(&refused) {
+        if let Some(line) = refused_line(&refused)
+            && !REFUSALS_SAID.swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
             eprintln!("{line}");
         }
         Ok(out)
@@ -1032,8 +1040,9 @@ mod refused_tests {
         let refused: Vec<(String, String)> = (0..24).map(|i| (format!("r{i:02}"), "its signature does not verify".to_string())).collect();
         let line = refused_line(&refused).unwrap();
         assert!(!line.contains('\n'), "{line}");
-        assert_eq!(line, "gruntas: 24 list records in the store are refused; the first, r00: its signature does not verify");
-        assert_eq!(refused_line(&refused[..1]).unwrap(), "gruntas: list record r00 in the store is refused: its signature does not verify");
+        assert_eq!(line, "gruntas: 24 list records in the store don't open (the first: its signature does not verify)");
+        assert!(!line.contains(';') && !line.contains("r00"), "no semicolon, no id");
+        assert_eq!(refused_line(&refused[..1]).unwrap(), "gruntas: a list record in the store doesn't open (its signature does not verify)");
         assert_eq!(refused_line(&[]), None);
     }
 }

@@ -31,24 +31,29 @@ pub(super) fn message(args: &Value) -> Outcome {
     if a.text.trim().is_empty() || a.text.len() > MAX_STEER_TEXT {
         return Err(fail("bad_arguments", format!("text is what to tell the session: not empty, at most {MAX_STEER_TEXT} bytes")));
     }
-    let session = match named(&a.session, &|k| std::env::var(k).unwrap_or_default())? {
-        Ok(id) => id,
-        Err(pick) => return Ok(pick),
-    };
-    let o = origin(here().as_ref(), crate::cli::this_machine());
-    let asked = crate::cli::ask_holder(&session, |session| HostCommand::Message { session, text: a.text, origin: o })?;
-    said(&session, asked)
+    to_session(&a.session, &|k| std::env::var(k).unwrap_or_default(), |session| {
+        let o = origin(here().as_ref(), crate::cli::this_machine());
+        let asked = crate::cli::ask_holder(session, |session| HostCommand::Message { session, text: a.text, origin: o })?;
+        said(session, asked)
+    })
 }
 
 pub(super) fn interrupt(args: &Value) -> Outcome {
     let a: InterruptArgs = arguments(args, "gruntas_interrupt takes a session")?;
-    let session = match named(&a.session, &|k| std::env::var(k).unwrap_or_default())? {
-        Ok(id) => id,
-        Err(pick) => return Ok(pick),
-    };
-    let o = origin(here().as_ref(), crate::cli::this_machine());
-    let asked = crate::cli::ask_holder(&session, |session| HostCommand::Interrupt { session, origin: o })?;
-    said(&session, asked)
+    to_session(&a.session, &|k| std::env::var(k).unwrap_or_default(), |session| {
+        let o = origin(here().as_ref(), crate::cli::this_machine());
+        let asked = crate::cli::ask_holder(session, |session| HostCommand::Interrupt { session, origin: o })?;
+        said(session, asked)
+    })
+}
+
+/// `steer` asked of the session `given` names (its holder, `ask_holder`),
+/// or the pick-one said when more than one fits.
+fn to_session(given: &str, env: &dyn Fn(&str) -> String, steer: impl FnOnce(&str) -> Outcome) -> Outcome {
+    match named(given, env)? {
+        Ok(session) => steer(&session),
+        Err(pick) => Ok(pick),
+    }
 }
 
 /// The session `given` names: an id as it is, or words of its title named
@@ -57,7 +62,9 @@ pub(super) fn interrupt(args: &Value) -> Outcome {
 /// data to call again with. None fitting is a tool error.
 fn named(given: &str, env: &dyn Fn(&str) -> String) -> Result<Result<String, (String, Value)>, gruntas_api::Error> {
     let given = given.trim();
-    if gruntas_client::host_command::session_id_shaped(given) {
+    // An id, or 8 or more of its first characters, goes to its holder as
+    // it did before words (`cli::holder` matches a prefix).
+    if crate::cli::direct::id_like(given) {
         return Ok(Ok(given.to_string()));
     }
     let words = gruntas_client::lists::clean(given);
@@ -73,11 +80,20 @@ fn named_by(namer: &dyn gruntas_client::direction::hooks::Namer, words: &str) ->
     match namer.name(words) {
         Named::One(id) => Ok(Ok(id)),
         Named::PickOne(c) => {
-            let said: Vec<String> = c.iter().map(|c| format!("\"{}\" in {}, started {} min ago", clean(&c.title), clean(&c.project), c.age_secs / 60)).collect();
+            let said: Vec<String> = c.iter().map(|c| format!("\"{}\" in {}, started {}", clean(&c.title), clean(&c.project), started(c.age_secs))).collect();
             let data: Vec<Value> = c.iter().map(|c| json!({ "session": c.session, "title": clean(&c.title), "project": clean(&c.project), "ageSecs": c.age_secs })).collect();
             Ok(Err((format!("Nothing sent: more than one session fits. Which one? {}. Call again with more of its words, or its session from the data.", said.join("; ")), json!({ "delivered": false, "pickOne": data }))))
         }
         Named::Ask(_) => Err(fail("no_session", format!("No session goes by \"{words}\". gruntas_status lists them."))),
+    }
+}
+
+/// How long ago a candidate started, as the terminal's pick-one says it:
+/// `2 h ago`, `just now`.
+fn started(age_secs: u64) -> String {
+    match crate::cli::direct::age(std::time::Duration::from_secs(age_secs)) {
+        now if now == "just now" => now,
+        ago => format!("{ago} ago"),
     }
 }
 
@@ -128,9 +144,35 @@ mod tests {
         let two = FakeNamer::new(Named::PickOne(vec![c(SESSION, "shop"), c(OTHER, "shop-api")]));
         let (text, data) = named_by(&two, "checkout").unwrap().unwrap_err();
         assert!(!text.contains(SESSION) && text.contains("shop-api"), "{text}");
+        assert!(text.contains("started 10 min ago") && started(7200) == "2 h ago" && started(5) == "just now", "{text}");
         assert_eq!(data["pickOne"][1]["session"], OTHER);
         let none = FakeNamer::new(Named::Ask(gruntas_client::direction::Asked { kind: gruntas_client::direction::AskKind::Session, question: "Which?".into(), choices: vec![] }));
         assert_eq!(named_by(&none, "nothing").unwrap_err().code(), "no_session");
+    }
+
+    /// An id, or 8 or more of its first characters, still goes to its
+    /// holder as it did before words, naming dark or not; words wait for
+    /// naming, and say so.
+    #[test]
+    fn r_dir_13_an_id_prefix_still_reaches_its_holder() {
+        let dark = |_: &str| String::new();
+        let reached = |given: &str| {
+            let seen = std::cell::RefCell::new(None);
+            let out = to_session(given, &dark, |s| {
+                *seen.borrow_mut() = Some(s.to_string());
+                Ok((String::new(), json!({})))
+            });
+            (seen.into_inner(), out)
+        };
+        for given in [SESSION, "01a0ec7b", " 01a0ec7b-0000 "] {
+            assert_eq!(reached(given).0.as_deref(), Some(given.trim()), "{given}");
+        }
+        let (seen, out) = reached("checkout totals");
+        assert_eq!(seen, None, "words are named first");
+        let e = out.unwrap_err();
+        assert_eq!(e.code(), "needs_updating");
+        assert!(e.fix().contains("by its id"), "{}", e.fix());
+        assert_eq!(reached("01a0ec7").0, None, "under 8 is words");
     }
 
     /// GA05 (R-GOD-6): a steer carries this session's origin, an agent's,
