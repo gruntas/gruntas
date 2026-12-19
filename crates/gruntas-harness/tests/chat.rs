@@ -2604,6 +2604,7 @@ mod u06 {
         unwritable_lines(&d);
         let press = bot.press(2, &line, "dir:start");
         desk(&d).pass(&bot, &m, now());
+        assert!(matches!(chat_route::line(&d, &line, now()).and_then(|l| l.decision), Some(Decision::Asked(a)) if a.kind == AskKind::ConfirmStart), "the line could not be written: it still shows the confirm");
         desk(&d).pass(&bot, &m, now());
         assert_eq!(m.requests().len(), 2, "the press ran the action once: {:?}", m.requests());
         assert!(bot.acked(&press));
@@ -2622,6 +2623,7 @@ mod u06 {
             unwritable_lines(&d);
             let t = bot.text(1, 10, "fix the login test in gruntas");
             desk(&d).pass(&bot, &m, now());
+            assert!(!d.join(chat_route::LINES).exists(), "the line could not be written");
             desk(&d).pass(&bot, &m, now());
             assert_eq!(m.requests().len(), 1, "designated {designated}");
             assert!(m.asked.lock().unwrap().is_empty(), "never also the assistant's");
