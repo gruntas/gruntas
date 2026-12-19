@@ -188,18 +188,37 @@ fn plain(dir: &Path, text: &str, now: Timestamp) -> std::io::Result<()> {
     super::follow::say(dir, ChatSend::Message { id: uuid(), label: None, text: text.to_string(), buttons: Vec::new(), item: None, ring: None }, now)
 }
 
-/// Free text, `text` in the person's message `message`, handed to the
-/// action first (D5): placed, its route line is said and the decision
-/// returned; `Decision::Unplaced` says nothing, and is the assistant's.
-pub fn take(dir: &Path, text: &str, message: i64, direct: Direct<'_>, now: Timestamp) -> std::io::Result<Decision> {
-    let mut line = Line::new(message, text, now);
-    let d = direct(line.request());
-    if d == Decision::Unplaced {
-        return Ok(d);
+/// `r` handed to the action, once it is held to what a host holds every
+/// request to (`Request::newer`, `Request::unfit`), as the machine-to-
+/// machine entry holds it: the chat's text is unsigned. Why not, as the
+/// one line the chat says instead; the action is never called.
+fn ask(direct: Direct<'_>, r: Request) -> Result<Decision, String> {
+    if let Some(what) = r.newer() {
+        return Err(format!("This machine can't read {what}. Update gruntas on it"));
     }
-    line.shows(d.clone());
+    if let Some(why) = r.unfit() {
+        return Err(format!("That can't be sent: {}", gruntas_client::lists::clean(&why)));
+    }
+    Ok(direct(r))
+}
+
+/// Free text, `text` in the person's message `message`, handed to the
+/// action first (D5): placed, its route line is said; refused before the
+/// action (`ask`), its one line. Whether it is unplaced, which says
+/// nothing and is the assistant's. An error once the action was handed it
+/// is never unplaced: the action may have acted.
+pub fn take(dir: &Path, text: &str, message: i64, direct: Direct<'_>, now: Timestamp) -> std::io::Result<bool> {
+    let mut line = Line::new(message, text, now);
+    let d = match ask(direct, line.request()) {
+        Ok(d) => d,
+        Err(why) => return plain(dir, &why, now).map(|()| false),
+    };
+    if d == Decision::Unplaced {
+        return Ok(true);
+    }
+    line.shows(d);
     say(dir, &line, true, now)?;
-    Ok(d)
+    Ok(false)
 }
 
 /// What unplaced text says on a machine that is not the assistant's (D16):
@@ -254,6 +273,17 @@ pub fn press(dir: &Path, update: &ChatUpdate, direct: Direct<'_>, routes: bool, 
     done.is_ok()
 }
 
+/// The action's decision on `$r` (`ask`); refused, its one line said and
+/// the function returns.
+macro_rules! asked {
+    ($dir:expr, $direct:expr, $now:expr, $r:expr) => {
+        match ask($direct, $r) {
+            Ok(d) => d,
+            Err(why) => return plain($dir, &why, $now),
+        }
+    };
+}
+
 fn tapped(dir: &Path, mut line: Line, tap: Tap, direct: Direct<'_>, now: Timestamp) -> std::io::Result<()> {
     if let Some(o) = &line.outcome {
         return match tap {
@@ -275,25 +305,25 @@ fn tapped(dir: &Path, mut line: Line, tap: Tap, direct: Direct<'_>, now: Timesta
             let Some(answer) = telegram::answer(a, tap) else { return Ok(()) };
             line.answers.retain(|x| x.kind != answer.kind);
             line.answers.push(answer);
-            line.shows(direct(line.request()));
+            line.shows(asked!(dir, direct, now, line.request()));
         }
         (Decision::Started(s), Tap::Stop) | (Decision::Sent(s), Tap::Stop) => {
             let mut r = line.request();
             (r.sentence, r.intent, r.reply_to, r.answers, r.not) = (String::new(), Some(Intent::Stop), Some(ReplyTo::Session { session: s.session.clone() }), Vec::new(), None);
-            line.shows(direct(r));
+            line.shows(asked!(dir, direct, now, r));
         }
         // D12: undo, then ask again with the sentence kept and none of the
         // undone request's answers.
         (Decision::Started(s), Tap::WrongPlace) => {
             (line.not, line.answers, line.reply_to) = (Some(Not { session: s.session.clone(), undo: Undo::Start }), Vec::new(), None);
-            line.shows(direct(line.request()));
+            line.shows(asked!(dir, direct, now, line.request()));
         }
         (Decision::Sent(s), Tap::NotThatOne) if s.act == Act::Message => {
             let Some(message) = s.message.clone() else { return Ok(()) };
             (line.not, line.answers, line.reply_to) = (Some(Not { session: s.session.clone(), undo: Undo::Message { message } }), Vec::new(), None);
-            line.shows(direct(line.request()));
+            line.shows(asked!(dir, direct, now, line.request()));
         }
-        (Decision::Refused(_), Tap::TryAgain) => line.shows(direct(line.request())),
+        (Decision::Refused(_), Tap::TryAgain) => line.shows(asked!(dir, direct, now, line.request())),
         _ => return Ok(()),
     }
     say(dir, &line, false, now)
@@ -304,20 +334,22 @@ fn tapped(dir: &Path, mut line: Line, tap: Tap, direct: Direct<'_>, now: Timesta
 /// session when it has one (D5, rule 1; D14: a reply to Done continues the
 /// same session).
 fn replied(dir: &Path, mut line: Line, message: i64, text: &str, direct: Direct<'_>, now: Timestamp) -> std::io::Result<()> {
+    // Only [Start] and [Somewhere else] answer a confirm: a word typed
+    // there never does (D3).
     if line.outcome.is_none()
         && let Some(Decision::Asked(a)) = &line.decision
         && a.choices.is_empty()
-        && a.kind != AskKind::Unknown
+        && !matches!(a.kind, AskKind::Unknown | AskKind::ConfirmStart)
     {
         let kind = a.kind;
         line.answers.retain(|x| x.kind != kind);
         line.answers.push(Answer { kind, choice: text.to_string() });
-        line.shows(direct(line.request()));
+        line.shows(asked!(dir, direct, now, line.request()));
         return say(dir, &line, false, now);
     }
     let mut next = Line::new(message, text, now);
     next.reply_to = line.session.clone();
-    let d = direct(next.request());
+    let d = asked!(dir, direct, now, next.request());
     if d == Decision::Unplaced {
         return plain(dir, "Send that as a message of its own, not a reply.", now);
     }

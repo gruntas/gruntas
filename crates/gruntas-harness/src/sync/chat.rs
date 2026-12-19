@@ -569,7 +569,10 @@ impl Desk {
                         // assistant's. A machine that is not the
                         // assistant's leaves it with the registry, and
                         // says once that it waits (D16).
-                        let placed = chat.admit(host.remote(), &host.name(), true).is_ok() && super::chat_route::take(&self.dir, text, chat.message, &|r| host.direct(r), now).is_ok_and(|d| d != gruntas_client::direction::Decision::Unplaced);
+                        // Only what the action left unplaced: an error
+                        // once it was handed the text is not, as it may
+                        // have acted.
+                        let placed = chat.admit(host.remote(), &host.name(), true).is_ok() && !super::chat_route::take(&self.dir, text, chat.message, &|r| host.direct(r), now).unwrap_or(false);
                         if !placed && !on {
                             taken.remove(&self.dir, &u.id, now);
                             self.waiting.insert(u.id.clone());

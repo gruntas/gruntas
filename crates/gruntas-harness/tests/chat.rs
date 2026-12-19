@@ -2543,4 +2543,34 @@ mod u06 {
         desk(&d).pass(&bot, &m, now());
         assert_eq!(shown(one(&bot.drain())).1, "Stopped \"Fix the login test\". Its work is kept");
     }
+
+    /// D3: a word typed in reply to a confirm never answers it, "always"
+    /// included, choices shown or not; and a request built from chat text
+    /// that a host would refuse (an answer over `MAX_ANSWER`) never reaches
+    /// the action: one line says why.
+    #[test]
+    fn u06_chat_text_is_held_to_unfit_before_the_action() {
+        let bare = Decision::Asked(Asked { kind: AskKind::ConfirmStart, question: "Start \"Fix the login test\" in gruntas?".into(), choices: Vec::new() });
+        let (bot, m, d) = (Bot::default(), Machine::new(true, vec![bare, Decision::Unplaced]), dir("unfit-always"));
+        bot.text(1, 10, "fix the login test in gruntas");
+        desk(&d).pass(&bot, &m, now());
+        let line = shown(one(&bot.drain())).0;
+        bot.reply(2, 12, &line, "always");
+        desk(&d).pass(&bot, &m, now());
+        assert!(!m.requests().iter().any(|r| r.answers.iter().any(|a| a.choice == choice::ALWAYS)), "no request carries always: {:?}", m.requests());
+
+        let open = Decision::Asked(Asked { kind: AskKind::Project, question: "Where?".into(), choices: Vec::new() });
+        let (bot, m, d) = (Bot::default(), Machine::new(true, vec![open]), dir("unfit-long"));
+        bot.text(1, 10, "fix the login test");
+        desk(&d).pass(&bot, &m, now());
+        let line = shown(one(&bot.drain())).0;
+        let long = "a".repeat(gruntas_client::direction::MAX_ANSWER + 1);
+        let r = bot.reply(2, 12, &line, &long);
+        desk(&d).pass(&bot, &m, now());
+        assert_eq!(m.requests().len(), 1, "the action never sees it");
+        let sent = bot.drain();
+        assert!(shown(one(&sent)).1.starts_with("That can't be sent: an answer is empty, longer than"), "{sent:?}");
+        assert!(bot.acked(&r));
+        assert!(m.asked.lock().unwrap().is_empty());
+    }
 }
