@@ -839,7 +839,7 @@ fn machine_commands() -> Vec<Command> {
         Command { args: named(true), flags: vec![session()], ..cmd("attach", "gruntas sessions attach <words>", "Follow a session on any machine, live") },
         Command { args: named(true), flags: vec![session(), flag("from-log", BOOL, "Continue a session whose host is asleep here, from its synced log and pushed commits; its uncommitted work stays on that machine")], ..cmd("take", "gruntas sessions take <words>", "Move a live session here, uncommitted work and all") },
         Command {
-            args: vec![arg("sentence", "What the session should do, in your words; it seals to at most 16 KiB", true)],
+            args: vec![arg("sentence", "What the session should do, in your words, at most 16 KiB sealed", true)],
             flags: vec![
                 flag("project", STRING, "The project it is for, by its name, when gruntas asks Where?"),
                 yes("Start it without asking first"),
@@ -853,7 +853,7 @@ fn machine_commands() -> Vec<Command> {
         Command {
             args: named(false),
             flags: vec![flag("all", BOOL, "Every session gruntas started, leaving yours running"), yes("Stop them without asking"), session()],
-            ..cmd("stop", "gruntas sessions stop [<words>] [--all]", "Stop a session, or the one you last named; its work is kept")
+            ..cmd("stop", "gruntas sessions stop [<words>] [--all]", "Stop a session, or the one you last named, keeping its work")
         },
         Command {
             args: vec![arg("words", "The session, by words of its title, or its id", true), arg("text", "What to tell it", true)],

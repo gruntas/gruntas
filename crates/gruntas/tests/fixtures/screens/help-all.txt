@@ -54,8 +54,8 @@ Work
                          all
   sessions new            Start a session from a sentence, in the right
                          project
-  sessions stop           Stop a session, or the one you last named; its
-                         work is kept
+  sessions stop           Stop a session, or the one you last named,
+                         keeping its work
   sessions message        Tell a running session something
   machines list           Your machines, and what each can take
   machines accept         older name for gruntas server accept
