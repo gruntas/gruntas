@@ -749,7 +749,7 @@ stdout:
           "args": [
             {
               "name": "key",
-              "summary": "workspace, defaultMode, rollover, steer, decide, rename, assistant, remote, permissions, autoUpgrade or autoUpgradeWindow",
+              "summary": "workspace, defaultMode, rollover, steer, decide, rename, assistant, remote, permissions, start, autoUpgrade or autoUpgradeWindow",
               "required": true
             }
           ],
@@ -762,7 +762,7 @@ stdout:
           "args": [
             {
               "name": "key",
-              "summary": "A configuration key: workspace, or defaultMode, rollover, steer, decide, rename, assistant, remote, permissions, autoUpgrade and autoUpgradeWindow, which always write the global config; or join, code or link, at a terminal only",
+              "summary": "A configuration key: workspace, or defaultMode, rollover, steer, decide, rename, assistant, remote, permissions, start, autoUpgrade and autoUpgradeWindow, which always write the global config; or join, code or link, at a terminal only",
               "required": true
             },
             {
@@ -3457,7 +3457,7 @@ stdout:
     },
     {
       "name": "trust",
-      "usage": "gruntas trust [<path>] | gruntas trust --revoke [<path>] | gruntas trust --list",
+      "usage": "gruntas trust [<path>] | gruntas trust --chat [<path>] | gruntas trust --revoke [<path>] | gruntas trust --list",
       "summary": "Trust a repository to run its hooks and MCP servers",
       "args": [
         {
@@ -3478,6 +3478,12 @@ stdout:
           "type": "bool",
           "default": "false",
           "usage": "List every trusted directory instead; takes no path"
+        },
+        {
+          "name": "chat",
+          "type": "bool",
+          "default": "false",
+          "usage": "Also take sessions started from a chat, kept on this machine and never in the repository; at a terminal only. With --revoke, stop taking them"
         }
       ],
       "hidden": false
@@ -4601,7 +4607,7 @@ tty:
           "args": [
             {
               "name": "key",
-              "summary": "workspace, defaultMode, rollover, steer, decide, rename, assistant, remote, permissions, autoUpgrade or autoUpgradeWindow",
+              "summary": "workspace, defaultMode, rollover, steer, decide, rename, assistant, remote, permissions, start, autoUpgrade or autoUpgradeWindow",
               "required": true
             }
           ],
@@ -4614,7 +4620,7 @@ tty:
           "args": [
             {
               "name": "key",
-              "summary": "A configuration key: workspace, or defaultMode, rollover, steer, decide, rename, assistant, remote, permissions, autoUpgrade and autoUpgradeWindow, which always write the global config; or join, code or link, at a terminal only",
+              "summary": "A configuration key: workspace, or defaultMode, rollover, steer, decide, rename, assistant, remote, permissions, start, autoUpgrade and autoUpgradeWindow, which always write the global config; or join, code or link, at a terminal only",
               "required": true
             },
             {
@@ -7309,7 +7315,7 @@ tty:
     },
     {
       "name": "trust",
-      "usage": "gruntas trust [<path>] | gruntas trust --revoke [<path>] | gruntas trust --list",
+      "usage": "gruntas trust [<path>] | gruntas trust --chat [<path>] | gruntas trust --revoke [<path>] | gruntas trust --list",
       "summary": "Trust a repository to run its hooks and MCP servers",
       "args": [
         {
@@ -7330,6 +7336,12 @@ tty:
           "type": "bool",
           "default": "false",
           "usage": "List every trusted directory instead; takes no path"
+        },
+        {
+          "name": "chat",
+          "type": "bool",
+          "default": "false",
+          "usage": "Also take sessions started from a chat, kept on this machine and never in the repository; at a terminal only. With --revoke, stop taking them"
         }
       ],
       "hidden": false

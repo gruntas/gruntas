@@ -43,7 +43,7 @@ pub enum Profile {
     /// permission rules).
     SafeAllow,
     /// Started from a chat (D13): the safe profile's rules only, never the
-    /// allow profile; run only on a machine with an OS sandbox; it starts
+    /// allow profile; runs inside the OS sandbox; it starts
     /// no further work; it ends as a PR and never merges; a risky Allow
     /// needs Face ID. No third, narrower rule set.
     Chat,
@@ -442,6 +442,10 @@ pub struct HeldQuestion {
 /// the person, and answers the session itself when they answer.
 pub trait QuestionHold: Send + Sync {
     fn hold(&self, question: HeldQuestion);
+    /// `session`'s approval `request` was answered where it was asked (an
+    /// attached client answered it, or the hold's own answer came back):
+    /// its questions no longer wait on the person, nor ring.
+    fn answered(&self, session: &str, request: &str);
 }
 
 /// How a session ended.

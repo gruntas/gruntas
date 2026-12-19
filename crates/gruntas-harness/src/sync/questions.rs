@@ -18,8 +18,17 @@
 //! **Answered.** `tick` finds its decision answered and hands the answer to
 //! the session through `Answerer` (the daemon's `approve`), then closes it.
 //! Answered at the terminal instead (an attached client answered the
-//! approval), the start path calls `answered_elsewhere`, and the decision is
-//! withdrawn. A question whose decision was withdrawn or is gone is dropped.
+//! approval), the start path sees the approval resolved on the turn's
+//! stream and says so (`QuestionHold::answered`, `answered_elsewhere`):
+//! the question is dropped and its decision withdrawn, or marked applied if
+//! it was answered here too (the hold's own answer coming back). A question
+//! whose decision was withdrawn or is gone is dropped.
+//!
+//! **Its session's end** withdraws its questions through one route: outcomes
+//! (`outcomes::Reporter::withdrawing`), which every end is reported to; the
+//! daemon (U11) wires that, and the hold has no call of its own for it.
+//! `tick` drops any a missed end leaves, its session found idle, failed,
+//! ended or gone.
 //!
 //! **A secret** (`Question::secret`) is never written to the lists: its
 //! answer would be kept there. It rings content-free, for the session, and
@@ -255,7 +264,7 @@ impl Hold {
                     if answerer.answer(&h.session, &h.request, vec![answer_of(&h.question, &h.picks, &a.choice)]) {
                         // Held on when it would not close, to close on the
                         // next look; the answer given again is the same one.
-                        match Store::update(&self.dir, now, |s| close(s, id, Resolution::Applied, now)) {
+                        match Store::update(&self.dir, now, |s| applied(s, id, now)) {
                             Ok(Ok(())) => done.push(key(h)),
                             Ok(Err(r)) => eprintln!("gruntas: question {id} was answered but did not close: {r}"),
                             Err(e) => eprintln!("gruntas: question {id} was answered but did not close: {e}"),
@@ -273,34 +282,36 @@ impl Hold {
         })
     }
 
-    /// `session` ended, crashed or was stopped: every question it holds
-    /// withdrawn, so none rings or waits on `status` for it.
-    pub fn ended(&self, session: &str, now: Timestamp) -> std::io::Result<()> {
-        withdraw(&self.dir, session, now)
-    }
-
     /// `session`'s question for `request` answered where it was asked (an
-    /// attached client answered the approval): its decision withdrawn.
+    /// attached client answered the approval, or this hold's own answer
+    /// came back): no longer held, its decision withdrawn, or applied if it
+    /// was answered here.
     pub fn answered_elsewhere(&self, session: &str, request: &str, now: Timestamp) -> std::io::Result<()> {
-        drop_where(&self.dir, now, |h| h.session == session && h.request == request)
+        drop_where(&self.dir, now, true, |h| h.session == session && h.request == request)
     }
 }
 
 /// Every question `session` holds in `dir` withdrawn: what a session's end
-/// does (`Hold::ended`, and `outcomes::Reporter` as it reports one).
+/// does, as `outcomes::Reporter` reports it.
 pub fn withdraw(dir: &Path, session: &str, now: Timestamp) -> std::io::Result<()> {
-    drop_where(dir, now, |h| h.session == session)
+    drop_where(dir, now, false, |h| h.session == session)
 }
 
-/// The questions `which` picks no longer held, their decisions withdrawn.
-fn drop_where(dir: &Path, now: Timestamp, which: impl Fn(&Held) -> bool) -> std::io::Result<()> {
+/// The questions `which` picks no longer held, their decisions withdrawn;
+/// when the session `took` the answer, one already answered here applied.
+fn drop_where(dir: &Path, now: Timestamp, took: bool, which: impl Fn(&Held) -> bool) -> std::io::Result<()> {
     let gone = with(dir, |s| {
         let gone: Vec<Held> = s.held.iter().filter(|h| which(h)).cloned().collect();
         s.held.retain(|h| !which(h));
         gone
     })?;
     for id in gone.iter().filter_map(|h| h.decision.as_deref()) {
-        match Store::update(dir, now, |s| close(s, id, Resolution::Withdrawn, now)) {
+        let settle = |s: &mut Store| match s.decision(id).map(|d| d.state) {
+            Some(DecisionState::Answered) if took => applied(s, id, now),
+            Some(DecisionState::Open | DecisionState::Answered) => close(s, id, Resolution::Withdrawn, now),
+            _ => Ok(()),
+        };
+        match Store::update(dir, now, settle) {
             Ok(Ok(())) => {}
             Ok(Err(r)) => eprintln!("gruntas: question {id} was not withdrawn: {r}"),
             Err(e) => eprintln!("gruntas: question {id} was not withdrawn: {e}"),
@@ -314,6 +325,12 @@ impl QuestionHold for Hold {
         let session = question.session.clone();
         if let Err(e) = self.hold_at(question, (self.clock)()) {
             eprintln!("gruntas: session {session}'s question could not be held: {e}");
+        }
+    }
+
+    fn answered(&self, session: &str, request: &str) {
+        if let Err(e) = self.answered_elsewhere(session, request, (self.clock)()) {
+            eprintln!("gruntas: session {session}'s answered question was not put away: {e}");
         }
     }
 }
@@ -363,6 +380,15 @@ fn close(s: &mut Store, id: &str, outcome: Resolution, now: Timestamp) -> Result
         s.set_state(&d.project, &d.list, lists::ListState::Completed, now)?;
     }
     Ok(())
+}
+
+/// `id`, answered, closed as applied; one already closed (the approval
+/// resolved, `answered_elsewhere`, got there first) is left as it is.
+fn applied(s: &mut Store, id: &str, now: Timestamp) -> Result<(), lists::Refusal> {
+    match s.decision(id).map(|d| d.state) {
+        Some(DecisionState::Answered) => close(s, id, Resolution::Applied, now),
+        _ => Ok(()),
+    }
 }
 
 /// The answer to `q` that `choice` gives: the option picked, by its label
@@ -585,6 +611,27 @@ mod tests {
         assert_eq!(Store::read(&dir, t0()).unwrap().decision(&id).unwrap().state, DecisionState::Withdrawn);
     }
 
+    /// The hold's own answer comes back on the turn's stream as the
+    /// approval resolved: its decision, answered here, is applied, not
+    /// withdrawn; a look after that closes nothing again, and answers
+    /// nothing.
+    #[test]
+    fn u09_its_own_answer_coming_back_applies_it() {
+        let (dir, sessions) = dirs("own-answer");
+        let hold = hold(&dir, Arc::new(Mutex::new(t0())));
+        hold.hold(question(&["Merge", "Wait for review"]));
+        let id = decision_of(&dir);
+        let person = Origin { role: None, kind: OriginKind::Person, session_id: None, device: None, attendance: None, via: None };
+        let request = DecideRequest { decision: id.clone(), choice: Choice::Option("a".into()), origin: person, approval: None };
+        super::super::lists::answer(&dir, &sessions, "user", "desk", &request, t0()).unwrap().unwrap();
+        hold.answered_elsewhere(SESSION, "req-1", t0()).unwrap();
+        assert_eq!(Store::read(&dir, t0()).unwrap().decision(&id).unwrap().state, DecisionState::Applied);
+        let approve = Approve::default();
+        hold.tick(&approve, t0() + REMIND_AFTER).unwrap();
+        assert!(approve.0.lock().unwrap().is_empty());
+        assert_eq!(rings::rung_for(&dir, &id).len(), 1);
+    }
+
     /// A question outlives no session: its session's end withdraws it, and
     /// a look drops one whose session is gone or whose turn ended, a
     /// secret's too.
@@ -594,7 +641,7 @@ mod tests {
         let hold = hold(&dir, Arc::new(Mutex::new(t0())));
         hold.hold(question(&["Merge", "Wait"]));
         let id = decision_of(&dir);
-        hold.ended(SESSION, t0()).unwrap();
+        withdraw(&dir, SESSION, t0()).unwrap();
         assert!(waiting(&dir, t0()).is_empty(), "no longer at the top of status");
         assert_eq!(Store::read(&dir, t0()).unwrap().decision(&id).unwrap().state, DecisionState::Withdrawn);
         hold.tick(&Approve::default(), t0() + REMIND_AFTER).unwrap();

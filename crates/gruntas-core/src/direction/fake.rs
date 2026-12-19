@@ -82,7 +82,7 @@ pub fn withdrawn() -> Decision {
 
 /// `stop --all`: one stopped, two of the person's own left running.
 pub fn stopped_all() -> Decision {
-    Decision::StoppedAll(StoppedAll { stopped: vec![session_ref()], left_running: 2 })
+    Decision::StoppedAll(StoppedAll { stopped: vec![session_ref()], left_running: 2, ..StoppedAll::default() })
 }
 
 /// A pick-one between two projects.
@@ -291,15 +291,20 @@ impl StartPolicy for FakePolicy {
     }
 }
 
-/// The question hold, keeping each question it is handed.
+/// The question hold, keeping each question it is handed, and each
+/// approval said answered (`answered`, as `(session, request)`).
 #[derive(Default)]
 pub struct FakeHold {
     pub held: Mutex<Vec<HeldQuestion>>,
+    pub answered: Mutex<Vec<(String, String)>>,
 }
 
 impl QuestionHold for FakeHold {
     fn hold(&self, question: HeldQuestion) {
         self.held.lock().unwrap().push(question);
+    }
+    fn answered(&self, session: &str, request: &str) {
+        self.answered.lock().unwrap().push((session.to_string(), request.to_string()));
     }
 }
 

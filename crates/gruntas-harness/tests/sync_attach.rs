@@ -3312,6 +3312,7 @@ impl World {
             upgrade: None,
             awake: false,
             wire: None,
+            questions: None,
         }
     }
 
@@ -4737,8 +4738,13 @@ fn start_json(cwd: &str, model: &gruntas_harness::protocol::ModelRef, prompt: &s
     serde_json::json!({"type": "start", "cwd": cwd, "model": model, "prompt": prompt})
 }
 
-/// The world's repository, as A announces it.
+/// The world's repository, as A announces it: a real one, with a commit
+/// on `main`, that a start there makes its worktree from (the Direction
+/// spec, D2).
 fn offered_dir(w: &World) -> String {
+    if !w.repo().join(".git/HEAD").exists() {
+        init_repo(&w.repo());
+    }
     w.repo().canonicalize().unwrap().display().to_string()
 }
 
@@ -4792,7 +4798,18 @@ async fn r_host_4_a_start_from_b_runs_on_a_in_a_trusted_directory() {
     let HostAnswer::Started { session_id } = answer_of(&w, &b, &a, &id, by).await else { panic!("refused") };
     assert_eq!(daemon_sessions(&w).await, std::slice::from_ref(&session_id));
     let (ran_in, ran_on, _) = turn_started_on_a(&w, &session_id, by).await;
-    assert_eq!((ran_in.as_str(), &ran_on), (cwd.as_str(), &model));
+    assert_eq!(ran_on, model);
+    // In a fresh worktree of that repository, on its own branch from its
+    // default branch, never the clone itself (the Direction spec, D2).
+    let worktrees = gruntas_api::home::worktrees_root(&gruntas_api::home::process_env).unwrap();
+    assert!(ran_in != cwd && Path::new(&ran_in).starts_with(&worktrees), "{ran_in}");
+    let rev = |dir: &str, args: &[&str]| String::from_utf8(std::process::Command::new("git").arg("rev-parse").args(args).current_dir(dir).output().unwrap().stdout).unwrap().trim().to_string();
+    assert_eq!(rev(&ran_in, &["HEAD"]), rev(&cwd, &["main"]));
+    assert!(rev(&ran_in, &["--abbrev-ref", "HEAD"]).starts_with("gruntas/"), "its own branch");
+    // Rollover on, as the session records it for every later turn (D2).
+    let events = log::read_events(&log::sessions_dir(&w.env()).unwrap().join(&session_id).join(log::EVENTS_FILE)).unwrap();
+    let rollover = events.iter().find_map(|e| if let LogBody::TurnStarted { rollover, .. } = &e.body { Some(*rollover) } else { None });
+    assert_eq!(rollover, Some(Some(gruntas_harness::protocol::Rollover::Auto)), "rollover on for the first turn");
     w.listed_on(&b, &session_id, by).await;
     auto.stop(Duration::from_secs(10)).await;
 }
@@ -4961,26 +4978,29 @@ async fn r_host_4_a_directory_a_did_not_offer_is_refused_and_nothing_starts() {
     auto.stop(Duration::from_secs(10)).await;
 }
 
-/// R-SWITCH-4, R-HOST-4: a start on a model A cannot run — an instance A
-/// does not have — is refused with the daemon's own code and fix, and
-/// nothing starts.
+/// R-SWITCH-4, R-HOST-4, the Direction spec's D8: a start on an account A
+/// does not have runs on A's own ready account, on the model asked, never
+/// refused for want of the sender's; what the daemon refuses of the prompt
+/// itself is refused with its own code, and nothing starts.
 #[tokio::test]
-async fn r_switch_4_a_model_a_cannot_run_is_refused_with_the_fix_and_nothing_starts() {
+async fn r_switch_4_a_start_on_an_account_a_lacks_runs_on_as_own_with_the_model_asked() {
     let w = World::new("start-model");
     let (a, b) = (w.device("start-host-a"), w.device("start-b"));
     let mut auto = w.auto_with(&a, AutoOpts { announce: true, ..AutoOpts::default() });
     let id = command_id();
     let nope = gruntas_harness::protocol::ModelRef { instance: "nope".into(), model: "x".into() };
     send_command(&w, &b, &a, &id, &start_json(&offered_dir(&w), &nope, "hello"));
-    let HostAnswer::Refused { code, message } = answer_of(&w, &b, &a, &id, Instant::now() + Duration::from_secs(20)).await else { panic!("started") };
-    assert_eq!(code, "no_instance");
-    assert!(message.contains("nope"), "{message}");
+    let by = Instant::now() + Duration::from_secs(20);
+    let HostAnswer::Started { session_id } = answer_of(&w, &b, &a, &id, by).await else { panic!("refused for want of the sender's account") };
+    let (_, ran_on, _) = turn_started_on_a(&w, &session_id, by).await;
+    assert_eq!(ran_on, gruntas_harness::protocol::ModelRef { instance: w.model().instance, model: "x".into() }, "A's own ready account, on the model asked");
+    let started = daemon_sessions(&w).await;
     // And what the daemon refuses of the prompt itself is its own refusal.
     let id = command_id();
     send_command(&w, &b, &a, &id, &start_json(&offered_dir(&w), &w.model(), "   "));
     let HostAnswer::Refused { code, .. } = answer_of(&w, &b, &a, &id, Instant::now() + Duration::from_secs(20)).await else { panic!("started") };
     assert_eq!(code, "empty_prompt");
-    assert!(daemon_sessions(&w).await.is_empty(), "nothing started");
+    assert_eq!(daemon_sessions(&w).await, started, "nothing more started");
     auto.stop(Duration::from_secs(10)).await;
 }
 
@@ -5016,15 +5036,20 @@ async fn r_host_4_the_session_runs_in_the_hosts_default_mode_whatever_the_comman
     auto.stop(Duration::from_secs(10)).await;
 }
 
-/// R-HOST-4, R-PERM-2: a started session's first turn asks an approval at
-/// once, a second before its bridge is built. It is not denied for want of
-/// an answering client: the start's own client stays until the session's
-/// bridge follows it, and the request waits for the person's devices.
+/// R-HOST-4, R-PERM-2, the Direction spec: a started session's first turn
+/// asks an approval at once, a second before its bridge is built. It is not
+/// denied for want of an answering client: the start's own client follows
+/// the turn to its end, beside the bridge once that comes, and hands the
+/// question to the question hold, where it waits for the person's devices
+/// (`commands::follow_start`, with no 60-second hold).
 #[tokio::test]
 async fn r_host_4_a_started_sessions_first_approval_waits_for_its_bridge() {
     let w = World::new("start-approval");
     let (a, b) = (w.device("start-host-a"), w.device("start-b"));
-    let mut auto = w.auto_with(&a, AutoOpts { announce: true, slow_build: Duration::from_secs(1), ..AutoOpts::default() });
+    let hold = Arc::new(gruntas_client::direction::fake::FakeHold::default());
+    let mut o = w.announcer(&a, "home", "run");
+    o.questions = Some(hold.clone());
+    let mut auto = w.auto_with(&a, AutoOpts { announce_with: Some(o), slow_build: Duration::from_secs(1), ..AutoOpts::default() });
     let id = command_id();
     send_command(&w, &b, &a, &id, &start_json(&offered_dir(&w), &w.model(), "make the file"));
     let by = Instant::now() + Duration::from_secs(20);
@@ -5045,17 +5070,21 @@ async fn r_host_4_a_started_sessions_first_approval_waits_for_its_bridge() {
         }
     };
     // The bridge joins the relay only once it follows the session: from
-    // then on, one answering client is the bridge alone, the start's
-    // client gone. Waited for, never sampled for the two together: they
-    // follow it together only until the start's client next looks (200 ms
-    // at most), which a status poll under load can miss. Had the start's
-    // client gone before the bridge came, the approval was denied then.
+    // then on, two answering clients follow it, the bridge and the start's
+    // own, which stays for the whole turn. Had the start's client gone
+    // before the bridge came, the approval was denied then.
     while w.a_conns.load(Ordering::SeqCst) == 0 {
         assert!(Instant::now() < by, "{session_id}'s bridge never joined the relay");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    let held = followed(1, 1).await;
+    let held = followed(2, 2).await;
     assert!(held.running, "the turn ended: its approval was denied");
+    // Handed to the hold, named for the session.
+    while hold.held.lock().unwrap().is_empty() {
+        assert!(Instant::now() < by, "the approval never reached the question hold");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(hold.held.lock().unwrap()[0].session, session_id);
     // Nor denied a moment before, its turn not over yet: a denied call's
     // result is logged as the model is told.
     let logged = log::read_events(&log::sessions_dir(&w.env()).unwrap().join(&session_id).join(log::EVENTS_FILE)).unwrap();
