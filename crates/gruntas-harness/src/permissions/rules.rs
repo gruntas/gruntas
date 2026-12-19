@@ -673,17 +673,11 @@ fn lex_in(cmd: &str, out: &mut Parsed, depth: usize, arith: bool) {
                 i += 2;
             }
             '`' => {
-                let end = chars[i + 1..].iter().position(|x| *x == '`').map(|e| i + 1 + e);
-                let inner: String = chars[i + 1..end.unwrap_or(chars.len())].iter().collect();
-                if end.is_none() {
-                    out.opaque = true;
-                }
-                lex(&inner, out, depth + 1);
+                i = backtick(&chars, i, out, depth);
                 // A command substitution, shown as the shell writes it: `…`.
                 w.text.extend(['`', '…', '`']);
                 w.started = true;
                 w.dynamic = true;
-                i = end.map_or(chars.len(), |e| e + 1);
             }
             '<' | '>' if chars.get(i + 1) == Some(&'(') => i = substitution(&chars, i, "<(…)", &mut w, out, depth),
             '>' | '<' => i = redirection(&chars, i, &mut w, &mut cur, &mut redirect, &mut here),
@@ -857,15 +851,7 @@ fn expansions(chars: &[char], out: &mut Parsed, depth: usize) {
                 out.opaque = true;
                 i += 2;
             }
-            '`' => {
-                let end = chars[i + 1..].iter().position(|x| *x == '`').map(|e| i + 1 + e);
-                let inner: String = chars[i + 1..end.unwrap_or(chars.len())].iter().collect();
-                if end.is_none() {
-                    out.opaque = true;
-                }
-                lex(&inner, out, depth + 1);
-                i = end.map_or(chars.len(), |e| e + 1);
-            }
+            '`' => i = backtick(chars, i, out, depth),
             _ => i += 1,
         }
     }
@@ -956,6 +942,18 @@ fn command_sub(chars: &[char], i: usize, out: &mut Parsed, depth: usize) -> usiz
     next
 }
 
+/// A `` `…` `` at `i`, its inside lexed as commands of their own; the index
+/// after it. One that never closes makes the line opaque.
+fn backtick(chars: &[char], i: usize, out: &mut Parsed, depth: usize) -> usize {
+    let end = chars[i + 1..].iter().position(|x| *x == '`').map(|e| i + 1 + e);
+    let inner: String = chars[i + 1..end.unwrap_or(chars.len())].iter().collect();
+    if end.is_none() {
+        out.opaque = true;
+    }
+    lex(&inner, out, depth + 1);
+    end.map_or(chars.len(), |e| e + 1)
+}
+
 /// Whether the `$` at `i` opens bash 5.3's `${ cmd; }` or `${| cmd; }`,
 /// which run `cmd` in the shell itself.
 fn funsub(chars: &[char], i: usize) -> bool {
@@ -1011,15 +1009,7 @@ fn parameter(chars: &[char], i: usize, w: &mut Word, out: &mut Parsed, depth: us
                 open += 1;
                 j += 2;
             }
-            '`' => {
-                let end = chars[j + 1..].iter().position(|x| *x == '`').map(|e| j + 1 + e);
-                let inner: String = chars[j + 1..end.unwrap_or(chars.len())].iter().collect();
-                if end.is_none() {
-                    out.opaque = true;
-                }
-                lex(&inner, out, depth + 1);
-                j = end.map_or(chars.len(), |e| e + 1);
-            }
+            '`' => j = backtick(chars, j, out, depth),
             '<' if chars.get(j + 1) == Some(&'<') => {
                 out.opaque = true;
                 j += 2;
