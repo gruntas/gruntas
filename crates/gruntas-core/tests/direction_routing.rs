@@ -1574,6 +1574,247 @@ enum Names {
     One(u32),
 }
 
+/// The sweep's verbs.
+const SWEEP_VERBS: [(&str, Act); 5] = [
+    ("stop", Act::Stop),
+    ("tell", Act::Message),
+    ("ask", Act::Message),
+    ("message", Act::Message),
+    ("continue", Act::Message),
+];
+
+/// The sweep's names.
+const SWEEP_NAMES: [(&str, Names); 9] = [
+    ("it", Names::Pronoun),
+    ("this one", Names::Pronoun),
+    ("that one", Names::Pronoun),
+    ("the agent", Names::Vague),
+    ("the task", Names::Vague),
+    ("the one", Names::ReadsOn),
+    ("the checkout one", Names::Two),
+    ("the one about the login test", Names::One(1)),
+    ("the pairing task", Names::One(6)),
+];
+
+/// Each shares its words with one title: the login test's (1) or the
+/// health check's (3).
+const SWEEP_INSTRUCTIONS: [(&str, u32); 2] = [("fix the login test", 1), ("add a health check", 3)];
+
+/// The sweep's endings, and whether "the one" reads on past them.
+const SWEEP_ENDINGS: [(&str, bool); 10] = [
+    (" to ", false),
+    (" whether ", false),
+    (" if ", false),
+    (" about ", true),
+    (" with ", true),
+    (" that ", true),
+    (": ", false),
+    (", ", false),
+    (" - ", false),
+    ("", false),
+];
+
+/// The sweep's leading ends and dash.
+const SWEEP_LEADS: [&str; 5] = [" to ", " about ", " if ", " whether ", " - "];
+
+/// (suffix, the request's project, the project named)
+const SWEEP_PROJECTS: [(&str, Option<&str>, Option<&str>); 4] = [
+    ("", None, None),
+    (" in docs", None, Some("docs")),
+    (" in gruntas", None, Some("gruntas")),
+    ("", Some("web"), Some("web")),
+];
+
+/// One sweep case's entrance, focus, verb and instruction.
+#[derive(Clone, Copy)]
+struct SweepAt {
+    entrance: Entrance,
+    focused: Option<u32>,
+    verb: &'static str,
+    act: Act,
+    instruction: &'static str,
+    instructed: u32,
+}
+
+/// Calls `f` for every entrance, focus, verb and instruction.
+fn sweep_each(mut f: impl FnMut(SweepAt)) {
+    for entrance in [Entrance::Terminal, Entrance::Chat] {
+        for focused in [None, Some(1), Some(3)] {
+            for (verb, act) in SWEEP_VERBS {
+                for (instruction, instructed) in SWEEP_INSTRUCTIONS {
+                    f(SweepAt {
+                        entrance,
+                        focused,
+                        verb,
+                        act,
+                        instruction,
+                        instructed,
+                    });
+                }
+            }
+        }
+    }
+}
+
+/// A router focused as the case says.
+fn sweep_router(at: SweepAt) -> Routing {
+    let (r, _) = router();
+    if let Some(n) = at.focused {
+        focus(&r, n, at.entrance, None);
+    }
+    r
+}
+
+/// The sweep's tally: cases run, and the wrong ones.
+#[derive(Default)]
+struct Sweep {
+    cases: usize,
+    wrong: Vec<String>,
+}
+
+impl Sweep {
+    fn check<T: PartialEq + std::fmt::Debug>(
+        &mut self,
+        want: T,
+        got: T,
+        what: impl FnOnce() -> String,
+    ) {
+        self.cases += 1;
+        if got != want {
+            self.wrong
+                .push(format!("{}: want {want:?}, got {got:?}", what()));
+        }
+    }
+}
+
+/// What a named sentence should route to, by D7.
+fn names_want(at: SweepAt, names: Names, ending: &str, soft: bool) -> Want {
+    let to = |n: u32| Want::Act(cont(n, at.act));
+    let ask = Want::Asks(AskKind::Session);
+    match names {
+        Names::Pronoun => at.focused.map(to).unwrap_or(ask),
+        Names::ReadsOn if soft && !ending.is_empty() => to(at.instructed),
+        Names::Vague | Names::ReadsOn | Names::Two => ask,
+        Names::One(n) => to(n),
+    }
+}
+
+/// One `{verb} {name}{ending}{instruction}` case.
+fn sweep_name(
+    sweep: &mut Sweep,
+    at: SweepAt,
+    (name, names): (&str, Names),
+    (ending, soft): (&str, bool),
+) {
+    let SweepAt {
+        entrance,
+        focused,
+        verb,
+        instruction,
+        ..
+    } = at;
+    let sentence = if ending.is_empty() {
+        format!("{verb} {name}")
+    } else {
+        format!("{verb} {name}{ending}{instruction}")
+    };
+    let want = names_want(at, names, ending, soft);
+    let got = match sweep_router(at).route(&req(&sentence, entrance)) {
+        Routed::Ask(a) => Want::Asks(a.kind),
+        Routed::Unplaced => Want::Unplaced,
+        routed => Want::Act(routed),
+    };
+    sweep.check(want, got, || {
+        format!("{entrance:?} focus {focused:?} {sentence:?}")
+    });
+}
+
+/// Where a leading-end sentence routes, in the sweep's terms.
+#[derive(Debug, PartialEq)]
+enum Lead {
+    Cont(u32),
+    Asks(AskKind),
+    Start(String),
+    Other(String),
+}
+
+/// The project a sweep session lives in.
+fn sweep_project_of(n: u32) -> &'static str {
+    match n {
+        1 => "gruntas",
+        3 => "cloud",
+        _ => unreachable!(),
+    }
+}
+
+/// What a leading-end sentence should route to.
+fn lead_want(at: SweepAt, suffix: &str, named: Option<&str>) -> Lead {
+    let instructed = at.instructed;
+    // The session the words fit wholly: the project's word is a word of
+    // its sessions.
+    let fits = match named {
+        Some(p) if !suffix.is_empty() => Some(instructed).filter(|&n| sweep_project_of(n) == p),
+        _ => Some(instructed),
+    };
+    let focus_counts = at
+        .focused
+        .filter(|&f| named.is_none_or(|p| p == sweep_project_of(f)));
+    match (focus_counts, fits) {
+        (Some(f), _) if f != instructed => Lead::Asks(AskKind::Session),
+        (Some(f), _) => Lead::Cont(f),
+        (None, Some(n)) => Lead::Cont(n),
+        (None, None) if at.act == Act::Stop => Lead::Asks(AskKind::Session),
+        (None, None) => match named {
+            Some("docs") => Lead::Asks(AskKind::NewOrReply),
+            Some(p) => Lead::Start(p.into()),
+            None => unreachable!(),
+        },
+    }
+}
+
+/// Where a leading-end sentence did route.
+fn lead_got(routed: Routed, act: Act) -> Lead {
+    match routed {
+        Routed::Ask(a) => Lead::Asks(a.kind),
+        Routed::Route(Route::Continue { session, act: a })
+            if a == act && session.len() == id(0).len() =>
+        {
+            match (1..=15).find(|&n| id(n) == session) {
+                Some(n) => Lead::Cont(n),
+                None => Lead::Other(session),
+            }
+        }
+        Routed::Route(Route::Start { project, .. }) => Lead::Start(project),
+        routed => Lead::Other(format!("{routed:?}")),
+    }
+}
+
+/// One `{verb}{lead}{instruction}{suffix}` case.
+fn sweep_lead(
+    sweep: &mut Sweep,
+    at: SweepAt,
+    lead: &str,
+    (suffix, given, named): (&str, Option<&str>, Option<&str>),
+) {
+    let SweepAt {
+        entrance,
+        focused,
+        verb,
+        act,
+        instruction,
+        ..
+    } = at;
+    let sentence = format!("{verb}{lead}{instruction}{suffix}");
+    let want = lead_want(at, suffix, named);
+    let q = with(&sentence, entrance, |q| {
+        q.project = given.map(str::to_string)
+    });
+    let got = lead_got(sweep_router(at).route(&q), act);
+    sweep.check(want, got, || {
+        format!("{entrance:?} focus {focused:?} project {given:?} {sentence:?}")
+    });
+}
+
 /// Every verb, name and ending, with and without a focus. Instruction words
 /// pick a session in two ways only, both D7's: "the one" reads on past
 /// ` about ` / ` with ` / ` that ` to its own words (the module docs), so
@@ -1582,81 +1823,14 @@ enum Names {
 /// so the instruction's words are the evidence, weighed against the focus.
 #[test]
 fn the_sweep_names_route_by_d7() {
-    let verbs = [
-        ("stop", Act::Stop),
-        ("tell", Act::Message),
-        ("ask", Act::Message),
-        ("message", Act::Message),
-        ("continue", Act::Message),
-    ];
-    let names = [
-        ("it", Names::Pronoun),
-        ("this one", Names::Pronoun),
-        ("that one", Names::Pronoun),
-        ("the agent", Names::Vague),
-        ("the task", Names::Vague),
-        ("the one", Names::ReadsOn),
-        ("the checkout one", Names::Two),
-        ("the one about the login test", Names::One(1)),
-        ("the pairing task", Names::One(6)),
-    ];
-    // Each shares its words with one title: the login test's (1) or the
-    // health check's (3).
-    let instructions = [("fix the login test", 1), ("add a health check", 3)];
-    let endings: [(&str, bool); 10] = [
-        (" to ", false),
-        (" whether ", false),
-        (" if ", false),
-        (" about ", true),
-        (" with ", true),
-        (" that ", true),
-        (": ", false),
-        (", ", false),
-        (" - ", false),
-        ("", false),
-    ];
-    let mut cases = 0;
-    let mut wrong = Vec::new();
-    for entrance in [Entrance::Terminal, Entrance::Chat] {
-        for focused in [None, Some(1), Some(3)] {
-            for (verb, act) in verbs {
-                for (name, names) in names {
-                    for (instruction, instructed) in instructions {
-                        for (ending, soft) in endings {
-                            let sentence = if ending.is_empty() {
-                                format!("{verb} {name}")
-                            } else {
-                                format!("{verb} {name}{ending}{instruction}")
-                            };
-                            let to = |n: u32| Want::Act(cont(n, act));
-                            let ask = Want::Asks(AskKind::Session);
-                            let want = match names {
-                                Names::Pronoun => focused.map(to).unwrap_or(ask),
-                                Names::ReadsOn if soft && !ending.is_empty() => to(instructed),
-                                Names::Vague | Names::ReadsOn | Names::Two => ask,
-                                Names::One(n) => to(n),
-                            };
-                            let (r, _) = router();
-                            if let Some(n) = focused {
-                                focus(&r, n, entrance, None);
-                            }
-                            let got = match r.route(&req(&sentence, entrance)) {
-                                Routed::Ask(a) => Want::Asks(a.kind),
-                                Routed::Unplaced => Want::Unplaced,
-                                routed => Want::Act(routed),
-                            };
-                            cases += 1;
-                            if got != want {
-                                wrong.push(format!(
-                                    "{entrance:?} focus {focused:?} {sentence:?}: want {want:?}, got {got:?}"
-                                ));
-                            }
-                        }
-                    }
-                }
+    let mut sweep = Sweep::default();
+    sweep_each(|at| {
+        for name in SWEEP_NAMES {
+            for ending in SWEEP_ENDINGS {
+                sweep_name(&mut sweep, at, name, ending);
             }
         }
-    }
+    });
     // A leading end or dash: no name, the instruction is the evidence.
     // Without a focus, or with the focus it fits, it acts there; with
     // another focus, rule 2 and the focus disagree, and it asks. A project
@@ -1664,86 +1838,14 @@ fn the_sweep_names_route_by_d7() {
     // beats the focus (rule 3): the words name a session only if they fit
     // one wholly, else rule 3 places it (docs: id 7 waits, New or Reply;
     // web, gruntas: nothing waits, new work), and a stop asks.
-    #[derive(Debug, PartialEq)]
-    enum Lead {
-        Cont(u32),
-        Asks(AskKind),
-        Start(String),
-        Other(String),
-    }
-    let leads = [" to ", " about ", " if ", " whether ", " - "];
-    // (suffix, the request's project, the project named)
-    let projects: [(&str, Option<&str>, Option<&str>); 4] = [
-        ("", None, None),
-        (" in docs", None, Some("docs")),
-        (" in gruntas", None, Some("gruntas")),
-        ("", Some("web"), Some("web")),
-    ];
-    let project_of = |n: u32| match n {
-        1 => "gruntas",
-        3 => "cloud",
-        _ => unreachable!(),
-    };
-    for entrance in [Entrance::Terminal, Entrance::Chat] {
-        for focused in [None, Some(1), Some(3)] {
-            for (verb, act) in verbs {
-                for (instruction, instructed) in instructions {
-                    for lead in leads {
-                        for (suffix, given, named) in projects {
-                            let sentence = format!("{verb}{lead}{instruction}{suffix}");
-                            // The session the words fit wholly: the
-                            // project's word is a word of its sessions.
-                            let fits = match named {
-                                Some(p) if !suffix.is_empty() => {
-                                    Some(instructed).filter(|&n| project_of(n) == p)
-                                }
-                                _ => Some(instructed),
-                            };
-                            let focus_counts =
-                                focused.filter(|&f| named.is_none_or(|p| p == project_of(f)));
-                            let want = match (focus_counts, fits) {
-                                (Some(f), _) if f != instructed => Lead::Asks(AskKind::Session),
-                                (Some(f), _) => Lead::Cont(f),
-                                (None, Some(n)) => Lead::Cont(n),
-                                (None, None) if act == Act::Stop => Lead::Asks(AskKind::Session),
-                                (None, None) => match named {
-                                    Some("docs") => Lead::Asks(AskKind::NewOrReply),
-                                    Some(p) => Lead::Start(p.into()),
-                                    None => unreachable!(),
-                                },
-                            };
-                            let (r, _) = router();
-                            if let Some(n) = focused {
-                                focus(&r, n, entrance, None);
-                            }
-                            let q = with(&sentence, entrance, |q| {
-                                q.project = given.map(str::to_string)
-                            });
-                            let got = match r.route(&q) {
-                                Routed::Ask(a) => Lead::Asks(a.kind),
-                                Routed::Route(Route::Continue { session, act: a })
-                                    if a == act && session.len() == id(0).len() =>
-                                {
-                                    match (1..=15).find(|&n| id(n) == session) {
-                                        Some(n) => Lead::Cont(n),
-                                        None => Lead::Other(session),
-                                    }
-                                }
-                                Routed::Route(Route::Start { project, .. }) => Lead::Start(project),
-                                routed => Lead::Other(format!("{routed:?}")),
-                            };
-                            cases += 1;
-                            if got != want {
-                                wrong.push(format!(
-                                    "{entrance:?} focus {focused:?} project {given:?} {sentence:?}: want {want:?}, got {got:?}"
-                                ));
-                            }
-                        }
-                    }
-                }
+    sweep_each(|at| {
+        for lead in SWEEP_LEADS {
+            for project in SWEEP_PROJECTS {
+                sweep_lead(&mut sweep, at, lead, project);
             }
         }
-    }
+    });
+    let Sweep { cases, wrong } = sweep;
     println!("{cases} cases, {} wrong", wrong.len());
     assert!(
         wrong.is_empty(),

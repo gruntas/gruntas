@@ -1066,12 +1066,83 @@ fn age(secs: u64) -> String {
 mod tests {
     use super::*;
 
+    /// Rule 2's (sentence, verb, name) cases.
+    const VERB_PHRASES: [(&str, &str, &str); 23] = [
+        (
+            "stop login, checkout and webhooks",
+            "stop",
+            "login, checkout and webhooks",
+        ),
+        ("stop the checkout one", "stop", "the checkout one"),
+        (
+            "tell the pairing task to use the new socket",
+            "tell",
+            "the pairing task",
+        ),
+        (
+            "please ask the webhooks one whether it retried",
+            "ask",
+            "the webhooks one",
+        ),
+        (
+            "message the dark mode one: try again",
+            "message",
+            "the dark mode one:",
+        ),
+        (
+            "continue with the login one",
+            "continue",
+            "with the login one",
+        ),
+        ("tell it to rebase", "tell", "it"),
+        ("ask it whether it retried", "ask", "it"),
+        (
+            "stop the one about the login test",
+            "stop",
+            "the one about the login test",
+        ),
+        (
+            "stop the one that keeps failing",
+            "stop",
+            "the one that keeps failing",
+        ),
+        ("tell the agent to add a health check", "tell", "the agent"),
+        ("tell this one to rebase", "tell", "this one"),
+        ("tell them to wait", "tell", "them"),
+        // Round 4: a session word stops at a soft end; `,` `:` `;` end any
+        // name.
+        ("ask the agent about the health check", "ask", "the agent"),
+        ("tell the agent: add a health check", "tell", "the agent:"),
+        ("tell it, add a health check", "tell", "it,"),
+        // The sweep: a bare "this one" stops at a soft end, a dash ends a
+        // name, and a leading `to` / `if` / `about` is the instruction's.
+        ("ask this one about the health check", "ask", "this one"),
+        ("tell the agent - add a health check", "tell", "the agent"),
+        ("continue to fix the login test", "continue", ""),
+        ("ask if the login test passes", "ask", ""),
+        ("ask about the health check", "ask", ""),
+        (
+            "tell that one that the login test passes",
+            "tell",
+            "that one",
+        ),
+        ("fix it", "", ""),
+    ];
+
     #[test]
     fn rule_2_reads_the_verb_and_the_name_after_it() {
-        let vp = |s: &str| verb_phrase(s).map(|v| (v.verb, v.name));
+        rule_2_leading_ends();
+        rule_2_lists();
+        for (s, verb, name) in VERB_PHRASES {
+            let want = (!verb.is_empty()).then(|| (verb.to_string(), name.to_string()));
+            assert_eq!(verb_phrase(s).map(|v| (v.verb, v.name)), want, "{s:?}");
+        }
+        rule_2_pronouns_and_all();
+    }
+
+    /// A leading end or dash empties the name and keeps the rest.
+    fn rule_2_leading_ends() {
         let lead = |s: &str| verb_phrase(s).and_then(|v| v.lead);
-        let list = |s: &str| verb_phrase(s).is_some_and(|v| v.list);
-        // A leading end or dash empties the name and keeps the rest.
         assert_eq!(
             lead("continue to fix the login test").as_deref(),
             Some("fix the login test")
@@ -1086,105 +1157,22 @@ mod tests {
         );
         assert_eq!(lead("tell it to rebase"), None);
         assert_eq!(lead("tell the agent - rebase"), None);
-        // A list's comma ends no name.
+    }
+
+    /// A list's comma ends no name.
+    fn rule_2_lists() {
+        let list = |s: &str| verb_phrase(s).is_some_and(|v| v.list);
         assert!(list("stop login, checkout and webhooks"));
         assert!(list("tell pairing, login and checkout to rebase"));
         assert!(list("stop login, checkout, webhooks"));
         assert!(!list("tell it, add a health check"));
         assert!(!list("tell it, add tests and docs"));
         assert!(!list("stop 0190f3c2-0000-7000-8000-000000000004, now"));
-        assert_eq!(
-            vp("stop login, checkout and webhooks"),
-            Some(("stop".into(), "login, checkout and webhooks".into()))
-        );
-        assert_eq!(
-            vp("stop the checkout one"),
-            Some(("stop".into(), "the checkout one".into()))
-        );
-        assert_eq!(
-            vp("tell the pairing task to use the new socket"),
-            Some(("tell".into(), "the pairing task".into()))
-        );
-        assert_eq!(
-            vp("please ask the webhooks one whether it retried"),
-            Some(("ask".into(), "the webhooks one".into()))
-        );
-        assert_eq!(
-            vp("message the dark mode one: try again"),
-            Some(("message".into(), "the dark mode one:".into()))
-        );
-        assert_eq!(
-            vp("continue with the login one"),
-            Some(("continue".into(), "with the login one".into()))
-        );
-        assert_eq!(vp("tell it to rebase"), Some(("tell".into(), "it".into())));
-        assert_eq!(
-            vp("ask it whether it retried"),
-            Some(("ask".into(), "it".into()))
-        );
-        assert_eq!(
-            vp("stop the one about the login test"),
-            Some(("stop".into(), "the one about the login test".into()))
-        );
-        assert_eq!(
-            vp("stop the one that keeps failing"),
-            Some(("stop".into(), "the one that keeps failing".into()))
-        );
-        assert_eq!(
-            vp("tell the agent to add a health check"),
-            Some(("tell".into(), "the agent".into()))
-        );
-        assert_eq!(
-            vp("tell this one to rebase"),
-            Some(("tell".into(), "this one".into()))
-        );
-        assert_eq!(
-            vp("tell them to wait"),
-            Some(("tell".into(), "them".into()))
-        );
-        // Round 4: a session word stops at a soft end; `,` `:` `;` end any
-        // name.
-        assert_eq!(
-            vp("ask the agent about the health check"),
-            Some(("ask".into(), "the agent".into()))
-        );
-        assert_eq!(
-            vp("tell the agent: add a health check"),
-            Some(("tell".into(), "the agent:".into()))
-        );
-        assert_eq!(
-            vp("tell it, add a health check"),
-            Some(("tell".into(), "it,".into()))
-        );
-        // The sweep: a bare "this one" stops at a soft end, a dash ends a
-        // name, and a leading `to` / `if` / `about` is the instruction's.
-        assert_eq!(
-            vp("ask this one about the health check"),
-            Some(("ask".into(), "this one".into()))
-        );
-        assert_eq!(
-            vp("tell the agent - add a health check"),
-            Some(("tell".into(), "the agent".into()))
-        );
-        assert_eq!(
-            vp("continue to fix the login test"),
-            Some(("continue".into(), "".into()))
-        );
-        assert_eq!(
-            vp("ask if the login test passes"),
-            Some(("ask".into(), "".into()))
-        );
-        assert_eq!(
-            vp("ask about the health check"),
-            Some(("ask".into(), "".into()))
-        );
-        assert_eq!(
-            vp("tell that one that the login test passes"),
-            Some(("tell".into(), "that one".into()))
-        );
+    }
+
+    fn rule_2_pronouns_and_all() {
         assert!(bare_pronoun("it") && bare_pronoun("this one") && bare_pronoun("with it"));
         assert!(!bare_pronoun("the one") && !bare_pronoun("the agent") && !bare_pronoun(""));
-        assert_eq!(vp("fix it"), None);
         assert!(
             names_all("everything")
                 && names_all("all of them")
