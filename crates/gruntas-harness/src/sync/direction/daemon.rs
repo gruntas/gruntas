@@ -56,10 +56,24 @@ fn projects() -> Vec<Project> {
 /// The person's other machines, as the registry lists their sealed
 /// announcements: none when this machine does not announce itself, or the
 /// registry cannot be read.
+/// Read again at most every `OTHERS_FOR`: routing, naming, the chat's
+/// pin and placement each read them, often seconds apart.
 fn others(c: &Config) -> Vec<Candidate> {
+    static SEEN: Mutex<Option<(std::time::Instant, Vec<Candidate>)>> = Mutex::new(None);
+    if let Some((at, seen)) = SEEN.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+        && at.elapsed() < OTHERS_FOR
+    {
+        return seen.clone();
+    }
     let Some(Ok(a)) = c.announce.as_ref().map(|o| (o.keys)(false)) else { return Vec::new() };
-    crate::sync::fleet::Registry::new(a).others().unwrap_or_default()
+    let Ok(read) = crate::sync::fleet::Registry::new(a).others() else { return Vec::new() };
+    *SEEN.lock().unwrap_or_else(|e| e.into_inner()) = Some((std::time::Instant::now(), read.clone()));
+    read
 }
+
+/// How long the other machines' announcements, once read, are read from
+/// memory: well under an announcement's own refresh.
+const OTHERS_FOR: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Which of the person's other machines runs `session`: its device and
 /// its name, from the sessions each announces.
