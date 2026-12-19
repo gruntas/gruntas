@@ -13,7 +13,9 @@
 //! sends the same sentence again to the action with one more answer (the
 //! action's own "answered by the same request sent again"). A route line
 //! carries no machine label: the machine is named only when the work is
-//! queued, cloning or asleep (D19, `direction::telegram`).
+//! queued, cloning or asleep (D19, `direction::telegram`). `[Follow up]`
+//! is the one exception: it opens a new turn, so it says a new message to
+//! reply to, and the Done line stays as it was.
 //!
 //! **Undo (D12).** `[Wrong place]` and `[Not that one]` send the sentence
 //! again with `Request::not` naming what to undo, and none of the answers
@@ -345,6 +347,11 @@ macro_rules! asked {
 }
 
 fn tapped(dir: &Path, mut line: Line, tap: Tap, direct: Direct<'_>, now: Timestamp) -> std::io::Result<()> {
+    // Only a button the line shows now: a Stop on a line showing Sent to,
+    // or one already showing Stopped, does nothing.
+    if !line.said().buttons.iter().any(|b| b.tap == tap) {
+        return Ok(());
+    }
     if let Some(o) = &line.outcome {
         return match tap {
             Tap::OpenPr => match telegram::pr_link(o) {
@@ -367,7 +374,7 @@ fn tapped(dir: &Path, mut line: Line, tap: Tap, direct: Direct<'_>, now: Timesta
             line.answers.push(answer);
             line.shows(asked!(dir, direct, now, line.request()));
         }
-        (Decision::Started(s), Tap::Stop) | (Decision::Sent(s), Tap::Stop) => {
+        (Decision::Started(s), Tap::Stop) => {
             let mut r = line.request();
             (r.sentence, r.intent, r.reply_to, r.answers, r.not) = (String::new(), Some(Intent::Stop), Some(ReplyTo::Session { session: s.session.clone() }), Vec::new(), None);
             line.shows(asked!(dir, direct, now, r));
@@ -458,8 +465,12 @@ pub fn pin(dir: &Path, counts: Counts, now: Timestamp) -> std::io::Result<()> {
         None => {
             let id = uuid();
             super::follow::say(dir, ChatSend::Message { id: id.clone(), label: None, text: text.clone(), buttons: Vec::new(), item: None, ring: None }, now)?;
-            super::follow::say(dir, ChatSend::Pin { of: id.clone() }, now)?;
-            Pinned { id, text }
+            // Kept as soon as it is said, so a failure after never says a
+            // second one.
+            let pinned = Pinned { id: id.clone(), text };
+            let b = serde_json::to_vec(&pinned).map_err(std::io::Error::other)?;
+            crate::daemon::registry::write_private(dir, PIN, &b)?;
+            return super::follow::say(dir, ChatSend::Pin { of: id }, now);
         }
     };
     let b = serde_json::to_vec(&pinned).map_err(std::io::Error::other)?;

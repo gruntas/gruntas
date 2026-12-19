@@ -369,6 +369,9 @@ pub const WORKING: &str = "Working on it…";
 const FLAG: &str = "chat-flag.json";
 /// What the registry was last told of this machine routing chats (D16).
 const ROUTES_FLAG: &str = "chat-routes-flag.json";
+/// How long a registry with no route for that flag is left before it is
+/// asked again.
+const ROUTES_AGAIN: Duration = Duration::from_secs(60 * 60);
 /// The updates this machine took, kept against a second delivery, a
 /// restart between taking one and acknowledging it included.
 pub const TAKEN: &str = "chat-taken.json";
@@ -474,6 +477,9 @@ pub struct Desk {
     /// Unplaced free text left for the assistant on another machine, the
     /// chat told it waits (D16): not routed, nor said, again.
     waiting: std::collections::HashSet<String>,
+    /// When a registry last answered that it has no route for routing
+    /// chats' flag: asked again no sooner than `ROUTES_AGAIN` after.
+    routeless: Option<Instant>,
 }
 
 impl Desk {
@@ -484,7 +490,7 @@ impl Desk {
 
     /// For the daemon whose directory is `dir`, taking only what `takes` says.
     pub fn taking(dir: PathBuf, takes: Takes) -> Desk {
-        Desk { dir, takes, tz: jiff::tz::TimeZone::system(), typing_every: TYPING_EVERY, working_after: WORKING_AFTER, last: None, failures: 0, said: None, waiting: Default::default() }
+        Desk { dir, takes, tz: jiff::tz::TimeZone::system(), typing_every: TYPING_EVERY, working_after: WORKING_AFTER, last: None, failures: 0, said: None, waiting: Default::default(), routeless: None }
     }
 
     /// With other times than the spec's, and the day told in `tz`: for tests.
@@ -662,14 +668,21 @@ impl Desk {
 
     /// Whether this machine routes chats, told the registry when it differs
     /// from what it was last told (D16), kept in `chat-routes-flag.json`.
-    fn routes_flag(&self, link: &dyn Link, host: &dyn Host, routes: bool) {
+    /// A registry with no such route (before U12) is asked again no more
+    /// than every `ROUTES_AGAIN`.
+    fn routes_flag(&mut self, link: &dyn Link, host: &dyn Host, routes: bool) {
         let told: Option<bool> = std::fs::read(self.dir.join(ROUTES_FLAG)).ok().and_then(|b| serde_json::from_slice(&b).ok());
-        if told == Some(routes) || (told.is_none() && !routes) {
+        if told == Some(routes) || (told.is_none() && !routes) || self.routeless.is_some_and(|t| t.elapsed() < ROUTES_AGAIN) {
             return;
         }
         let Some(account) = host.account() else { return };
-        if link.routes(&RoutesChatsFlag { account, routes }).is_ok() {
-            let _ = serde_json::to_vec(&routes).map(|b| crate::daemon::registry::write_private(&self.dir, ROUTES_FLAG, &b));
+        match link.routes(&RoutesChatsFlag { account, routes }) {
+            Ok(()) => {
+                self.routeless = None;
+                let _ = serde_json::to_vec(&routes).map(|b| crate::daemon::registry::write_private(&self.dir, ROUTES_FLAG, &b));
+            }
+            Err(e) if matches!(e.as_str(), "no_such_endpoint" | "not_found" | "http_404" | "http_405" | "http_501") => self.routeless = Some(Instant::now()),
+            Err(_) => {}
         }
     }
 

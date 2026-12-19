@@ -2084,6 +2084,8 @@ mod u06 {
         sent: Mutex<Vec<ChatSend>>,
         flags: Mutex<Vec<AssistantFlag>>,
         routes: Mutex<Vec<RoutesChatsFlag>>,
+        /// A registry from before U12: no route for routing chats' flag.
+        routeless: Mutex<bool>,
     }
 
     impl Link for Bot {
@@ -2106,6 +2108,9 @@ mod u06 {
         }
         fn routes(&self, f: &RoutesChatsFlag) -> Result<(), String> {
             self.routes.lock().unwrap().push(f.clone());
+            if *self.routeless.lock().unwrap() {
+                return Err("no_such_endpoint".into());
+            }
             Ok(())
         }
     }
@@ -2160,11 +2165,12 @@ mod u06 {
         requests: Mutex<Vec<Request>>,
         asked: Mutex<Vec<String>>,
         sessions: Mutex<Option<Vec<HeldSession>>>,
+        remote: Mutex<Remote>,
     }
 
     impl Machine {
         fn new(designated: bool, script: Vec<Decision>) -> Machine {
-            Machine { designated, routes: Mutex::new(true), script: Mutex::new(script.into()), requests: Mutex::default(), asked: Mutex::default(), sessions: Mutex::default() }
+            Machine { designated, routes: Mutex::new(true), script: Mutex::new(script.into()), requests: Mutex::default(), asked: Mutex::default(), sessions: Mutex::default(), remote: Mutex::new(Remote::Steer) }
         }
         fn requests(&self) -> Vec<Request> {
             self.requests.lock().unwrap().clone()
@@ -2182,7 +2188,7 @@ mod u06 {
             Some("acct_1".into())
         }
         fn remote(&self) -> Remote {
-            Remote::Steer
+            *self.remote.lock().unwrap()
         }
         fn ask(&self, text: &str, _message: i64, take: &(dyn Fn() -> Result<(), String> + Sync)) -> HostAnswer {
             take().unwrap();
@@ -2639,5 +2645,57 @@ mod u06 {
         assert!(asked.len() == 1 && asked[0].ends_with("what's on today unplaced"), "{asked:?}");
         desk(&d).pass(&bot, &a, now());
         assert_eq!(a.asked.lock().unwrap().len(), 1, "run once");
+    }
+
+    /// A tap is taken only where the line shows it: a Stop on a Sent to
+    /// line (which offers only Not that one) does nothing.
+    #[test]
+    fn u06_a_stop_the_line_never_offered_does_nothing() {
+        let (bot, m, d) = (Bot::default(), Machine::new(true, vec![fake::sent()]), dir("stop-unoffered"));
+        bot.text(1, 10, "use cents in the checkout one");
+        desk(&d).pass(&bot, &m, now());
+        let line = shown(one(&bot.drain())).0;
+        bot.press(2, &line, "dir:stop");
+        desk(&d).pass(&bot, &m, now());
+        assert_eq!(m.requests().len(), 1);
+        assert!(bot.drain().is_empty());
+    }
+
+    /// A registry with no route for the flag (before U12) is not asked
+    /// again on every pass.
+    #[test]
+    fn u06_a_registry_without_the_routes_flag_is_not_asked_every_pass() {
+        let (bot, m, d) = (Bot::default(), Machine::new(false, vec![]), dir("routeless"));
+        *bot.routeless.lock().unwrap() = true;
+        let mut kept = desk(&d);
+        for _ in 0..3 {
+            kept.pass(&bot, &m, now());
+        }
+        assert_eq!(bot.routes.lock().unwrap().len(), 1);
+    }
+
+    /// Below steer, a machine routes nothing from the chat: no free text,
+    /// no press and no reply reaches the action; each is refused in one
+    /// line. A press on a decision that is no route line (a session's own
+    /// question, whose Allow needs Face ID) answers nothing.
+    #[test]
+    fn u06_below_steer_nothing_reaches_the_action_and_no_press_answers_a_decision() {
+        let (bot, m, d) = (Bot::default(), Machine::new(false, vec![fake::confirm()]), dir("remote"));
+        bot.text(1, 10, "fix the login test in gruntas");
+        desk(&d).pass(&bot, &m, now());
+        let line = shown(one(&bot.drain())).0;
+        *m.remote.lock().unwrap() = Remote::Answer;
+        bot.text(2, 11, "fix the signup test in gruntas");
+        bot.press(3, &line, "dir:start");
+        bot.reply(4, 12, &line, "in cloud");
+        desk(&d).pass(&bot, &m, now());
+        assert_eq!(m.requests().len(), 1, "nothing below steer: {:?}", m.requests());
+        assert!(m.asked.lock().unwrap().is_empty());
+        assert_eq!(bot.drain().len(), 3, "each refused in one line");
+        *m.remote.lock().unwrap() = Remote::Steer;
+        bot.hold(5, ChatInput::Button { to: 900, reference: "dir:start".into(), item: ChatItem::Decision { decision: SESSION.into() } });
+        desk(&d).pass(&bot, &m, now());
+        assert_eq!(m.requests().len(), 1);
+        assert_eq!(shown(one(&bot.drain())).1, "This is no longer open.");
     }
 }
