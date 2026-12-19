@@ -99,8 +99,9 @@ fn real_gate_tool_env(_env: &[(&str, &str)]) -> Vec<(String, String)> {
 
 /// U06's Telegram adapter: the message it sends for a decision, and its
 /// buttons' labels.
-fn real_telegram(_d: &Decision) -> (String, Vec<String>) {
-    todo!("U06: the Telegram entrance")
+fn real_telegram(d: &Decision) -> (String, Vec<String>) {
+    let s = gruntas_core::direction::telegram::said(d);
+    (s.text.clone(), s.labels())
 }
 
 fn held(session: &str, title: &str, project: &str, started_by: StartedBy, profile: Profile) -> HeldSession {
@@ -399,7 +400,6 @@ fn u04_no_tool_inherits_the_nonce_or_the_socket() {
 // crates/gruntas/src/cli/direct.rs and src/mcp/start.rs.)
 
 #[test]
-#[ignore = "U06 un-pends: the Telegram entrance"]
 fn u06_telegram_says_each_decision_with_no_id_and_its_buttons() {
     for d in [fake::started(), fake::sent(), fake::stopped(), fake::asked(), fake::refused(Failure::NoClone)] {
         let (text, _) = real_telegram(&d);
