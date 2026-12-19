@@ -27,6 +27,8 @@
 //!   the `Router` and `Namer` the action is handed.
 //! - [`pi_gate`]: the pi gate's handshake (U04 the gate, U07 the engine).
 //! - [`policy`]: the start policy (U08, D13), over this machine's settings.
+//! - [`telegram`]: the Telegram entrance's screens (U06): the route line,
+//!   its buttons, outcomes and the pinned count.
 //! - The announcement field that says a machine routes chats is
 //!   `presence::Announcement::routes_chats`, for the person's devices, and
 //!   [`RoutesChatsFlag`], the same bit in the clear for the registry
@@ -74,6 +76,7 @@ pub mod hooks;
 pub mod pi_gate;
 pub mod policy;
 pub mod routing;
+pub mod telegram;
 pub mod words;
 
 pub use failure::{Failure, Fix, Refusal};
@@ -769,6 +772,13 @@ pub const ROUTES_CHATS_FLAG: &str = "/key/device/routes";
 /// away). Shaped as `chat::AssistantFlag` is, on its own path, so a
 /// registry that knows only the assistant's flag is not handed a field it
 /// refuses.
+///
+/// **What the registry owes back (U12).** A routing machine that is not the
+/// assistant's never acknowledges free text the action left unplaced: it
+/// tells the chat once that the text waits for the assistant and leaves the
+/// update unacknowledged. The registry keeps such an update for the
+/// assistant's machine and hands it there when it returns, within the time
+/// it holds updates; an acknowledged one is placed, or refused, for good.
 ///
 /// **What it discloses:** one boolean per device, readable by the registry
 /// (and so by whoever runs it): that this machine routes chats. Nothing of

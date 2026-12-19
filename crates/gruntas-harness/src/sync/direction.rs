@@ -8,12 +8,19 @@
 //! entrance sends `direct` yet. U11 installs the real action here; a test
 //! hands `answer` a `direction::fake::FakeAction`.
 
-use gruntas_client::direction::Action;
+use gruntas_client::direction::{Action, HeldSessions};
 use gruntas_client::direction::Request;
 use gruntas_client::host_command::{refusal, HostAnswer};
 
 /// The action this daemon runs: none until U11 wires the real one.
 pub(crate) fn installed() -> Option<&'static dyn Action> {
+    None
+}
+
+/// The person's held sessions on every machine (`HeldSessions` over the
+/// board, which U11 owns, `direction::hooks`): what the chat's pinned count
+/// is counted from (D17). None until U11 installs it, and no pin is said.
+pub(crate) fn held() -> Option<&'static dyn HeldSessions> {
     None
 }
 
@@ -102,6 +109,26 @@ mod tests {
         assert!(!expired(&sent(with(Intent::New), now - 2 * hour), now), "only a stop expires");
         answer_at(Some(&action), sent(with(Intent::Stop), now - 5_000), SENDER, now);
         assert_eq!(action.asked.lock().unwrap().len(), 1);
+    }
+
+    /// D17: the chat's pinned count is counted from the person's held
+    /// sessions on every machine (`Live::sessions`); U11 installs them.
+    #[test]
+    #[ignore = "U11 un-pends: the held sessions on every machine, which the chat's pin counts"]
+    fn u11_the_pin_counts_the_held_sessions_on_every_machine() {
+        assert!(held().is_some());
+    }
+
+    /// D14: a chat-started session's outcome edits its route line to Done
+    /// with [Open PR #N] [Follow up] (`chat_route::outcome`): U11 calls it
+    /// from where U09 reports outcomes (`hooks::Outcomes`), on the machine
+    /// that said the line.
+    #[test]
+    #[ignore = "U11 un-pends: outcomes reported to the chat's route line (chat_route::outcome)"]
+    fn u11_an_outcome_is_said_on_its_route_line() {
+        // U11 wires hooks::Outcomes to sync::chat_route::outcome for a
+        // session whose origin is the chat, with the real action.
+        assert!(installed().is_some(), "U11 installs the action, and with it reports outcomes to the chat");
     }
 
     /// The entry answers with the installed action's decision.
