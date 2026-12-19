@@ -691,6 +691,7 @@ fn finish(me: &Arc<Commands>, c: &Config, id: &str, from: DeviceId, answer: Host
         HostAnswer::Decided(d) => eprintln!("gruntas: device {from} answered decision {} on this machine", d.id),
         HostAnswer::Lowered { setting, value } => eprintln!("gruntas: device {from} lowered {} to {} on this machine", setting.name(), value.escape_debug()),
         HostAnswer::Woke { subnet } => eprintln!("gruntas: device {from} had this machine send a wake packet on {subnet}"),
+        HostAnswer::Directed(d) => eprintln!("gruntas: device {from} directed work on this machine, {}", d.kind()),
         HostAnswer::Pong { .. } | HostAnswer::AddEnded { .. } | HostAnswer::Recorded | HostAnswer::Page(_) | HostAnswer::Changes(_) | HostAnswer::Lists(_) | HostAnswer::Repository(_) | HostAnswer::Ledger(_) | HostAnswer::Reply(_) | HostAnswer::Ring(_) | HostAnswer::Shown { .. } => {}
     }
     let a = c.announce.as_ref().and_then(|o| (o.keys)(false).ok());
@@ -813,6 +814,8 @@ fn run(me: &Arc<Commands>, c: &Config, host: &str, id: &str, from: &DeviceId, se
         HostCommand::Lower { setting, value } => return tell(super::remote::lower(&c.sessions, host, setting, &value)),
         // A magic packet on this machine's own network (FL23).
         HostCommand::Wake { mac, subnet } => return tell(super::wake::answer(&*o.wire(), &mac, &subnet)),
+        // Direction's one action (D1): dark until U11 installs it.
+        HostCommand::Direct(request) => return tell(super::direction::answer(super::direction::installed(), request)),
         HostCommand::RepoRead(_) | HostCommand::Ledger(_) | HostCommand::RuleAnswer(_) | HostCommand::AssistantRequest(_) => return tell(super::assistant::answer(c, from, sent, command)),
         HostCommand::Start { ref cwd, .. } | HostCommand::Take { ref cwd, from_log: None, .. } => cwd.clone(),
         // A continue names the repository: the host's own clone of it is

@@ -1,0 +1,426 @@
+{
+  "requests": [
+    {
+      "sentence": "fix the flaky login test",
+      "entrance": "terminal"
+    },
+    {
+      "sentence": "fix the flaky login test in gruntas",
+      "entrance": "chat",
+      "replyTo": {
+        "kind": "session",
+        "session": "0190f3c2-0000-7000-8000-00000000d101"
+      },
+      "project": "gruntas",
+      "harness": "codex",
+      "folder": "/home/someone/gruntas",
+      "wait": true,
+      "answers": [
+        {
+          "kind": "project",
+          "choice": "gruntas"
+        },
+        {
+          "kind": "confirmStart",
+          "choice": "yes"
+        }
+      ],
+      "not": {
+        "session": "0190f3c2-0000-7000-8000-00000000d102",
+        "undo": {
+          "kind": "message",
+          "message": "m-0001"
+        }
+      },
+      "origin": {
+        "kind": "chat",
+        "chat": "telegram",
+        "message": 4242
+      },
+      "intent": {
+        "kind": "message",
+        "to": "the login one"
+      },
+      "needs": [
+        "not",
+        "intent"
+      ]
+    },
+    {
+      "sentence": "stop the login flicker",
+      "entrance": "terminal",
+      "intent": {
+        "kind": "new"
+      }
+    },
+    {
+      "sentence": "",
+      "entrance": "terminal",
+      "intent": {
+        "kind": "stop"
+      }
+    },
+    {
+      "sentence": "",
+      "entrance": "chat",
+      "intent": {
+        "kind": "stopAll"
+      }
+    },
+    {
+      "sentence": "fix the cart badge",
+      "entrance": "chat",
+      "not": {
+        "session": "0190f3c2-0000-7000-8000-00000000d101",
+        "undo": {
+          "kind": "start"
+        }
+      }
+    },
+    {
+      "sentence": "fix the cart badge",
+      "entrance": "mcp",
+      "origin": {
+        "kind": "session",
+        "session": "0190f3c2-0000-7000-8000-00000000d102"
+      }
+    },
+    {
+      "sentence": "go",
+      "entrance": "terminal",
+      "answers": [
+        {
+          "kind": "confirmStart",
+          "choice": "always"
+        },
+        {
+          "kind": "confirmStopAll",
+          "choice": "yes"
+        }
+      ]
+    }
+  ],
+  "decisions": [
+    {
+      "decision": "started",
+      "session": "0190f3c2-0000-7000-8000-00000000d101",
+      "title": "Fix the login test",
+      "project": "gruntas",
+      "harness": "claude",
+      "machine": "studio"
+    },
+    {
+      "decision": "started",
+      "session": "0190f3c2-0000-7000-8000-00000000d101",
+      "title": "Fix the login test",
+      "project": "gruntas",
+      "harness": "claude",
+      "machine": "studio",
+      "state": "queued",
+      "notice": {
+        "code": "queued",
+        "line": "Queued on studio until a session there ends",
+        "fix": {
+          "label": "See what runs there",
+          "command": "gruntas status"
+        }
+      }
+    },
+    {
+      "decision": "sent",
+      "session": "0190f3c2-0000-7000-8000-00000000d101",
+      "title": "Fix the login test",
+      "project": "gruntas",
+      "harness": "claude",
+      "machine": "studio",
+      "message": "m-0001"
+    },
+    {
+      "decision": "sent",
+      "session": "0190f3c2-0000-7000-8000-00000000d101",
+      "title": "Fix the login test",
+      "project": "gruntas",
+      "harness": "claude",
+      "machine": "studio",
+      "act": "stop"
+    },
+    {
+      "decision": "stoppedAll",
+      "stopped": [
+        {
+          "session": "0190f3c2-0000-7000-8000-00000000d101",
+          "title": "Fix the login test",
+          "project": "gruntas",
+          "harness": "claude",
+          "machine": "studio"
+        }
+      ],
+      "leftRunning": 2
+    },
+    {
+      "decision": "asked",
+      "kind": "project",
+      "question": "Where?",
+      "choices": [
+        {
+          "id": "gruntas",
+          "label": "gruntas"
+        },
+        {
+          "id": "cloud",
+          "label": "cloud"
+        }
+      ]
+    },
+    {
+      "decision": "asked",
+      "kind": "confirmStart",
+      "question": "Start \"Fix the login test\" in gruntas?",
+      "choices": [
+        {
+          "id": "yes",
+          "label": "Yes"
+        },
+        {
+          "id": "no",
+          "label": "No"
+        }
+      ]
+    },
+    {
+      "decision": "asked",
+      "kind": "session",
+      "question": "Which one?",
+      "choices": [
+        {
+          "id": "0190f3c2-0000-7000-8000-00000000d101",
+          "label": "Checkout totals are off",
+          "detail": "shop · 2 h"
+        },
+        {
+          "id": "0190f3c2-0000-7000-8000-00000000d102",
+          "label": "Checkout totals are off",
+          "detail": "shop-api · 10 min"
+        }
+      ]
+    },
+    {
+      "decision": "refused",
+      "code": "no_clone",
+      "line": "No machine of yours can get gruntas",
+      "fix": {
+        "label": "Clone it on one, then in the clone run",
+        "command": "gruntas trust"
+      }
+    },
+    {
+      "decision": "unplaced"
+    },
+    {
+      "decision": "sent",
+      "session": "0190f3c2-0000-7000-8000-00000000d101",
+      "title": "Fix the login test",
+      "project": "gruntas",
+      "harness": "claude",
+      "machine": "studio",
+      "act": "withdraw",
+      "message": "m-0001"
+    },
+    {
+      "decision": "unknown"
+    }
+  ],
+  "refusals": [
+    {
+      "code": "no_clone",
+      "line": "No machine of yours can get gruntas",
+      "fix": {
+        "label": "Clone it on one, then in the clone run",
+        "command": "gruntas trust"
+      }
+    },
+    {
+      "code": "untrusted",
+      "line": "gruntas is not trusted yet",
+      "fix": {
+        "label": "In its clone, run",
+        "command": "gruntas trust"
+      }
+    },
+    {
+      "code": "queued",
+      "line": "Queued on studio until a session there ends",
+      "fix": {
+        "label": "See what runs there",
+        "command": "gruntas status"
+      }
+    },
+    {
+      "code": "not_signed_in",
+      "line": "Codex is not signed in",
+      "fix": {
+        "label": "Sign it in",
+        "command": "gruntas connect openai"
+      }
+    },
+    {
+      "code": "not_opted_in",
+      "line": "gruntas does not take sessions from a chat yet",
+      "fix": {
+        "label": "At a terminal, in its clone, run",
+        "command": "gruntas trust --chat"
+      }
+    },
+    {
+      "code": "at_cap",
+      "line": "You started 20 sessions from a chat today",
+      "fix": {
+        "label": "Start it at a terminal",
+        "command": "gruntas sessions new 'fix the login test in gruntas'"
+      }
+    },
+    {
+      "code": "assistant_asleep",
+      "line": "studio is asleep, and the assistant runs there",
+      "fix": {
+        "label": "Wake it",
+        "command": "gruntas machines wake 'studio'"
+      }
+    },
+    {
+      "code": "crashed",
+      "line": "Fix the login test stopped. Its work is kept",
+      "fix": {
+        "label": "Pick it up again",
+        "command": "gruntas sessions attach 'Fix the login test'"
+      }
+    },
+    {
+      "code": "out_of_usage",
+      "line": "Every account is out of usage until 18:30",
+      "fix": {
+        "label": "Connect another",
+        "command": "gruntas connect"
+      }
+    }
+  ],
+  "hooks": {
+    "routes": [
+      {
+        "to": "start",
+        "project": "gruntas",
+        "title": "Fix the login test",
+        "harness": "pi"
+      },
+      {
+        "to": "continue",
+        "session": "0190f3c2-0000-7000-8000-00000000d101",
+        "act": "message"
+      },
+      {
+        "to": "continue",
+        "session": "0190f3c2-0000-7000-8000-00000000d101",
+        "act": "stop"
+      },
+      {
+        "to": "stopAll"
+      },
+      {
+        "to": "withdraw",
+        "session": "0190f3c2-0000-7000-8000-00000000d101",
+        "message": "m-0001"
+      }
+    ],
+    "outcomes": [
+      {
+        "ended": {
+          "session": "0190f3c2-0000-7000-8000-00000000d101",
+          "branch": "gruntas/fix-the-login-test",
+          "changed": true,
+          "end": "done"
+        },
+        "pr": {
+          "pr": "opened",
+          "url": "https://github.com/gruntas/gruntas/pull/1"
+        }
+      },
+      {
+        "ended": {
+          "session": "0190f3c2-0000-7000-8000-00000000d101",
+          "branch": "gruntas/fix-the-login-test",
+          "changed": true,
+          "end": "done"
+        },
+        "pr": {
+          "pr": "noSignIn",
+          "branch": "gruntas/fix-the-login-test",
+          "command": "gh pr create --head 'gruntas/fix-the-login-test' --title 'Fix the login test'"
+        }
+      },
+      {
+        "ended": {
+          "session": "0190f3c2-0000-7000-8000-00000000d101",
+          "branch": "gruntas/fix-the-login-test",
+          "changed": true,
+          "end": "stopped"
+        },
+        "pr": {
+          "pr": "notDone"
+        }
+      },
+      {
+        "ended": {
+          "session": "0190f3c2-0000-7000-8000-00000000d101",
+          "branch": "gruntas/fix-the-login-test",
+          "changed": false,
+          "end": "done"
+        },
+        "pr": {
+          "pr": "noChanges"
+        }
+      },
+      {
+        "ended": {
+          "session": "0190f3c2-0000-7000-8000-00000000d101",
+          "branch": "gruntas/fix-the-login-test",
+          "changed": true,
+          "end": "done"
+        },
+        "pr": {
+          "pr": "failed",
+          "code": "push_refused",
+          "line": "origin refused the push",
+          "fix": {
+            "label": "In its worktree, run",
+            "command": "git push origin 'gruntas/fix-the-login-test'"
+          }
+        }
+      }
+    ],
+    "heldSession": {
+      "session": "0190f3c2-0000-7000-8000-00000000d101",
+      "title": "Fix the login test",
+      "project": "gruntas",
+      "machine": "studio",
+      "worktree": "/home/someone/.gruntas/worktrees/gruntas/fix-the-login-test",
+      "branch": "gruntas/fix-the-login-test",
+      "entrance": "chat",
+      "origin": {
+        "kind": "chat",
+        "chat": "telegram",
+        "message": 4242
+      },
+      "harness": "claude",
+      "profile": "chat",
+      "rollover": true,
+      "startedBy": "chat",
+      "startedMs": 1790000000000,
+      "state": "running",
+      "chatTurn": false
+    },
+    "routesChatsFlag": {
+      "account": "usr_1",
+      "routes": true
+    }
+  }
+}

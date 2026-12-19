@@ -52,6 +52,9 @@
 //!   may join a relay channel, and the sealed frames sent over one.
 //! - `revision`: artifact revisions' ledger — the signed, hash-chained
 //!   entries, their JSON export and the verifier.
+//! - `direction`: Direction's contract — the start-or-continue request,
+//!   its decision, titles, the failure catalog, and the hooks and fakes
+//!   the units build on.
 //! - `protocol`: the typed commands, events and log lines every client
 //!   speaks, and the daemon's frame-envelope layout (`protocol::frame`).
 //!
@@ -91,6 +94,7 @@ pub mod board;
 pub mod chat;
 pub mod cluster;
 pub mod device_chain;
+pub mod direction;
 pub mod e2e;
 pub mod enrol;
 pub mod host_command;
@@ -112,6 +116,7 @@ pub mod restore_blob;
 pub mod revision;
 pub mod ring;
 pub mod session_record;
+pub mod shell;
 pub mod status;
 pub mod store;
 pub mod teammate;
