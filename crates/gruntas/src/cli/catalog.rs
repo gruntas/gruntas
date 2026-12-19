@@ -819,7 +819,9 @@ pub fn catalog(version: &str) -> Catalog {
     #[cfg(all(feature = "harness", unix))]
     if let Some(sessions) = c.commands.iter_mut().find(|c| c.name == "sessions") {
         sessions.subcommands.extend(vintage_commands());
-        sessions.subcommands.extend(machine_commands());
+        // What a person does to a session (start, stop, message, follow,
+        // take) leads its help, before reading and keeping them (Direction).
+        sessions.subcommands.splice(0..0, machine_commands());
     }
     for cmd in &mut c.commands {
         cmd.hidden = ALL_ONLY.contains(&cmd.name.as_str());
@@ -828,22 +830,39 @@ pub fn catalog(version: &str) -> Catalog {
     c
 }
 
-/// `gruntas sessions attach`, `take` and `new --on`: a session on any of your
-/// machines, by the same code as the `gruntas sync` forms they replace.
+/// `gruntas sessions attach`, `take`, `new`, `stop` and `message`: a
+/// session on any of your machines, named by its words or its id
+/// (Direction, D11), by the same code as the `gruntas sync` forms they
+/// replace; `new`, `stop` and `message` through Direction's action.
 #[cfg(all(feature = "harness", unix))]
 fn machine_commands() -> Vec<Command> {
-    let id = || vec![arg("id", "The session's id, as gruntas sessions lists it", true)];
+    let named = |required| vec![arg("words", "The session, by words of its title (the checkout one), or its id", required)];
+    let session = || flag("session", STRING, "Which session, by words of its title, when more than one fits");
+    let yes = |what| flag("yes", BOOL, what);
     vec![
-        Command { args: id(), ..cmd("attach", "gruntas sessions attach <id>", "Follow a session on another machine, live") },
-        Command { args: id(), flags: vec![flag("from-log", BOOL, "Continue a session whose host is asleep here, from its synced log and pushed commits; its uncommitted work stays on that machine")], ..cmd("take", "gruntas sessions take <id>", "Move a live session here, uncommitted work and all") },
+        Command { args: named(true), flags: vec![session()], ..cmd("attach", "gruntas sessions attach <words>", "Follow a session on any machine, live") },
+        Command { args: named(true), flags: vec![session(), flag("from-log", BOOL, "Continue a session whose host is asleep here, from its synced log and pushed commits; its uncommitted work stays on that machine")], ..cmd("take", "gruntas sessions take <words>", "Move a live session here, uncommitted work and all") },
         Command {
-            args: vec![arg("prompt", "The session's first prompt; it seals to at most 16 KiB", true)],
+            args: vec![arg("sentence", "What the session should do, in your words, at most 16 KiB sealed", true)],
             flags: vec![
+                flag("project", STRING, "The project it is for, by its name, when gruntas asks Where?"),
+                yes("Start it without asking first"),
+                flag("wait", BOOL, "Answer once its first turn has, with what it said"),
                 flag("on", STRING, "The machine to start it on: its name, or 8+ hex characters of its device id (gruntas machines lists them); or cluster:<name> (cluster:<workspace>/<name>) for a cluster's machine, run from this working tree"),
-                flag("cwd", STRING, "The directory there to start it in, one that machine offers (gruntas machines); none with --on cluster:"),
-                flag("model", STRING, "<instance>/<model>, an instance that machine has ready; its first ready instance's first model when absent"),
+                flag("cwd", STRING, "With --on: the directory there to start it in, one that machine offers (gruntas machines); none with --on cluster:"),
+                flag("model", STRING, "With --on: <instance>/<model>, an instance that machine has ready; its first ready instance's first model when absent"),
             ],
-            ..cmd("new", "gruntas sessions new --on MACHINE --cwd DIR [--model INSTANCE/ID] PROMPT", "Start a session on another machine of yours and follow it")
+            ..cmd("new", "gruntas sessions new <sentence> [--project NAME] [--yes] [--wait]", "Start a session from a sentence, in the right project")
+        },
+        Command {
+            args: named(false),
+            flags: vec![flag("all", BOOL, "Every session gruntas started, leaving yours running"), yes("Stop them without asking"), session()],
+            ..cmd("stop", "gruntas sessions stop [<words>] [--all]", "Stop a session, or the one you last named, keeping its work")
+        },
+        Command {
+            args: vec![arg("words", "The session, by words of its title, or its id", true), arg("text", "What to tell it", true)],
+            flags: vec![session()],
+            ..cmd("message", "gruntas sessions message <words> <text>", "Tell a running session something")
         },
     ]
 }
@@ -1989,7 +2008,7 @@ pub fn examples(path: &str) -> &'static [&'static str] {
     match path {
         "run" => &["gruntas run claude", "gruntas run claude --account claude:work", "gruntas run codex --unattended \"fix the flaky test\""],
         "status" => &["gruntas status", "gruntas status --detail", "gruntas status --watch"],
-        "sessions" => &["gruntas sessions", "gruntas sessions show <id>", "gruntas sessions --json"],
+        "sessions" => &["gruntas sessions new 'fix the login test'", "gruntas sessions stop checkout", "gruntas sessions show <id>"],
         "projects" => &["gruntas projects", "gruntas project gruntas"],
         "machines" => &["gruntas machines", "gruntas machines add user@host", "gruntas machines remove studio"],
         "machines add" => &["gruntas machines add user@host", "gruntas machines add"],

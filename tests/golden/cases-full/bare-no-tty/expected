@@ -969,6 +969,164 @@ stdout:
       ],
       "subcommands": [
         {
+          "name": "attach",
+          "usage": "gruntas sessions attach <words>",
+          "summary": "Follow a session on any machine, live",
+          "args": [
+            {
+              "name": "words",
+              "summary": "The session, by words of its title (the checkout one), or its id",
+              "required": true
+            }
+          ],
+          "flags": [
+            {
+              "name": "session",
+              "type": "string",
+              "default": "",
+              "usage": "Which session, by words of its title, when more than one fits"
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "take",
+          "usage": "gruntas sessions take <words>",
+          "summary": "Move a live session here, uncommitted work and all",
+          "args": [
+            {
+              "name": "words",
+              "summary": "The session, by words of its title (the checkout one), or its id",
+              "required": true
+            }
+          ],
+          "flags": [
+            {
+              "name": "session",
+              "type": "string",
+              "default": "",
+              "usage": "Which session, by words of its title, when more than one fits"
+            },
+            {
+              "name": "from-log",
+              "type": "bool",
+              "default": "false",
+              "usage": "Continue a session whose host is asleep here, from its synced log and pushed commits; its uncommitted work stays on that machine"
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "new",
+          "usage": "gruntas sessions new <sentence> [--project NAME] [--yes] [--wait]",
+          "summary": "Start a session from a sentence, in the right project",
+          "args": [
+            {
+              "name": "sentence",
+              "summary": "What the session should do, in your words, at most 16 KiB sealed",
+              "required": true
+            }
+          ],
+          "flags": [
+            {
+              "name": "project",
+              "type": "string",
+              "default": "",
+              "usage": "The project it is for, by its name, when gruntas asks Where?"
+            },
+            {
+              "name": "yes",
+              "type": "bool",
+              "default": "false",
+              "usage": "Start it without asking first"
+            },
+            {
+              "name": "wait",
+              "type": "bool",
+              "default": "false",
+              "usage": "Answer once its first turn has, with what it said"
+            },
+            {
+              "name": "on",
+              "type": "string",
+              "default": "",
+              "usage": "The machine to start it on: its name, or 8+ hex characters of its device id (gruntas machines lists them); or cluster:<name> (cluster:<workspace>/<name>) for a cluster's machine, run from this working tree"
+            },
+            {
+              "name": "cwd",
+              "type": "string",
+              "default": "",
+              "usage": "With --on: the directory there to start it in, one that machine offers (gruntas machines); none with --on cluster:"
+            },
+            {
+              "name": "model",
+              "type": "string",
+              "default": "",
+              "usage": "With --on: <instance>/<model>, an instance that machine has ready; its first ready instance's first model when absent"
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "stop",
+          "usage": "gruntas sessions stop [<words>] [--all]",
+          "summary": "Stop a session, or the one you last named, keeping its work",
+          "args": [
+            {
+              "name": "words",
+              "summary": "The session, by words of its title (the checkout one), or its id",
+              "required": false
+            }
+          ],
+          "flags": [
+            {
+              "name": "all",
+              "type": "bool",
+              "default": "false",
+              "usage": "Every session gruntas started, leaving yours running"
+            },
+            {
+              "name": "yes",
+              "type": "bool",
+              "default": "false",
+              "usage": "Stop them without asking"
+            },
+            {
+              "name": "session",
+              "type": "string",
+              "default": "",
+              "usage": "Which session, by words of its title, when more than one fits"
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "message",
+          "usage": "gruntas sessions message <words> <text>",
+          "summary": "Tell a running session something",
+          "args": [
+            {
+              "name": "words",
+              "summary": "The session, by words of its title, or its id",
+              "required": true
+            },
+            {
+              "name": "text",
+              "summary": "What to tell it",
+              "required": true
+            }
+          ],
+          "flags": [
+            {
+              "name": "session",
+              "type": "string",
+              "default": "",
+              "usage": "Which session, by words of its title, when more than one fits"
+            }
+          ],
+          "hidden": false
+        },
+        {
           "name": "show",
           "usage": "gruntas sessions show <id> [--thinking]",
           "summary": "Read one session back: its turns, messages and parts",
@@ -1161,73 +1319,6 @@ stdout:
               "name": "id",
               "summary": "The session id, an unambiguous id prefix of at least 8 chars",
               "required": true
-            }
-          ],
-          "hidden": false
-        },
-        {
-          "name": "attach",
-          "usage": "gruntas sessions attach <id>",
-          "summary": "Follow a session on another machine, live",
-          "args": [
-            {
-              "name": "id",
-              "summary": "The session's id, as gruntas sessions lists it",
-              "required": true
-            }
-          ],
-          "hidden": false
-        },
-        {
-          "name": "take",
-          "usage": "gruntas sessions take <id>",
-          "summary": "Move a live session here, uncommitted work and all",
-          "args": [
-            {
-              "name": "id",
-              "summary": "The session's id, as gruntas sessions lists it",
-              "required": true
-            }
-          ],
-          "flags": [
-            {
-              "name": "from-log",
-              "type": "bool",
-              "default": "false",
-              "usage": "Continue a session whose host is asleep here, from its synced log and pushed commits; its uncommitted work stays on that machine"
-            }
-          ],
-          "hidden": false
-        },
-        {
-          "name": "new",
-          "usage": "gruntas sessions new --on MACHINE --cwd DIR [--model INSTANCE/ID] PROMPT",
-          "summary": "Start a session on another machine of yours and follow it",
-          "args": [
-            {
-              "name": "prompt",
-              "summary": "The session's first prompt; it seals to at most 16 KiB",
-              "required": true
-            }
-          ],
-          "flags": [
-            {
-              "name": "on",
-              "type": "string",
-              "default": "",
-              "usage": "The machine to start it on: its name, or 8+ hex characters of its device id (gruntas machines lists them); or cluster:<name> (cluster:<workspace>/<name>) for a cluster's machine, run from this working tree"
-            },
-            {
-              "name": "cwd",
-              "type": "string",
-              "default": "",
-              "usage": "The directory there to start it in, one that machine offers (gruntas machines); none with --on cluster:"
-            },
-            {
-              "name": "model",
-              "type": "string",
-              "default": "",
-              "usage": "<instance>/<model>, an instance that machine has ready; its first ready instance's first model when absent"
             }
           ],
           "hidden": false
@@ -4827,6 +4918,164 @@ tty:
       ],
       "subcommands": [
         {
+          "name": "attach",
+          "usage": "gruntas sessions attach <words>",
+          "summary": "Follow a session on any machine, live",
+          "args": [
+            {
+              "name": "words",
+              "summary": "The session, by words of its title (the checkout one), or its id",
+              "required": true
+            }
+          ],
+          "flags": [
+            {
+              "name": "session",
+              "type": "string",
+              "default": "",
+              "usage": "Which session, by words of its title, when more than one fits"
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "take",
+          "usage": "gruntas sessions take <words>",
+          "summary": "Move a live session here, uncommitted work and all",
+          "args": [
+            {
+              "name": "words",
+              "summary": "The session, by words of its title (the checkout one), or its id",
+              "required": true
+            }
+          ],
+          "flags": [
+            {
+              "name": "session",
+              "type": "string",
+              "default": "",
+              "usage": "Which session, by words of its title, when more than one fits"
+            },
+            {
+              "name": "from-log",
+              "type": "bool",
+              "default": "false",
+              "usage": "Continue a session whose host is asleep here, from its synced log and pushed commits; its uncommitted work stays on that machine"
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "new",
+          "usage": "gruntas sessions new <sentence> [--project NAME] [--yes] [--wait]",
+          "summary": "Start a session from a sentence, in the right project",
+          "args": [
+            {
+              "name": "sentence",
+              "summary": "What the session should do, in your words, at most 16 KiB sealed",
+              "required": true
+            }
+          ],
+          "flags": [
+            {
+              "name": "project",
+              "type": "string",
+              "default": "",
+              "usage": "The project it is for, by its name, when gruntas asks Where?"
+            },
+            {
+              "name": "yes",
+              "type": "bool",
+              "default": "false",
+              "usage": "Start it without asking first"
+            },
+            {
+              "name": "wait",
+              "type": "bool",
+              "default": "false",
+              "usage": "Answer once its first turn has, with what it said"
+            },
+            {
+              "name": "on",
+              "type": "string",
+              "default": "",
+              "usage": "The machine to start it on: its name, or 8+ hex characters of its device id (gruntas machines lists them); or cluster:<name> (cluster:<workspace>/<name>) for a cluster's machine, run from this working tree"
+            },
+            {
+              "name": "cwd",
+              "type": "string",
+              "default": "",
+              "usage": "With --on: the directory there to start it in, one that machine offers (gruntas machines); none with --on cluster:"
+            },
+            {
+              "name": "model",
+              "type": "string",
+              "default": "",
+              "usage": "With --on: <instance>/<model>, an instance that machine has ready; its first ready instance's first model when absent"
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "stop",
+          "usage": "gruntas sessions stop [<words>] [--all]",
+          "summary": "Stop a session, or the one you last named, keeping its work",
+          "args": [
+            {
+              "name": "words",
+              "summary": "The session, by words of its title (the checkout one), or its id",
+              "required": false
+            }
+          ],
+          "flags": [
+            {
+              "name": "all",
+              "type": "bool",
+              "default": "false",
+              "usage": "Every session gruntas started, leaving yours running"
+            },
+            {
+              "name": "yes",
+              "type": "bool",
+              "default": "false",
+              "usage": "Stop them without asking"
+            },
+            {
+              "name": "session",
+              "type": "string",
+              "default": "",
+              "usage": "Which session, by words of its title, when more than one fits"
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "message",
+          "usage": "gruntas sessions message <words> <text>",
+          "summary": "Tell a running session something",
+          "args": [
+            {
+              "name": "words",
+              "summary": "The session, by words of its title, or its id",
+              "required": true
+            },
+            {
+              "name": "text",
+              "summary": "What to tell it",
+              "required": true
+            }
+          ],
+          "flags": [
+            {
+              "name": "session",
+              "type": "string",
+              "default": "",
+              "usage": "Which session, by words of its title, when more than one fits"
+            }
+          ],
+          "hidden": false
+        },
+        {
           "name": "show",
           "usage": "gruntas sessions show <id> [--thinking]",
           "summary": "Read one session back: its turns, messages and parts",
@@ -5019,73 +5268,6 @@ tty:
               "name": "id",
               "summary": "The session id, an unambiguous id prefix of at least 8 chars",
               "required": true
-            }
-          ],
-          "hidden": false
-        },
-        {
-          "name": "attach",
-          "usage": "gruntas sessions attach <id>",
-          "summary": "Follow a session on another machine, live",
-          "args": [
-            {
-              "name": "id",
-              "summary": "The session's id, as gruntas sessions lists it",
-              "required": true
-            }
-          ],
-          "hidden": false
-        },
-        {
-          "name": "take",
-          "usage": "gruntas sessions take <id>",
-          "summary": "Move a live session here, uncommitted work and all",
-          "args": [
-            {
-              "name": "id",
-              "summary": "The session's id, as gruntas sessions lists it",
-              "required": true
-            }
-          ],
-          "flags": [
-            {
-              "name": "from-log",
-              "type": "bool",
-              "default": "false",
-              "usage": "Continue a session whose host is asleep here, from its synced log and pushed commits; its uncommitted work stays on that machine"
-            }
-          ],
-          "hidden": false
-        },
-        {
-          "name": "new",
-          "usage": "gruntas sessions new --on MACHINE --cwd DIR [--model INSTANCE/ID] PROMPT",
-          "summary": "Start a session on another machine of yours and follow it",
-          "args": [
-            {
-              "name": "prompt",
-              "summary": "The session's first prompt; it seals to at most 16 KiB",
-              "required": true
-            }
-          ],
-          "flags": [
-            {
-              "name": "on",
-              "type": "string",
-              "default": "",
-              "usage": "The machine to start it on: its name, or 8+ hex characters of its device id (gruntas machines lists them); or cluster:<name> (cluster:<workspace>/<name>) for a cluster's machine, run from this working tree"
-            },
-            {
-              "name": "cwd",
-              "type": "string",
-              "default": "",
-              "usage": "The directory there to start it in, one that machine offers (gruntas machines); none with --on cluster:"
-            },
-            {
-              "name": "model",
-              "type": "string",
-              "default": "",
-              "usage": "<instance>/<model>, an instance that machine has ready; its first ready instance's first model when absent"
             }
           ],
           "hidden": false

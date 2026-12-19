@@ -291,15 +291,20 @@ impl StartPolicy for FakePolicy {
     }
 }
 
-/// The question hold, keeping each question it is handed.
+/// The question hold, keeping each question it is handed, and each
+/// approval said answered (`answered`, as `(session, request)`).
 #[derive(Default)]
 pub struct FakeHold {
     pub held: Mutex<Vec<HeldQuestion>>,
+    pub answered: Mutex<Vec<(String, String)>>,
 }
 
 impl QuestionHold for FakeHold {
     fn hold(&self, question: HeldQuestion) {
         self.held.lock().unwrap().push(question);
+    }
+    fn answered(&self, session: &str, request: &str) {
+        self.answered.lock().unwrap().push((session.to_string(), request.to_string()));
     }
 }
 
@@ -445,7 +450,7 @@ mod tests {
         assert!(matches!(FakePolicy::refuse(Failure::NotOptedIn).may(&ask), PolicyAnswer::Refuse(r) if r.failure() == Some(Failure::NotOptedIn)));
 
         let hold = FakeHold::default();
-        hold.hold(HeldQuestion { session: "s1".into(), title: "Fix the login test".into(), question: crate::protocol::Question { id: "q".into(), header: String::new(), question: "Merge it?".into(), options: vec![], multi_select: false, secret: false } });
+        hold.hold(HeldQuestion { session: "s1".into(), title: "Fix the login test".into(), request: "r1".into(), question: crate::protocol::Question { id: "q".into(), header: String::new(), question: "Merge it?".into(), options: vec![], multi_select: false, secret: false } });
         assert_eq!(hold.held.lock().unwrap().len(), 1);
 
         let call = CallAsk { ask: "a1".into(), call: "c1".into(), tool: "bash".into(), input: serde_json::Value::Null };
@@ -462,7 +467,7 @@ mod tests {
     #[test]
     fn a_session_ends_pr_first_then_outcomes() {
         let held = held_session();
-        let ended = |end, changed| SessionEnded { session: SESSION.into(), branch: held.branch.clone(), changed, end };
+        let ended = |end, changed| SessionEnded { session: SESSION.into(), branch: held.branch.clone(), changed, end, reason: None };
         let (pr, outcomes) = (FakePrOpener::opened(), FakeOutcomes::default());
         let done = end_session(&ended(End::Done, true), &held, &pr, &outcomes);
         assert!(matches!(done.pr, Pr::Opened { .. }));

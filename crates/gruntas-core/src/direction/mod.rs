@@ -98,7 +98,7 @@ pub const MAX_CHAT: usize = 32;
 
 /// The fields this side knows, as a request's `needs` names them: a
 /// `needs` entry outside these is refused as needing an update.
-pub const KNOWN_FIELDS: [&str; 13] = ["sentence", "entrance", "replyTo", "project", "harness", "folder", "wait", "answers", "not", "origin", "intent", "needs", "attendance"];
+pub const KNOWN_FIELDS: [&str; 14] = ["sentence", "entrance", "replyTo", "project", "harness", "folder", "wait", "answers", "not", "origin", "intent", "needs", "sentAtMs", "attendance"];
 
 /// Where a sentence came in (D1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -387,6 +387,12 @@ pub struct Request {
     /// [`KNOWN_FIELDS`] is refused as needing an update.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub needs: Vec<String>,
+    /// When the entrance sent it, in ms since the epoch on the sender's
+    /// clock. A stop carries it: one that reaches its machine over an hour
+    /// later does nothing (D11), judged on that machine's clock as it
+    /// arrives, however long the registry held it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_at_ms: Option<i64>,
     /// The attendance of the session an `Origin::Session` names, as its own
     /// machine records it: what today's `gruntas_message` from that session
     /// carries in its origin (`protocol::Origin::attendance`), so the
@@ -417,7 +423,7 @@ pub struct Request {
 
 impl Request {
     pub fn new(sentence: impl Into<String>, entrance: Entrance) -> Request {
-        Request { sentence: sentence.into(), entrance, reply_to: None, project: None, harness: None, folder: None, wait: false, answers: Vec::new(), not: None, origin: None, intent: None, needs: Vec::new(), attendance: None, remote: false, sent_from: None }
+        Request { sentence: sentence.into(), entrance, reply_to: None, project: None, harness: None, folder: None, wait: false, answers: Vec::new(), not: None, origin: None, intent: None, needs: Vec::new(), sent_at_ms: None, attendance: None, remote: false, sent_from: None }
     }
 
     /// The answer to a question of `kind`, when the request carries one.

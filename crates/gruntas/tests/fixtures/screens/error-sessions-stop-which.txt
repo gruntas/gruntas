@@ -1,0 +1,6 @@
+$ gruntas sessions stop checkout pick
+✗ Which one?
+  No terminal to ask in
+
+→ Name it:
+    gruntas --format human sessions stop checkout pick --session <words>

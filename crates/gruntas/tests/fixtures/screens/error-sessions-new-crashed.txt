@@ -1,0 +1,5 @@
+$ gruntas sessions new 'fix the login test crashed'
+✗ Fix the login test stopped. Its work is kept
+
+→ Pick it up again:
+    gruntas sessions attach 'Fix the login test'

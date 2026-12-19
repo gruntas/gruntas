@@ -354,11 +354,7 @@ fn run_turn(socket: PathBuf, cwd: PathBuf, version: String, switch: Option<Model
                             session = Some(ev.session_id.clone());
                             let _ = tx.send(Ok(ev.session_id));
                         }
-                        Some(StreamLine::Live(LiveEvent::ApprovalRequested(r))) => {
-                            for q in questions_of(&r) {
-                                events.asked(&r.session_id, q);
-                            }
-                        }
+                        Some(StreamLine::Live(ev)) => approval(&ev, &events),
                         Some(_) => {}
                         None => closed = true,
                     },
@@ -375,6 +371,21 @@ fn run_turn(socket: PathBuf, cwd: PathBuf, version: String, switch: Option<Model
         });
     });
     rx.recv().unwrap_or_else(|_| Err(host_refusal("host_failed", "The session's turn did not start")))
+}
+
+/// What an approval on a turn's stream tells `events`: each question it
+/// asks, held; or that it was answered, by an attached client at the
+/// terminal or by the hold's own answer, so it rings no more.
+fn approval(ev: &LiveEvent, events: &Events) {
+    match ev {
+        LiveEvent::ApprovalRequested(r) => {
+            for q in questions_of(r) {
+                events.asked(&r.session_id, &r.request_id, q);
+            }
+        }
+        LiveEvent::ApprovalResolved { session_id, request_id, .. } => events.answered(session_id, request_id),
+        _ => {}
+    }
 }
 
 impl Engine for DaemonEngine {
@@ -823,6 +834,47 @@ mod tests {
         let ask = gruntas_client::protocol::Question { id: "db".into(), header: "Database".into(), question: "Which one?".into(), options: Vec::new(), multi_select: false, secret: false };
         let q = questions_of(&crate::protocol::ApprovalRequest { questions: vec![ask], ..r });
         assert_eq!(q[0].id, "r1/db");
+    }
+
+    /// D14, the U09 seam: a started session's question answered at the
+    /// terminal stops ringing. The turn's stream holds the question in the
+    /// daemon's hold, then says the approval resolved (an attached client
+    /// answered it): the hold drops it, withdraws its decision, and rings
+    /// no reminder at 30 minutes.
+    #[test]
+    fn d14_a_question_answered_at_the_terminal_stops_ringing() {
+        use super::super::questions::{self, Answerer, Hold};
+        use super::super::start::fakes::{FakeEngine, FakePlace};
+        use super::super::start::{Placement, StartPath};
+        struct Nobody;
+        impl Answerer for Nobody {
+            fn answer(&self, _: &str, _: &str, _: Vec<gruntas_client::protocol::QuestionAnswer>) -> bool {
+                panic!("nobody answered it here")
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("gruntas-d14-terminal-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let t0: jiff::Timestamp = "2026-12-19T09:00:00Z".parse().unwrap();
+        let held: Arc<fake::FakeHeld> = Arc::new(fake::FakeHeld::with(vec![fake::held_session()]));
+        let hold = Arc::new(Hold::with_clock(dir.clone(), held.clone(), Box::new(move || t0)));
+        let path = StartPath::new(Arc::new(fake::FakePolicy::allow(gruntas_client::direction::hooks::Profile::Safe)), hold.clone(), held, Arc::new(FakeEngine::new(1)), Arc::new(FakePlace::new(Placement::Here)));
+        let events = path.events("Fix the login test");
+        let r = crate::protocol::ApprovalRequest { session_id: fake::SESSION.into(), turn_id: "t".into(), request_id: "r1".into(), tool: "Bash".into(), input: serde_json::Value::Null, summary: "Bash rm -rf build".into(), reason: String::new(), remember: Vec::new(), questions: Vec::new() };
+        approval(&LiveEvent::ApprovalRequested(r), &events);
+        assert_eq!(questions::waiting(&dir, t0).len(), 1, "held, by its request");
+        let store = crate::daemon::lists::Store::read(&dir, t0).unwrap();
+        let id = store.decisions()[0].id.clone();
+        assert_eq!(super::super::rings::rung_for(&dir, &id).len(), 1, "rung as it is held");
+        // Another approval's answer leaves it waiting.
+        approval(&LiveEvent::ApprovalResolved { session_id: fake::SESSION.into(), turn_id: "t".into(), request_id: "r0".into(), decision: crate::protocol::ApprovalDecision::Allow }, &events);
+        assert_eq!(questions::waiting(&dir, t0).len(), 1);
+        approval(&LiveEvent::ApprovalResolved { session_id: fake::SESSION.into(), turn_id: "t".into(), request_id: "r1".into(), decision: crate::protocol::ApprovalDecision::Allow }, &events);
+        assert!(questions::waiting(&dir, t0).is_empty(), "answered at the terminal, it waits no more");
+        assert_eq!(crate::daemon::lists::Store::read(&dir, t0).unwrap().decision(&id).unwrap().state, gruntas_client::lists::DecisionState::Withdrawn);
+        hold.tick(&Nobody, t0 + questions::REMIND_AFTER).unwrap();
+        assert_eq!(super::super::rings::rung_for(&dir, &id).len(), 1, "no reminder at 30 minutes");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// D2: a fresh worktree on its own branch from the project's default

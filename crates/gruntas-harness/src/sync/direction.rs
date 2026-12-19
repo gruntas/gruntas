@@ -26,7 +26,34 @@ pub(crate) fn installed() -> Option<&'static dyn Action> {
 /// `remote`, which the wire cannot carry, so the start policy judges it
 /// as another machine's (`PolicyAsk::from_here` false), and `sent_from` the
 /// device that signed it (`from`), which the `steer` setting judges it as.
-pub(crate) fn answer(action: Option<&dyn Action>, mut request: Request, from: &str) -> HostAnswer {
+#[cfg(test)]
+pub(crate) fn answer(action: Option<&dyn Action>, request: Request, from: &str) -> HostAnswer {
+    answer_at(action, request, from, jiff::Timestamp::now().as_millisecond())
+}
+
+/// How long a stop waits for an asleep machine (the Direction spec, D11):
+/// one sent longer ago than this when it arrives does nothing. The registry
+/// holds a command for 10 minutes (`commands::HELD`), so until it holds a
+/// stop longer, that is a stop's effective expiry.
+pub const STOP_EXPIRES: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+/// Whether `request` is a stop (a stop, stop --all, or an undo's stop) sent
+/// (`Request::sent_at_ms`, the sender's clock) longer than
+/// [`STOP_EXPIRES`] before `now_ms` (this machine's): it expired, and does
+/// nothing (D11). One that says no send time is judged by the registry's
+/// hold alone.
+pub fn expired(request: &Request, now_ms: i64) -> bool {
+    use gruntas_client::direction::{Intent, Not, Undo};
+    let stop = matches!(request.intent, Some(Intent::Stop | Intent::StopAll)) || matches!(request.not, Some(Not { undo: Undo::Start, .. }));
+    stop && request.sent_at_ms.is_some_and(|sent| now_ms.saturating_sub(sent) > STOP_EXPIRES.as_millis() as i64)
+}
+
+/// `request`, arriving at `now_ms`, as `answer` answers it; an expired
+/// stop is refused, nothing done (D11).
+pub(crate) fn answer_at(action: Option<&dyn Action>, mut request: Request, from: &str, now_ms: i64) -> HostAnswer {
+    if expired(&request, now_ms) {
+        return HostAnswer::refused("stop_expired", "the stop waited over an hour for this machine, so nothing was stopped");
+    }
     request.wait = false;
     request.entrance = request.entrance.or_narrowest();
     request.remote = true;
@@ -52,6 +79,29 @@ mod tests {
         assert!(installed().is_none());
         let a = answer(installed(), Request::new("fix the login test", Entrance::Terminal), SENDER);
         assert!(a.needs_updating(), "{a:?}");
+    }
+
+    /// D11: a stop sent over an hour before it arrives does nothing: the
+    /// action is never asked. A start, a stop within the hour, or one that
+    /// says no send time, is.
+    #[test]
+    fn d11_an_expired_stop_on_an_asleep_machine_does_nothing() {
+        use gruntas_client::direction::{Intent, Not, Undo};
+        let now = 1_790_000_000_000_i64;
+        let hour = STOP_EXPIRES.as_millis() as i64;
+        let action = FakeAction::every_kind();
+        let sent = |r: Request, at: i64| Request { sent_at_ms: Some(at), ..r };
+        let with = |intent| Request { intent: Some(intent), ..Request::new("", Entrance::Terminal) };
+        for r in [with(Intent::Stop), with(Intent::StopAll), Request { not: Some(Not { session: fake::SESSION.into(), undo: Undo::Start }), ..Request::new("fix it", Entrance::Chat) }] {
+            let a = answer_at(Some(&action), sent(r.clone(), now - hour - 1), SENDER, now);
+            assert!(matches!(&a, HostAnswer::Refused { code, .. } if code == "stop_expired"), "{a:?}");
+            assert!(!expired(&sent(r.clone(), now - hour), now), "within the hour it stops");
+            assert!(!expired(&r, now), "no send time: the registry's hold alone");
+        }
+        assert!(action.asked.lock().unwrap().is_empty(), "nothing was done");
+        assert!(!expired(&sent(with(Intent::New), now - 2 * hour), now), "only a stop expires");
+        answer_at(Some(&action), sent(with(Intent::Stop), now - 5_000), SENDER, now);
+        assert_eq!(action.asked.lock().unwrap().len(), 1);
     }
 
     /// The entry answers with the installed action's decision.

@@ -1,0 +1,5 @@
+$ gruntas sessions new 'fix it asked' --project gruntas
+✓ Started "Fix the login test" in gruntas on studio
+→ Follow it:
+    gruntas sessions attach 'fix login test'
+Stop it with gruntas sessions stop

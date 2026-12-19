@@ -811,7 +811,7 @@ fn run(me: &Arc<Commands>, c: &Config, host: &str, id: &str, from: &DeviceId, se
         // A magic packet on this machine's own network (FL23).
         HostCommand::Wake { mac, subnet } => return tell(super::wake::answer(&*o.wire(), &mac, &subnet)),
         // Direction's one action (D1): dark until U11 installs it.
-        HostCommand::Direct(request) => return tell(super::direction::answer(super::direction::installed(), request, &from.to_string())),
+        HostCommand::Direct(request) => return tell(super::direction::answer_at(super::direction::installed(), request, &from.to_string(), jiff::Timestamp::now().as_millisecond())),
         HostCommand::RepoRead(_) | HostCommand::Ledger(_) | HostCommand::RuleAnswer(_) | HostCommand::AssistantRequest(_) => return tell(super::assistant::answer(c, from, sent, command)),
         HostCommand::Start { ref cwd, .. } | HostCommand::Take { ref cwd, from_log: None, .. } => cwd.clone(),
         // A continue names the repository: the host's own clone of it is
@@ -1835,8 +1835,13 @@ async fn follow_start<F: std::future::Future>(titled: &str, rx: &mut tokio::sync
                 Some(StreamLine::Live(crate::protocol::LiveEvent::ApprovalRequested(r))) => {
                     if let Some(hold) = hold {
                         for question in super::start_engine::questions_of(&r) {
-                            hold.hold(gruntas_client::direction::hooks::HeldQuestion { session: r.session_id.clone(), title: titled.to_string(), question });
+                            hold.hold(gruntas_client::direction::hooks::HeldQuestion { session: r.session_id.clone(), title: titled.to_string(), request: r.request_id.clone(), question });
                         }
+                    }
+                }
+                Some(StreamLine::Live(crate::protocol::LiveEvent::ApprovalResolved { session_id, request_id, .. })) => {
+                    if let Some(hold) = hold {
+                        hold.answered(&session_id, &request_id);
                     }
                 }
                 Some(_) => {}
@@ -1852,6 +1857,79 @@ mod tests {
     use super::*;
     use gruntas_client::host_command::JobRef;
     use gruntas_client::protocol::BudgetLimits;
+
+    /// A host's config for `run`'s own path, with nothing behind it: no
+    /// keys, no instances, no repository.
+    fn bare_host(dir: &Path) -> Config {
+        let options = Options {
+            every: Duration::from_secs(60),
+            ttl: 10,
+            online_since_ms: 0,
+            keys: Box::new(|_| Err(super::super::announce::Refusal { code: "none".into(), message: "none".into(), retryable: false })),
+            instances: Box::new(|| (crate::instances::Registry::default(), Vec::new())),
+            catalog: Box::new(|| None),
+            trusted: crate::trust::Store::new(None, None),
+            mode_for: Box::new(|_| Ok(PermissionMode::Default)),
+            take: None,
+            introductions: None,
+            joins: None,
+            announced: None,
+            on_battery: Box::new(|| false),
+            ledger: None,
+            upgrade: None,
+            awake: false,
+            wire: None,
+            questions: None,
+        };
+        Config {
+            socket: dir.join("daemon.sock"),
+            sessions: dir.join("sessions"),
+            version: "test".into(),
+            gruntas_home: None,
+            build: Box::new(|_, _| Err(("none".into(), "none".into()))),
+            policy: Box::new(|| Err("off".into())),
+            ready: Box::new(|| Ok(())),
+            bridged: Default::default(),
+            paid_pause: super::super::auto::PAID_PAUSE,
+            parked_recheck: super::super::auto::PARKED_RECHECK,
+            lease_held_wait: Duration::from_secs(1),
+            announce: Some(options),
+        }
+    }
+
+    /// D11, through the daemon's own path: a `direct` stop that reaches
+    /// this machine over an hour after it was sent, by this machine's
+    /// clock, does nothing, however recently the registry stamped it. One
+    /// sent within the hour, or a start, goes on to the action (dark here:
+    /// `unknown_command`). One the registry stamped long ago but that says
+    /// no send time is judged by the registry's 10-minute hold alone.
+    #[test]
+    fn d11_a_stop_that_waited_over_an_hour_does_nothing_on_arrival() {
+        use gruntas_client::direction::{Entrance, Intent, Request};
+        let dir = std::env::temp_dir().join(format!("gruntas-d11-run-{}", std::process::id()));
+        let c = bare_host(&dir);
+        let me = Arc::new(Commands::default());
+        let from = DeviceId::parse("00112233445566778899aabbccddeeff").unwrap();
+        let now = jiff::Timestamp::now();
+        let ago = |mins: i64| now.as_millisecond() - mins * 60_000;
+        let stamped = |mins: i64| (now - jiff::SignedDuration::from_mins(mins)).to_string();
+        let ran = |intent: Intent, sent_at_ms: Option<i64>, created_at: &str| {
+            let r = Request { intent: Some(intent), sent_at_ms, ..Request::new("", Entrance::Terminal) };
+            let said = Mutex::new(None);
+            run(&me, &c, "desk", "cmd_1", &from, sent_at(created_at), HostCommand::Direct(r), &|a| *said.lock().unwrap() = Some(a));
+            said.into_inner().unwrap().expect("answered")
+        };
+        let code = |a: HostAnswer| match a {
+            HostAnswer::Refused { code, .. } => code,
+            a => panic!("{a:?}"),
+        };
+        assert_eq!(code(ran(Intent::Stop, Some(ago(61)), &stamped(0))), "stop_expired");
+        assert_eq!(code(ran(Intent::StopAll, Some(ago(61)), &stamped(1))), "stop_expired");
+        assert_eq!(code(ran(Intent::Stop, Some(ago(5)), &stamped(5))), host_command::refusal::UNKNOWN_COMMAND, "within the hour: on to the action");
+        assert_eq!(code(ran(Intent::New, Some(ago(120)), &stamped(0))), host_command::refusal::UNKNOWN_COMMAND, "only a stop expires");
+        assert_eq!(code(ran(Intent::Stop, None, &stamped(120))), host_command::refusal::UNKNOWN_COMMAND, "no send time");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// The Direction spec (replacing the 60-second hold): a started
     /// session's question asked well past a minute is still handed to the
@@ -1883,7 +1961,14 @@ mod tests {
             }
             let held = hold.held.lock().unwrap().clone();
             assert_eq!(held.len(), 1, "handed to the hold, not refused");
-            assert_eq!((held[0].session.as_str(), held[0].title.as_str(), held[0].question.id.as_str()), ("s1", "Fix the login test", "r1"));
+            assert_eq!((held[0].session.as_str(), held[0].title.as_str(), held[0].request.as_str(), held[0].question.id.as_str()), ("s1", "Fix the login test", "r1", "r1"));
+            // Answered at the terminal: the hold is told, and rings no more.
+            tx.send(StreamLine::Live(crate::protocol::LiveEvent::ApprovalResolved { session_id: "s1".into(), turn_id: "t".into(), request_id: "r1".into(), decision: crate::protocol::ApprovalDecision::Allow })).await.unwrap();
+            tokio::select! {
+                () = &mut follow => panic!("stopped following before the turn ended"),
+                () = tokio::time::sleep(Duration::from_secs(1)) => {}
+            }
+            assert_eq!(*hold.answered.lock().unwrap(), [("s1".to_string(), "r1".to_string())]);
             // Only the turn's end ends it.
             end.send(()).unwrap();
             follow.await;

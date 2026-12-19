@@ -10,7 +10,7 @@
 //! crates/gruntas/tests/direction_acceptance.rs.
 
 use gruntas_core::direction::failure::{self, Failure};
-use gruntas_core::direction::fake::{self, FakeCheck, FakeHeld, FakeOutcomes, FakePolicy, FakePrOpener, FakeRouter, OTHER, SESSION};
+use gruntas_core::direction::fake::{self, FakeCheck, FakeHeld, FakePolicy, FakeRouter, OTHER, SESSION};
 use gruntas_core::direction::hooks::*;
 use gruntas_core::direction::routing::{Project, Routing};
 use gruntas_core::direction::pi_gate::{self, CallAsk, GateAnswer, PermissionCheck, Verdict};
@@ -86,31 +86,6 @@ fn real_policy<'a>(opted_in: bool, chat_starts_today: usize, held: &'a dyn HeldS
     Box::new(Policy { held: Box::new(move |s| held.get(s)), opted_in: Box::new(move |_| opted_in), sandboxed: true, starts: Box::new(Counted(Mutex::new(chat_starts_today))) })
 }
 
-/// U09's hold, on a clock the test moves: the hold, and a view of it
-/// `secs` seconds after the question was held.
-fn real_hold() -> (Box<dyn QuestionHold>, HoldAt) {
-    todo!("U09: the daemon's question hold")
-}
-
-/// The hold's view `secs` seconds after the question was held.
-type HoldAt = Box<dyn Fn(u64) -> HoldView>;
-
-/// What the hold shows at a moment: the sessions with a question held,
-/// and how many times the person was rung for them.
-struct HoldView {
-    held: Vec<String>,
-    rings: usize,
-}
-
-/// The messages outcomes sent, each with the origin it went back to.
-type Said = Arc<Mutex<Vec<(Option<Origin>, String)>>>;
-
-/// U09's outcomes: the listener, and the messages it sent, each with the
-/// origin it went back to.
-fn real_outcomes(_held: &dyn HeldSessions) -> (Box<dyn Outcomes>, Said) {
-    todo!("U09: outcomes")
-}
-
 /// U04's gate: what it does with one call, given the daemon's check.
 fn real_gate_runs(_check: &dyn PermissionCheck, _session: &str, _call: &CallAsk) -> bool {
     todo!("U04: the pi gate")
@@ -120,22 +95,6 @@ fn real_gate_runs(_check: &dyn PermissionCheck, _session: &str, _call: &CallAsk)
 /// the nonce and socket in it.
 fn real_gate_tool_env(_env: &[(&str, &str)]) -> Vec<(String, String)> {
     todo!("U04: the pi gate")
-}
-
-/// U05's terminal entrance: the screen it prints for a decision.
-fn real_terminal_screen(_d: &Decision) -> String {
-    todo!("U05: the terminal entrance")
-}
-
-/// U05's terminal entrance: the request `gruntas sessions new` sends for
-/// its arguments.
-fn real_terminal_request(_args: &[&str]) -> Request {
-    todo!("U05: the terminal entrance")
-}
-
-/// U05's MCP tool: its result for a decision, as the agent reads it.
-fn real_mcp_result(_d: &Decision) -> serde_json::Value {
-    todo!("U05: the MCP entrance")
 }
 
 /// U06's Telegram adapter: the message it sends for a decision, and its
@@ -435,42 +394,9 @@ fn u04_no_tool_inherits_the_nonce_or_the_socket() {
 // the gate proves itself loaded) are un-pended beside the engine:
 // crates/gruntas-harness/tests/pi_engine.rs.
 
-// ---- U05 and U06: the entrances, against the fake action ----
-
-#[test]
-#[ignore = "U05 un-pends: the terminal and MCP entrances"]
-fn u05_the_terminal_says_each_decision_with_no_id_and_names_the_machine_after() {
-    for d in [fake::started(), fake::queued(), fake::sent(), fake::stopped(), fake::stopped_all(), fake::asked(), fake::confirm(), fake::pick_session(), fake::refused(Failure::AtCap)] {
-        let screen = real_terminal_screen(&d);
-        assert!(!screen.contains(SESSION) && !screen.contains(OTHER), "D19: no ids: {screen}");
-    }
-    assert!(real_terminal_screen(&fake::started()).lines().last().unwrap().contains("studio"), "D19: the after-line names the machine");
-    assert!(real_terminal_screen(&fake::stopped_all()).contains("+ 2 of yours left running"), "D11");
-    let r = real_mcp_result(&fake::asked());
-    assert!(r.to_string().contains("Where?"));
-}
-
-#[test]
-#[ignore = "U05 un-pends: the terminal entrance"]
-fn u05_flags_answer_every_question() {
-    let r = real_terminal_request(&["new", "fix it", "--project", "gruntas", "--yes"]);
-    assert_eq!(r.answer(AskKind::Project), Some("gruntas"));
-    assert_eq!(r.answer(AskKind::ConfirmStart), Some(choice::YES));
-    assert_eq!(r.entrance, Entrance::Terminal);
-    let r = real_terminal_request(&["stop", "--all", "--yes"]);
-    assert_eq!((r.intent.clone(), r.answer(AskKind::ConfirmStopAll)), (Some(Intent::StopAll), Some(choice::YES)));
-}
-
-#[test]
-#[ignore = "U05 un-pends: the terminal entrance"]
-fn u05_each_command_says_its_intent() {
-    assert_eq!(real_terminal_request(&["new", "stop the login flicker"]).intent, Some(Intent::New));
-    let stop = real_terminal_request(&["stop"]);
-    assert_eq!((stop.intent.clone(), stop.sentence.as_str()), (Some(Intent::Stop), ""), "the focus");
-    assert_eq!(real_terminal_request(&["stop", "the", "checkout", "one"]).sentence, "the checkout one");
-    let msg = real_terminal_request(&["message", "checkout", "use cents"]);
-    assert_eq!((msg.intent.clone(), msg.sentence.as_str()), (Some(Intent::Message { to: "checkout".into() }), "use cents"));
-}
+// ---- U06: the Telegram entrance, against the fake action ----
+// (U05's, the terminal and MCP entrances, live beside their code:
+// crates/gruntas/src/cli/direct.rs and src/mcp/start.rs.)
 
 #[test]
 #[ignore = "U06 un-pends: the Telegram entrance"]
@@ -618,37 +544,8 @@ fn u11_a_daemon_never_forwards_an_origin_session_it_does_not_hold() {
 }
 
 // ---- U09: held questions and outcomes ----
-
-#[test]
-#[ignore = "U09 un-pends: the question hold"]
-fn u09_a_held_question_outlives_the_client_and_rings_twice() {
-    let (hold, at) = real_hold();
-    hold.hold(HeldQuestion { session: SESSION.into(), title: "Fix the login test".into(), question: gruntas_core::protocol::Question { id: "q".into(), header: String::new(), question: "Merge it?".into(), options: vec![], multi_select: false, secret: false } });
-    assert_eq!(at(0).rings, 1, "rung as it is held");
-    assert_eq!(at(61).held, [SESSION], "still held past the 60 seconds an attached client held it");
-    assert_eq!(at(29 * 60).rings, 1);
-    assert_eq!(at(30 * 60).rings, 2, "one reminder at 30 minutes");
-    let later = at(4 * 3600);
-    assert_eq!((later.rings, later.held.len()), (2, 1), "then it waits quietly");
-}
-
-#[test]
-#[ignore = "U09 un-pends: outcomes"]
-fn u09_an_outcome_goes_back_where_the_work_was_asked() {
-    let h = fake::held_session();
-    let store = FakeHeld::with(vec![h.clone()]);
-    let (outcomes, sent) = real_outcomes(&store);
-    let ended = SessionEnded { session: SESSION.into(), branch: h.branch.clone(), changed: true, end: End::Done };
-    fake::end_session(&ended, &h, &FakePrOpener::opened(), &*outcomes);
-    let sent = sent.lock().unwrap();
-    let (to, text) = &sent[0];
-    assert_eq!(to, &h.origin, "D14: back to the chat message it came from");
-    assert!(text.contains(&h.title) && !text.contains(SESSION), "D7, D19: {text}");
-    // A stopped session says so, and has no PR.
-    drop(sent);
-    let o = fake::end_session(&SessionEnded { end: End::Stopped, ..ended }, &h, &FakePrOpener::opened(), &FakeOutcomes::default());
-    assert_eq!(o.pr, Pr::NotDone);
-}
+// Un-pended by U09: beside its code, in gruntas-harness `sync::questions`
+// and `sync::outcomes`.
 
 // ---- U10: the PR ----
 //

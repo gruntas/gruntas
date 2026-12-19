@@ -420,10 +420,11 @@ pub fn command_help(cmd: &Command, colour: bool) -> String {
     // A group's own flags are behind --all, said in a line.
     let flags_line = (!cmd.subcommands.is_empty() && !cmd.flags.is_empty()).then(|| format!("  Its flags: gruntas help {} --all", cmd.name));
     // Examples first; only a group's commands (which are what it is) push
-    // examples out, and a command's flags overflow into `+ N more`.
+    // examples out, down to one, and past that its commands, like a
+    // command's flags, overflow into `+ N more`.
     let mut shown_examples = examples.len().min(3);
     let extra = usize::from(flags_line.is_some());
-    while title == "Commands" && shown_examples > 0 && listed.len() + extra > PAGE_LINES.saturating_sub(head.len() + foot_of(shown_examples).len() + 2) {
+    while title == "Commands" && shown_examples > 1 && listed.len() + extra > PAGE_LINES.saturating_sub(head.len() + foot_of(shown_examples).len() + 2) {
         shown_examples -= 1;
     }
     let foot = foot_of(shown_examples);
