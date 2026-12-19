@@ -114,6 +114,9 @@ fn config_set_global(ctx: &mut Ctx, key: &str, value: Option<&str>) -> Result<()
     if key == "permissions" {
         return config_set_permissions(ctx, value);
     }
+    if key == gruntas_harness::start_settings::KEY {
+        return config_set_start(ctx, value);
+    }
     if key == autoupgrade::MODE_KEY || key == autoupgrade::WINDOW_KEY {
         return config_set_auto_upgrade(ctx, key, value);
     }
@@ -157,6 +160,29 @@ fn config_set_auto_upgrade(ctx: &mut Ctx, key: &str, value: Option<&str>) -> Res
     })
     .map_err(|e| fail("config_unwritable", format!("could not write {}: {e}", path.display())))?;
     let rendered = render::config_wrote(key, &value, &path.display().to_string(), ctx.format, ctx.f.quiet, ctx.colour);
+    ctx.emit(&rendered)
+}
+
+/// `config set start ask|go` (Direction D3): whether a start from a
+/// sentence asks first or goes ahead. Go ahead is set only by a person at
+/// a terminal, never an agent or a script; Ask first from anywhere, since
+/// it only narrows.
+#[cfg(feature = "harness")]
+fn config_set_start(ctx: &mut Ctx, value: Option<&str>) -> Result<(), Error> {
+    use gruntas_harness::start_settings::{self, Dial};
+    let Some(value) = value else {
+        return Err(Problem::new("missing_argument", "Pass the value").fix("Like this", format!("gruntas config set start <{}>", Dial::NAMES.join("|"))).into());
+    };
+    let dial = Dial::parse(value).map_err(|e| fail("bad_config_value", e))?;
+    let person = super::origin::of(ctx) == super::origin::Origin::Person;
+    let at = gruntas_client::add_machine::AtTerminal::confirm(ctx.io.stdin_tty, ctx.io.err_tty, !ctx.env("CI").is_empty()).filter(|_| person);
+    if dial == Dial::Go && at.is_none() {
+        return Err(Problem::new("needs_a_person", "Go ahead is set at a terminal only").fix("In a terminal, run", "gruntas config set start go").into());
+    }
+    let path = config::global_path()?;
+    let home = path.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+    start_settings::set_dial(&home, dial, at).map_err(|e| fail("config_unwritable", e))?;
+    let rendered = render::config_wrote(start_settings::KEY, dial.name(), &path.display().to_string(), ctx.format, ctx.f.quiet, ctx.colour);
     ctx.emit(&rendered)
 }
 
@@ -584,6 +610,12 @@ pub(super) fn effective_global(ctx: &Ctx, key: &str) -> Result<(String, String),
         let value = if key == autoupgrade::MODE_KEY { settings.mode.name().to_string() } else { settings.window.to_string() };
         let source = if raw.get(key).is_some_and(|v| !v.is_null()) { "global" } else { "default" };
         return Ok((value, source.into()));
+    }
+    if key == gruntas_harness::start_settings::KEY {
+        // As the daemon reads it (`start_settings::dial`): Go ahead only
+        // when it says go.
+        let source = if raw.get(key).is_some_and(|v| !v.is_null()) { "global" } else { "default" };
+        return Ok((gruntas_harness::start_settings::Dial::of(&raw).name().into(), source.into()));
     }
     if key == "steer" || key == "decide" || key == RENAME_KEY {
         // Global only: no repository or environment layer names it.
