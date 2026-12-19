@@ -130,14 +130,27 @@ pub struct HeldSession {
     /// not know: never read as ended, so such a session stays nameable.
     #[serde(default = "unknown_state")]
     pub state: SessionState,
-    /// It is in a turn the start policy held to a chat's limits (D13: a
-    /// chat's message to a session not started from a chat runs that turn
-    /// under the same limits): set by the starter (U03) when the policy
-    /// answers a `Turn::Turn` with `Allow(Profile::Chat)`, cleared when the
-    /// turn ends. While set, the session is read as chat-started (both
-    /// `StartPolicy` layers). The turn's profile is never written to
-    /// `profile`, which stays the one the session started under. False
-    /// from a record older than it.
+    /// It has a turn outstanding that the start policy held to a chat's
+    /// limits (D13: a chat's message to a session not started from a chat
+    /// runs that turn under the same limits). While set, the session is
+    /// read as chat-started (both `StartPolicy` layers). False from a
+    /// record older than it.
+    ///
+    /// - **Set** by the start path (U03) from the policy's
+    ///   `Allow(Profile::Chat)` answer to a `Turn::Turn`, and written
+    ///   (`HeldSessions::put`) *before* the message is delivered to the
+    ///   harness, so no call the turn makes can find it unset.
+    /// - **Held** until the session is idle with every chat-held message
+    ///   read. Chat turns can overlap (a second message before the first
+    ///   is read): the starter counts them itself, and the bool means "any
+    ///   outstanding".
+    /// - **Cleared** by the start path when that holds, as the turn's
+    ///   `SessionEnded { end: Done }` is reported to U09. A daemon start
+    ///   clears the marks of sessions not mid-turn (none survives a
+    ///   restart as a turn).
+    /// - A turn writes neither `profile` nor `started_by`: they stay what
+    ///   the session started under.
+    /// - Only the starter writes the record (`HeldSessions::put`).
     #[serde(default)]
     pub chat_turn: bool,
 }
@@ -163,7 +176,11 @@ pub trait HeldSessions: Send + Sync {
     /// naming and routing skip `SessionState::Ended`; the focus and rule 6
     /// skip `Failed` too.
     fn list(&self) -> Vec<HeldSession>;
-    /// Hold `held`, in place of one held under its id.
+    /// Hold `held`, in place of one held under its id. Only the starter
+    /// (U03) writes the record: it serialises its own read-modify-writes
+    /// per session, so two writes for one session never interleave, and a
+    /// put never drops a set `chat_turn` (only the start path's clear does,
+    /// `HeldSession::chat_turn`).
     fn put(&self, held: HeldSession);
     /// Hold `session` no longer. Never at Done (a reply to Done continues
     /// it, D14), nor while it failed or crashed (attach picks it up). Only
@@ -307,8 +324,9 @@ pub trait Namer: Send + Sync {
 ///   `Origin::Session` only for a session held here and not chat-started
 ///   (`StartPolicy`, layer 1), and not in a chat turn: the starter marks
 ///   a turn the policy answered `Allow(Profile::Chat)` on the held record
-///   (`HeldSession::chat_turn`), never in its `profile`, and clears it
-///   when the turn ends.
+///   (`HeldSession::chat_turn`) before delivering the message, never in
+///   its `profile` or `started_by`, and clears it once the session is idle
+///   with every chat-held message read.
 /// - **Held as chat-started.** A start the policy answers
 ///   `Allow(Profile::Chat)` is held with `started_by: Chat`, whatever
 ///   `Request::started_by` said, so its own next start is refused (layer

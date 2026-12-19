@@ -165,7 +165,10 @@ fn emoji_symbol(c: char) -> bool {
 
 /// Whether a joiner between `a` and `b` can be part of a word or an
 /// emoji: both in a script that uses joiners, or an emoji beside an emoji
-/// or one of their symbols. Never between two plain symbols (`→‍→`).
+/// or one of their symbols. Never between two plain symbols (`→‍→`). So a
+/// minimally-qualified ZWJ sequence of symbols only (no emoji and no
+/// U+FE0F beside the joiner) loses its joiner and shows as two glyphs:
+/// cosmetic, no word is changed.
 fn joins(a: char, b: char) -> bool {
     (joining_script(a) && joining_script(b)) || (emoji(a) && (emoji(b) || emoji_symbol(b))) || (emoji_symbol(a) && emoji(b))
 }

@@ -40,6 +40,16 @@ fn real_starter_with_inbox(_policy: &dyn StartPolicy, _held: &dyn HeldSessions, 
 /// The ids of the messages `session` has not read yet.
 type Unread = Box<dyn Fn(&str) -> Vec<String>>;
 
+/// U03's start path, as `real_starter`, over a fake harness that reads no
+/// message until told: the starter, and a call that has `session` read its
+/// next unread message and end that turn (Done, idle once none is left).
+fn real_starter_with_turns(_policy: &dyn StartPolicy, _held: &dyn HeldSessions) -> (Box<dyn Starter>, EndTurn) {
+    todo!("U03: the start path")
+}
+
+/// Has `session` read its next unread message and end that turn.
+type EndTurn = Box<dyn Fn(&str)>;
+
 /// U11's (and U05's) local path: this daemon's own entrance handing
 /// `request` to the action, over this machine's held sessions, with `room`
 /// free slots here. One other enrolled machine is online, with a trusted
@@ -453,12 +463,21 @@ fn u03_a_chat_turn_is_marked_on_the_record_never_in_its_profile() {
     // A chat's message to a terminal-started session: the policy holds the
     // turn to a chat's limits, and the starter marks it.
     let store = FakeHeld::with(vec![held(SESSION, "Ship it", "gruntas", StartedBy::Terminal, Profile::Safe)]);
-    let start = real_starter(&FakePolicy::allow(Profile::Chat), &FakeHold::default(), &store, 1);
-    let msg = with("also bump tokio", Entrance::Chat, |q| q.origin = Some(Origin::Chat { chat: "telegram".into(), message: 9 }));
-    assert!(matches!(start.start(&msg, &Route::Continue { session: SESSION.into(), act: Act::Message }), Decision::Sent(_)));
+    let (start, end_turn) = real_starter_with_turns(&FakePolicy::allow(Profile::Chat), &store);
+    let to_it = Route::Continue { session: SESSION.into(), act: Act::Message };
+    let chat = |text: &str, id: i64| with(text, Entrance::Chat, |q| q.origin = Some(Origin::Chat { chat: "telegram".into(), message: id }));
+    assert!(matches!(start.start(&chat("also bump tokio", 9), &to_it), Decision::Sent(_)));
     let h = store.get(SESSION).expect("held");
     assert!(h.chat_turn, "in a chat turn");
-    assert_eq!(h.profile, Profile::Safe, "the session's own profile untouched");
+    assert_eq!((h.profile, h.started_by), (Profile::Safe, StartedBy::Terminal), "the session's own profile and starter untouched");
+    // A second chat message before the first is read: two outstanding.
+    assert!(matches!(start.start(&chat("and serde", 10), &to_it), Decision::Sent(_)));
+    end_turn(SESSION);
+    assert!(store.get(SESSION).expect("held").chat_turn, "still set while a second chat message is outstanding");
+    end_turn(SESSION);
+    let h = store.get(SESSION).expect("held");
+    assert!(!h.chat_turn, "cleared once idle with every chat-held message read");
+    assert_eq!((h.profile, h.started_by), (Profile::Safe, StartedBy::Terminal));
 }
 
 #[test]
@@ -624,8 +643,10 @@ fn u08_a_chat_started_session_starts_no_further_work() {
     // A terminal-started session in a chat turn (D13: that turn runs under
     // a chat's limits) starts nothing either, here or anywhere.
     let in_chat_turn = FakeHeld::with(vec![HeldSession { chat_turn: true, ..held(OTHER, "Ship it", "gruntas", StartedBy::Terminal, Profile::Safe) }]);
-    for from_here in [true, false] {
-        assert!(matches!(real_policy(true, 0, &in_chat_turn).may(&ask(Entrance::Mcp, StartedBy::Agent, from_capped.clone(), from_here)), PolicyAnswer::Refuse(_)), "in a chat turn, from_here={from_here}");
+    for entrance in [Entrance::Mcp, Entrance::Terminal] {
+        for from_here in [true, false] {
+            assert!(matches!(real_policy(true, 0, &in_chat_turn).may(&ask(entrance, StartedBy::Agent, from_capped.clone(), from_here)), PolicyAnswer::Refuse(_)), "in a chat turn, {entrance:?} from_here={from_here}");
+        }
     }
     let elsewhere = Some(Origin::Session { session: OTHER.into() });
     // Placed here by another machine (D8, R-DIR-13): this machine never
