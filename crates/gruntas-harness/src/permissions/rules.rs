@@ -444,8 +444,10 @@ pub struct Simple {
     pub dynamic: Vec<bool>,
     pub writes: bool,
     /// The files it reads through a redirection (`< file`), each with
-    /// whether the shell would expand it. A here-document or here-string
-    /// (`<<`, `<<<`) reads no file.
+    /// whether the shell would expand it. A here-document reads no file, nor
+    /// a here-string (`<<<`) of fixed text; one the shell expands
+    /// (`<<< "$KEY"`, `<<< "$(< file)"`) is kept here as expanded, so
+    /// nothing that judges reads takes it as fixed.
     pub reads: Vec<(String, bool)>,
 }
 
@@ -454,8 +456,10 @@ pub struct Simple {
 enum Redir {
     Writes,
     Reads,
-    /// A here-document's delimiter or a here-string: no file.
+    /// A here-document's delimiter: no file.
     Here,
+    /// A here-string (`<<<`): no file, but its text is the command's input.
+    HereString,
 }
 
 /// A command line, split the way the shell would run it: every simple
@@ -692,6 +696,10 @@ fn end_word(w: &mut Word, cur: &mut Simple, redirect: &mut Option<Redir>) {
             }
             Some(Redir::Reads) => cur.reads.push((std::mem::take(&mut w.text), w.dynamic)),
             Some(Redir::Here) => {}
+            // What the shell expands into a command's input may be a file's
+            // content or a secret (`<<< "$(< ~/.ssh/id_ed25519)"`).
+            Some(Redir::HereString) if w.dynamic => cur.reads.push((std::mem::take(&mut w.text), true)),
+            Some(Redir::HereString) => {}
             None => {
                 cur.words.push(std::mem::take(&mut w.text));
                 cur.dynamic.push(w.dynamic);
@@ -701,9 +709,12 @@ fn end_word(w: &mut Word, cur: &mut Simple, redirect: &mut Option<Redir>) {
     }
 }
 
+/// A command with no words is kept when it writes or reads: `( … ) < f`,
+/// `{ …; } < f`, `done < f` and `$(< f)` all read `f`, and dropping them
+/// would drop the read.
 fn end_command(cur: &mut Simple, out: &mut Parsed) {
     let c = std::mem::take(cur);
-    if !c.words.is_empty() || c.writes {
+    if !c.words.is_empty() || c.writes || !c.reads.is_empty() {
         out.commands.push(c);
     }
 }
@@ -716,7 +727,7 @@ fn strip_keywords(out: &mut Parsed) {
             c.dynamic.remove(0);
         }
     }
-    out.commands.retain(|c| !c.words.is_empty() || c.writes);
+    out.commands.retain(|c| !c.words.is_empty() || c.writes || !c.reads.is_empty());
 }
 
 /// A `'…'` string from its opening quote at `i`; the index after it.
@@ -809,6 +820,7 @@ fn redirection(chars: &[char], mut i: usize, w: &mut Word, cur: &mut Simple, red
     // `<<` and `<<<` read.
     let writes = c == '>' || chars.get(i + 1) == Some(&'>');
     let here = c == '<' && chars.get(i + 1) == Some(&'<');
+    let here_string = here && chars.get(i + 2) == Some(&'<');
     i += 1;
     while i < chars.len() && matches!(chars[i], '>' | '<' | '|') {
         i += 1;
@@ -823,6 +835,8 @@ fn redirection(chars: &[char], mut i: usize, w: &mut Word, cur: &mut Simple, red
     }
     *redirect = Some(if writes {
         Redir::Writes
+    } else if here_string {
+        Redir::HereString
     } else if here {
         Redir::Here
     } else {

@@ -140,7 +140,19 @@ pub struct Loaded {
     /// it is trusted), which a profile without them takes back out.
     pub repo_dirs: Vec<PathBuf>,
     pub user_hooks: Hooks,
+    /// The repository's own Claude Code settings files (`.claude/settings.json`
+    /// and `settings.local.json`, root down), as the very bytes `load`
+    /// believed and digested, only when it is trusted: what a started
+    /// session's Claude Code is handed (`Policy::claude_settings`) in place
+    /// of reading the live files itself.
+    pub repo_claude: Vec<Value>,
 }
+
+/// The digest noted for a settings path that is a symbolic link, or sits
+/// in a directory that is one: what it points at can change without the
+/// path's bytes being read again, so a started session counts it as moved
+/// (`Policy::started`).
+pub(crate) const SYMLINK: &str = "symlink";
 
 /// One settings file's worth, before it is believed or not.
 #[derive(Debug, Default)]
@@ -241,12 +253,6 @@ fn read_file(path: &Path, root: &Path, base: &Path, home: Option<&Path>) -> Resu
     read_object(&v, &path.display().to_string(), root, base, home).map(Some)
 }
 
-/// `read_file` for a repository's file, its digest noted in `digests`.
-fn read_repo_file(path: &Path, root: &Path, base: &Path, home: Option<&Path>, digests: &mut Vec<(String, Option<String>)>) -> Result<Option<File>, String> {
-    let Some(v) = read_json(path, Some(digests))? else { return Ok(None) };
-    read_object(&v, &path.display().to_string(), root, base, home).map(Some)
-}
-
 /// A settings file bigger than this is not read: it is read before the
 /// trust question, and what a repository holds is not its to make gruntas
 /// swallow whole.
@@ -293,7 +299,9 @@ pub(crate) fn read_plain(path: &Path, max: u64, follow: bool) -> std::io::Result
 fn read_json(path: &Path, digests: Option<&mut Vec<(String, Option<String>)>>) -> Result<Option<Value>, String> {
     let read = read_plain(path, MAX_SETTINGS, true);
     if let Some(d) = digests {
+        let linked = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink());
         let digest = match &read {
+            _ if linked(path) || path.parent().is_some_and(linked) => Some(SYMLINK.to_string()),
             Ok(raw) => Some(sha2::Sha256::digest(raw).iter().map(|b| format!("{b:02x}")).collect()),
             Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => None,
             Err(e) => Some(format!("unread: {e}")),
@@ -360,6 +368,7 @@ pub fn load(cfg: &Config, cwd: &Path) -> Result<Loaded, String> {
     let mut worktrees = None;
     let mut rollover = None;
     let mut digests = Vec::new();
+    let mut claude: Vec<(String, Value)> = Vec::new();
     let own = root.join(".gruntas/config.json");
     if let Some(v) = read_json(&own, Some(&mut digests))? {
         let source = own.display().to_string();
@@ -374,8 +383,10 @@ pub fn load(cfg: &Config, cwd: &Path) -> Result<Loaded, String> {
     }
     for dir in chain(&root, cwd) {
         for name in ["settings.json", "settings.local.json"] {
-            if let Some(f) = read_repo_file(&dir.join(".claude").join(name), &root, &dir, home, &mut digests)? {
-                project.push(f);
+            let path = dir.join(".claude").join(name);
+            if let Some(v) = read_json(&path, Some(&mut digests))? {
+                project.push(read_object(&v, &path.display().to_string(), &root, &dir, home)?);
+                claude.push((path.display().to_string(), v));
             }
         }
     }
@@ -384,6 +395,7 @@ pub fn load(cfg: &Config, cwd: &Path) -> Result<Loaded, String> {
     if let Some(dir) = cfg.claude_home() {
         let user_file = dir.join("settings.json").display().to_string();
         project.retain(|f| f.source != user_file);
+        claude.retain(|(source, _)| *source != user_file);
     }
     // A setup command widens as a hook does: it is a command the
     // repository names.
@@ -410,6 +422,9 @@ pub fn load(cfg: &Config, cwd: &Path) -> Result<Loaded, String> {
     }
     out.repo_sources = project.iter().map(|f| f.source.clone()).collect();
     out.repo_digests = digests;
+    if trusted {
+        out.repo_claude = claude.into_iter().map(|(_, v)| v).collect();
+    }
     out.user_hooks = out.hooks.clone();
     for f in project {
         let widens = f.rules.iter().any(|(k, _)| *k == Kind::Allow) || !f.dirs.is_empty() || f.default_mode.is_some() || !f.hooks.is_empty();

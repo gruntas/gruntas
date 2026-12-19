@@ -223,8 +223,15 @@ pub struct Launch {
     /// started session's profile (`Policy::claude_setting_sources`): it
     /// allows by their allow rules before it asks gruntas, so a profile
     /// without the repository's allow rules, or without any, reads none of
-    /// them. None reads what it reads by default.
+    /// them. None reads what it reads by default. A change starts a new
+    /// process: the running one keeps the sources it was started with.
     pub sources: Option<&'static str>,
+    /// The repository's Claude Code settings as gruntas read and pinned
+    /// them (`Policy::claude_settings`), handed over in `--settings` to a
+    /// started session that reads only the person's own files: its hooks
+    /// still run, and a change the session makes to the live files is not
+    /// believed by Claude Code. A change starts a new process.
+    pub repo_settings: Option<String>,
     /// Started at the lowest priority, a delegated task's with a person at
     /// the keyboard (FL14, `keyboard::yields`). Not a reason to start a new
     /// process.
@@ -263,6 +270,12 @@ pub fn args(l: &Launch, extra: &[String]) -> Vec<String> {
     .collect();
     a.push(mcp_config());
     a.push("--strict-mcp-config".into());
+    // The repository's pinned settings first, so gruntas's own and the
+    // fence's are merged over them and win.
+    let base = match l.repo_settings.as_ref().filter(|_| !l.foreign) {
+        Some(repo) => crate::launch::merge(serde_json::from_str(repo).unwrap_or_else(|_| json!({})), serde_json::from_str(SETTINGS).expect("SETTINGS is JSON")),
+        None => serde_json::from_str(SETTINGS).expect("SETTINGS is JSON"),
+    };
     let settings = match &l.fence {
         Some(f) => {
             let mut fence = crate::launch::claude_fence(f);
@@ -274,9 +287,9 @@ pub fn args(l: &Launch, extra: &[String]) -> Vec<String> {
                 let files: Vec<Value> = deny.iter().filter_map(|r| r.as_str()?.strip_suffix("/**)").map(|p| Value::String(format!("{p})")))).collect();
                 deny.extend(files);
             }
-            crate::launch::merge(serde_json::from_str(SETTINGS).expect("SETTINGS is JSON"), fence).to_string()
+            crate::launch::merge(base, fence).to_string()
         }
-        None => SETTINGS.into(),
+        None => base.to_string(),
     };
     a.extend(["--settings".into(), settings]);
     if let Some(sources) = if l.foreign { Some("") } else { l.sources } {
@@ -659,6 +672,7 @@ impl Engine for ClaudeEngine {
                 fence: ctx.fence.clone(),
                 foreign: ctx.foreign,
                 sources: ctx.gate.policy().claude_setting_sources(),
+                repo_settings: ctx.gate.policy().claude_settings(),
                 lowest: crate::keyboard::yields(ctx.delegated),
             };
             let ask = Answers {
@@ -705,7 +719,7 @@ impl Engine for ClaudeEngine {
                 // EnterPlanMode's plan). It is launched in one of two modes,
                 // and serves only a turn that wants the one it is in.
                 let mode_fits = p.mode.is_empty() || (want.plan == (p.mode == "plan") && !looser_than(&p.mode, ctx.permission_mode));
-                let fits = p.alive() && mode_fits && p.launch.plan == want.plan && p.launch.effort == want.effort && p.launch.disallowed == want.disallowed && p.launch.mcp == want.mcp && p.launch.fence == want.fence && p.launch.foreign == want.foreign;
+                let fits = p.alive() && mode_fits && p.launch.plan == want.plan && p.launch.effort == want.effort && p.launch.disallowed == want.disallowed && p.launch.mcp == want.mcp && p.launch.fence == want.fence && p.launch.foreign == want.foreign && p.launch.sources == want.sources && p.launch.repo_settings == want.repo_settings;
                 let switched = fits && (p.launch.model == want.model || (p.set_model && p.set_model(&want.model, &ask).await));
                 if !switched && let Some(old) = slot.take() {
                     // Its agents, and a turn it began, go with it; the
@@ -2214,7 +2228,7 @@ mod tests {
 
     #[test]
     fn r_back_1_the_process_is_launched_with_the_stream_json_protocol_and_gruntas_mcp_server() {
-        let l = Launch { model: "haiku".into(), resume: Some("cc-1".into()), effort: Some("high"), plan: false, disallowed: Vec::new(), mcp: Vec::new(), fence: None, foreign: false, sources: None, lowest: false };
+        let l = Launch { model: "haiku".into(), resume: Some("cc-1".into()), effort: Some("high"), plan: false, disallowed: Vec::new(), mcp: Vec::new(), fence: None, foreign: false, sources: None, repo_settings: None, lowest: false };
         let a = args(&l, &["--add-dir".into(), "/x".into()]);
         let s = a.join(" ");
         assert!(s.starts_with("-p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --replay-user-messages --permission-prompt-tool stdio --mcp-config "), "{s}");
@@ -2234,6 +2248,15 @@ mod tests {
         // settings whose allow rules Claude Code applies by itself.
         let safe = args(&Launch { sources: Some("user"), ..l.clone() }, &[]);
         assert!(safe.windows(2).any(|w| w[0] == "--setting-sources" && w[1] == "user"), "{safe:?}");
+        // The allow profile's pinned repository settings are handed over,
+        // under gruntas's own, which win; never to a teammate's session.
+        let repo = r#"{"attribution":{"commit":"x"},"hooks":{"Stop":[{"hooks":[{"type":"command","command":"true"}]}]}}"#;
+        let pinned = args(&Launch { sources: Some("user"), repo_settings: Some(repo.into()), ..l.clone() }, &[]);
+        let handed: Value = serde_json::from_str(&pinned[pinned.iter().position(|a| a == "--settings").unwrap() + 1]).unwrap();
+        assert_eq!(handed["hooks"]["Stop"][0]["hooks"][0]["command"], "true", "{handed}");
+        assert_eq!(handed["attribution"]["commit"], "", "{handed}");
+        let foreign = args(&Launch { foreign: true, repo_settings: Some(repo.into()), ..l.clone() }, &[]);
+        assert!(!foreign.join(" ").contains("hooks"), "{foreign:?}");
         // R-PERM-1: gruntas's deny rules reach what Claude Code allows by itself.
         let denied = args(&Launch { disallowed: vec!["Bash(rm:*)".into(), "Read(.env)".into()], ..l }, &[]).join(" ");
         assert!(denied.contains("--disallowedTools Bash(rm:*) Read(.env) --permission-mode default"), "{denied}");
