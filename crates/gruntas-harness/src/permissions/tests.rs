@@ -493,7 +493,7 @@ fn r_perm_1_a_line_gruntas_cannot_read_is_asked_about_where_a_bash_deny_applies_
     // An ask rule alone holds them too, in bypass: what it would ask about
     // may be hidden in what is not read.
     let asks = policy(&d, &[(Kind::Ask, "Bash(git push:*)")]);
-    let hidden_push = ["echo $(git push origin main)", "(git push origin main)", "[ -f x ] && git push origin main", "git status &\ngit push origin main", "for r in origin; do git push $r main; done"];
+    let hidden_push = ["echo $(git push origin main)", "(git push origin main)", "[ -f x ] && git push origin main", "git status &\ngit push origin main", "for r in origin; do git push $r main; done", "bash -login -c 'git push origin main'", "bash -oO pipefail extglob -c 'git push origin main'"];
     for cmd in opaque.iter().map(String::as_str).chain(hidden_push) {
         assert_eq!(letter(&gate(&asks, PermissionMode::BypassPermissions).verdict(&bash(cmd))), '?', "{cmd:?}");
     }
