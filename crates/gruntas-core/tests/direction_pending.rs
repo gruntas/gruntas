@@ -10,7 +10,7 @@
 //! crates/gruntas/tests/direction_acceptance.rs.
 
 use gruntas_core::direction::failure::{self, Failure};
-use gruntas_core::direction::fake::{self, FakeCheck, FakeHeld, FakeOutcomes, FakePolicy, FakePrOpener, FakeRouter, OTHER, SESSION};
+use gruntas_core::direction::fake::{self, FakeCheck, FakeHeld, FakePolicy, FakeRouter, OTHER, SESSION};
 use gruntas_core::direction::hooks::*;
 use gruntas_core::direction::routing::{Project, Routing};
 use gruntas_core::direction::pi_gate::{self, CallAsk, GateAnswer, PermissionCheck, Verdict};
@@ -84,31 +84,6 @@ fn real_action_acts(_router: &dyn Router, _request: Request) -> Decision {
 fn real_policy<'a>(opted_in: bool, chat_starts_today: usize, held: &'a dyn HeldSessions) -> Box<dyn StartPolicy + 'a> {
     use gruntas_core::direction::policy::{Counted, Policy};
     Box::new(Policy { held: Box::new(move |s| held.get(s)), opted_in: Box::new(move |_| opted_in), sandboxed: true, starts: Box::new(Counted(Mutex::new(chat_starts_today))) })
-}
-
-/// U09's hold, on a clock the test moves: the hold, and a view of it
-/// `secs` seconds after the question was held.
-fn real_hold() -> (Box<dyn QuestionHold>, HoldAt) {
-    todo!("U09: the daemon's question hold")
-}
-
-/// The hold's view `secs` seconds after the question was held.
-type HoldAt = Box<dyn Fn(u64) -> HoldView>;
-
-/// What the hold shows at a moment: the sessions with a question held,
-/// and how many times the person was rung for them.
-struct HoldView {
-    held: Vec<String>,
-    rings: usize,
-}
-
-/// The messages outcomes sent, each with the origin it went back to.
-type Said = Arc<Mutex<Vec<(Option<Origin>, String)>>>;
-
-/// U09's outcomes: the listener, and the messages it sent, each with the
-/// origin it went back to.
-fn real_outcomes(_held: &dyn HeldSessions) -> (Box<dyn Outcomes>, Said) {
-    todo!("U09: outcomes")
 }
 
 /// U04's gate: what it does with one call, given the daemon's check.
@@ -618,37 +593,8 @@ fn u11_a_daemon_never_forwards_an_origin_session_it_does_not_hold() {
 }
 
 // ---- U09: held questions and outcomes ----
-
-#[test]
-#[ignore = "U09 un-pends: the question hold"]
-fn u09_a_held_question_outlives_the_client_and_rings_twice() {
-    let (hold, at) = real_hold();
-    hold.hold(HeldQuestion { session: SESSION.into(), title: "Fix the login test".into(), question: gruntas_core::protocol::Question { id: "q".into(), header: String::new(), question: "Merge it?".into(), options: vec![], multi_select: false, secret: false } });
-    assert_eq!(at(0).rings, 1, "rung as it is held");
-    assert_eq!(at(61).held, [SESSION], "still held past the 60 seconds an attached client held it");
-    assert_eq!(at(29 * 60).rings, 1);
-    assert_eq!(at(30 * 60).rings, 2, "one reminder at 30 minutes");
-    let later = at(4 * 3600);
-    assert_eq!((later.rings, later.held.len()), (2, 1), "then it waits quietly");
-}
-
-#[test]
-#[ignore = "U09 un-pends: outcomes"]
-fn u09_an_outcome_goes_back_where_the_work_was_asked() {
-    let h = fake::held_session();
-    let store = FakeHeld::with(vec![h.clone()]);
-    let (outcomes, sent) = real_outcomes(&store);
-    let ended = SessionEnded { session: SESSION.into(), branch: h.branch.clone(), changed: true, end: End::Done };
-    fake::end_session(&ended, &h, &FakePrOpener::opened(), &*outcomes);
-    let sent = sent.lock().unwrap();
-    let (to, text) = &sent[0];
-    assert_eq!(to, &h.origin, "D14: back to the chat message it came from");
-    assert!(text.contains(&h.title) && !text.contains(SESSION), "D7, D19: {text}");
-    // A stopped session says so, and has no PR.
-    drop(sent);
-    let o = fake::end_session(&SessionEnded { end: End::Stopped, ..ended }, &h, &FakePrOpener::opened(), &FakeOutcomes::default());
-    assert_eq!(o.pr, Pr::NotDone);
-}
+// Un-pended by U09: beside its code, in gruntas-harness `sync::questions`
+// and `sync::outcomes`.
 
 // ---- U10: the PR ----
 //

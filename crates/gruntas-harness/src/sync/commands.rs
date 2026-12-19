@@ -1835,8 +1835,13 @@ async fn follow_start<F: std::future::Future>(titled: &str, rx: &mut tokio::sync
                 Some(StreamLine::Live(crate::protocol::LiveEvent::ApprovalRequested(r))) => {
                     if let Some(hold) = hold {
                         for question in super::start_engine::questions_of(&r) {
-                            hold.hold(gruntas_client::direction::hooks::HeldQuestion { session: r.session_id.clone(), title: titled.to_string(), question });
+                            hold.hold(gruntas_client::direction::hooks::HeldQuestion { session: r.session_id.clone(), title: titled.to_string(), request: r.request_id.clone(), question });
                         }
+                    }
+                }
+                Some(StreamLine::Live(crate::protocol::LiveEvent::ApprovalResolved { session_id, request_id, .. })) => {
+                    if let Some(hold) = hold {
+                        hold.answered(&session_id, &request_id);
                     }
                 }
                 Some(_) => {}
@@ -1883,7 +1888,14 @@ mod tests {
             }
             let held = hold.held.lock().unwrap().clone();
             assert_eq!(held.len(), 1, "handed to the hold, not refused");
-            assert_eq!((held[0].session.as_str(), held[0].title.as_str(), held[0].question.id.as_str()), ("s1", "Fix the login test", "r1"));
+            assert_eq!((held[0].session.as_str(), held[0].title.as_str(), held[0].request.as_str(), held[0].question.id.as_str()), ("s1", "Fix the login test", "r1", "r1"));
+            // Answered at the terminal: the hold is told, and rings no more.
+            tx.send(StreamLine::Live(crate::protocol::LiveEvent::ApprovalResolved { session_id: "s1".into(), turn_id: "t".into(), request_id: "r1".into(), decision: crate::protocol::ApprovalDecision::Allow })).await.unwrap();
+            tokio::select! {
+                () = &mut follow => panic!("stopped following before the turn ended"),
+                () = tokio::time::sleep(Duration::from_secs(1)) => {}
+            }
+            assert_eq!(*hold.answered.lock().unwrap(), [("s1".to_string(), "r1".to_string())]);
             // Only the turn's end ends it.
             end.send(()).unwrap();
             follow.await;

@@ -103,7 +103,7 @@ fn decisions() -> Vec<Decision> {
 /// The hook shapes that cross a process or a machine: routes, an outcome
 /// with each PR result, a held session, and the registry's flag.
 fn hooks() -> serde_json::Value {
-    let ended = SessionEnded { session: SESSION.into(), branch: "gruntas/fix-the-login-test".into(), changed: true, end: End::Done };
+    let ended = SessionEnded { session: SESSION.into(), branch: "gruntas/fix-the-login-test".into(), changed: true, end: End::Done, reason: None };
     serde_json::json!({
         "routes": [
             Route::Start { project: "gruntas".into(), title: "Fix the login test".into(), harness: Some(Harness::Pi) },

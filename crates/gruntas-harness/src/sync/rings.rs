@@ -634,8 +634,10 @@ fn look(dir: &Path, n: &mut Nonces, o: &mut Outbox, store: Option<&Store>, tasks
     }
 
     // The stalls. An empty board (`status.json` unread) changes none. A
-    // session waiting on a held prompt rang for it, never as a stall.
+    // session waiting on a held prompt, or on a question its daemon holds
+    // (`questions`, the Direction spec, D14), rang for it, never as a stall.
     if !tasks.is_empty() {
+        let asking: Vec<String> = super::questions::waiting(dir, now).into_iter().map(|w| w.session).collect();
         o.stalls.retain(|id, _| tasks.iter().any(|t| t.id == *id && t.status.state == TaskState::InputRequired));
         for t in tasks.iter().filter(|t| t.status.state == TaskState::InputRequired) {
             o.stalls.entry(t.id.clone()).or_insert_with(|| Stall { since: now.to_string(), rung: false });
@@ -644,7 +646,7 @@ fn look(dir: &Path, n: &mut Nonces, o: &mut Outbox, store: Option<&Store>, tasks
         let count = o.stalls.values().filter(|s| stalled(s)).count() as u32;
         let due: Vec<(String, String)> = o.stalls.iter().filter(|(_, s)| !s.rung && stalled(s)).map(|(id, s)| (id.clone(), s.since.clone())).collect();
         for (id, since) in due {
-            if held.iter().any(|d| d.opened_by == id) {
+            if held.iter().any(|d| d.opened_by == id) || asking.contains(&id) {
                 if let Some(s) = o.stalls.get_mut(&id) {
                     s.rung = true;
                 }

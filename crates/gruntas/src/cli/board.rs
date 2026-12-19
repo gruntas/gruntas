@@ -114,6 +114,18 @@ pub(crate) fn status_row(r: &Row, machine: usize, detail: bool, colour: bool) ->
     lines
 }
 
+/// A question a started session's daemon holds for the person (the
+/// Direction spec, D14), as the top of `gruntas status` shows it: `?`, how
+/// long it has waited, the project, the session's title and the question;
+/// at most 72 columns.
+pub(crate) fn question_row(age_secs: i64, project: &str, title: &str, question: &str, colour: bool) -> String {
+    let mark = crate::output::ui::Glyph::Ask.paint(colour);
+    let head = format!("  {mark} {}  {}  ", column(&age(Some(age_secs)), AGE), column(&project_short(Some(project).filter(|p| !p.is_empty())), 10));
+    let room = 72usize.saturating_sub(width(&strip(&head)));
+    let said = format!("\"{}\" asks: {}", sanitise(title, 40), sanitise(question, 200));
+    format!("{head}{}", sanitise(&said, room)).trim_end().to_string()
+}
+
 /// A line without its paint, for measuring.
 fn strip(s: &str) -> String {
     let mut out = String::new();
@@ -220,6 +232,17 @@ mod tests {
     use super::*;
     use gruntas_client::board::{sort, Scope, Session};
     use gruntas_client::status::{Provenance, TaskState};
+
+    /// The Direction spec, D14: a held question at the top of `gruntas
+    /// status`, with its age, its project, the session's title and the
+    /// question; within 72 columns.
+    #[test]
+    fn u09_a_held_question_shows_with_its_age() {
+        let line = question_row(4 * 60, "github.com/acme/shop", "Fix the login test", "Merge it?", false);
+        assert_eq!(line, "  ? 4m    shop        \"Fix the login test\" asks: Merge it?");
+        let long = question_row(2 * 3600, "shop", "Fix the login test", &"Which of these should go first? ".repeat(5), false);
+        assert!(width(&long) <= 72 && long.starts_with("  ? 2h"), "{long}");
+    }
 
     fn now() -> jiff::Timestamp {
         "2026-12-14T12:00:00Z".parse().unwrap()

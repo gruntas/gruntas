@@ -506,6 +506,20 @@ pub(super) fn agents(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
             gruntas_harness::sync::joins::seen(home, &joined);
         }
     }
+    // The questions this machine's started sessions hold, then the phone
+    // offer and their outcomes not seen yet (the Direction spec, D14, D17):
+    // first, as joined machines are.
+    if ctx.format == Format::Human
+        && let Ok(dir) = gruntas_harness::daemon::dir(ctx.io.env)
+    {
+        let lines = direction_top(&dir, home.as_deref(), ctx.colour, jiff::Timestamp::now());
+        for line in &lines {
+            let _ = writeln!(ctx.io.stdout, "{line}");
+        }
+        if !lines.is_empty() {
+            let _ = writeln!(ctx.io.stdout);
+        }
+    }
     // The board, then the project by D10 named among its sessions' keys and
     // the store's, its sessions under any of its origins.
     let mut b = read_board(ctx, None, None)?;
@@ -557,6 +571,38 @@ pub(super) fn agents(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         let _ = writeln!(ctx.io.stdout, "{line}");
     }
     Ok(())
+}
+
+/// The top of `gruntas status` (the Direction spec, D14, D17): each
+/// question held here with its age, oldest first; Telegram offered once,
+/// with two machines or more and no phone paired, once a question has
+/// waited 2 minutes; then the outcomes said to this terminal, each shown
+/// once.
+fn direction_top(dir: &std::path::Path, home: Option<&std::path::Path>, colour: bool, now: jiff::Timestamp) -> Vec<String> {
+    use gruntas_harness::sync::{outcomes, questions};
+    let waiting = questions::waiting(dir, now);
+    let mut lines: Vec<String> = waiting.iter().map(|w| super::board::question_row(w.age.as_secs(), &w.project, &w.title, &w.question, colour)).collect();
+    // The device list is read, and the offer's state locked, only once a
+    // question has waited long enough to offer: most `status` runs do
+    // neither.
+    if waiting.iter().any(|w| w.age >= questions::OFFER_AFTER) {
+        let devices = home.and_then(|h| gruntas_client::keystore::Keystore::new(h).device_list().ok().flatten()).map(|c| c.devices().to_vec()).unwrap_or_default();
+        let (machines, phone) = machines_and_phone(&devices);
+        if questions::offer(dir, machines, phone, now) {
+            lines.extend(questions::OFFER.map(String::from));
+        }
+    }
+    let said = outcomes::unseen(dir);
+    outcomes::seen(dir, &said);
+    lines.extend(said.iter().flat_map(|s| s.lines().map(printable)));
+    lines
+}
+
+/// How many machines the device list holds (the recovery device and
+/// browsers are none), and whether a phone (Telegram) is paired, for the
+/// phone offer (D17). The list holds no removed device (`Chain::devices`).
+fn machines_and_phone(devices: &[gruntas_client::device_chain::Device]) -> (usize, bool) {
+    (devices.iter().filter(|d| d.kind == gruntas_client::device_chain::Kind::Device).count(), devices.iter().any(super::telegram::is_telegram))
 }
 
 /// The fix for the sessions whose remote can't be chosen (projects D4),
@@ -1014,6 +1060,46 @@ mod tests {
         g.continued_from = from.map(|f| Field::harness(f.into()));
         g.last_activity = Some(Field::harness("2026-11-24T12:00:00Z".into()));
         t
+    }
+
+    /// The Direction spec, D14: the top of `gruntas status` shows each held
+    /// question with its age, then the outcomes said to this terminal, each
+    /// once; the question waits on.
+    #[test]
+    fn u09_status_tops_with_held_questions_and_unseen_outcomes() {
+        use gruntas_client::direction::fake::{self, FakeHeld, SESSION};
+        use gruntas_client::direction::{HeldQuestion, QuestionHold};
+        use gruntas_harness::sync::{outcomes, questions};
+        let dir = std::env::temp_dir().join(format!("gruntas-u09-status-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let at: jiff::Timestamp = "2026-12-19T09:00:00Z".parse().unwrap();
+        let hold = questions::Hold::with_clock(dir.clone(), std::sync::Arc::new(FakeHeld::with(vec![fake::held_session()])), Box::new(move || at));
+        let question = gruntas_client::protocol::Question { id: "q".into(), header: String::new(), question: "Merge it?".into(), options: Vec::new(), multi_select: false, secret: false };
+        hold.hold(HeldQuestion { session: SESSION.into(), title: "Fix the login test".into(), request: "r1".into(), question });
+        outcomes::keep(&dir, "✓ \"Tidy the readme\" is done: https://github.com/acme/shop/pull/7").unwrap();
+        let later = at + jiff::SignedDuration::from_mins(4);
+        let top = direction_top(&dir, None, false, later);
+        assert_eq!(top.len(), 2, "{top:?}");
+        assert!(top[0].starts_with("  ? 4m") && top[0].contains("\"Fix the login test\" asks: Merge it?"), "{top:?}");
+        assert_eq!(top[1], "✓ \"Tidy the readme\" is done: https://github.com/acme/shop/pull/7");
+        let again = direction_top(&dir, None, false, later);
+        assert_eq!(again.len(), 1, "the outcome shown once, the question still waiting: {again:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// D17: the offer counts machines, not the recovery device nor a
+    /// browser, and a Telegram browser is the phone.
+    #[test]
+    fn u09_the_offer_counts_machines_and_sees_the_phone() {
+        use gruntas_client::device_chain::{Device, Kind};
+        let device = |kind, name: &str, n: u8| Device { kind, name: name.into(), os: "linux".into(), device: gruntas_client::e2e::DevicePublic([n; 32]), signing: gruntas_client::e2e::SigningPublic([n; 32]), added: u64::from(n) };
+        let one = vec![device(Kind::Recovery, "recovery", 1), device(Kind::Device, "studio", 2), device(Kind::Browser, "Chrome on studio", 3)];
+        assert_eq!(machines_and_phone(&one), (1, false));
+        let two = [one.clone(), vec![device(Kind::Device, "laptop", 4)]].concat();
+        assert_eq!(machines_and_phone(&two), (2, false));
+        let paired = [two, vec![device(Kind::Browser, "Telegram on Pixel", 5)]].concat();
+        assert_eq!(machines_and_phone(&paired), (2, true));
     }
 
     /// PJ02 (projects D3, D4, D6): `gruntas status` heads a session outside

@@ -53,6 +53,8 @@ pub mod projects;
 mod reach_tests;
 pub mod records;
 pub mod remote;
+pub mod outcomes;
+pub mod questions;
 pub mod renames;
 pub mod rings;
 pub mod rules;

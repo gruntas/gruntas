@@ -194,6 +194,7 @@ fn done(changed: bool) -> SessionEnded {
         branch: fake::held_session().branch,
         changed,
         end: End::Done,
+        reason: None,
     }
 }
 
