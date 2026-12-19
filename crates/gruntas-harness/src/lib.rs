@@ -59,6 +59,9 @@
 //!   client; `launch` — the plans `gruntas run` starts the stock `claude` or
 //!   `codex` on an account by.
 //! - `headless` — `gruntas -p`.
+//! - `pi` — the pi engine: a started session's headless `pi --mode rpc`,
+//!   kept between turns, its gate proven before the first prompt (Direction
+//!   D9, D10).
 //! - `assistant` — the assistant's runs: each a fresh headless run of the
 //!   person's harness with exactly the assistant's tools, through a
 //!   per-harness adapter (`assistant::claude`), queued one at a time.
@@ -124,6 +127,8 @@ pub mod redact;
 pub mod oauth;
 pub mod paste_guard;
 pub mod permissions;
+#[cfg(unix)]
+pub mod pi;
 pub mod project;
 /// Declared in `gruntas-client`, which every client links without the
 /// engine (R-CLIENT-1); re-exported so `crate::protocol` paths hold.

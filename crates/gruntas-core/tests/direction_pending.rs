@@ -1,5 +1,6 @@
 //! Pending tests at each Direction seam, one or more for each unit from U02
-//! to U10. Each is ignored, naming the unit that un-pends it, and calls
+//! to U10 (U07's are un-pended, in gruntas-harness's `tests/pi_engine.rs`).
+//! Each is ignored, naming the unit that un-pends it, and calls
 //! a `real_*` stand-in that is `todo!` until that unit lands: the unit
 //! swaps in its implementation, removes the `#[ignore]`, and moves the
 //! test beside its code if it likes. The assertions are the contract; a
@@ -11,7 +12,7 @@
 use gruntas_core::direction::failure::{self, Failure};
 use gruntas_core::direction::fake::{self, FakeCheck, FakeHeld, FakeHold, FakeOutcomes, FakePolicy, FakePrOpener, FakeRouter, OTHER, SESSION};
 use gruntas_core::direction::hooks::*;
-use gruntas_core::direction::pi_gate::{self, CallAsk, GateAnswer, GateMessage, PermissionCheck, Verdict};
+use gruntas_core::direction::pi_gate::{self, CallAsk, GateAnswer, PermissionCheck, Verdict};
 use gruntas_core::direction::{choice, words, Act, Answer, AskKind, Decision, Entrance, Harness, Intent, Not, Origin, ReplyTo, Request, SessionState, Undo};
 use std::sync::{Arc, Mutex};
 
@@ -113,27 +114,6 @@ fn real_gate_runs(_check: &dyn PermissionCheck, _session: &str, _call: &CallAsk)
 /// the nonce and socket in it.
 fn real_gate_tool_env(_env: &[(&str, &str)]) -> Vec<(String, String)> {
     todo!("U04: the pi gate")
-}
-
-/// U07's engine: whether it runs a turn, given what the gate sent first.
-fn real_engine_runs_turn(_first: Option<&GateMessage>, _nonce: &str) -> bool {
-    todo!("U07: the pi engine")
-}
-
-/// U07's engine's gate socket, for one pi started with `nonce`.
-fn real_engine_socket(_nonce: &str) -> Box<dyn GateSocket> {
-    todo!("U07: the pi engine")
-}
-
-/// The engine's side of the gate's socket, as the test drives it.
-trait GateSocket {
-    /// A new connection whose first line is `first`: whether the engine
-    /// keeps it (true) or closes it (false).
-    fn connect(&mut self, first: &GateMessage) -> bool;
-    /// The kept connection drops.
-    fn drop_proven(&mut self);
-    /// Whether the engine runs a turn now.
-    fn runs_turn(&self) -> bool;
 }
 
 /// U05's terminal entrance: the screen it prints for a decision.
@@ -511,31 +491,9 @@ fn u04_no_tool_inherits_the_nonce_or_the_socket() {
     assert!(env.iter().all(|(k, _)| k != pi_gate::NONCE_ENV && k != pi_gate::SOCKET_ENV), "{env:?}");
 }
 
-#[test]
-#[ignore = "U07 un-pends: the pi engine"]
-fn u07_the_engine_keeps_one_proven_connection_for_pis_life() {
-    let loaded = GateMessage::Loaded { nonce: "n1".into() };
-    let mut socket = real_engine_socket("n1");
-    assert!(!socket.connect(&GateMessage::Loaded { nonce: "other".into() }), "a wrong nonce is closed");
-    assert!(!socket.runs_turn());
-    assert!(socket.connect(&loaded), "the first proven connection is kept");
-    assert!(socket.runs_turn());
-    // A tool that read the nonce from /proc/<pid>/environ cannot answer
-    // for the gate: a second connection, right nonce and all, is closed.
-    assert!(!socket.connect(&loaded));
-    // Once the proven one drops, none is accepted again, and no turn runs.
-    socket.drop_proven();
-    assert!(!socket.connect(&loaded));
-    assert!(!socket.runs_turn());
-}
-
-#[test]
-#[ignore = "U07 un-pends: the pi engine"]
-fn u07_the_engine_runs_no_turn_until_the_gate_proves_itself_loaded() {
-    assert!(!real_engine_runs_turn(None, "n1"));
-    assert!(!real_engine_runs_turn(Some(&GateMessage::Loaded { nonce: "other".into() }), "n1"));
-    assert!(real_engine_runs_turn(Some(&GateMessage::Loaded { nonce: "n1".into() }), "n1"));
-}
+// U07's engine tests (one proven connection for pi's life; no turn until
+// the gate proves itself loaded) are un-pended beside the engine:
+// crates/gruntas-harness/tests/pi_engine.rs.
 
 // ---- U05 and U06: the entrances, against the fake action ----
 
