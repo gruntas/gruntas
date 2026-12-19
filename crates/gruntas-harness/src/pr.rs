@@ -6,15 +6,25 @@
 //!
 //! What it never does:
 //! - push anything but the session's own branch, to a branch of the same
-//!   name on `origin`, never forced, and never the default branch;
+//!   name on `origin`, never forced, and never the default branch (nor
+//!   anything while the default branch is unknown);
+//! - commit for the person: changes left uncommitted are said, not pushed;
 //! - merge: no `gh pr merge`, no `--auto`;
 //! - open a second PR for a branch that has one open (a reply to Done
 //!   continued the session, D14): the new commits are pushed, and that PR
-//!   is the answer.
+//!   is the answer. Only a PR from this repository whose head is the commit
+//!   just pushed is that PR, never a fork's of the same branch name;
+//! - let `gh` find a repository itself: it runs from an empty directory of
+//!   gruntas's, always with `--repo`, and not at all when `origin` is not a
+//!   GitHub repository's address.
 //!
-//! git runs through `gruntas_api::git` (no hooks, so nothing the session
-//! wrote into the repository runs on push), and neither git nor `gh` may
-//! prompt: the daemon has nobody to ask.
+//! git runs through `gruntas_api::git`: no hooks (the directory's or
+//! config's), fsmonitor or signing, nor `ext::` transports or submodules
+//! recursed into on push. The rest of the repository's config still applies
+//! to the push (`core.sshCommand`, `credential.helper`, `url.*.insteadOf`):
+//! on a chat start the sandbox (D13) fences the repository's config from
+//! the session. Neither git nor `gh` may prompt: the daemon has nobody to
+//! ask.
 
 use gruntas_client::direction::failure::{Fix, Refusal};
 use gruntas_client::direction::hooks::{HeldSession, Pr, PrOpener, SessionEnded};
@@ -27,12 +37,14 @@ use std::process::{Command, Output, Stdio};
 /// not a start.
 pub mod code {
     /// The branch was not pushed: the push failed, or the branch is the
-    /// default branch, which is never pushed to.
+    /// default branch (or that is unknown), which is never pushed to.
     pub const NOT_PUSHED: &str = "not_pushed";
-    /// The session left changes it did not commit, and nothing else.
+    /// The session left changes it did not commit.
     pub const UNCOMMITTED: &str = "uncommitted";
     /// Pushed, signed in, and `gh` did not open the PR.
     pub const PR_NOT_OPENED: &str = "pr_not_opened";
+    /// Pushed, and `origin` is no GitHub repository `gh` is asked about.
+    pub const NOT_GITHUB: &str = "not_github";
 }
 
 /// Opens the PR with the `gh` on this machine.
@@ -47,9 +59,18 @@ impl Default for GhPrOpener {
 }
 
 impl GhPrOpener {
-    /// With the `gh` on `PATH`.
+    /// With the `gh` found now in `PATH`'s absolute directories: never one
+    /// in the directory it runs from, which a session could have written.
+    /// None found is no sign-in.
     pub fn new() -> GhPrOpener {
-        GhPrOpener::with_gh("gh")
+        let found = std::env::var_os("PATH")
+            .map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|d| d.is_absolute())
+            .map(|d| d.join(if cfg!(windows) { "gh.exe" } else { "gh" }))
+            .find(|g| g.is_file());
+        GhPrOpener::with_gh(found.unwrap_or_else(|| PathBuf::from("/nonexistent/gh")))
     }
 
     /// With the `gh` at `gh`: a test's fake.
@@ -57,11 +78,25 @@ impl GhPrOpener {
         GhPrOpener { gh: gh.into() }
     }
 
-    fn gh(&self, dir: &Path, args: &[&str]) -> Option<Output> {
-        Command::new(&self.gh)
-            .args(args)
-            .current_dir(dir)
-            .env("GH_PROMPT_DISABLED", "1")
+    /// `gh` from an empty directory of gruntas's, no repository, so it
+    /// finds none and runs no git in the session's. None when it did not
+    /// run, or there is no such directory.
+    fn gh(&self, args: &[&str]) -> Option<Output> {
+        let dir = gruntas_api::git::outside().ok()?;
+        let mut c = Command::new(&self.gh);
+        c.args(args).current_dir(&dir);
+        if let Some(up) = dir.parent() {
+            c.env("GIT_CEILING_DIRECTORIES", up);
+        }
+        for k in [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_COMMON_DIR",
+            "GIT_INDEX_FILE",
+        ] {
+            c.env_remove(k);
+        }
+        c.env("GH_PROMPT_DISABLED", "1")
             .env("GH_NO_UPDATE_NOTIFIER", "1")
             .env("NO_COLOR", "1")
             .stdin(Stdio::null())
@@ -69,40 +104,60 @@ impl GhPrOpener {
             .ok()
     }
 
-    /// Whether `gh` is signed in for `host` (any host when unknown). No
-    /// `gh` at all is no sign-in.
-    fn signed_in(&self, dir: &Path, host: Option<&str>) -> bool {
-        let mut args = vec!["auth", "status"];
-        if let Some(h) = host {
-            args.extend(["--hostname", h]);
-        }
-        self.gh(dir, &args).is_some_and(|o| o.status.success())
+    /// Whether `gh` is signed in for `host`. No `gh` at all is no sign-in.
+    fn signed_in(&self, host: &str) -> bool {
+        self.gh(&["auth", "status", "--hostname", host])
+            .is_some_and(|o| o.status.success())
     }
 
-    /// The link of the PR open from `branch`, if one is.
-    fn existing(&self, dir: &Path, target: &Target<'_>) -> Option<String> {
-        let mut args = vec!["pr", "list"];
-        target.repo_args(&mut args);
-        args.extend([
-            "--head",
-            target.branch,
-            "--state",
-            "open",
-            "--json",
-            "url",
-            "--jq",
-            ".[0].url // \"\"",
-        ]);
-        let o = self.gh(dir, &args).filter(|o| o.status.success())?;
-        link(&o.stdout)
+    /// The link of the PR open from `branch` in this repository whose head
+    /// is `oid`, the commit just pushed: not a fork's PR of the same branch
+    /// name, nor one whose head is someone else's commit.
+    fn existing(&self, target: &Target<'_>, oid: &str) -> Option<String> {
+        let o = self
+            .gh(&[
+                "pr",
+                "list",
+                "--repo",
+                target.repo,
+                "--head",
+                target.branch,
+                "--state",
+                "open",
+                "--json",
+                "url,isCrossRepository,headRefOid",
+            ])
+            .filter(|o| o.status.success())?;
+        ours(&o.stdout, oid)
     }
 
-    fn create(&self, dir: &Path, target: &Target<'_>) -> Option<String> {
+    fn create(&self, target: &Target<'_>) -> Option<String> {
         let mut args = vec!["pr", "create"];
-        target.create_args(&mut args);
-        let o = self.gh(dir, &args).filter(|o| o.status.success())?;
+        for (flag, value) in target.pairs() {
+            args.extend([flag, value]);
+        }
+        let o = self.gh(&args).filter(|o| o.status.success())?;
         link(&o.stdout)
     }
+}
+
+/// A PR `gh pr list --json` lists.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Listed {
+    url: String,
+    is_cross_repository: bool,
+    head_ref_oid: String,
+}
+
+/// The link of the first PR in `json` from this repository whose head is
+/// `oid`.
+fn ours(json: &[u8], oid: &str) -> Option<String> {
+    let listed: Vec<Listed> = serde_json::from_slice(json).ok()?;
+    listed
+        .into_iter()
+        .find(|p| !p.is_cross_repository && p.head_ref_oid == oid)
+        .and_then(|p| link(p.url.as_bytes()))
 }
 
 impl PrOpener for GhPrOpener {
@@ -113,39 +168,50 @@ impl PrOpener for GhPrOpener {
         let dir = Path::new(&held.worktree);
         let title = clean(&held.title);
         let branch = held.branch.as_str();
+        if ended.branch != held.branch {
+            return Pr::Failed(not_pushed(&title));
+        }
         let origin = OriginRepo::read(dir);
         if is_default(branch, origin.default.as_deref()) {
             return Pr::Failed(on_default_branch(&title));
         }
-        if !local_branch(dir, branch) {
+        let (Some(default), Some(url)) = (origin.default.as_deref(), origin.url.as_deref()) else {
+            return Pr::Failed(not_pushed(&title));
+        };
+        let Some(oid) = local_branch(dir, branch) else {
+            return Pr::Failed(not_pushed(&title));
+        };
+        let Some(ahead) = ahead(dir, &oid, default) else {
+            return Pr::Failed(not_pushed(&title));
+        };
+        if dirty(dir) {
+            return Pr::Failed(uncommitted(&title));
+        }
+        if ahead == 0 {
+            return Pr::NoChanges;
+        }
+        if !push(dir, url, &oid, branch) {
             return Pr::Failed(not_pushed(&title));
         }
-        if ahead(dir, branch, origin.default.as_deref()) == Some(0) {
-            return if dirty(dir) {
-                Pr::Failed(uncommitted(&title))
-            } else {
-                Pr::NoChanges
-            };
-        }
-        if !push(dir, branch) {
-            return Pr::Failed(not_pushed(&title));
-        }
+        let (Some(repo), Some(host)) = (origin.repo.as_deref(), origin.host.as_deref()) else {
+            return Pr::Failed(not_github(&title));
+        };
         let target = Target {
-            repo: origin.repo.as_deref(),
+            repo,
             branch,
-            base: origin.default.as_deref(),
+            base: default,
             title: &title,
         };
-        if !self.signed_in(dir, origin.host.as_deref()) {
+        if !self.signed_in(host) {
             return Pr::NoSignIn {
                 branch: branch.into(),
                 command: target.command(),
             };
         }
-        if let Some(url) = self.existing(dir, &target) {
+        if let Some(url) = self.existing(&target, &oid) {
             return Pr::Opened { url };
         }
-        match self.create(dir, &target) {
+        match self.create(&target) {
             Some(url) => Pr::Opened { url },
             None => Pr::Failed(not_opened(&title)),
         }
@@ -153,40 +219,34 @@ impl PrOpener for GhPrOpener {
 }
 
 /// The PR to open: from `branch` into `base` of `repo`, titled `title`.
-/// `repo` and `base` are left to `gh` when unknown.
 struct Target<'a> {
-    repo: Option<&'a str>,
+    repo: &'a str,
     branch: &'a str,
-    base: Option<&'a str>,
+    base: &'a str,
     title: &'a str,
 }
 
 impl<'a> Target<'a> {
-    fn repo_args(&self, args: &mut Vec<&'a str>) {
-        if let Some(r) = self.repo {
-            args.extend(["--repo", r]);
-        }
-    }
-
-    fn create_args(&self, args: &mut Vec<&'a str>) {
-        self.repo_args(args);
-        args.extend(["--head", self.branch]);
-        if let Some(b) = self.base {
-            args.extend(["--base", b]);
-        }
-        args.extend(["--title", self.title, "--body", ""]);
+    /// `gh pr create`'s flags, each with its value: a value is a value by
+    /// its place, whatever it starts with.
+    fn pairs(&self) -> [(&'static str, &'a str); 5] {
+        [
+            ("--repo", self.repo),
+            ("--head", self.branch),
+            ("--base", self.base),
+            ("--title", self.title),
+            ("--body", ""),
+        ]
     }
 
     /// The one command a person runs to open it: `gh pr create`, each value
     /// one shell word (`shell::quoted`), as the title is a person's
     /// sentence, and on a chat start an unsigned one.
     fn command(&self) -> String {
-        let mut args = Vec::new();
-        self.create_args(&mut args);
-        let flag = |a: &str| a.starts_with("--");
-        let words: Vec<String> = args
+        let words: Vec<String> = self
+            .pairs()
             .iter()
-            .map(|a| if flag(a) { a.to_string() } else { quoted(a) })
+            .map(|(flag, value)| format!("{flag} {}", quoted(value)))
             .collect();
         format!("gh pr create {}", words.join(" "))
     }
@@ -196,6 +256,8 @@ impl<'a> Target<'a> {
 /// `remote.origin.url` as written, and its default branch.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct OriginRepo {
+    /// `remote.origin.url`, what is pushed to.
+    url: Option<String>,
     /// `owner/repo` on github.com, else `host/owner/repo`.
     repo: Option<String>,
     host: Option<String>,
@@ -211,6 +273,7 @@ impl OriginRepo {
             .map(|(h, r)| (Some(h), Some(r)))
             .unwrap_or_default();
         OriginRepo {
+            url: url.filter(|u| !u.is_empty() && !u.starts_with('-')),
             repo,
             host,
             default: default_branch(dir),
@@ -259,8 +322,10 @@ fn slug(url: &str) -> Option<(String, String)> {
 /// The default branch's name on `origin`: what `origin/HEAD` points at,
 /// else `main` or `master` when `origin` has it.
 fn default_branch(dir: &Path) -> Option<String> {
-    if let Some(head) = git_read(dir, &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"])
-        && let Some(name) = head.strip_prefix("refs/remotes/origin/")
+    if let Some(head) = git_read(
+        dir,
+        &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
+    ) && let Some(name) = head.strip_prefix("refs/remotes/origin/")
     {
         return Some(name.to_string());
     }
@@ -287,32 +352,31 @@ fn is_default(branch: &str, default: Option<&str>) -> bool {
     ["main", "master", "HEAD"].contains(&branch) || Some(branch) == default
 }
 
-/// Whether `branch` is a valid name of a local branch.
-fn local_branch(dir: &Path, branch: &str) -> bool {
-    !branch.starts_with('-')
-        && git_ok(dir, &["check-ref-format", "--branch", branch])
-        && git_read(
-            dir,
-            &[
-                "rev-parse",
-                "--verify",
-                "--quiet",
-                &format!("refs/heads/{branch}^{{commit}}"),
-            ],
-        )
-        .is_some()
+/// The commit of local branch `branch`, when that is a valid branch name.
+fn local_branch(dir: &Path, branch: &str) -> Option<String> {
+    if branch.starts_with('-') || !git_ok(dir, &["check-ref-format", "--branch", branch]) {
+        return None;
+    }
+    git_read(
+        dir,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{branch}^{{commit}}"),
+        ],
+    )
+    .filter(|oid| oid.len() >= 40 && oid.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
-/// The commits `branch` has that `origin`'s default branch has not, when
-/// both are known.
-fn ahead(dir: &Path, branch: &str, default: Option<&str>) -> Option<usize> {
-    let default = default?;
+/// The commits `oid` has that `origin`'s default branch has not.
+fn ahead(dir: &Path, oid: &str, default: &str) -> Option<usize> {
     git_read(
         dir,
         &[
             "rev-list",
             "--count",
-            &format!("refs/heads/{branch}"),
+            oid,
             &format!("^refs/remotes/origin/{default}"),
         ],
     )?
@@ -324,17 +388,35 @@ fn dirty(dir: &Path) -> bool {
     git_read(dir, &["status", "--porcelain"]).is_some_and(|s| !s.is_empty())
 }
 
-/// `branch` pushed to the branch of its name on `origin`: an explicit
-/// refspec without `+`, so never forced and never another branch.
-fn push(dir: &Path, branch: &str) -> bool {
-    let spec = format!("refs/heads/{branch}:refs/heads/{branch}");
+/// Commit `oid`, `branch`'s, pushed to the branch of its name at `url`,
+/// `origin`'s: an explicit refspec without `+`, so never forced and never
+/// another branch, and the commit `gh`'s PR is matched against. To the URL
+/// read, not to `origin`, so no `pushurl` or `receivepack` of the
+/// remote's applies; no `ext::` transport, signed push or submodule.
+fn push(dir: &Path, url: &str, oid: &str, branch: &str) -> bool {
+    let spec = format!("{oid}:refs/heads/{branch}");
     let Ok(mut c) = gruntas_api::git::command(dir) else {
         return false;
     };
     quiet(&mut c);
-    c.args(["push", "--quiet", "origin", &spec])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+    c.args([
+        "-c",
+        "protocol.ext.allow=never",
+        "-c",
+        "push.gpgSign=false",
+        "-c",
+        "push.recurseSubmodules=no",
+        "-c",
+        "submodule.recurse=false",
+        "push",
+        "--quiet",
+        "--no-verify",
+        "--",
+        url,
+        &spec,
+    ])
+    .stdout(Stdio::null())
+    .stderr(Stdio::null());
     c.status().is_ok_and(|s| s.success())
 }
 
@@ -419,6 +501,17 @@ pub fn uncommitted(title: &str) -> Refusal {
     refusal(
         code::UNCOMMITTED,
         format!("{title} left changes it did not commit"),
+        "Pick it up again",
+        attach(title),
+    )
+}
+
+/// `title`'s branch is pushed, and `origin` is not a GitHub repository's
+/// address `gh` is asked about, so no PR.
+pub fn not_github(title: &str) -> Refusal {
+    refusal(
+        code::NOT_GITHUB,
+        format!("{title} is pushed, and not to GitHub, so no PR"),
         "Pick it up again",
         attach(title),
     )

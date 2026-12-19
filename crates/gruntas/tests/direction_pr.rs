@@ -15,6 +15,7 @@ fn d15_every_pr_refusal_is_a_problem_with_one_fix_that_passes_the_lint() {
         pr::on_default_branch(title),
         pr::uncommitted(title),
         pr::not_opened(title),
+        pr::not_github(title),
     ] {
         let p = Problem::new(&r.code, &r.line).fix(&r.fix.label, &r.fix.command);
         assert_eq!(
