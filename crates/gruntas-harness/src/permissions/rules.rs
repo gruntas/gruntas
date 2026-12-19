@@ -639,18 +639,7 @@ fn lex(cmd: &str, out: &mut Parsed, depth: usize) {
             '\'' => i = single_quoted(&chars, i, &mut w, out),
             // `$'…'`: ANSI-C quoting, where `\'` does not end the string.
             // Decoded to keep reading the line, which is opaque.
-            '$' if chars.get(i + 1) == Some(&'\'') => {
-                out.opaque = true;
-                w.started = true;
-                w.quoted = true;
-                match ansi_c(&chars, i + 2) {
-                    Some((s, next)) => {
-                        w.text.push_str(&s);
-                        i = next;
-                    }
-                    None => i = chars.len(),
-                }
-            }
+            '$' if chars.get(i + 1) == Some(&'\'') => i = ansi_c_word(&chars, i, &mut w, out),
             // `$"…"` is a double-quoted string the shell may translate.
             '"' | '$' if c == '"' || chars.get(i + 1) == Some(&'"') => {
                 if c == '$' {
@@ -723,20 +712,8 @@ fn lex(cmd: &str, out: &mut Parsed, depth: usize) {
                 end_word(&mut w, &mut cur, &mut redirect, &mut here);
                 i += 1;
             }
-            c => {
-                // Unquoted, these are the shell's to expand: a parameter,
-                // a brace expansion, a glob.
-                if matches!(c, '$' | '{' | '}' | '[' | '*' | '?') {
-                    w.dynamic = true;
-                }
-                if c == '#'
-                    || (c == '$' && matches!(chars.get(i + 1), Some('[' | '{')))
-                    || (c == '[' && !w.quoted && is_name(&w.text))
-                {
-                    out.opaque = true;
-                }
-                w.text.push(c);
-                w.started = true;
+            _ => {
+                plain_char(&chars, i, &mut w, out);
                 i += 1;
             }
         }
@@ -744,6 +721,38 @@ fn lex(cmd: &str, out: &mut Parsed, depth: usize) {
     end_word(&mut w, &mut cur, &mut redirect, &mut here);
     end_command(&mut cur, out);
     strip_keywords(out);
+}
+
+/// A `$'…'` at `i`, decoded into the word to keep reading the line, which
+/// is opaque; the index after it.
+fn ansi_c_word(chars: &[char], i: usize, w: &mut Word, out: &mut Parsed) -> usize {
+    out.opaque = true;
+    w.started = true;
+    w.quoted = true;
+    match ansi_c(chars, i + 2) {
+        Some((s, next)) => {
+            w.text.push_str(&s);
+            next
+        }
+        None => chars.len(),
+    }
+}
+
+/// An unquoted character with no meaning of its own to the lexer, at `i`.
+fn plain_char(chars: &[char], i: usize, w: &mut Word, out: &mut Parsed) {
+    let c = chars[i];
+    // Unquoted, these are the shell's to expand: a parameter, a brace
+    // expansion, a glob.
+    if matches!(c, '$' | '{' | '}' | '[' | '*' | '?') {
+        w.dynamic = true;
+    }
+    // A `#` inside a word, arithmetic or a `${…}` beyond a name, an array
+    // subscript: not modelled.
+    if c == '#' || (c == '$' && matches!(chars.get(i + 1), Some('[' | '{'))) || (c == '[' && !w.quoted && is_name(&w.text)) {
+        out.opaque = true;
+    }
+    w.text.push(c);
+    w.started = true;
 }
 
 /// A shell variable's name.
