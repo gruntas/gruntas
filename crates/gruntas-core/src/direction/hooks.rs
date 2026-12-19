@@ -141,13 +141,14 @@ pub struct HeldSession {
     ///   (`HeldSessions::put`) *before* the message is delivered to the
     ///   harness, so no call the turn makes can find it unset.
     /// - **Held** until the session is idle with every chat-held message
-    ///   read. Chat turns can overlap (a second message before the first
+    ///   read or withdrawn. Chat turns can overlap (a second message before the first
     ///   is read): the starter counts them itself, and the bool means "any
     ///   outstanding".
     /// - **Cleared** by the start path when that holds, as the turn's
     ///   `SessionEnded { end: Done }` is reported to U09. A daemon start
-    ///   clears the marks of sessions not mid-turn (none survives a
-    ///   restart as a turn).
+    ///   clears a mark only for a session that is idle with no chat-held
+    ///   message unread; any other keeps it, and the starter rebuilds its
+    ///   count from the unread chat-held messages.
     /// - A turn writes neither `profile` nor `started_by`: they stay what
     ///   the session started under.
     /// - Only the starter writes the record (`HeldSessions::put`).
@@ -326,7 +327,7 @@ pub trait Namer: Send + Sync {
 ///   a turn the policy answered `Allow(Profile::Chat)` on the held record
 ///   (`HeldSession::chat_turn`) before delivering the message, never in
 ///   its `profile` or `started_by`, and clears it once the session is idle
-///   with every chat-held message read.
+///   with every chat-held message read or withdrawn.
 /// - **Held as chat-started.** A start the policy answers
 ///   `Allow(Profile::Chat)` is held with `started_by: Chat`, whatever
 ///   `Request::started_by` said, so its own next start is refused (layer
