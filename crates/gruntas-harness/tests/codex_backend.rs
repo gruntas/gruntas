@@ -444,6 +444,21 @@ fn a_fenced_session_runs_codex_in_the_gruntas_profile_and_is_held_to_it() {
         let resume = lines_of(&h.fake_log(), "in ").into_iter().find(|l| l.contains("thread/resume")).unwrap();
         assert!(resume.contains(r#""permissions":"gruntas""#) && !resume.contains(r#""sandbox""#), "{resume}");
         host.shutdown().await;
+        // A turn that asks for the fence gets it on a session begun without
+        // one (the Direction spec, D13: a chat-held turn of a session the
+        // person started at a terminal).
+        let _ = std::fs::remove_file(h.log_file());
+        let mut cfg = h.config(vec![("codex:team", h.instance(&home, None, &[]))], trust::allow_all());
+        cfg.permissions.gruntas_dir = Some(gruntas.clone());
+        let host = Host::new(cfg);
+        let (_, r) = run(&host, prompt(None, "hi", "codex:team/gpt-5.5", PermissionMode::Default)).await;
+        let r = r.unwrap().unwrap();
+        assert!(!lines_of(&h.fake_log(), "argv app-server").pop().unwrap().contains("default_permissions"), "begun unfenced");
+        let (_, r2) = run(&host, fenced(prompt(Some(&r.session_id), "and now?", "codex:team/gpt-5.5", PermissionMode::Default))).await;
+        assert_eq!(r2.unwrap().unwrap().status, TurnStatus::Completed);
+        let argv = lines_of(&h.fake_log(), "argv app-server").pop().unwrap();
+        assert!(argv.contains(r#"-c default_permissions="gruntas""#), "the chat-held turn runs fenced: {argv}");
+        host.shutdown().await;
         // acceptEdits writes the project in a process of its own (a plain
         // answer: the scenario's two turns are spent).
         let mut cfg = h.config(vec![("codex:team", h.instance(&home, None, &[]))], trust::allow_all());

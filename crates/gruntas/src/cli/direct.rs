@@ -305,7 +305,7 @@ pub(crate) fn cleaned(d: Decision) -> Decision {
     match d {
         Decision::Started(r) => Decision::Started(session(r)),
         Decision::Sent(r) => Decision::Sent(session(r)),
-        Decision::StoppedAll(a) => Decision::StoppedAll(StoppedAll { stopped: a.stopped.into_iter().map(session).collect(), left_running: a.left_running }),
+        Decision::StoppedAll(a) => Decision::StoppedAll(StoppedAll { stopped: a.stopped.into_iter().map(session).collect(), unreached: a.unreached.into_iter().map(s).collect(), ..a }),
         Decision::Asked(a) => Decision::Asked(Asked { question: s(a.question), choices: a.choices.into_iter().map(|c| Choice { id: c.id, label: s(c.label), detail: c.detail.map(s) }).collect(), ..a }),
         Decision::Refused(r) => Decision::Refused(refusal(r)),
         d => d,

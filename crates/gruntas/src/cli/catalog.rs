@@ -269,16 +269,18 @@ const CONFIG_ABOUT: &str = concat!(
     "on (the default) takes a release once it is a day old, asap as soon as it\n",
     "is out, and either takes a security fix at once. config set autoUpgradeWindow\n",
     "HH:MM-HH:MM sets the local time the server restarts onto a new release in,\n",
-    "03:00-06:00 by default; it may cross midnight."
+    "03:00-06:00 by default; it may cross midnight. config set start ask|go sets\n",
+    "whether a start from a sentence asks first (ask, the default) or goes ahead\n",
+    "at once (go). go is set at a terminal only; ask from anywhere."
 );
 #[cfg(not(feature = "harness"))]
 const CONFIG_ABOUT: &str = "Pins a repository, or the machine, to a workspace: gruntas help workspaces.\nconfig get <key> prints one key's effective value and its source.";
 #[cfg(feature = "harness")]
-const CONFIG_GET_KEYS: &str = "workspace, defaultMode, rollover, steer, decide, rename, assistant, remote, permissions, autoUpgrade or autoUpgradeWindow";
+const CONFIG_GET_KEYS: &str = "workspace, defaultMode, rollover, steer, decide, rename, assistant, remote, permissions, start, autoUpgrade or autoUpgradeWindow";
 #[cfg(not(feature = "harness"))]
 const CONFIG_GET_KEYS: &str = "workspace";
 #[cfg(feature = "harness")]
-const CONFIG_SET_KEYS: &str = "A configuration key: workspace, or defaultMode, rollover, steer, decide, rename, assistant, remote, permissions, autoUpgrade and autoUpgradeWindow, which always write the global config; or join, code or link, at a terminal only";
+const CONFIG_SET_KEYS: &str = "A configuration key: workspace, or defaultMode, rollover, steer, decide, rename, assistant, remote, permissions, start, autoUpgrade and autoUpgradeWindow, which always write the global config; or join, code or link, at a terminal only";
 #[cfg(not(feature = "harness"))]
 const CONFIG_SET_KEYS: &str = "A configuration key, e.g. workspace";
 
@@ -1112,8 +1114,9 @@ fn trust_command() -> Command {
         flags: vec![
             flag("revoke", BOOL, "Stop trusting it, and forget the MCP servers it was trusted with"),
             flag("list", BOOL, "List every trusted directory instead; takes no path"),
+            flag("chat", BOOL, "Also take sessions started from a chat, kept on this machine and never in the repository; at a terminal only. With --revoke, stop taking them"),
         ],
-        ..cmd("trust", "gruntas trust [<path>] | gruntas trust --revoke [<path>] | gruntas trust --list", "Trust a repository to run its hooks and MCP servers")
+        ..cmd("trust", "gruntas trust [<path>] | gruntas trust --chat [<path>] | gruntas trust --revoke [<path>] | gruntas trust --list", "Trust a repository to run its hooks and MCP servers")
     }
 }
 
