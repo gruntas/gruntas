@@ -1106,7 +1106,9 @@ pub(crate) fn uncoverable(words: &[String], cwd: &Path) -> bool {
     match sub.as_str() {
         // Only reads: `--get*`/`--list`, `get`/`list`, or one key alone.
         "config" => {
-            let read_flag = rest.iter().any(|a| a.starts_with("--get") || a == "--list" || a == "-l");
+            // Flags only before `--`: after it, `--get…` is a value.
+            let flags = rest.iter().take_while(|a| a.as_str() != "--");
+            let read_flag = rest.iter().all(|a| a != "--") && flags.clone().any(|a| a.starts_with("--get") || a == "--list" || a == "-l");
             let read = read_flag || matches!(positional.first().map(String::as_str), Some("get" | "list")) || (positional.len() == 1 && !matches!(positional[0].as_str(), "set" | "unset" | "rename-section" | "remove-section" | "edit"));
             !read
         }
@@ -1135,6 +1137,18 @@ pub(crate) fn git_subcommand(args: &[String]) -> Option<(&str, &[String])> {
         };
     }
     None
+}
+
+/// The positional arguments of git's `fetch` or `pull` after `rest`,
+/// options skipped by their safe lists (an option's value is never taken
+/// for a remote). None for another subcommand, or an option not on the
+/// list.
+pub(crate) fn git_remote_args(sub: &str, rest: &[String]) -> Option<Vec<String>> {
+    options(rest, match sub {
+        "fetch" => FETCH,
+        "pull" => PULL,
+        _ => return None,
+    })
 }
 
 /// Whether git run in `dir` finds only a repository whose config the file

@@ -104,6 +104,43 @@ fn r_dir_5_the_safe_profile_runs_the_worktrees_git_tests_and_builds_and_asks_the
         ("git worktree add ../elsewhere", '?'),
         ("git diff --output=/tmp/x", '?'),
         ("git -C /tmp status", '?'),
+        // Nothing outside the worktree read or written, nothing into its fences.
+        ("git diff --no-index ~/.ssh/id_ed25519 src/a.rs", '?'),
+        ("git diff /etc/passwd", '?'),
+        ("git commit -F /etc/passwd", '?'),
+        ("git commit --file=../../secret", '?'),
+        ("git show HEAD:../x", '?'),
+        ("git mv evil.json .claude/settings.json", '?'),
+        ("git mv evil.json .Claude/settings.json", '?'),
+        ("git checkout other -- .gruntas/config.json", '?'),
+        ("git apply fix.patch", '?'),
+        ("git log origin/main..HEAD", 'Y'),
+        // The security check's cases (D10's Fable review).
+        ("git config -- core.hooksPath --get-hooks", '?'),
+        ("git config -f ~/.aws/credentials --list", '?'),
+        ("git config --global --list", '?'),
+        ("git -C .claude rm -f settings.json", '?'),
+        ("git -C .claude checkout HEAD~9 -- settings.json", '?'),
+        ("git clean -fdx", '?'),
+        ("git rm -rf src", '?'),
+        ("git rm -r .", '?'),
+        ("git rm src/a.rs", 'Y'),
+        ("git stash -u", '?'),
+        ("git stash drop", '?'),
+        ("git stash clear", '?'),
+        ("git branch -D other", '?'),
+        ("git branch -f main HEAD", '?'),
+        ("git tag -d v1", '?'),
+        ("git reflog expire --all", '?'),
+        ("git fetch --refmap origin ../other HEAD", '?'),
+        ("git pull --shallow-since origin git@example.com:x/y.git HEAD", '?'),
+        ("git fetch git@example.com:x/y.git", '?'),
+        ("git pull origin main", 'Y'),
+        ("git remote add x y", '?'),
+        ("git grep -f /etc/passwd", '?'),
+        ("git blame --contents ../x src/a.rs", '?'),
+        ("go test ./../../x", '?'),
+        ("git show HEAD:src/a.rs", 'Y'),
         // Any push but its own branch to origin, or a forced one: asked.
         ("git push origin HEAD:main", '?'),
         ("git push --force", '?'),
@@ -133,6 +170,11 @@ fn r_dir_5_the_safe_profile_runs_the_worktrees_git_tests_and_builds_and_asks_the
     assert_eq!(edit(&g, d.join("src/a.rs")), 'Y');
     assert_eq!(read(&g, PathBuf::from("/etc/hosts")), '?');
     assert_eq!(edit(&g, PathBuf::from("/tmp/x")), '?');
+    // A directory the settings add is read as today, never edited unasked.
+    let mut wide = loaded(&d);
+    wide.loaded.dirs.push(std::env::temp_dir().canonicalize().unwrap());
+    let wide = gate(wide.started(Profile::Safe, Some(BRANCH)), PermissionMode::Default);
+    assert_eq!(edit(&wide, std::env::temp_dir().canonicalize().unwrap().join("gruntas-profile-elsewhere.rs")), '?');
     // What decides what runs next is fenced: asked, as in every mode.
     assert_eq!(edit(&g, d.join(".git/config")), '?');
     assert_eq!(edit(&g, d.join(".claude/settings.json")), '?');
@@ -157,6 +199,12 @@ fn r_dir_5_the_allow_profile_adds_to_the_safe_one_and_a_chat_start_ignores_it() 
     assert_eq!(row(&g(Profile::Safe)), ['?', 'Y', 'Y']);
     assert_eq!(row(&g(Profile::Chat)), ['?', '?', 'Y']);
     assert_eq!(row(&g(Profile::Unknown)), ['?', '?', 'Y'], "an unknown profile is the chat one");
+    // A chat start keeps no grant and offers none to remember.
+    let grants: SessionGrants = Arc::new(std::sync::Mutex::new(vec![rules::parse("Bash(curl:*)", "a grant for this session", &d).unwrap()]));
+    let chat = Gate::new(p.clone().started(Profile::Chat, Some(BRANCH)), PermissionMode::Default, grants.clone(), None, None, "s", "t");
+    assert!(matches!(chat.verdict(&Call { tool: "Bash".into(), access: Access::Bash("curl https://example.com".into()), subject: None }), Verdict::Ask { remember, .. } if remember.is_empty()));
+    let safe = Gate::new(p.clone().started(Profile::Safe, Some(BRANCH)), PermissionMode::Default, grants, None, None, "s", "t");
+    assert_eq!(bash(&safe, "curl https://example.com"), 'Y', "the person's grant holds outside chat");
     // Today's sessions, started by no one: the allow rules, no layer.
     assert_eq!(row(&gate(p.clone(), PermissionMode::Default)), ['Y', 'Y', '?']);
     // Claude Code applies its settings' allow rules itself: it reads none

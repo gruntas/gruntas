@@ -448,7 +448,9 @@ impl Gate {
 
     fn allowed(&self, call: &Call) -> bool {
         let at = self.0.policy.places();
-        let grants = self.0.grants.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        // A chat start keeps no grant (Direction D13).
+        let chat = self.0.policy.started.as_ref().is_some_and(|s| s.chat());
+        let grants = if chat { Vec::new() } else { self.0.grants.lock().unwrap_or_else(|e| e.into_inner()).clone() };
         let allow: Vec<&Rule> = self.0.policy.loaded.rules.iter().filter(|(k, _)| *k == Kind::Allow).map(|(_, r)| r).chain(grants.iter()).collect();
         match &call.access {
             Access::Bash(cmd) => rules::bash_covered(&allow, cmd, &self.0.policy.cwd),
@@ -469,8 +471,16 @@ impl Gate {
         }
     }
 
-    /// The evaluator itself (see the module's notes for the order).
+    /// The evaluator itself (see the module's notes for the order). A
+    /// chat start's question offers nothing to remember (Direction D13).
     pub fn verdict(&self, call: &Call) -> Verdict {
+        match self.judged(call) {
+            Verdict::Ask { reason, .. } if self.0.policy.started.as_ref().is_some_and(|s| s.chat()) => Verdict::Ask { reason, remember: Vec::new() },
+            v => v,
+        }
+    }
+
+    fn judged(&self, call: &Call) -> Verdict {
         if self.0.mode == PermissionMode::Unhinged {
             return Verdict::Allow(Opens { outside: true, fences: true });
         }

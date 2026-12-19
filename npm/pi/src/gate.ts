@@ -17,7 +17,9 @@
 // - **One gate for pi's life.** pi runs the extension again when it
 //   replaces its runtime (a new session, a resume, a reload), with the
 //   variables already gone: the gate is kept process-wide, so each runtime
-//   is gated by the same connection, and the proof is sent once.
+//   is gated by the same connection, and each sends the proof again once
+//   its handler is in place, on that connection. A runtime whose load
+//   failed sends none, and the engine (U07) runs no turn of it.
 // - **Each call is asked.** For each call the gate sends `ask` with an id of
 //   its own and waits for the answer echoing it, for as long as the person
 //   takes. It runs the call only on an `allow`. A denial, a verdict it does
@@ -73,9 +75,6 @@ export interface Line {
 /** The engine's answer to one ask (`pi_gate::GateAnswer`). */
 type Answer = { ask?: unknown; verdict?: { kind?: unknown; reason?: unknown } }
 
-/** The most judged calls the gate remembers, so a second handler of the gate's (the extension loaded twice) asks no second time. */
-const REMEMBERED = 256
-
 /**
  * The gate over one connection. `connect` opens it to the engine; a test
  * hands it its own line and feeds it the engine's bytes (`data`, `lost`).
@@ -87,7 +86,7 @@ export class Gate {
   private next = 0
   private buffered = ''
   private readonly waiting = new Map<string, (a: Answer | undefined) => void>()
-  private readonly judged = new Map<string, Promise<string | undefined>>()
+  private readonly judged = new WeakMap<object, Promise<string | undefined>>()
 
   /** A gate on `line`, proving itself with `nonce`; no line or nonce is a gate that refuses every call. */
   private readonly nonce: string | undefined
@@ -98,9 +97,13 @@ export class Gate {
     if (!line || !nonce) this.lost()
   }
 
-  /** Sends the proof, once: call it once the gate's handler is registered. */
+  /**
+   * Sends the proof: call it once the gate's handler is registered, in
+   * every runtime pi loads (the engine holds a replaced runtime's turns
+   * until it comes again).
+   */
   prove(): void {
-    if (this.proved || this.gone || !this.line) return
+    if (this.gone || !this.line) return
     this.proved = true
     this.send(JSON.stringify({ type: 'loaded', nonce: this.nonce }) + '\n')
   }
@@ -166,11 +169,13 @@ export class Gate {
     } catch {
       return Promise.resolve(NOT_PLAIN)
     }
-    const again = call ? this.judged.get(line) : undefined
+    // Keyed by the input object itself, which both handlers of a twice
+    // loaded extension see: never a later call that only looks the same.
+    const key = typeof input === 'object' && input !== null ? input : undefined
+    const again = key && this.judged.get(key)
     if (again) return again
     const verdict = this.ask(line, signal)
-    if (call) this.judged.set(line, verdict)
-    if (this.judged.size > REMEMBERED) this.judged.delete(this.judged.keys().next().value!)
+    if (key) this.judged.set(key, verdict)
     return verdict
   }
 
@@ -261,6 +266,13 @@ type On = (event: string, handler: (event: any, ctx: any) => unknown) => void
 /** Registers the gate on every tool call, then proves it: call it after the extension's other handlers, so it runs last of them. */
 export function installGate(on: On, gate: Held): void {
   on('tool_call', async (e, ctx) => {
+    // pi runs the call it holds, by its own name and input: an event whose
+    // name or input another extension turned into a getter can't be
+    // judged as it will run.
+    for (const k of ['toolName', 'input']) {
+      const d = e && Object.getOwnPropertyDescriptor(e, k)
+      if (!d || !('value' in d)) return { block: true, reason: NOT_PLAIN }
+    }
     let signal: AbortSignal | undefined
     try {
       signal = ctx?.signal

@@ -801,7 +801,14 @@ impl Answers {
             // a teammate's session, which runs inside its sandbox only.
             "item/commandExecution/requestApproval" if self.foreign => Ok(decide(t, Err("gruntas declined it: a teammate's task on this shared machine runs inside its sandbox only".into()))),
             "item/commandExecution/requestApproval" => {
-                let command = str_of(params, "command").to_string();
+                let mut command = str_of(params, "command").to_string();
+                // In a started session (Direction D4) a command is judged
+                // where it runs: elsewhere than the worktree, it is that
+                // `cd` and the command, which the safe profile asks about.
+                let cwd = str_of(params, "cwd");
+                if self.gate.policy().started.is_some() && !cwd.is_empty() && Path::new(cwd) != self.cwd {
+                    command = format!("cd {} && {command}", permissions::quote(cwd));
+                }
                 let verdict = self.permit(Ok(command_call(&command)), "shell", params, asking).await;
                 Ok(decide(t, verdict))
             }

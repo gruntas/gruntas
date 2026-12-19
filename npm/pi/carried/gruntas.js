@@ -1,4 +1,4 @@
-// @gruntas/pi carried extension: sources sha256:4b107e0f28ad4c0463ccc593b05eac33a0a6a55921fcf642dabd799327505424 body sha256:35af139cfeb5dec3602f694ecfe61639f6f32c360aa7ef6c17d0360daa73bb36. Built by `make pi-bundle`; do not edit.
+// @gruntas/pi carried extension: sources sha256:5b6dab5a1b2a64136bd8bdcb02400590a05c1e804bdb7aeb44eefb71f50bbc08 body sha256:bbed7e83b1cf97b0423c0f15724f960d116b006996a51e2f66333591ccd48cb6. Built by `make pi-bundle`; do not edit.
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
@@ -26066,7 +26066,6 @@ function takeEnv(env) {
   if (socket === void 0 && nonce === void 0) return void 0;
   return { socket, nonce };
 }
-var REMEMBERED = 256;
 var Gate = class {
   line;
   gone = false;
@@ -26074,7 +26073,7 @@ var Gate = class {
   next = 0;
   buffered = "";
   waiting = /* @__PURE__ */ new Map();
-  judged = /* @__PURE__ */ new Map();
+  judged = /* @__PURE__ */ new WeakMap();
   /** A gate on `line`, proving itself with `nonce`; no line or nonce is a gate that refuses every call. */
   nonce;
   constructor(line2, nonce) {
@@ -26082,9 +26081,13 @@ var Gate = class {
     this.nonce = nonce;
     if (!line2 || !nonce) this.lost();
   }
-  /** Sends the proof, once: call it once the gate's handler is registered. */
+  /**
+   * Sends the proof: call it once the gate's handler is registered, in
+   * every runtime pi loads (the engine holds a replaced runtime's turns
+   * until it comes again).
+   */
   prove() {
-    if (this.proved || this.gone || !this.line) return;
+    if (this.gone || !this.line) return;
     this.proved = true;
     this.send(JSON.stringify({ type: "loaded", nonce: this.nonce }) + "\n");
   }
@@ -26145,11 +26148,11 @@ var Gate = class {
     } catch {
       return Promise.resolve(NOT_PLAIN);
     }
-    const again = call ? this.judged.get(line2) : void 0;
+    const key = typeof input === "object" && input !== null ? input : void 0;
+    const again = key && this.judged.get(key);
     if (again) return again;
     const verdict = this.ask(line2, signal);
-    if (call) this.judged.set(line2, verdict);
-    if (this.judged.size > REMEMBERED) this.judged.delete(this.judged.keys().next().value);
+    if (key) this.judged.set(key, verdict);
     return verdict;
   }
   async ask(call, signal) {
@@ -26213,6 +26216,10 @@ function gated(env, global = globalThis, open2 = connect) {
 }
 function installGate(on, gate) {
   on("tool_call", async (e, ctx) => {
+    for (const k of ["toolName", "input"]) {
+      const d = e && Object.getOwnPropertyDescriptor(e, k);
+      if (!d || !("value" in d)) return { block: true, reason: NOT_PLAIN };
+    }
     let signal;
     try {
       signal = ctx?.signal;

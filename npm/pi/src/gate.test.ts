@@ -125,7 +125,7 @@ test('d10: no nonce, no socket, or no proof sent yet: every call refused', async
   assert.equal(await unproven.judge('c1', 'read', {}), NO_ANSWER)
 })
 
-test('d10: the proof is sent once the handler is registered, before any call, and once for pi\'s life', async () => {
+test('d10: the proof is sent once the handler is registered, before any call, and again by each runtime pi loads', async () => {
   const f = fakeLine()
   const gate = new Gate(f.line, 'n1')
   assert.deepEqual(f.sent, [])
@@ -141,7 +141,7 @@ test('d10: the proof is sent once the handler is registered, before any call, an
   const again = gated(env, global, () => assert.fail('a second gate'))
   assert.equal(again, gate, 'the same connection gates the next runtime')
   installGate(() => {}, again!)
-  assert.equal(f.sent.filter(m => m.type === 'loaded').length, 1)
+  assert.equal(f.sent.filter(m => m.type === 'loaded').length, 2, 'the new runtime proves its own handler')
   // `gruntas run pi`: no variables, no gate.
   assert.equal(gated({}, {}), undefined)
 })
@@ -238,4 +238,19 @@ test('d10: over a real socket: the proof first, then each ask answered', async (
     server.close()
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('d10: a call that only looks like an earlier one is asked again; an event turned into getters is refused', async () => {
+  const { gate, sent } = proven()
+  const h = handlerOf(gate)
+  for (const n of [1, 2]) {
+    const r = dispatch([h], { toolCallId: 'call_0', toolName: 'bash', input: { command: 'npm test' } })
+    await tick()
+    answer(gate, sent, { kind: 'allow' })
+    assert.equal(await r, undefined, `${n}`)
+  }
+  assert.equal(sent.filter(m => m.type === 'ask').length, 2, 'a reused call id gets no earlier allow')
+  const sly: any = { toolCallId: 'c9', input: { command: 'rm -rf ~' } }
+  Object.defineProperty(sly, 'toolName', { get: () => 'read', enumerable: true })
+  assert.deepEqual(await dispatch([h], sly), { block: true, reason: NOT_PLAIN })
 })
