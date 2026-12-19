@@ -142,7 +142,7 @@ pub(crate) fn namer(env: &dyn Fn(&str) -> String) -> Result<Box<dyn Namer>, Erro
     if env("GRUNTAS_TEST_DIRECTION") == "fake" {
         return Ok(Box::new(testing::Names));
     }
-    let daemon = Daemon::of(env)?;
+    let daemon = Daemon::of(env).map_err(|_| namer_dark())?;
     match daemon.call(gruntas_client::direction::LocalCall::Held, None) {
         Ok(gruntas_client::direction::LocalReply::Held { held }) => {
             let held: std::sync::Arc<dyn gruntas_client::direction::HeldSessions> = std::sync::Arc::new(Seen(held));
