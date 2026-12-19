@@ -1366,6 +1366,86 @@ fn thirty_sentences_route_with_0_wrong_acts() {
             }),
             Want::Act(start("shop", "Fix the cart badge")),
         ),
+        // Round 5: a leading end or dash keeps the rest as evidence, and
+        // where it and the focus disagree, asks.
+        (
+            "continue to fix the login test",
+            Terminal,
+            Some(3),
+            Box::new(none),
+            Want::Asks(AskKind::Session),
+        ),
+        (
+            "ask about the health check",
+            Terminal,
+            Some(1),
+            Box::new(none),
+            Want::Asks(AskKind::Session),
+        ),
+        (
+            "continue to fix the login test",
+            Terminal,
+            Some(1),
+            Box::new(none),
+            Want::Act(cont(1, Act::Message)),
+        ),
+        (
+            "continue to fix the login test",
+            Terminal,
+            None,
+            Box::new(none),
+            Want::Act(cont(1, Act::Message)),
+        ),
+        (
+            "ask if the login test passes",
+            Terminal,
+            Some(3),
+            Box::new(none),
+            Want::Asks(AskKind::Session),
+        ),
+        (
+            "continue - fix the login test",
+            Terminal,
+            Some(3),
+            Box::new(none),
+            Want::Asks(AskKind::Session),
+        ),
+        (
+            "continue to add tests",
+            Terminal,
+            Some(3),
+            Box::new(none),
+            Want::Act(cont(3, Act::Message)),
+        ),
+        // A list asks; filler alone is the focus; an id before a comma.
+        (
+            "stop login, checkout and webhooks",
+            Chat,
+            None,
+            Box::new(none),
+            Want::Asks(AskKind::Session),
+        ),
+        (
+            "tell pairing, login and checkout to rebase",
+            Chat,
+            None,
+            Box::new(none),
+            Want::Asks(AskKind::Session),
+        ),
+        (
+            "continue now",
+            Terminal,
+            Some(1),
+            Box::new(none),
+            Want::Act(cont(1, Act::Message)),
+        ),
+        (
+            "stop 0190f3c2-0000-7000-8000-000000000004, now",
+            Terminal,
+            None,
+            Box::new(none),
+            Want::Act(cont(4, Act::Stop)),
+        ),
         // Commands and undo.
         (
             "",
@@ -1438,7 +1518,8 @@ fn thirty_sentences_route_with_0_wrong_acts() {
     assert!(wrong.is_empty(), "wrong acts:\n{}", wrong.join("\n"));
 }
 
-// ---- The sweep: instruction words never pick a session ----
+// ---- The sweep: names route by D7, and instruction words pick a session
+// only as D7 lets them ----
 
 /// What a sweep name names, by D7.
 #[derive(Clone, Copy)]
@@ -1456,8 +1537,14 @@ enum Names {
     One(u32),
 }
 
+/// Every verb, name and ending, with and without a focus. Instruction words
+/// pick a session in two ways only, both D7's: "the one" reads on past
+/// ` about ` / ` with ` / ` that ` to its own words (the module docs), so
+/// "tell the one that fix the login test" names the login test's session;
+/// and a leading end or dash (`{verb} to {instruction}`) leaves no name,
+/// so the instruction's words are the evidence, weighed against the focus.
 #[test]
-fn the_sweep_instruction_words_never_pick_a_session() {
+fn the_sweep_names_route_by_d7() {
     let verbs = [
         ("stop", Act::Stop),
         ("tell", Act::Message),
@@ -1527,6 +1614,40 @@ fn the_sweep_instruction_words_never_pick_a_session() {
                                     "{entrance:?} focus {focused:?} {sentence:?}: want {want:?}, got {got:?}"
                                 ));
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // A leading end or dash: no name, the instruction is the evidence.
+    // Without a focus, or with the focus it fits, it acts there; with
+    // another focus, rule 2 and the focus disagree, and it asks.
+    let leads = [" to ", " about ", " if ", " whether ", " - "];
+    for entrance in [Entrance::Terminal, Entrance::Chat] {
+        for focused in [None, Some(1), Some(3)] {
+            for (verb, act) in verbs {
+                for (instruction, instructed) in instructions {
+                    for lead in leads {
+                        let sentence = format!("{verb}{lead}{instruction}");
+                        let want = match focused {
+                            Some(n) if n != instructed => Want::Asks(AskKind::Session),
+                            _ => Want::Act(cont(instructed, act)),
+                        };
+                        let (r, _) = router();
+                        if let Some(n) = focused {
+                            focus(&r, n, entrance, None);
+                        }
+                        let got = match r.route(&req(&sentence, entrance)) {
+                            Routed::Ask(a) => Want::Asks(a.kind),
+                            Routed::Unplaced => Want::Unplaced,
+                            routed => Want::Act(routed),
+                        };
+                        cases += 1;
+                        if got != want {
+                            wrong.push(format!(
+                                "{entrance:?} focus {focused:?} {sentence:?}: want {want:?}, got {got:?}"
+                            ));
                         }
                     }
                 }

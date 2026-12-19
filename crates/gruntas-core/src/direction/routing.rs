@@ -22,12 +22,18 @@
 //!    the first `that`, `about` or `with` once it says something (a
 //!    content word, a session word, a bare pronoun): "ask the agent about
 //!    …" names "the agent", but "the one about the login test" reads on.
-//!    With no name yet, `to`, `whether`, `if` and `about` open the
-//!    instruction ("continue to fix …"): the name is empty. Instruction
-//!    words never name a session. One fit acts; two or more ask a
+//!    A comma in a list ("stop login, checkout and webhooks") ends no
+//!    name, and the list asks. Instruction words never name a session,
+//!    save one way: with no name yet, `to`, `whether`, `if`, `about` or a
+//!    dash open the instruction ("continue to fix the login test"), and
+//!    its words are the evidence. Without a focus they name a session as
+//!    a name would; with one, the focus takes it unless they fit another
+//!    session better (wholly, or by two words or more, and by more than
+//!    they fit the focus): then rule 2 and the focus disagree, and it asks
+//!    a pick-one of the focus and those. One fit acts; two or more ask a
 //!    pick-one; words with no content ("stop the agent", "the one") ask;
-//!    a bare pronoun or nothing ("stop it", "this one") is the focus, and
-//!    asks without one. Words that fit none: a stop asks which; another verb goes
+//!    a bare pronoun or nothing ("stop it", "this one", "continue now") is
+//!    the focus, and asks without one. Words that fit none: a stop asks which; another verb goes
 //!    on to rule 3 when the sentence names a project ("ask codex to … in
 //!    gruntas"), else asks. `stop everything` / `stop all` stops all.
 //!    **Words that single out no session always ask**, even with one
@@ -93,9 +99,10 @@ const NAME_ENDS: [&str; 3] = ["to", "whether", "if"];
 /// on: "the one about the login test" reads on to its content words.
 const SOFT_NAME_ENDS: [&str; 3] = ["that", "about", "with"];
 
-/// With no name yet, these open the instruction, and the name is empty
-/// (the focus): "continue to fix the login test", "ask if it passed",
-/// "ask about the health check".
+/// With no name yet, these (and a dash) open the instruction, and the
+/// name is empty: "continue to fix the login test", "ask if it passed",
+/// "ask about the health check". The rest's words are then the evidence
+/// (`Routing::by_lead`).
 const LEADING_ENDS: [&str; 4] = ["to", "whether", "if", "about"];
 
 /// A bare pronoun's words, alone or as "this one" / "that one".
@@ -239,7 +246,8 @@ impl Routing {
                 undo: Undo::Message { .. },
                 ..
             }) => {
-                let named = verb_phrase(&req.sentence).and_then(|(_, phrase)| {
+                let named = verb_phrase(&req.sentence).and_then(|vp| {
+                    let phrase = vp.lead.unwrap_or(vp.name);
                     match self.matching(&phrase, &cx.pool) {
                         Match::Some(m) => Some(m),
                         _ => None,
@@ -264,16 +272,24 @@ impl Routing {
         }
 
         // Rule 2: a verb with a session's title words.
-        if let Some((verb, phrase)) = verb_phrase(&req.sentence) {
+        if let Some(vp) = verb_phrase(&req.sentence) {
+            let verb = vp.verb.as_str();
             let act = if verb == "stop" {
                 Act::Stop
             } else {
                 Act::Message
             };
-            if verb == "stop" && names_all(&phrase) {
+            if verb == "stop" && names_all(&vp.name) {
                 return Routed::Route(Route::StopAll);
             }
-            if let Some(routed) = self.by_words(req, &cx, &phrase, act) {
+            if vp.list {
+                return self.ask(req, cx.pool.clone(), act);
+            }
+            let routed = match &vp.lead {
+                Some(rest) => self.by_lead(req, &cx, rest, act),
+                None => self.by_words(req, &cx, &vp.name, act),
+            };
+            if let Some(routed) = routed {
                 return routed;
             }
             if verb == "stop"
@@ -454,6 +470,49 @@ impl Routing {
         })
     }
 
+    /// Rule 2 when a leading end or a dash emptied the name ("continue to
+    /// fix the login test"): the `rest` of the sentence is evidence. With
+    /// no focus, it names a session as a name would, and `None` when its
+    /// words fit none. With a focus, the focus takes it unless the words
+    /// point at another session: one they fit wholly (rule 2), or one that
+    /// shares two or more of them, and in either case more of them than
+    /// the focus does. Then rule 2 and the focus disagree, and it asks:
+    /// the focus and those sessions.
+    fn by_lead(&self, req: &Request, cx: &Cx, rest: &str, act: Act) -> Option<Routed> {
+        if req.answer(AskKind::Session).is_some() || req.not.is_some() {
+            return Some(self.ask(req, cx.pool.clone(), act));
+        }
+        let Some(f) = self.focused(req, cx) else {
+            return match self.matching(rest, &cx.pool) {
+                Match::Some(m) => Some(self.pick(req, m, act)),
+                Match::None => None,
+                Match::Vague | Match::Pronoun => Some(self.ask(req, cx.pool.clone(), act)),
+            };
+        };
+        let want = content_words(rest);
+        let score = |h: &HeldSession| {
+            let v = vocabulary(h);
+            want.iter().filter(|w| v.contains(w)).count()
+        };
+        let mine = score(&f);
+        let others: Vec<HeldSession> = cx
+            .pool
+            .iter()
+            .filter(|h| h.session != f.session)
+            .filter(|h| {
+                let s = score(h);
+                s > mine && (s == want.len() || s >= 2)
+            })
+            .cloned()
+            .collect();
+        if others.is_empty() {
+            return Some(continued(&f.session, act));
+        }
+        let mut among = vec![f];
+        among.extend(others);
+        Some(Routed::Ask(self.pick_one(&among, "Which one?")))
+    }
+
     /// One of `matches`, the sessions the person's words named: the one,
     /// or the one a `session` answer names among them now; else a
     /// pick-one. An undo always asks.
@@ -537,7 +596,11 @@ impl Routing {
             // Only nothing or a bare pronoun is the focus: "the agent" and
             // "the one" describe no session, and ask.
             let session_word = t.split(|c: char| !in_word(c)).any(is_session_word);
-            let nothing = t.split_whitespace().all(|w| norm(w).is_empty());
+            // Filler alone ("now", "please") is nothing too.
+            let nothing = t.split_whitespace().all(|w| {
+                let w = norm(w);
+                w.is_empty() || FILLER.contains(&w.as_str())
+            });
             return if !session_word && (nothing || bare_pronoun(t)) {
                 Match::Pronoun
             } else {
@@ -718,8 +781,22 @@ fn norm(token: &str) -> String {
         .to_lowercase()
 }
 
+/// Rule 2's reading of a sentence: its verb and the session name after it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct VerbPhrase {
+    verb: String,
+    name: String,
+    /// When a leading `to` / `whether` / `if` / `about` or a dash emptied
+    /// the name: the rest of the sentence, whose words are still evidence
+    /// of the session meant ("continue to fix the login test").
+    lead: Option<String>,
+    /// The name is a list ("stop login, checkout and webhooks"): it singles
+    /// out no session, and asks.
+    list: bool,
+}
+
 /// Rule 2: the verb a sentence opens with, and the session name after it.
-fn verb_phrase(sentence: &str) -> Option<(String, String)> {
+fn verb_phrase(sentence: &str) -> Option<VerbPhrase> {
     let tokens: Vec<&str> = sentence.split_whitespace().collect();
     let at = tokens
         .iter()
@@ -729,18 +806,21 @@ fn verb_phrase(sentence: &str) -> Option<(String, String)> {
         return None;
     }
     let mut name: Vec<&str> = Vec::new();
-    for t in &tokens[at + 1..] {
+    let mut lead = None;
+    let mut list = false;
+    let rest = &tokens[at + 1..];
+    for (i, t) in rest.iter().enumerate() {
         let word = norm(t);
-        // A dash on its own ends any name: "tell it - add a health check".
-        if is_dash(t) {
+        // A dash on its own, or with no name yet a LEADING_ENDS word, opens
+        // the instruction ("continue to fix the login test", "ask about
+        // …"): the name is empty, and the rest is evidence.
+        if name.is_empty() && (is_dash(t) || LEADING_ENDS.contains(&word.as_str())) {
+            lead = Some(rest[i + 1..].join(" "));
             break;
         }
-        // A NAME_ENDS word ends any name, and with no name yet it is the
-        // instruction's ("continue to fix the login test", "ask about …"):
-        // the name is empty.
-        if NAME_ENDS.contains(&word.as_str()) && !name.is_empty()
-            || LEADING_ENDS.contains(&word.as_str()) && name.is_empty()
-        {
+        // A dash on its own ends any name: "tell it - add a health check".
+        // So does a NAME_ENDS word.
+        if is_dash(t) || NAME_ENDS.contains(&word.as_str()) {
             break;
         }
         // A SOFT_NAME_ENDS word ends a name that already says something:
@@ -757,12 +837,39 @@ fn verb_phrase(sentence: &str) -> Option<(String, String)> {
             }
         }
         name.push(t);
-        // A `,` `:` or `;` ends any name: "tell the agent: …", "tell it, …".
+        // A `,` `:` or `;` ends any name: "tell the agent: …", "tell it, …",
+        // save a list's comma ("stop login, checkout and webhooks"): that
+        // name reads on, and asks.
         if t.ends_with([',', ':', ';']) {
+            if t.ends_with(',') && lists_on(&rest[i + 1..]) {
+                list = true;
+                continue;
+            }
             break;
         }
     }
-    Some((verb, name.join(" ")))
+    Some(VerbPhrase {
+        verb,
+        name: name.join(" "),
+        lead,
+        list,
+    })
+}
+
+/// Whether the words after a name's comma go on with a list: `and` / `or`
+/// next, or one word then `and` / `or` or another comma ("login, checkout
+/// and webhooks", "pairing, login, checkout").
+fn lists_on(after: &[&str]) -> bool {
+    let joins = |t: &str| matches!(norm(t).as_str(), "and" | "or");
+    match after {
+        [next, ..] if joins(next) => true,
+        [item, then, ..] => {
+            !content_words(item).is_empty()
+                && (joins(then) || (item.ends_with(',') && content_words(then).len() == 1))
+        }
+        [item] => item.ends_with(','),
+        [] => false,
+    }
 }
 
 /// Whether `token` is a dash on its own: `-`, `--`, `–`, `—`.
@@ -937,7 +1044,35 @@ mod tests {
 
     #[test]
     fn rule_2_reads_the_verb_and_the_name_after_it() {
-        let vp = verb_phrase;
+        let vp = |s: &str| verb_phrase(s).map(|v| (v.verb, v.name));
+        let lead = |s: &str| verb_phrase(s).and_then(|v| v.lead);
+        let list = |s: &str| verb_phrase(s).is_some_and(|v| v.list);
+        // A leading end or dash empties the name and keeps the rest.
+        assert_eq!(
+            lead("continue to fix the login test").as_deref(),
+            Some("fix the login test")
+        );
+        assert_eq!(
+            lead("continue - fix the login test").as_deref(),
+            Some("fix the login test")
+        );
+        assert_eq!(
+            lead("ask whether the login test passes").as_deref(),
+            Some("the login test passes")
+        );
+        assert_eq!(lead("tell it to rebase"), None);
+        assert_eq!(lead("tell the agent - rebase"), None);
+        // A list's comma ends no name.
+        assert!(list("stop login, checkout and webhooks"));
+        assert!(list("tell pairing, login and checkout to rebase"));
+        assert!(list("stop login, checkout, webhooks"));
+        assert!(!list("tell it, add a health check"));
+        assert!(!list("tell it, add tests and docs"));
+        assert!(!list("stop 0190f3c2-0000-7000-8000-000000000004, now"));
+        assert_eq!(
+            vp("stop login, checkout and webhooks"),
+            Some(("stop".into(), "login, checkout and webhooks".into()))
+        );
         assert_eq!(
             vp("stop the checkout one"),
             Some(("stop".into(), "the checkout one".into()))
