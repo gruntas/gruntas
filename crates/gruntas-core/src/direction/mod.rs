@@ -734,6 +734,13 @@ pub const ROUTES_CHATS_FLAG: &str = "/key/device/routes";
 /// registry that knows only the assistant's flag is not handed a field it
 /// refuses.
 ///
+/// **What the registry owes back (U12).** A routing machine that is not the
+/// assistant's never acknowledges free text the action left unplaced: it
+/// tells the chat once that the text waits for the assistant and leaves the
+/// update unacknowledged. The registry keeps such an update for the
+/// assistant's machine and hands it there when it returns, within the time
+/// it holds updates; an acknowledged one is placed, or refused, for good.
+///
 /// **What it discloses:** one boolean per device, readable by the registry
 /// (and so by whoever runs it): that this machine routes chats. Nothing of
 /// what it routes. The sealed `presence::Announcement::routes_chats` says

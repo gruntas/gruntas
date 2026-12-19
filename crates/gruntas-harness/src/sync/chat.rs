@@ -389,6 +389,12 @@ pub trait Link: Sync {
     /// acknowledged.
     fn updates(&self) -> Result<Vec<ChatUpdate>, String>;
     /// `update` taken: the registry drops it (and its queued text).
+    ///
+    /// Free text is never acknowledged while it waits for the assistant: a
+    /// machine that is not the assistant's leaves unplaced text with the
+    /// registry, having told the chat once that it waits (D16). The
+    /// registry's half (U12) hands such an update to the assistant's
+    /// machine when it returns, within the time it holds updates.
     fn ack(&self, update: &str) -> Result<(), String>;
     /// One message for the chat: `Later` when it is worth trying again (a
     /// 5xx, the network), `Final` when the registry refused it as malformed.
@@ -475,7 +481,8 @@ pub struct Desk {
     failures: u32,
     said: Option<String>,
     /// Unplaced free text left for the assistant on another machine, the
-    /// chat told it waits (D16): not routed, nor said, again.
+    /// chat told it waits (D16): not routed, nor said, again; kept on disk
+    /// too (`chat_route::WAITING`), and here when that can't be written.
     waiting: std::collections::HashSet<String>,
     /// When a registry last answered that it has no route for routing
     /// chats' flag: asked again no sooner than `ROUTES_AGAIN` after.
@@ -567,7 +574,7 @@ impl Desk {
                 // nothing: never acted on, and dropped.
                 Err(_) => Handled::Done,
                 Ok(chat) => match &chat.act {
-                    Act::Ask { .. } if self.takes == Takes::Items || !(on || routing) || self.waiting.contains(&u.id) => Handled::Later,
+                    Act::Ask { .. } if self.takes == Takes::Items || !(on || routing) || (!on && (self.waiting.contains(&u.id) || super::chat_route::waits(&self.dir, &u.id, now))) => Handled::Later,
                     Act::Ask { text, quoted } => {
                         took |= self.free_text(link, host, &mut taken, &u.id, &chat, text, quoted.as_deref(), on, now);
                         continue;
@@ -579,15 +586,6 @@ impl Desk {
             if handled == Handled::Done {
                 taken.add(&self.dir, &u.id, now);
                 let _ = link.ack(&u.id);
-                took = true;
-            }
-        }
-        // Text kept for the assistant while this machine was not its, run
-        // now that it is (D16).
-        if on {
-            for w in super::chat_route::waited(&self.dir, now) {
-                let asked = chat::ChatAct { message: w.message, act: Act::Ask { text: w.text.clone(), quoted: w.quoted.clone() } };
-                self.answer(link, host, at(now), &w.text, w.quoted.as_deref(), &asked);
                 took = true;
             }
         }
@@ -626,28 +624,17 @@ impl Desk {
             // text is not unplaced: it may have acted.
             Ok(()) => super::chat_route::take(&self.dir, text, chat.message, &|r| host.direct(r), now).unwrap_or(false),
         };
-        // Off the assistant's machine, unplaced text is
-        // acknowledged and kept for the assistant, and the
-        // chat told once that it waits (D16). Kept
-        // nowhere, it stays with the registry.
+        // Off the assistant's machine, unplaced text stays
+        // with the registry, which hands it to the assistant's
+        // machine (`Link::ack`), and the chat is told once
+        // that it waits (D16).
         if unplaced && !on {
-            let w = super::chat_route::Waiting { id: id.to_string(), message: chat.message, text: text.to_string(), quoted: quoted.map(str::to_string), at: now.to_string() };
-            return match super::chat_route::wait(&self.dir, w, now) {
-                Ok(new) => {
-                    if new {
-                        let _ = super::chat_route::waiting(&self.dir, host.assistant_machine().as_deref(), now);
-                    }
-                    let _ = link.ack(id);
-                    true
-                }
-                Err(_) => {
-                    taken.remove(&self.dir, id, now);
-                    if self.waiting.insert(id.to_string()) {
-                        let _ = super::chat_route::waiting(&self.dir, host.assistant_machine().as_deref(), now);
-                    }
-                    false
-                }
-            };
+            taken.remove(&self.dir, id, now);
+            let _ = super::chat_route::wait(&self.dir, id, now);
+            if self.waiting.insert(id.to_string()) {
+                let _ = super::chat_route::waiting(&self.dir, host.assistant_machine().as_deref(), now);
+            }
+            return false;
         }
         let _ = link.ack(id);
         if unplaced {

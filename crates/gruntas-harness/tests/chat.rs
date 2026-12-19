@@ -2463,7 +2463,7 @@ mod u06 {
         let texts: Vec<String> = sent.iter().map(|s| shown(s).1).collect();
         assert_eq!(texts, ["Started in gruntas · Fix the login test", "Waiting for the assistant. studio is asleep, and the assistant runs there"]);
         assert!(bot.acked(&placed), "started from this machine");
-        assert!(bot.acked(&unplaced), "acknowledged, and kept here for the assistant");
+        assert!(!bot.acked(&unplaced), "left with the registry for the assistant's machine");
         assert!(m.asked.lock().unwrap().is_empty(), "no assistant runs off its machine");
         kept.pass(&bot, &m, now());
         assert!(bot.drain().is_empty(), "said once");
@@ -2623,28 +2623,42 @@ mod u06 {
         }
     }
 
-    /// D16: unplaced text off the assistant's machine is acknowledged and
-    /// kept, said once, across a restart too, and run by the assistant
-    /// once this machine is the assistant's; never dropped.
+    /// D16: unplaced text off the assistant's machine is left with the
+    /// registry, said once, across a restart too, and reaches the assistant
+    /// when its machine returns (the registry's half, U12, stood in for by
+    /// one fake Bot API both machines read); never acknowledged unanswered.
     #[test]
-    fn u06_unplaced_text_is_acked_and_kept_for_the_assistant() {
-        let (bot, m, d) = (Bot::default(), Machine::new(false, vec![]), dir("kept"));
+    fn u06_unplaced_text_off_the_assistants_machine_reaches_it_when_it_returns() {
+        let (bot, b, on_b) = (Bot::default(), Machine::new(false, vec![]), dir("waits-b"));
         let t = bot.text(1, 11, "what's on today unplaced");
-        desk(&d).pass(&bot, &m, now());
-        assert!(bot.acked(&t));
+        desk(&on_b).pass(&bot, &b, now());
+        assert!(!bot.acked(&t), "left with the registry");
         assert_eq!(bot.drain().iter().map(|s| shown(s).1).collect::<Vec<_>>(), ["Waiting for the assistant. studio is asleep, and the assistant runs there"]);
-        // The registry hands it again after a restart: said no more.
-        bot.acked.lock().unwrap().clear();
-        desk(&d).pass(&bot, &m, now());
+        // A restart: neither said nor routed again.
+        desk(&on_b).pass(&bot, &b, now());
         assert!(bot.drain().is_empty());
-        assert!(m.asked.lock().unwrap().is_empty());
-        // This machine is the assistant's now: the kept text is run, once.
-        let a = Machine::new(true, vec![]);
-        desk(&d).pass(&bot, &a, now());
+        assert_eq!(b.requests().len(), 1);
+        assert!(b.asked.lock().unwrap().is_empty() && !bot.acked(&t));
+        // The assistant's machine returns: the registry hands it the text,
+        // which the action leaves unplaced and the assistant answers, once.
+        let (a, on_a) = (Machine::new(true, vec![]), dir("waits-a"));
+        desk(&on_a).pass(&bot, &a, now());
         let asked = a.asked.lock().unwrap().clone();
         assert!(asked.len() == 1 && asked[0].ends_with("what's on today unplaced"), "{asked:?}");
-        desk(&d).pass(&bot, &a, now());
+        assert!(bot.acked(&t));
+        assert!(bot.drain().iter().any(|s| matches!(s, ChatSend::Message { text, .. } if text == "you're welcome")));
+        desk(&on_a).pass(&bot, &a, now());
+        desk(&on_b).pass(&bot, &b, now());
         assert_eq!(a.asked.lock().unwrap().len(), 1, "run once");
+        assert!(bot.drain().is_empty());
+        // B itself becoming the assistant's answers what it left, too.
+        let (bot, b, on_b) = (Bot::default(), Machine::new(false, vec![]), dir("waits-b-on"));
+        let t = bot.text(1, 11, "what's on today unplaced");
+        desk(&on_b).pass(&bot, &b, now());
+        let now_on = Machine::new(true, vec![]);
+        desk(&on_b).pass(&bot, &now_on, now());
+        assert_eq!(now_on.asked.lock().unwrap().len(), 1);
+        assert!(bot.acked(&t));
     }
 
     /// A tap is taken only where the line shows it: a Stop on a Sent to
