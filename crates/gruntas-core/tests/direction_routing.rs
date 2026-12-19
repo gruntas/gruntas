@@ -1,6 +1,6 @@
 //! U02: D5's routing rules and D7's naming, as pure functions over a
 //! fixture board: a test for each rule and their order, the focus's 15
-//! minutes per entrance, naming, and a table of 30 sentences with 0 wrong
+//! minutes per entrance, naming, and a table of 30+ sentences with 0 wrong
 //! acts.
 
 use gruntas_core::direction::fake::{self, FakeHeld};
@@ -721,6 +721,81 @@ fn tell_it_to_goes_to_the_focus_and_without_one_asks() {
     );
 }
 
+#[test]
+fn a_reply_to_stopped_work_still_reads_rule_2_and_the_chat_check() {
+    let (r, _) = router();
+    focus(&r, 3, Entrance::Chat, None);
+    let stopped = |s: &str| {
+        with(s, Entrance::Chat, |q| {
+            q.reply_to = Some(ReplyTo::Session { session: id(8) })
+        })
+    };
+    let Routed::Ask(a) = r.route(&stopped("stop the checkout one")) else {
+        panic!("asks")
+    };
+    assert_eq!(a.kind, AskKind::Session);
+    assert_eq!(
+        a.choices.iter().map(|c| c.id.clone()).collect::<Vec<_>>(),
+        [id(5), id(4)],
+        "rule 2's checkout pick-one, not Where?"
+    );
+    assert_eq!(
+        r.route(&stopped("tell the pairing task to wait")),
+        cont(6, Act::Message)
+    );
+    assert_eq!(r.route(&stopped("thanks")), Routed::Unplaced);
+    // A pronoun is not the focus: the reply meant the stopped one.
+    assert_eq!(asks(&r.route(&stopped("stop it"))), Some(AskKind::Session));
+}
+
+#[test]
+fn the_one_about_its_words_reads_on_past_about() {
+    // Each on a fresh board whose terminal focus is "Add a health check".
+    let route = |s: &str| {
+        let (r, _) = router();
+        focus(&r, 3, Entrance::Terminal, None);
+        r.route(&req(s, Entrance::Terminal))
+    };
+    assert_eq!(
+        route("stop the one about the login test"),
+        cont(1, Act::Stop),
+        "the login test's, never the focus"
+    );
+    assert_eq!(
+        route("stop the one with the flaky test"),
+        cont(1, Act::Stop)
+    );
+    assert_eq!(
+        asks(&route("stop the one that keeps failing")),
+        Some(AskKind::Session)
+    );
+    assert_eq!(
+        asks(&route("tell the one with the login bug to rebase")),
+        Some(AskKind::Session),
+        "no title has a bug: asks, never the focus"
+    );
+    // A bare pronoun still ends at `to`: the focus.
+    assert_eq!(route("tell it to rebase"), cont(3, Act::Message));
+    // "them" is no one session: it asks.
+    assert_eq!(asks(&route("tell them to wait")), Some(AskKind::Session));
+}
+
+#[test]
+fn a_session_answer_beats_a_focus_set_since() {
+    let (r, _) = router();
+    focus(&r, 3, Entrance::Terminal, None);
+    assert_eq!(
+        r.route(&with("", Entrance::Terminal, |q| {
+            q.intent = Some(Intent::Stop);
+            q.answers = vec![Answer {
+                kind: AskKind::Session,
+                choice: id(13),
+            }];
+        })),
+        cont(13, Act::Stop)
+    );
+}
+
 /// A router over one session: a new user's board.
 fn one_session_router() -> Routing {
     let only = board().into_iter().find(|h| h.session == id(3)).unwrap();
@@ -1179,6 +1254,42 @@ fn thirty_sentences_route_with_0_wrong_acts() {
             Some(3),
             Box::new(|q| q.remote = true),
             Want::Asks(AskKind::Project),
+        ),
+        // "The one about …" reads on; a reply to stopped work reads rule 2.
+        (
+            "stop the one about the login test",
+            Terminal,
+            Some(3),
+            Box::new(none),
+            Want::Act(cont(1, Act::Stop)),
+        ),
+        (
+            "stop the one that keeps failing",
+            Terminal,
+            Some(3),
+            Box::new(none),
+            Want::Asks(AskKind::Session),
+        ),
+        (
+            "stop the checkout one",
+            Chat,
+            Some(3),
+            Box::new(|q| q.reply_to = Some(ReplyTo::Session { session: id(8) })),
+            Want::Asks(AskKind::Session),
+        ),
+        (
+            "thanks",
+            Chat,
+            Some(3),
+            Box::new(|q| q.reply_to = Some(ReplyTo::Session { session: id(8) })),
+            Want::Unplaced,
+        ),
+        (
+            "thanks, it's fine on shop now",
+            Chat,
+            None,
+            Box::new(|q| q.origin = tg(9)),
+            Want::Unplaced,
         ),
         // Commands and undo.
         (

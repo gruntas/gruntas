@@ -12,12 +12,15 @@
 //!    always new work (rules 3, 5 and 7 pick its project; never the focus,
 //!    never rule 6).
 //! 1. A **reply** to a session still held goes to it. A reply to one no
-//!    longer held asks `Where?`: never the focus, nor any other rule.
+//!    longer held is read as no reply: rule 2 and the chat check still
+//!    run, but nothing reads the focus for it, and where it would be new
+//!    work it asks `Where?` (rules 3 to 5 skipped) until answered.
 //! 2. A **verb with a session's title words** (stop, message, tell, ask,
 //!    continue): "stop the checkout one", "tell the pairing task to …".
 //!    The name runs from after the verb to the first `to`, `that`,
-//!    `whether`, `if`, `about` or `with` ("tell it to …" too), or a `,`
-//!    `:` `;`. One fit acts; two or more ask a pick-one; only session
+//!    `whether`, `if`, `about` or `with` once it holds a content word or
+//!    is a bare pronoun ("tell it to …"; "the one about the login test"
+//!    reads on), or a `,` `:` `;`. One fit acts; two or more ask a pick-one; only session
 //!    words ("stop the agent") ask; a pronoun or nothing ("stop it") is
 //!    the focus. Words that fit none: a stop asks which; another verb goes
 //!    on to rule 3 when the sentence names a project ("ask codex to … in
@@ -28,7 +31,8 @@
 //!    From a chat, a sentence that is no request for work (thanks, a
 //!    greeting, a question: "what's on today?") is [`Routed::Unplaced`]
 //!    here, before any rule could start or message something with it. With
-//!    a project named, only a question is.
+//!    a project named, a question, thanks or praise still is; only `yes`,
+//!    `no`, `sure`, `yep` and `nope` open work then.
 //! 3. A **named project** (`Request::project`, a `project` answer, or
 //!    `in`/`on`/`for` *name* or *name* `repo` in the sentence) picks it,
 //!    and beats the focus. Two named ask `Where?` between them.
@@ -78,6 +82,9 @@ pub const VERBS: [&str; 5] = ["stop", "message", "tell", "ask", "continue"];
 /// Where rule 2's session name ends.
 const NAME_ENDS: [&str; 6] = ["to", "that", "whether", "if", "about", "with"];
 
+/// A bare pronoun: a name that ends at a NAME_ENDS word on its own.
+const PRONOUNS: [&str; 4] = ["it", "this", "that", "them"];
+
 /// What a sentence may open with before its verb.
 const OPENERS: [&str; 13] = [
     "please", "pls", "can", "could", "would", "will", "you", "hey", "hi", "hello", "ok", "okay",
@@ -91,6 +98,10 @@ const NOT_WORK: [&str; 19] = [
     "thanks", "thank", "thx", "ty", "cheers", "cool", "great", "nice", "perfect", "awesome",
     "good", "gm", "lol", "yes", "no", "yep", "nope", "sure", "bye",
 ];
+
+/// The [`NOT_WORK`] words that open work when a project is named: "no,
+/// use cents in shop".
+const ANSWERS: [&str; 5] = ["yes", "no", "sure", "yep", "nope"];
 
 /// Words that open a question: the assistant's, even with a project named.
 const QUESTIONS: [&str; 16] = [
@@ -175,10 +186,15 @@ impl Routing {
                 .map(|h| h.project.clone()),
             _ => None,
         };
+        // A reply to a session no longer held (stopped, gone): it names
+        // no work, and the focus is not what it meant.
+        let stale = matches!(&req.reply_to, Some(ReplyTo::Session { session })
+            if !pool.iter().any(|h| &h.session == session));
         let cx = Cx {
             pool,
             wrong,
             projects: self.projects(&all),
+            stale,
         };
 
         match &req.intent {
@@ -218,17 +234,13 @@ impl Routing {
             _ => {}
         }
 
-        // Rule 1: a reply. To work no longer held (stopped, gone), it is
-        // never the focus's nor another rule's guess: Where?, and with the
-        // answer, rules 3 and 6 in that project.
-        if let Some(ReplyTo::Session { session }) = &req.reply_to {
-            if let Some(h) = cx.pool.iter().find(|h| &h.session == session) {
-                return continued(&h.session, Act::Message);
-            }
-            return match req.answer(AskKind::Project) {
-                Some(_) => self.new_work(req, &cx, true),
-                None => self.where_(&cx, cx.projects.clone(), None),
-            };
+        // Rule 1: a reply. To work no longer held (stopped, gone), the
+        // rules go on without it (`Cx::stale`): no focus, and new work asks
+        // Where?.
+        if let Some(ReplyTo::Session { session }) = &req.reply_to
+            && let Some(h) = cx.pool.iter().find(|h| &h.session == session)
+        {
+            return continued(&h.session, Act::Message);
         }
 
         // Rule 2: a verb with a session's title words.
@@ -288,6 +300,11 @@ impl Routing {
         }
         if undo {
             return self.where_(cx, cx.projects.clone(), cx.wrong.as_deref());
+        }
+        // A reply to stopped work: never the focus's, nor rule 3's or 5's
+        // guess; Where?, and with the answer, rules 3 and 6 there.
+        if cx.stale {
+            return self.where_(cx, cx.projects.clone(), None);
         }
         let named = named_projects(&req.sentence, &cx.projects);
         let focus = if routed { self.focused(req, cx) } else { None };
@@ -406,6 +423,10 @@ impl Routing {
     fn by_words(&self, req: &Request, cx: &Cx, phrase: &str, act: Act) -> Option<Routed> {
         Some(match self.matching(phrase, &cx.pool) {
             Match::Some(m) => self.pick(req, m, act),
+            // A `session` answer beats a focus set since it was asked.
+            Match::Pronoun if req.answer(AskKind::Session).is_some() => {
+                self.ask(req, cx.pool.clone(), act)
+            }
             Match::Pronoun => match self.focused(req, cx) {
                 Some(f) if req.not.is_none() => continued(&f.session, act),
                 _ => self.ask(req, cx.pool.clone(), act),
@@ -516,9 +537,9 @@ impl Routing {
     /// The focus of `req`'s entrance and origin, while it lasts and its
     /// session is held, not failed and not excluded. Another machine's
     /// request has none here: it never reads this machine's focus, as it
-    /// never writes it.
+    /// never writes it. Nor has a reply to stopped work.
     fn focused(&self, req: &Request, cx: &Cx) -> Option<HeldSession> {
-        if req.remote {
+        if req.remote || cx.stale {
             return None;
         }
         let (session, at) = self.focus.lock().unwrap().get(&focus_key(req)).cloned()?;
@@ -572,6 +593,8 @@ struct Cx {
     /// After `[Wrong place]`: the project that held the undone start.
     wrong: Option<String>,
     projects: Vec<String>,
+    /// The request replies to a session no longer held.
+    stale: bool,
 }
 
 enum Match {
@@ -684,12 +707,14 @@ fn verb_phrase(sentence: &str) -> Option<(String, String)> {
     }
     let mut name: Vec<&str> = Vec::new();
     for t in &tokens[at + 1..] {
-        // "tell it to …" ends at `to` too: any name so far, a pronoun
-        // included, ends at a NAME_ENDS word.
-        if !name.is_empty() && NAME_ENDS.contains(&norm(t).as_str()) {
+        // A name with a content word, or a bare pronoun ("tell it to …"),
+        // ends at a NAME_ENDS word; "the one about the login test" reads
+        // on to its content words.
+        let named_something = !content_words(&name.join(" ")).is_empty();
+        let pronoun = matches!(name.as_slice(), [w] if PRONOUNS.contains(&norm(w).as_str()));
+        if (named_something || pronoun) && NAME_ENDS.contains(&norm(t).as_str()) {
             break;
         }
-        let named_something = !content_words(&name.join(" ")).is_empty();
         name.push(t);
         if named_something && t.ends_with([',', ':', ';']) {
             break;
@@ -708,8 +733,9 @@ fn names_all(phrase: &str) -> bool {
 }
 
 /// Whether a chat's sentence asks for work: not thanks, a greeting alone,
-/// or a question. With a project `named`, only a question is not work
-/// ("no, use cents in shop" is rule 3's; "what's failing in shop?" the
+/// or a question. With a project `named`, only [`ANSWERS`] open work
+/// among the acknowledgements ("no, use cents in shop" is rule 3's;
+/// "thanks, it's fine on shop now" and "what's failing in shop?" the
 /// assistant's).
 fn is_work(sentence: &str, named: bool) -> bool {
     let tokens: Vec<String> = sentence
@@ -724,8 +750,9 @@ fn is_work(sentence: &str, named: bool) -> bool {
     let first = tokens.iter().find(|t| !skip.contains(&t.as_str()));
     match first {
         None => false,
-        Some(t) if named => !QUESTIONS.contains(&t.as_str()),
-        Some(t) => !NOT_WORK.contains(&t.as_str()) && !QUESTIONS.contains(&t.as_str()),
+        Some(t) if QUESTIONS.contains(&t.as_str()) => false,
+        Some(t) if named && ANSWERS.contains(&t.as_str()) => true,
+        Some(t) => !NOT_WORK.contains(&t.as_str()),
     }
 }
 
@@ -871,6 +898,18 @@ mod tests {
             vp("ask it whether it retried"),
             Some(("ask".into(), "it".into()))
         );
+        assert_eq!(
+            vp("stop the one about the login test"),
+            Some(("stop".into(), "the one about the login test".into()))
+        );
+        assert_eq!(
+            vp("stop the one that keeps failing"),
+            Some(("stop".into(), "the one that keeps failing".into()))
+        );
+        assert_eq!(
+            vp("tell them to wait"),
+            Some(("tell".into(), "them".into()))
+        );
         assert_eq!(vp("fix it"), None);
         assert!(
             names_all("everything")
@@ -958,5 +997,13 @@ mod tests {
         assert!(is_work("ok, fix the login test in gruntas", true));
         assert!(!is_work("what's failing in shop?", true));
         assert!(!is_work("how\u{2019}s it going in shop?", true));
+        for s in [
+            "thanks, it's fine on shop now",
+            "great, deployed on shop",
+            "cheers, all good in gruntas",
+        ] {
+            assert!(!is_work(s, true), "{s}");
+        }
+        assert!(is_work("sure, bump serde in gruntas", true));
     }
 }
