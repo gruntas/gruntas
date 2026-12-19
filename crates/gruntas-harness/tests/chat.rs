@@ -2355,7 +2355,7 @@ mod u06 {
         desk(&d).pass(&bot, &m, now());
         let line = shown(one(&bot.drain())).0;
         let held = HeldSession { origin: Some(Origin::Chat { chat: "telegram".into(), message: 10 }), ..fake::held_session() };
-        let o = Outcome { ended: SessionEnded { session: SESSION.into(), branch: held.branch.clone(), changed: true, end: End::Done }, pr: Pr::Opened { url: "https://github.com/gruntas/gruntas/pull/7".into() } };
+        let o = Outcome { ended: SessionEnded { session: SESSION.into(), branch: held.branch.clone(), changed: true, end: End::Done, reason: None }, pr: Pr::Opened { url: "https://github.com/gruntas/gruntas/pull/7".into() } };
         chat_route::outcome(&d, &o, &held, now()).unwrap();
         desk(&d).pass(&bot, &m, now());
         let sent = bot.drain();
