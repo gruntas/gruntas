@@ -461,7 +461,9 @@ fn r_perm_1_publish_is_held_to_what_an_edit_is_and_a_read_deny_keeps_a_file_from
 fn r_perm_1_a_program_the_shell_computes_is_asked_about_where_a_bash_deny_applies_even_in_bypass() {
     let d = repo("opaque");
     let p = policy(&d, &[(Kind::Deny, "Bash(rm:*)")]);
-    for cmd in ["$(printf rm) -rf x", "r{m,} -rf x", "$X -rf x", "`printf rm` x", "eval \"$Y\"", "sudo $X x", "if $X; then :; fi", "x=1; trap \"$y\" EXIT"] {
+    for cmd in ["$(printf rm) -rf x", "r{m,} -rf x", "$X -rf x", "`printf rm` x", "eval \"$Y\"", "sudo $X x", "if $X; then :; fi", "x=1; trap \"$y\" EXIT",
+        // Round 8: a wrapper or an assignment before a computed name.
+        "command $(printf r; printf m) -rf x", "nohup `printf r; printf m` x", "x=1 $(printf rm) y", "env {rm,} x", "if command $(printf rm) x; then :; fi"] {
         for m in [PermissionMode::Default, PermissionMode::AcceptEdits, PermissionMode::BypassPermissions] {
             assert_ne!(letter(&gate(&p, m).verdict(&bash(cmd))), 'Y', "{cmd:?} in {m:?}: asked, or denied where a candidate is rm");
         }
