@@ -93,6 +93,8 @@ mod tests {
     fn d13_a_sender_cannot_claim_a_request_is_local() {
         let claimed: Request = serde_json::from_value(serde_json::json!({"sentence": "fix it", "entrance": "mcp", "remote": false, "fromHere": true})).unwrap();
         assert!(!claimed.remote, "read from the wire, not yet marked");
+        let named: Request = serde_json::from_value(serde_json::json!({"sentence": "fix it", "entrance": "mcp", "sentFrom": "someone-else"})).unwrap();
+        assert_eq!(named.sent_from, None, "no sender names its own signer");
         assert!(serde_json::to_value(&Request { remote: true, ..Request::new("x", Entrance::Mcp) }).unwrap().get("remote").is_none(), "never sent");
         let action = FakeAction::every_kind();
         answer(Some(&action), claimed, SENDER);

@@ -86,6 +86,9 @@ pub struct Plan {
     pub entrance: Entrance,
     pub origin: Option<Origin>,
     pub started_by: StartedBy,
+    /// Asked by another machine (`Request::remote`): its origin names no
+    /// session here, so no parent is recorded on it.
+    pub remote: bool,
 }
 
 impl Plan {
@@ -215,6 +218,10 @@ struct State {
     /// with, to that machine: queued or cloning there, it is announced by
     /// no harness id yet, and becomes one only there.
     elsewhere: HashMap<String, String>,
+    /// Sessions the engine is being asked to stop, each with whether its
+    /// turn ended meanwhile: a stop that fails then puts the record back
+    /// and takes that end up (`end`).
+    stopping: HashMap<String, bool>,
 }
 
 struct Inner {
@@ -320,6 +327,19 @@ impl Starter for StartPath {
     }
 }
 
+/// `request` as it leaves for another machine (`Inner::may_leave`): a
+/// session origin, one held here, carries that session's attendance,
+/// unattended as every held session runs (`start_engine::first_prompt`),
+/// whatever an entrance said of it, as today's `gruntas_message` from it
+/// carries its own (R-SEC-4).
+fn outbound(request: &Request) -> Request {
+    let mut out = request.clone();
+    if matches!(out.origin, Some(Origin::Session { .. })) {
+        out.attendance = Some(gruntas_client::protocol::Attendance::Unattended);
+    }
+    out
+}
+
 /// The refusal of an act this machine cannot carry out: a newer machine's.
 pub fn cannot_do() -> Refusal {
     Refusal { code: "unknown_act".into(), line: "This machine cannot do that yet".into(), fix: Fix { label: "Update gruntas on it".into(), command: "gruntas upgrade".into() } }
@@ -410,7 +430,7 @@ impl Inner {
         let route = Route::Start { project: project.into(), title: title.into(), harness };
         let how = match self.place.place(project, self.may_leave(request)) {
             Placement::There(machine) => {
-                let d = self.place.forward(&machine, request, &route);
+                let d = self.place.forward(&machine, &outbound(request), &route);
                 // Stoppable from here by the id it was answered with, even
                 // while it queues or clones there.
                 if let Decision::Started(s) = &d {
@@ -439,7 +459,7 @@ impl Inner {
         }
         // A start held to a chat's limits is chat-started, whoever asked.
         let started_by = if profile == Profile::Chat { StartedBy::Chat } else { ask.started_by };
-        let plan = Plan { held_as: gruntas_store::new_id(), project: project.into(), title: title.into(), sentence: request.sentence.clone(), harness: ask.harness, profile, rollover: true, entrance: ask.entrance, origin: request.origin.clone(), started_by };
+        let plan = Plan { held_as: gruntas_store::new_id(), project: project.into(), title: title.into(), sentence: request.sentence.clone(), harness: ask.harness, profile, rollover: true, entrance: ask.entrance, origin: request.origin.clone(), started_by, remote: request.remote };
         let machine = self.engine.machine();
         let held = |state: SessionState| HeldSession {
             session: plan.held_as.clone(),
@@ -647,11 +667,18 @@ impl Inner {
         }
         // A start this machine sent elsewhere: there, by the id it was
         // answered with, which that machine resolves.
-        if let Some(machine) = self.lock().elsewhere.get(session).cloned() {
-            return Err(Box::new(self.place.forward(&machine, request, route)));
+        // Gone there (ended, or taken elsewhere since): forgotten, and
+        // looked for where the machines announce it.
+        let remembered = self.lock().elsewhere.get(session).cloned();
+        if let Some(machine) = remembered {
+            let d = self.place.forward(&machine, &outbound(request), route);
+            if !matches!(&d, Decision::Refused(r) if r.code == no_session().code) {
+                return Err(Box::new(d));
+            }
+            self.lock().elsewhere.remove(session);
         }
         match self.place.holder(session) {
-            Some(machine) => Err(Box::new(self.place.forward(&machine, request, route))),
+            Some(machine) => Err(Box::new(self.place.forward(&machine, &outbound(request), route))),
             None => Err(Box::new(Decision::Refused(no_session()))),
         }
     }
@@ -757,6 +784,11 @@ impl Inner {
         if let Some(h) = ended
             && let Err(r) = self.engine.stop(&h)
         {
+            // Its turn runs on: held as running again, so `status` says so.
+            let _st = self.lock();
+            if self.held.get(session).is_some_and(|now| now.state == SessionState::Ended) {
+                self.held.put(HeldSession { state: SessionState::Running, ..h.clone() });
+            }
             eprintln!("gruntas: the session {:?}, stopped as a turn began, could not be stopped: {}", h.title, r.line);
         }
     }
@@ -766,8 +798,9 @@ impl Inner {
     /// begin stops it once the engine answers (`begin`). Held as ended
     /// before the engine is asked, so a turn handed to it meanwhile is
     /// stopped too (`stop_if_ended`); a stop the engine could not carry out
-    /// puts the record back and is refused.
-    fn end(&self, held: HeldSession) -> Result<HeldSession, Refusal> {
+    /// puts the record back and is refused; a turn that ended meanwhile,
+    /// passed over as the record read ended, is then taken up.
+    fn end(self: &Arc<Self>, held: HeldSession) -> Result<HeldSession, Refusal> {
         let mut st = self.lock();
         let held = self.held.get(&held.session).unwrap_or(held);
         let waiting = matches!(held.state, SessionState::Queued | SessionState::Cloning) || st.beginning.contains(&held.session);
@@ -776,25 +809,30 @@ impl Inner {
         let chat_running = st.chat_running.remove(&held.session);
         let ended = HeldSession { state: SessionState::Ended, chat_turn: false, ..held.clone() };
         self.held.put(ended.clone());
-        drop(st);
-        if !waiting
-            && held.state != SessionState::Failed
-            && let Err(r) = self.engine.stop(&held)
-        {
-            let mut st = self.lock();
-            if self.held.get(&held.session).is_some_and(|h| h.state == SessionState::Ended) {
-                self.held.put(held.clone());
-                st.queue.extend(queued);
-                if let Some(q) = unread {
-                    st.inbox.insert(held.session.clone(), q);
-                }
-                if chat_running {
-                    st.chat_running.insert(held.session.clone());
-                }
-            }
-            return Err(r);
+        if waiting || held.state == SessionState::Failed {
+            return Ok(ended);
         }
-        Ok(ended)
+        st.stopping.insert(held.session.clone(), false);
+        drop(st);
+        let stopped = self.engine.stop(&held);
+        let mut st = self.lock();
+        let turn_over = st.stopping.remove(&held.session).unwrap_or(false);
+        let Err(r) = stopped else { return Ok(ended) };
+        if self.held.get(&held.session).is_some_and(|h| h.state == SessionState::Ended) {
+            self.held.put(held.clone());
+            st.queue.extend(queued);
+            if let Some(q) = unread {
+                st.inbox.insert(held.session.clone(), q);
+            }
+            if chat_running {
+                st.chat_running.insert(held.session.clone());
+            }
+            drop(st);
+            if turn_over {
+                self.turn_ended(&held.session);
+            }
+        }
+        Err(r)
     }
 
     fn withdraw(&self, request: &Request, session: &str, message: &str) -> Decision {
@@ -840,7 +878,7 @@ impl Inner {
             }
         }
         if self.may_leave(request) {
-            let elsewhere = self.place.stop_all_elsewhere(request);
+            let elsewhere = self.place.stop_all_elsewhere(&outbound(request));
             all.stopped.extend(elsewhere.stopped);
             all.left_running += elsewhere.left_running;
             all.not_stopped += elsewhere.not_stopped;
@@ -862,6 +900,9 @@ impl Inner {
             return;
         };
         if matches!(held.state, SessionState::Ended | SessionState::Failed) {
+            if let Some(over) = st.stopping.get_mut(&session) {
+                *over = true;
+            }
             return;
         }
         st.chat_running.remove(&session);
@@ -973,11 +1014,13 @@ pub mod fakes {
         pub running: Mutex<HashSet<String>>,
         /// Every stop it is asked for fails.
         pub fail_stop: AtomicBool,
+        /// A failing stop's turn ends meanwhile, told to these events.
+        pub turn_ends_in_stop: Mutex<Option<Events>>,
     }
 
     impl FakeEngine {
         pub fn new(room: usize) -> FakeEngine {
-            FakeEngine { room: AtomicUsize::new(room), turns: Mutex::new(Vec::new()), begun: Mutex::new(Vec::new()), stopped: Mutex::new(Vec::new()), steer: Mutex::new(None), sandbox: true, confined: Mutex::new(Vec::new()), held_at_turn: Mutex::new(Vec::new()), gate: None, cannot: None, others: 0, fail_deliver: AtomicBool::new(false), deliver_gate: None, running: Mutex::new(HashSet::new()), fail_stop: AtomicBool::new(false) }
+            FakeEngine { room: AtomicUsize::new(room), turns: Mutex::new(Vec::new()), begun: Mutex::new(Vec::new()), stopped: Mutex::new(Vec::new()), steer: Mutex::new(None), sandbox: true, confined: Mutex::new(Vec::new()), held_at_turn: Mutex::new(Vec::new()), gate: None, cannot: None, others: 0, fail_deliver: AtomicBool::new(false), deliver_gate: None, running: Mutex::new(HashSet::new()), fail_stop: AtomicBool::new(false), turn_ends_in_stop: Mutex::new(None) }
         }
     }
 
@@ -1047,6 +1090,10 @@ pub mod fakes {
         }
         fn stop(&self, held: &HeldSession) -> Result<(), Refusal> {
             if self.fail_stop.load(Ordering::SeqCst) {
+                if let Some(events) = self.turn_ends_in_stop.lock().unwrap().take() {
+                    self.running.lock().unwrap().remove(&held.session);
+                    events.turn_ended(&held.session);
+                }
                 return Err(Refusal { code: "host_unavailable".into(), line: "gruntas is not running in the background here".into(), fix: Fix { label: "See what runs".into(), command: "gruntas status".into() } });
             }
             self.room.fetch_add(1, Ordering::SeqCst);
@@ -1066,12 +1113,16 @@ pub mod fakes {
         /// What `place` was asked: the project, and whether it may leave.
         pub asked: Mutex<Vec<(String, bool)>>,
         pub forwarded: Mutex<Vec<(String, Route)>>,
+        /// The attendance each request forwarded carried.
+        pub attendance: Mutex<Vec<Option<gruntas_client::protocol::Attendance>>>,
         pub holder: Option<String>,
+        /// A machine that answers every route `no_session`.
+        pub gone: Option<String>,
     }
 
     impl FakePlace {
         pub fn new(placement: Placement) -> FakePlace {
-            FakePlace { placement: Mutex::new(placement), asked: Mutex::new(Vec::new()), forwarded: Mutex::new(Vec::new()), holder: None }
+            FakePlace { placement: Mutex::new(placement), asked: Mutex::new(Vec::new()), forwarded: Mutex::new(Vec::new()), attendance: Mutex::new(Vec::new()), holder: None, gone: None }
         }
     }
 
@@ -1083,8 +1134,12 @@ pub mod fakes {
                 p => p,
             }
         }
-        fn forward(&self, machine: &str, _request: &Request, route: &Route) -> Decision {
+        fn forward(&self, machine: &str, request: &Request, route: &Route) -> Decision {
             self.forwarded.lock().unwrap().push((machine.into(), route.clone()));
+            self.attendance.lock().unwrap().push(request.attendance);
+            if self.gone.as_deref() == Some(machine) && !matches!(route, Route::Start { .. }) {
+                return Decision::Refused(no_session());
+            }
             Decision::Started(SessionRef { machine: Some(machine.into()), ..gruntas_client::direction::fake::session_ref() })
         }
         fn holder(&self, _session: &str) -> Option<String> {
@@ -1341,6 +1396,20 @@ mod tests {
         let path = StartPath::new(Arc::new(FakePolicy::allow(Profile::Safe)), Arc::new(FakeHold::default()), Arc::new(FakeHeld::default()), Arc::new(FakeEngine::new(1)), place.clone());
         path.start(&Request::new("use cents", Entrance::Terminal), &Route::Continue { session: SESSION.into(), act: Act::Stop });
         assert_eq!(place.forwarded.lock().unwrap()[0], ("attic".into(), Route::Continue { session: SESSION.into(), act: Act::Stop }));
+        // Review round 3 (security M1): a request from inside a session held
+        // here carries its attendance as it leaves, unattended as every held
+        // session runs, whatever its entrance said; one from no session
+        // carries none.
+        let mut place = FakePlace::new(Placement::Here);
+        place.holder = Some("attic".into());
+        let place = Arc::new(place);
+        let ours = FakeHeld::with(vec![held(OTHER, "Ours", StartedBy::Terminal, Profile::Safe)]);
+        let path = StartPath::new(Arc::new(FakePolicy::allow(Profile::Safe)), Arc::new(FakeHold::default()), Arc::new(ours), Arc::new(FakeEngine::new(1)), place.clone());
+        let to_theirs = Route::Continue { session: SESSION.into(), act: Act::Stop };
+        let says_attended = with("stop it", Entrance::Mcp, |q| (q.origin, q.attendance) = (Some(Origin::Session { session: OTHER.into() }), Some(gruntas_client::protocol::Attendance::Attended)));
+        path.start(&says_attended, &to_theirs);
+        path.start(&Request::new("stop it", Entrance::Terminal), &to_theirs);
+        assert_eq!(*place.attendance.lock().unwrap(), [Some(gruntas_client::protocol::Attendance::Unattended), None]);
     }
 
     /// The starter refuses an act it does not know, and `withdraw` as a
@@ -1634,6 +1703,14 @@ mod tests {
         let stop = Route::Continue { session: SESSION.into(), act: Act::Stop };
         assert!(matches!(w.path.start(&Request::new("stop", Entrance::Terminal), &stop), Decision::Refused(r) if r.code == "host_unavailable"));
         assert_eq!(w.held.get(SESSION).unwrap().state, SessionState::Running, "held as it was");
+        // Review round 3 (security m1): its turn ends while the stop fails:
+        // that end is taken up, so it is idle, never running with no turn.
+        *w.engine.turn_ends_in_stop.lock().unwrap() = Some(w.path.events("Ship it"));
+        assert!(matches!(w.path.start(&Request::new("stop", Entrance::Terminal), &stop), Decision::Refused(r) if r.code == "host_unavailable"));
+        assert_eq!(w.held.get(SESSION).unwrap().state, SessionState::Idle, "its turn's end taken up");
+        let mut running = w.held.get(SESSION).unwrap();
+        running.state = SessionState::Running;
+        w.held.put(running);
         let Decision::StoppedAll(all) = w.path.start(&Request::new("", Entrance::Terminal), &Route::StopAll) else { panic!() };
         assert_eq!((all.stopped.len(), all.not_stopped), (0, 1));
     }
@@ -1662,6 +1739,19 @@ mod tests {
             assert!(!matches!(w.path.start(&Request::new("stop", Entrance::Terminal), &route), Decision::Refused(_)));
             assert_eq!(w.place.forwarded.lock().unwrap().last().unwrap(), &("attic".to_string(), route));
         }
+        // Review round 3 (security m3): gone from there (taken since), it is
+        // forgotten and looked for where the machines announce it.
+        let mut place = FakePlace::new(Placement::There("attic".into()));
+        (place.gone, place.holder) = (Some("attic".into()), Some("cellar".into()));
+        let place = Arc::new(place);
+        let path = StartPath::new(Arc::new(FakePolicy::allow(Profile::Safe)), Arc::new(FakeHold::default()), Arc::new(FakeHeld::default()), Arc::new(FakeEngine::new(1)), place.clone());
+        let Decision::Started(s) = path.start(&Request::new("fix it in shop", Entrance::Terminal), &start_in("shop", "Fix it")) else { panic!() };
+        let route = Route::Continue { session: s.session.clone(), act: Act::Stop };
+        assert!(!matches!(path.start(&Request::new("stop", Entrance::Terminal), &route), Decision::Refused(_)));
+        let sent: Vec<String> = place.forwarded.lock().unwrap().iter().map(|(m, _)| m.clone()).collect();
+        assert_eq!(sent, ["attic", "attic", "cellar"], "asked where it was, then where it is");
+        path.start(&Request::new("stop", Entrance::Terminal), &route);
+        assert_eq!(place.forwarded.lock().unwrap().last().unwrap().0, "cellar", "forgotten there");
     }
 
     /// Drains at once never begin more queued starts than there are free

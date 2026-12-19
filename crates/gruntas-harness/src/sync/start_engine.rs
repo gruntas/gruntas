@@ -196,11 +196,14 @@ pub fn next_prompt(held: &HeldSession, text: &str, mode: PermissionMode, fenced:
 ///   `direct` (`Request::sent_from`), never for one an origin names. A
 ///   person's entrance there (a terminal, a chat, the assistant) is that
 ///   device's person, as a viewer's message or take is; a request from
-///   inside a session there is an agent of that session, as
-///   `gruntas_message`'s is, so a claimed session never reaches further
-///   than the same device without it; an agent there with no session is an
-///   agent of none, which only `steer any` lets through. A request marked
-///   remote with no sender is an agent of none: nothing vouches for it.
+///   inside a session there is an agent of that session with its
+///   attendance (`Request::attendance`), as `gruntas_message`'s origin is,
+///   so the session is judged unattended here as it is at home. With none
+///   stated it is unattended: only a held session's request is forwarded,
+///   and a held session runs unattended. An agent there with no session is
+///   an agent of none, which only `steer any` lets through. A request
+///   marked remote with no sender is an agent of none: nothing vouches
+///   for it.
 pub fn steering_origin(request: &Request, machine: &str) -> crate::protocol::Origin {
     use crate::protocol::{Origin as O, OriginKind};
     let device = if request.remote { request.sent_from.clone() } else { Some(machine.to_string()) };
@@ -210,7 +213,10 @@ pub fn steering_origin(request: &Request, machine: &str) -> crate::protocol::Ori
         return agent(None);
     }
     match (&request.origin, request.entrance.or_narrowest()) {
-        (Some(Origin::Session { session }), _) => agent(Some(session.clone())),
+        (Some(Origin::Session { session }), _) => {
+            let attendance = request.attendance.or(request.remote.then_some(Attendance::Unattended));
+            O { attendance, ..agent(Some(session.clone())) }
+        }
         (Some(Origin::Chat { chat, .. }), _) => person(Some(chat.clone())),
         (None, Entrance::Terminal) => person(None),
         (None, Entrance::Chat | Entrance::Assistant) => person(Some("chat".into())),
@@ -282,13 +288,19 @@ impl DaemonEngine {
     }
 
     /// The origin a start's first prompt carries: the session that asked
-    /// for it, when it is one held here, so it is the started session's
-    /// parent (`steer children` lets it steer what it started). None for
-    /// one held nowhere here: this machine would record a parent on a
-    /// word it cannot check.
+    /// for it, when this machine knows it (one it holds, or one with a log
+    /// here: the person's own Claude Code or Codex session), so it is the
+    /// started session's parent (`steer children` lets it steer what it
+    /// started). None for a request from another machine, whose word names
+    /// no session here, and for a session this machine does not know: it
+    /// would record a parent on a word it cannot check.
     fn parent_of(&self, plan: &Plan) -> Option<Box<crate::protocol::Origin>> {
+        if plan.remote {
+            return None;
+        }
         let Some(Origin::Session { session }) = &plan.origin else { return None };
-        self.held.get(session).filter(|h| h.machine == self.m.name).map(|h| Box::new(crate::protocol::Origin { role: None, kind: crate::protocol::OriginKind::Agent, session_id: Some(h.session), device: None, attendance: None, via: None }))
+        let known = self.held.get(session).is_some_and(|h| h.machine == self.m.name) || crate::steer::start_of(&self.m.sessions, session).is_some();
+        known.then(|| Box::new(crate::protocol::Origin { role: None, kind: crate::protocol::OriginKind::Agent, session_id: Some(session.clone()), device: None, attendance: None, via: None }))
     }
 
     fn mode(&self, dir: &Path) -> Result<PermissionMode, Refusal> {
@@ -643,47 +655,59 @@ mod tests {
         assert_eq!(steering_origin(&mcp, "studio").kind, OriginKind::Agent);
     }
 
-    /// Review round 2 (the decision on security M1 and correctness 1): a
-    /// request from another machine is judged as a `message` from that
-    /// device is today (`god::steer`): a person's entrance there as the
-    /// device's person (a viewer's message, a take), a session there as an
-    /// agent of that session (`gruntas_message`), an agent with none as an
-    /// agent of none. So under the default setting a remote stop, message
-    /// or stop-all is allowed exactly when today's message would be, under
-    /// every setting; and a claimed session never reaches further than the
-    /// same device's request without it.
+    /// Review round 2 (the decision on security M1 and correctness 1), and
+    /// round 3 (security M1): a request from another machine is judged as
+    /// a `message` from that device is today (`god::steer`): a person's
+    /// entrance there as the device's person (a viewer's message, a take),
+    /// a session there as an agent of that session with its attendance, as
+    /// `gruntas_message`'s origin carries it (`mcp::god::steer::origin`),
+    /// an agent with none as an agent of none. A session origin forwarded
+    /// with no attendance is a held session's, which runs unattended. So a
+    /// remote stop, message or stop-all is allowed exactly when today's
+    /// message would be, under every setting: under the default an
+    /// unattended session there, with no log here and not the parent, is
+    /// refused, and an attended one passes.
     #[test]
     fn r_sec_4_a_remote_request_is_judged_as_todays_message_from_its_device() {
-        use crate::protocol::{Origin as O, OriginKind};
+        use crate::protocol::{Attendance, Origin as O, OriginKind};
         const SENDER: &str = "laptop-device";
         let home = std::env::temp_dir().join(format!("gruntas-steer-remote-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         let sessions = home.join("sessions");
         std::fs::create_dir_all(&sessions).unwrap();
         // The target, started by PARENT; LONER, a session here that runs
-        // unattended and started nothing.
+        // unattended and started nothing. fake::OTHER has no log here: a
+        // session on the sending machine.
         const PARENT: &str = "0190f3c2-0000-7000-8000-00000000aaaa";
         const LONER: &str = "0190f3c2-0000-7000-8000-00000000bbbb";
-        let record = |id: &str, started_by: Option<&str>, attendance: Option<crate::protocol::Attendance>| drop(crate::log::SessionLog::create_as(&sessions, id.to_string(), Path::new("/w"), "test", None, None, attendance, started_by, false).unwrap());
+        const THERE: &str = fake::OTHER;
+        let record = |id: &str, started_by: Option<&str>, attendance: Option<Attendance>| drop(crate::log::SessionLog::create_as(&sessions, id.to_string(), Path::new("/w"), "test", None, None, attendance, started_by, false).unwrap());
         record(fake::SESSION, Some(PARENT), None);
-        record(LONER, None, Some(crate::protocol::Attendance::Unattended));
-        // Today's message from SENDER, as each sender builds it.
+        record(LONER, None, Some(Attendance::Unattended));
+        // Today's message from SENDER, as each sender builds it: a session's
+        // with the attendance its registration records.
         let person = |via: Option<&str>| O { role: None, kind: OriginKind::Person, session_id: None, device: Some(SENDER.into()), attendance: None, via: via.map(String::from) };
-        let agent = |session: Option<&str>| O { role: None, kind: OriginKind::Agent, session_id: session.map(String::from), device: Some(SENDER.into()), attendance: None, via: None };
+        let agent = |session: Option<&str>, attendance: Option<Attendance>| O { role: None, kind: OriginKind::Agent, session_id: session.map(String::from), device: Some(SENDER.into()), attendance, via: None };
         let remote = |entrance: Entrance, origin: Option<Origin>| Request { remote: true, sent_from: Some(SENDER.into()), origin, ..Request::new("stop", entrance) };
+        let stated = |entrance: Entrance, session: &str, attendance: Attendance| Request { attendance: Some(attendance), ..remote(entrance, Some(Origin::Session { session: session.into() })) };
         let chat = Some(Origin::Chat { chat: "telegram".into(), message: 7 });
         let session = |s: &str| Some(Origin::Session { session: s.into() });
+        let (attended, unattended) = (Some(Attendance::Attended), Some(Attendance::Unattended));
         let cases = [
             (remote(Entrance::Terminal, None), person(None)),
             (remote(Entrance::Chat, None), person(Some("chat"))),
             (remote(Entrance::Assistant, None), person(Some("chat"))),
             (remote(Entrance::Chat, chat.clone()), person(Some("telegram"))),
             (remote(Entrance::Terminal, chat), person(Some("telegram"))),
-            (remote(Entrance::Mcp, None), agent(None)),
-            (remote(Entrance::Mcp, session(PARENT)), agent(Some(PARENT))),
-            (remote(Entrance::Mcp, session(LONER)), agent(Some(LONER))),
-            (remote(Entrance::Mcp, session(fake::OTHER)), agent(Some(fake::OTHER))),
-            (remote(Entrance::Terminal, session(fake::OTHER)), agent(Some(fake::OTHER))),
+            (remote(Entrance::Mcp, None), agent(None, None)),
+            // Forwarded with none stated: a held session's, unattended.
+            (remote(Entrance::Mcp, session(PARENT)), agent(Some(PARENT), unattended)),
+            (remote(Entrance::Mcp, session(LONER)), agent(Some(LONER), unattended)),
+            (remote(Entrance::Mcp, session(THERE)), agent(Some(THERE), unattended)),
+            (remote(Entrance::Terminal, session(THERE)), agent(Some(THERE), unattended)),
+            (stated(Entrance::Mcp, THERE, Attendance::Unattended), agent(Some(THERE), unattended)),
+            (stated(Entrance::Terminal, THERE, Attendance::Unattended), agent(Some(THERE), unattended)),
+            (stated(Entrance::Mcp, THERE, Attendance::Attended), agent(Some(THERE), attended)),
         ];
         for setting in [crate::steer::Setting::Children, crate::steer::Setting::Attended, crate::steer::Setting::Any] {
             let allowed = |o: &O| crate::steer::allow(setting, Some(o), fake::SESSION, &sessions).is_ok();
@@ -691,24 +715,39 @@ mod tests {
                 let o = steering_origin(request, "studio");
                 assert_eq!(o, *today, "{request:?}");
                 assert_eq!(allowed(&o), allowed(today), "{setting:?} {request:?}");
-                // A claimed session reaches no further than the same
-                // device's request through the same entrance without it.
-                if matches!(request.origin, Some(Origin::Session { .. })) && request.entrance != Entrance::Mcp {
-                    let bare = steering_origin(&Request { origin: None, ..request.clone() }, "studio");
+                // An unattended session that is not the parent reaches no
+                // further than the same device's request through the same
+                // entrance without it, MCP included.
+                let unattended_stranger = matches!(&request.origin, Some(Origin::Session { session }) if session != PARENT) && o.attendance == unattended;
+                if unattended_stranger {
+                    let bare = steering_origin(&Request { origin: None, attendance: None, ..request.clone() }, "studio");
                     assert!(!allowed(&o) || allowed(&bare), "{setting:?}: the claim widened {request:?}");
                 }
             }
         }
         // The default setting: a stop from the laptop's terminal or from a
         // Telegram chat it serves passes (D2, D16); an agent's of no session,
-        // or of one here that runs unattended and did not start it, does not.
+        // or of an unattended session that did not start it, here or there,
+        // does not; an attended session there passes, as its message does.
         let default = crate::steer::read(&sessions);
         assert_eq!(default, crate::steer::Setting::Attended);
-        let judge = |r: &Request| crate::steer::allow(default, Some(&steering_origin(r, "studio")), fake::SESSION, &sessions).is_ok();
+        let judge_in = |setting, r: &Request| crate::steer::allow(setting, Some(&steering_origin(r, "studio")), fake::SESSION, &sessions).is_ok();
+        let judge = |r: &Request| judge_in(default, r);
         assert!(judge(&remote(Entrance::Terminal, None)) && judge(&remote(Entrance::Chat, Some(Origin::Chat { chat: "telegram".into(), message: 7 }))));
         assert!(!judge(&remote(Entrance::Mcp, None)), "an agent of no session");
-        assert!(!judge(&remote(Entrance::Mcp, session(LONER))), "an unattended session that did not start it");
+        assert!(!judge(&remote(Entrance::Mcp, session(LONER))), "an unattended session here that did not start it");
+        for setting in [crate::steer::Setting::Attended, crate::steer::Setting::Children] {
+            assert!(!judge_in(setting, &remote(Entrance::Mcp, session(THERE))), "{setting:?}: a held session there, no log here, not the parent");
+            assert!(!judge_in(setting, &stated(Entrance::Mcp, THERE, Attendance::Unattended)), "{setting:?}: an unattended session there");
+        }
+        assert!(judge(&stated(Entrance::Mcp, THERE, Attendance::Attended)), "an attended session there");
+        assert!(!judge_in(crate::steer::Setting::Children, &stated(Entrance::Mcp, THERE, Attendance::Attended)), "children: not its parent");
         assert!(judge(&remote(Entrance::Mcp, session(PARENT))), "its parent");
+        // This machine's own request from a session states what its entrance
+        // read, and is judged by the log here besides, as today.
+        let local = |attendance| Request { origin: session(THERE), attendance, ..Request::new("stop", Entrance::Mcp) };
+        assert_eq!(steering_origin(&local(None), "studio").attendance, None);
+        assert_eq!(steering_origin(&local(unattended), "studio").attendance, unattended);
         // Marked remote with no signer: nothing vouches for it.
         let unsigned = Request { sent_from: None, ..remote(Entrance::Terminal, None) };
         assert_eq!((steering_origin(&unsigned, "studio").kind, steering_origin(&unsigned, "studio").session_id), (OriginKind::Agent, None));
@@ -743,7 +782,7 @@ mod tests {
     fn d13_the_daemon_engine_fences_a_chat_start_or_refuses_it() {
         let held = Arc::new(fake::FakeHeld::with(vec![HeldSession { session: fake::OTHER.into(), machine: "studio".into(), ..fake::held_session() }]));
         let engine = DaemonEngine::new(machine_without_sandbox(), held);
-        let plan = |profile: gruntas_client::direction::hooks::Profile, origin: Option<&str>| Plan { held_as: "h".into(), project: "shop".into(), title: "Fix it".into(), sentence: "fix it".into(), harness: Harness::Claude, profile, rollover: true, entrance: Entrance::Chat, origin: origin.map(|s| Origin::Session { session: s.into() }), started_by: gruntas_client::direction::hooks::StartedBy::Chat };
+        let plan = |profile: gruntas_client::direction::hooks::Profile, origin: Option<&str>| Plan { held_as: "h".into(), project: "shop".into(), title: "Fix it".into(), sentence: "fix it".into(), harness: Harness::Claude, profile, rollover: true, entrance: Entrance::Chat, origin: origin.map(|s| Origin::Session { session: s.into() }), started_by: gruntas_client::direction::hooks::StartedBy::Chat, remote: false };
         let chat = plan(gruntas_client::direction::hooks::Profile::Chat, None);
         let events = super::super::start::fakes::events_for_test();
         assert_eq!(engine.begin(&chat, events.clone()).unwrap_err().code, super::super::start::NO_SANDBOX);
@@ -756,6 +795,22 @@ mod tests {
         let parent = engine.parent_of(&plan(gruntas_client::direction::hooks::Profile::Safe, Some(fake::OTHER)));
         assert_eq!(parent.map(|o| (o.kind, o.session_id)), Some((crate::protocol::OriginKind::Agent, Some(fake::OTHER.to_string()))), "held here: its parent");
         assert!(engine.parent_of(&plan(gruntas_client::direction::hooks::Profile::Safe, Some(fake::SESSION))).is_none(), "held nowhere here: no parent on its word");
+        // Review round 3 (security m4): another machine's request names no
+        // parent here, even one held here.
+        assert!(engine.parent_of(&Plan { remote: true, ..plan(gruntas_client::direction::hooks::Profile::Safe, Some(fake::OTHER)) }).is_none(), "a remote word names no parent here");
+        // Review round 3 (correctness m3): the person's own session here,
+        // held by nobody but with a log here, is the parent of what it
+        // starts from this machine.
+        let home = std::env::temp_dir().join(format!("gruntas-parent-of-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let sessions = home.join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        drop(crate::log::SessionLog::create_as(&sessions, fake::SESSION.to_string(), Path::new("/w"), "test", None, None, Some(Attendance::Attended), None, false).unwrap());
+        let engine = DaemonEngine::new(Machine { sessions, ..machine_without_sandbox() }, Arc::new(fake::FakeHeld::with(Vec::new())));
+        let own = plan(gruntas_client::direction::hooks::Profile::Safe, Some(fake::SESSION));
+        assert_eq!(engine.parent_of(&own).and_then(|o| o.session_id), Some(fake::SESSION.to_string()), "a session with a log here");
+        assert!(engine.parent_of(&Plan { remote: true, ..own }).is_none());
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// A tool call and an agent's questions reach the hold, named so

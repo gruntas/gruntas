@@ -93,7 +93,7 @@ pub const MAX_CHAT: usize = 32;
 
 /// The fields this side knows, as a request's `needs` names them: a
 /// `needs` entry outside these is refused as needing an update.
-pub const KNOWN_FIELDS: [&str; 12] = ["sentence", "entrance", "replyTo", "project", "harness", "folder", "wait", "answers", "not", "origin", "intent", "needs"];
+pub const KNOWN_FIELDS: [&str; 13] = ["sentence", "entrance", "replyTo", "project", "harness", "folder", "wait", "answers", "not", "origin", "intent", "needs", "attendance"];
 
 /// Where a sentence came in (D1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -382,6 +382,15 @@ pub struct Request {
     /// [`KNOWN_FIELDS`] is refused as needing an update.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub needs: Vec<String>,
+    /// The attendance of the session an `Origin::Session` names, as its own
+    /// machine records it: what today's `gruntas_message` from that session
+    /// carries in its origin (`protocol::Origin::attendance`), so the
+    /// `steer` setting judges a request from it as it judges that message.
+    /// Read only beside a session origin. A remote session origin with none
+    /// is judged unattended: the only one a daemon forwards is a session it
+    /// holds, and every held session runs unattended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attendance: Option<crate::protocol::Attendance>,
     /// It came from another machine's `direct`: set true by the daemon's
     /// `direct` entry (gruntas-harness `sync::direction::answer`), false
     /// from this daemon's own entrances. Never on the wire, so no sender
@@ -403,7 +412,7 @@ pub struct Request {
 
 impl Request {
     pub fn new(sentence: impl Into<String>, entrance: Entrance) -> Request {
-        Request { sentence: sentence.into(), entrance, reply_to: None, project: None, harness: None, folder: None, wait: false, answers: Vec::new(), not: None, origin: None, intent: None, needs: Vec::new(), remote: false, sent_from: None }
+        Request { sentence: sentence.into(), entrance, reply_to: None, project: None, harness: None, folder: None, wait: false, answers: Vec::new(), not: None, origin: None, intent: None, needs: Vec::new(), attendance: None, remote: false, sent_from: None }
     }
 
     /// The answer to a question of `kind`, when the request carries one.
