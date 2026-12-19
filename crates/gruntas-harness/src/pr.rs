@@ -136,11 +136,10 @@ impl PrOpener for GhPrOpener {
             base: origin.default.as_deref(),
             title: &title,
         };
-        let command = target.command();
         if !self.signed_in(dir, origin.host.as_deref()) {
             return Pr::NoSignIn {
                 branch: branch.into(),
-                command,
+                command: target.command(),
             };
         }
         if let Some(url) = self.existing(dir, &target) {
@@ -148,7 +147,7 @@ impl PrOpener for GhPrOpener {
         }
         match self.create(dir, &target) {
             Some(url) => Pr::Opened { url },
-            None => Pr::Failed(not_opened(&title, command)),
+            None => Pr::Failed(not_opened(&title)),
         }
     }
 }
@@ -260,13 +259,10 @@ fn slug(url: &str) -> Option<(String, String)> {
 /// The default branch's name on `origin`: what `origin/HEAD` points at,
 /// else `main` or `master` when `origin` has it.
 fn default_branch(dir: &Path) -> Option<String> {
-    if let Some(head) = git_read(
-        dir,
-        &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
-    ) {
-        if let Some(name) = head.strip_prefix("refs/remotes/origin/") {
-            return Some(name.to_string());
-        }
+    if let Some(head) = git_read(dir, &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"])
+        && let Some(name) = head.strip_prefix("refs/remotes/origin/")
+    {
+        return Some(name.to_string());
     }
     ["main", "master"]
         .into_iter()
@@ -428,14 +424,16 @@ pub fn uncommitted(title: &str) -> Refusal {
     )
 }
 
-/// `title`'s branch is pushed, and `gh` did not open its PR: `command`
-/// opens it.
-pub fn not_opened(title: &str, command: String) -> Refusal {
+/// `title`'s branch is pushed, and `gh` did not open its PR. The fix is
+/// the session, not `gh pr create`: that command is wider than an error
+/// screen's line (`Pr::NoSignIn` carries it, for a screen that shows it on
+/// a line of its own).
+pub fn not_opened(title: &str) -> Refusal {
     refusal(
         code::PR_NOT_OPENED,
         format!("{title} is pushed, and its PR did not open"),
-        "Open it",
-        command,
+        "Pick it up again",
+        attach(title),
     )
 }
 

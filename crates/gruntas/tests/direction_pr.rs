@@ -10,12 +10,11 @@ use gruntas_harness::pr;
 #[test]
 fn d15_every_pr_refusal_is_a_problem_with_one_fix_that_passes_the_lint() {
     let title = "Fix the login test";
-    let command = "gh pr create --repo 'gruntas/gruntas' --head 'gruntas/fix-the-login-test' --base 'main' --title 'Fix the login test' --body ''".to_string();
     for r in [
         pr::not_pushed(title),
         pr::on_default_branch(title),
         pr::uncommitted(title),
-        pr::not_opened(title, command),
+        pr::not_opened(title),
     ] {
         let p = Problem::new(&r.code, &r.line).fix(&r.fix.label, &r.fix.command);
         assert_eq!(

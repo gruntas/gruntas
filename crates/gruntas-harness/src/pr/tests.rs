@@ -200,7 +200,7 @@ fn u10_a_done_session_with_changes_opens_a_pr_titled_by_d7() {
     );
     assert_eq!(
         w.titles(),
-        [h.title.clone()],
+        std::slice::from_ref(&h.title),
         "D15: titled with the session's title"
     );
     assert_eq!(
