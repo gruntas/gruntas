@@ -862,11 +862,46 @@ fn run(me: &Arc<Commands>, c: &Config, host: &str, id: &str, from: &DeviceId, se
         Ok(m) => m,
         Err((code, message)) => return tell(HostAnswer::refused(&code, message)),
     };
+    // This machine's own account when the one sent is not ready here or
+    // is at its limit (the Direction spec, D8): never refused for want of
+    // the sender's.
+    let model = match super::start_engine::account_for(&super::start_engine::instances_now(o, c.gruntas_home.as_deref()), &model, now_ms()) {
+        Ok(m) => m,
+        Err(r) => return tell(HostAnswer::refused(&r.code, r.line)),
+    };
+    // A fresh worktree on its own branch from the project's default
+    // branch, never the clone itself (D2).
+    let Some(worktrees) = gruntas_api::home::worktrees_root(&gruntas_api::home::process_env) else { return tell(HostAnswer::refused("host_failed", format!("{host} found no home directory to make worktrees under"))) };
+    let (wt, live) = match crate::worktree::create_from_default(Path::new(&cwd), &worktrees, &gruntas_store::new_id()) {
+        Ok(w) => w,
+        Err(e) => return tell(HostAnswer::refused("worktree_failed", format!("{host} could not make a worktree of {cwd}: {e:?}"))),
+    };
+    // The worktree is the trusted repository's, which a backend may run in.
+    let _ = o.trusted.trust(&crate::trust::root(&wt.path));
     let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
         return tell(HostAnswer::refused("host_failed", format!("{host} has no async runtime for the start. Try again")));
     };
-    rt.block_on(start(c, &cwd, model, prompt, sending_session, mode, tell));
+    let dir = wt.path.display().to_string();
+    rt.block_on(start(c, &dir, model, prompt, sending_session, mode, &|answer: HostAnswer| {
+        if let HostAnswer::Started { ref session_id } = answer {
+            // Held live while this machine runs: `gruntas worktrees remove`
+            // leaves it be.
+            STARTED.lock().unwrap_or_else(|e| e.into_inner()).push((session_id.clone(), wt.path.clone()));
+        }
+        tell(answer)
+    }));
+    if STARTED.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(_, p)| *p == wt.path) {
+        LIVE.lock().unwrap_or_else(|e| e.into_inner()).push(live);
+    } else {
+        drop(live);
+        let _ = crate::worktree::discard(&wt);
+    }
 }
+
+/// The sessions a start from another device began, each with its worktree.
+static STARTED: Mutex<Vec<(String, std::path::PathBuf)>> = Mutex::new(Vec::new());
+/// Their worktrees, held live for as long as this daemon runs.
+static LIVE: Mutex<Vec<crate::worktree::manage::Held>> = Mutex::new(Vec::new());
 
 /// A step of a plan the person approved (the assistant's D11, D12), from
 /// the device `from`: judged on its basis against the assistant record
@@ -1580,7 +1615,8 @@ async fn start(c: &Config, cwd: &str, model: crate::protocol::ModelRef, prompt: 
         return tell(refused(e));
     }
     let (tx, mut rx) = tokio::sync::mpsc::channel(256);
-    let prompt = Command::Prompt { session_id: None, text: prompt, images: Vec::new(), model: Some(model), permission_mode: mode, toolset: None, effort: None, rollover: None, budget: None, attendance: Some(Attendance::Unattended), fenced: false, origin: sent_by(sending_session.as_deref()) };
+    // Rollover on, recorded by the session for every later turn (D2).
+    let prompt = super::start_engine::first_prompt(&prompt, model, mode, sent_by(sending_session.as_deref()));
     let run = d.execute(prompt, tx);
     tokio::pin!(run);
     let started = |l: &StreamLine| match l {

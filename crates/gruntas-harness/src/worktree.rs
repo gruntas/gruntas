@@ -890,6 +890,26 @@ pub(crate) fn ahead(dir: &Path, base: &str, head: &str) -> Result<usize, Error> 
 /// names a commit.
 const DEFAULT_TIPS: [&str; 3] = ["refs/remotes/origin/HEAD", "refs/remotes/origin/main", "refs/remotes/origin/master"];
 
+/// The commit the project's default branch names in the repository `dir`
+/// is in: `origin`'s (`DEFAULT_TIPS`), else a local `main` or `master`.
+pub fn default_commit(dir: &Path) -> Option<String> {
+    default_tip(dir).or_else(|| {
+        ["refs/heads/main", "refs/heads/master"].into_iter().find_map(|r| {
+            let mut c = query(dir).ok()?;
+            read(c.args(["rev-parse", "--verify", "--quiet", &format!("{r}^{{commit}}")]), "rev-parse").ok().filter(|c| !c.is_empty())
+        })
+    })
+}
+
+/// A fresh worktree of the repository `cwd` is in, on its own branch
+/// (`gruntas/<hex>`), from the project's default branch (`default_commit`),
+/// never from what `cwd` has checked out: where a started session works
+/// (the Direction spec, D2). Held live for `owner`. Blocking.
+pub fn create_from_default(cwd: &Path, root: &Path, owner: &str) -> Result<(Worktree, manage::Held), Error> {
+    let commit = default_commit(cwd).ok_or_else(|| Error::Failed("the repository has no default branch to start a worktree from".into()))?;
+    create_at(cwd, root, owner, &commit)
+}
+
 fn default_tip(dir: &Path) -> Option<String> {
     DEFAULT_TIPS.into_iter().find_map(|r| {
         let mut c = query(dir).ok()?;
