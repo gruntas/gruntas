@@ -2503,4 +2503,44 @@ mod u06 {
         let r = &m.requests()[1];
         assert_eq!((r.intent.clone(), r.reply_to.clone()), (Some(Intent::Stop), Some(ReplyTo::Session { session: SESSION.into() })));
     }
+
+    // U06 fix round 1: the reviewers' findings, each over the fake Bot API.
+
+    /// D16: a machine with routing off routes nothing, presses and replies
+    /// included, whatever the registry hands it; only what reduces (Stop)
+    /// is still taken.
+    #[test]
+    fn u06_routing_off_routes_no_press_and_no_reply() {
+        let (bot, m, d) = (Bot::default(), Machine::new(false, vec![fake::confirm(), fake::confirm()]), dir("off-presses"));
+        bot.text(1, 10, "fix the login test in gruntas");
+        desk(&d).pass(&bot, &m, now());
+        let line = shown(one(&bot.drain())).0;
+        assert_eq!(m.requests().len(), 1);
+        *m.routes.lock().unwrap() = false;
+        let press = bot.press(2, &line, "dir:start");
+        let reply = bot.reply(3, 12, &line, "always");
+        desk(&d).pass(&bot, &m, now());
+        assert_eq!(m.requests().len(), 1, "no press and no reply runs the action: {:?}", m.requests());
+        let sent = bot.drain();
+        assert!(sent.iter().all(|s| matches!(s, ChatSend::Message { text, .. } if text == chat_route::NOT_ROUTING)) && sent.len() == 2, "{sent:?}");
+        assert!(bot.acked(&press) && bot.acked(&reply), "answered, not left to come back");
+        // The items' desk holds the same line to the same setting.
+        bot.press(4, &line, "dir:elsewhere");
+        gruntas_harness::sync::chat::Desk::taking(d.clone(), gruntas_harness::sync::chat::Takes::Items).pass(&bot, &m, now());
+        assert_eq!(m.requests().len(), 1);
+    }
+
+    /// D16: what reduces is still taken with routing off: a Stop on a
+    /// started line stops it.
+    #[test]
+    fn u06_routing_off_still_takes_a_stop() {
+        let (bot, m, d) = (Bot::default(), Machine::new(false, vec![fake::started(), fake::stopped()]), dir("off-stop"));
+        bot.text(1, 10, "fix the login test in gruntas");
+        desk(&d).pass(&bot, &m, now());
+        let line = shown(one(&bot.drain())).0;
+        *m.routes.lock().unwrap() = false;
+        bot.press(2, &line, "dir:stop");
+        desk(&d).pass(&bot, &m, now());
+        assert_eq!(shown(one(&bot.drain())).1, "Stopped \"Fix the login test\". Its work is kept");
+    }
 }

@@ -606,15 +606,20 @@ impl Desk {
     }
 
     /// A press or a reply on a route line, at `now`: held to this machine's
-    /// `remote` as a request to the assistant is (a press may start work),
-    /// then taken by the line (`chat_route::press`).
+    /// `remote` as a request to the assistant is (a press may start work)
+    /// and to whether it routes chats, then taken by the line
+    /// (`chat_route::press`).
     fn on_line(&self, host: &dyn Host, u: &ChatUpdate, now: Timestamp) -> Handled {
         let asked = chat::ChatAct { message: u.message(), act: Act::Ask { text: String::new(), quoted: None } };
         if let Err(refusal) = asked.admit(host.remote(), &host.name(), true) {
             let said = ChatSend::Message { id: uuid(), label: None, text: refusal.to_string(), buttons: Vec::new(), item: None, ring: None };
             return if super::follow::say(&self.dir, said, now).is_ok() { Handled::Done } else { Handled::Later };
         }
-        if super::chat_route::press(&self.dir, u, &|r| host.direct(r), now) { Handled::Done } else { Handled::Later }
+        // Enforced here whatever the registry hands it, on either desk
+        // (D16): a machine that no longer routes chats takes only what
+        // reduces.
+        let routes = host.designated() || host.routes_chats();
+        if super::chat_route::press(&self.dir, u, &|r| host.direct(r), routes, now) { Handled::Done } else { Handled::Later }
     }
 
     /// Whether this machine routes chats, told the registry when it differs

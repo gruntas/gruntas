@@ -54,6 +54,9 @@ const MOST: usize = 500;
 /// desks both write lines.
 static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// What a press or a reply says on a machine that no longer routes chats.
+pub const NOT_ROUTING: &str = "This machine no longer takes your chats. Send it again as a new message";
+
 /// The action, as the chat hands it a request: `Host::direct`.
 pub type Direct<'a> = &'a dyn Fn(Request) -> Decision;
 
@@ -220,7 +223,22 @@ pub fn ours(dir: &Path, update: &ChatUpdate, now: Timestamp) -> bool {
 /// the action's decision. A press that no longer fits what the line shows
 /// does nothing. Whether it was taken: false only when it could not be
 /// kept now, and the registry keeps it.
-pub fn press(dir: &Path, update: &ChatUpdate, direct: Direct<'_>, now: Timestamp) -> bool {
+///
+/// `routes`: whether this machine routes the person's chats now (it is the
+/// assistant's, or `Host::routes_chats`). A machine that does not takes
+/// only what reduces, whatever the registry hands it: `[Stop]`, `[Wrong
+/// place]`, `[Not that one]` and `[Open PR #N]`; anything else is answered
+/// with one line, and runs nothing (D16).
+pub fn press(dir: &Path, update: &ChatUpdate, direct: Direct<'_>, routes: bool, now: Timestamp) -> bool {
+    if !routes {
+        let reduces = match &update.input {
+            ChatInput::Button { reference, .. } => matches!(Tap::parse(reference), Some(Tap::Stop | Tap::WrongPlace | Tap::NotThatOne | Tap::OpenPr)),
+            _ => false,
+        };
+        if !reduces {
+            return plain(dir, NOT_ROUTING, now).is_ok();
+        }
+    }
     let done = match &update.input {
         ChatInput::Button { reference, item: ChatItem::Decision { decision }, .. } => match (Tap::parse(reference), line(dir, decision, now)) {
             (Some(tap), Some(line)) => tapped(dir, line, tap, direct, now),
