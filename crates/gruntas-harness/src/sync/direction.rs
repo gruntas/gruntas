@@ -260,11 +260,11 @@ pub fn build(parts: Parts) -> (Direct<'static>, StartPath) {
 pub fn build_routed<R: gruntas_client::direction::Router + 'static>(parts: Parts, router: impl FnOnce(Arc<Routing>) -> R) -> (Direct<'static>, StartPath) {
     let everywhere = Arc::new(Everywhere { here: parts.here.clone(), others: parts.others });
     let projects = parts.projects;
-    let routing = Arc::new(Routing::new(everywhere.clone(), move || projects()));
+    let routing = Arc::new(Routing::new(everywhere.clone(), projects));
     let ending: Arc<dyn HeldSessions> = Arc::new(Ending { store: parts.here, on_end: parts.on_end });
     let path = StartPath::new(parts.policy, parts.hold, ending, parts.engine, parts.place);
     let ask_first = parts.ask_first;
-    (Direct::new(router(routing), path.clone(), everywhere, move || ask_first()), path)
+    (Direct::new(router(routing), path.clone(), everywhere, ask_first), path)
 }
 
 /// `request` run by `action`, as the answer to its `direct` command from
@@ -328,7 +328,7 @@ pub fn local(call: gruntas_client::direction::LocalCall) -> Result<gruntas_clien
             request.remote = false;
             request.sent_from = None;
             request.entrance = request.entrance.or_narrowest();
-            Ok(LocalReply::Decided { decision: action.direct(request) })
+            Ok(LocalReply::Decided { decision: Box::new(action.direct(*request)) })
         }
         LocalCall::Held => Ok(LocalReply::Held { held: held().ok_or_else(not_yet)?.list() }),
     }

@@ -132,9 +132,12 @@ impl Engine for Named {
 /// T-undo's forced wrong routes: a sentence routed with no undo and no
 /// project or session answer goes where `force` says (Ask first's yes
 /// keeps it there); everything else is U02's.
+/// Where a forced route goes, if anywhere.
+type ForceRoute = Box<dyn Fn(&Request) -> Option<Route> + Send + Sync>;
+
 struct Forced {
     routing: Arc<Routing>,
-    force: Box<dyn Fn(&Request) -> Option<Route> + Send + Sync>,
+    force: ForceRoute,
 }
 
 impl Router for Forced {

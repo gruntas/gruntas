@@ -116,7 +116,7 @@ mod sessions;
 pub(crate) mod direct;
 /// The terminal's screen for a Direction decision (`direct::screen`).
 #[cfg(all(feature = "harness", unix))]
-pub use direct::screen as direction_screen;
+pub use direct::terminal_screen as direction_screen;
 mod suggest;
 #[cfg(feature = "harness")]
 mod status;

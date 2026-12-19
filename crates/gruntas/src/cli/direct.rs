@@ -191,8 +191,8 @@ impl Action for Daemon {
     fn direct(&self, request: Request) -> Decision {
         use gruntas_client::direction::{Fix, LocalCall, LocalReply};
         let wait = request.wait.then_some(TURN_WAIT);
-        match self.call(LocalCall::Direct { request }, wait) {
-            Ok(LocalReply::Decided { decision }) => decision,
+        match self.call(LocalCall::Direct { request: Box::new(request) }, wait) {
+            Ok(LocalReply::Decided { decision }) => *decision,
             Ok(_) => Decision::Refused(Refusal { code: "host_failed".into(), line: "This machine's daemon answered something else".into(), fix: Fix { label: "Check it".into(), command: "gruntas doctor".into() } }),
             Err((code, line)) => {
                 let fix = match code.as_str() {
@@ -381,7 +381,7 @@ pub(crate) fn named_by(title: &str) -> String {
 /// What the terminal shows for `d` (no colour, not a Go ahead start), and
 /// whether it is an error's screen: a refusal as its problem, a question
 /// as its prompt and choices. For the acceptance script's screen checks.
-pub fn screen(d: &Decision) -> (String, bool) {
+pub fn terminal_screen(d: &Decision) -> (String, bool) {
     match cleaned(d.clone()) {
         Decision::Refused(r) => (problem(&r).human(false).join("\n"), true),
         Decision::Asked(a) => {

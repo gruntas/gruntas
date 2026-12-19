@@ -358,7 +358,7 @@ pub enum Intent {
 pub enum LocalCall {
     /// `request`, run by the action as this machine's own: never `remote`,
     /// and signed by no other device.
-    Direct { request: Request },
+    Direct { request: Box<Request> },
     /// The person's held sessions on every machine, for naming (U02) at
     /// the terminal.
     Held,
@@ -368,7 +368,7 @@ pub enum LocalCall {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "reply", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum LocalReply {
-    Decided { decision: Decision },
+    Decided { decision: Box<Decision> },
     Held { held: Vec<hooks::HeldSession> },
 }
 
