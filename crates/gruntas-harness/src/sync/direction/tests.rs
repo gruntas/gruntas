@@ -206,3 +206,26 @@ fn u11_a_daemon_never_forwards_an_origin_session_it_does_not_hold() {
     let (d, sent) = local_direct(terminal_started(), 0, m);
     assert_eq!(sent, 1, "and its message to the other machine's session leaves: {d:?}");
 }
+
+/// D11: a stop sent over an hour before it arrives does nothing: the
+/// action is never asked. A start, a stop within the hour, or one that
+/// says no send time, is.
+#[test]
+fn d11_an_expired_stop_on_an_asleep_machine_does_nothing() {
+    use gruntas_client::direction::{Not, Undo};
+    let now = 1_790_000_000_000_i64;
+    let hour = STOP_EXPIRES.as_millis() as i64;
+    let action = FakeAction::every_kind();
+    let sent = |r: Request, at: i64| Request { sent_at_ms: Some(at), ..r };
+    let with = |intent| Request { intent: Some(intent), ..Request::new("", Entrance::Terminal) };
+    for r in [with(Intent::Stop), with(Intent::StopAll), Request { not: Some(Not { session: SESSION.into(), undo: Undo::Start }), ..Request::new("fix it", Entrance::Chat) }] {
+        let a = answer_at(Some(&action), sent(r.clone(), now - hour - 1), SENDER, now);
+        assert!(matches!(&a, HostAnswer::Refused { code, .. } if code == "stop_expired"), "{a:?}");
+        assert!(!expired(&sent(r.clone(), now - hour), now), "within the hour it stops");
+        assert!(!expired(&r, now), "no send time: the registry's hold alone");
+    }
+    assert!(action.asked.lock().unwrap().is_empty(), "nothing was done");
+    assert!(!expired(&sent(with(Intent::New), now - 2 * hour), now), "only a stop expires");
+    answer_at(Some(&action), sent(with(Intent::Stop), now - 5_000), SENDER, now);
+    assert_eq!(action.asked.lock().unwrap().len(), 1);
+}

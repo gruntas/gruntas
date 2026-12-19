@@ -24,6 +24,10 @@ mod god;
 #[cfg(all(feature = "harness", unix))]
 pub(crate) use god::{of_project, told_changes};
 
+/// gruntas_start, Direction's entrance for agents (R-DIR-13).
+#[cfg(all(feature = "harness", unix))]
+mod start;
+
 /// Lists and decisions' tools (lists-and-decisions spec, D12).
 #[cfg(all(feature = "harness", unix))]
 pub(crate) mod lists;
@@ -316,7 +320,7 @@ impl Server<'_> {
             "gruntas_report" => report(self.env, &self.version, &args),
             other => {
                 #[cfg(all(feature = "harness", unix))]
-                let god = god::call(other, &args).or_else(|| lists::call(other, &args, self.env, &self.version)).or_else(|| projects::call(other, &args, self.env));
+                let god = god::call(other, &args).or_else(|| lists::call(other, &args, self.env, &self.version)).or_else(|| projects::call(other, &args, self.env)).or_else(|| start::call(other, &args, self.env));
                 #[cfg(not(all(feature = "harness", unix)))]
                 let god: Option<Outcome> = None;
                 match god {
@@ -1779,6 +1783,7 @@ fn tool_schemas() -> Value {
         list.extend(god::schemas());
         list.extend(lists::schemas());
         list.extend(projects::schemas());
+        list.extend(start::schemas());
         list.extend(rename_schemas());
         list.extend(wake_schemas());
         list.push(doctor_schema());
@@ -2175,7 +2180,7 @@ mod tests {
         let listed: Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
         let mut names: Vec<&str> = listed["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
         names.sort_unstable();
-        let mut want = ["gruntas_push", "gruntas_list_artifacts", "gruntas_get_artifact", "gruntas_history", "gruntas_claim_artifact", "gruntas_get_run", "gruntas_verify_key", "gruntas_session_info", "gruntas_report", "gruntas_delegate", "gruntas_run", "gruntas_collect", "gruntas_backlog", "gruntas_machines", "gruntas_clusters", "gruntas_invite", "gruntas_status", "gruntas_changes", "gruntas_read", "gruntas_ping", "gruntas_message", "gruntas_interrupt", "gruntas_list", "gruntas_list_task", "gruntas_lists", "gruntas_ask", "gruntas_decisions", "gruntas_decide", "gruntas_resolve", "gruntas_projects", "gruntas_rename", "gruntas_alias", "gruntas_wake", "gruntas_doctor"];
+        let mut want = ["gruntas_push", "gruntas_list_artifacts", "gruntas_get_artifact", "gruntas_history", "gruntas_claim_artifact", "gruntas_get_run", "gruntas_verify_key", "gruntas_session_info", "gruntas_report", "gruntas_delegate", "gruntas_run", "gruntas_collect", "gruntas_backlog", "gruntas_machines", "gruntas_clusters", "gruntas_invite", "gruntas_status", "gruntas_changes", "gruntas_read", "gruntas_ping", "gruntas_message", "gruntas_interrupt", "gruntas_list", "gruntas_list_task", "gruntas_lists", "gruntas_ask", "gruntas_decisions", "gruntas_decide", "gruntas_resolve", "gruntas_projects", "gruntas_start", "gruntas_rename", "gruntas_alias", "gruntas_wake", "gruntas_doctor"];
         want.sort_unstable();
         assert_eq!(names, want);
     }

@@ -27,6 +27,8 @@
 //!   the `Router` and `Namer` the action is handed.
 //! - [`pi_gate`]: the pi gate's handshake (U04 the gate, U07 the engine).
 //! - [`policy`]: the start policy (U08, D13), over this machine's settings.
+//! - [`telegram`]: the Telegram entrance's screens (U06): the route line,
+//!   its buttons, outcomes and the pinned count.
 //! - The announcement field that says a machine routes chats is
 //!   `presence::Announcement::routes_chats`, for the person's devices, and
 //!   [`RoutesChatsFlag`], the same bit in the clear for the registry
@@ -76,6 +78,7 @@ pub mod hooks;
 pub mod pi_gate;
 pub mod policy;
 pub mod routing;
+pub mod telegram;
 pub mod words;
 
 pub use failure::{Failure, Fix, Refusal};
@@ -100,7 +103,7 @@ pub const MAX_CHAT: usize = 32;
 
 /// The fields this side knows, as a request's `needs` names them: a
 /// `needs` entry outside these is refused as needing an update.
-pub const KNOWN_FIELDS: [&str; 13] = ["sentence", "entrance", "replyTo", "project", "harness", "folder", "wait", "answers", "not", "origin", "intent", "needs", "attendance"];
+pub const KNOWN_FIELDS: [&str; 14] = ["sentence", "entrance", "replyTo", "project", "harness", "folder", "wait", "answers", "not", "origin", "intent", "needs", "sentAtMs", "attendance"];
 
 /// Where a sentence came in (D1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -389,6 +392,12 @@ pub struct Request {
     /// [`KNOWN_FIELDS`] is refused as needing an update.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub needs: Vec<String>,
+    /// When the entrance sent it, in ms since the epoch on the sender's
+    /// clock. A stop carries it: one that reaches its machine over an hour
+    /// later does nothing (D11), judged on that machine's clock as it
+    /// arrives, however long the registry held it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_at_ms: Option<i64>,
     /// The attendance of the session an `Origin::Session` names, as its own
     /// machine records it: what today's `gruntas_message` from that session
     /// carries in its origin (`protocol::Origin::attendance`), so the
@@ -419,7 +428,7 @@ pub struct Request {
 
 impl Request {
     pub fn new(sentence: impl Into<String>, entrance: Entrance) -> Request {
-        Request { sentence: sentence.into(), entrance, reply_to: None, project: None, harness: None, folder: None, wait: false, answers: Vec::new(), not: None, origin: None, intent: None, needs: Vec::new(), attendance: None, remote: false, sent_from: None }
+        Request { sentence: sentence.into(), entrance, reply_to: None, project: None, harness: None, folder: None, wait: false, answers: Vec::new(), not: None, origin: None, intent: None, needs: Vec::new(), sent_at_ms: None, attendance: None, remote: false, sent_from: None }
     }
 
     /// The answer to a question of `kind`, when the request carries one.
@@ -765,6 +774,13 @@ pub const ROUTES_CHATS_FLAG: &str = "/key/device/routes";
 /// away). Shaped as `chat::AssistantFlag` is, on its own path, so a
 /// registry that knows only the assistant's flag is not handed a field it
 /// refuses.
+///
+/// **What the registry owes back (U12).** A routing machine that is not the
+/// assistant's never acknowledges free text the action left unplaced: it
+/// tells the chat once that the text waits for the assistant and leaves the
+/// update unacknowledged. The registry keeps such an update for the
+/// assistant's machine and hands it there when it returns, within the time
+/// it holds updates; an acknowledged one is placed, or refused, for good.
 ///
 /// **What it discloses:** one boolean per device, readable by the registry
 /// (and so by whoever runs it): that this machine routes chats. Nothing of

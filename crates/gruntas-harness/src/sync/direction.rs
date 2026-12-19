@@ -41,6 +41,21 @@ pub fn install(action: Box<dyn Action>) -> bool {
     ACTION.set(action).is_ok()
 }
 
+static HELD: OnceLock<Arc<dyn HeldSessions>> = OnceLock::new();
+
+/// The person's held sessions on every machine ([`Everywhere`]), as the
+/// daemon's action reads them: what the chat's pinned count is counted from
+/// (D17). None until the action is installed.
+pub(crate) fn held() -> Option<&'static dyn HeldSessions> {
+    HELD.get().map(|h| &**h)
+}
+
+/// Installs `held` as the daemon's view of every machine's held sessions:
+/// the first one installed stays.
+pub fn install_held(held: Arc<dyn HeldSessions>) -> bool {
+    HELD.set(held).is_ok()
+}
+
 /// The parts still in flight, each behind one seam: the unit that builds
 /// the real one swaps it in here.
 pub mod seams {
@@ -128,7 +143,7 @@ impl HeldSessions for Ending {
         let end = ended_by(before, held.state);
         self.store.put(held.clone());
         if let Some(end) = end {
-            (self.on_end)(SessionEnded { session: held.session.clone(), branch: held.branch.clone(), changed: false, end }, held);
+            (self.on_end)(SessionEnded { session: held.session.clone(), branch: held.branch.clone(), changed: false, end, reason: None }, held);
         }
     }
     fn remove(&self, session: &str) {
@@ -207,7 +222,34 @@ pub fn build_routed<R: gruntas_client::direction::Router + 'static>(parts: Parts
 /// `remote`, which the wire cannot carry, so the start policy judges it
 /// as another machine's (`PolicyAsk::from_here` false), and `sent_from` the
 /// device that signed it (`from`), which the `steer` setting judges it as.
-pub(crate) fn answer(action: Option<&dyn Action>, mut request: Request, from: &str) -> HostAnswer {
+#[cfg(test)]
+pub(crate) fn answer(action: Option<&dyn Action>, request: Request, from: &str) -> HostAnswer {
+    answer_at(action, request, from, jiff::Timestamp::now().as_millisecond())
+}
+
+/// How long a stop waits for an asleep machine (the Direction spec, D11):
+/// one sent longer ago than this when it arrives does nothing. The registry
+/// holds a command for 10 minutes (`commands::HELD`), so until it holds a
+/// stop longer, that is a stop's effective expiry.
+pub const STOP_EXPIRES: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+/// Whether `request` is a stop (a stop, stop --all, or an undo's stop) sent
+/// (`Request::sent_at_ms`, the sender's clock) longer than
+/// [`STOP_EXPIRES`] before `now_ms` (this machine's): it expired, and does
+/// nothing (D11). One that says no send time is judged by the registry's
+/// hold alone.
+pub fn expired(request: &Request, now_ms: i64) -> bool {
+    use gruntas_client::direction::{Intent, Not, Undo};
+    let stop = matches!(request.intent, Some(Intent::Stop | Intent::StopAll)) || matches!(request.not, Some(Not { undo: Undo::Start, .. }));
+    stop && request.sent_at_ms.is_some_and(|sent| now_ms.saturating_sub(sent) > STOP_EXPIRES.as_millis() as i64)
+}
+
+/// `request`, arriving at `now_ms`, as `answer` answers it; an expired
+/// stop is refused, nothing done (D11).
+pub(crate) fn answer_at(action: Option<&dyn Action>, mut request: Request, from: &str, now_ms: i64) -> HostAnswer {
+    if expired(&request, now_ms) {
+        return HostAnswer::refused("stop_expired", "the stop waited over an hour for this machine, so nothing was stopped");
+    }
     request.wait = false;
     request.entrance = request.entrance.or_narrowest();
     request.remote = true;

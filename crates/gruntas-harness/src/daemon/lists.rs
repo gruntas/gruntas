@@ -42,17 +42,19 @@ pub const FILE: &str = "lists.json";
 pub const LOCK: &str = "lists.lock";
 
 /// A list the unfinished-lists cap does not count: a session's
-/// permissions list (the Telegram spec, D12) or its rename decisions,
-/// kept outside any project (machine names D10).
+/// permissions list (the Telegram spec, D12) or its rename decisions or
+/// held questions (the Direction spec, D14), kept outside any project
+/// (machine names D10).
 fn uncapped(project: &str, key: &str) -> bool {
-    key.starts_with(permission::LIST_PREFIX) || (project == gruntas_client::project::NOT_A_REPO && (key.starts_with(crate::sync::renames::LIST_PREFIX) || key == crate::sync::task_trust::LIST))
+    key.starts_with(permission::LIST_PREFIX) || (project == gruntas_client::project::NOT_A_REPO && (key.starts_with(crate::sync::renames::LIST_PREFIX) || key.starts_with(crate::sync::questions::LIST_PREFIX) || key == crate::sync::task_trust::LIST))
 }
 
 /// Why an agent may not name a list `key`: its prefix is gruntas's own,
-/// for the permission prompts it holds or the rename decisions it asks.
+/// for the permission prompts and questions it holds, or the rename
+/// decisions it asks.
 fn reserved(key: &str) -> Option<String> {
     let own = |prefix: &str, what: &str| key.starts_with(prefix).then(|| format!("list keys starting {prefix:?} are gruntas's own, for {what}: name another"));
-    own(permission::LIST_PREFIX, "the permission prompts it holds").or_else(|| own(crate::sync::renames::LIST_PREFIX, "the changes to machine names it asks the person about")).or_else(|| own(crate::sync::task_trust::LIST, "the trust it asks the person for, for delegated tasks"))
+    own(permission::LIST_PREFIX, "the permission prompts it holds").or_else(|| own(crate::sync::renames::LIST_PREFIX, "the changes to machine names it asks the person about")).or_else(|| own(crate::sync::task_trust::LIST, "the trust it asks the person for, for delegated tasks")).or_else(|| own(crate::sync::questions::LIST_PREFIX, "the questions its started sessions ask"))
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]

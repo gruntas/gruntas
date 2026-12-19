@@ -241,12 +241,20 @@ pub struct Events {
 }
 
 impl Events {
-    /// `session` asks the person `question`: handed to the hold (U09),
-    /// which rings them and answers the session.
-    pub fn asked(&self, session: &str, question: gruntas_client::protocol::Question) {
+    /// `session` asks the person `question`, in its approval `request`:
+    /// handed to the hold (U09), which rings them and answers the session.
+    pub fn asked(&self, session: &str, request: &str, question: gruntas_client::protocol::Question) {
         if let Some(inner) = self.inner.upgrade() {
             let title = inner.held.get(&inner.resolve(session)).map(|h| h.title).unwrap_or_else(|| self.title.clone());
-            inner.hold.hold(HeldQuestion { session: session.to_string(), title, question });
+            inner.hold.hold(HeldQuestion { session: session.to_string(), title, request: request.to_string(), question });
+        }
+    }
+
+    /// `session`'s approval `request` was answered (at the terminal, or by
+    /// the hold's own answer): the hold rings for it no more (U09).
+    pub fn answered(&self, session: &str, request: &str) {
+        if let Some(inner) = self.inner.upgrade() {
+            inner.hold.answered(session, request);
         }
     }
 
@@ -1061,7 +1069,7 @@ pub mod fakes {
             }
             if plan.sentence.contains("ask") {
                 let q = gruntas_client::protocol::Question { id: "q1".into(), header: String::new(), question: "Which way?".into(), options: vec![], multi_select: false, secret: false };
-                events.asked(&session, q);
+                events.asked(&session, "r1", q);
             }
             if let Some(g) = self.gate.as_ref().filter(|g| g.at == GateAt::AfterTurn) {
                 g.wait();
