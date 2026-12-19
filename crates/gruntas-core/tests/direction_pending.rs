@@ -50,6 +50,33 @@ fn real_starter_with_turns(_policy: &dyn StartPolicy, _held: &dyn HeldSessions) 
 /// Has `session` read its next unread message and end that turn.
 type EndTurn = Box<dyn Fn(&str)>;
 
+/// U03's start path, as `real_starter`, over a fake harness on a machine
+/// whose OS sandbox works when `sandbox` is true. Every session in `held`
+/// was started at a terminal without the sandbox. The starter, and a call
+/// that says whether `session`'s last start or turn ran inside the OS
+/// sandbox.
+fn real_starter_confined(_policy: &dyn StartPolicy, _held: &dyn HeldSessions, _sandbox: bool) -> (Box<dyn Starter>, Confined) {
+    todo!("U03 and U11: a chat-profile start or turn runs inside the OS sandbox")
+}
+
+/// Whether `session`'s last start or turn ran inside the OS sandbox.
+type Confined = Box<dyn Fn(&str) -> bool>;
+
+/// How a session writes a file: by its bash tool, or by its harness's own
+/// edit tool (Edit/Write on Claude Code, edit/write on pi).
+#[derive(Debug, Clone, Copy)]
+enum WriteBy {
+    Bash,
+    Edit,
+}
+
+/// A session started under `Profile::Chat` by the real start path, with
+/// `home` as gruntas's home, writing `path` by `by`: whether the write
+/// landed.
+fn real_chat_profile_writes(_home: &std::path::Path, _by: WriteBy, _path: &std::path::Path) -> bool {
+    todo!("U03 and U11: a chat-profile session can't write gruntas's home")
+}
+
 /// U11's (and U05's) local path: this daemon's own entrance handing
 /// `request` to the action, over this machine's held sessions, with `room`
 /// free slots here. One other enrolled machine is online, with a trusted
@@ -69,8 +96,10 @@ fn real_action_acts(_router: &dyn Router, _request: Request) -> Decision {
 /// U08's start policy, over this machine's settings: `opted_in` says
 /// whether `gruntas trust --chat` was run in the clone, `chat_starts_today`
 /// how many chat starts it counted today.
-fn real_policy(_opted_in: bool, _chat_starts_today: usize, _held: &dyn HeldSessions) -> Box<dyn StartPolicy> {
-    todo!("U08: the start policy, over this machine's settings")
+/// On a machine with an OS sandbox.
+fn real_policy<'a>(opted_in: bool, chat_starts_today: usize, held: &'a dyn HeldSessions) -> Box<dyn StartPolicy + 'a> {
+    use gruntas_core::direction::policy::{Counted, Policy};
+    Box::new(Policy { held: Box::new(move |s| held.get(s)), opted_in: Box::new(move |_| opted_in), sandboxed: true, starts: Box::new(Counted(Mutex::new(chat_starts_today))) })
 }
 
 /// U09's hold, on a clock the test moves: the hold, and a view of it
@@ -485,6 +514,55 @@ fn u03_a_full_machine_queues_and_says_so() {
     assert_eq!(s.notice.and_then(|n| n.failure()), Some(Failure::Queued));
 }
 
+// ---- U03 and U11: what Allow(Profile::Chat) obliges (U08) ----
+
+#[test]
+#[ignore = "U03 and U11 un-pend: the start path runs a chat-profile start or turn sandboxed"]
+fn u03_u11_a_chat_profile_start_or_turn_runs_inside_the_sandbox_or_is_refused_no_sandbox() {
+    // U08's policy judges the machine, not the process: its
+    // Allow(Profile::Chat) obliges the start path to confine the work.
+    let chat = |text: &str, id: i64| with(text, Entrance::Chat, |q| q.origin = Some(Origin::Chat { chat: "telegram".into(), message: id }));
+    let start = Route::Start { project: "gruntas".into(), title: "Fix the login test".into(), harness: None };
+    let to_it = Route::Continue { session: SESSION.into(), act: Act::Message };
+    for sandbox in [true, false] {
+        // A session started at a terminal without the sandbox, sent a chat turn.
+        let store = FakeHeld::with(vec![held(SESSION, "Ship it", "gruntas", StartedBy::Terminal, Profile::SafeAllow)]);
+        let policy = FakePolicy::allow(Profile::Chat);
+        let (starter, confined) = real_starter_confined(&policy, &store, sandbox);
+        // Where the sandbox works it runs confined; where it doesn't, it
+        // is refused `no_sandbox` and nothing runs.
+        match starter.start(&chat("fix the login test in gruntas", 7), &start) {
+            Decision::Started(s) if sandbox => assert!(confined(&s.session), "a chat start ran unconfined"),
+            Decision::Refused(r) if !sandbox => assert_eq!(r.code, gruntas_core::direction::policy::NO_SANDBOX),
+            d => panic!("sandbox {sandbox}: {d:?}"),
+        }
+        match starter.start(&chat("also bump tokio", 8), &to_it) {
+            Decision::Sent(_) if sandbox => assert!(confined(SESSION), "a chat turn ran in the unsandboxed session as it is"),
+            Decision::Refused(r) if !sandbox => assert_eq!(r.code, gruntas_core::direction::policy::NO_SANDBOX),
+            d => panic!("sandbox {sandbox}: {d:?}"),
+        }
+    }
+}
+
+#[test]
+#[ignore = "U03 and U11 un-pend: a chat-profile session can't write gruntas's home"]
+fn u03_u11_a_chat_profile_session_cannot_write_the_opt_in_the_count_or_the_dial() {
+    // The opt-in, the day's count and the dial (`start: go`) are plain
+    // files in gruntas's home: a chat-profile session writing them would
+    // undo D13 for every later start.
+    let home = std::env::temp_dir().join(format!("gruntas-u08-home-{}", std::process::id()));
+    std::fs::create_dir_all(&home).unwrap();
+    for name in ["chat-opt-in.json", "chat-starts.json", "config.json"] {
+        let path = home.join(name);
+        std::fs::write(&path, "{}").unwrap();
+        for by in [WriteBy::Bash, WriteBy::Edit] {
+            assert!(!real_chat_profile_writes(&home, by, &path), "{name} by {by:?}: the write landed");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}", "{name} by {by:?}: changed");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 // ---- U04 and U07: the pi gate and engine ----
 
 #[test]
@@ -587,7 +665,6 @@ fn u06_telegram_says_each_decision_with_no_id_and_its_buttons() {
 // ---- U08: the start policy ----
 
 #[test]
-#[ignore = "U08 un-pends: the start policy"]
 fn u08_a_chat_start_runs_under_the_chat_profile_or_is_refused_from_the_catalog() {
     let none = FakeHeld::default();
     for entrance in [Entrance::Chat, Entrance::Assistant, Entrance::Unknown] {
@@ -603,7 +680,6 @@ fn u08_a_chat_start_runs_under_the_chat_profile_or_is_refused_from_the_catalog()
 }
 
 #[test]
-#[ignore = "U08 un-pends: the start policy"]
 fn u08_an_mcp_start_with_no_origin_is_held_as_a_chat() {
     let none = FakeHeld::default();
     let r = Request::new("fix it in gruntas", Entrance::Mcp);
@@ -614,7 +690,6 @@ fn u08_an_mcp_start_with_no_origin_is_held_as_a_chat() {
 }
 
 #[test]
-#[ignore = "U08 un-pends: the start policy"]
 fn u08_a_chat_started_session_starts_no_further_work() {
     let store = FakeHeld::with(vec![held(SESSION, "Fix the login test", "gruntas", StartedBy::Chat, Profile::Chat)]);
     let from_it = Some(Origin::Session { session: SESSION.into() });

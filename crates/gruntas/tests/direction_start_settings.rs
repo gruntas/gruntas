@@ -1,0 +1,194 @@
+//! Direction's start settings (D3, D13) through the built binary, against
+//! a temp home: `gruntas config set start ask|go` (Go ahead at a terminal
+//! only, Ask first from anywhere) and `gruntas trust --chat` (the chat
+//! opt-in, set at a terminal, kept on the machine, never in the repo, and
+//! not carried by a clone). And the start policy's own refusals as the
+//! terminal says them, which pass the CLI language's lint.
+
+#![cfg(feature = "harness")]
+
+use gruntas::output::problem::Problem;
+use gruntas::output::screen;
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::time::Duration;
+
+#[path = "common/pty.rs"]
+mod pty;
+
+struct Sandbox {
+    root: PathBuf,
+}
+
+impl Sandbox {
+    fn new(name: &str) -> Sandbox {
+        let root = std::env::temp_dir().join(format!("gruntas-start-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("home")).unwrap();
+        std::fs::create_dir_all(root.join("repo/.git")).unwrap();
+        Sandbox { root: root.canonicalize().unwrap() }
+    }
+
+    fn repo(&self) -> PathBuf {
+        self.root.join("repo")
+    }
+
+    fn command_in(&self, dir: &Path, args: &[&str]) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_gruntas"));
+        c.args(args).env_clear().env("PATH", std::env::var("PATH").unwrap_or_default()).env("HOME", self.root.join("home")).env("GRUNTAS_NO_UPDATE_CHECK", "1").current_dir(dir);
+        c
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        self.command_in(&self.repo(), args)
+    }
+
+    /// Run off a terminal: a script, or an agent with `agent`.
+    fn piped(&self, args: &[&str], agent: bool) -> Output {
+        let mut c = self.command(args);
+        if agent {
+            c.env("CLAUDECODE", "1");
+        }
+        c.stdin(Stdio::null()).output().unwrap()
+    }
+
+    /// Run at a terminal, a pty, as the person (or an agent with `agent`):
+    /// whether it succeeded, and the screen.
+    fn at_terminal(&self, dir: &Path, args: &[&str], agent: bool) -> (bool, String) {
+        let mut c = self.command_in(dir, args);
+        if agent {
+            c.env("CLAUDECODE", "1");
+        }
+        let mut t = pty::Pty::spawn(c, 120, 40);
+        let status = t.wait(Duration::from_secs(30)).unwrap_or_else(|| panic!("gruntas {args:?} never ended:\n{}", t.text()));
+        (status.success(), t.text().replace("\r\n", "\n"))
+    }
+
+    fn global(&self) -> PathBuf {
+        self.root.join("home/.gruntas/config.json")
+    }
+
+    fn get_start(&self) -> (String, String) {
+        let out = self.piped(&["config", "get", "start", "--json"], false);
+        assert!(out.status.success(), "{}", said(&out));
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        (v["data"]["value"].as_str().unwrap().into(), v["data"]["source"].as_str().unwrap().into())
+    }
+
+    fn chat_listed(&self) -> Vec<String> {
+        let out = self.piped(&["trust", "--list", "--json"], false);
+        assert!(out.status.success(), "{}", said(&out));
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        v["data"]["chat"].as_array().unwrap().iter().map(|d| d.as_str().unwrap().to_string()).collect()
+    }
+}
+
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+fn said(out: &Output) -> String {
+    format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
+}
+
+/// D3: `config set start go` is refused off a terminal, from a script and
+/// from an agent's shell (even one with a terminal), writing nothing; at a
+/// person's terminal it is set. `ask` is set from anywhere, an agent
+/// included. The repo's own config never sets it.
+#[test]
+fn d3_go_is_refused_off_a_terminal_and_ask_is_set_from_anywhere() {
+    let b = Sandbox::new("dial");
+    assert_eq!(b.get_start(), ("ask".into(), "default".into()));
+    for agent in [false, true] {
+        let out = b.piped(&["config", "set", "start", "go"], agent);
+        assert!(!out.status.success() && said(&out).contains("Go ahead is set at a terminal only") && said(&out).contains("gruntas config set start go"), "agent={agent}: {}", said(&out));
+    }
+    let (ok, screen) = b.at_terminal(&b.repo(), &["config", "set", "start", "go"], true);
+    assert!(!ok && screen.contains("at a terminal only"), "an agent at a pty: {screen}");
+    assert!(!b.global().exists(), "nothing was written");
+    println!("$ gruntas config set start go   # from an agent's shell\n{}", said(&b.piped(&["config", "set", "start", "go"], true)));
+
+    let (ok, screen) = b.at_terminal(&b.repo(), &["config", "set", "start", "go"], false);
+    assert!(ok, "{screen}");
+    println!("$ gruntas config set start go   # at a terminal\n{screen}");
+    assert_eq!(b.get_start(), ("go".into(), "global".into()));
+
+    // Ask first: from an agent's shell, with no terminal.
+    let out = b.piped(&["config", "set", "start", "ask"], true);
+    assert!(out.status.success(), "{}", said(&out));
+    println!("$ gruntas config set start ask   # from an agent's shell\n{}", said(&out));
+    assert_eq!(b.get_start(), ("ask".into(), "global".into()));
+
+    // A value that is no setting; and it is set, never removed.
+    let out = b.piped(&["config", "set", "start", "always"], false);
+    assert!(!out.status.success() && said(&out).contains("ask or go"), "{}", said(&out));
+    assert!(!b.piped(&["config", "unset", "start"], false).status.success());
+
+    // The repo's config saying go is never read.
+    std::fs::create_dir_all(b.repo().join(".gruntas")).unwrap();
+    std::fs::write(b.repo().join(".gruntas/config.json"), json!({"start": "go"}).to_string()).unwrap();
+    assert_eq!(b.get_start(), ("ask".into(), "global".into()));
+}
+
+/// D13: `gruntas trust --chat` opts the repo in only at a person's
+/// terminal, keeps it in gruntas's home and never in the repo, and a clone
+/// does not carry it. `--chat --revoke` takes it back from anywhere,
+/// leaving the trust.
+#[test]
+fn d13_the_chat_opt_in_is_set_at_a_terminal_and_kept_on_the_machine() {
+    let b = Sandbox::new("opt-in");
+    let repo = b.repo().display().to_string();
+    for agent in [false, true] {
+        let out = b.piped(&["trust", "--chat"], agent);
+        assert!(!out.status.success() && said(&out).contains("at a terminal only") && said(&out).contains("gruntas trust --chat"), "agent={agent}: {}", said(&out));
+    }
+    println!("$ gruntas trust --chat   # from an agent's shell\n{}", said(&b.piped(&["trust", "--chat"], true)));
+    let (ok, screen) = b.at_terminal(&b.repo(), &["trust", "--chat"], true);
+    assert!(!ok, "an agent at a pty: {screen}");
+    assert!(b.chat_listed().is_empty(), "none");
+
+    let (ok, screen) = b.at_terminal(&b.repo(), &["trust", "--chat"], false);
+    assert!(ok && screen.contains("takes sessions from a chat now"), "{screen}");
+    println!("$ gruntas trust --chat   # at a terminal\n{screen}");
+    assert_eq!(b.chat_listed(), std::slice::from_ref(&repo));
+    // Kept in gruntas's home: nothing in the repo changed.
+    assert!(b.root.join("home/.gruntas/chat-opt-in.json").exists());
+    assert_eq!(std::fs::read_dir(b.repo()).unwrap().count(), 1, "only .git");
+
+    // A clone does not carry it, even made again at the same path, so
+    // the path matches and only the .git's identity tells them apart.
+    let old = b.root.join("repo-before");
+    std::fs::rename(b.repo(), &old).unwrap();
+    let cp = Command::new("cp").args(["-a"]).arg(&old).arg(b.repo()).status().unwrap();
+    assert!(cp.success());
+    assert!(b.chat_listed().is_empty(), "the clone at the same path is trusted, not opted in");
+    std::fs::remove_dir_all(b.repo()).unwrap();
+    std::fs::rename(&old, b.repo()).unwrap();
+    assert_eq!(b.chat_listed(), std::slice::from_ref(&repo), "the opted-in .git, back");
+
+    // Out from anywhere, the trust kept.
+    let out = b.piped(&["trust", "--chat", "--revoke"], true);
+    assert!(out.status.success(), "{}", said(&out));
+    assert_eq!(serde_json::from_slice::<Value>(&out.stdout).unwrap()["data"]["chat"], false, "{}", said(&out));
+    println!("$ gruntas trust --chat --revoke   # from an agent's shell\n{}", said(&out));
+    assert!(b.chat_listed().is_empty());
+    let listed = said(&b.piped(&["trust", "--list"], false));
+    assert!(listed.contains(&repo), "{listed}");
+}
+
+/// D13, D18: the start policy's own refusals are one line and one fix, and
+/// pass the CLI language's lint for an error screen.
+#[test]
+fn d13_the_policy_s_refusals_pass_the_lint() {
+    use gruntas_client::direction::policy;
+    for r in [policy::no_sandbox(), policy::nested_start(), policy::uncounted()] {
+        let p = Problem::new(&r.code, &r.line).fix(&r.fix.label, &r.fix.command);
+        let human = p.human(false).join("\n");
+        assert_eq!(screen::lint_kind(&human, screen::Kind::Error), [], "{}:\n{human}", r.code);
+        assert_eq!(human.matches('→').count(), 1, "{}: one fix", r.code);
+        println!("{human}\n");
+    }
+}
