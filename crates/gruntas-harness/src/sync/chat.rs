@@ -668,8 +668,9 @@ impl Desk {
         }
         // Enforced here whatever the registry hands it, on either desk
         // (D16): a machine that no longer routes chats takes only what
-        // reduces.
-        let routes = host.designated() || host.routes_chats();
+        // reduces, unless it is the assistant's (asked second: on the
+        // items' desk it reads the record).
+        let routes = host.routes_chats() || host.designated();
         if super::chat_route::press(&self.dir, u, &|r| host.direct(r), routes, now) { Handled::Done } else { Handled::Later }
     }
 
@@ -975,7 +976,10 @@ pub(crate) fn spawn(c: std::sync::Arc<Config>, stop: std::sync::Arc<std::sync::a
 /// registry each pass (`super::assistant::followed`).
 struct Live<'a> {
     c: &'a Config,
-    designated: bool,
+    /// Read from the record as the pass starts on Gruntas's desk; on the
+    /// items' desk, read only when a route line's press or reply asks it
+    /// (routing chats off), and not designated while it can't be read.
+    designated: std::sync::OnceLock<bool>,
     /// The assistant's machine, by name, as the record says (D16).
     assistant: Option<String>,
     name: String,
@@ -988,7 +992,10 @@ impl<'a> Live<'a> {
     /// person by, asked once per device. With `judged`, for Gruntas's desk,
     /// the designation is read from the record: one that can't be read now
     /// is no host, so that pass is skipped, the flag left as it was and the
-    /// free text left with the registry until it can be.
+    /// free text left with the registry until it can be. Without, for the
+    /// items' desk, it is read when asked (`Host::designated`): the
+    /// assistant's machine takes its own route lines whether or not it
+    /// routes chats for others (D16).
     fn new(c: &'a Config, person: &mut Option<(DeviceId, String)>, judged: bool) -> Option<Live<'a>> {
         let a = (c.announce.as_ref()?.keys)(false).ok()?;
         let account = match person {
@@ -999,12 +1006,13 @@ impl<'a> Live<'a> {
                 p
             }
         };
-        let (designated, assistant) = if judged {
+        let designated = std::sync::OnceLock::new();
+        let assistant = if judged {
             let (record, me, _) = super::assistant::followed(c).ok()?;
-            let assistant = record.current().map(|d| super::assistant::shown_name(&a.chain, &d.device));
-            (super::assistant::designated(&record, &me, Timestamp::now()).is_ok(), assistant)
+            let _ = designated.set(super::assistant::designated(&record, &me, Timestamp::now()).is_ok());
+            record.current().map(|d| super::assistant::shown_name(&a.chain, &d.device))
         } else {
-            (false, None)
+            None
         };
         let name = super::assistant::shown_name(&a.chain, &a.device.to_string());
         Some(Live { c, designated, assistant, name, account, device: a.device })
@@ -1013,7 +1021,7 @@ impl<'a> Live<'a> {
 
 impl Host for Live<'_> {
     fn designated(&self) -> bool {
-        self.designated
+        *self.designated.get_or_init(|| super::assistant::followed(self.c).is_ok_and(|(record, me, _)| super::assistant::designated(&record, &me, Timestamp::now()).is_ok()))
     }
     fn name(&self) -> String {
         self.name.clone()

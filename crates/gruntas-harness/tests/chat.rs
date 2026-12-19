@@ -2698,4 +2698,24 @@ mod u06 {
         assert_eq!(m.requests().len(), 1);
         assert_eq!(shown(one(&bot.drain())).1, "This is no longer open.");
     }
+
+    // U06 fix round 2.
+
+    /// D16: the assistant's machine takes its own route lines with routing
+    /// chats off (a laptop on battery): on the items' desk, as in the
+    /// daemon, Start reaches the action and the line says Started.
+    #[test]
+    fn u06_the_assistants_machine_takes_its_lines_with_routing_off() {
+        let (bot, m, d) = (Bot::default(), Machine::new(true, vec![fake::confirm(), fake::started()]), dir("assistant-off"));
+        *m.routes.lock().unwrap() = false;
+        bot.text(1, 10, "fix the login test in gruntas");
+        gruntas_harness::sync::chat::Desk::taking(d.clone(), gruntas_harness::sync::chat::Takes::Gruntas).pass(&bot, &m, now());
+        let line = shown(one(&bot.drain())).0;
+        let press = bot.press(2, &line, "dir:start");
+        gruntas_harness::sync::chat::Desk::taking(d.clone(), gruntas_harness::sync::chat::Takes::Items).pass(&bot, &m, now());
+        let sent = bot.drain();
+        assert_eq!(m.requests().len(), 2, "the press reached the action");
+        assert_eq!(shown(one(&sent)).1, "Started in gruntas · Fix the login test");
+        assert!(bot.acked(&press));
+    }
 }
