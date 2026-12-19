@@ -2346,6 +2346,45 @@ mod u06 {
         assert_eq!((r.sentence.as_str(), r.not.clone()), ("use cents in the checkout one", Some(Not { session: SESSION.into(), undo: Undo::Message { message: MESSAGE.into() } })));
     }
 
+    /// D14, U11 wiring: a chat-started session's outcome, as the daemon
+    /// reports it (`outcomes::Reporter::routing_chats`), edits its route
+    /// line to Done with `[Open PR #N]`, never a second message. A failure
+    /// says why (D18). A stop is said only on a line there is: `stop
+    /// --all` sends no message per session.
+    #[test]
+    fn u11_an_outcome_is_said_on_its_route_line() {
+        use gruntas_client::direction::fake::FakeHeld;
+        use gruntas_client::direction::hooks::Outcomes;
+        use gruntas_harness::sync::outcomes::{Reporter, Tell};
+        use std::sync::Arc;
+        let (bot, m, d) = (Bot::default(), Machine::new(true, vec![fake::started()]), dir("u11-outcome"));
+        bot.text(1, 10, "fix the login test in gruntas");
+        desk(&d).pass(&bot, &m, now());
+        let line = shown(one(&bot.drain())).0;
+        let held = HeldSession { origin: Some(Origin::Chat { chat: "telegram".into(), message: 10 }), ..fake::held_session() };
+        let other = HeldSession { session: "0190f3c2-0000-7000-8000-0000000000aa".into(), title: "Clean up".into(), ..held.clone() };
+        let store = Arc::new(FakeHeld::with(vec![held.clone(), other.clone()]));
+        let reporter = Reporter::new(store, Arc::new(Tell { dir: d.clone(), forward: None })).withdrawing(d.clone()).routing_chats(d.clone());
+        let ended = SessionEnded { session: SESSION.into(), branch: held.branch.clone(), changed: true, end: End::Done, reason: None };
+        reporter.report(&Outcome { ended: ended.clone(), pr: Pr::Opened { url: "https://github.com/gruntas/gruntas/pull/7".into() } });
+        desk(&d).pass(&bot, &m, now());
+        let sent = bot.drain();
+        let done = one(&sent);
+        assert!(matches!(done, ChatSend::Edit { of, .. } if *of == line), "Done edits the route line: {done:?}");
+        assert_eq!((shown(done).1.as_str(), labels(done)), ("✓ Done · Fix the login test · gruntas", vec!["Open PR #7".to_string(), "Follow up".into()]));
+        // Failed says why, on the same line.
+        reporter.report(&Outcome { ended: SessionEnded { end: End::Failed, reason: Some("the harness ran out of tokens".into()), changed: false, ..ended.clone() }, pr: Pr::NotDone });
+        desk(&d).pass(&bot, &m, now());
+        let sent = bot.drain();
+        assert_eq!(shown(one(&sent)).1, "✗ Failed · Fix the login test · gruntas\nthe harness ran out of tokens");
+        // Stopped: its line edited; a session with no line here says nothing.
+        reporter.report(&Outcome { ended: SessionEnded { end: End::Stopped, changed: false, ..ended.clone() }, pr: Pr::NotDone });
+        reporter.report(&Outcome { ended: SessionEnded { session: other.session.clone(), end: End::Stopped, changed: false, ..ended }, pr: Pr::NotDone });
+        desk(&d).pass(&bot, &m, now());
+        let sent = bot.drain();
+        assert!(matches!(one(&sent), ChatSend::Edit { of, .. } if *of == line), "one edit, no new message: {sent:?}");
+    }
+
     /// D14: Done shows Open PR and Follow up; Follow up continues the same
     /// session.
     #[test]

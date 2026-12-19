@@ -17,9 +17,11 @@
 //! | starting and placing | U03 | `StartPath` with `DaemonEngine` and `DaemonPlace` |
 //! | the start policy and the dial | U08 | `start_settings::policy`, `start_settings::dial` |
 //! | the PR as a session ends | U10 | `pr::GhPrOpener`, through [`Ending`] |
-//! | the question hold, outcomes | U09 | **still U01's fakes**: [`seams`] |
+//! | the question hold, outcomes | U09 | `questions::Hold` (ticked by the daemon), `outcomes::Reporter` |
+//! | chat route lines, the pin | U06 | `Reporter::routing_chats`, [`held`] |
+//! | naming across machines | U11 | each machine's `Announcement::held` |
 //! | the profiles, pi's gate | U04 | **in flight**: [`seams`] (pi is not started yet) |
-//! | the terminal, MCP, Telegram | U05, U06 | **in flight**: they call [`installed`] |
+//! | the terminal, MCP | U05 | they call [`installed`] through the daemon |
 
 use super::start::{Engine, Place, StartPath};
 use gruntas_client::direction::action::{self, Direct};
@@ -50,6 +52,55 @@ pub(crate) fn held() -> Option<&'static dyn HeldSessions> {
     HELD.get().map(|h| &**h)
 }
 
+static HERE: OnceLock<Arc<dyn HeldSessions>> = OnceLock::new();
+
+/// This machine's held sessions, as its announcement names them to the
+/// person's other machines (D5): every one not ended, newest first, at
+/// most `presence::MAX_HELD`. None before the action is installed.
+pub fn announced_held() -> Vec<gruntas_client::presence::AnnouncedHeld> {
+    HERE.get().map(|h| held_to_announce(&h.list())).unwrap_or_default()
+}
+
+/// `held` as an announcement names it.
+pub fn held_to_announce(held: &[HeldSession]) -> Vec<gruntas_client::presence::AnnouncedHeld> {
+    let mut all: Vec<&HeldSession> = held.iter().filter(|h| h.state != SessionState::Ended).collect();
+    all.sort_by_key(|h| std::cmp::Reverse(h.started_ms));
+    all.into_iter().take(gruntas_client::presence::MAX_HELD).map(|h| gruntas_client::presence::AnnouncedHeld { session: h.session.clone(), title: h.title.clone(), project: h.project.clone(), state: h.state, started_ms: h.started_ms }).collect()
+}
+
+/// The held sessions `a`'s machine announces, as routing and naming read
+/// them: by title, project, state and machine, nothing else known.
+pub fn held_announced(a: &gruntas_client::presence::Announcement) -> Vec<HeldSession> {
+    use gruntas_client::direction::{Entrance, Harness};
+    use gruntas_client::direction::hooks::{Profile, StartedBy};
+    a.held
+        .iter()
+        .map(|h| HeldSession {
+            session: h.session.clone(),
+            title: h.title.clone(),
+            project: h.project.clone(),
+            machine: a.name.clone(),
+            worktree: String::new(),
+            branch: String::new(),
+            entrance: Entrance::Unknown,
+            origin: None,
+            harness: Harness::Unknown,
+            profile: Profile::Unknown,
+            rollover: false,
+            started_by: StartedBy::Unknown,
+            started_ms: h.started_ms,
+            state: h.state,
+            chat_turn: false,
+        })
+        .collect()
+}
+
+/// Installs `here` as this machine's held sessions, which its
+/// announcement names: the first one installed stays.
+pub fn install_here(here: Arc<dyn HeldSessions>) -> bool {
+    HERE.set(here).is_ok()
+}
+
 /// Installs `held` as the daemon's view of every machine's held sessions:
 /// the first one installed stays.
 pub fn install_held(held: Arc<dyn HeldSessions>) -> bool {
@@ -59,23 +110,6 @@ pub fn install_held(held: Arc<dyn HeldSessions>) -> bool {
 /// The parts still in flight, each behind one seam: the unit that builds
 /// the real one swaps it in here.
 pub mod seams {
-    use gruntas_client::direction::fake::{FakeHold, FakeOutcomes};
-    use gruntas_client::direction::hooks::{Outcomes, QuestionHold};
-    use std::sync::Arc;
-
-    /// U09: the question hold. U01's fake keeps each question and rings no
-    /// one: a started session's question waits until it is answered at an
-    /// attached client.
-    pub fn question_hold() -> Arc<dyn QuestionHold> {
-        Arc::new(FakeHold::default())
-    }
-
-    /// U09: outcomes. U01's fake keeps each outcome and says it nowhere:
-    /// Done, its PR and failures are seen in `gruntas status` until U09.
-    pub fn outcomes() -> Arc<dyn Outcomes> {
-        Arc::new(FakeOutcomes::default())
-    }
-
     /// U04 (pi's gate): whether a pi session may start here. Until the gate
     /// and the daemon's permission check land, the start path refuses pi
     /// (`start_engine::DaemonEngine::can_run`), so no pi runs ungated.
@@ -121,6 +155,26 @@ pub fn ended_by(before: Option<SessionState>, after: SessionState) -> Option<End
     }
 }
 
+static REASONS: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+/// Why `session` failed, in one line, as the start path learned it (its
+/// harness or the daemon refused): said with its outcome (D18) when its
+/// record is written failed next.
+pub fn failed_because(session: &str, line: &str) {
+    let mut r = REASONS.lock().unwrap_or_else(|e| e.into_inner());
+    r.retain(|(s, _)| s != session);
+    r.push((session.to_string(), line.to_string()));
+    // A reason whose record never moved is not kept for long.
+    let over = r.len().saturating_sub(64);
+    r.drain(..over);
+}
+
+fn reason_of(session: &str) -> Option<String> {
+    let mut r = REASONS.lock().unwrap_or_else(|e| e.into_inner());
+    let i = r.iter().position(|(s, _)| s == session)?;
+    Some(r.remove(i).1)
+}
+
 /// What runs as a session ends: its end, and its record as it ended.
 pub type OnEnd = Arc<dyn Fn(SessionEnded, HeldSession) + Send + Sync>;
 
@@ -143,7 +197,7 @@ impl HeldSessions for Ending {
         let end = ended_by(before, held.state);
         self.store.put(held.clone());
         if let Some(end) = end {
-            (self.on_end)(SessionEnded { session: held.session.clone(), branch: held.branch.clone(), changed: false, end, reason: None }, held);
+            (self.on_end)(SessionEnded { session: held.session.clone(), branch: held.branch.clone(), changed: false, end, reason: (end == End::Failed).then(|| reason_of(&held.session)).flatten() }, held);
         }
     }
     fn remove(&self, session: &str) {

@@ -613,6 +613,7 @@ impl Inner {
         if let Err(r) = self.begin(&plan) {
             eprintln!("gruntas: the session {:?} did not start: {}", plan.title, r.line);
             if let Some(h) = self.held.get(&plan.held_as).filter(|h| h.state != SessionState::Ended) {
+                super::direction::failed_because(&h.session, &r.line);
                 self.held.put(HeldSession { state: SessionState::Failed, ..h });
             }
         }
@@ -752,6 +753,9 @@ impl Inner {
                 let waiting = st.inbox.get(&held.session).filter(|q| !q.is_empty());
                 let chat_turn = was.chat_turn || waiting.is_some_and(|q| q.iter().any(|m| m.chat));
                 let state = if waiting.is_some() { SessionState::Failed } else { was.state };
+                if state == SessionState::Failed {
+                    super::direction::failed_because(&now.session, &r.line);
+                }
                 self.held.put(HeldSession { state, chat_turn, ..now });
             }
             drop(st);
@@ -936,6 +940,7 @@ impl Inner {
             st.chat_running.remove(&session);
             st.inbox.entry(session.clone()).or_default().push_front(next);
             if let Some(h) = self.held.get(&session).filter(|h| h.state == SessionState::Running) {
+                super::direction::failed_because(&h.session, &r.line);
                 self.held.put(HeldSession { state: SessionState::Failed, ..h });
             }
             return;

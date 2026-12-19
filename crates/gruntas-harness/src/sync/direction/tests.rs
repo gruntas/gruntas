@@ -128,21 +128,30 @@ fn local_direct(here: FakeHeld, room: usize, request: Request) -> (Decision, usi
     let here: Arc<dyn HeldSessions> = Arc::new(here);
     let sent = Arc::new(AtomicUsize::new(0));
     let s = sent.clone();
-    let machines = move || vec![machine("studio", true, room as u32, Vec::new()), machine("laptop", false, 8, vec![CHECKOUT.into()])];
+    // The laptop names its session by title in its sealed announcement
+    // (D5): this daemon routes and names it from there, as it does live.
+    let laptop = {
+        let checkout = HeldSession { machine: "laptop".into(), ..held(CHECKOUT, "Checkout totals are off", "shop", StartedBy::Terminal, Profile::Safe) };
+        let mut m = machine("laptop", false, 8, vec![CHECKOUT.into()]);
+        m.announcement.held = held_to_announce(&[checkout]);
+        m
+    };
+    let seen = laptop.announcement.clone();
+    let others: Box<dyn Fn() -> Vec<HeldSession> + Send + Sync> = Box::new(move || held_announced(&seen));
+    let machines = move || vec![machine("studio", true, room as u32, Vec::new()), laptop.clone()];
     let send = move |_: &Announcement, c: &HostCommand, _| {
         assert!(matches!(c, HostCommand::Direct(_)), "{c:?}");
         s.fetch_add(1, Ordering::SeqCst);
         Ok(Some(HostAnswer::Directed(Box::new(fake::started()))))
     };
-    let checkout = HeldSession { machine: "laptop".into(), ..held(CHECKOUT, "Checkout totals are off", "shop", StartedBy::Terminal, Profile::Safe) };
     let h = here.clone();
     let policy = Arc::new(Policy { held: Box::new(move |s| h.get(s)), opted_in: Box::new(|_| true), sandboxed: true, starts: Box::new(Counted::default()) });
     let (action, _path) = build(Parts {
         here,
-        others: Box::new(move || vec![checkout.clone()]),
+        others,
         projects: Box::new(|| vec![Project::named("cloud"), Project::named("shop")]),
         policy,
-        hold: seams::question_hold(),
+        hold: Arc::new(fake::FakeHold::default()),
         engine: Arc::new(FakeEngine::new(room)),
         place: Arc::new(DaemonPlace::new(Box::new(machines), Box::new(send))),
         ask_first: Box::new(|| false),
@@ -228,4 +237,41 @@ fn d11_an_expired_stop_on_an_asleep_machine_does_nothing() {
     assert!(!expired(&sent(with(Intent::New), now - 2 * hour), now), "only a stop expires");
     answer_at(Some(&action), sent(with(Intent::Stop), now - 5_000), SENDER, now);
     assert_eq!(action.asked.lock().unwrap().len(), 1);
+}
+
+/// D17: the chat's pinned count is counted from the person's held
+/// sessions on every machine: this machine's store, and every other
+/// machine's as its sealed announcement names them (`Everywhere`, which
+/// the daemon installs as `held`).
+#[test]
+fn u11_the_pin_counts_the_held_sessions_on_every_machine() {
+    use gruntas_client::direction::telegram::Counts;
+    use gruntas_client::direction::SessionState;
+    let here: Arc<dyn HeldSessions> = Arc::new(FakeHeld::with(vec![HeldSession { state: SessionState::Running, ..fake::held_session() }]));
+    let theirs = [HeldSession { session: CHECKOUT.into(), title: "Checkout totals are off".into(), state: SessionState::Waiting, ..fake::held_session() }, HeldSession { session: OTHER.into(), state: SessionState::Idle, ..fake::held_session() }];
+    let laptop = Announcement { name: "laptop".into(), held: held_to_announce(&theirs), ..Default::default() };
+    let everywhere = Everywhere { here, others: Box::new(move || held_announced(&laptop)) };
+    let all = everywhere.list();
+    assert_eq!(all.len(), 3);
+    assert_eq!(Counts::of(&all).pin(), "1 need you · 1 ready · 1 running");
+    let named = everywhere.get(CHECKOUT).unwrap();
+    assert_eq!((named.title.as_str(), named.machine.as_str()), ("Checkout totals are off", "laptop"), "named and placed by the other machine's announcement");
+}
+
+/// D5 across machines: an announcement carries each held session's title,
+/// project and state for the person's devices, never an ended one, and
+/// never in the copy sealed for teammates.
+#[test]
+fn u11_held_sessions_are_announced_to_the_persons_devices_only() {
+    use gruntas_client::direction::SessionState;
+    use gruntas_client::presence::Teammates;
+    let held = [fake::held_session(), HeldSession { session: OTHER.into(), state: SessionState::Ended, ..fake::held_session() }];
+    let mut a = Announcement { device: "00".repeat(16), name: "studio".into(), os: "linux".into(), version: "dev".into(), held: held_to_announce(&held), ..Default::default() };
+    assert_eq!(a.held.len(), 1, "an ended session is not named");
+    assert_eq!((a.held[0].title.as_str(), a.held[0].project.as_str()), ("Fix the login test", "gruntas"));
+    a.check().unwrap();
+    let back: Announcement = serde_json::from_slice(&serde_json::to_vec(&a).unwrap()).unwrap();
+    assert_eq!(back.held, a.held, "it round-trips");
+    a.teammates = Some(Teammates::default());
+    assert!(a.for_teammates(0).unwrap().held.is_empty(), "a title is content: never a teammate's");
 }

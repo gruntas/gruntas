@@ -48,6 +48,10 @@ pub const MAX_SUBNETS: usize = 8;
 pub const MAX_SPEND: usize = 32;
 /// The most bytes an auto-upgrade reason takes (`AutoUpgrade::reason`).
 pub const MAX_UPGRADE_REASON: usize = 256;
+/// The most held sessions one record names (`Announcement::held`).
+pub const MAX_HELD: usize = 32;
+/// The most bytes a held session's title or project takes there.
+pub const MAX_HELD_TEXT: usize = 160;
 /// The most bytes a record's JSON takes, before padding.
 pub const MAX_JSON: usize = 12 * 1024;
 /// The JSON is padded with spaces to a multiple of this before it is
@@ -205,6 +209,39 @@ pub struct Announcement {
     /// `direction::RoutesChatsFlag`, which says the disclosure.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub routes_chats: bool,
+    /// The sessions it started from a sentence and holds (Direction, D5):
+    /// each one's title, project and state, so the person's other machines
+    /// route and name across machines ("the checkout one"), at most
+    /// `MAX_HELD`. Sealed here, for the person's devices only, and never
+    /// copied for teammates: a title is content. Empty from a host older
+    /// than it; a reader older than it ignores it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "lenient_list")]
+    pub held: Vec<AnnouncedHeld>,
+}
+
+/// A session a machine holds, as it announces it to the person's own
+/// devices (`Announcement::held`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnnouncedHeld {
+    pub session: String,
+    pub title: String,
+    pub project: String,
+    /// One this device cannot read reads as unknown, never as ended.
+    #[serde(default = "unknown_state", deserialize_with = "lenient_state")]
+    pub state: crate::direction::SessionState,
+    /// When it started, in milliseconds since the Unix epoch.
+    #[serde(default)]
+    pub started_ms: i64,
+}
+
+fn unknown_state() -> crate::direction::SessionState {
+    crate::direction::SessionState::Unknown
+}
+
+fn lenient_state<'de, D: serde::Deserializer<'de>>(d: D) -> Result<crate::direction::SessionState, D::Error> {
+    let v = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(v).unwrap_or(crate::direction::SessionState::Unknown))
 }
 
 /// How many of a machine's trusted repositories another checks it can
@@ -515,6 +552,8 @@ impl Announcement {
             cloned: Vec::new(),
             // A teammate's chats are routed by their own machines.
             routes_chats: false,
+            // A title is content: the owner's own devices alone read it.
+            held: Vec::new(),
             fetch_from: None,
             cant_fetch: Vec::new(),
         })
@@ -739,6 +778,9 @@ impl Announcement {
         if self.sessions.len() > MAX_SESSIONS {
             return Err(format!("the announcement lists more than {MAX_SESSIONS} sessions"));
         }
+        if self.held.len() > MAX_HELD || self.held.iter().any(|h| h.title.len() > MAX_HELD_TEXT || h.project.len() > MAX_HELD_TEXT) {
+            return Err(format!("the announcement lists more than {MAX_HELD} held sessions, or a title or project longer than {MAX_HELD_TEXT} bytes"));
+        }
         if self.capabilities.len() > MAX_CAPABILITIES {
             return Err(format!("the announcement names more than {MAX_CAPABILITIES} capabilities"));
         }
@@ -788,7 +830,7 @@ impl Announcement {
         let teammates = self.teammates.iter().flat_map(|t| std::iter::once(t.owner.as_str()).chain(t.shareable.iter().map(String::as_str)).chain(t.clusters.iter().flat_map(|c| [c.workspace.as_str(), c.cluster.as_str()])).chain(t.spend.iter().flat_map(|s| [s.teammate.as_str(), s.name.as_str(), s.instance.as_str()])));
         let upgrade = self.auto_upgrade.iter().flat_map(|u| u.reason.iter().chain(&u.staged)).map(String::as_str);
         let wake = self.wake.iter().flat_map(|w| std::iter::once(w.mac.as_str()).chain(w.subnets.iter().map(String::as_str))).chain(self.subnets.iter().map(String::as_str));
-        top.chain(instances).chain(wake).chain(self.directories.iter().map(String::as_str)).chain(self.sessions.iter().map(String::as_str)).chain(repositories).chain(self.cloned.iter().chain(&self.cant_fetch).chain(self.fetch_from.iter().flat_map(|f| &f.urls)).map(String::as_str)).chain(self.capabilities.iter().map(String::as_str)).chain(teammates).chain(upgrade)
+        top.chain(instances).chain(wake).chain(self.directories.iter().map(String::as_str)).chain(self.sessions.iter().map(String::as_str)).chain(self.held.iter().flat_map(|h| [h.session.as_str(), h.title.as_str(), h.project.as_str()])).chain(repositories).chain(self.cloned.iter().chain(&self.cant_fetch).chain(self.fetch_from.iter().flat_map(|f| &f.urls)).map(String::as_str)).chain(self.capabilities.iter().map(String::as_str)).chain(teammates).chain(upgrade)
     }
 }
 

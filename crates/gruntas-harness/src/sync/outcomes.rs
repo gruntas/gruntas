@@ -93,17 +93,31 @@ pub struct Reporter {
     say: Arc<dyn Say>,
     /// The daemon's directory, whose questions a session's end withdraws.
     questions: Option<PathBuf>,
+    /// The daemon's directory, whose chat route lines a chat-started
+    /// session's outcome edits (`chat_route::outcome`).
+    chats: Option<PathBuf>,
 }
 
 impl Reporter {
     pub fn new(held: Arc<dyn HeldSessions>, say: Arc<dyn Say>) -> Reporter {
-        Reporter { held, say, questions: None }
+        Reporter { held, say, questions: None, chats: None }
     }
 
     /// This reporter, withdrawing the questions held in `dir` for each
     /// session that ends (`questions::withdraw`).
     pub fn withdrawing(mut self, dir: PathBuf) -> Reporter {
         self.questions = Some(dir);
+        self
+    }
+
+    /// This reporter, saying a chat-started session's outcome on its route
+    /// line in `dir` (`chat_route::outcome`: Done with `[Open PR #N]`, or
+    /// why not, and `[Follow up]`), the line edited in place. A stop is
+    /// said only on a line there is (D19, one message per sentence: a
+    /// `stop --all` sends no message per session; the entrance that
+    /// stopped them said so).
+    pub fn routing_chats(mut self, dir: PathBuf) -> Reporter {
+        self.chats = Some(dir);
         self
     }
 }
@@ -116,6 +130,18 @@ impl Outcomes for Reporter {
             eprintln!("gruntas: session {}'s questions were not withdrawn as it ended: {e}", outcome.ended.session);
         }
         let Some(held) = self.held.get(&outcome.ended.session) else { return };
+        if let (Some(dir), Some(Origin::Chat { chat, .. })) = (&self.chats, &held.origin)
+            && chat == gruntas_client::chat::VIA
+        {
+            let now = jiff::Timestamp::now();
+            if outcome.ended.end == End::Stopped && !super::chat_route::has_line(dir, &held.session, now) {
+                return;
+            }
+            if let Err(e) = super::chat_route::outcome(dir, outcome, &held, now) {
+                eprintln!("gruntas: session {}'s outcome was not said in the chat: {e}", held.session);
+            }
+            return;
+        }
         if let Some(text) = said(&held, outcome) {
             self.say.say(&held, &text);
         }

@@ -3,9 +3,11 @@
 //! this machine's record (`announced`): the record names it, its clones,
 //! its accounts and its room, as the Placer reads every machine.
 
-use super::{build, end_hook, install, seams, worktree_changed, Parts};
+use super::{build, end_hook, held_announced, install, install_held, install_here, worktree_changed, Everywhere, Parts};
 use crate::sync::auto::Config;
 use crate::sync::held_store::HeldStore;
+use crate::sync::outcomes::{Ask, Forward, Holder, Reporter, Tell};
+use crate::sync::questions::{Answerer, Hold};
 use crate::sync::placement::{Candidate, Fleet};
 use crate::sync::start_engine::{DaemonEngine, Machine};
 use crate::sync::start_place::DaemonPlace;
@@ -51,13 +53,63 @@ fn projects() -> Vec<Project> {
     all
 }
 
-/// Every other machine's held sessions, for routing and naming. No
-/// machine publishes its held sessions yet (an announcement names only
-/// session ids, never a title), so routing names only this machine's;
-/// `stop --all` still reaches every machine (`DaemonPlace`).
-fn others_held() -> Vec<HeldSession> {
-    Vec::new()
+/// The person's other machines, as the registry lists their sealed
+/// announcements: none when this machine does not announce itself, or the
+/// registry cannot be read.
+fn others(c: &Config) -> Vec<Candidate> {
+    let Some(Ok(a)) = c.announce.as_ref().map(|o| (o.keys)(false)) else { return Vec::new() };
+    crate::sync::fleet::Registry::new(a).others().unwrap_or_default()
 }
+
+/// Which of the person's other machines runs `session`: its device and
+/// its name, from the sessions each announces.
+fn holder(c: Arc<Config>) -> Holder {
+    Box::new(move |session| {
+        let o = others(&c).into_iter().find(|o| o.online && o.announcement.sessions.iter().any(|s| s == session))?;
+        Some((gruntas_client::e2e::DeviceId::parse(&o.announcement.device)?, o.announcement.name))
+    })
+}
+
+/// The bridge's keys, as `outcomes::Ask` seals with them.
+fn keys(c: Arc<Config>) -> crate::sync::announce::Keys {
+    Box::new(move |fresh| match c.announce.as_ref() {
+        Some(o) => (o.keys)(fresh),
+        None => Err(crate::sync::announce::Refusal::new("sync_off", "this machine does not announce itself")),
+    })
+}
+
+/// Every other machine's held sessions, for routing and naming: as each
+/// announces them, sealed to the person's devices (D5). A machine offline
+/// is left out: its sessions are not named until it is back.
+fn others_held(c: &Config) -> Vec<HeldSession> {
+    others(c).into_iter().filter(|o| o.online && o.teammate.is_none()).flat_map(|o| held_announced(&o.announcement)).collect()
+}
+
+/// How the question hold's answer reaches a session: the daemon's
+/// `approve` for its request, over the daemon's socket, as an attached
+/// client answers it.
+struct Approve {
+    socket: PathBuf,
+    version: String,
+}
+
+impl Answerer for Approve {
+    fn answer(&self, session: &str, request: &str, answers: Vec<gruntas_client::protocol::QuestionAnswer>) -> bool {
+        use crate::daemon::client::Client;
+        use crate::protocol::{ApprovalDecision, Command};
+        let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return false };
+        let command = Command::Approve { session_id: session.to_string(), request_id: request.to_string(), decision: ApprovalDecision::Allow, answers, origin: None };
+        rt.block_on(async {
+            match Client::connect_as(&self.socket, std::path::Path::new("/"), &self.version, false, true).await {
+                Ok(d) => d.execute(command, tokio::sync::mpsc::channel(1).0).await.is_ok(),
+                Err(_) => false,
+            }
+        })
+    }
+}
+
+/// How often the question hold looks at its questions (`Hold::tick`).
+pub const QUESTIONS_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Builds and installs this daemon's action, once: on a daemon whose sync
 /// announces this machine, with a gruntas home.
@@ -103,11 +155,7 @@ fn daemon(c: Arc<Config>) -> gruntas_client::direction::action::Direct<'static> 
     let engine = Arc::new(DaemonEngine::new(machine, here.clone()));
     let machines = move || {
         let mut all = vec![Candidate { announcement: last(), online: true, here: true, placed_recently: 0, teammate: None, chain_name: None }];
-        if let Some(Ok(a)) = c4.announce.as_ref().map(|o| (o.keys)(false))
-            && let Ok(others) = crate::sync::fleet::Registry::new(a).others()
-        {
-            all.extend(others);
-        }
+        all.extend(others(&c4));
         all
     };
     let send = move |to: &Announcement, command: &gruntas_client::host_command::HostCommand, wait| {
@@ -116,18 +164,39 @@ fn daemon(c: Arc<Config>) -> gruntas_client::direction::action::Direct<'static> 
         crate::sync::fleet::Registry::new(a).send(to, command, wait)
     };
     let place = Arc::new(DaemonPlace::new(Box::new(machines), Box::new(send)));
+    // U09: the question hold and outcomes, said where the work was asked;
+    // a caller on another machine reached through `Ask`.
+    let forward: Arc<dyn Forward> = Arc::new(Ask { keys: keys(c.clone()), holder: holder(c.clone()) });
+    let hold = Arc::new(Hold::new(dir.clone(), here.clone()).forwarding(forward.clone()));
+    let tell = Arc::new(Tell { dir: dir.clone(), forward: Some(forward) });
+    let outcomes = Arc::new(Reporter::new(here.clone(), tell).withdrawing(dir.clone()).routing_chats(dir.clone()));
+    let ticking = hold.clone();
+    let approve = Approve { socket: c.socket.clone(), version: c.version.clone() };
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(QUESTIONS_EVERY);
+            if let Err(e) = ticking.tick(&approve, jiff::Timestamp::now()) {
+                eprintln!("gruntas: the held questions were not looked at: {e}");
+            }
+        }
+    });
+    let c6 = c.clone();
+    let everywhere: Arc<dyn HeldSessions> = Arc::new(Everywhere { here: here.clone(), others: Box::new(move || others_held(&c6)) });
+    install_held(everywhere);
+    install_here(here.clone());
     let policy = Arc::new(crate::start_settings::policy(&home, here.clone(), clone_here));
     let dial_home = home.clone();
+    let c7 = c.clone();
     let (action, _path) = build(Parts {
         here,
-        others: Box::new(others_held),
+        others: Box::new(move || others_held(&c7)),
         projects: Box::new(projects),
         policy,
-        hold: seams::question_hold(),
+        hold,
         engine,
         place,
         ask_first: Box::new(move || crate::start_settings::dial(&dial_home) == crate::start_settings::Dial::Ask),
-        on_end: end_hook(Arc::new(crate::pr::GhPrOpener::default()), seams::outcomes(), worktree_changed),
+        on_end: end_hook(Arc::new(crate::pr::GhPrOpener::default()), outcomes, worktree_changed),
     });
     action
 }
