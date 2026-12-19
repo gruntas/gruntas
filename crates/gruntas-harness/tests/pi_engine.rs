@@ -11,10 +11,10 @@
 
 use gruntas_client::direction::fake::FakeCheck;
 use gruntas_client::direction::pi_gate::{self, GateMessage, Verdict};
-use gruntas_client::direction::Profile;
+use gruntas_client::direction::{Profile, StartedBy};
 use gruntas_harness::engine::{Engine, EngineError, EngineEvent, HistoryItem, Steer, Steers, TurnContext, TurnEnd};
 use gruntas_harness::pi::gate::GateSocket;
-use gruntas_harness::pi::{self, Launch, Launched, PiConfig, PiEngine, Setup};
+use gruntas_harness::pi::{self, Confine, Launch, Launched, PiConfig, PiEngine, Setup};
 use gruntas_harness::protocol::{BudgetLimits, Item, ModelRef, PermissionMode};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -34,7 +34,7 @@ impl World {
         // Short: a gate socket's path must fit `sun_path`.
         let root = std::env::temp_dir().join(format!("gpe-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        for d in ["session", "repo", "gates"] {
+        for d in ["session", "repo", "gates", "home/.secret", "run"] {
             std::fs::create_dir_all(root.join(d)).unwrap();
         }
         World { root: root.canonicalize().unwrap() }
@@ -49,8 +49,32 @@ impl World {
     }
 
     fn config(&self, setup: Setup, extension: &Path) -> PiConfig {
-        PiConfig { account: "claude:work".into(), setup, extension: extension.to_path_buf(), gates: self.root.join("gates"), check: Arc::new(FakeCheck::new(Some(Verdict::Allow))), proof_within: Duration::from_secs(20) }
+        PiConfig {
+            setup,
+            extension: extension.to_path_buf(),
+            gates: self.root.join("gates"),
+            runtime: self.root.join("run"),
+            confine: Confine { home: Some(self.root.join("home")), secrets: vec![self.root.join("home/.secret")], ..Confine::default() },
+            enforcer: fake_sandbox,
+            check: Arc::new(FakeCheck::new(Some(Verdict::Allow))),
+            proof_within: Duration::from_secs(20),
+            stop_within: pi::STOP_WITHIN,
+        }
     }
+}
+
+/// A machine with no OS sandbox.
+fn no_sandbox() -> Result<PathBuf, String> {
+    Err("no sandbox here".into())
+}
+
+/// A machine whose sandbox is `/fake/bwrap`.
+fn fake_sandbox() -> Result<PathBuf, String> {
+    Ok(PathBuf::from("/fake/bwrap"))
+}
+
+fn setup(profile: Profile, trusted: bool) -> Setup {
+    Setup { profile, started_by: StartedBy::Terminal, trusted }
 }
 
 /// One turn's context, its stop switch and its steering queue.
@@ -124,6 +148,21 @@ fn backend_session(evs: &[EngineEvent]) -> Option<String> {
 
 async fn nothing(_: watch::Sender<bool>, _: Steers) {}
 
+/// Waits until `cond` holds (10 s at most).
+async fn until(cond: impl Fn() -> bool) {
+    for _ in 0..1000 {
+        if cond() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("never happened");
+}
+
+fn var(env: &[(String, String)], k: &str) -> Option<String> {
+    env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone())
+}
+
 // ---- the fake pi ----
 
 /// What the fake's gate does as pi loads.
@@ -154,12 +193,16 @@ struct FakePi {
     gate: GateSays,
     /// Steers are queued, never delivered (so a stop finds them queued).
     hold_steers: bool,
+    /// Abort is answered, but the run never settles (a wedged pi).
+    wedged: bool,
     seen: Arc<Mutex<Seen>>,
+    /// Drops the running pi's gate connection, as a gate that let go.
+    drop_gate: Arc<tokio::sync::Notify>,
 }
 
 impl FakePi {
     fn new(gate: GateSays) -> FakePi {
-        FakePi { gate, hold_steers: false, seen: Arc::default() }
+        FakePi { gate, hold_steers: false, wedged: false, seen: Arc::default(), drop_gate: Arc::default() }
     }
 
     fn commands(&self) -> Vec<String> {
@@ -204,7 +247,12 @@ async fn fake_pi(me: FakePi, args: Vec<String>, env: Vec<(String, String)>, io: 
             };
             let mut s = tokio::net::UnixStream::connect(var(pi_gate::SOCKET_ENV)).await.unwrap();
             s.write_all(format!("{}\n", serde_json::to_string(&first).unwrap()).as_bytes()).await.unwrap();
-            Some(s)
+            // Held for pi's life, unless the test drops it.
+            let drop_gate = me.drop_gate.clone();
+            Some(tokio::spawn(async move {
+                drop_gate.notified().await;
+                drop(s);
+            }))
         }
     };
     // Its session file, in the session directory gruntas gave it.
@@ -270,6 +318,18 @@ impl FakeRun {
                 self.queued.push(text);
                 vec![ok("prompt", json!({"disposition": "queued"}))]
             }
+            "prompt" if text.contains("hit the limit") => {
+                std::io::Write::write_all(&mut std::fs::OpenOptions::new().create(true).append(true).open(&self.file).unwrap(), format!("{text}\n").as_bytes()).unwrap();
+                vec![
+                    ok("prompt", json!({"disposition": "started"})),
+                    json!({"type": "agent_start"}),
+                    user(&text),
+                    json!({"type": "message_end", "message": {"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "Claude AI usage limit reached|1766150000"}}),
+                    json!({"type": "agent_settled", "aborted": false}),
+                ]
+            }
+            "prompt" if text.contains("handled") => vec![ok("prompt", json!({"disposition": "handled"}))],
+            "prompt" if text.contains("refused") => vec![json!({"id": id, "type": "response", "command": "prompt", "success": false, "error": "no model"})],
             "prompt" => {
                 std::io::Write::write_all(&mut std::fs::OpenOptions::new().create(true).append(true).open(&self.file).unwrap(), format!("{text}\n").as_bytes()).unwrap();
                 let mut out = vec![ok("prompt", json!({"disposition": "started"})), json!({"type": "agent_start"}), user(&text)];
@@ -300,6 +360,7 @@ impl FakeRun {
                 out
             }
             "clear_queue" => vec![ok("clear_queue", json!({"steering": std::mem::take(&mut self.queued), "followUp": []}))],
+            "abort" if self.me.wedged => vec![json!({"id": id, "type": "response", "command": "abort", "success": true})],
             "abort" => {
                 let mut out = Vec::new();
                 if std::mem::take(&mut self.running) {
@@ -315,7 +376,7 @@ impl FakeRun {
 }
 
 fn trusted() -> Setup {
-    Setup { profile: Profile::Safe, trusted: true }
+    setup(Profile::Safe, true)
 }
 
 fn engine(w: &World, fake: &FakePi, setup: Setup) -> PiEngine {
@@ -418,10 +479,12 @@ async fn a_stop_clears_the_queue_then_aborts_and_keeps_the_work() {
     let mut fake = FakePi::new(GateSays::Proof);
     fake.hold_steers = true;
     let e = engine(&w, &fake, trusted());
+    let seen = fake.clone();
     let (end, evs, steers) = run(&e, turn(&w, 1, "wait, then build it", "m", None, vec![]), |stop, steers| async move {
-        tokio::time::sleep(Duration::from_millis(150)).await;
+        until(|| seen.commands().contains(&"prompt".to_string())).await;
         steers.push(Steer::from("and the docs")).unwrap();
-        tokio::time::sleep(Duration::from_millis(150)).await;
+        // The stop only once pi has the steer: the order is the engine's.
+        until(|| seen.commands().contains(&"steer".to_string())).await;
         stop.send_replace(true);
     })
     .await;
@@ -464,7 +527,7 @@ async fn a_session_resumes_after_a_daemon_restart() {
 #[tokio::test]
 async fn an_idle_continue_keeps_its_profile_and_account() {
     let w = World::new("keep");
-    for setup in [Setup { profile: Profile::Safe, trusted: true }, Setup { profile: Profile::Chat, trusted: true }] {
+    for setup in [setup(Profile::Safe, true), setup(Profile::Chat, true)] {
         let fake = FakePi::new(GateSays::Proof);
         let e = engine(&w, &fake, setup);
         let (_, evs, _) = run(&e, turn(&w, 1, "one", "m", None, vec![]), nothing).await;
@@ -502,11 +565,11 @@ async fn an_idle_continue_keeps_its_profile_and_account() {
 async fn an_untrusted_clone_and_a_chat_start_load_no_project_extension() {
     let w = World::new("ext");
     for (setup, loads) in [
-        (Setup { profile: Profile::Safe, trusted: true }, true),
-        (Setup { profile: Profile::SafeAllow, trusted: true }, true),
-        (Setup { profile: Profile::Safe, trusted: false }, false),
-        (Setup { profile: Profile::Chat, trusted: true }, false),
-        (Setup { profile: Profile::Unknown, trusted: true }, false),
+        (setup(Profile::Safe, true), true),
+        (setup(Profile::SafeAllow, true), true),
+        (setup(Profile::Safe, false), false),
+        (setup(Profile::Chat, true), false),
+        (setup(Profile::Unknown, true), false),
     ] {
         let fake = FakePi::new(GateSays::Proof);
         let e = engine(&w, &fake, setup);
@@ -550,6 +613,240 @@ async fn a_version_outside_the_range_is_refused_with_one_line() {
             assert_eq!(e.message, format!("pi {said} is not a version gruntas runs (1.10.0 up to 1.11): install pi 1.10"));
         }
     }
+}
+
+
+/// The host's rollover (R-INST-7) on pi: a limit pi's model hits is one
+/// the host reads as a limit, and the next turn, on the account the host
+/// rolled over to, is a pi started again on it, on the same session file,
+/// so the conversation goes with it.
+#[tokio::test]
+async fn a_limit_rolls_over_to_a_new_account_on_the_same_session() {
+    let w = World::new("roll");
+    let fake = FakePi::new(GateSays::Proof);
+    let e = engine(&w, &fake, trusted());
+    let (end, evs, _) = run(&e, turn(&w, 1, "hit the limit", "m", None, vec![]), nothing).await;
+    let err = end.unwrap_err();
+    assert!(err.limited(), "{err:?}");
+    assert_eq!((err.code.as_str(), err.resets_at_ms), ("usage_limit", Some(1_766_150_000_000)));
+    let file = backend_session(&evs).unwrap();
+    // The host keeps a backend session for each account: the new one has
+    // none, and the engine carries its own.
+    let mut t = turn(&w, 2, "carry on", "m", None, vec![]);
+    t.ctx.model.instance = "claude:other".into();
+    let (end, _, _) = run(&e, t, nothing).await;
+    assert_eq!(end.unwrap(), TurnEnd::Completed);
+    let launches = fake.launches();
+    assert_eq!(launches.len(), 2, "pi started again on the new account");
+    assert_eq!(var(&launches[0].1, "GRUNTAS_PI_ACCOUNT").as_deref(), Some("claude:work"));
+    assert_eq!(var(&launches[1].1, "GRUNTAS_PI_ACCOUNT").as_deref(), Some("claude:other"));
+    assert_eq!(arg(&launches[1].0, "--session").as_deref(), Some(file.as_str()), "the same session file");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "hit the limit\ncarry on\n");
+    // A kept pi on the same account is not started again.
+    let mut t = turn(&w, 3, "and on", "m", None, vec![]);
+    t.ctx.model.instance = "claude:other".into();
+    run(&e, t, nothing).await.0.unwrap();
+    assert_eq!(fake.launches().len(), 2);
+}
+
+/// D10 after the proof: a gate that lets go mid-turn stops the turn
+/// (`pi_gate_lost`) and its pi; one that let go between turns means the
+/// next turn's pi is a fresh one, with a fresh nonce, proven before any
+/// prompt reaches it.
+#[tokio::test]
+async fn a_gate_lost_mid_turn_or_between_turns_runs_nothing_more_on_that_pi() {
+    let w = World::new("lost");
+    let fake = FakePi::new(GateSays::Proof);
+    let e = engine(&w, &fake, trusted());
+    let drop_gate = fake.drop_gate.clone();
+    let seen = fake.clone();
+    let (end, _, _) = run(&e, turn(&w, 1, "wait for it", "m", None, vec![]), |_, _| async move {
+        until(|| seen.commands().contains(&"prompt".to_string())).await;
+        drop_gate.notify_one();
+    })
+    .await;
+    assert_eq!(end.unwrap_err().code, "pi_gate_lost");
+    // Let go of: the next turn is on a fresh pi.
+    run(&e, turn(&w, 2, "again", "m", None, vec![]), nothing).await.0.unwrap();
+    assert_eq!(fake.launches().len(), 2);
+    // Between turns: the gate lets go while pi is idle.
+    fake.drop_gate.notify_one();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let before = fake.commands().len();
+    run(&e, turn(&w, 3, "and again", "m", None, vec![]), nothing).await.0.unwrap();
+    let launches = fake.launches();
+    assert_eq!(launches.len(), 3, "a fresh pi");
+    let nonce = |i: usize| var(&launches[i].1, pi_gate::NONCE_ENV).unwrap();
+    assert_ne!(nonce(1), nonce(2), "with a fresh nonce");
+    assert_eq!(fake.commands()[before..], ["get_state", "prompt"], "proven before its prompt");
+}
+
+/// A stop pi does not settle from is not waited on for ever: the pi is let
+/// go of within the stop's deadline, the turn ends interrupted, and the next
+/// turn's pi opens the same session.
+#[tokio::test]
+async fn a_stop_that_does_not_land_lets_the_pi_go() {
+    let w = World::new("wedged");
+    let mut fake = FakePi::new(GateSays::Proof);
+    fake.wedged = true;
+    let mut cfg = w.config(trusted(), Path::new("/carried/gruntas.js"));
+    cfg.stop_within = Duration::from_millis(500);
+    let e = PiEngine::new(cfg, Arc::new(fake.clone()));
+    let seen = fake.clone();
+    let (end, evs, _) = run(&e, turn(&w, 1, "wait forever", "m", None, vec![]), |stop, _| async move {
+        until(|| seen.commands().contains(&"prompt".to_string())).await;
+        stop.send_replace(true);
+    })
+    .await;
+    assert_eq!(end.unwrap(), TurnEnd::Interrupted);
+    assert_eq!(fake.commands(), ["get_state", "prompt", "clear_queue", "abort"]);
+    let file = backend_session(&evs).unwrap();
+    run(&e, turn(&w, 2, "after", "m", None, vec![]), nothing).await.0.unwrap();
+    let launches = fake.launches();
+    assert_eq!(launches.len(), 2);
+    assert_eq!(arg(&launches[1].0, "--session").as_deref(), Some(file.as_str()));
+}
+
+/// A prompt an input handler of the person's took ends the turn (no run
+/// follows); one pi refuses fails it. Neither leaves it waiting.
+#[tokio::test]
+async fn a_handled_or_refused_prompt_does_not_hang_the_turn() {
+    let w = World::new("handled");
+    let fake = FakePi::new(GateSays::Proof);
+    let e = engine(&w, &fake, trusted());
+    let end = tokio::time::timeout(Duration::from_secs(10), run(&e, turn(&w, 1, "handled by a handler", "m", None, vec![]), nothing)).await.expect("ends").0;
+    assert_eq!(end.unwrap(), TurnEnd::Completed);
+    let end = tokio::time::timeout(Duration::from_secs(10), run(&e, turn(&w, 2, "refused", "m", None, vec![]), nothing)).await.expect("ends").0;
+    assert_eq!(end.unwrap_err().code, "pi_refused");
+}
+
+/// A steer that came as pi settled, re-sent as a prompt an input handler
+/// takes, ends the turn rather than waiting for a run that never comes.
+#[tokio::test]
+async fn a_resent_steer_a_handler_takes_ends_the_turn() {
+    let w = World::new("resent");
+    let fake = FakePi::new(GateSays::Proof);
+    let e = engine(&w, &fake, trusted());
+    let run_it = run(&e, turn(&w, 1, "late", "m", None, vec![]), |_, steers| async move {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        steers.push(Steer::from("handled, please")).unwrap();
+    });
+    let (end, _, _) = tokio::time::timeout(Duration::from_secs(10), run_it).await.expect("ends");
+    assert_eq!(end.unwrap(), TurnEnd::Completed);
+    assert_eq!(fake.commands(), ["get_state", "prompt", "steer", "clear_queue", "prompt"]);
+}
+
+/// A session kept out of the gruntas home (a fence) or a teammate's on a
+/// machine with no OS sandbox, or any teammate's, is refused before pi
+/// runs: never wider than the Claude Code and Codex engines hold it.
+#[tokio::test]
+async fn a_fence_or_a_teammate_pi_cannot_hold_is_refused() {
+    let w = World::new("fence");
+    let fake = FakePi::new(GateSays::Proof);
+    for (fenced, foreign, sandbox) in [(true, false, no_sandbox as fn() -> Result<PathBuf, String>), (false, true, fake_sandbox), (true, true, fake_sandbox)] {
+        let mut cfg = w.config(trusted(), Path::new("/carried/gruntas.js"));
+        cfg.enforcer = sandbox;
+        let e = PiEngine::new(cfg, Arc::new(fake.clone()));
+        let mut t = turn(&w, 1, "go", "m", None, vec![]);
+        t.ctx.fence = fenced.then(|| gruntas_harness::launch::Fence::of(vec![w.root.join("gates")]));
+        t.ctx.foreign = foreign;
+        let err = run(&e, t, nothing).await.0.unwrap_err();
+        assert_eq!(err.code, "fence_unsupported", "{fenced} {foreign}: {err:?}");
+        assert_eq!(err.message.lines().count(), 1);
+    }
+    // A chat start with no sandbox here is refused too.
+    for setup in [setup(Profile::Chat, false), Setup { profile: Profile::Safe, started_by: StartedBy::Chat, trusted: true }] {
+        let mut cfg = w.config(setup, Path::new("/carried/gruntas.js"));
+        cfg.enforcer = no_sandbox;
+        let e = PiEngine::new(cfg, Arc::new(fake.clone()));
+        assert_eq!(run(&e, turn(&w, 1, "go", "m", None, vec![]), nothing).await.0.unwrap_err().code, "fence_unsupported");
+    }
+    assert!(fake.launches().is_empty(), "no pi ran");
+}
+
+/// D13 and Launcher D3: a chat start, and a fenced session, run on pi with
+/// the sandbox's `bash` alone, each command in gruntas's OS sandbox: the
+/// gruntas home and the fence's paths hidden, the environment cleared, the
+/// line written before pi can run a command. A terminal start does not.
+#[tokio::test]
+async fn a_chat_start_or_a_fence_runs_in_the_sandbox() {
+    let w = World::new("sbx");
+    for (setup, fenced, sandboxed) in [(setup(Profile::Chat, true), false, true), (trusted(), true, true), (trusted(), false, false)] {
+        let fake = FakePi::new(GateSays::Proof);
+        let mut cfg = w.config(setup, Path::new("/carried/gruntas.js"));
+        cfg.enforcer = fake_sandbox;
+        let e = PiEngine::new(cfg, Arc::new(fake.clone()));
+        let mut t = turn(&w, 1, "go", "m", None, vec![("GRUNTAS_PORT_BASE".into(), "20010".into())]);
+        let fenced_off = w.root.join("gates");
+        t.ctx.fence = fenced.then(|| gruntas_harness::launch::Fence::of(vec![fenced_off.clone()]));
+        assert_eq!(run(&e, t, nothing).await.0.unwrap(), TurnEnd::Completed);
+        let (args, env) = &fake.launches()[0];
+        assert_eq!(args.contains(&"--no-builtin-tools".to_string()), sandboxed, "{setup:?} {fenced}: {args:?}");
+        let Some(line) = var(env, pi::SANDBOX_ENV) else {
+            assert!(!sandboxed);
+            continue;
+        };
+        assert_eq!(arg(args, "--tools").as_deref(), Some(pi::SANDBOX_TOOL));
+        assert!(args.contains(&"--no-mcp".to_string()));
+        let ext = args.iter().enumerate().filter(|(_, a)| *a == "-e").map(|(i, _)| args[i + 1].clone()).next().unwrap();
+        assert_eq!(std::fs::read_to_string(&ext).unwrap(), pi::SANDBOX_EXTENSION);
+        let line: Vec<String> = serde_json::from_str(&std::fs::read_to_string(&line).unwrap()).unwrap();
+        assert_eq!(line[0], "/fake/bwrap");
+        let has = |pair: [&str; 2]| line.windows(2).any(|x| x[0] == pair[0] && x[1] == pair[1]);
+        let home = w.root.join("home").display().to_string();
+        assert!(has(["--tmpfs", &home]), "the person's home is hidden: {line:?}");
+        assert!(line.contains(&"--clearenv".to_string()));
+        assert!(line.windows(3).any(|x| x[0] == "--setenv" && x[1] == "GRUNTAS_PORT_BASE" && x[2] == "20010"), "the turn's env reaches its commands");
+        assert!(!line.iter().any(|a| a.contains(pi_gate::NONCE_ENV)), "the nonce never does");
+        if fenced {
+            assert!(has(["--tmpfs", &fenced_off.display().to_string()]), "the fence's paths are hidden: {line:?}");
+        }
+    }
+}
+
+/// The installed pi's launch (`PiBinary`, through `sh`): the launched mark
+/// is pi's own pid, so the installed `@gruntas/pi` loader stands aside;
+/// what gruntas's own environment says of pi (`GRUNTAS_PI_PROVIDER_ONLY`,
+/// an account) is not inherited; `GRUNTAS_HOME` is.
+#[tokio::test]
+async fn the_launch_marks_pis_own_pid_and_scrubs_gruntas_variables() {
+    let w = World::new("stub");
+    let out = w.root.join("seen");
+    let bin = w.root.join("pi");
+    std::fs::write(&bin, format!("#!/bin/sh\nif [ \"$1\" = --version ]; then echo 1.10.0; exit 0; fi\n{{ echo \"pid=$$\"; env; }} > '{}'\n", out.display())).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // SAFETY: this test's own process under nextest; nothing else reads
+    // these while it runs.
+    unsafe {
+        std::env::set_var("GRUNTAS_PI_PROVIDER_ONLY", "1");
+        std::env::set_var("GRUNTAS_PI_ACCOUNT", "inherited");
+        std::env::set_var("GRUNTAS_HOME", "/the/gruntas/home");
+    }
+    let mut cfg = w.config(trusted(), Path::new("/carried/gruntas.js"));
+    cfg.proof_within = Duration::from_secs(5);
+    let e = PiEngine::new(cfg, Arc::new(pi::PiBinary { pi: bin }));
+    let err = run(&e, turn(&w, 1, "go", "m", None, vec![]), nothing).await.0.unwrap_err();
+    assert_eq!(err.code, "pi_gate_unproven", "the stub proves nothing: {err:?}");
+    let seen = std::fs::read_to_string(&out).unwrap();
+    let get = |k: &str| seen.lines().find_map(|l| l.strip_prefix(&format!("{k}=")).map(String::from));
+    assert_eq!(get("GRUNTAS_PI_LAUNCHED"), get("pid"), "{seen}");
+    assert!(get("pid").is_some());
+    assert_eq!(get("GRUNTAS_PI_PROVIDER_ONLY"), None, "{seen}");
+    assert_eq!(get("GRUNTAS_PI_ACCOUNT").as_deref(), Some("claude:work"), "the turn's account, not the inherited one");
+    assert_eq!(get("GRUNTAS_HOME").as_deref(), Some("/the/gruntas/home"));
+}
+
+/// Only a session file of the session's own is resumed.
+#[tokio::test]
+async fn only_the_sessions_own_file_is_resumed() {
+    let w = World::new("own");
+    let elsewhere = w.root.join("elsewhere.jsonl");
+    std::fs::write(&elsewhere, "").unwrap();
+    let fake = FakePi::new(GateSays::Proof);
+    let e = engine(&w, &fake, trusted());
+    run(&e, turn(&w, 1, "go", "m", Some(elsewhere.display().to_string()), vec![]), nothing).await.0.unwrap();
+    assert_eq!(arg(&fake.launches()[0].0, "--session"), None);
 }
 
 // ---- U01's pending tests, un-pended ----
@@ -726,11 +1023,28 @@ mod live {
             if last.contains("slow") {
                 tokio::time::sleep(Duration::from_secs(3)).await;
             }
-            let reply = format!("echo: {last}");
             let chunk = |delta: Value, finish: Value| format!("data: {}\n\n", json!({"id": "c1", "object": "chat.completion.chunk", "created": 0, "model": "fake", "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}));
             let mut out = String::from("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncache-control: no-cache\r\nconnection: close\r\n\r\n");
-            out.push_str(&chunk(json!({"role": "assistant", "content": reply}), Value::Null));
-            out.push_str(&format!("data: {}\n\n", json!({"id": "c1", "object": "chat.completion.chunk", "created": 0, "model": "fake", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10}})));
+            // `run: <command>` asks for the sandbox's `gruntas_bash`,
+            // `run-bash: <command>` for pi's own `bash`; a result is echoed
+            // back.
+            let tool = v["messages"].as_array().and_then(|m| m.last()).filter(|m| m["role"] == "tool").map(|m| text_of(&m["content"]));
+            let call = last.strip_prefix("run: ").map(|c| (pi::SANDBOX_TOOL, c)).or_else(|| last.strip_prefix("run-bash: ").map(|c| ("bash", c)));
+            let finish = match (tool, call) {
+                (Some(result), _) => {
+                    out.push_str(&chunk(json!({"role": "assistant", "content": format!("echo: {result}")}), Value::Null));
+                    "stop"
+                }
+                (None, Some((name, command))) => {
+                    out.push_str(&chunk(json!({"role": "assistant", "tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": name, "arguments": json!({"command": command}).to_string()}}]}), Value::Null));
+                    "tool_calls"
+                }
+                (None, None) => {
+                    out.push_str(&chunk(json!({"role": "assistant", "content": format!("echo: {last}")}), Value::Null));
+                    "stop"
+                }
+            };
+            out.push_str(&format!("data: {}\n\n", json!({"id": "c1", "object": "chat.completion.chunk", "created": 0, "model": "fake", "choices": [{"index": 0, "delta": {}, "finish_reason": finish}], "usage": {"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10}})));
             out.push_str("data: [DONE]\n\n");
             let _ = s.write_all(out.as_bytes()).await;
             let _ = s.shutdown().await;
@@ -835,7 +1149,9 @@ module.exports = async function (pi) {{
         }
 
         fn engine(&self, setup: Setup) -> PiEngine {
-            PiEngine::new(self.w.config(setup, &self.ext), Arc::new(pi::PiBinary { pi: installed() }))
+            let mut cfg = self.w.config(setup, &self.ext);
+            cfg.enforcer = pi::bubblewrap;
+            PiEngine::new(cfg, Arc::new(pi::PiBinary { pi: installed() }))
         }
 
         fn turn(&self, n: u32, prompt: &str, resume: Option<String>) -> Turn {
@@ -863,7 +1179,7 @@ module.exports = async function (pi) {{
         assert!(live(), "set GRUNTAS_LIVE_PI=1");
         pi::PiBinary { pi: installed() }.version().await.expect("the installed pi is in the tested range");
         let l = Live::new("live", true).await;
-        let e = l.engine(Setup { profile: Profile::Safe, trusted: false });
+        let e = l.engine(setup(Profile::Safe, false));
         // One turn.
         let (end, evs, _) = run(&e, l.turn(1, "say hello", None), nothing).await;
         assert_eq!(end.unwrap(), TurnEnd::Completed, "{evs:?}");
@@ -919,14 +1235,14 @@ module.exports = async function (pi) {{
         assert!(live(), "set GRUNTAS_LIVE_PI=1");
         let l = Live::new("liveresume", true).await;
         let file = {
-            let e = l.engine(Setup { profile: Profile::Safe, trusted: true });
+            let e = l.engine(setup(Profile::Safe, true));
             let (end, evs, _) = run(&e, l.turn(1, "remember the kiwi", None), nothing).await;
             end.unwrap();
             assert!(l.project_loaded(), "a trusted clone loads the project's extension");
             e.shutdown().await;
             backend_session(&evs).unwrap()
         };
-        let e = l.engine(Setup { profile: Profile::Safe, trusted: true });
+        let e = l.engine(setup(Profile::Safe, true));
         let (end, evs, _) = run(&e, l.turn(2, "which fruit?", Some(file.clone())), nothing).await;
         assert_eq!(end.unwrap(), TurnEnd::Completed);
         assert_eq!(backend_session(&evs).as_deref(), Some(file.as_str()), "the same session file");
@@ -941,16 +1257,78 @@ module.exports = async function (pi) {{
     async fn live_a_chat_start_loads_no_project_extension_and_no_proof_no_prompt() {
         assert!(live(), "set GRUNTAS_LIVE_PI=1");
         let l = Live::new("livechat", true).await;
-        let e = l.engine(Setup { profile: Profile::Chat, trusted: true });
+        let e = l.engine(setup(Profile::Chat, true));
         run(&e, l.turn(1, "hello", None), nothing).await.0.unwrap();
         assert!(!l.project_loaded(), "a chat start loads no project extension");
         e.shutdown().await;
         let l = Live::new("livenoproof", false).await;
-        let mut cfg = l.w.config(Setup { profile: Profile::Safe, trusted: true }, &l.ext);
+        let mut cfg = l.w.config(setup(Profile::Safe, true), &l.ext);
         cfg.proof_within = Duration::from_secs(10);
         let e = PiEngine::new(cfg, Arc::new(pi::PiBinary { pi: installed() }));
         let (end, _, _) = run(&e, l.turn(1, "hello", None), nothing).await;
         assert_eq!(end.unwrap_err().code, "pi_gate_unproven");
         assert!(l.model.bodies().is_empty(), "no prompt reached the model");
+    }
+
+    /// D13: a chat start's commands run in gruntas's OS sandbox on the
+    /// installed pi: the hidden paths (here a stand-in gruntas home and the
+    /// gate sockets' directory) read as empty, pi's environment (the gate's
+    /// nonce) is not theirs, and the worktree is theirs to write.
+    #[tokio::test]
+    #[ignore = "runs the installed pi (no account: its model is a fake here)"]
+    async fn live_a_chat_starts_commands_run_in_the_sandbox() {
+        assert!(live(), "set GRUNTAS_LIVE_PI=1");
+        let l = Live::new("livesbx", true).await;
+        let ghome = l.w.root.join("ghome");
+        std::fs::create_dir_all(&ghome).unwrap();
+        std::fs::write(ghome.join("secret.txt"), "TOP-SECRET").unwrap();
+        let gates = l.w.root.join("gates");
+        let mut cfg = l.w.config(setup(Profile::Chat, true), &l.ext);
+        cfg.enforcer = pi::bubblewrap;
+        cfg.confine.secrets = vec![ghome.clone(), gates.clone()];
+        let e = PiEngine::new(cfg, Arc::new(pi::PiBinary { pi: installed() }));
+        let command = format!("cat {}/secret.txt 2>&1; echo nonce=[${}]; echo gates=$(ls -A {} 2>/dev/null | wc -l); echo made > made.txt; echo cwd=$(pwd)", ghome.display(), pi_gate::NONCE_ENV, gates.display());
+        let (end, evs, _) = run(&e, l.turn(1, &format!("run: {command}"), None), nothing).await;
+        assert_eq!(end.unwrap(), TurnEnd::Completed, "{evs:?}");
+        let said = texts(&evs).join("\n");
+        assert!(!said.contains("TOP-SECRET"), "{said}");
+        assert!(said.contains("nonce=[]"), "{said}");
+        assert!(said.contains("gates=0"), "the gate socket is hidden: {said}");
+        assert!(said.contains(&format!("cwd={}", l.w.cwd().display())), "{said}");
+        assert_eq!(std::fs::read_to_string(l.w.cwd().join("made.txt")).unwrap(), "made\n");
+        // pi's own `bash` is not there to run outside the sandbox.
+        let marker = l.w.root.join("own-bash-ran");
+        let (end, _, _) = run(&e, l.turn(2, &format!("run-bash: touch {}", marker.display()), None), nothing).await;
+        assert_eq!(end.unwrap(), TurnEnd::Completed);
+        assert!(!marker.exists(), "pi's own bash ran");
+        e.shutdown().await;
+    }
+
+    /// pi started for the sandbox but without its extension (one that did
+    /// not load) has no `bash` at all, never pi's own: the command does not
+    /// run.
+    #[tokio::test]
+    #[ignore = "runs the installed pi (no account: its model is a fake here)"]
+    async fn live_a_sandbox_extension_that_did_not_load_leaves_no_bash() {
+        assert!(live(), "set GRUNTAS_LIVE_PI=1");
+        struct WithoutSandbox(pi::PiBinary);
+        impl Launch for WithoutSandbox {
+            fn launch<'a>(&'a self, mut args: Vec<String>, env: Vec<(String, String)>, remove: Vec<String>, cwd: &'a Path) -> gruntas_harness::engine::BoxFuture<'a, Result<Launched, EngineError>> {
+                let i = args.iter().position(|a| a.ends_with("gruntas-sandbox.js")).unwrap();
+                args.drain(i - 1..=i);
+                self.0.launch(args, env, remove, cwd)
+            }
+        }
+        let l = Live::new("livenobash", true).await;
+        let mut cfg = l.w.config(setup(Profile::Chat, true), &l.ext);
+        cfg.enforcer = pi::bubblewrap;
+        let e = PiEngine::new(cfg, Arc::new(WithoutSandbox(pi::PiBinary { pi: installed() })));
+        let marker = l.w.root.join("bash-ran");
+        for (n, ask) in ["run", "run-bash"].into_iter().enumerate() {
+            let (end, evs, _) = run(&e, l.turn(n as u32 + 1, &format!("{ask}: touch {}", marker.display()), None), nothing).await;
+            assert_eq!(end.unwrap(), TurnEnd::Completed, "{evs:?}");
+            assert!(!marker.exists(), "{ask}: a shell ran: {:?}", texts(&evs));
+        }
+        e.shutdown().await;
     }
 }

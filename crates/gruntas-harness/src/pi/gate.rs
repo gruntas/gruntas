@@ -15,11 +15,16 @@
 //!   a denial: the gate refuses on it (`pi_gate::allows`).
 //!
 //! **What reaches the socket.** The directory is the person's alone, under
-//! the gruntas home when its path fits a socket's, so the chat sandbox,
-//! which hides the gruntas home (`launch::hidden`), hides it too. The
-//! socket itself is unauthenticated beyond the nonce: what keeps a tool
-//! from answering for the gate is the one proven connection, taken before
-//! any tool can run, because no prompt is sent until it is.
+//! the gruntas home, or the daemon's runtime directory when that path is
+//! too long for a socket. pi itself runs outside any sandbox (its model
+//! provider needs the gruntas home), so the socket is hidden only from the
+//! commands of a pi the engine sandboxes (a fenced session's, a chat
+//! start's: `pi::Confine`), whose sandbox hides both directories and runs
+//! them in a pid namespace of their own, away from `/proc/<pi>/environ`.
+//! An unsandboxed pi's tools run as the person and can reach it. The
+//! socket is unauthenticated beyond the nonce: what keeps a tool from
+//! answering for the gate is the one proven connection, taken before any
+//! tool can run, because no prompt is sent until it is.
 
 use gruntas_client::direction::pi_gate::{self, CallAsk, GateAnswer, GateMessage, PermissionCheck, Verdict};
 use std::path::{Path, PathBuf};
@@ -72,7 +77,7 @@ impl GateSocket {
         let path = dir.join("s");
         if path.as_os_str().len() > MAX_SOCKET_PATH {
             let _ = std::fs::remove_dir_all(&dir);
-            return Err(std::io::Error::other(format!("{} is too long a path for a socket", path.display())));
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidFilename, format!("{} is too long a path for a socket", path.display())));
         }
         let listener = UnixListener::bind(&path)?;
         #[cfg(unix)]
@@ -137,6 +142,12 @@ impl Drop for GateSocket {
         self.accept.abort();
         let _ = std::fs::remove_dir_all(&self.dir);
     }
+}
+
+/// Whether `bind` failed because the socket's path is too long, the one
+/// failure another directory answers.
+pub fn too_long(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::InvalidFilename
 }
 
 fn make_private_dir(dir: &Path) -> std::io::Result<()> {
@@ -237,6 +248,20 @@ mod tests {
         let path = g.path().to_path_buf();
         drop(g);
         assert!(!path.exists(), "removed with the pi it was for");
+    }
+
+    /// A path too long for a socket is its own failure (the one the engine
+    /// answers with another directory); others are not.
+    #[tokio::test]
+    async fn a_path_too_long_is_told_apart() {
+        let check = || Arc::new(FakeCheck::new(Some(Verdict::Allow)));
+        let deep = dir("deep").join("d".repeat(120));
+        let e = GateSocket::bind(&deep, "s1", check()).err().unwrap();
+        assert!(too_long(&e), "{e}");
+        let file = dir("file");
+        std::fs::write(&file, "not a directory").unwrap();
+        let e = GateSocket::bind(&file, "s1", check()).err().unwrap();
+        assert!(!too_long(&e), "{e}");
     }
 
     /// Each ask is put to the daemon's check, and answered echoing its id.
