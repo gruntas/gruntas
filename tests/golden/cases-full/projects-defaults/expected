@@ -76,7 +76,7 @@ exit: 1
 
 $ gruntas project alias x --all --format human
 stderr:
-✗ --all is only a flag of gruntas sessions, gruntas status, gruntas lists, gruntas project, gruntas project activity and gruntas help
+✗ --all is only a flag of gruntas sessions, gruntas sessions stop, gruntas status, gruntas lists, gruntas project, gruntas project activity and gruntas help
 exit: 1
 
 $ gruntas lists --format human

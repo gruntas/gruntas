@@ -137,9 +137,9 @@ Commands
   Its flags: gruntas help sessions --all
 
 Examples
-  gruntas sessions
+  gruntas sessions new 'fix the login test'
+  gruntas sessions stop checkout
   gruntas sessions show <id>
-  gruntas sessions --json
 
 For agents: gruntas sessions --agents
 exit: 0

@@ -64,6 +64,14 @@ Work
   project leave           Unfollow an open one, or stop reading a
                          restricted one
   sessions                List and read agent sessions on this machine
+  sessions attach         Follow a session on any machine, live
+  sessions take           Move a live session here, uncommitted work and
+                         all
+  sessions new            Start a session from a sentence, in the right
+                         project
+  sessions stop           Stop a session, or the one you last named,
+                         keeping its work
+  sessions message        Tell a running session something
   sessions show           Read one session back: its turns, messages and
                          parts
   sessions import         Import this machine's agent transcripts
@@ -79,11 +87,6 @@ Work
   sessions vintage        List a week's vintages, replaced ones included
   sessions pin            Never archive this session
   sessions unpin          Let a pinned session be archived again
-  sessions attach         Follow a session on another machine, live
-  sessions take           Move a live session here, uncommitted work and
-                         all
-  sessions new            Start a session on another machine of yours
-                         and follow it
   machines list           Your machines, and what each can take
   machines accept         older name for gruntas server accept
   machines show           One machine: its state, capacity, accounts and
