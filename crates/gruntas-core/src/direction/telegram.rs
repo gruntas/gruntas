@@ -285,10 +285,12 @@ pub fn outcome(o: &Outcome, title: &str, project: &str) -> Said {
         End::Done => {
             let head = format!("✓ Done · {title} · {project}");
             match &o.pr {
-                Pr::Opened { url } => {
+                // Offered only for a link `[Open PR #N]` would say.
+                Pr::Opened { url } if pr_link(o).is_some() => {
                     let open = pr_number(url).map_or_else(|| "Open PR".to_string(), |n| format!("Open PR #{n}"));
                     Said::new(head, vec![button(Tap::OpenPr, &open), follow])
                 }
+                Pr::Opened { .. } => Said::new(head, vec![follow]),
                 Pr::NoChanges => Said::new(format!("{head}\nNothing changed, so no PR"), vec![follow]),
                 Pr::NoSignIn { command, .. } => Said::new(format!("{head}\nPushed. No GitHub sign-in there, so open the PR with:\n{}", line(command)), vec![follow]),
                 Pr::Failed(r) => Said::new(format!("{head}\n{}:\n{}", line(&r.line), line(&r.fix.command)), vec![follow]),
@@ -486,7 +488,9 @@ mod tests {
         // Only a pull request's link, by its number, as given: never cut
         // or changed.
         for url in [format!("https://github.com/gruntas/gruntas/pull/42?{}", "a".repeat(300)), "https://evil.example/x".into(), "https://github.com/a/b/pull/7\u{200b}".into(), "http://github.com/a/b/pull/7".into()] {
-            assert_eq!(pr_link(&Outcome { ended: ended.clone(), pr: Pr::Opened { url: url.clone() } }), None, "{url}");
+            let o = Outcome { ended: ended.clone(), pr: Pr::Opened { url: url.clone() } };
+            assert_eq!(pr_link(&o), None, "{url}");
+            assert_eq!(outcome(&o, &h.title, &h.project).labels(), ["Follow up"], "no button that would open nothing: {url}");
         }
         let none = outcome(&Outcome { ended: ended.clone(), pr: Pr::NoChanges }, &h.title, &h.project);
         assert_eq!(none.labels(), ["Follow up"]);
