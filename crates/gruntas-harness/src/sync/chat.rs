@@ -597,6 +597,8 @@ impl Desk {
         // The pinned count, on the assistant's machine only (D17): one pin.
         if on && let Some(held) = host.sessions() {
             let _ = super::chat_route::pin(&self.dir, Counts::of(&held), now);
+        } else if self.takes != Takes::Items && !on {
+            let _ = super::chat_route::unpin(&self.dir, now);
         }
         let _ = self.flush(link, now);
     }

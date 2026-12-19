@@ -35,7 +35,8 @@
 //!
 //! **The pin (D17).** On the assistant's machine, the count of sessions is
 //! one message, sent and pinned once (`ChatSend::Pin`), then edited in place
-//! when the count changes (`PIN`).
+//! when the count changes (`PIN`). A machine no longer the assistant's
+//! edits its pin to say the count moved, and keeps it no longer.
 //!
 //! Nothing here logs what the person wrote.
 
@@ -426,20 +427,36 @@ pub fn outcome(dir: &Path, o: &Outcome, held: &HeldSession, now: Timestamp) -> s
 struct Pinned {
     id: String,
     text: String,
+    /// Whether its `Pin` was said: one that failed is said again.
+    #[serde(default)]
+    pinned: bool,
 }
 
+fn pinned_write(dir: &Path, p: &Pinned) -> std::io::Result<()> {
+    let b = serde_json::to_vec(p).map_err(std::io::Error::other)?;
+    crate::daemon::registry::write_private(dir, PIN, &b)
+}
+
+/// What the pinned count says once this machine is no longer the
+/// assistant's: the new one pins its own.
+pub const PIN_MOVED: &str = "The count moved with the assistant to its machine";
+
 /// The pinned count (D17) said as `counts` says it: sent and pinned once,
-/// then edited in place when it changes, never sent again. Nothing while
-/// it was never pinned and nothing runs.
+/// then edited in place when it changes, never sent again; a pin that
+/// could not be said is said again. Nothing while it was never pinned and
+/// nothing runs.
 pub fn pin(dir: &Path, counts: Counts, now: Timestamp) -> std::io::Result<()> {
     let _held = WRITING.lock().unwrap_or_else(|p| p.into_inner());
     let kept: Option<Pinned> = std::fs::read(dir.join(PIN)).ok().and_then(|b| serde_json::from_slice(&b).ok());
     let text = counts.pin();
-    let pinned = match kept {
-        Some(p) if p.text == text => return Ok(()),
+    let mut p = match kept {
+        Some(p) if p.text == text && p.pinned => return Ok(()),
+        Some(p) if p.text == text => p,
         Some(p) => {
             super::follow::say(dir, ChatSend::Edit { of: p.id.clone(), label: None, text: text.clone(), buttons: Vec::new() }, now)?;
-            Pinned { id: p.id, text }
+            let p = Pinned { text, ..p };
+            pinned_write(dir, &p)?;
+            p
         }
         None if counts == Counts::default() => return Ok(()),
         None => {
@@ -447,14 +464,27 @@ pub fn pin(dir: &Path, counts: Counts, now: Timestamp) -> std::io::Result<()> {
             super::follow::say(dir, ChatSend::Message { id: id.clone(), label: None, text: text.clone(), buttons: Vec::new(), item: None, ring: None }, now)?;
             // Kept as soon as it is said, so a failure after never says a
             // second one.
-            let pinned = Pinned { id: id.clone(), text };
-            let b = serde_json::to_vec(&pinned).map_err(std::io::Error::other)?;
-            crate::daemon::registry::write_private(dir, PIN, &b)?;
-            return super::follow::say(dir, ChatSend::Pin { of: id }, now);
+            let p = Pinned { id, text, pinned: false };
+            pinned_write(dir, &p)?;
+            p
         }
     };
-    let b = serde_json::to_vec(&pinned).map_err(std::io::Error::other)?;
-    crate::daemon::registry::write_private(dir, PIN, &b)
+    if !p.pinned {
+        super::follow::say(dir, ChatSend::Pin { of: p.id.clone() }, now)?;
+        p.pinned = true;
+        pinned_write(dir, &p)?;
+    }
+    Ok(())
+}
+
+/// The pinned count let go on a machine no longer the assistant's (D17):
+/// its message says where the count went, and it is kept no longer, so the
+/// count is pinned afresh if the assistant comes back.
+pub fn unpin(dir: &Path, now: Timestamp) -> std::io::Result<()> {
+    let _held = WRITING.lock().unwrap_or_else(|p| p.into_inner());
+    let Some(p) = std::fs::read(dir.join(PIN)).ok().and_then(|b| serde_json::from_slice::<Pinned>(&b).ok()) else { return Ok(()) };
+    super::follow::say(dir, ChatSend::Edit { of: p.id, label: None, text: PIN_MOVED.into(), buttons: Vec::new() }, now)?;
+    std::fs::remove_file(dir.join(PIN))
 }
 
 fn uuid() -> String {

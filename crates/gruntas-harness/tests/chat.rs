@@ -2440,7 +2440,13 @@ mod u06 {
         *m.sessions.lock().unwrap() = Some(vec![at(SessionState::Idle), at(SessionState::Running), at(SessionState::Running)]);
         desk(&d).pass(&bot, &m, now());
         let sent = bot.drain();
-        assert_eq!(sent, [ChatSend::Edit { of: pin, label: None, text: "0 need you · 1 ready · 2 running".into(), buttons: Vec::new() }], "edited, not re-sent");
+        assert_eq!(sent, [ChatSend::Edit { of: pin.clone(), label: None, text: "0 need you · 1 ready · 2 running".into(), buttons: Vec::new() }], "edited, not re-sent");
+        // The designation moves away: the pin says so, and is kept no longer.
+        desk(&d).pass(&bot, &Machine::new(false, vec![]), now());
+        assert_eq!(bot.drain(), [ChatSend::Edit { of: pin.clone(), label: None, text: chat_route::PIN_MOVED.into(), buttons: Vec::new() }]);
+        desk(&d).pass(&bot, &Machine::new(false, vec![]), now());
+        assert!(bot.drain().is_empty(), "said once");
+        assert!(!d.join(chat_route::PIN).exists());
         // Only the assistant's machine keeps the pin.
         let (bot, m, d) = (Bot::default(), Machine::new(false, vec![]), dir("pin-off"));
         *m.sessions.lock().unwrap() = Some(vec![at(SessionState::Running)]);
@@ -2714,6 +2720,19 @@ mod u06 {
     }
 
     // U06 fix round 2.
+
+    /// D17: a pin whose `Pin` could not be said is said again, once.
+    #[test]
+    fn u06_a_pin_not_yet_pinned_is_pinned_again() {
+        let (bot, m, d) = (Bot::default(), Machine::new(true, vec![]), dir("pin-retry"));
+        *m.sessions.lock().unwrap() = Some(vec![HeldSession { state: SessionState::Running, ..fake::held_session() }]);
+        let id = "00000000-0000-4000-8000-00000000a1a1";
+        std::fs::write(d.join(chat_route::PIN), format!(r#"{{"id":"{id}","text":"0 need you · 0 ready · 1 running","pinned":false}}"#)).unwrap();
+        desk(&d).pass(&bot, &m, now());
+        assert_eq!(bot.drain(), [ChatSend::Pin { of: id.into() }]);
+        desk(&d).pass(&bot, &m, now());
+        assert!(bot.drain().is_empty());
+    }
 
     /// D16: the assistant's machine takes its own route lines with routing
     /// chats off (a laptop on battery): on the items' desk, as in the
