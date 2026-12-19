@@ -16,13 +16,22 @@
 //!   (`configured_harness`), else Claude Code. pi runs on its own engine
 //!   (U07), not here.
 //! - **The mode**: the machine's own default for the clone, made `default`
-//!   when it asks nobody, as a start from another device is; the same for
-//!   every turn, so continuing keeps it. The profile (D4) is the held
+//!   when it asks nobody, as a start from another device is; kept from the
+//!   first turn for every later one, so continuing keeps it and nothing the
+//!   session writes in its worktree changes it. A session held from before
+//!   a restart continues in `default`. The profile (D4) is the held
 //!   record's, which the permission check reads (U04); no turn changes it.
+//! - **The sandbox** (D13): a chat-held start or turn is fenced
+//!   (`Command::Prompt::fenced`), as a `gruntas run --unattended` session
+//!   is: the Claude Code and Codex engines run it in their OS sandbox, the
+//!   gruntas home hidden. A machine whose sandbox cannot run (`sandbox`,
+//!   `sandbox::enforcer`) runs none: the start path refuses `no_sandbox`.
+//! - **Room**: the agent slots this machine announces, whoever's sessions
+//!   take them, read as the Placer reads them (`placement::room_in`).
 //! - **Questions**: each turn is followed by an approval-answering client
 //!   for as long as it runs, which hands every approval and question to the
 //!   question hold (`Events::asked`), rather than lingering 60 s and
-//!   leaving later ones to be refused (`commands::HOLD`).
+//!   leaving later ones to be refused.
 
 use super::start::{Begun, Engine, Events, Plan};
 use crate::daemon::client::{Client, ConnectError};
@@ -30,7 +39,7 @@ use crate::protocol::{Attendance, Command, LiveEvent, LogBody, ModelRef, Permiss
 use gruntas_client::direction::failure::{self, Fix, Refusal};
 use gruntas_client::direction::hooks::{HeldSession, HeldSessions};
 use gruntas_client::direction::{Entrance, Harness, Origin, Request, SessionState};
-use gruntas_client::presence::AnnouncedInstance;
+use gruntas_client::presence::{AnnouncedInstance, Capacity};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -92,18 +101,40 @@ pub fn account_here(instances: &[AnnouncedInstance], harness: Harness, now_ms: i
     }
 }
 
+/// The harness that runs `model` (D4: Claude Code a Claude model, Codex a
+/// GPT); none for a model neither runs.
+pub fn harness_of_model(model: &str) -> Option<Harness> {
+    [Harness::Claude, Harness::Codex].into_iter().find(|h| crate::instances::runs(&launch_kind(*h), model))
+}
+
+fn launch_kind(h: Harness) -> String {
+    match h {
+        Harness::Codex => crate::launch::Harness::Codex.kind().to_string(),
+        _ => crate::launch::Harness::Claude.kind().to_string(),
+    }
+}
+
 /// The account a start from another device (`gruntas sessions new --on`)
-/// runs on here (D8, the live finding): the one it named when it is ready
-/// here and not at its limit; else this machine's own of the same harness
-/// with the most usage left (`account_here`). Never refused merely for
-/// want of the sender's account.
+/// runs on here (D8, the live finding), always on the model asked: the
+/// account it named when that is ready here, runs the model and is not at
+/// its limit; else this machine's own account that runs the model with
+/// the most usage left. Never refused merely for want of the sender's
+/// account, and never moved to another model: with no account here that
+/// runs it, the catalog's line (not signed in, or out of usage).
 pub fn account_for(instances: &[AnnouncedInstance], asked: &ModelRef, now_ms: i64) -> Result<ModelRef, Refusal> {
-    let named = instances.iter().find(|i| i.name == asked.instance);
-    if named.is_some_and(|i| i.ready && !i.limited(now_ms) && super::placement::own_account(std::slice::from_ref(i), &i.kind, now_ms) == super::placement::Account::Ready(i)) {
+    let Some(harness) = harness_of_model(&asked.model) else { return Err(failure::not_signed_in(Harness::Unknown)) };
+    let kind = launch_kind(harness);
+    let runs: Vec<AnnouncedInstance> = instances.iter().filter(|i| i.kind == kind).cloned().collect();
+    if let Some(i) = runs.iter().find(|i| i.name == asked.instance)
+        && super::placement::own_account(std::slice::from_ref(i), &kind, now_ms) == super::placement::Account::Ready(i)
+    {
         return Ok(asked.clone());
     }
-    let codex = named.map_or(asked.instance.starts_with("codex"), |i| i.kind == crate::launch::Harness::Codex.kind());
-    account_here(instances, if codex { Harness::Codex } else { Harness::Claude }, now_ms)
+    match super::placement::own_account(&runs, &kind, now_ms) {
+        super::placement::Account::Ready(i) => Ok(ModelRef { instance: i.name.clone(), model: asked.model.clone() }),
+        super::placement::Account::Limited(until) => Err(failure::out_of_usage(until.map(crate::host::clock).as_deref())),
+        super::placement::Account::Missing(_) => Err(failure::not_signed_in(harness)),
+    }
 }
 
 /// This machine's accounts as it announces them, with their usage windows
@@ -131,31 +162,36 @@ pub fn rollover_of(held_rollover: bool) -> Option<Rollover> {
 }
 
 /// The prompt that starts a session (D2): rollover on, on `model`, in
-/// `mode`, unattended.
-pub fn first_prompt(text: &str, model: ModelRef, mode: PermissionMode, origin: Option<Box<crate::protocol::Origin>>) -> Command {
-    Command::Prompt { session_id: None, text: text.to_string(), images: Vec::new(), model: Some(model), permission_mode: mode, toolset: None, effort: None, rollover: Some(Rollover::Auto), budget: None, attendance: Some(Attendance::Unattended), fenced: false, origin }
+/// `mode`, unattended; inside the OS sandbox when `fenced` (D13).
+pub fn first_prompt(text: &str, model: ModelRef, mode: PermissionMode, fenced: bool, origin: Option<Box<crate::protocol::Origin>>) -> Command {
+    Command::Prompt { session_id: None, text: text.to_string(), images: Vec::new(), model: Some(model), permission_mode: mode, toolset: None, effort: None, rollover: Some(Rollover::Auto), budget: None, attendance: Some(Attendance::Unattended), fenced, origin }
 }
 
 /// The prompt that continues the idle `held` session with `text` (D9): its
-/// own rollover and mode, its account the session's own.
-pub fn next_prompt(held: &HeldSession, text: &str, mode: PermissionMode, origin: Option<Box<crate::protocol::Origin>>) -> Command {
-    Command::Prompt { session_id: Some(held.session.clone()), text: text.to_string(), images: Vec::new(), model: None, permission_mode: mode, toolset: None, effort: None, rollover: rollover_of(held.rollover), budget: None, attendance: None, fenced: false, origin }
+/// own rollover and mode, its account the session's own; that turn inside
+/// the OS sandbox when `fenced` (a chat-held turn, D13).
+pub fn next_prompt(held: &HeldSession, text: &str, mode: PermissionMode, fenced: bool, origin: Option<Box<crate::protocol::Origin>>) -> Command {
+    Command::Prompt { session_id: Some(held.session.clone()), text: text.to_string(), images: Vec::new(), model: None, permission_mode: mode, toolset: None, effort: None, rollover: rollover_of(held.rollover), budget: None, attendance: None, fenced, origin }
 }
 
 /// The origin the `steer` setting judges `request` by (R-SEC-4): a person
-/// only for this machine's own terminal with no origin; an agent's session
-/// for one from inside a session; a chat's for a chat (the start policy
-/// holds its turn to a chat's limits). A request from another machine
-/// claiming the terminal with no origin is not the person's own here: it is
-/// an agent naming no session, which only `steer any` lets through.
+/// only for a request of this machine's own (`!request.remote`) from its
+/// terminal or a chat it serves; an agent's session for one from inside a
+/// session. A request from another machine is never the person's own
+/// here, whatever entrance or origin it claims — one field would make it
+/// so: it is an agent, of the session it names when it names one, else of
+/// none, which only `steer any` lets through. Steering this machine's
+/// sessions from another one's chat is the person's to allow with that
+/// setting.
 pub fn steering_origin(request: &Request, machine: &str) -> crate::protocol::Origin {
     use crate::protocol::{Origin as O, OriginKind};
     let person = |via: Option<String>| O { role: None, kind: OriginKind::Person, session_id: None, device: Some(machine.to_string()), attendance: None, via };
     let agent = |session: Option<String>| O { role: None, kind: OriginKind::Agent, session_id: session, device: None, attendance: None, via: None };
     match (&request.origin, request.entrance.or_narrowest()) {
         (Some(Origin::Session { session }), _) => agent(Some(session.clone())),
+        _ if request.remote => agent(None),
         (Some(Origin::Chat { chat, .. }), _) => person(Some(chat.clone())),
-        (None, Entrance::Terminal) if !request.remote => person(None),
+        (None, Entrance::Terminal) => person(None),
         (None, Entrance::Chat | Entrance::Assistant) => person(Some("chat".into())),
         _ => agent(None),
     }
@@ -174,6 +210,8 @@ pub fn questions_of(r: &crate::protocol::ApprovalRequest) -> Vec<gruntas_client:
 
 /// The trusted clone of a project here, or the refusal.
 pub type CloneOf = Box<dyn Fn(&str) -> Result<PathBuf, Refusal> + Send + Sync>;
+/// Trusts a directory, or says why it could not.
+pub type Trust = Box<dyn Fn(&Path) -> Result<(), String> + Send + Sync>;
 /// A machine's own default mode for a directory, or its refusal.
 pub type ModeFor = Box<dyn Fn(&Path) -> Result<PermissionMode, (String, String)> + Send + Sync>;
 
@@ -188,16 +226,22 @@ pub struct Machine {
     pub version: String,
     /// Where gruntas makes worktrees (`home::worktrees_root`).
     pub worktrees: PathBuf,
-    /// The most sessions it runs at once (its agent slots).
-    pub slots: usize,
+    /// Its capacity read now, as it announces it: the agent slots and their
+    /// use, whoever's sessions take them (`announce::capacity`).
+    pub capacity: Box<dyn Fn() -> Capacity + Send + Sync>,
+    /// Whether its OS sandbox runs (`sandbox::enforcer`), for a chat-held
+    /// start or turn (D13).
+    pub sandbox: Box<dyn Fn() -> bool + Send + Sync>,
     /// The trusted clone of `project` here, got first when there is none
     /// and this machine clones on demand (onboarding A08); or the refusal.
     pub clone_of: CloneOf,
     /// Its accounts, as it announces them, read now.
     pub instances: Box<dyn Fn() -> Vec<AnnouncedInstance> + Send + Sync>,
     /// Trusts a worktree just made of a trusted clone, as a task's is, so
-    /// a backend runs in it.
-    pub trust: Box<dyn Fn(&Path) + Send + Sync>,
+    /// a backend runs in it; or why it could not.
+    pub trust: Trust,
+    /// Takes that trust back, from a worktree discarded unstarted.
+    pub untrust: Box<dyn Fn(&Path) + Send + Sync>,
     /// Its own default mode for a directory.
     pub mode_for: ModeFor,
 }
@@ -207,8 +251,8 @@ pub struct DaemonEngine {
     m: Machine,
     /// The sessions held here, to count what runs.
     held: Arc<dyn HeldSessions>,
-    /// Each session's worktree, held live, and the events it is told of.
-    live: Mutex<HashMap<String, (Option<crate::worktree::manage::Held>, Events)>>,
+    /// Each session's worktree, held live, and the mode it began in.
+    live: Mutex<HashMap<String, (crate::worktree::manage::Held, PermissionMode)>>,
 }
 
 impl DaemonEngine {
@@ -296,49 +340,75 @@ impl Engine for DaemonEngine {
     }
 
     fn has_room(&self) -> bool {
-        let running = self.held.list().iter().filter(|h| matches!(h.state, SessionState::Running | SessionState::Waiting)).count();
-        running < self.m.slots
+        super::placement::room_in(&(self.m.capacity)(), 0)
+    }
+
+    fn others_running(&self) -> u32 {
+        let held = self.held.list().iter().filter(|h| matches!(h.state, SessionState::Running | SessionState::Waiting)).count();
+        (self.m.capacity)().agent_slots.in_use.saturating_sub(u32::try_from(held).unwrap_or(u32::MAX))
     }
 
     fn harness(&self, asked: Option<Harness>) -> Harness {
         harness_for(asked, configured_harness(&self.m.sessions))
     }
 
-    fn begin(&self, plan: &Plan, events: Events) -> Result<Begun, Refusal> {
-        if plan.harness == Harness::Pi {
+    fn can_run(&self, harness: Harness) -> Result<(), Refusal> {
+        if harness == Harness::Pi {
             // pi's engine is its own (U07).
             return Err(super::start::cannot_do());
+        }
+        account_here(&(self.m.instances)(), harness, now_ms()).map(drop)
+    }
+
+    fn sandbox(&self) -> bool {
+        (self.m.sandbox)()
+    }
+
+    fn begin(&self, plan: &Plan, events: Events) -> Result<Begun, Refusal> {
+        self.can_run(plan.harness)?;
+        if plan.confined() && !self.sandbox() {
+            return Err(super::start::no_sandbox());
         }
         let clone = (self.m.clone_of)(&plan.project)?;
         let model = account_here(&(self.m.instances)(), plan.harness, now_ms())?;
         let mode = self.mode(&clone)?;
         let (wt, live) = crate::worktree::create_from_default(&clone, &self.m.worktrees, &plan.held_as).map_err(|e| host_refusal("worktree_failed", &format!("No worktree for {}: {e}", plan.project)))?;
-        (self.m.trust)(&wt.path);
-        let started = run_turn(self.m.socket.clone(), wt.path.clone(), self.m.version.clone(), Some(model.clone()), first_prompt(&plan.sentence, model, mode, None), events.clone());
+        let discard = |live: crate::worktree::manage::Held, trusted: bool| {
+            drop(live);
+            if trusted {
+                (self.m.untrust)(&wt.path);
+            }
+            let _ = crate::worktree::discard(&wt);
+        };
+        if let Err(e) = (self.m.trust)(&wt.path) {
+            discard(live, false);
+            return Err(host_refusal("trust_failed", &format!("The worktree for {} could not be trusted: {e}", plan.project)));
+        }
+        // Held, profile and all, before its first turn runs; stopped
+        // meanwhile, nothing runs.
+        if !events.ready(&plan.held_as, &wt.path.display().to_string(), &wt.branch()) {
+            discard(live, true);
+            return Err(super::start::no_session());
+        }
+        let started = run_turn(self.m.socket.clone(), wt.path.clone(), self.m.version.clone(), Some(model.clone()), first_prompt(&plan.sentence, model, mode, plan.confined(), None), events);
         let session = match started {
             Ok(s) => s,
             Err(r) => {
-                drop(live);
-                let _ = crate::worktree::discard(&wt);
+                discard(live, true);
                 return Err(r);
             }
         };
-        self.live.lock().unwrap_or_else(|e| e.into_inner()).insert(session.clone(), (Some(live), events));
+        self.live.lock().unwrap_or_else(|e| e.into_inner()).insert(session.clone(), (live, mode));
         Ok(Begun { session, worktree: wt.path.display().to_string(), branch: wt.branch() })
     }
 
-    fn deliver(&self, held: &HeldSession, text: &str) -> Result<(), Refusal> {
-        let dir = PathBuf::from(&held.worktree);
-        let mode = self.mode(&dir)?;
-        let events = {
-            let live = self.live.lock().unwrap_or_else(|e| e.into_inner());
-            let Some((_, events)) = live.get(&held.session) else {
-                // Held from before a restart: nothing follows it yet.
-                return Err(host_refusal("not_followed", "This session was held before gruntas restarted here. Attach to it to carry on"));
-            };
-            events.clone()
-        };
-        run_turn(self.m.socket.clone(), dir, self.m.version.clone(), None, next_prompt(held, text, mode, None), events).map(drop)
+    fn deliver(&self, held: &HeldSession, text: &str, confined: bool, events: Events) -> Result<(), Refusal> {
+        if confined && !self.sandbox() {
+            return Err(super::start::no_sandbox());
+        }
+        // The mode it began in; one held from before a restart, `default`.
+        let mode = self.live.lock().unwrap_or_else(|e| e.into_inner()).get(&held.session).map_or(PermissionMode::Default, |(_, m)| *m);
+        run_turn(self.m.socket.clone(), PathBuf::from(&held.worktree), self.m.version.clone(), None, next_prompt(held, text, mode, confined, None), events).map(drop)
     }
 
     fn stop(&self, held: &HeldSession) {
@@ -404,6 +474,84 @@ mod tests {
         assert_eq!(account_for(&here, &fine, now_ms()).unwrap(), fine, "one ready here with room is kept");
     }
 
+    /// Review round 1: the account a start moves to keeps the model asked,
+    /// never the first of the new account's list; an account of the wrong
+    /// kind is never picked for it, whatever its name; and with no account
+    /// here that runs the model, the catalog's line, nothing substituted.
+    #[test]
+    fn d8_the_fallback_account_keeps_the_model_asked_or_says_why_not() {
+        let mut work = instance("claude:work", "claude-code", Some(30.0), false);
+        work.models = vec!["sonnet-5-5".into(), "opus-5-5".into()];
+        let here = vec![work, instance("codex-main", "codex-app-server", Some(0.0), false)];
+        let opus = ModelRef { instance: "claude:laptop".into(), model: "opus-5-5".into() };
+        assert_eq!(account_for(&here, &opus, now_ms()).unwrap(), ModelRef { instance: "claude:work".into(), model: "opus-5-5".into() });
+        // A Claude model on an account named like Codex's: still Claude's.
+        let named_codex = ModelRef { instance: "codex-laptop".into(), model: "opus-5-5".into() };
+        assert_eq!(account_for(&here, &named_codex, now_ms()).unwrap().instance, "claude:work");
+        // A GPT goes to Codex, on the GPT asked.
+        let gpt = ModelRef { instance: "codex:laptop".into(), model: "gpt-5.5".into() };
+        assert_eq!(account_for(&here, &gpt, now_ms()).unwrap(), ModelRef { instance: "codex-main".into(), model: "gpt-5.5".into() });
+        // No Codex account here: refused with the catalog's line.
+        let claude_only = vec![instance("claude", "claude-code", Some(10.0), false)];
+        assert_eq!(account_for(&claude_only, &gpt, now_ms()).unwrap_err().failure(), Some(Failure::NotSignedIn));
+        // A Codex account at its limit is out of usage, never a Claude one.
+        let spent = vec![instance("claude", "claude-code", Some(10.0), false), instance("codex", "codex-app-server", Some(100.0), true)];
+        assert_eq!(account_for(&spent, &gpt, now_ms()).unwrap_err().failure(), Some(Failure::OutOfUsage));
+        // A model neither harness runs.
+        let grok = ModelRef { instance: "claude".into(), model: "grok-4".into() };
+        assert!(account_for(&claude_only, &grok, now_ms()).is_err());
+    }
+
+    /// U08's second seam (its pending `u03_u11_…`): a chat-profile session
+    /// runs fenced (`first_prompt`, `next_prompt`), and the fence the host
+    /// holds a fenced session to (`launch::Fence::of(launch::hidden(..))`,
+    /// `host.rs`) keeps it from writing gruntas's home — the chat opt-in, the
+    /// day's count and the dial (`config.json`): not by Claude's own file
+    /// tools (`claude::fence_guard`), and not by a command, which runs in
+    /// each backend's sandbox with the home hidden whole (Claude Code's
+    /// `denyRead`, failing closed; Codex's `none`).
+    #[test]
+    fn u03_u11_a_chat_profile_session_cannot_write_the_opt_in_the_count_or_the_dial() {
+        let root = std::env::temp_dir().join(format!("gruntas-u03-fence-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (home, worktree) = (root.join("user/.gruntas"), root.join("user/src/shop-wt"));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&worktree).unwrap();
+        let user = root.join("user").display().to_string();
+        let env = |k: &str| if k == "HOME" { user.clone() } else { String::new() };
+        let fence = crate::launch::Fence::of(crate::launch::hidden(&home, &env));
+        let claude = crate::launch::claude_fence(&fence);
+        let codex = crate::launch::codex_fence(&fence, &worktree, true).join(" ");
+        for name in ["chat-opt-in.json", "chat-starts.json", "config.json"] {
+            let path = home.join(name);
+            std::fs::write(&path, "{}").unwrap();
+            assert!(!fence.writes(&path), "{name}: within the fence");
+            for tool in ["Edit", "Write", "MultiEdit", "NotebookEdit"] {
+                let answer = crate::claude::fence_guard(&fence, &worktree, &serde_json::json!({"tool_name": tool, "tool_input": {"file_path": path.display().to_string(), "notebook_path": path.display().to_string()}}));
+                assert_eq!(answer["hookSpecificOutput"]["permissionDecision"], "deny", "{name} by {tool}: {answer}");
+            }
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}", "{name}: changed");
+        }
+        assert!(fence.writes(&worktree.join("src.rs")), "its own worktree is its to write");
+        let hidden = home.display().to_string();
+        assert!(claude["sandbox"]["filesystem"]["denyRead"].as_array().unwrap().iter().any(|p| p == hidden.as_str()), "{claude}");
+        assert_eq!((claude["sandbox"]["failIfUnavailable"].as_bool(), claude["sandbox"]["allowUnsandboxedCommands"].as_bool()), (Some(true), Some(false)));
+        assert!(codex.contains(&format!("{hidden}\"=\"none\"")), "{codex}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// D13: a chat-held start or turn is fenced; any other is not.
+    #[test]
+    fn d13_a_chat_held_start_or_turn_is_fenced() {
+        let model = ModelRef { instance: "claude".into(), model: "sonnet-5-5".into() };
+        for fence in [true, false] {
+            let Command::Prompt { fenced, .. } = first_prompt("fix it", model.clone(), PermissionMode::Default, fence, None) else { panic!() };
+            assert_eq!(fenced, fence);
+            let Command::Prompt { fenced, .. } = next_prompt(&fake::held_session(), "and this", PermissionMode::Default, fence, None) else { panic!() };
+            assert_eq!(fenced, fence);
+        }
+    }
+
     /// D8: the harness named in the sentence, else the config's, else
     /// Claude Code.
     #[test]
@@ -432,10 +580,10 @@ mod tests {
     #[test]
     fn d9_every_turn_keeps_rollover_on_and_the_started_mode() {
         let model = ModelRef { instance: "claude:work".into(), model: "sonnet-5-5".into() };
-        let Command::Prompt { rollover, permission_mode, attendance, model: Some(m), .. } = first_prompt("fix it", model.clone(), started_mode(PermissionMode::AcceptEdits), None) else { panic!() };
+        let Command::Prompt { rollover, permission_mode, attendance, model: Some(m), .. } = first_prompt("fix it", model.clone(), started_mode(PermissionMode::AcceptEdits), false, None) else { panic!() };
         assert_eq!((rollover, permission_mode, attendance, m), (Some(Rollover::Auto), PermissionMode::AcceptEdits, Some(Attendance::Unattended), model));
         let held = HeldSession { rollover: true, ..fake::held_session() };
-        let Command::Prompt { rollover, permission_mode, session_id, model, .. } = next_prompt(&held, "now the docs", started_mode(PermissionMode::AcceptEdits), None) else { panic!() };
+        let Command::Prompt { rollover, permission_mode, session_id, model, .. } = next_prompt(&held, "now the docs", started_mode(PermissionMode::AcceptEdits), false, None) else { panic!() };
         assert_eq!((rollover, permission_mode, session_id.as_deref(), model), (Some(Rollover::Auto), PermissionMode::AcceptEdits, Some(fake::SESSION), None));
         assert_eq!(started_mode(PermissionMode::BypassPermissions), PermissionMode::Default, "a start never asks nobody");
     }
@@ -454,6 +602,43 @@ mod tests {
         assert_eq!(steering_origin(&inside, "studio").session_id.as_deref(), Some(fake::OTHER));
         let mcp = Request::new("stop", Entrance::Mcp);
         assert_eq!(steering_origin(&mcp, "studio").kind, OriginKind::Agent);
+    }
+
+    /// U01's obligation, whole: a request from another machine is never
+    /// judged as the person's own, whatever entrance or origin it claims —
+    /// a chat, the assistant, a chat origin. So under `steer children` a
+    /// remote chat's message, stop and stop-all of a session the person
+    /// started are each refused, where this machine's own chat passes.
+    #[test]
+    fn r_sec_4_a_remote_chat_claim_is_not_the_persons_own() {
+        use crate::protocol::OriginKind;
+        let chat_origin = Some(Origin::Chat { chat: "telegram".into(), message: 7 });
+        let claims = [
+            Request { origin: chat_origin.clone(), ..Request::new("stop", Entrance::Chat) },
+            Request::new("stop", Entrance::Chat),
+            Request::new("stop", Entrance::Assistant),
+            Request { origin: chat_origin, ..Request::new("stop", Entrance::Terminal) },
+        ];
+        for local in claims {
+            assert_eq!(steering_origin(&local, "studio").kind, OriginKind::Person, "{local:?}");
+            let remote = Request { remote: true, ..local };
+            let o = steering_origin(&remote, "studio");
+            assert_eq!((o.kind, o.session_id, o.device), (OriginKind::Agent, None, None), "{remote:?}");
+        }
+        // Held to the steer setting: `children` lets no such agent act on a
+        // session it did not start, as each of message, stop and stop-all
+        // asks (`Engine::may_steer`).
+        let home = std::env::temp_dir().join(format!("gruntas-steer-remote-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let sessions = home.join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::write(home.join(gruntas_api::home::CONFIG), r#"{"steer":"children"}"#).unwrap();
+        let steer = crate::steer::read(&sessions);
+        let remote = Request { remote: true, ..Request::new("stop", Entrance::Chat) };
+        assert!(crate::steer::allow(steer, Some(&steering_origin(&remote, "studio")), fake::SESSION, &sessions).is_err(), "a remote chat steers under children");
+        let local = Request::new("stop", Entrance::Chat);
+        assert!(crate::steer::allow(steer, Some(&steering_origin(&local, "studio")), fake::SESSION, &sessions).is_ok(), "this machine's own chat");
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// A tool call and an agent's questions reach the hold, named so
@@ -497,6 +682,16 @@ mod tests {
         assert!(wt.branch().starts_with("gruntas/") && wt.path != clone);
         let (other, _l) = crate::worktree::create_from_default(&clone, &root.join("worktrees"), fake::OTHER).unwrap();
         assert_ne!(other.branch(), wt.branch(), "each its own branch");
+        // `main` moved on at origin since the clone last fetched: the next
+        // start branches from it as it is now (review round 1).
+        let pusher = root.join("pusher");
+        git(&root, &["clone", "-q", origin.to_str().unwrap(), pusher.to_str().unwrap()]);
+        git(&pusher, &["commit", "-q", "--allow-empty", "-m", "newer"]);
+        git(&pusher, &["push", "-q", "origin", "HEAD:main"]);
+        let newer = git(&pusher, &["rev-parse", "HEAD"]);
+        assert_eq!(git(&clone, &["rev-parse", "origin/main"]), main, "the clone has not fetched");
+        let (fresh, _f) = crate::worktree::create_from_default(&clone, &root.join("worktrees"), &gruntas_store::new_id()).unwrap();
+        assert_eq!(git(&fresh.path, &["rev-parse", "HEAD"]), newer, "from origin's main as it is now");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

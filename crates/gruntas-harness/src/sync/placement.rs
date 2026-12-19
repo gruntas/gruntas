@@ -2881,7 +2881,7 @@ pub fn by_project(candidates: &[Candidate], origin: &str, may_leave: bool) -> su
     use super::start::Placement;
     let reachable = |c: &&Candidate| c.teammate.is_none() && c.online && (c.here || (!c.announcement.asleep && c.announcement.capacity.is_some() && c.announcement.not_accepting().is_none()));
     let ours: Vec<&Candidate> = candidates.iter().filter(reachable).filter(|c| c.here || may_leave).collect();
-    let room = |c: &Candidate| c.announcement.capacity.as_ref().is_none_or(|cap| busy(cap).is_none() && (cap.agent_slots.total == 0 || cap.agent_slots.in_use.saturating_add(c.placed_recently) < cap.agent_slots.total));
+    let room = |c: &Candidate| c.announcement.capacity.as_ref().is_some_and(|cap| room_in(cap, c.placed_recently));
     let warm = |c: &Candidate| c.announcement.has_clone(origin);
     let to = |c: &Candidate, here: Placement| if c.here { here } else { Placement::There(c.announcement.name.clone()) };
     // This machine first, then the most room.
@@ -2899,6 +2899,18 @@ pub fn by_project(candidates: &[Candidate], origin: &str, may_leave: bool) -> su
         return to(c, Placement::Queued);
     }
     Placement::NoClone
+}
+
+/// Whether a machine announcing `cap` has room for one more session, with
+/// `placed` more placed on it since it announced: it is not busy, and a
+/// free agent slot is left. A machine announcing no slots has none, as the
+/// task Placer reads it. The one reading of room for a start (D8): the
+/// Placer's (`by_project`) and the machine's own
+/// (`start_engine::DaemonEngine::has_room`), whoever's sessions take the
+/// slots.
+pub fn room_in(cap: &Capacity, placed: u32) -> bool {
+    let slots = &cap.agent_slots;
+    busy(cap).is_none() && slots.total > 0 && slots.in_use.saturating_add(placed) < slots.total
 }
 
 /// The account a start from a sentence runs on, on this machine (D8): its
@@ -2997,7 +3009,20 @@ mod tests {
         let mut offline = studio.clone();
         offline.online = false;
         assert_eq!(by_project(&[bare(here.clone()), asleep, offline], ORIGIN, true), Placement::NoClone);
-        assert_eq!(by_project(&[here], "github.com/acme/other", true), Placement::NoClone);
+        assert_eq!(by_project(std::slice::from_ref(&here), "github.com/acme/other", true), Placement::NoClone);
+        // A machine announcing no slots has no room: never placed on, nor
+        // one announcing no capacity at all.
+        let none = |mut c: Candidate| {
+            cap(&mut c).agent_slots = Slots { in_use: 0, total: 0 };
+            c
+        };
+        assert_eq!(by_project(&[none(here.clone()), attic.clone()], ORIGIN, true), Placement::There("attic".into()));
+        assert_eq!(by_project(&[none(here.clone()), none(attic.clone())], ORIGIN, true), Placement::Queued);
+        let mut unknown = attic.clone();
+        unknown.announcement.capacity = None;
+        assert_eq!(by_project(&[none(here.clone()), unknown], ORIGIN, true), Placement::Queued);
+        assert!(!room_in(cap(&mut none(here.clone())), 0));
+        assert!(room_in(cap(&mut here.clone()), 0));
     }
 
     fn cap(c: &mut Candidate) -> &mut Capacity {

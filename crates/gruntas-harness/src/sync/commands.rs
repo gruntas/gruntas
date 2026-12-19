@@ -25,10 +25,13 @@
 //! connected in that directory and answering approvals as a bridge's does,
 //! sends the prompt and waits for the turn's `turn.started`, whose session
 //! id is the answer. Automatic sync takes the session up at that first
-//! turn, and the client stays until the session's bridge answers its
-//! approvals (or `HOLD` has passed, or the turn is over): a request asked
-//! with no answering client following is denied at once. Then it goes, and
-//! the turn runs on in the daemon.
+//! turn, and the client follows that turn to its end (`follow_start`): each
+//! approval and question it asks waits for the person — handed to the
+//! question hold (`announce::Options::questions`) when there is one, else
+//! answered from the session's bridge or an attached client — and none is
+//! denied for want of an answering client, after a minute or ever (the
+//! Direction spec, replacing the 60-second hold). The session runs in a
+//! fresh worktree of the directory (D2), held live until that turn ends.
 //!
 //! **Take.** The directory checked as for a start, then `gruntas sync take
 //! <session>` run there (`Options::take`), detached, as the person would run
@@ -97,13 +100,6 @@ pub const KEEP: usize = 4096;
 
 /// How many ids that did not open are kept, apart from the answered ones.
 const UNOPENED: usize = 256;
-
-/// How long a started session's client stays for its bridge to come and
-/// answer the turn's approvals.
-const HOLD: Duration = Duration::from_secs(60);
-
-/// How often a held client asks the daemon whether the bridge is there.
-const HOLD_EVERY: Duration = Duration::from_millis(200);
 
 /// How long a take is waited for: its own wait for the session's host to
 /// hand it over (five minutes), and a minute for the rest.
@@ -877,31 +873,36 @@ fn run(me: &Arc<Commands>, c: &Config, host: &str, id: &str, from: &DeviceId, se
         Err(e) => return tell(HostAnswer::refused("worktree_failed", format!("{host} could not make a worktree of {cwd}: {e}"))),
     };
     // The worktree is the trusted repository's, which a backend may run in.
-    let _ = o.trusted.trust(&crate::trust::root(&wt.path));
+    let root = crate::trust::root(&wt.path);
+    let discard = |live: crate::worktree::manage::Held, trusted: bool| {
+        drop(live);
+        if trusted {
+            let _ = o.trusted.revoke(&root);
+        }
+        let _ = crate::worktree::discard(&wt);
+    };
+    if let Err(e) = o.trusted.trust(&root) {
+        discard(live, false);
+        return tell(HostAnswer::refused("trust_failed", format!("{host} could not trust the worktree it made of {cwd}: {e}")));
+    }
     let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
+        discard(live, true);
         return tell(HostAnswer::refused("host_failed", format!("{host} has no async runtime for the start. Try again")));
     };
     let dir = wt.path.display().to_string();
+    let started = std::cell::Cell::new(false);
+    // Held live — `gruntas worktrees remove` leaves it be — while the first
+    // turn runs: `start` follows it to its end.
     rt.block_on(start(c, &dir, model, prompt, sending_session, mode, &|answer: HostAnswer| {
-        if let HostAnswer::Started { ref session_id } = answer {
-            // Held live while this machine runs: `gruntas worktrees remove`
-            // leaves it be.
-            STARTED.lock().unwrap_or_else(|e| e.into_inner()).push((session_id.clone(), wt.path.clone()));
-        }
+        started.set(started.get() || matches!(answer, HostAnswer::Started { .. }));
         tell(answer)
     }));
-    if STARTED.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(_, p)| *p == wt.path) {
-        LIVE.lock().unwrap_or_else(|e| e.into_inner()).push(live);
-    } else {
+    if started.get() {
         drop(live);
-        let _ = crate::worktree::discard(&wt);
+    } else {
+        discard(live, true);
     }
 }
-
-/// The sessions a start from another device began, each with its worktree.
-static STARTED: Mutex<Vec<(String, std::path::PathBuf)>> = Mutex::new(Vec::new());
-/// Their worktrees, held live for as long as this daemon runs.
-static LIVE: Mutex<Vec<crate::worktree::manage::Held>> = Mutex::new(Vec::new());
 
 /// A step of a plan the person approved (the assistant's D11, D12), from
 /// the device `from`: judged on its basis against the assistant record
@@ -1615,8 +1616,9 @@ async fn start(c: &Config, cwd: &str, model: crate::protocol::ModelRef, prompt: 
         return tell(refused(e));
     }
     let (tx, mut rx) = tokio::sync::mpsc::channel(256);
+    let title = prompt.lines().next().unwrap_or_default().chars().take(60).collect::<String>();
     // Rollover on, recorded by the session for every later turn (D2).
-    let prompt = super::start_engine::first_prompt(&prompt, model, mode, sent_by(sending_session.as_deref()));
+    let prompt = super::start_engine::first_prompt(&prompt, model, mode, false, sent_by(sending_session.as_deref()));
     let run = d.execute(prompt, tx);
     tokio::pin!(run);
     let started = |l: &StreamLine| match l {
@@ -1651,7 +1653,8 @@ async fn start(c: &Config, cwd: &str, model: crate::protocol::ModelRef, prompt: 
     // approvals: sending blocks this thread's runtime, and the daemon
     // queues this client's lines meanwhile.
     tell(HostAnswer::Started { session_id: session.clone() });
-    hold(&d, &session, &mut rx, run).await;
+    let questions = c.announce.as_ref().and_then(|o| o.questions.clone());
+    follow_start(&title, &mut rx, run, questions.as_deref()).await;
 }
 
 /// A take, run (R-HAND-1, R-HAND-4): `gruntas sync take` started in `cwd`
@@ -1815,27 +1818,31 @@ fn refusal(out: &str) -> Option<(String, String)> {
     error.or_else(|| out.lines().map(str::trim).rfind(|l| !l.is_empty()).map(|l| (String::new(), l.strip_prefix("gruntas: ").unwrap_or(l).to_string())))
 }
 
-/// Stays, following the session, until another client answers its
-/// approvals — its bridge — or the turn is over, or `HOLD` has passed.
-async fn hold<F: std::future::Future>(d: &Daemon, session: &str, rx: &mut tokio::sync::mpsc::Receiver<StreamLine>, run: std::pin::Pin<&mut F>) {
-    let until = Instant::now() + HOLD;
+/// Follows a started session's first turn to its end, as the
+/// approval-answering client that sent it: each approval and question the
+/// turn asks waits for the person, handed to the question hold (U01's
+/// `QuestionHold`, `titled`) when there is one, and none is refused for want
+/// of an answering client however long it waits. No deadline of its own:
+/// the turn's end, or the daemon's, ends it. Its lines drained meanwhile, so
+/// its stream never backs up.
+async fn follow_start<F: std::future::Future>(titled: &str, rx: &mut tokio::sync::mpsc::Receiver<StreamLine>, run: std::pin::Pin<&mut F>, hold: Option<&dyn gruntas_client::direction::hooks::QuestionHold>) {
     let mut run = run;
-    let (mut ended, mut closed) = (false, false);
-    while !ended && Instant::now() < until {
-        let tick = tokio::time::sleep(HOLD_EVERY);
-        tokio::pin!(tick);
-        // Its lines drained meanwhile, so its stream never backs up.
-        loop {
-            tokio::select! {
-                line = rx.recv(), if !closed => closed = line.is_none(),
-                _ = &mut run, if !ended => ended = true,
-                () = &mut tick => break,
-            }
-        }
-        let Ok(Ok(status)) = tokio::time::timeout(HOLD_EVERY * 5, d.status()).await else { return };
-        match status.sessions.iter().find(|s| s.session_id == session) {
-            Some(s) if s.running && s.answering < 2 => {}
-            _ => return,
+    let mut closed = false;
+    loop {
+        tokio::select! {
+            biased;
+            line = rx.recv(), if !closed => match line {
+                Some(StreamLine::Live(crate::protocol::LiveEvent::ApprovalRequested(r))) => {
+                    if let Some(hold) = hold {
+                        for question in super::start_engine::questions_of(&r) {
+                            hold.hold(gruntas_client::direction::hooks::HeldQuestion { session: r.session_id.clone(), title: titled.to_string(), question });
+                        }
+                    }
+                }
+                Some(_) => {}
+                None => closed = true,
+            },
+            _ = &mut run => return,
         }
     }
 }
@@ -1845,6 +1852,43 @@ mod tests {
     use super::*;
     use gruntas_client::host_command::JobRef;
     use gruntas_client::protocol::BudgetLimits;
+
+    /// The Direction spec (replacing the 60-second hold): a started
+    /// session's question asked well past a minute is still handed to the
+    /// question hold, its client still following the turn, which only the
+    /// turn's end ends.
+    #[test]
+    fn direction_a_started_sessions_question_waits_past_60_seconds() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().unwrap();
+        rt.block_on(async {
+            let hold = gruntas_client::direction::fake::FakeHold::default();
+            let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+            let (end, ended) = tokio::sync::oneshot::channel::<()>();
+            let run = async move {
+                let _ = ended.await;
+            };
+            tokio::pin!(run);
+            let follow = follow_start("Fix the login test", &mut rx, run, Some(&hold));
+            tokio::pin!(follow);
+            // Ten minutes pass with nothing asked: still following.
+            tokio::select! {
+                () = &mut follow => panic!("stopped following before the turn ended"),
+                () = tokio::time::sleep(Duration::from_secs(600)) => {}
+            }
+            let asked = crate::protocol::ApprovalRequest { session_id: "s1".into(), turn_id: "t".into(), request_id: "r1".into(), tool: "Bash".into(), input: serde_json::Value::Null, summary: "Bash rm -rf build".into(), reason: String::new(), remember: Vec::new(), questions: Vec::new() };
+            tx.send(StreamLine::Live(crate::protocol::LiveEvent::ApprovalRequested(asked))).await.unwrap();
+            tokio::select! {
+                () = &mut follow => panic!("stopped following before the turn ended"),
+                () = tokio::time::sleep(Duration::from_secs(61)) => {}
+            }
+            let held = hold.held.lock().unwrap().clone();
+            assert_eq!(held.len(), 1, "handed to the hold, not refused");
+            assert_eq!((held[0].session.as_str(), held[0].title.as_str(), held[0].question.id.as_str()), ("s1", "Fix the login test", "r1"));
+            // Only the turn's end ends it.
+            end.send(()).unwrap();
+            follow.await;
+        });
+    }
 
     /// W1 D8 (review): a delegated child's slot is named for its harness's
     /// own session id, the one its hooks register under, never for

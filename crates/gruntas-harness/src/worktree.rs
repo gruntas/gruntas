@@ -906,8 +906,32 @@ pub fn default_commit(dir: &Path) -> Option<String> {
 /// never from what `cwd` has checked out: where a started session works
 /// (the Direction spec, D2). Held live for `owner`. Blocking.
 pub fn create_from_default(cwd: &Path, root: &Path, owner: &str) -> Result<(Worktree, manage::Held), Error> {
+    refresh_origin(cwd, FETCH_WAIT);
     let commit = default_commit(cwd).ok_or_else(|| Error::Failed("the repository has no default branch to start a worktree from".into()))?;
     create_at(cwd, root, owner, &commit)
+}
+
+/// The longest a start waits on `refresh_origin`.
+pub const FETCH_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// `origin` fetched into the repository `dir`, best effort and for at most
+/// `wait`, so a started session branches from the default branch as it is
+/// now, not as it was when the clone last fetched (D2). Offline, with no
+/// `origin`, or a fetch that would ask for a password: the clone's own,
+/// as it is. Only `refs/remotes/origin/*` change.
+pub fn refresh_origin(dir: &Path, wait: std::time::Duration) {
+    let Ok(mut c) = git(dir) else { return };
+    c.args(["fetch", "--quiet", "--no-tags", "origin"]).env("GIT_TERMINAL_PROMPT", "0").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    let Ok(mut child) = c.spawn() else { return };
+    let until = std::time::Instant::now() + wait;
+    while std::time::Instant::now() < until {
+        match child.try_wait() {
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),
+            _ => return,
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 fn default_tip(dir: &Path) -> Option<String> {

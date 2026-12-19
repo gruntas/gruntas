@@ -59,6 +59,7 @@ pub mod rules;
 pub mod shared_lists;
 pub mod start;
 pub mod start_engine;
+pub mod start_place;
 pub mod suggestions;
 pub mod sharing;
 pub mod status_store;
