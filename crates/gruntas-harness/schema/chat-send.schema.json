@@ -109,6 +109,23 @@
       "required": [
         "kind"
       ]
+    },
+    {
+      "description": "Pin the message this machine sent as `of` (Direction D17): the\ncount of sessions, sent once and then edited in place. A registry\nolder than it refuses it as malformed, and the message stays\nunpinned.",
+      "type": "object",
+      "properties": {
+        "of": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "const": "pin"
+        }
+      },
+      "required": [
+        "kind",
+        "of"
+      ]
     }
   ],
   "$defs": {
