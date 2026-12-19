@@ -282,11 +282,15 @@ pub struct Answer {
 /// while no answer of the kind it would ask is present, and acts on the
 /// answer once it is. An answer naming the excluded session is never
 /// acted on: routing asks again without it. After `[Wrong place]`, the
-/// `Where?` it asks leaves out the project that held the excluded
-/// session, so no choice offers it; a `project` answer naming it anyway
-/// (`--project`) is not acted on, and that `Where?` is asked again. To
-/// start there after all, the person sends the sentence afresh, with no
-/// `not`.
+/// question it asks (`Where?`, or a `session` pick-one) offers nothing
+/// that starts in the project that held the excluded session; a
+/// `project` answer naming it anyway (`--project`), or `Request::project`
+/// naming it (which the entrance drops on an undo resend, as it drops
+/// answers), is not acted on, and the question is asked again. To start
+/// there after all, the person sends the sentence afresh, with no `not`.
+/// When leaving that project out would leave `Where?` with no choice (the
+/// person has one project), it is offered after all: the stop was the
+/// undo, and picking it is a fresh answer, acted on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Not {
@@ -568,7 +572,7 @@ pub enum Act {
     /// `[Not that one]` (D12): with `SessionRef::message` set, that message
     /// was withdrawn before the session read it; with it `None`, it had
     /// been read, or withdrawn already, and nothing was done (the entrance
-    /// says the session already has it).
+    /// claims nothing about delivery: it cannot tell the two apart).
     Withdraw,
     /// One a newer side added: the entrance says it was sent, and offers no
     /// undo.

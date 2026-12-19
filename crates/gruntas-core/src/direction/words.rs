@@ -75,7 +75,8 @@ pub fn content_words(sentence: &str) -> Vec<String> {
 ///    zero-width) go as `lists::clean` drops them, save U+200C and U+200D
 ///    between two characters of a script that uses them (Arabic, Syriac,
 ///    the Indic scripts, Tibetan, Myanmar, Khmer, Mongolian), letters or
-///    marks, or of emoji, where they are part of a word (Persian) or of
+///    marks, or of emoji and the symbol blocks their sequences draw on
+///    (arrows, technical, dingbats), where they are part of a word (Persian) or of
 ///    one emoji (a family): no word is changed. Anywhere else a joiner
 ///    goes: between ASCII letters (`check‌out` is `checkout`), Cyrillic,
 ///    Greek, CJK or punctuation, so no title looks like another's yet
@@ -144,15 +145,16 @@ fn joined(mut left: String, mut right: String) -> String {
 const JOINERS: [char; 2] = ['\u{200C}', '\u{200D}'];
 
 /// Whether a joiner beside `c` can be part of a word or an emoji: `c` is
-/// in a script that uses joiners, or is an emoji (or its variation
-/// selector or tag).
+/// in a script that uses joiners, or in the emoji and the symbol blocks
+/// emoji sequences draw on (arrows, technical, dingbats), or is emoji's
+/// variation selector.
 fn joins(c: char) -> bool {
     matches!(c as u32,
-        0x0600..=0x074F | 0x0750..=0x077F | 0x08A0..=0x08FF | 0xFB50..=0xFDFF | 0xFE70..=0xFEFF // Arabic, Syriac
+        0x0600..=0x074F | 0x0750..=0x077F | 0x0870..=0x08FF | 0xFB50..=0xFDFF | 0xFE70..=0xFEFF | 0x10EC0..=0x10EFF // Arabic, Syriac
         | 0x0900..=0x0DFF // the Indic scripts
         | 0x0F00..=0x0FFF | 0x1000..=0x109F | 0x1780..=0x18AF // Tibetan, Myanmar, Khmer, Mongolian
-        | 0x2300..=0x23FF | 0x2600..=0x27BF | 0x2B00..=0x2BFF | 0x1F000..=0x1FAFF // emoji
-        | 0xFE0F | 0xE0020..=0xE007F) // emoji's variation selector and tags
+        | 0x2190..=0x21FF | 0x2300..=0x23FF | 0x2600..=0x27BF | 0x2B00..=0x2BFF | 0x1F000..=0x1FAFF // emoji and their symbol blocks
+        | 0xFE0F)
 }
 
 /// `s` on one line, as `lists::clean` cleans it, keeping a joiner only
@@ -367,6 +369,11 @@ mod tests {
         assert_eq!(title("می\u{200c}خواهم fix", None), "می\u{200c}خواهم fix");
         let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
         assert_eq!(title(&format!("{family} fix the avatar"), None), format!("{family} fix the avatar"));
+        // A head shaking: an emoji joined to an arrow stays one emoji.
+        let shake = "\u{1f642}\u{200d}\u{2194}\u{fe0f}";
+        assert_eq!(title(&format!("{shake} fix the avatar"), None), format!("{shake} fix the avatar"));
+        // Arabic Extended-B is a script that joins.
+        assert_eq!(title("\u{0870}\u{200c}\u{0871} fix", None), "\u{0870}\u{200c}\u{0871} fix");
         // Anywhere else it goes, between ASCII letters too: no look-alike.
         assert_eq!(title("\u{200d}fix \u{200c} it\u{200d}", None), "Fix it");
         assert_eq!(title("check\u{200c}out totals", None), "Checkout totals");

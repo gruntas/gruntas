@@ -1742,7 +1742,7 @@
           "const": "stop"
         },
         {
-          "description": "`[Not that one]` (D12): with `SessionRef::message` set, that message\nwas withdrawn before the session read it; with it `None`, it had\nbeen read, or withdrawn already, and nothing was done (the entrance\nsays the session already has it).",
+          "description": "`[Not that one]` (D12): with `SessionRef::message` set, that message\nwas withdrawn before the session read it; with it `None`, it had\nbeen read, or withdrawn already, and nothing was done (the entrance\nclaims nothing about delivery: it cannot tell the two apart).",
           "type": "string",
           "const": "withdraw"
         },

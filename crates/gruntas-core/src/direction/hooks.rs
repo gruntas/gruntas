@@ -289,13 +289,20 @@ pub trait Namer: Send + Sync {
 /// - A `Continue` act this side does not know, or `withdraw` (which is
 ///   `Route::Withdraw`'s), is refused, never sent as a message.
 /// - **Placing.** A local request (`!request.remote`) whose
-///   `Origin::Session` this machine does not hold is never placed on
-///   another machine: it starts here under this machine's policy (held to
-///   a chat's limits) or is refused; no `direct` leaves for it. A `direct`
-///   carries `Origin::Session` only for a session held here and not
-///   chat-started (`StartPolicy`, layer 1).
-/// - A start, message or stop it reports goes to `Router::acted` (for a
-///   local request), so the focus learns of it.
+///   `Origin::Session` this machine does not hold gets no `direct` of any
+///   kind: a start runs here under this machine's policy (held to a
+///   chat's limits) or is refused; a message or stop to a session on
+///   another machine is refused. A `direct` carries `Origin::Session` only
+///   for a session held here and not chat-started (`StartPolicy`, layer
+///   1), and not during a turn of it the policy held to a chat's limits:
+///   the starter keeps that mark for the turn on its own record.
+/// - **Held as chat-started.** A start the policy answers
+///   `Allow(Profile::Chat)` is held with `started_by: Chat`, whatever
+///   `Request::started_by` said, so its own next start is refused (layer
+///   1) rather than read as an agent's.
+/// - It never calls `Router::acted`: the action (U11) passes a start,
+///   message or stop this reports, for a local request, so the focus
+///   learns of it.
 pub trait Starter: Send + Sync {
     fn start(&self, request: &Request, route: &Route) -> Decision;
 }
@@ -345,22 +352,27 @@ pub enum PolicyAnswer {
 /// request not from inside a session (`Request::started_by`).
 ///
 /// **A chat-started session starts no further work (D13)**, in two
-/// layers:
+/// layers. A held session is chat-started when its
+/// `started_by.or_narrowest()` is `Chat` or its `profile.or_narrowest()`
+/// is `Chat`: a start held to a chat's limits is one, whoever asked for it.
 ///
 /// 1. **The daemon holding the origin session** refuses first, before any
 ///    `direct` leaves it: a request whose `Origin::Session` it holds as
-///    started from a chat is refused, whatever the entrance (an agent's
+///    chat-started is refused, whatever the entrance (an agent's
 ///    MCP call, or `gruntas sessions new` in that session's shell). Every
 ///    such request reaches that daemon first, through its own entrances.
 ///    **A daemon never forwards an origin it does not hold.** It sends a
 ///    `direct` carrying `Origin::Session` only for a session it holds that
-///    is not chat-started. A local request whose `Origin::Session` it does
+///    is not chat-started (by `started_by` or `profile`), nor in a turn
+///    the policy held to a chat's limits (D13: a chat's message to a
+///    terminal-started session runs that turn under the same limits). A
+///    local request whose `Origin::Session` it does
 ///    not hold (stopped and removed, stale or made up) is never placed on
 ///    another machine: it runs here, under this machine's own policy
 ///    (layer 2), or not at all. The origin is never stripped to let it
 ///    leave: `terminal` with no origin would read as the person's own.
-/// 2. **Here**: an origin session this machine holds as chat-started is
-///    refused, whatever `from_here`. With `from_here` true, one it does not
+/// 2. **Here**: an origin session this machine holds as chat-started (by
+///    `started_by` or `profile`) is refused, whatever `from_here`. With `from_here` true, one it does not
 ///    hold has been vouched for by no one, and the start is held to a
 ///    chat's limits.
 ///
