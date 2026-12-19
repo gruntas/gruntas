@@ -1,0 +1,6 @@
+$ gruntas sessions new 'fix it asked'
+✗ Where?
+  No terminal to ask in
+
+→ Name it:
+    gruntas --format human sessions new "fix it asked" --project gruntas

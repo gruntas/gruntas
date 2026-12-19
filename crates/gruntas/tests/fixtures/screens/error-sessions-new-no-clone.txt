@@ -1,0 +1,5 @@
+$ gruntas sessions new 'fix the login test no_clone'
+✗ No machine of yours can get gruntas
+
+→ Clone it on one, then in the clone run:
+    gruntas trust

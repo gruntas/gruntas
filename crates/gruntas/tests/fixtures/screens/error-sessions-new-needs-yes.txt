@@ -1,0 +1,6 @@
+$ gruntas sessions new 'fix login confirm'
+✗ Start "Fix the login test" in gruntas?
+  No terminal to ask in
+
+→ Name it:
+    gruntas --format human sessions new "fix login confirm" --yes

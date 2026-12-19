@@ -1,0 +1,4 @@
+$ gruntas sessions new 'fix the login test confirm'
+✓ Started "Fix the login test" in gruntas on studio
+→ Follow it:
+    gruntas sessions attach 'fix login test'

@@ -20,6 +20,7 @@ mod steer;
 pub(super) fn schemas() -> Vec<Value> {
     let few = "Answers take a few seconds: other machines are asked at their next refresh.";
     let session = "The session's id, as gruntas_status lists it.";
+    let named = "The session, by words of its title (the checkout one), or its id as gruntas_status lists it.";
     vec![
         json!({
             "name": "gruntas_status",
@@ -56,7 +57,7 @@ pub(super) fn schemas() -> Vec<Value> {
             "name": "gruntas_message",
             "description": format!("Send a session a message, as if the person typed it: a prompt when it is idle, a nudge to its running turn when it is busy. It arrives marked as coming from you. Use it only when the person asks you to act on a session. The target machine's steer setting decides whether you may (by default: when you are attended, or you started the session); a refusal says so. Works for interactive Claude Code sessions with the gruntas plugin and sessions gruntas runs; other sessions are refused with the reason. {few}"),
             "inputSchema": { "type": "object", "required": ["session", "text"], "properties": {
-                "session": { "type": "string", "description": session },
+                "session": { "type": "string", "description": named },
                 "text": { "type": "string", "maxLength": gruntas_client::host_command::MAX_STEER_TEXT, "description": "What to tell it." }
             }, "additionalProperties": false }
         }),
@@ -64,7 +65,7 @@ pub(super) fn schemas() -> Vec<Value> {
             "name": "gruntas_interrupt",
             "description": format!("Stop a session's running turn, as the person pressing Escape would. Says so when nothing is running. Use it only when the person asks you to. Held to the target machine's steer setting as gruntas_message is, and works for the same sessions. {few}"),
             "inputSchema": { "type": "object", "required": ["session"], "properties": {
-                "session": { "type": "string", "description": session }
+                "session": { "type": "string", "description": named }
             }, "additionalProperties": false }
         }),
     ]

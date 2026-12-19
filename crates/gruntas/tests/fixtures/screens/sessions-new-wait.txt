@@ -1,0 +1,8 @@
+$ gruntas sessions new 'fix the login test' --wait
+✓ Started "Fix the login test" in gruntas on studio
+→ Follow it:
+    gruntas sessions attach 'fix login test'
+Stop it with gruntas sessions stop
+
+Fixed it: the test waited on a clock.
+All 212 tests pass.

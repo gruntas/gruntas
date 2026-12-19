@@ -1,0 +1,5 @@
+$ gruntas sessions new 'fix the login test at_cap'
+✗ You started 20 sessions from a chat today
+
+→ Start it at a terminal:
+    gruntas sessions new 'fix the login test in gruntas'

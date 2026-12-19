@@ -1,0 +1,6 @@
+$ gruntas sessions stop --all
+✗ Stop 1 session gruntas started?
+  No terminal to ask in
+
+→ Name it:
+    gruntas --format human sessions stop --all --yes

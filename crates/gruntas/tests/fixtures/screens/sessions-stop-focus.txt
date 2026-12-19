@@ -1,0 +1,2 @@
+$ gruntas sessions stop
+✓ Stopped "Fix the login test" in gruntas. Its work is kept

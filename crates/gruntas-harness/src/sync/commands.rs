@@ -815,7 +815,7 @@ fn run(me: &Arc<Commands>, c: &Config, host: &str, id: &str, from: &DeviceId, se
         // A magic packet on this machine's own network (FL23).
         HostCommand::Wake { mac, subnet } => return tell(super::wake::answer(&*o.wire(), &mac, &subnet)),
         // Direction's one action (D1): dark until U11 installs it.
-        HostCommand::Direct(request) => return tell(super::direction::answer(super::direction::installed(), request)),
+        HostCommand::Direct(request) => return tell(super::direction::answer_sent(super::direction::installed(), request, sent.elapsed())),
         HostCommand::RepoRead(_) | HostCommand::Ledger(_) | HostCommand::RuleAnswer(_) | HostCommand::AssistantRequest(_) => return tell(super::assistant::answer(c, from, sent, command)),
         HostCommand::Start { ref cwd, .. } | HostCommand::Take { ref cwd, from_log: None, .. } => cwd.clone(),
         // A continue names the repository: the host's own clone of it is

@@ -1,0 +1,5 @@
+$ gruntas sessions new 'fix the login test not_opted_in'
+✗ gruntas does not take sessions from a chat yet
+
+→ At a terminal, in its clone, run:
+    gruntas trust --chat

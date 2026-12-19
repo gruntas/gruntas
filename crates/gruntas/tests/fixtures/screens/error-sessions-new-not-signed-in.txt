@@ -1,0 +1,5 @@
+$ gruntas sessions new 'fix the login test not_signed_in'
+✗ Codex is not signed in
+
+→ Sign it in:
+    gruntas connect openai

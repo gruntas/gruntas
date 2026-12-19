@@ -25,7 +25,30 @@ pub(crate) fn installed() -> Option<&'static dyn Action> {
 /// and no reader of it can match a wide default for one. It is marked
 /// `remote`, which the wire cannot carry, so the start policy judges it
 /// as another machine's (`PolicyAsk::from_here` false).
-pub(crate) fn answer(action: Option<&dyn Action>, mut request: Request) -> HostAnswer {
+#[cfg(test)]
+pub(crate) fn answer(action: Option<&dyn Action>, request: Request) -> HostAnswer {
+    answer_sent(action, request, std::time::Duration::ZERO)
+}
+
+/// How long a stop waits for an asleep machine (the Direction spec, D11):
+/// one older than this when it arrives does nothing.
+pub const STOP_EXPIRES: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+/// Whether `request` is a stop (a stop, stop --all, or an undo's stop) that
+/// waited `age` for this machine, longer than [`STOP_EXPIRES`]: it expired,
+/// and does nothing (D11).
+pub fn expired(request: &Request, age: std::time::Duration) -> bool {
+    use gruntas_client::direction::{Intent, Not, Undo};
+    let stop = matches!(request.intent, Some(Intent::Stop | Intent::StopAll)) || matches!(request.not, Some(Not { undo: Undo::Start, .. }));
+    stop && age > STOP_EXPIRES
+}
+
+/// `request`, sent `age` ago, as `answer` answers it; an expired stop is
+/// refused, nothing done (D11).
+pub(crate) fn answer_sent(action: Option<&dyn Action>, mut request: Request, age: std::time::Duration) -> HostAnswer {
+    if expired(&request, age) {
+        return HostAnswer::refused("stop_expired", "the stop waited over an hour for this machine, so nothing was stopped");
+    }
     request.wait = false;
     request.entrance = request.entrance.or_narrowest();
     request.remote = true;
@@ -48,6 +71,27 @@ mod tests {
         assert!(installed().is_none());
         let a = answer(installed(), Request::new("fix the login test", Entrance::Terminal));
         assert!(a.needs_updating(), "{a:?}");
+    }
+
+    /// D11: a stop that waited over an hour for an asleep machine does
+    /// nothing: the action is never asked. A start, or a stop within the
+    /// hour, is.
+    #[test]
+    fn d11_an_expired_stop_on_an_asleep_machine_does_nothing() {
+        use gruntas_client::direction::{Intent, Not, Undo};
+        let hour = STOP_EXPIRES + std::time::Duration::from_secs(1);
+        let action = FakeAction::every_kind();
+        let with = |intent| Request { intent: Some(intent), ..Request::new("", Entrance::Terminal) };
+        for r in [with(Intent::Stop), with(Intent::StopAll), Request { not: Some(Not { session: fake::SESSION.into(), undo: Undo::Start }), ..Request::new("fix it", Entrance::Chat) }] {
+            assert!(expired(&r, hour));
+            let a = answer_sent(Some(&action), r.clone(), hour);
+            assert!(matches!(&a, HostAnswer::Refused { code, .. } if code == "stop_expired"), "{a:?}");
+            assert!(!expired(&r, STOP_EXPIRES), "within the hour it stops");
+        }
+        assert!(action.asked.lock().unwrap().is_empty(), "nothing was done");
+        assert!(!expired(&with(Intent::New), hour), "only a stop expires");
+        answer_sent(Some(&action), with(Intent::Stop), std::time::Duration::from_secs(5));
+        assert_eq!(action.asked.lock().unwrap().len(), 1);
     }
 
     /// The entry answers with the installed action's decision.

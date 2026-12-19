@@ -1,0 +1,3 @@
+$ gruntas sessions stop --all --yes
+✓ Stopped 1 session gruntas started
++ 2 of yours left running

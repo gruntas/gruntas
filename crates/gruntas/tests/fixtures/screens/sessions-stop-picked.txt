@@ -1,0 +1,2 @@
+$ gruntas sessions stop checkout pick --session shop
+✓ Stopped "Fix the login test" in gruntas. Its work is kept

@@ -1,0 +1,5 @@
+$ gruntas sessions message checkout
+✗ Name the session, then say the message
+
+→ Like this:
+    gruntas sessions message checkout 'use cents'

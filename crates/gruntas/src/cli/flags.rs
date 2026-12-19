@@ -112,6 +112,10 @@ pub struct Flags {
     pub list: bool,
     #[cfg(feature = "harness")]
     pub revoke: bool,
+    /// `gruntas sessions new --wait`: answer once the session's first turn
+    /// has (Direction, R-DIR-12).
+    #[cfg(feature = "harness")]
+    pub wait: bool,
     /// `sync take --from-log`: continue a session whose host is asleep
     /// from its synced log (central state D18).
     #[cfg(feature = "harness")]
@@ -546,6 +550,8 @@ impl Flags {
                     "revoke" => &mut self.revoke,
                     #[cfg(feature = "harness")]
                     "from-log" => &mut self.from_log,
+                    #[cfg(feature = "harness")]
+                    "wait" => &mut self.wait,
                     #[cfg(feature = "harness")]
                     "force" => &mut self.force,
                     #[cfg(feature = "harness")]
