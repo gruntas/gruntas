@@ -89,7 +89,7 @@ pub const DEFAULT_IDLE: Duration = Duration::from_secs(10 * 60);
 
 /// The keys `sync` takes. Any other is refused, so a misspelt opt-out
 /// (`"Auto": false`, `"excludes"`) is never read as nothing said.
-const KEYS: [&str; 4] = ["auto", "exclude", "idleMinutes", "accept"];
+const KEYS: [&str; 5] = ["auto", "exclude", "idleMinutes", "accept", "routesChats"];
 
 /// A window this long or longer is never: no supervisor runs for a
 /// century, and a `Duration` near `u64::MAX` seconds would overflow an
@@ -118,6 +118,11 @@ pub struct Policy {
     /// `accept on` removes the key. A session started here with `gruntas sync
     /// new --host` is not one of those.
     pub accepting: bool,
+    /// `sync.routesChats` (Direction D16): while it accepts work, this
+    /// machine routes the person's chat when the assistant's machine is
+    /// away. On unless set false: `gruntas server chats off` writes
+    /// `false`, and `chats on` removes the key.
+    pub routes_chats: bool,
 }
 
 /// Why a directory's sessions are not synced, naming the source a person
@@ -203,7 +208,13 @@ pub fn policy(env: &dyn Fn(&str) -> String, config: Option<&Value>) -> Result<Po
         Some(v) => return Err(format!("sync.accept in config.json is {v}, not true or false. Run gruntas server accept on or off, or remove it")),
     };
 
-    Ok(Policy { on, off_by, exclude, idle: (secs > 0 && secs < NEVER_AFTER).then(|| Duration::from_secs(secs)), accepting })
+    let routes_chats = match key("routesChats") {
+        None | Some(Value::Bool(true)) => true,
+        Some(Value::Bool(false)) => false,
+        Some(v) => return Err(format!("sync.routesChats in config.json is {v}, not true or false. Run gruntas server chats on or off, or remove it")),
+    };
+
+    Ok(Policy { on, off_by, exclude, idle: (secs > 0 && secs < NEVER_AFTER).then(|| Duration::from_secs(secs)), accepting, routes_chats })
 }
 
 impl Policy {
@@ -1736,6 +1747,10 @@ mod tests {
         assert!(policy(&env(&NONE), None).unwrap().accepting);
         assert!(policy(&env(&NONE), Some(&json!({"sync": {"accept": true}}))).unwrap().accepting);
         assert!(!policy(&env(&NONE), Some(&json!({"sync": {"accept": false}}))).unwrap().accepting);
+        // Direction D16: routing chats is on unless turned off.
+        assert!(policy(&env(&NONE), None).unwrap().routes_chats);
+        assert!(!policy(&env(&NONE), Some(&json!({"sync": {"routesChats": false}}))).unwrap().routes_chats);
+        assert!(policy(&env(&NONE), Some(&json!({"sync": {"routesChats": "no"}}))).unwrap_err().contains("gruntas server chats"));
         assert!(policy(&env(&NONE), Some(&json!({"sync": {"accept": "no"}}))).unwrap_err().contains("gruntas server accept"));
     }
 
@@ -1855,7 +1870,7 @@ mod tests {
         let (gruntas_home, in_home) = (mk("home/.gruntas"), mk("home/code/proj"));
         mk("home/.gruntas/no-sync");
 
-        let p = Policy { on: true, off_by: None, exclude: vec![secret.clone()], idle: None, accepting: true };
+        let p = Policy { on: true, off_by: None, exclude: vec![secret.clone()], idle: None, accepting: true, routes_chats: true };
         let home = Some(gruntas_home.as_path());
         assert_eq!(p.opted_out(&secret, home), Some(OptOut::Excluded(secret.clone())));
         assert_eq!(p.opted_out(&deep, home), Some(OptOut::Excluded(secret.clone())), "its subdirectories too");
@@ -1945,7 +1960,7 @@ mod tests {
         std::fs::create_dir_all(sessions.join(id)).unwrap();
         let e = crate::protocol::LogEvent { id: id.into(), parent_id: None, session_id: id.into(), time_ms: 1, body: LogBody::SessionStarted { cwd: sessions.display().to_string(), gruntas_version: "t".into(), protocol_version: 1, parent_session_id: None, agent: None, attendance: None, started_by_session_id: None, fenced: false } };
         std::fs::write(sessions.join(id).join(crate::log::EVENTS_FILE), format!("{}\n", serde_json::to_string(&e).unwrap())).unwrap();
-        let on = Policy { on: true, off_by: None, exclude: Vec::new(), idle: None, accepting: true };
+        let on = Policy { on: true, off_by: None, exclude: Vec::new(), idle: None, accepting: true, routes_chats: true };
         let off = Policy { on: false, off_by: Some("GRUNTAS_SYNC_AUTO"), ..on.clone() };
         type Case = (Result<Policy, String>, Result<(), String>, usize);
         let cases: [Case; 4] = [

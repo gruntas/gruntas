@@ -39,6 +39,9 @@ pub const CHAT_UPDATES: &str = "chat/updates";
 /// The designated machine's flag, under `/v1/` (`resource :assistant` on
 /// the key's device).
 pub const ASSISTANT_FLAG: &str = "/key/device/assistant";
+/// A machine's word that it routes the person's chats (Direction D16):
+/// `gruntas_client::direction::ROUTES_CHATS_FLAG`.
+pub const ROUTES_FLAG: &str = "/key/device/routes";
 
 pub(crate) fn nullable<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(d: D) -> Result<T, D::Error> {
     Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
@@ -1283,6 +1286,15 @@ impl Client {
     pub fn put_assistant_flag<T: Serialize>(&self, flag: &T) -> Result<(), Error> {
         let body = serde_json::to_value(flag).map_err(|e| crate::error::fail("bad_flag", e.to_string()))?;
         self.call_as_device::<Value>("PUT", ASSISTANT_FLAG, Some(body), ATTEMPTS, None).map(|_| ())
+    }
+
+    /// This machine's word that it routes the person's chats, or no longer
+    /// does (Direction D16): `flag` is
+    /// `gruntas_client::direction::RoutesChatsFlag`, in the clear, signed by
+    /// this device, beside the assistant's flag.
+    pub fn put_routes_flag<T: Serialize>(&self, flag: &T) -> Result<(), Error> {
+        let body = serde_json::to_value(flag).map_err(|e| crate::error::fail("bad_flag", e.to_string()))?;
+        self.call_as_device::<Value>("PUT", ROUTES_FLAG, Some(body), ATTEMPTS, None).map(|_| ())
     }
 
     /// The counts last sent under `statistics_id`, as the registry holds

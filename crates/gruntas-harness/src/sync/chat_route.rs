@@ -1,0 +1,362 @@
+//! Chat routing on the daemon (the Direction spec: D5, D12, D14, D16, D17,
+//! R-DIR-14, R-DIR-16): the person's free text in the chat goes to the
+//! action first (`gruntas_client::direction::Action`), and only what the
+//! rules leave unplaced goes to the assistant.
+//!
+//! **One message per sentence** (R-DIR-14, D19). A placed sentence gets one
+//! message, its *route line*, edited in place through everything after it:
+//! the start's yes/no, the start, the message, an undo, a question's answer,
+//! a failure's try again and the session's outcome. The line is kept here
+//! (`LINES`) by its message's id, which is also the id of the item its
+//! buttons and replies come back on (`ChatItem::Decision`, opaque to the
+//! registry), with the sentence and the answers given so far, so each press
+//! sends the same sentence again to the action with one more answer (the
+//! action's own "answered by the same request sent again"). A route line
+//! carries no machine label: the machine is named only when the work is
+//! queued, cloning or asleep (D19, `direction::telegram`).
+//!
+//! **Undo (D12).** `[Wrong place]` and `[Not that one]` send the sentence
+//! again with `Request::not` naming what to undo, and none of the answers
+//! the undone request carried (`direction::Not`), so the action stops or
+//! withdraws, then asks again: the sentence is kept.
+//!
+//! **Failover (D16).** A machine that is not the assistant's takes free
+//! text only while it routes chats (`sync.routesChats`, on by default while
+//! it accepts work): the registry may hand it text whatever its flag says,
+//! so the machine enforces its own setting (`Host::routes_chats`). Placed
+//! text starts or steers from here. Unplaced text is left with the registry
+//! for the assistant, and the chat is told once that it waits.
+//!
+//! **The pin (D17).** On the assistant's machine, the count of sessions is
+//! one message, sent and pinned once (`ChatSend::Pin`), then edited in place
+//! when the count changes (`PIN`).
+//!
+//! Nothing here logs what the person wrote.
+
+use gruntas_client::chat::{Button, ChatInput, ChatItem, ChatSend, ChatUpdate, VIA};
+use gruntas_client::direction::hooks::{HeldSession, Outcome};
+use gruntas_client::direction::telegram::{self, Counts, Said, Tap};
+use gruntas_client::direction::{Act, Answer, AskKind, Decision, Entrance, Intent, Not, Origin, ReplyTo, Request, Undo};
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+/// The route lines this machine said, by their message's id.
+pub const LINES: &str = "chat-lines.json";
+/// The pinned count's message: its id and what it says.
+pub const PIN: &str = "chat-pin.json";
+/// How long a route line is kept: a session's Done can come days after its
+/// start.
+const KEPT: jiff::SignedDuration = jiff::SignedDuration::from_hours(14 * 24);
+/// The most route lines kept; past it the oldest go.
+const MOST: usize = 500;
+/// Held while `LINES` or `PIN` is read and written again: the daemon's two
+/// desks both write lines.
+static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// The action, as the chat hands it a request: `Host::direct`.
+pub type Direct<'a> = &'a dyn Fn(Request) -> Decision;
+
+/// One route line: the sentence, what was answered, and what it shows now.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Line {
+    /// Its message's id, and its item's.
+    pub id: String,
+    /// The person's chat message the sentence came in: the request's
+    /// origin, which outcomes go back to (D14).
+    pub message: i64,
+    pub sentence: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub answers: Vec<Answer>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not: Option<Not>,
+    /// A reply or a follow-up: the session it continues (D5, rule 1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<String>,
+    /// What it shows: the action's last decision; none for a follow-up's
+    /// prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<Decision>,
+    /// The session it is about, once there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    /// The session's title and project, for its outcome and a follow-up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// The session's outcome, once it said one: it shows that instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<Outcome>,
+    /// When it was said first, RFC 3339.
+    pub at: String,
+}
+
+impl Line {
+    fn new(message: i64, sentence: &str, now: Timestamp) -> Line {
+        Line { id: uuid(), message, sentence: sentence.to_string(), answers: Vec::new(), not: None, reply_to: None, decision: None, session: None, title: None, project: None, outcome: None, at: now.to_string() }
+    }
+
+    /// The request this line sends the action: its sentence, from the chat,
+    /// with what was answered and undone so far.
+    fn request(&self) -> Request {
+        let mut r = Request::new(self.sentence.clone(), Entrance::Chat);
+        r.origin = Some(Origin::Chat { chat: VIA.into(), message: self.message });
+        r.answers = self.answers.clone();
+        r.not = self.not.clone();
+        r.reply_to = self.reply_to.clone().map(|session| ReplyTo::Session { session });
+        r
+    }
+
+    /// `d` shown from now on, and the session it names remembered.
+    fn shows(&mut self, d: Decision) {
+        if let Decision::Started(s) | Decision::Sent(s) = &d {
+            (self.session, self.title, self.project) = (Some(s.session.clone()), Some(s.title.clone()), Some(s.project.clone()));
+        }
+        self.decision = Some(d);
+    }
+
+    fn said(&self) -> Said {
+        if let Some(o) = &self.outcome {
+            return telegram::outcome(o, self.title.as_deref().unwrap_or_default(), self.project.as_deref().unwrap_or_default());
+        }
+        match &self.decision {
+            Some(d) => telegram::said(d),
+            None => Said { text: telegram::follow_up(self.title.as_deref().unwrap_or_default()), buttons: Vec::new() },
+        }
+    }
+}
+
+/// The route lines, oldest first.
+#[derive(Default, Serialize, Deserialize)]
+struct Lines {
+    #[serde(default)]
+    lines: Vec<Line>,
+}
+
+impl Lines {
+    /// As kept, less those older than `KEPT`; none when unreadable.
+    fn load(dir: &Path, now: Timestamp) -> Lines {
+        let mut l: Lines = std::fs::read(dir.join(LINES)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        l.lines.retain(|x| x.at.parse::<Timestamp>().is_ok_and(|at| now < at + KEPT));
+        l
+    }
+}
+
+/// The route line `id`, when this machine said it.
+pub fn line(dir: &Path, id: &str, now: Timestamp) -> Option<Line> {
+    Lines::load(dir, now).lines.into_iter().find(|l| l.id == id)
+}
+
+/// `line` kept, in place of one kept under its id.
+fn keep(dir: &Path, line: &Line, now: Timestamp) -> std::io::Result<()> {
+    let _held = WRITING.lock().unwrap_or_else(|p| p.into_inner());
+    let mut all = Lines::load(dir, now);
+    match all.lines.iter_mut().find(|l| l.id == line.id) {
+        Some(l) => *l = line.clone(),
+        None => all.lines.push(line.clone()),
+    }
+    let over = all.lines.len().saturating_sub(MOST);
+    all.lines.drain(..over);
+    let b = serde_json::to_vec(&all).map_err(std::io::Error::other)?;
+    crate::daemon::registry::write_private(dir, LINES, &b)
+}
+
+fn buttons(s: &Said) -> Vec<Button> {
+    s.buttons.iter().map(|b| Button::Press { text: b.text.clone(), reference: b.tap.reference() }).collect()
+}
+
+/// `line` said: its first message, or an edit of it (one message per
+/// sentence). Kept first, so a press on it finds it.
+fn say(dir: &Path, line: &Line, first: bool, now: Timestamp) -> std::io::Result<()> {
+    keep(dir, line, now)?;
+    let s = line.said();
+    let send = if first {
+        ChatSend::Message { id: line.id.clone(), label: None, text: s.text.clone(), buttons: buttons(&s), item: Some(ChatItem::Decision { decision: line.id.clone() }), ring: None }
+    } else {
+        ChatSend::Edit { of: line.id.clone(), label: None, text: s.text.clone(), buttons: buttons(&s) }
+    };
+    super::follow::say(dir, send, now)
+}
+
+/// A message of words, with no buttons and no item.
+fn plain(dir: &Path, text: &str, now: Timestamp) -> std::io::Result<()> {
+    super::follow::say(dir, ChatSend::Message { id: uuid(), label: None, text: text.to_string(), buttons: Vec::new(), item: None, ring: None }, now)
+}
+
+/// Free text, `text` in the person's message `message`, handed to the
+/// action first (D5): placed, its route line is said and the decision
+/// returned; `Decision::Unplaced` says nothing, and is the assistant's.
+pub fn take(dir: &Path, text: &str, message: i64, direct: Direct<'_>, now: Timestamp) -> std::io::Result<Decision> {
+    let mut line = Line::new(message, text, now);
+    let d = direct(line.request());
+    if d == Decision::Unplaced {
+        return Ok(d);
+    }
+    line.shows(d.clone());
+    say(dir, &line, true, now)?;
+    Ok(d)
+}
+
+/// What unplaced text says on a machine that is not the assistant's (D16):
+/// that it waits for the assistant on `assistant`, its machine.
+pub fn waiting(dir: &Path, assistant: Option<&str>, now: Timestamp) -> std::io::Result<()> {
+    plain(dir, &telegram::waiting(assistant), now)
+}
+
+/// Whether `update` is about one of this machine's route lines: a press of
+/// one of their buttons, or a reply to one.
+pub fn ours(dir: &Path, update: &ChatUpdate, now: Timestamp) -> bool {
+    match &update.input {
+        ChatInput::Button { reference, .. } => Tap::parse(reference).is_some(),
+        ChatInput::Reply { item: Some(ChatItem::Decision { decision }), .. } => line(dir, decision, now).is_some(),
+        _ => false,
+    }
+}
+
+/// A press of a route line's button, or a reply to one, taken: the same
+/// sentence sent again with what the press adds, and the line edited with
+/// the action's decision. A press that no longer fits what the line shows
+/// does nothing. Whether it was taken: false only when it could not be
+/// kept now, and the registry keeps it.
+pub fn press(dir: &Path, update: &ChatUpdate, direct: Direct<'_>, now: Timestamp) -> bool {
+    let done = match &update.input {
+        ChatInput::Button { reference, item: ChatItem::Decision { decision }, .. } => match (Tap::parse(reference), line(dir, decision, now)) {
+            (Some(tap), Some(line)) => tapped(dir, line, tap, direct, now),
+            _ => plain(dir, "This is no longer open.", now),
+        },
+        ChatInput::Button { .. } => plain(dir, "This is no longer open.", now),
+        ChatInput::Reply { message, text, item: Some(ChatItem::Decision { decision }), .. } => match line(dir, decision, now) {
+            Some(line) => replied(dir, line, *message, text, direct, now),
+            None => return true,
+        },
+        _ => return true,
+    };
+    done.is_ok()
+}
+
+fn tapped(dir: &Path, mut line: Line, tap: Tap, direct: Direct<'_>, now: Timestamp) -> std::io::Result<()> {
+    if let Some(o) = &line.outcome {
+        return match tap {
+            Tap::OpenPr => match telegram::pr_link(o) {
+                Some(url) => plain(dir, &url, now),
+                None => Ok(()),
+            },
+            Tap::FollowUp => {
+                let mut prompt = Line::new(line.message, "", now);
+                (prompt.reply_to, prompt.session, prompt.title, prompt.project) = (line.session.clone(), line.session.clone(), line.title.clone(), line.project.clone());
+                say(dir, &prompt, true, now)
+            }
+            _ => Ok(()),
+        };
+    }
+    let Some(shown) = line.decision.clone() else { return Ok(()) };
+    match (&shown, tap) {
+        (Decision::Asked(a), Tap::Start | Tap::Elsewhere | Tap::Pick(_)) => {
+            let Some(answer) = telegram::answer(a, tap) else { return Ok(()) };
+            line.answers.retain(|x| x.kind != answer.kind);
+            line.answers.push(answer);
+            line.shows(direct(line.request()));
+        }
+        (Decision::Started(s), Tap::Stop) | (Decision::Sent(s), Tap::Stop) => {
+            let mut r = line.request();
+            (r.sentence, r.intent, r.reply_to, r.answers, r.not) = (String::new(), Some(Intent::Stop), Some(ReplyTo::Session { session: s.session.clone() }), Vec::new(), None);
+            line.shows(direct(r));
+        }
+        // D12: undo, then ask again with the sentence kept and none of the
+        // undone request's answers.
+        (Decision::Started(s), Tap::WrongPlace) => {
+            (line.not, line.answers, line.reply_to) = (Some(Not { session: s.session.clone(), undo: Undo::Start }), Vec::new(), None);
+            line.shows(direct(line.request()));
+        }
+        (Decision::Sent(s), Tap::NotThatOne) if s.act == Act::Message => {
+            let Some(message) = s.message.clone() else { return Ok(()) };
+            (line.not, line.answers, line.reply_to) = (Some(Not { session: s.session.clone(), undo: Undo::Message { message } }), Vec::new(), None);
+            line.shows(direct(line.request()));
+        }
+        (Decision::Refused(_), Tap::TryAgain) => line.shows(direct(line.request())),
+        _ => return Ok(()),
+    }
+    say(dir, &line, false, now)
+}
+
+/// A reply to a route line: an answer to its question when it offered no
+/// choices; otherwise a new sentence of its own, continuing the line's
+/// session when it has one (D5, rule 1; D14: a reply to Done continues the
+/// same session).
+fn replied(dir: &Path, mut line: Line, message: i64, text: &str, direct: Direct<'_>, now: Timestamp) -> std::io::Result<()> {
+    if line.outcome.is_none()
+        && let Some(Decision::Asked(a)) = &line.decision
+        && a.choices.is_empty()
+        && a.kind != AskKind::Unknown
+    {
+        let kind = a.kind;
+        line.answers.retain(|x| x.kind != kind);
+        line.answers.push(Answer { kind, choice: text.to_string() });
+        line.shows(direct(line.request()));
+        return say(dir, &line, false, now);
+    }
+    let mut next = Line::new(message, text, now);
+    next.reply_to = line.session.clone();
+    let d = direct(next.request());
+    if d == Decision::Unplaced {
+        return plain(dir, "Send that as a message of its own, not a reply.", now);
+    }
+    next.shows(d);
+    say(dir, &next, true, now)
+}
+
+/// A session's outcome (D14), said where it was asked: the route line that
+/// started or messaged `held` edited to Done (with its PR) or why not, and
+/// `[Follow up]`; a new message when this machine has no such line. Only
+/// for a session asked from the chat (its origin is the chat's). Called on
+/// the machine that said the line (outcomes, U09).
+pub fn outcome(dir: &Path, o: &Outcome, held: &HeldSession, now: Timestamp) -> std::io::Result<()> {
+    let Some(Origin::Chat { chat, message }) = &held.origin else { return Ok(()) };
+    if chat != VIA {
+        return Ok(());
+    }
+    let found = Lines::load(dir, now).lines.into_iter().rev().find(|l| l.session.as_deref() == Some(held.session.as_str()) && l.decision.is_some());
+    let first = found.is_none();
+    let mut line = found.unwrap_or_else(|| Line::new(*message, "", now));
+    (line.session, line.title, line.project, line.outcome) = (Some(held.session.clone()), Some(held.title.clone()), Some(held.project.clone()), Some(o.clone()));
+    say(dir, &line, first, now)
+}
+
+/// The pinned count's message, as kept.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Pinned {
+    id: String,
+    text: String,
+}
+
+/// The pinned count (D17) said as `counts` says it: sent and pinned once,
+/// then edited in place when it changes, never sent again. Nothing while
+/// it was never pinned and nothing runs.
+pub fn pin(dir: &Path, counts: Counts, now: Timestamp) -> std::io::Result<()> {
+    let _held = WRITING.lock().unwrap_or_else(|p| p.into_inner());
+    let kept: Option<Pinned> = std::fs::read(dir.join(PIN)).ok().and_then(|b| serde_json::from_slice(&b).ok());
+    let text = counts.pin();
+    let pinned = match kept {
+        Some(p) if p.text == text => return Ok(()),
+        Some(p) => {
+            super::follow::say(dir, ChatSend::Edit { of: p.id.clone(), label: None, text: text.clone(), buttons: Vec::new() }, now)?;
+            Pinned { id: p.id, text }
+        }
+        None if counts == Counts::default() => return Ok(()),
+        None => {
+            let id = uuid();
+            super::follow::say(dir, ChatSend::Message { id: id.clone(), label: None, text: text.clone(), buttons: Vec::new(), item: None, ring: None }, now)?;
+            super::follow::say(dir, ChatSend::Pin { of: id.clone() }, now)?;
+            Pinned { id, text }
+        }
+    };
+    let b = serde_json::to_vec(&pinned).map_err(std::io::Error::other)?;
+    crate::daemon::registry::write_private(dir, PIN, &b)
+}
+
+fn uuid() -> String {
+    let h = gruntas_client::e2e::hex(&gruntas_client::e2e::random::<16>());
+    format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32])
+}

@@ -24,6 +24,8 @@
 //!   routing, naming, starting, the start policy, the question hold, the
 //!   PR and outcomes, and the action itself.
 //! - [`pi_gate`]: the pi gate's handshake (U04 the gate, U07 the engine).
+//! - [`telegram`]: the Telegram entrance's screens (U06): the route line,
+//!   its buttons, outcomes and the pinned count.
 //! - The announcement field that says a machine routes chats is
 //!   `presence::Announcement::routes_chats`, for the person's devices, and
 //!   [`RoutesChatsFlag`], the same bit in the clear for the registry
@@ -69,6 +71,7 @@ pub mod failure;
 pub mod fake;
 pub mod hooks;
 pub mod pi_gate;
+pub mod telegram;
 pub mod words;
 
 pub use failure::{Failure, Fix, Refusal};

@@ -49,6 +49,17 @@
 //!   session, a Stop) goes to the slice that owns its item, on every
 //!   machine: `handle` above, `follow::reply`, `interrupt` (`Live::item`).
 //!
+//! **Rules first** (the Direction spec, D5, D16, R-DIR-14): free text goes
+//! to the action first (`Host::direct`), on the assistant's machine and on
+//! any machine that routes chats (`Host::routes_chats`, which the machine
+//! enforces itself, whatever the registry hands it). A placed sentence gets
+//! its route line, edited in place; a press or a reply on one goes to it
+//! (`chat_route`). Only unplaced text goes to the assistant: run here on
+//! its machine, or, on another, left with the registry for it, the chat
+//! told once that it waits. A machine that routes chats says so to the
+//! registry (`RoutesChatsFlag`, kept in `chat-routes-flag.json`); the
+//! assistant's machine keeps the pinned count (`chat_route::pin`).
+//!
 //! **The transport** (TC08). The registry carries the chat on the machine's
 //! own API key (`Link`, `Registry`: `gruntas_api`'s chat calls). The chat
 //! thread (`spawn`) is the one reader of this machine's updates: every
@@ -68,6 +79,9 @@ use super::rings::{self, Ringer, Unsent};
 use crate::assistant::chat::{Context, Who};
 use crate::daemon::lists::Store;
 use gruntas_client::chat::{self, Act, AssistantFlag, Button, ChatItem, ChatRefusal, ChatSend, ChatUpdate, Label};
+use gruntas_client::direction::hooks::HeldSession;
+use gruntas_client::direction::telegram::Counts;
+use gruntas_client::direction::RoutesChatsFlag;
 use gruntas_client::e2e::DeviceId;
 use gruntas_client::host_command::{DecideRequest, HostAnswer};
 use gruntas_client::lists::{self, Choice, Decision, DecisionState, Refusal};
@@ -353,6 +367,8 @@ pub const WORKING_AFTER: Duration = Duration::from_secs(10);
 pub const WORKING: &str = "Working on it…";
 
 const FLAG: &str = "chat-flag.json";
+/// What the registry was last told of this machine routing chats (D16).
+const ROUTES_FLAG: &str = "chat-routes-flag.json";
 /// The updates this machine took, kept against a second delivery, a
 /// restart between taking one and acknowledging it included.
 pub const TAKEN: &str = "chat-taken.json";
@@ -376,6 +392,11 @@ pub trait Link: Sync {
     fn send(&self, send: &ChatSend) -> Result<(), Unsent>;
     /// The designation flag, announced or withdrawn (D17).
     fn flag(&self, flag: &AssistantFlag) -> Result<(), String>;
+    /// This machine's word that it routes chats, or no longer does
+    /// (Direction D16). None by a registry that has no such route.
+    fn routes(&self, _flag: &RoutesChatsFlag) -> Result<(), String> {
+        Err("no_such_endpoint".into())
+    }
 }
 
 /// This machine, as a pass judges and answers with it.
@@ -399,6 +420,29 @@ pub trait Host: Sync {
     /// host that has no items.
     fn item(&self, _update: &ChatUpdate, _now: Timestamp) -> Handled {
         Handled::Later
+    }
+    /// Whether this machine routes the person's chats (Direction D16): it
+    /// accepts work, and the person did not turn routing off. A machine
+    /// that does not takes no free text unless it is the assistant's,
+    /// whatever the registry hands it.
+    fn routes_chats(&self) -> bool {
+        false
+    }
+    /// The action (Direction D1), handed a chat's request. `Unplaced` from
+    /// a host with no action installed: the text is the assistant's, as
+    /// before the action.
+    fn direct(&self, _request: gruntas_client::direction::Request) -> gruntas_client::direction::Decision {
+        gruntas_client::direction::Decision::Unplaced
+    }
+    /// The assistant's machine, by its name, when it is known: what
+    /// unplaced text off it waits for.
+    fn assistant_machine(&self) -> Option<String> {
+        None
+    }
+    /// The person's held sessions on every machine, for the pinned count
+    /// (D17); none while they can't be read.
+    fn sessions(&self) -> Option<Vec<HeldSession>> {
+        None
     }
 }
 
@@ -427,6 +471,9 @@ pub struct Desk {
     /// The registry's failures to be read in a row, and the last said.
     failures: u32,
     said: Option<String>,
+    /// Unplaced free text left for the assistant on another machine, the
+    /// chat told it waits (D16): not routed, nor said, again.
+    waiting: std::collections::HashSet<String>,
 }
 
 impl Desk {
@@ -437,7 +484,7 @@ impl Desk {
 
     /// For the daemon whose directory is `dir`, taking only what `takes` says.
     pub fn taking(dir: PathBuf, takes: Takes) -> Desk {
-        Desk { dir, takes, tz: jiff::tz::TimeZone::system(), typing_every: TYPING_EVERY, working_after: WORKING_AFTER, last: None, failures: 0, said: None }
+        Desk { dir, takes, tz: jiff::tz::TimeZone::system(), typing_every: TYPING_EVERY, working_after: WORKING_AFTER, last: None, failures: 0, said: None, waiting: Default::default() }
     }
 
     /// With other times than the spec's, and the day told in `tz`: for tests.
@@ -460,8 +507,12 @@ impl Desk {
         let started = Instant::now();
         let at = |now: Timestamp| now + jiff::SignedDuration::try_from(started.elapsed()).unwrap_or_default();
         let on = self.takes != Takes::Items && host.designated();
+        // The machine enforces its own setting (D16), whatever the registry
+        // hands it.
+        let routing = self.takes != Takes::Items && host.routes_chats();
         if self.takes != Takes::Items {
             self.flag(link, host, on);
+            self.routes_flag(link, host, routing);
         }
         let updates = match link.updates() {
             Ok(u) => u,
@@ -490,18 +541,45 @@ impl Desk {
                 continue;
             }
             let now = at(now);
+            // A press or a reply on a route line (R-DIR-14): the items'
+            // desk's, as any tap is.
+            if u.check().is_ok() && super::chat_route::ours(&self.dir, &u, now) {
+                if self.takes == Takes::Gruntas {
+                    continue;
+                }
+                let handled = self.on_line(host, &u, now);
+                if handled == Handled::Done {
+                    taken.add(&self.dir, &u.id, now);
+                    let _ = link.ack(&u.id);
+                    took = true;
+                }
+                continue;
+            }
             let handled = match u.check().and_then(|()| u.act()) {
                 // Not shaped as the contract says, or a press that acts on
                 // nothing: never acted on, and dropped.
                 Err(_) => Handled::Done,
                 Ok(chat) => match &chat.act {
-                    Act::Ask { .. } if self.takes == Takes::Items || !on => Handled::Later,
+                    Act::Ask { .. } if self.takes == Takes::Items || !(on || routing) || self.waiting.contains(&u.id) => Handled::Later,
                     Act::Ask { text, quoted } => {
                         // At most once: a run a restart cut short is not
                         // started again; the person can ask again.
                         taken.add(&self.dir, &u.id, now);
+                        // Rules first (D5): only unplaced text is the
+                        // assistant's. A machine that is not the
+                        // assistant's leaves it with the registry, and
+                        // says once that it waits (D16).
+                        let placed = chat.admit(host.remote(), &host.name(), true).is_ok() && super::chat_route::take(&self.dir, text, chat.message, &|r| host.direct(r), now).is_ok_and(|d| d != gruntas_client::direction::Decision::Unplaced);
+                        if !placed && !on {
+                            taken.remove(&self.dir, &u.id, now);
+                            self.waiting.insert(u.id.clone());
+                            let _ = super::chat_route::waiting(&self.dir, host.assistant_machine().as_deref(), now);
+                            continue;
+                        }
                         let _ = link.ack(&u.id);
-                        self.answer(link, host, now, text, quoted.as_deref(), &chat);
+                        if !placed {
+                            self.answer(link, host, now, text, quoted.as_deref(), &chat);
+                        }
                         took = true;
                         continue;
                     }
@@ -520,7 +598,36 @@ impl Desk {
         if took {
             self.last = Some(Instant::now());
         }
+        // The pinned count, on the assistant's machine only (D17): one pin.
+        if on && let Some(held) = host.sessions() {
+            let _ = super::chat_route::pin(&self.dir, Counts::of(&held), now);
+        }
         let _ = self.flush(link, now);
+    }
+
+    /// A press or a reply on a route line, at `now`: held to this machine's
+    /// `remote` as a request to the assistant is (a press may start work),
+    /// then taken by the line (`chat_route::press`).
+    fn on_line(&self, host: &dyn Host, u: &ChatUpdate, now: Timestamp) -> Handled {
+        let asked = chat::ChatAct { message: u.message(), act: Act::Ask { text: String::new(), quoted: None } };
+        if let Err(refusal) = asked.admit(host.remote(), &host.name(), true) {
+            let said = ChatSend::Message { id: uuid(), label: None, text: refusal.to_string(), buttons: Vec::new(), item: None, ring: None };
+            return if super::follow::say(&self.dir, said, now).is_ok() { Handled::Done } else { Handled::Later };
+        }
+        if super::chat_route::press(&self.dir, u, &|r| host.direct(r), now) { Handled::Done } else { Handled::Later }
+    }
+
+    /// Whether this machine routes chats, told the registry when it differs
+    /// from what it was last told (D16), kept in `chat-routes-flag.json`.
+    fn routes_flag(&self, link: &dyn Link, host: &dyn Host, routes: bool) {
+        let told: Option<bool> = std::fs::read(self.dir.join(ROUTES_FLAG)).ok().and_then(|b| serde_json::from_slice(&b).ok());
+        if told == Some(routes) || (told.is_none() && !routes) {
+            return;
+        }
+        let Some(account) = host.account() else { return };
+        if link.routes(&RoutesChatsFlag { account, routes }).is_ok() {
+            let _ = serde_json::to_vec(&routes).map(|b| crate::daemon::registry::write_private(&self.dir, ROUTES_FLAG, &b));
+        }
     }
 
     /// How long until the next pass: `TICK` while the chat is in use,
@@ -645,6 +752,16 @@ impl Taken {
         self.taken.iter().any(|(t, _)| t == id)
     }
 
+    /// `id` taken no longer: left with the registry after all.
+    fn remove(&mut self, dir: &Path, id: &str, now: Timestamp) {
+        let _held = TAKING.lock().unwrap_or_else(|p| p.into_inner());
+        *self = Taken::load(dir, now);
+        self.taken.retain(|(t, _)| t != id);
+        if let Ok(b) = serde_json::to_vec(self) {
+            let _ = crate::daemon::registry::write_private_synced(dir, TAKEN, &b);
+        }
+    }
+
     /// `id` taken at `now`, kept on disk before the registry is told; read
     /// again under `TAKING`, so the daemon's two desks keep each other's.
     fn add(&mut self, dir: &Path, id: &str, now: Timestamp) {
@@ -747,6 +864,11 @@ impl Link for Registry {
         let api = self.api()?;
         self.kept(api.put_assistant_flag(flag)).map_err(|e| e.code())
     }
+
+    fn routes(&self, flag: &RoutesChatsFlag) -> Result<(), String> {
+        let api = self.api()?;
+        self.kept(api.put_routes_flag(flag)).map_err(|e| e.code())
+    }
 }
 
 /// How long the chat's threads wait, as they start, for the publisher's
@@ -791,6 +913,8 @@ pub(crate) fn spawn(c: std::sync::Arc<Config>, stop: std::sync::Arc<std::sync::a
 struct Live<'a> {
     c: &'a Config,
     designated: bool,
+    /// The assistant's machine, by name, as the record says (D16).
+    assistant: Option<String>,
     name: String,
     account: String,
     device: DeviceId,
@@ -812,14 +936,15 @@ impl<'a> Live<'a> {
                 p
             }
         };
-        let designated = if judged {
+        let (designated, assistant) = if judged {
             let (record, me, _) = super::assistant::followed(c).ok()?;
-            super::assistant::designated(&record, &me, Timestamp::now()).is_ok()
+            let assistant = record.current().map(|d| super::assistant::shown_name(&a.chain, &d.device));
+            (super::assistant::designated(&record, &me, Timestamp::now()).is_ok(), assistant)
         } else {
-            false
+            (false, None)
         };
         let name = super::assistant::shown_name(&a.chain, &a.device.to_string());
-        Some(Live { c, designated, name, account, device: a.device })
+        Some(Live { c, designated, assistant, name, account, device: a.device })
     }
 }
 
@@ -838,6 +963,23 @@ impl Host for Live<'_> {
     }
     fn ask(&self, text: &str, message: i64, take: &super::assistant::Take<'_>) -> HostAnswer {
         super::assistant::chat_request(self.c, text, message, take)
+    }
+
+    /// While sync is on and this machine accepts work, unless
+    /// `sync.routesChats` is false (D16); a policy that does not read is
+    /// off.
+    fn routes_chats(&self) -> bool {
+        (self.c.policy)().is_ok_and(|p| p.on && p.accepting && p.routes_chats)
+    }
+
+    /// The installed action (`direction::installed`): none until U11, and
+    /// the text is the assistant's, as before.
+    fn direct(&self, request: gruntas_client::direction::Request) -> gruntas_client::direction::Decision {
+        super::direction::installed().map_or(gruntas_client::direction::Decision::Unplaced, |a| a.direct(request))
+    }
+
+    fn assistant_machine(&self) -> Option<String> {
+        self.assistant.clone()
     }
 
     /// A tap or a reply on a decision to `handle` (TC03), a reply to a

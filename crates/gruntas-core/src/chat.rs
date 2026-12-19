@@ -222,6 +222,11 @@ pub enum ChatSend {
     },
     /// Telegram's "typing…" while Gruntas works on a reply (D13).
     Typing,
+    /// Pin the message this machine sent as `of` (Direction D17): the
+    /// count of sessions, sent once and then edited in place. A registry
+    /// older than it refuses it as malformed, and the message stays
+    /// unpinned.
+    Pin { of: String },
 }
 
 impl ChatSend {
@@ -233,6 +238,7 @@ impl ChatSend {
             ChatSend::Message { id, label, text, buttons, item, .. } => (id, label, text, buttons, item.as_ref()),
             ChatSend::Edit { of, label, text, buttons } => (of, label, text, buttons, None),
             ChatSend::Typing => return Ok(()),
+            ChatSend::Pin { of } => return if session_id_shaped(of) { Ok(()) } else { Err("the message's id is not a UUID".into()) },
         };
         if !session_id_shaped(id) {
             return Err("the message's id is not a UUID".into());

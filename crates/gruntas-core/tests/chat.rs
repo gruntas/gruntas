@@ -47,7 +47,7 @@ fn tc01_every_send_round_trips_and_renders_as_the_relay_sends_it() {
         assert_eq!(s.check(), Ok(()), "{name}");
         let rendered = match &s {
             ChatSend::Message { label, text, .. } | ChatSend::Edit { label, text, .. } => Some(telegram_text(label.as_ref(), text)),
-            ChatSend::Typing => None,
+            ChatSend::Typing | ChatSend::Pin { .. } => None,
         };
         assert_eq!(rendered.as_deref(), case["telegramText"].as_str(), "{name}");
     }

@@ -277,6 +277,7 @@ fn route(app: &Arc<App>, req: &mut Req) -> Resp {
         // The designated machine's flag (the chat-first Telegram spec, D17),
         // signed by it.
         ("PUT", ["v1", "key", "device", "assistant"]) => chat::flag(a, req),
+        ("PUT", ["v1", "key", "device", "routes"]) => chat::routes(a, req),
         // The device's sealed status board (R-STA-5), signed by it.
         ("PUT", ["v1", "key", "device", "status_board"]) => status::put_board(a, req),
         // The host's answer to a command it was delivered (R-HOST-4), signed

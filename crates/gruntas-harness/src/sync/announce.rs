@@ -430,6 +430,9 @@ pub fn fill(record: &mut Announcement, policy: &super::auto::Policy, capacity: p
     record.repositories = repositories(&record.directories);
     // A machine that takes work clones what it has no clone of (FL21).
     record.clones_on_demand = record.accepting;
+    // A machine that takes work routes the person's chats, unless they
+    // turned it off (Direction D16).
+    record.routes_chats = record.accepting && policy.routes_chats;
 }
 
 /// What this machine offers teammates (R-CLU-10), from what its owner set
@@ -1866,6 +1869,19 @@ mod tests {
         fill(&mut a, &on, capacity, false);
         assert!(a.accepting, "on by default");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Direction D16: every machine that accepts work announces that it
+    /// routes chats, unless the person turned it off; one that takes no
+    /// work routes none.
+    #[test]
+    fn d16_routing_chats_is_announced_by_default_and_not_once_turned_off() {
+        let policy = |v: serde_json::Value| super::super::auto::policy(&|_| String::new(), Some(&v)).unwrap();
+        for (config, on_battery, routes) in [(serde_json::json!({}), false, true), (serde_json::json!({"sync": {"routesChats": false}}), false, false), (serde_json::json!({"sync": {"accept": false}}), false, false), (serde_json::json!({}), true, false)] {
+            let mut a = record();
+            fill(&mut a, &policy(config.clone()), presence::Capacity::default(), on_battery);
+            assert_eq!(a.routes_chats, routes, "{config}, on battery {on_battery}");
+        }
     }
 
     /// R-SRV-8: each combination of `sync.accept` and the battery, as the
