@@ -580,17 +580,29 @@ pub(super) fn agents(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
 /// once.
 fn direction_top(dir: &std::path::Path, home: Option<&std::path::Path>, colour: bool, now: jiff::Timestamp) -> Vec<String> {
     use gruntas_harness::sync::{outcomes, questions};
-    let mut lines: Vec<String> = questions::waiting(dir, now).iter().map(|w| super::board::question_row(w.age.as_secs(), &w.project, &w.title, &w.question, colour)).collect();
-    let devices = home.and_then(|h| gruntas_client::keystore::Keystore::new(h).device_list().ok().flatten()).map(|c| c.devices().to_vec()).unwrap_or_default();
-    let machines = devices.iter().filter(|d| d.kind == gruntas_client::device_chain::Kind::Device).count();
-    let phone = devices.iter().any(super::telegram::is_telegram);
-    if questions::offer(dir, machines, phone, now) {
-        lines.extend(questions::OFFER.map(String::from));
+    let waiting = questions::waiting(dir, now);
+    let mut lines: Vec<String> = waiting.iter().map(|w| super::board::question_row(w.age.as_secs(), &w.project, &w.title, &w.question, colour)).collect();
+    // The device list is read, and the offer's state locked, only once a
+    // question has waited long enough to offer: most `status` runs do
+    // neither.
+    if waiting.iter().any(|w| w.age >= questions::OFFER_AFTER) {
+        let devices = home.and_then(|h| gruntas_client::keystore::Keystore::new(h).device_list().ok().flatten()).map(|c| c.devices().to_vec()).unwrap_or_default();
+        let (machines, phone) = machines_and_phone(&devices);
+        if questions::offer(dir, machines, phone, now) {
+            lines.extend(questions::OFFER.map(String::from));
+        }
     }
     let said = outcomes::unseen(dir);
     outcomes::seen(dir, &said);
     lines.extend(said.iter().flat_map(|s| s.lines().map(printable)));
     lines
+}
+
+/// How many machines the device list holds (the recovery device and
+/// browsers are none), and whether a phone (Telegram) is paired, for the
+/// phone offer (D17). The list holds no removed device (`Chain::devices`).
+fn machines_and_phone(devices: &[gruntas_client::device_chain::Device]) -> (usize, bool) {
+    (devices.iter().filter(|d| d.kind == gruntas_client::device_chain::Kind::Device).count(), devices.iter().any(super::telegram::is_telegram))
 }
 
 /// The fix for the sessions whose remote can't be chosen (projects D4),
@@ -1074,6 +1086,20 @@ mod tests {
         let again = direction_top(&dir, None, false, later);
         assert_eq!(again.len(), 1, "the outcome shown once, the question still waiting: {again:?}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// D17: the offer counts machines, not the recovery device nor a
+    /// browser, and a Telegram browser is the phone.
+    #[test]
+    fn u09_the_offer_counts_machines_and_sees_the_phone() {
+        use gruntas_client::device_chain::{Device, Kind};
+        let device = |kind, name: &str, n: u8| Device { kind, name: name.into(), os: "linux".into(), device: gruntas_client::e2e::DevicePublic([n; 32]), signing: gruntas_client::e2e::SigningPublic([n; 32]), added: u64::from(n) };
+        let one = vec![device(Kind::Recovery, "recovery", 1), device(Kind::Device, "studio", 2), device(Kind::Browser, "Chrome on studio", 3)];
+        assert_eq!(machines_and_phone(&one), (1, false));
+        let two = [one.clone(), vec![device(Kind::Device, "laptop", 4)]].concat();
+        assert_eq!(machines_and_phone(&two), (2, false));
+        let paired = [two, vec![device(Kind::Browser, "Telegram on Pixel", 5)]].concat();
+        assert_eq!(machines_and_phone(&paired), (2, true));
     }
 
     /// PJ02 (projects D3, D4, D6): `gruntas status` heads a session outside
