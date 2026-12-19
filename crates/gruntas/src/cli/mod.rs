@@ -641,6 +641,8 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         #[cfg(all(feature = "harness", unix))]
         ["server", "accept", ..] => accept::accept(ctx, rest(2)),
         #[cfg(all(feature = "harness", unix))]
+        ["server", "chats", ..] => accept::chats(ctx, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
         ["server", "install", ..] | ["host", "enable", ..] => server::install(ctx),
         #[cfg(all(feature = "harness", unix))]
         ["server", "uninstall", ..] | ["host", "disable", ..] => server::uninstall(ctx),

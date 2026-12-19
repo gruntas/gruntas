@@ -1213,6 +1213,7 @@ fn server_command() -> Command {
             },
             cmd("uninstall", "gruntas server uninstall", "Stop the server and no longer start it on its own"),
             Command { args: vec![arg("state", "on or off", true)], ..cmd("accept", "gruntas server accept on|off", "Take work from your other machines, or not") },
+            Command { args: vec![arg("state", "on or off", true)], ..cmd("chats", "gruntas server chats on|off", "Route your chat while the assistant's machine is away, or not") },
             cmd("start", "gruntas server start", "Keep it running now, with no idle exit, until stopped"),
             Command {
                 flags: vec![

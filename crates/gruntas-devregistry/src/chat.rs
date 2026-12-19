@@ -11,6 +11,10 @@
 //!   whether or not it was held.
 //! - `PUT /v1/key/device/assistant` with `AssistantFlag`, signed by the
 //!   key's device: the designated machine's flag (D17), the latest kept.
+//! - `PUT /v1/key/device/routes` with `RoutesChatsFlag`, signed by the key's
+//!   device: a machine's word that it routes chats (Direction D16), the
+//!   latest kept. The stand-in hands free text to no other machine
+//!   (gruntas/cloud's U12 does): a test holds it for the device it means.
 //!
 //! The paths are `gruntas_api::sync`'s `CHAT_SENDS`, `CHAT_UPDATES` and
 //! `ASSISTANT_FLAG`. What the person does in the chat is the test's to say
@@ -27,6 +31,7 @@ use crate::errors::{error, invalid};
 use crate::http::{Req, Resp};
 use crate::store::App;
 use gruntas_client::chat::{AssistantFlag, ChatSend, ChatUpdate};
+use gruntas_client::direction::RoutesChatsFlag;
 
 /// What the stand-in keeps of the chat.
 #[derive(Clone, Debug, Default)]
@@ -37,6 +42,8 @@ pub struct Chat {
     pub held: Vec<(String, ChatUpdate)>,
     /// device → its flag, the latest.
     pub flags: Vec<(String, AssistantFlag)>,
+    /// device → its word that it routes chats, the latest.
+    pub routes: Vec<(String, RoutesChatsFlag)>,
     pub down: bool,
     /// A registry from before the chat: its routes answer 404.
     pub gone: bool,
@@ -133,6 +140,29 @@ pub fn flag(app: &App, req: &mut Req) -> Resp {
     run().unwrap_or_else(|r| r)
 }
 
+/// PUT /v1/key/device/routes, signed by the key's own device.
+pub fn routes(app: &App, req: &mut Req) -> Resp {
+    let mut run = || -> Result<Resp, Resp> {
+        let bytes = body(req)?;
+        let mut s = app.lock();
+        let who = caller_of(&s.sync, req)?;
+        let bound = key_device(&s.sync, &who)?;
+        let device = signed_device(&mut s.sync, req, &who, &bytes)?;
+        if device != bound {
+            return Err(error(403, "device_mismatch", &format!("this key speaks for device {bound} but the request is signed by device {device}"), None));
+        }
+        let given: RoutesChatsFlag = serde_json::from_slice(&bytes).map_err(|_| invalid("routes", "routes must be true or false"))?;
+        given.check().map_err(|e| invalid("account", &e))?;
+        if given.account != who.person {
+            return Err(invalid("account", "account must be the person's account id"));
+        }
+        s.sync.chat.routes.retain(|(d, _)| *d != device);
+        s.sync.chat.routes.push((device, given.clone()));
+        Ok(Resp::json(200, &Json::map([("routes", raw(&given))])))
+    };
+    run().unwrap_or_else(|r| r)
+}
+
 /// POST /_chat/updates: one update held for a device. Stand-in only.
 pub fn hold(app: &App, req: &mut Req) -> Resp {
     let mut run = || -> Result<Resp, Resp> {
@@ -176,6 +206,7 @@ pub fn seen(app: &App) -> Resp {
             ("sends", Json::Arr(c.sends.iter().map(|(d, m)| pair(d, "send", raw(m))).collect())),
             ("held", Json::Arr(c.held.iter().map(|(d, u)| pair(d, "update", raw(u))).collect())),
             ("flags", Json::Arr(c.flags.iter().map(|(d, f)| pair(d, "flag", raw(f))).collect())),
+            ("routes", Json::Arr(c.routes.iter().map(|(d, f)| pair(d, "flag", raw(f))).collect())),
         ]),
     )
 }
