@@ -98,7 +98,7 @@ pub const MAX_CHAT: usize = 32;
 
 /// The fields this side knows, as a request's `needs` names them: a
 /// `needs` entry outside these is refused as needing an update.
-pub const KNOWN_FIELDS: [&str; 12] = ["sentence", "entrance", "replyTo", "project", "harness", "folder", "wait", "answers", "not", "origin", "intent", "needs"];
+pub const KNOWN_FIELDS: [&str; 13] = ["sentence", "entrance", "replyTo", "project", "harness", "folder", "wait", "answers", "not", "origin", "intent", "needs", "attendance"];
 
 /// Where a sentence came in (D1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -387,6 +387,15 @@ pub struct Request {
     /// [`KNOWN_FIELDS`] is refused as needing an update.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub needs: Vec<String>,
+    /// The attendance of the session an `Origin::Session` names, as its own
+    /// machine records it: what today's `gruntas_message` from that session
+    /// carries in its origin (`protocol::Origin::attendance`), so the
+    /// `steer` setting judges a request from it as it judges that message.
+    /// Read only beside a session origin. A remote session origin with none
+    /// is judged unattended: the only one a daemon forwards is a session it
+    /// holds, and every held session runs unattended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attendance: Option<crate::protocol::Attendance>,
     /// It came from another machine's `direct`: set true by the daemon's
     /// `direct` entry (gruntas-harness `sync::direction::answer`), false
     /// from this daemon's own entrances. Never on the wire, so no sender
@@ -397,11 +406,18 @@ pub struct Request {
     /// beside it, or stores the policy's answer and does not ask again.
     #[serde(skip)]
     pub remote: bool,
+    /// The device that sent it, for a `remote` request: the signer of its
+    /// `direct` command, set by that same entry and never read from the
+    /// wire. A remote request is held to the `steer` setting as that
+    /// device's (gruntas-harness `start_engine::steering_origin`), never on
+    /// the word of an origin it carries.
+    #[serde(skip)]
+    pub sent_from: Option<String>,
 }
 
 impl Request {
     pub fn new(sentence: impl Into<String>, entrance: Entrance) -> Request {
-        Request { sentence: sentence.into(), entrance, reply_to: None, project: None, harness: None, folder: None, wait: false, answers: Vec::new(), not: None, origin: None, intent: None, needs: Vec::new(), remote: false }
+        Request { sentence: sentence.into(), entrance, reply_to: None, project: None, harness: None, folder: None, wait: false, answers: Vec::new(), not: None, origin: None, intent: None, needs: Vec::new(), attendance: None, remote: false, sent_from: None }
     }
 
     /// The answer to a question of `kind`, when the request carries one.
@@ -671,7 +687,7 @@ pub struct Choice {
 
 /// What `stop --all` did (D11): the sessions gruntas started that it
 /// stopped, and how many of the person's own it left running.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct StoppedAll {
     #[serde(default)]
@@ -679,6 +695,18 @@ pub struct StoppedAll {
     /// "+ N of yours left running".
     #[serde(default)]
     pub left_running: u32,
+    /// Sessions gruntas started that were not stopped: the `steer` setting
+    /// kept them, or their stop failed. Said, never dropped silently.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub not_stopped: u32,
+    /// The machines that could not be asked, or did not answer: what runs
+    /// there is not known to be stopped.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unreached: Vec<String>,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// What the action did (D1).
