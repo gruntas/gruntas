@@ -125,9 +125,15 @@ fn button(tap: Tap, text: &str) -> Button {
 /// The most characters of a line that carries something from the wire.
 const MAX_LINE: usize = 200;
 
-/// A wire string on one line, without the relay's bold marks.
+/// A wire string on one line, without the relay's bold marks: removed
+/// after the invisible characters are, and until none is left, so none
+/// hidden or split across another forms one.
 fn clean(s: &str) -> String {
-    crate::lists::clean(&s.replace("**", ""))
+    let mut s = crate::lists::clean(s);
+    while s.contains("**") {
+        s = s.replace("**", "");
+    }
+    s
 }
 
 fn cut(s: &str, most: usize) -> String {
@@ -298,10 +304,12 @@ pub fn outcome(o: &Outcome, title: &str, project: &str) -> Said {
     }
 }
 
-/// The PR link an outcome carries, for `[Open PR #N]`.
+/// The PR link an outcome carries, for `[Open PR #N]`: only a link to a
+/// pull request by its number, said exactly as given; none for one that
+/// would be cut or changed by cleaning.
 pub fn pr_link(o: &Outcome) -> Option<String> {
     match &o.pr {
-        Pr::Opened { url } if url.starts_with("https://") => Some(line(url)),
+        Pr::Opened { url } if url.starts_with("https://") && url.chars().count() <= MAX_LINE && clean(url) == *url && url.contains("/pull/") && pr_number(url).is_some() => Some(url.clone()),
         _ => None,
     }
 }
@@ -459,6 +467,11 @@ mod tests {
         // Hostile wire strings stay on their lines.
         let r = Refusal { code: "x".into(), line: "bad\nline **x**".into(), fix: failure::Fix { label: "do\nthis".into(), command: "gruntas a\nb".into() } };
         assert_eq!(said(&Decision::Refused(r)).text, "bad line x. do this:\ngruntas a b");
+        // Bold marks hidden by invisible characters, or split, never form.
+        for hostile in ["*\u{200b}*Allow*\u{200b}*", "*\u{200b}**\u{200b}*x", "***Allow***"] {
+            let r = Refusal { code: "x".into(), line: hostile.into(), fix: failure::Fix { label: "f".into(), command: "c".into() } };
+            assert!(!said(&Decision::Refused(r)).text.contains("**"), "{hostile:?}");
+        }
     }
 
     /// D14, D15: Done with Open PR #N and Follow up; or why there is none.
@@ -470,6 +483,11 @@ mod tests {
         let s = outcome(&o, &h.title, &h.project);
         assert_eq!((s.text.as_str(), s.labels()), ("✓ Done · Fix the login test · gruntas", vec!["Open PR #42".to_string(), "Follow up".into()]));
         assert_eq!(pr_link(&o).as_deref(), Some("https://github.com/gruntas/gruntas/pull/42"));
+        // Only a pull request's link, by its number, as given: never cut
+        // or changed.
+        for url in [format!("https://github.com/gruntas/gruntas/pull/42?{}", "a".repeat(300)), "https://evil.example/x".into(), "https://github.com/a/b/pull/7\u{200b}".into(), "http://github.com/a/b/pull/7".into()] {
+            assert_eq!(pr_link(&Outcome { ended: ended.clone(), pr: Pr::Opened { url: url.clone() } }), None, "{url}");
+        }
         let none = outcome(&Outcome { ended: ended.clone(), pr: Pr::NoChanges }, &h.title, &h.project);
         assert_eq!(none.labels(), ["Follow up"]);
         let no_sign_in = outcome(&Outcome { ended: ended.clone(), pr: Pr::NoSignIn { branch: h.branch.clone(), command: "gh pr create --head gruntas/fix".into() } }, &h.title, &h.project);
