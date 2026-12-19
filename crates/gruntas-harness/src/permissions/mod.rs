@@ -515,15 +515,16 @@ impl Gate {
         }
         // A command line gruntas does not read exactly — one the grammar
         // does not admit, or whose program the shell computes or builds —
-        // cannot be held to a deny rule or the tooling guard: where either
-        // applies, it is asked about in every mode, bypassPermissions
-        // included, and refused where nobody can be asked. Where neither
-        // does, it is judged as any line no allow rule covers.
+        // cannot be held to a deny or ask rule or the tooling guard: where
+        // a Bash deny or ask rule exists, or the guard applies, it is asked
+        // about in every mode, bypassPermissions included, and refused where
+        // nobody can be asked. Where none does, it is judged as any line no
+        // allow rule covers.
         if let Access::Bash(cmd) = &call.access
             && rules::split(cmd).opaque
         {
-            if p.loaded.rules.iter().any(|(k, r)| *k == Kind::Deny && r.tool == "Bash") {
-                return Verdict::Ask { reason: "gruntas cannot read exactly which programs it runs (a comment, a substitution, a name the shell computes or a line it builds), so a deny rule could not hold it".into(), remember: Vec::new() };
+            if p.loaded.rules.iter().any(|(k, r)| matches!(k, Kind::Deny | Kind::Ask) && r.tool == "Bash") {
+                return Verdict::Ask { reason: "gruntas cannot read exactly which programs it runs (a comment, a substitution, a name the shell computes or a line it builds), so a deny or ask rule could not hold it".into(), remember: Vec::new() };
             }
             if crate::tooling_guard::unread(cmd, true) {
                 return Verdict::Ask { reason: crate::tooling_guard::UNREAD.into(), remember: Vec::new() };

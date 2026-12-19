@@ -290,6 +290,8 @@ mod tests {
             "bash -c 'git worktree add ../wt'",
             "bash <<'EOF'\ncd /repo\ngit worktree add ../wt\nEOF",
             "git --config-env core.hooksPath=X worktree add ../wt",
+            // Round 10: `-c` after an option that takes a value.
+            "bash -o pipefail -c 'git worktree add ../wt'",
         ] {
             assert!(refusal(c) == Some(WORKTREE) || unread(c, true), "{c}");
         }

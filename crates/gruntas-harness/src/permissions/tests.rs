@@ -490,6 +490,14 @@ fn r_perm_1_a_line_gruntas_cannot_read_is_asked_about_where_a_bash_deny_applies_
             assert_eq!(letter(&gate(&all, PermissionMode::Default).verdict(&bash(&cmd))), '?', "{cmd:?}");
         }
     }
+    // An ask rule alone holds them too, in bypass: what it would ask about
+    // may be hidden in what is not read.
+    let asks = policy(&d, &[(Kind::Ask, "Bash(git push:*)")]);
+    let hidden_push = ["echo $(git push origin main)", "(git push origin main)", "[ -f x ] && git push origin main", "git status &\ngit push origin main", "for r in origin; do git push $r main; done"];
+    for cmd in opaque.iter().map(String::as_str).chain(hidden_push) {
+        assert_eq!(letter(&gate(&asks, PermissionMode::BypassPermissions).verdict(&bash(cmd))), '?', "{cmd:?}");
+    }
+    assert_eq!(letter(&gate(&asks, PermissionMode::BypassPermissions).verdict(&bash("git status"))), 'Y', "a line read exactly is judged exactly");
     // What the grammar read before it stopped is still denied outright.
     assert_eq!(letter(&gate(&p, PermissionMode::BypassPermissions).verdict(&bash("rm -rf x # gone"))), 'N');
     // A line it reads exactly is judged exactly.
