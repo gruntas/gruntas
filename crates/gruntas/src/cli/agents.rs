@@ -506,6 +506,20 @@ pub(super) fn agents(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
             gruntas_harness::sync::joins::seen(home, &joined);
         }
     }
+    // The questions this machine's started sessions hold, then the phone
+    // offer and their outcomes not seen yet (the Direction spec, D14, D17):
+    // first, as joined machines are.
+    if ctx.format == Format::Human
+        && let Ok(dir) = gruntas_harness::daemon::dir(ctx.io.env)
+    {
+        let lines = direction_top(&dir, home.as_deref(), ctx.colour, jiff::Timestamp::now());
+        for line in &lines {
+            let _ = writeln!(ctx.io.stdout, "{line}");
+        }
+        if !lines.is_empty() {
+            let _ = writeln!(ctx.io.stdout);
+        }
+    }
     // The board, then the project by D10 named among its sessions' keys and
     // the store's, its sessions under any of its origins.
     let mut b = read_board(ctx, None, None)?;
@@ -557,6 +571,26 @@ pub(super) fn agents(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         let _ = writeln!(ctx.io.stdout, "{line}");
     }
     Ok(())
+}
+
+/// The top of `gruntas status` (the Direction spec, D14, D17): each
+/// question held here with its age, oldest first; Telegram offered once,
+/// with two machines or more and no phone paired, once a question has
+/// waited 2 minutes; then the outcomes said to this terminal, each shown
+/// once.
+fn direction_top(dir: &std::path::Path, home: Option<&std::path::Path>, colour: bool, now: jiff::Timestamp) -> Vec<String> {
+    use gruntas_harness::sync::{outcomes, questions};
+    let mut lines: Vec<String> = questions::waiting(dir, now).iter().map(|w| super::board::question_row(w.age.as_secs(), &w.project, &w.title, &w.question, colour)).collect();
+    let devices = home.and_then(|h| gruntas_client::keystore::Keystore::new(h).device_list().ok().flatten()).map(|c| c.devices().to_vec()).unwrap_or_default();
+    let machines = devices.iter().filter(|d| d.kind == gruntas_client::device_chain::Kind::Device).count();
+    let phone = devices.iter().any(super::telegram::is_telegram);
+    if questions::offer(dir, machines, phone, now) {
+        lines.extend(questions::OFFER.map(String::from));
+    }
+    let said = outcomes::unseen(dir);
+    outcomes::seen(dir, &said);
+    lines.extend(said.iter().flat_map(|s| s.lines().map(printable)));
+    lines
 }
 
 /// The fix for the sessions whose remote can't be chosen (projects D4),

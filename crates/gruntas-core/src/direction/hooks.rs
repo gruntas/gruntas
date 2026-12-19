@@ -424,12 +424,16 @@ pub trait StartPolicy: Send + Sync {
 }
 
 /// A started session's question, handed to the daemon to hold: the
-/// session, its title, and the question as the harness asked it. Where it
-/// rings is the held session's origin (`HeldSessions::get`).
+/// session, its title, the approval it came in (`request`), and the
+/// question as the harness asked it. Where it rings is the held session's
+/// origin (`HeldSessions::get`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct HeldQuestion {
     pub session: String,
     pub title: String,
+    /// The `approval.requested`'s `requestId`: what the daemon's answer
+    /// (`Command::Approve`) names when the person answers.
+    pub request: String,
     pub question: crate::protocol::Question,
 }
 
@@ -467,6 +471,10 @@ pub struct SessionEnded {
     /// It left commits or changes on `branch`.
     pub changed: bool,
     pub end: End,
+    /// Why, in one line, when it failed or crashed: what its harness or
+    /// the daemon said. Outcomes says it after "failed" (D14, D18).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 impl SessionEnded {
