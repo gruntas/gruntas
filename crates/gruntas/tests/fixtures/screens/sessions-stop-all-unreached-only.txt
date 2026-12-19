@@ -1,0 +1,5 @@
+$ gruntas sessions stop --all --yes
+✓ Stopped no session gruntas started
++ 2 of yours left running
+Could not reach studio-mac.local, DESKTOP-RC87616.localdomain and 4 more
+What runs there is not known to be stopped

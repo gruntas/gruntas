@@ -250,6 +250,11 @@ fn u03_stop_all_says_what_it_did_not_stop_and_where_it_could_not_ask() {
     let unreached = w.run_with(&["sessions", "stop", "--all", "--yes"], None, &[("GRUNTAS_TEST_DIRECTION_STOP_ALL", "unreached")]);
     assert!(unreached.2 && unreached.0.contains("Could not reach studio, laptop"), "{}", unreached.0);
     golden("sessions-stop-all-unreached", &unreached);
+    // None stopped, six machines not asked: not "none is running", and the
+    // names that fit in 72 columns, then the rest counted.
+    let only = w.run_with(&["sessions", "stop", "--all", "--yes"], None, &[("GRUNTAS_TEST_DIRECTION_STOP_ALL", "unreached-only")]);
+    assert!(only.2 && only.0.contains("Stopped no session gruntas started") && only.0.contains(" and 4 more\n") && !only.0.contains("is running\n"), "{}", only.0);
+    golden("sessions-stop-all-unreached-only", &only);
 }
 
 /// R-DIR-18, D18: each failure is one short line and its one fix, the

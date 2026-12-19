@@ -376,7 +376,7 @@ pub(crate) fn said(d: &Decision, go_ahead: bool, colour: bool) -> Result<Vec<Str
         Decision::StoppedAll(a) => {
             let n = a.stopped.len();
             out.push(ok(match n {
-                0 if a.not_stopped > 0 => "Stopped no session gruntas started".into(),
+                0 if a.not_stopped > 0 || !a.unreached.is_empty() =>"Stopped no session gruntas started".into(),
                 0 => "No session gruntas started is running".into(),
                 1 => "Stopped 1 session gruntas started".into(),
                 n => format!("Stopped {n} sessions gruntas started"),
@@ -393,7 +393,7 @@ pub(crate) fn said(d: &Decision, go_ahead: bool, colour: bool) -> Result<Vec<Str
                 });
             }
             if !a.unreached.is_empty() {
-                out.push(format!("Could not reach {}", a.unreached.join(", ")));
+                out.push(unreached(&a.unreached));
                 out.push("What runs there is not known to be stopped".into());
             }
         }
@@ -402,6 +402,22 @@ pub(crate) fn said(d: &Decision, go_ahead: bool, colour: bool) -> Result<Vec<Str
         Decision::Asked(_) | Decision::Unknown => return Err(needs_updating()),
     }
     Ok(out)
+}
+
+/// stop --all's line naming the machines it could not reach, within the
+/// CLI's 72 columns: as many names as fit, then `and N more`.
+fn unreached(machines: &[String]) -> String {
+    let line = |k: usize| {
+        let more = machines.len() - k;
+        let names = machines[..k].join(", ");
+        match (k, more) {
+            (0, 1) => "Could not reach 1 machine".into(),
+            (0, n) => format!("Could not reach {n} machines"),
+            (_, 0) => format!("Could not reach {names}"),
+            (_, n) => format!("Could not reach {names} and {n} more"),
+        }
+    };
+    (1..=machines.len()).rev().map(line).find(|l| l.chars().count() <= 72).unwrap_or_else(|| line(0))
 }
 
 /// The whole screen for a decision, as a person reads it with no colour
@@ -558,7 +574,8 @@ pub(crate) mod testing {
     pub(crate) struct Fake {
         pub(crate) log: String,
         /// What a confirmed stop --all answers: `kept` (steer kept one, none
-        /// stopped), `unreached` (two machines not asked), else U01's fake.
+        /// stopped), `unreached` (two machines not asked), `unreached-only`
+        /// (none stopped, six long-named machines not asked), else U01's fake.
         pub(crate) stop_all: String,
     }
 
@@ -567,6 +584,7 @@ pub(crate) mod testing {
         match (how, fake::stopped_all()) {
             ("kept", Decision::StoppedAll(a)) => Decision::StoppedAll(StoppedAll { stopped: vec![], not_stopped: 1, ..a }),
             ("unreached", Decision::StoppedAll(a)) => Decision::StoppedAll(StoppedAll { unreached: vec!["studio".into(), "laptop".into()], ..a }),
+            ("unreached-only", Decision::StoppedAll(a)) => Decision::StoppedAll(StoppedAll { stopped: vec![], unreached: ["studio-mac.local", "DESKTOP-RC87616.localdomain", "build-box.lan", "laptop", "nas", "pi"].map(String::from).to_vec(), ..a }),
             (_, d) => d,
         }
     }
@@ -709,6 +727,16 @@ mod tests {
         let unreached = screen(&testing::stopped_all("unreached"));
         assert!(unreached.contains("✓ Stopped 1 session gruntas started"), "{unreached}");
         assert!(unreached.contains("Could not reach studio, laptop\nWhat runs there is not known to be stopped"), "{unreached}");
+        // None stopped, one machine not asked: not "none is running".
+        let only = screen(&Decision::StoppedAll(StoppedAll { unreached: vec!["studio".into()], ..StoppedAll::default() }));
+        assert_eq!(only, "✓ Stopped no session gruntas started\nCould not reach studio\nWhat runs there is not known to be stopped");
+        // Many long names: as many as fit in 72 columns, then the rest counted.
+        let many = screen(&testing::stopped_all("unreached-only"));
+        assert!(many.starts_with("✓ Stopped no session gruntas started\n"), "{many}");
+        assert!(many.contains("Could not reach studio-mac.local, DESKTOP-RC87616.localdomain and 4 more\n"), "{many}");
+        assert!(many.lines().all(|l| l.chars().count() <= 72), "{many}");
+        assert_eq!(super::unreached(&["x".repeat(80)]), "Could not reach 1 machine");
+        assert_eq!(super::unreached(&["x".repeat(80), "y".into()]), "Could not reach 2 machines");
         let none = screen(&Decision::StoppedAll(StoppedAll::default()));
         assert_eq!(none, "✓ No session gruntas started is running");
         for s in [kept, unreached] {
