@@ -1204,6 +1204,35 @@ fn r_dir_5_a_file_url_pi_is_given_is_asked_about() {
         assert_eq!(ask(&open, "read", json!({"path": "@src/a.rs"})), 'Y');
         assert_eq!(ask(&open, "read", json!({"path": "src/file:x"})), 'Y', "only a path that starts as a URL");
     }
+    // Round F16: no allow rule or grant covers a URL either, bare `Read`,
+    // `Edit` and `Write` included, and the question offers nothing to
+    // remember. Deny rules on the file pi would open, and the fences, hold
+    // as they do for its plain path.
+    let cfg = Config { user: Some(json!({"permissions": {"allow": ["Read", "Edit", "Write"], "deny": ["Read(.env)", "Edit(.git/**)"]}})), trusted: Some(Arc::new(|_: &Path| true)), ..Config::default() };
+    let p = start(Policy::load(&cfg, &d).unwrap(), Profile::Safe, Some(BRANCH));
+    let grants: SessionGrants = Arc::new(std::sync::Mutex::new(["Read", "Edit", "Write"].iter().map(|r| rules::parse(r, "a grant for this session", &d).unwrap()).collect()));
+    let allowed = Gate::new(p, PermissionMode::Default, grants, None, None, "s", "t");
+    let verdict = |tool: &str, input: serde_json::Value| super::super::pi::judge(&allowed, &gruntas_client::direction::pi_gate::CallAsk { ask: "a".into(), call: "c".into(), tool: tool.into(), input });
+    let urls = probes.iter().cloned().chain([
+        ("read", json!({"path": format!("file://{w}/.env")})),
+        ("edit", json!({"path": format!("file://{w}/.git/config"), "edits": []})),
+        ("write", json!({"path": format!("file://{w}/.claude/settings.json"), "content": "x"})),
+        ("write", json!({"path": format!("file://{w}/.c%6caude/settings.local.json"), "content": "x"})),
+        // Inputs of a shape gruntas doesn't know, the same way.
+        ("read", json!({})),
+        ("write", json!({"path": 7, "content": "x"})),
+        ("bash", json!({"cmd": "curl https://example.com"})),
+    ]);
+    for (tool, input) in urls {
+        match verdict(tool, input.clone()) {
+            Verdict::Ask { remember, .. } => assert!(remember.is_empty(), "{tool} {input}: nothing to remember, got {remember:?}"),
+            other => panic!("{tool} {input}: asked about, got {}", letter(other)),
+        }
+    }
+    assert_eq!(letter(verdict("read", json!({"path": ".env"}))), 'N', "the plain path meets the deny rule");
+    assert_eq!(letter(verdict("edit", json!({"path": ".git/config", "edits": []}))), 'N', "the deny rule holds the plain path");
+    assert_eq!(letter(verdict("write", json!({"path": ".claude/settings.json", "content": "x"}))), '?', "the fence holds the plain path");
+    assert_eq!(letter(verdict("read", json!({"path": "src/a.rs"}))), 'Y', "the allow rule still covers a plain path");
 }
 
 /// Round F3: under the safe profile, an ask rule on `git push` meets a
