@@ -43,11 +43,15 @@ function blockReason(out: string | undefined): string | undefined {
   }
 }
 
-/** The reason of a PreToolUse answer that refuses the call (Claude Code's `permissionDecision: "deny"`). */
+/**
+ * The reason of a PreToolUse answer that refuses the call (Claude Code's
+ * `permissionDecision: "deny"`), or that asks for a person (`"ask"`): pi
+ * has no prompt of its own here, so an ask is a refusal, never a run.
+ */
 function denyReason(out: string | undefined): string | undefined {
   try {
     const o = JSON.parse(out ?? '')?.hookSpecificOutput
-    if (o?.permissionDecision !== 'deny') return undefined
+    if (o?.permissionDecision !== 'deny' && o?.permissionDecision !== 'ask') return undefined
     return typeof o.permissionDecisionReason === 'string' && o.permissionDecisionReason ? o.permissionDecisionReason : 'gruntas refused this command.'
   } catch {
     return undefined

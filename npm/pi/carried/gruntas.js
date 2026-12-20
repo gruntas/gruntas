@@ -1,4 +1,4 @@
-// @gruntas/pi carried extension: sources sha256:602c600e2cbb1a02d8c28c876a371d62de7755df1c84a928cc8d7850152ba63a body sha256:708cd5b9fd51ba399db186b517d1c008a39891c48f6cd3e635ce557969514083. Built by `make pi-bundle`; do not edit.
+// @gruntas/pi carried extension: sources sha256:2600da9be85ea4049178eb2545fe0f2dc469915e13a5d55dc0458b8a577fd831 body sha256:d0b943e4605f1b4aca39af9683502b9f3cee4898c2afa7557a1b93492fabefef. Built by `make pi-bundle`; do not edit.
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
@@ -26364,7 +26364,7 @@ function blockReason(out) {
 function denyReason(out) {
   try {
     const o = JSON.parse(out ?? "")?.hookSpecificOutput;
-    if (o?.permissionDecision !== "deny") return void 0;
+    if (o?.permissionDecision !== "deny" && o?.permissionDecision !== "ask") return void 0;
     return typeof o.permissionDecisionReason === "string" && o.permissionDecisionReason ? o.permissionDecisionReason : "gruntas refused this command.";
   } catch {
     return void 0;

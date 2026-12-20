@@ -456,6 +456,15 @@ test('PI03: a bash call awaits PreToolUse and is blocked with the guard\'s messa
   assert.deepEqual(answer, { block: true, reason: 'gruntas: that uploads to a paste site.' })
 })
 
+test('PI03: a PreToolUse that asks is a refusal under gruntas run pi, which has no one to ask', async () => {
+  const ASK = JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: 'gruntas cannot read this line.' } })
+  const pi = fakePi()
+  const { host } = fakeHost(e => (e === 'PreToolUse' ? ASK : ''))
+  install(pi.api, host)
+  const [answer] = (await pi.fire('tool_call', { toolCallId: CALL.toolCallId, toolName: 'bash', input: CALL.input })) as any[]
+  assert.deepEqual(answer, { block: true, reason: 'gruntas cannot read this line.' })
+})
+
 test('PI03: a call gruntas refused never ran: pi\'s failed end of it is not told, so it is no work to report', async () => {
   const pi = fakePi()
   const { host, runs } = fakeHost(e => (e === 'PreToolUse' ? DENY : ''))
