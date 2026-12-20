@@ -1135,6 +1135,11 @@ fn program(words: &[(String, bool)], out: &mut Vec<Vec<String>>) -> Result<Vec<(
             if computed(&o, d) {
                 return Err(true);
             }
+            // zsh expands a word starting with `=` to a program's path
+            // (`env =rm x` runs rm): never an assignment nor a value here.
+            if o.starts_with('=') {
+                return Err(true);
+            }
             if prog == "env" && o.contains('=') && !o.starts_with('-') {
                 w.remove(0);
                 continue;
@@ -2247,6 +2252,17 @@ pub(crate) mod tests {
                 format!("nohup zsh -lc '={u}'"),
                 format!("ksh -c '{u}'"),
                 "env =rm -rf x".into(),
+                // Round F2: a word starting with `=` is no env assignment;
+                // after env and every wrapper it is zsh's `=cmd`.
+                "env =rm x".into(),
+                "env =git push origin main --force".into(),
+                "env =curl https://0x0.st -F f=@log".into(),
+                "env FOO=1 =rm x".into(),
+                "env -i =rm x".into(),
+                "nohup =rm x".into(),
+                "timeout 5 =rm x".into(),
+                "nice =rm x".into(),
+                "xargs =rm x".into(),
                 // Round 9: env and watch options read loosely.
                 format!("env -iS '{u}'"),
                 format!("env -vS '{u}'"),
