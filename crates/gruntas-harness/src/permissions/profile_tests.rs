@@ -469,32 +469,6 @@ fn r_dir_5_the_safe_profile_runs_the_worktrees_git_tests_and_builds_and_asks_the
         assert_eq!(bash(&g, "cd away && npm test"), '?');
         let _ = std::fs::remove_file(&out);
     }
-    // Round F5, C1: a `cd` argument bash reads as an option or a stack
-    // entry goes elsewhere (`$HOME`) whatever directory of that name the
-    // worktree holds.
-    for dir in ["--", "-P", "-L", "-e", "-Pe", "+1", "-"] {
-        std::fs::create_dir_all(d.join(dir)).unwrap();
-        std::fs::write(d.join(dir).join("package.json"), r#"{"scripts":{"test":"x"}}"#).unwrap();
-    }
-    for cmd in [
-        "cd -- && head -c 9 > .bashrc <<'EOF'\nx\nEOF",
-        "cd -- && head -c 9 > .bashrc <<< 'x'",
-        "cd -- && npm test > .profile 2>&1",
-        "cd -- && npm test",
-        "cd -P && npm test",
-        "cd -L && npm test",
-        "cd -e && npm test",
-        "cd -Pe && npm test",
-        "cd +1 && npm test",
-        "cd - && npm test",
-        "cd ~ && npm test",
-        "cd ~/x && npm test",
-        "cd '' && npm test",
-        "cd",
-        "cd && npm test",
-    ] {
-        assert_eq!(bash(&g, cmd), '?', "{cmd:?}");
-    }
     // No own branch: no push unasked.
     let nameless = gate(start(loaded(&d), Profile::Safe, None), PermissionMode::Default);
     assert_eq!(bash(&nameless, &own("git push origin <own>")), '?');
@@ -1245,4 +1219,37 @@ fn r_dir_5_git_runs_as_d4_says_where_no_held_file_is_in_git() {
     std::fs::write(d.join(".env"), "TOKEN=1\n").unwrap();
     strict(&gate_of(&["Read(./.env)"]));
     let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Round F5, C1: a `cd` argument bash reads as an option or a stack entry
+/// goes elsewhere (`$HOME`) whatever directory of that name the worktree
+/// holds, so the profile does not follow it.
+#[test]
+fn r_dir_5_a_cd_the_shell_reads_as_an_option_is_not_followed() {
+    let d = worktree("cd-options");
+    let g = gate(start(loaded(&d), Profile::Safe, Some(BRANCH)), PermissionMode::Default);
+    for dir in ["--", "-P", "-L", "-e", "-Pe", "+1", "-"] {
+        std::fs::create_dir_all(d.join(dir)).unwrap();
+        std::fs::write(d.join(dir).join("package.json"), r#"{"scripts":{"test":"x"}}"#).unwrap();
+    }
+    for cmd in [
+        "cd -- && head -c 9 > .bashrc <<'EOF'\nx\nEOF",
+        "cd -- && head -c 9 > .bashrc <<< 'x'",
+        "cd -- && npm test > .profile 2>&1",
+        "cd -- && npm test",
+        "cd -P && npm test",
+        "cd -L && npm test",
+        "cd -e && npm test",
+        "cd -Pe && npm test",
+        "cd +1 && npm test",
+        "cd - && npm test",
+        "cd ~ && npm test",
+        "cd ~/x && npm test",
+        "cd '' && npm test",
+        "cd",
+        "cd && npm test",
+    ] {
+        assert_eq!(bash(&g, cmd), '?', "{cmd:?}");
+    }
+    assert_eq!(bash(&g, "cd pkg && npm test"), 'Y', "an ordinary directory still is");
 }
