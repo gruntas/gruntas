@@ -1159,3 +1159,90 @@ fn r_dir_5_settings_git_carries_into_the_fences_are_not_believed() {
         let _ = std::fs::remove_dir_all(&d);
     }
 }
+
+/// Round F5 (R): where a Read or Edit rule exists but holds no file git
+/// tracks or ever tracked, git reads nothing it holds unless told to take
+/// in what it does not track: everyday D4 git runs. Once a held file is
+/// tracked, in history or only in a reflog, F4's hard allowlist holds.
+#[test]
+fn r_dir_5_git_runs_as_d4_says_where_no_held_file_is_in_git() {
+    let d = repository("held-history");
+    std::fs::write(d.join(".gitignore"), ".env\n").unwrap();
+    git(&d, &["add", ".gitignore"]);
+    git(&d, &["commit", "-q", "-m", "ignore"]);
+    std::fs::write(d.join(".env"), "TOKEN=1\n").unwrap();
+    let own = |s: &str| s.replace("<own>", BRANCH);
+    let gate_of = |rules: &[&str]| {
+        let mut p = loaded(&d);
+        for r in rules {
+            p.loaded.rules.push((Kind::Deny, rules::parse(r, "test", &d).unwrap()));
+        }
+        gate(start(p, Profile::Safe, Some(BRANCH)), PermissionMode::Default)
+    };
+    let g = gate_of(&["Read(./.env)"]);
+    // `.env` ignored and never committed: everyday D4 git runs.
+    for cmd in [
+        "git status",
+        "git diff",
+        "git diff --cached",
+        "git log -p",
+        "git log --pretty -p",
+        "git show HEAD",
+        "git add src/a.rs",
+        "git add -A",
+        "git add .",
+        "git commit -m x",
+        "git push origin <own>",
+        "git add src/a.rs && git commit -m 'Fix it' && git push origin <own>",
+        "git grep TOKEN",
+        "git stash",
+    ] {
+        assert_eq!(bash(&g, &own(cmd)), 'Y', "{cmd}");
+    }
+    // What takes in or reads what git does not track, or spells the file.
+    for cmd in [
+        "git add -f .env",
+        "git add -f .",
+        "git add --force src",
+        "git add -Af",
+        "cat .env",
+        "git grep --untracked TOKEN",
+        "git grep --no-exclude-standard TOKEN",
+        "git stash -u",
+        "git stash --include-untracked",
+        "git -C src log -p",
+        "git pull",
+        "git fetch origin && git log -p",
+        "git add .env",
+    ] {
+        assert_eq!(bash(&g, &own(cmd)), '?', "{cmd}");
+    }
+    // An untracked file a rule holds that `add` would take in.
+    std::fs::write(d.join("notes.key"), "k\n").unwrap();
+    let g = gate_of(&["Read(./.env)", "Read(./notes.key)"]);
+    for (cmd, want) in [("git add -A", '?'), ("git add .", '?'), ("git add src", '?'), ("git add src/a.rs", 'Y'), ("git commit -m x", 'Y')] {
+        assert_eq!(bash(&g, cmd), want, "{cmd}");
+    }
+    std::fs::remove_file(d.join("notes.key")).unwrap();
+    // Tracked: the hard allowlist.
+    git(&d, &["add", "-f", ".env"]);
+    git(&d, &["commit", "-q", "-m", "oops"]);
+    let strict = |g: &Gate| {
+        for cmd in ["git log -p", "git show HEAD", "git diff HEAD~1", "git log --pretty -p", "git add src/a.rs"] {
+            assert_eq!(bash(g, cmd), '?', "{cmd}");
+        }
+        for cmd in ["git status", "git log --oneline -5"] {
+            assert_eq!(bash(g, cmd), 'Y', "{cmd}");
+        }
+    };
+    strict(&gate_of(&["Read(./.env)"]));
+    // Only in history.
+    git(&d, &["rm", "-q", "--cached", ".env"]);
+    git(&d, &["commit", "-q", "-m", "untrack"]);
+    strict(&gate_of(&["Read(./.env)"]));
+    // Only in a reflog.
+    git(&d, &["reset", "-q", "--hard", "HEAD~2"]);
+    std::fs::write(d.join(".env"), "TOKEN=1\n").unwrap();
+    strict(&gate_of(&["Read(./.env)"]));
+    let _ = std::fs::remove_dir_all(&d);
+}
