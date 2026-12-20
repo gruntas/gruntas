@@ -315,13 +315,15 @@ pub(super) fn allows(p: &Policy, call: &Call, outside: bool) -> bool {
 /// worktree and out of its fences, and held to the deny and ask rules an
 /// edit of it meets. A here-string the shell expands is asked about.
 ///
-/// A `cd` into the worktree moves where the commands after it are judged:
-/// each is judged in every directory the line may then be in, since a `cd`
-/// that fails leaves the shell where it was, except that one joined to it
-/// by `&&` (and each after that, while `&&` joins them) runs only where it
-/// succeeded (`cd pkg && npm test`). A `cd` in a loop is not followed: a
-/// later round would run it from where the last one left. git after a
-/// `cd` is never run (`rules::allow_units`).
+/// A `cd` into the worktree narrows where a command is judged only on the
+/// one line `cd <dir> && <command>` (`narrowed`), whole, or as the whole
+/// line of the one shell the line runs (`bash -lc 'cd pkg && npm test'`):
+/// there the command runs only once the `cd` succeeded. On every other
+/// line each command is judged in every directory the line may be in, the
+/// session's and each `cd`'s target from each of those, nested shells
+/// included, and covered only where it is covered in all of them. A `cd`
+/// in a loop is not followed. git after a `cd` is never run
+/// (`rules::allow_units`).
 fn bash_allows(p: &Policy, units: &[Simple], branch: Option<&str>) -> bool {
     let leads_inside = |dir: &Path, t: &str, edit: bool| p.scope(super::Opens::default()).reach(&dir.join(t), edit) == super::scope::Reach::Inside;
     let fixed = |(t, dynamic): &(String, bool), dir: &Path, edit: bool| !dynamic && (t == "/dev/null" || (path_inside(t) && leads_inside(dir, t, edit)));
@@ -339,47 +341,24 @@ fn bash_allows(p: &Policy, units: &[Simple], branch: Option<&str>) -> bool {
     // will whatever the line spells, so it is judged by the words alone.
     let any_rule = path_rules(p);
     let names_ruled = |c: &Simple, dir: &Path| spells_held(p, c, dir) || (any_rule && !manifest_command(c, dir) && !filter(c) && reaches_unspelled(c, dir));
-    // Where the next command may run; and where it runs when every joint
-    // since the last `cd` was `&&` and that `cd` surely moved the shell
-    // once it succeeded: it began its line, or followed `;` or `&&`, no `!`
-    // negated it, and no `|` put it in a subshell. `a || cd x && b` runs
-    // `b` where the shell was whenever `a` succeeds, `! cd x && b` whenever
-    // the `cd` failed, and `a | cd x && b` never moved at all.
-    //
-    // A nested shell (`bash -c '…'`) starts where its own line is, and a
-    // `cd` inside it moves only it: the outer line's places are kept while
-    // it runs and taken back after it (`saved`, one per shell entered).
     let settings: Vec<PathBuf> = p.loaded.repo_digests.iter().filter(|(_, d)| d.is_some()).map(|(f, _)| PathBuf::from(f)).collect();
     let mut dirs = vec![p.cwd.clone()];
-    let mut chained: Option<Vec<PathBuf>> = None;
-    let mut saved: Vec<(usize, Vec<PathBuf>, Option<Vec<PathBuf>>)> = Vec::new();
-    for (k, c) in units.iter().enumerate() {
-        while saved.last().is_some_and(|(id, _, _)| !c.shells.contains(id)) {
-            let (_, d, ch) = saved.pop().unwrap_or_default();
-            (dirs, chained) = (d, ch);
+    for c in units {
+        let Some(to) = cd_into(c) else { continue };
+        if c.looped || dirs.len() > 8 || !dirs.iter().all(|d| path_inside(to) && leads_inside(d, to, false)) {
+            return false;
         }
-        for id in &c.shells {
-            if !saved.iter().any(|(s, _, _)| s == id) {
-                saved.push((*id, dirs.clone(), chained.clone()));
+        for m in dirs.iter().map(|d| d.join(to)).collect::<Vec<_>>() {
+            if !dirs.contains(&m) {
+                dirs.push(m);
             }
         }
-        if c.joint != rules::Joint::And {
-            chained = None;
-        }
-        let here = chained.clone().unwrap_or_else(|| dirs.clone());
-        if let Some(to) = cd_into(c) {
-            if c.looped || dirs.len() > 8 || !here.iter().all(|d| path_inside(to) && leads_inside(d, to, false)) {
-                return false;
-            }
-            let moved: Vec<PathBuf> = here.iter().map(|d| d.join(to)).collect();
-            for m in &moved {
-                if !dirs.contains(m) {
-                    dirs.push(m.clone());
-                }
-            }
-            let piped = units.get(k + 1).is_some_and(|n| n.joint == rules::Joint::Pipe);
-            let sure = matches!(c.joint, rules::Joint::Start | rules::Joint::Seq | rules::Joint::And) && !c.negated && !piped;
-            chained = sure.then_some(moved);
+    }
+    if let Some(to) = narrowed(units) {
+        dirs = vec![p.cwd.join(to)];
+    }
+    for c in units {
+        if cd_into(c).is_some() {
             continue;
         }
         if rule_reordered(p, c) {
@@ -392,11 +371,29 @@ fn bash_allows(p: &Policy, units: &[Simple], branch: Option<&str>) -> bool {
                 && c.input.iter().all(|(_, dynamic)| !dynamic)
                 && (safe_git(c, dir, branch, &settings, &|t| leads_inside(dir, t, false)) || manifest_command(c, dir) || filter(c))
         };
-        if !here.iter().all(|d| ok(d)) {
+        if !dirs.iter().all(|d| ok(d)) {
             return false;
         }
     }
     true
+}
+
+/// The directory of `cd <dir> && <command>` when that is the whole line,
+/// or the whole line of the one shell the line runs: two commands, the
+/// first a `cd` to one fixed relative directory (`cd_into`, no
+/// redirection), the second joined to it by `&&`, neither negated nor in a
+/// loop, both in the same shell and at most one shell deep. The command's
+/// output may be piped through filters that read no file (`filter`: `cd
+/// pkg && npm test 2>&1 | tail -20`), which run alike anywhere.
+fn narrowed(units: &[Simple]) -> Option<&str> {
+    let [cd, then, piped @ ..] = units else { return None };
+    if !piped.iter().all(|f| f.joint == rules::Joint::Pipe && f.shells == then.shells && !f.looped && filter(f) && f.writes_to.is_empty() && f.reads.is_empty()) {
+        return None;
+    }
+    let to = cd_into(cd)?;
+    let plain = !to.contains(['$', '*', '?', '[', '{', '\'', '"', '`', '\\']);
+    let shape = cd.joint == rules::Joint::Start && then.joint == rules::Joint::And && !cd.negated && !then.negated && !cd.looped && !then.looped;
+    (plain && shape && cd.shells == then.shells && cd.shells.len() <= 1 && cd_into(then).is_none()).then_some(to)
 }
 
 /// Whether a Bash deny or ask rule may mean `c` though it does not match
