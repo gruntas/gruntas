@@ -77,10 +77,14 @@ const OTHERS_FOR: std::time::Duration = std::time::Duration::from_secs(5);
 /// Which of the person's other machines runs `session`: its device and
 /// its name, from the sessions each announces.
 fn holder(c: Arc<Config>) -> Holder {
-    Box::new(move |session| {
-        let o = others(&c).into_iter().find(|o| o.online && o.announcement.sessions.iter().any(|s| s == session))?;
-        Some((gruntas_client::e2e::DeviceId::parse(&o.announcement.device)?, o.announcement.name))
-    })
+    Box::new(move |session| holder_among(others(&c), session))
+}
+
+/// `holder`, among `others`: the person's own machines only, never a
+/// teammate's, which an outcome's words (a title) must never reach (D14).
+fn holder_among(others: Vec<Candidate>, session: &str) -> Option<(gruntas_client::e2e::DeviceId, String)> {
+    let o = others.into_iter().find(|o| o.online && o.teammate.is_none() && o.announcement.sessions.iter().any(|s| s == session))?;
+    Some((gruntas_client::e2e::DeviceId::parse(&o.announcement.device)?, o.announcement.name))
 }
 
 /// The bridge's keys, as `outcomes::Ask` seals with them.
@@ -217,4 +221,27 @@ fn daemon(c: Arc<Config>) -> gruntas_client::direction::action::Direct<'static> 
         on_end: end_hook(Arc::new(crate::pr::GhPrOpener::default()), outcomes, worktree_changed),
     });
     action
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Review round 1 (correctness m5; D14): a question or an outcome is
+    /// forwarded to the person's own machine that holds the session, never
+    /// a teammate's announcing the same id.
+    #[test]
+    fn u11_a_forward_goes_to_the_persons_own_machine_never_a_teammates() {
+        let device = |n: u8| gruntas_client::e2e::DeviceId([n; 16]).to_string();
+        let machine = |n: u8, name: &str, teammate: bool| Candidate {
+            announcement: Announcement { device: device(n), name: name.into(), sessions: vec!["s1".into()], ..Default::default() },
+            online: true,
+            here: false,
+            placed_recently: 0,
+            teammate: teammate.then(|| crate::sync::placement::Teammate { owner: "Maya".into(), user: "u".into(), root: [0; 32], device_seq: 0, workspace: "w".into(), workspace_name: "W".into(), counted: false }),
+            chain_name: None,
+        };
+        assert_eq!(holder_among(vec![machine(1, "theirs", true)], "s1"), None, "a teammate's machine is never the holder");
+        assert_eq!(holder_among(vec![machine(1, "theirs", true), machine(2, "laptop", false)], "s1").map(|h| h.1), Some("laptop".into()));
+    }
 }
