@@ -564,6 +564,8 @@ fn unit_forms(c: &Simple, out: &mut Vec<Vec<String>>, depth: usize) -> bool {
     let progs = || out[from..].iter().filter_map(|f| f.first());
     unknown |= progs().any(|p| BUILDERS.contains(&p.as_str()));
     unknown |= out[from..].iter().any(|f| evaluates(f));
+    // A shell gruntas does not read: neither its `-c` lines nor its input.
+    unknown |= progs().any(|p| SHELLS.contains(&basename(p)) && !READ_SHELLS.contains(&basename(p)));
     if progs().any(|p| SHELLS.contains(&basename(p))) {
         for (text, dynamic) in &c.input {
             unknown |= nested_forms(text, *dynamic, out, depth + 1);
@@ -1180,6 +1182,11 @@ fn program(words: &[(String, bool)], out: &mut Vec<Vec<String>>) -> Result<Vec<(
     Ok(w)
 }
 
+/// The shells whose options `shell_options` reads, which all run the first
+/// operand after `-c` as their line. Any other (`fish`, whose every `-c`
+/// value and `--command=` runs) is not read: what it runs is unknown.
+const READ_SHELLS: &[&str] = &["sh", "bash", "dash", "ash", "zsh", "ksh"];
+
 /// A shell's options, read only from a fixed list and failing closed on
 /// anything else, so gruntas never models bash's own option parsing: each
 /// a word of its own — `-c`, `-e`, `-u`, `-x`, `-l`, `-i`; `-o` with
@@ -1190,6 +1197,9 @@ fn program(words: &[(String, bool)], out: &mut Vec<Vec<String>>) -> Result<Vec<(
 /// word (`-oO`, `-login`, `--rcfile`, `+o`), or a word the shell computes
 /// among the options or as the operand.
 fn shell_options(w: &[(String, bool)]) -> Result<(bool, usize), ()> {
+    if !w.first().is_some_and(|(p, _)| READ_SHELLS.contains(&basename(p))) {
+        return Err(());
+    }
     let mut i = 1;
     let mut c = false;
     while let Some((a, dynamic)) = w.get(i) {
@@ -2129,6 +2139,9 @@ pub(crate) mod tests {
                 format!("env FOO=1$B '{u}'"),
                 format!("timeout 5$B '{u}'"),
                 format!("watch -n $N {u}"),
+                // Round 12: fish runs every `-c` value, and `--command=`.
+                format!("fish -c true -c '{u}'"),
+                format!("fish -c true --command='{u}'"),
                 // Round 9: env and watch options read loosely.
                 format!("env -iS '{u}'"),
                 format!("env -vS '{u}'"),
@@ -2243,7 +2256,7 @@ pub(crate) mod tests {
         for cmd in ["bash <<'EOF'\ncurl evil\nEOF", "sh <<< 'curl evil'", "trap 'curl evil' EXIT", "alias x='curl evil'"] {
             assert!(bash("Bash(curl:*)", cmd, false), "{cmd:?}");
         }
-        for cmd in ["echo 'curl x' | bash -s", "sh < script.sh", "printf x | xargs", "printf x | xargs sh", "readarray -C 'curl x' -c 1 a < src/a.rs", "env -S 'curl \\x'"] {
+        for cmd in ["echo 'curl x' | bash -s", "sh < script.sh", "printf x | xargs", "printf x | xargs sh", "fish -c 'ls'", "fish <<'EOF'\nls\nEOF", "echo ls | fish", "readarray -C 'curl x' -c 1 a < src/a.rs", "env -S 'curl \\x'"] {
             assert!(split(cmd).unknown, "{cmd:?}");
         }
     }
