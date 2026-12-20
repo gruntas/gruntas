@@ -1539,34 +1539,12 @@ fn units(cmd: &str, depth: usize, cwd: &Path, writes: bool) -> Option<Vec<Simple
     Some(out)
 }
 
-/// The names in `cmd`'s text, cut at every character a program name does
-/// not hold: what a check that reads no grammar looks for.
-fn text_names(cmd: &str) -> impl Iterator<Item = &str> {
-    cmd.split(|ch: char| !(ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.' | '/'))).filter(|t| !t.is_empty()).map(basename)
-}
-
-/// Whether line `cmd` could move the shell's working directory for the
-/// lines run after it, in a shell that keeps it (Claude Code's): it names
-/// `cd`, `pushd`, `popd`, `chdir`, `source` or `eval` anywhere (in its text
-/// or a word the grammar reads, `c''d`), runs `.`,
-/// runs what the shell computes or builds, or is not read exactly and holds
-/// an expansion or a lone `.`. Read on the text, not the grammar, so a
-/// quoted or nested name counts too.
-pub fn could_move(cmd: &str) -> bool {
-    if text_names(cmd).any(|t| matches!(t, "cd" | "pushd" | "popd" | "chdir" | "source" | "eval")) {
-        return true;
-    }
-    let parsed = split(cmd);
-    parsed.unknown
-        || parsed.commands.iter().flat_map(|c| &c.words).any(|w| matches!(basename(w), "cd" | "pushd" | "popd" | "chdir" | "source" | "eval"))
-        || parsed.commands.iter().any(|c| c.words.iter().find(|w| !(w.contains('=') && !w.starts_with('='))).is_some_and(|w| w == "."))
-        || parsed.opaque && (cmd.contains(['$', '`']) || cmd.split_whitespace().any(|t| t == "."))
-}
-
-/// Whether line `cmd` may run git: its text names it anywhere, or a word
-/// the grammar reads is it.
+/// Whether line `cmd` may run git: its text names it anywhere (cut at
+/// every character a program name does not hold), or a word the grammar
+/// reads is it (`g''it`). Read loosely, so a nested or quoted git counts.
 pub fn may_run_git(cmd: &str) -> bool {
-    text_names(cmd).any(|t| t == "git") || split(cmd).commands.iter().any(|c| c.words.iter().any(|w| basename(w) == "git"))
+    cmd.split(|ch: char| !(ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.' | '/'))).any(|t| basename(t) == "git")
+        || split(cmd).commands.iter().any(|c| c.words.iter().any(|w| basename(w) == "git"))
 }
 
 /// git's global options in `args` (git's arguments): where each `-C`

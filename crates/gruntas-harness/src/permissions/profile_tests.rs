@@ -47,9 +47,8 @@ fn letter(v: Verdict) -> char {
     }
 }
 
-/// Line `cmd`, judged as the first of a session (`Gate::unmoved`).
 fn bash(g: &Gate, cmd: &str) -> char {
-    letter(g.unmoved().verdict(&Call { tool: "Bash".into(), access: Access::Bash(cmd.into()), subject: None }))
+    letter(g.verdict(&Call { tool: "Bash".into(), access: Access::Bash(cmd.into()), subject: None }))
 }
 
 fn edit(g: &Gate, p: PathBuf) -> char {
@@ -511,79 +510,10 @@ fn r_dir_5_the_commit_template_runs_only_with_a_body_inert_under_bash_3_2() {
     assert_eq!(bash(&g, "git commit -m \"$(cat <<'EOF'\nFix the login test\nEOF\n)\""), 'Y');
     assert_eq!(bash(&g, "git commit -F - <<'EOF'\nFix the `login` test (don't skip)\nEOF"), 'Y');
     let quoted = "git commit -m \"$(cat <<'EOF'\nFix the login test (don't skip)\nEOF\n)\"";
-    match g.unmoved().verdict(&Call { tool: "Bash".into(), access: Access::Bash(quoted.into()), subject: None }) {
+    match g.verdict(&Call { tool: "Bash".into(), access: Access::Bash(quoted.into()), subject: None }) {
         Verdict::Ask { reason, .. } => assert!(reason.contains("git commit -F -"), "{reason}"),
         v => panic!("{v:?}"),
     }
-}
-
-/// Whole-unit M5: Claude Code's shell keeps its working directory from one
-/// call to the next, so after a line that could move it, git is covered by
-/// neither the profile nor an allow rule for the rest of the session, nor
-/// is any line where a Read or Edit deny or ask rule exists. Other lines,
-/// and lines before any move, are as they were; bypassPermissions too.
-#[test]
-fn r_dir_5_git_after_a_cd_in_an_earlier_line_is_not_covered() {
-    let d = worktree("moved");
-    let line = |g: &Gate, cmd: &str| letter(g.verdict(&Call { tool: "Bash".into(), access: Access::Bash(cmd.into()), subject: None }));
-    let safe = || gate(start(loaded(&d), Profile::Safe, Some(BRANCH)), PermissionMode::Default);
-    // The safe profile.
-    let g = safe();
-    assert_eq!(line(&g, "git status"), 'Y', "before any move");
-    assert_eq!(line(&g, "cd src"), 'Y');
-    assert_eq!(line(&g, "git status"), '?', "git after a cd in an earlier line");
-    assert_eq!(line(&g, "npm test"), 'Y', "what is not git is as it was");
-    // Every way a line could move the shell, quoted or nested included.
-    for mover in ["cd src", "pushd src", "popd", "builtin cd src", "command cd src", "echo hi; cd src", "cd", "chdir src", "source x.sh", ". ./x.sh", "eval \"$X\"", "$X src", "\"cd\" src", "c''d src", "ls # x\ncd src", "ls # $(x)"] {
-        let g = safe();
-        line(&g, mover);
-        assert_eq!(line(&g, "git status"), '?', "after {mover:?}");
-    }
-    // A line that does not move it leaves git covered.
-    for still in ["ls src", "git add .", "npm test", "cargo build 2>&1 | tail -20", "echo cdrom", "ls ./src", "ls abcd"] {
-        let g = safe();
-        line(&g, still);
-        assert_eq!(line(&g, "git status"), 'Y', "after {still:?}");
-    }
-    // git however it is reached.
-    for git in ["git log --oneline -5", "/usr/bin/git status", "g''it status", "env git status", "npm test && git status"] {
-        let g = safe();
-        line(&g, "cd src");
-        assert_eq!(line(&g, git), '?', "{git:?}");
-    }
-    // An allow rule does not cover it either, nor a grant.
-    let mut allowing = loaded(&d);
-    allowing.loaded.rules.push((Kind::Allow, rules::parse("Bash(git:*)", "test", &d).unwrap()));
-    let g = gate(allowing, PermissionMode::Default);
-    assert_eq!(line(&g, "git status"), 'Y');
-    line(&g, "cd /tmp");
-    assert_eq!(line(&g, "git status"), '?');
-    let granted = Gate::new(loaded(&d), PermissionMode::Default, SessionGrants::new(vec![rules::parse("Bash(git status)", "a grant for this session", &d).unwrap()]), None, None, "s", "t");
-    line(&granted, "cd src");
-    assert_eq!(line(&granted, "git status"), '?');
-    // A move is remembered whatever it is answered: an asked line may be run.
-    let g = safe();
-    assert_eq!(line(&g, "cd /tmp && curl x"), '?');
-    assert_eq!(line(&g, "git status"), '?');
-    // The session's later turns: the grants are what each turn's gate is
-    // built with.
-    let grants = SessionGrants::default();
-    let turn = |t: &str| Gate::new(start(loaded(&d), Profile::Safe, Some(BRANCH)), PermissionMode::Default, grants.clone(), None, None, "s", t);
-    line(&turn("t1"), "cd src");
-    assert_eq!(line(&turn("t2"), "git status"), '?', "a later turn");
-    assert_eq!(line(&Gate::new(start(loaded(&d), Profile::Safe, Some(BRANCH)), PermissionMode::Default, SessionGrants::default(), None, None, "s2", "t"), "git status"), 'Y', "another session");
-    // Where a Read or Edit deny or ask rule exists, nothing is covered
-    // after a move: its paths are not followed to where they lead.
-    let mut held = loaded(&d);
-    held.loaded.rules.push((Kind::Deny, rules::parse("Read(./.env)", "test", &d).unwrap()));
-    let g = gate(start(held, Profile::Safe, Some(BRANCH)), PermissionMode::Default);
-    assert_eq!(line(&g, "npm test"), 'Y');
-    line(&g, "cd pkg");
-    assert_eq!(line(&g, "npm test"), '?');
-    // bypassPermissions is as it was.
-    let g = gate(loaded(&d), PermissionMode::BypassPermissions);
-    line(&g, "cd src");
-    assert_eq!(line(&g, "git status"), 'Y');
 }
 
 /// D4 and D13: the repository's allow rules add to the safe profile
@@ -629,7 +559,7 @@ fn r_dir_5_the_allow_profile_adds_to_the_safe_one_and_a_chat_start_ignores_it() 
         assert_eq!(bash(&echo, cmd), '?', "{cmd:?}");
     }
     // A chat start keeps no grant and offers none to remember.
-    let grants = SessionGrants::new(vec![rules::parse("Bash(curl:*)", "a grant for this session", &d).unwrap()]);
+    let grants: SessionGrants = Arc::new(std::sync::Mutex::new(vec![rules::parse("Bash(curl:*)", "a grant for this session", &d).unwrap()]));
     let chat = Gate::new(start(p.clone(), Profile::Chat, Some(BRANCH)), PermissionMode::Default, grants.clone(), None, None, "s", "t");
     assert!(matches!(chat.verdict(&Call { tool: "Bash".into(), access: Access::Bash("curl https://example.com".into()), subject: None }), Verdict::Ask { remember, .. } if remember.is_empty()));
     let safe = Gate::new(start(p.clone(), Profile::Safe, Some(BRANCH)), PermissionMode::Default, grants, None, None, "s", "t");
@@ -749,6 +679,32 @@ fn r_dir_5_a_profile_holds_the_mode_and_meets_every_deny_rule() {
 
 /// R-DIR-5: Claude Code, Codex and pi get the same verdicts: each
 /// backend's call, as it maps it, through the one evaluator.
+/// Round F2: no line sets anything for the lines after it. In one gate,
+/// everyday D4 git runs after ordinary lines (a commit naming `eval` or
+/// `source`, a `cd` into the worktree and back) in Claude Code, Codex and
+/// pi alike. Codex runs each command fresh: elsewhere than the worktree,
+/// gruntas judges it as `cd <cwd> && …`, which asks there and only there.
+/// (Claude Code's kept `cd` is judged in `claude::tests`.)
+#[test]
+fn r_dir_5_everyday_git_runs_after_ordinary_lines_in_every_engine() {
+    let d = worktree("everyday");
+    let g = gate(start(loaded(&d), Profile::Safe, Some(BRANCH)), PermissionMode::Default);
+    let judge = |c: Call| letter(g.verdict(&c));
+    let lines = ["git commit -m \"Refactor eval loop\"", "git commit -m \"build: source maps\"", "git grep source", "cd pkg && npm test", "npm test", "git status", "git commit -m \"Add eval harness\"", "git status", &format!("git push origin {BRANCH}")];
+    for cmd in lines {
+        let claude = judge(crate::claude::call_of("Bash", &json!({"command": cmd}), &d));
+        let codex = judge(crate::codex::command_call(cmd));
+        let codex_zsh = judge(crate::codex::command_call(&format!("/bin/zsh -lc {}", super::super::quote(cmd))));
+        let pi = judge(super::super::pi::call_of("bash", &json!({"command": cmd}), &d, None));
+        assert_eq!([claude, codex, codex_zsh, pi], ['Y'; 4], "{cmd}");
+    }
+    let sub = d.join("pkg");
+    let prefixed = |cmd: &str| format!("cd {} && {cmd}", super::super::quote(&sub.display().to_string()));
+    assert_eq!(judge(crate::codex::command_call(&prefixed("git status"))), '?', "git where Codex's command runs elsewhere");
+    assert_eq!(judge(crate::codex::command_call(&prefixed("npm test"))), '?', "the profile follows no absolute cd: asked there, as before");
+    assert_eq!(judge(crate::codex::command_call("git status")), 'Y', "the next command, run in the worktree, as before");
+}
+
 #[test]
 fn r_dir_5_claude_code_codex_and_pi_get_the_same_verdicts() {
     let d = worktree("same");

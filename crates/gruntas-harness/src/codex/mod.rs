@@ -806,7 +806,7 @@ impl Answers {
                 // where it runs: elsewhere than the worktree, it is that
                 // `cd` and the command, which the safe profile asks about.
                 let cwd = str_of(params, "cwd");
-                if self.gate.policy().started.is_some() && !cwd.is_empty() && Path::new(cwd) != self.cwd {
+                if self.gate.policy().started.is_some() && !cwd.is_empty() && !permissions::same_dir(Path::new(cwd), &self.cwd) {
                     command = format!("cd {} && {command}", permissions::quote(cwd));
                 }
                 let verdict = self.permit(Ok(command_call(&command)), "shell", params, asking).await;

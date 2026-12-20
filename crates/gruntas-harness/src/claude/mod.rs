@@ -40,7 +40,7 @@
 //! |---|---|---|
 //! | `initialize` | gruntas → claude | first, on every process, registering the paste guard as a `PreToolUse` hook on `Bash`, `EnterWorktree`, `Agent` and `Task` and asking for agents' own text (`forwardSubagentText`); its answer lists the `models`, which is how in-place model switching is detected |
 //! | `can_use_tool` | claude → gruntas | judged by gruntas's permission evaluator (`crate::permissions`), asking the person when a client is attached; `AskUserQuestion` is the person's to answer (`crate::ask`), its answers returned in `updatedInput`; one an agent asks (`agent_id`, else the call's `tool_use_id`) is asked as that agent's child session |
-//! | `hook_callback` | claude → gruntas | the paste guard (`crate::paste_guard`) and the tooling guard (`crate::tooling_guard`): a `gh` post carrying a bare gruntas card link, a worktree made by hand or a paste-site upload is denied, whatever the mode and the person's allow rules |
+//! | `hook_callback` | claude → gruntas | the paste guard (`crate::paste_guard`) and the tooling guard (`crate::tooling_guard`): a `gh` post carrying a bare gruntas card link, a worktree made by hand or a paste-site upload is denied, whatever the mode and the person's allow rules; in a started session, a Bash line whose shell is elsewhere than the session's directory (a `cd` Claude Code kept) is judged there, git asked about |
 //! | `mcp_message` | claude → gruntas | a JSON-RPC message for the `gruntas` MCP server, answered by `crate::bridge` |
 //! | `interrupt` | gruntas → claude | a `Command::Interrupt`; the turn ends at the next `result` and the process lives on |
 //! | `set_model` | gruntas → claude | a turn on another model of the same instance, when `initialize` listed models; otherwise a new process on `--resume` |
@@ -110,7 +110,7 @@ use crate::instances::{Backend, Resolved};
 use crate::permissions::{self, Access, Call, Gate, Verdict};
 use crate::protocol::{BackendAgent, Billing, Effort, Item, ItemKind, ModelRef, PermissionMode, ToolDefinition, WireApi};
 use serde_json::{json, Value};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -726,6 +726,7 @@ impl Engine for ClaudeEngine {
                 evidence: ctx.evidence.clone(),
                 mcp: ctx.compat.mcp.clone(),
                 approved: Arc::default(),
+                shells: Arc::default(),
                 session_dir: ctx.session_dir.clone(),
                 images: Arc::default(),
             };
@@ -1059,6 +1060,10 @@ struct Answers {
     mcp: Arc<crate::mcp::Mcp>,
     /// The `mcp_call`s `can_use_tool` allowed, for the bridge to match.
     approved: Arc<Mutex<Vec<String>>>,
+    /// Where Claude Code's shell was for each Bash call its `PreToolUse`
+    /// hook saw outside `cwd`, by the call's id: what `can_use_tool` judges
+    /// the call at (`elsewhere`).
+    shells: Arc<Mutex<HashMap<String, PathBuf>>>,
     /// Where an `mcp_call`'s images are kept, and their references until
     /// the result is translated.
     session_dir: PathBuf,
@@ -1073,8 +1078,17 @@ type Asking<'a> = Option<(&'a Events, &'a tokio::sync::watch::Receiver<bool>)>;
 impl Answers {
     /// Judges a call, asking a person when the verdict says to and a turn
     /// is there to ask through.
-    async fn permit(&self, tool: &str, input: &Value, asking: Asking<'_>) -> Result<(), String> {
-        let call = call_of(tool, input, &self.cwd);
+    async fn permit(&self, tool: &str, input: &Value, id: Option<&str>, asking: Asking<'_>) -> Result<(), String> {
+        let mut call = call_of(tool, input, &self.cwd);
+        // A line Claude Code's shell runs elsewhere than the session's
+        // directory (its `cd` kept from an earlier call) is judged where it
+        // runs, as Codex's is: that `cd` and the line, so git there is
+        // never covered and paths are followed to where they lead.
+        if let Access::Bash(cmd) = &call.access
+            && let Some(at) = id.and_then(|id| self.shells.lock().unwrap_or_else(|e| e.into_inner()).get(id).cloned())
+        {
+            call.access = Access::Bash(format!("cd {} && {cmd}", permissions::quote(&at.display().to_string())));
+        }
         match asking {
             Some((events, cancel)) => self.gate.check(&call, tool, input, events, cancel).await.map(drop),
             None => match self.gate.verdict(&call) {
@@ -1083,6 +1097,35 @@ impl Answers {
                 Verdict::Ask { reason, .. } => Err(format!("{} needs approval ({reason}), and Claude Code asked outside a turn, where nobody can be asked", permissions::summary(&call))),
             },
         }
+    }
+
+    /// The paste and tooling guards' answer to a `PreToolUse` (`input`),
+    /// and, in a started session (Direction D4), where Claude Code's shell
+    /// runs a Bash line: elsewhere than the session's directory (`cd` is
+    /// kept from call to call), the place is remembered for `can_use_tool`
+    /// (`permit`), and a line that may run git is asked about, so neither
+    /// the profile nor an allow rule in settings covers it there.
+    fn shell_guard(&self, input: &Value) -> Value {
+        let answer = crate::paste_guard::pre_tool_use(input, true);
+        let Some(at) = self.elsewhere(input) else { return answer };
+        if let Some(id) = input.get("tool_use_id").and_then(Value::as_str) {
+            self.shells.lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string(), at.clone());
+        }
+        let cmd = input.pointer("/tool_input/command").and_then(Value::as_str).unwrap_or_default();
+        if answer.as_object().is_some_and(|o| o.is_empty()) && permissions::rules::may_run_git(cmd) {
+            return crate::paste_guard::ask(&format!("it runs git in {}, not in the session's directory {}, so gruntas did not judge which repository it reaches", at.display(), self.cwd.display()));
+        }
+        answer
+    }
+
+    /// Where a Bash call's `PreToolUse` (`input`) says Claude Code's shell
+    /// is, when a started session's is somewhere other than its directory.
+    fn elsewhere(&self, input: &Value) -> Option<PathBuf> {
+        if input.get("tool_name").and_then(Value::as_str) != Some("Bash") || self.gate.policy().started.is_none() {
+            return None;
+        }
+        let at = input.get("cwd").and_then(Value::as_str).filter(|c| !c.is_empty())?;
+        (!permissions::same_dir(Path::new(at), &self.cwd)).then(|| PathBuf::from(at))
     }
 
     /// `AskUserQuestion`, asked of the person: its input with their
@@ -1121,7 +1164,7 @@ impl Answers {
                         Err(message) => json!({"behavior": "deny", "message": message}),
                     });
                 }
-                match self.permit(tool, &input, asking).await {
+                match self.permit(tool, &input, req.get("tool_use_id").and_then(Value::as_str), asking).await {
                     Ok(()) => {
                         // Recorded only when gruntas's rules said Ask, by
                         // Claude Code's id for the call: what a person was
@@ -1155,7 +1198,7 @@ impl Answers {
                 };
                 success(json!({"mcp_response": bridge::handle(req.get("message").unwrap_or(&Value::Null), &env).await}))
             }
-            "hook_callback" if req.get("callback_id").and_then(Value::as_str) == Some(PASTE_GUARD) => success(crate::paste_guard::pre_tool_use(req.get("input").unwrap_or(&Value::Null), true)),
+            "hook_callback" if req.get("callback_id").and_then(Value::as_str) == Some(PASTE_GUARD) => success(self.shell_guard(req.get("input").unwrap_or(&Value::Null))),
             // No fence on this turn's answers with the guard registered (a
             // process started for one): every call is refused, never let by.
             "hook_callback" if req.get("callback_id").and_then(Value::as_str) == Some(FENCE_GUARD) => success(match &self.fence {
@@ -2234,7 +2277,7 @@ mod tests {
         use crate::protocol::{ApprovalDecision, QuestionAnswer};
         let approvals = permissions::Approvals::default();
         let gate = Gate::new(permissions::Policy::modes_only(Path::new("/repo")), PermissionMode::Plan, Default::default(), Some(approvals.clone()), None, "s", "t");
-        let ask = Answers { session_id: "s".into(), turn_id: "t".into(), model: ModelRef { instance: "claude:me".into(), model: "claude-opus-5-5".into() }, cwd: PathBuf::from("/repo"), fence: None, mode: PermissionMode::Plan, gruntas_version: "test".into(), gate, evidence: None, mcp: Arc::default(), approved: Arc::default(), session_dir: PathBuf::new(), images: Arc::default() };
+        let ask = Answers { session_id: "s".into(), turn_id: "t".into(), model: ModelRef { instance: "claude:me".into(), model: "claude-opus-5-5".into() }, cwd: PathBuf::from("/repo"), fence: None, mode: PermissionMode::Plan, gruntas_version: "test".into(), gate, evidence: None, mcp: Arc::default(), approved: Arc::default(), shells: Arc::default(), session_dir: PathBuf::new(), images: Arc::default() };
         let input = json!({"questions": [
             {"question": "Which database?", "header": "DB", "multiSelect": false, "options": [{"label": "Postgres", "description": "x"}, {"label": "SQLite", "description": "y"}]},
             {"question": "Which tests?", "header": "Tests", "multiSelect": true, "options": [{"label": "unit", "description": ""}, {"label": "e2e", "description": ""}]},
@@ -2265,6 +2308,61 @@ mod tests {
         // Between turns nobody is asked.
         let idle = ask.answer("r3", &req, None).await;
         assert_eq!(idle["response"]["response"]["message"], permissions::NOBODY_TO_ASK);
+    }
+
+    /// Direction D4, round F2: Claude Code's shell keeps a `cd` from call to
+    /// call, so a Bash line is judged where its `PreToolUse` says the shell
+    /// is. At the session's directory, git the profile runs is run after any
+    /// ordinary line; elsewhere, git is asked about, by the hook (so Claude
+    /// Code's own allow rules do not let it by) and by `can_use_tool`.
+    #[tokio::test(flavor = "current_thread")]
+    async fn r_dir_5_git_is_judged_where_claude_codes_shell_is() {
+        let d = std::env::temp_dir().join(format!("gruntas-claude-shell-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join(".git")).unwrap();
+        std::fs::create_dir_all(d.join("sub")).unwrap();
+        std::fs::write(d.join("package.json"), r#"{"scripts":{"test":"node --test"}}"#).unwrap();
+        let d = d.canonicalize().unwrap();
+        let p = permissions::Policy::load(&permissions::Config::default(), &d).unwrap();
+        let pin = p.pin();
+        let p = p.started(gruntas_client::direction::Profile::Safe, Some("gruntas/x"), &pin);
+        let gate = Gate::new(p, PermissionMode::Default, Default::default(), None, None, "s", "t");
+        let ask = Answers { session_id: "s".into(), turn_id: "t".into(), model: ModelRef { instance: "claude:me".into(), model: "claude-opus-5-5".into() }, cwd: d.clone(), fence: None, mode: PermissionMode::Default, gruntas_version: "test".into(), gate, evidence: None, mcp: Arc::default(), approved: Arc::default(), shells: Arc::default(), session_dir: PathBuf::new(), images: Arc::default() };
+        let n = std::cell::Cell::new(0);
+        // The hook's answer (its decision, or "" for none) and then
+        // `can_use_tool`'s behavior, for `cmd` run with the shell at `at`.
+        let run = async |cmd: &str, at: &Path| {
+            n.set(n.get() + 1);
+            let id = format!("call_{}", n.get());
+            let hook = json!({"subtype": "hook_callback", "callback_id": PASTE_GUARD, "input": {"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": at, "tool_use_id": id}});
+            let h = ask.answer("h", &hook, None).await;
+            let decision = h["response"]["response"]["hookSpecificOutput"]["permissionDecision"].as_str().unwrap_or_default().to_string();
+            let can = json!({"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": cmd}, "tool_use_id": id});
+            let c = ask.answer("c", &can, None).await;
+            (decision, c["response"]["response"]["behavior"].as_str().unwrap_or_default().to_string())
+        };
+        let allowed = || (String::new(), "allow".to_string());
+        // Everyday lines, then git, at the session's directory: run.
+        for cmd in ["npm test", "git commit -m 'Refactor eval loop'", "git commit -m 'build: source maps'", "git grep source", "git status", "git commit -m 'Add eval harness'", "git status", "git log --oneline -5"] {
+            assert_eq!(run(cmd, &d).await, allowed(), "{cmd}");
+        }
+        // The shell left in `sub` by an earlier call: git asks there,
+        // however it is spelled, the hook forcing the question; what is not
+        // git is left to `can_use_tool`, judged as `cd sub && …`.
+        for cmd in ["git status", "git push origin HEAD:gruntas/x", "/usr/bin/git status", "g''it status", "env git log", "npm test && git status"] {
+            assert_eq!(run(cmd, &d.join("sub")).await, ("ask".to_string(), "deny".to_string()), "{cmd}");
+        }
+        assert_eq!(run("npm test", &d.join("sub")).await.0, "", "not git: the hook says nothing");
+        // Back at the session's directory, git runs again; spelled another
+        // way, it is the same directory.
+        assert_eq!(run("git status", &d).await, allowed());
+        assert_eq!(run("git status", &d.join("sub/..")).await, allowed());
+        // No place given: the line alone is judged, its own `cd` included.
+        let none = json!({"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "git status"}, "tool_use_id": "unseen"});
+        assert_eq!(ask.answer("c", &none, None).await["response"]["response"]["behavior"], "allow");
+        let cd = json!({"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "cd sub && git status"}});
+        assert_eq!(ask.answer("c", &cd, None).await["response"]["response"]["behavior"], "deny");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

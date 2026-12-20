@@ -311,17 +311,11 @@ fn path_ruled(p: &Policy, tool: &str, dir: &Path, t: &str) -> bool {
 /// exist, is held too: its paths are not followed to where they lead.
 pub(super) fn names_held(p: &Policy, cmd: &str) -> bool {
     let Some(units) = rules::writing_units(cmd, &p.cwd) else { return false };
-    let any_rule = path_rules(p);
+    let any_rule = p.loaded.rules.iter().any(|(k, r)| matches!(k, Kind::Deny | Kind::Ask) && matches!(r.tool.as_str(), "Read" | "Write" | "Edit" | "MultiEdit" | "NotebookEdit" | "NotebookRead" | "Grep" | "Glob" | "LS"));
     if any_rule && units.iter().any(|c| c.words.first().is_some_and(|w| matches!(rules::basename(w), "cd" | "pushd" | "popd"))) {
         return true;
     }
     units.iter().any(|c| named_paths(c).iter().any(|t| path_ruled(p, "Read", &p.cwd, t) || path_ruled(p, "Write", &p.cwd, t)))
-}
-
-/// Whether any Read or Edit deny or ask rule exists: one a path a line
-/// names could fall under.
-pub(super) fn path_rules(p: &Policy) -> bool {
-    p.loaded.rules.iter().any(|(k, r)| matches!(k, Kind::Deny | Kind::Ask) && matches!(r.tool.as_str(), "Read" | "Write" | "Edit" | "MultiEdit" | "NotebookEdit" | "NotebookRead" | "Grep" | "Glob" | "LS"))
 }
 
 /// Every path `c` may name: each word after the program, the value glued
