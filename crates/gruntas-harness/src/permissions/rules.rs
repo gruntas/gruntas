@@ -457,12 +457,29 @@ pub struct Simple {
     /// The text it is fed: a here-document's body, which is fixed, or a
     /// here-string's word, dynamic when the shell expands it.
     pub input: Vec<(String, bool)>,
-    /// It is joined to the command before it by `&&`: it runs only where
-    /// that one succeeded.
-    pub and: bool,
+    /// What joins it to the command before it.
+    pub joint: Joint,
+    /// A `!` before it negates its pipeline's status.
+    pub negated: bool,
     /// It is inside a `while` or `until` loop, so it may run again where
     /// the commands after it left the shell.
     pub looped: bool,
+}
+
+/// What joins a command to the one before it on its line.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Joint {
+    /// The first command of the line.
+    #[default]
+    Start,
+    /// `;` or a newline: it runs whatever the one before did.
+    Seq,
+    /// `&&`: it runs only where the list before it succeeded.
+    And,
+    /// `||`: it runs only where the list before it failed.
+    Or,
+    /// `|`: it runs beside the one before, each in a subshell of its own.
+    Pipe,
 }
 
 /// A command line, as gruntas judges it: by the grammar (`grammar`).
@@ -719,7 +736,7 @@ const RESERVED: &[&str] = &["for", "case", "esac", "in", "select", "function", "
 /// assumes non-interactive bash, with no aliases.
 fn grammar(cmd: &str) -> (Vec<Simple>, bool) {
     let chars: Vec<char> = cmd.chars().collect();
-    let mut g = Grammar { chars: &chars, i: 0, units: Vec::new(), cur: Simple::default(), first: true, redirected: false, here: None, and: false, loops: 0 };
+    let mut g = Grammar { chars: &chars, i: 0, units: Vec::new(), cur: Simple::default(), first: true, redirected: false, here: None, joint: Joint::Start, negated: false, loops: 0 };
     let whole = g.line().is_some();
     let Grammar { mut units, cur, .. } = g;
     if !whole && !cur.words.is_empty() {
@@ -740,8 +757,10 @@ struct Grammar<'a> {
     redirected: bool,
     /// The delimiter of the here-document opened on this line.
     here: Option<String>,
-    /// The command being read follows `&&`.
-    and: bool,
+    /// What joins the command being read to the one before.
+    joint: Joint,
+    /// A `!` keyword came before the command being read.
+    negated: bool,
     /// How many `while` or `until` loops it is inside.
     loops: usize,
 }
@@ -784,7 +803,7 @@ impl Grammar<'_> {
                 '\\' if self.at(1) == Some('\n') && self.i > 0 && matches!(self.chars[self.i - 1], ' ' | '\t') => self.i += 2,
                 '\n' => {
                     self.i += 1;
-                    self.join(false)?;
+                    self.join(Joint::Seq)?;
                     if let Some(delim) = self.here.take() {
                         let body = self.body(&delim)?;
                         self.units.last_mut()?.input.push((body, false));
@@ -792,15 +811,16 @@ impl Grammar<'_> {
                 }
                 ';' if self.at(1) != Some(';') => {
                     self.i += 1;
-                    self.join(false)?;
+                    self.join(Joint::Seq)?;
                 }
                 '&' if self.at(1) == Some('&') => {
                     self.i += 2;
-                    self.join(true)?;
+                    self.join(Joint::And)?;
                 }
                 '|' if self.at(1) != Some('&') => {
-                    self.i += if self.at(1) == Some('|') { 2 } else { 1 };
-                    self.join(false)?;
+                    let or = self.at(1) == Some('|');
+                    self.i += if or { 2 } else { 1 };
+                    self.join(if or { Joint::Or } else { Joint::Pipe })?;
                 }
                 '<' | '>' => self.redirection(None)?,
                 _ => {
@@ -827,6 +847,7 @@ impl Grammar<'_> {
                 match w.text.as_str() {
                     "while" | "until" => self.loops += 1,
                     "done" => self.loops = self.loops.saturating_sub(1),
+                    "!" => self.negated = true,
                     _ => {}
                 }
                 return Some(());
@@ -844,14 +865,14 @@ impl Grammar<'_> {
         Some(())
     }
 
-    /// Ends the command being read at an operator, `&&` (`and`) or
-    /// another: the next command follows it. One with no words (a keyword's
-    /// place, a line ending after `&&`) leaves the joint as it was.
-    fn join(&mut self, and: bool) -> Option<()> {
+    /// Ends the command being read at an operator, `joint`: the next
+    /// command follows it so. One with no words (a keyword's place, a line
+    /// ending after `&&`) leaves the joint as it was.
+    fn join(&mut self, joint: Joint) -> Option<()> {
         let had = !self.cur.words.is_empty();
         self.end()?;
         if had {
-            self.and = and;
+            self.joint = joint;
         }
         Some(())
     }
@@ -865,7 +886,8 @@ impl Grammar<'_> {
             return (!redirected).then_some(());
         }
         c.writes = !c.writes_to.is_empty();
-        c.and = self.and;
+        c.joint = self.joint;
+        c.negated = std::mem::take(&mut self.negated);
         c.looped = self.loops > 0;
         self.units.push(c);
         Some(())

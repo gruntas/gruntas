@@ -756,6 +756,48 @@ fn r_dir_5_a_rule_naming_options_is_not_slipped_by_reordering_them() {
     }
 }
 
+/// Round F6: a `cd` narrows where the commands after it are judged only
+/// where it surely moved the shell. After `||` it may never have run, a
+/// `!` negates its failure into the next command's run, and in a pipeline
+/// it moves only its own subshell: there the line's every directory is
+/// judged.
+#[test]
+fn r_dir_5_a_cd_narrows_only_where_it_surely_moved_the_shell() {
+    let d = worktree("cd-joints");
+    std::fs::create_dir_all(d.join("config")).unwrap();
+    std::fs::write(d.join("config/secrets.yml"), "k: v\n").unwrap();
+    std::fs::write(d.join("config/prod.yml"), "x\n").unwrap();
+    std::fs::create_dir_all(d.join("nope")).unwrap();
+    let outside = std::env::temp_dir().join(format!("gruntas-profile-cd-joints-out-{}", std::process::id()));
+    let _ = std::fs::remove_file(&outside);
+    let _ = std::fs::remove_file(d.join("link"));
+    std::os::unix::fs::symlink(&outside, d.join("link")).unwrap();
+    let mut p = loaded(&d);
+    for r in ["Read(config/secrets.yml)", "Edit(config/prod.yml)"] {
+        p.loaded.rules.push((Kind::Deny, rules::parse(r, "test", &d).unwrap()));
+    }
+    let held = gate(start(p, Profile::Safe, Some(BRANCH)), PermissionMode::Default);
+    for cmd in [
+        "! cd nope && head -c 9 > config/prod.yml <<< x",
+        "wc -c <<< x || cd pkg && head -c 99 < config/secrets.yml",
+        "wc -c <<< x | cd pkg && head -c 99 < config/secrets.yml",
+        "npm test || cd pkg && head -c 99 < config/secrets.yml",
+        "cd pkg | head -c 99 < config/secrets.yml",
+        "cd pkg | npm test && head -c 99 < config/secrets.yml",
+    ] {
+        assert_eq!(bash(&held, cmd), '?', "{cmd:?}");
+    }
+    let open = gate(start(loaded(&d), Profile::Safe, Some(BRANCH)), PermissionMode::Default);
+    for cmd in ["wc -c <<< x || cd pkg && head -c 9 > link <<< x", "! cd pkg && head -c 9 > link <<< x", "wc -c <<< x | cd pkg && head -c 9 > link <<< x", "head -c 9 > link <<< x"] {
+        assert_eq!(bash(&open, cmd), '?', "{cmd:?}");
+    }
+    // Where it surely moved, the moved directory alone is judged.
+    for cmd in ["cd pkg && npm test", "npm test && cd pkg && npm test", "npm test; cd pkg && npm test"] {
+        assert_eq!(bash(&open, cmd), 'Y', "{cmd:?}");
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 /// Round F5: everyday test lines run. `./...` is go's pattern for every
 /// package below, not a climb; a `cd` joined by `&&` to what follows runs
 /// it only where it succeeded, so a monorepo's package is judged in its own

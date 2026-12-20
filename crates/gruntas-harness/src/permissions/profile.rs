@@ -311,11 +311,15 @@ fn bash_allows(p: &Policy, units: &[Simple], branch: Option<&str>) -> bool {
     let any_rule = path_rules(p);
     let names_ruled = |c: &Simple, dir: &Path| spells_held(p, c, dir) || (any_rule && !manifest_command(c, dir) && !filter(c) && reaches_unspelled(c, dir));
     // Where the next command may run; and where it runs when every joint
-    // since the last `cd` was `&&`.
+    // since the last `cd` was `&&` and that `cd` surely moved the shell
+    // once it succeeded: it began its line, or followed `;` or `&&`, no `!`
+    // negated it, and no `|` put it in a subshell. `a || cd x && b` runs
+    // `b` where the shell was whenever `a` succeeds, `! cd x && b` whenever
+    // the `cd` failed, and `a | cd x && b` never moved at all.
     let mut dirs = vec![p.cwd.clone()];
     let mut chained: Option<Vec<PathBuf>> = None;
-    for c in units {
-        if !c.and {
+    for (k, c) in units.iter().enumerate() {
+        if c.joint != rules::Joint::And {
             chained = None;
         }
         let here = chained.clone().unwrap_or_else(|| dirs.clone());
@@ -329,7 +333,9 @@ fn bash_allows(p: &Policy, units: &[Simple], branch: Option<&str>) -> bool {
                     dirs.push(m.clone());
                 }
             }
-            chained = Some(moved);
+            let piped = units.get(k + 1).is_some_and(|n| n.joint == rules::Joint::Pipe);
+            let sure = matches!(c.joint, rules::Joint::Start | rules::Joint::Seq | rules::Joint::And) && !c.negated && !piped;
+            chained = sure.then_some(moved);
             continue;
         }
         if rule_reordered(p, c) {
