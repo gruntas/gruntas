@@ -745,9 +745,9 @@ fn r_dir_5_a_rule_naming_options_is_not_slipped_by_reordering_them() {
         ("git push -q origin <own>", '?'),
         ("git push --quiet origin <own>", '?'),
         ("git --no-pager push origin <own>", '?'),
-        // A rule's options are not looked for: its subcommand asks.
-        ("git reset --soft HEAD~1", '?'),
-        ("git commit -m x", '?'),
+        // An option no rule option could be spelled as: run.
+        ("git reset --soft HEAD~1", 'Y'),
+        ("git commit -m x", 'Y'),
         // What no rule names still runs.
         ("git status", 'Y'),
         ("git add src/a.rs", 'Y'),
@@ -776,8 +776,57 @@ fn r_dir_5_a_rule_naming_options_is_not_slipped_by_reordering_them() {
         ("git checkout -qf main", '?'),
         ("git status", 'Y'),
         ("git push origin <own>", 'Y'),
+        ("git commit -m x", 'Y'),
+        ("git add src/a.rs", 'Y'),
     ] {
         assert_eq!(bash(&g, &own(cmd)), want, "{cmd}");
+    }
+    // Round F7: D4's own push and commit run under the common deny rules.
+    let mut p = loaded(&d);
+    for r in ["Bash(git push --force:*)", "Bash(git push -f:*)", "Bash(git commit --amend:*)", "Bash(npm run deploy*)", "Bash(git reset --hard:*)"] {
+        p.loaded.rules.push((Kind::Deny, rules::parse(r, "test", &d).unwrap()));
+    }
+    let g = gate(start(p, Profile::Safe, Some(BRANCH)), PermissionMode::Default);
+    for (cmd, want) in [
+        ("git push origin <own>", 'Y'),
+        ("git push -q origin <own>", 'Y'),
+        // A long option could be what a short rule option spells: ask.
+        ("git push --dry-run origin <own>", '?'),
+        ("git commit -m x", 'Y'),
+        ("npm run build", 'Y'),
+        ("git reset --soft HEAD~1", 'Y'),
+        ("git push --force origin <own>", 'N'),
+        ("git push origin <own> --force", '?'),
+        ("git push origin <own> --forc", '?'),
+        ("git commit -m x --amend", '?'),
+        ("git commit -am x", '?'),
+        ("git reset HEAD~1 --hard", '?'),
+        ("npm run deploy-prod", 'N'),
+        ("npm run-script deploy", 'N'),
+    ] {
+        assert_eq!(bash(&g, &own(cmd)), want, "{cmd}");
+    }
+}
+
+/// Round F7: a rule naming a package manager's script meets every spelling
+/// of it, on both sides (`npm run test`, `npm run-script test`, `npm test`,
+/// `npm t`; `pnpm run build`, `pnpm build`).
+#[test]
+fn r_dir_5_a_rule_on_a_script_meets_every_spelling_of_it() {
+    let d = worktree("scripts");
+    let mut p = loaded(&d);
+    for (k, r) in [(Kind::Deny, "Bash(npm run test:*)"), (Kind::Ask, "Bash(pnpm run build:*)"), (Kind::Deny, "Bash(yarn run test:*)")] {
+        p.loaded.rules.push((k, rules::parse(r, "test", &d).unwrap()));
+    }
+    let g = gate(start(p, Profile::Safe, Some(BRANCH)), PermissionMode::Default);
+    for (cmd, want) in [("npm test", 'N'), ("npm t", 'N'), ("npm run-script test", 'N'), ("npm run test", 'N'), ("pnpm build", '?'), ("pnpm run build", '?'), ("yarn test", 'N'), ("npm run build", 'Y'), ("pnpm test", 'Y')] {
+        assert_eq!(bash(&g, cmd), want, "{cmd}");
+    }
+    let mut p = loaded(&d);
+    p.loaded.rules.push((Kind::Ask, rules::parse("Bash(npm test:*)", "test", &d).unwrap()));
+    let g = gate(start(p, Profile::Safe, Some(BRANCH)), PermissionMode::Default);
+    for (cmd, want) in [("npm t", '?'), ("npm run test", '?'), ("npm run build", 'Y')] {
+        assert_eq!(bash(&g, cmd), want, "{cmd}");
     }
 }
 

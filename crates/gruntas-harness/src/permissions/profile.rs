@@ -369,17 +369,20 @@ fn bash_allows(p: &Policy, units: &[Simple], branch: Option<&str>) -> bool {
     true
 }
 
-/// Whether a Bash deny or ask rule names `c`'s program and every other
-/// word of it but its options appears in some form of `c` (`rules::forms`),
-/// in any order. The rule matches by prefix, so moving an option past it
+/// Whether a Bash deny or ask rule may mean `c` though it does not match
+/// it as written: the rule matches by prefix, so moving an option past it
 /// (`git reset HEAD~1 --hard` against `Bash(git reset --hard:*)`, `git push
-/// -q origin …` against `Bash(git push origin:*)`) would slip it; and an
-/// option has spellings no list holds (`-n` for `--no-verify`, `--all` for
-/// `-A`, a bundle, an abbreviation), so a rule's options are not looked for
-/// at all: wherever its program and other words are there, the line is not
-/// the profile's to run, and is asked about. Only who wrote such a rule
-/// pays for it (`Bash(git commit -n:*)` asks about every `git commit`). The
-/// rule still denies only what it matches exactly.
+/// -q origin …` against `Bash(git push origin:*)`) or spelling an option
+/// another way (`-n` for `--no-verify`, `--all` for `-A`, a bundle, an
+/// abbreviation) would slip it. Such a line is not the profile's to run:
+/// it is asked about. The rule still denies only what it matches exactly.
+///
+/// Both sides are read as `rules::canonical_form` has them (`npm run test`
+/// is `npm test`). A rule means a form of `c` when its program is the
+/// form's, each of its other words is one of the form's words (a word with
+/// `*` as a pattern), and each of its options may be respelled by one of
+/// the form's options (`respells`): `git push origin <own>`, with no option
+/// at all, never means `Bash(git push --force:*)`.
 fn rule_reordered(p: &Policy, c: &Simple) -> bool {
     let wanted: Vec<Vec<String>> = p
         .loaded
@@ -389,14 +392,47 @@ fn rule_reordered(p: &Policy, c: &Simple) -> bool {
         .filter_map(|(_, r)| r.spec.as_deref())
         .map(|spec| {
             let spec = spec.trim();
-            rules::rule_words(spec.strip_suffix(":*").unwrap_or(spec)).into_iter().filter(|w| !w.contains('*') && (!w.starts_with('-') || w == "-")).collect::<Vec<String>>()
+            rules::canonical_form(&rules::rule_words(spec.strip_suffix(":*").unwrap_or(spec))).into_iter().filter(|w| w != "*").collect::<Vec<String>>()
         })
         .filter(|w| !w.is_empty())
         .collect();
+    let option = |w: &str| w.len() > 1 && w.starts_with('-');
     rules::forms(c).iter().any(|f| {
+        let f = rules::canonical_form(f);
         let Some((prog, args)) = f.split_first() else { return false };
-        wanted.iter().any(|w| rules::basename(&w[0]) == rules::basename(prog) && w[1..].iter().all(|x| args.contains(x)))
+        wanted.iter().any(|w| {
+            rules::basename(&w[0]) == rules::basename(prog)
+                && w[1..].iter().all(|x| match (option(x), x.contains('*')) {
+                    (true, _) => args.iter().any(|a| option(a) && respells(a, x)),
+                    (false, true) => args.iter().any(|a| rules::wildcard(x, a)),
+                    (false, false) => args.contains(x),
+                })
+        })
     })
+}
+
+/// Whether option word `line` may be a spelling of a rule's option `rule`:
+/// the same word, or with a value glued on; a long option on the line and a
+/// short one in the rule (an alias no list holds: `--all` for `-A`); a long
+/// one abbreviating the rule's; a short bundle holding the rule's letter,
+/// or, for a long rule option, its first letter after `--` or `--no-`
+/// (`-nm` for `--no-verify`), case aside.
+fn respells(line: &str, rule: &str) -> bool {
+    let name = |w: &str| w.split('=').next().unwrap_or(w).to_string();
+    match (line.strip_prefix("--"), rule.strip_prefix("--")) {
+        (Some(l), Some(r)) => {
+            let l = name(l);
+            l.len() >= 2 && r.starts_with(&l)
+        }
+        (Some(_), None) => true,
+        (None, long) => {
+            let letters = line[1..].to_ascii_lowercase();
+            match long {
+                Some(r) => [r, r.strip_prefix("no-").unwrap_or(r)].iter().filter_map(|r| r.chars().next()).any(|f| letters.contains(f.to_ascii_lowercase())),
+                None => rule[1..].chars().next().is_some_and(|f| line[1..].contains(f)),
+            }
+        }
+    }
 }
 
 /// Whether a Read (`tool` "Read") or Edit ("Write") deny or ask rule holds

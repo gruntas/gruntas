@@ -1993,6 +1993,40 @@ fn options(rest: &[String], s: &Safe) -> Option<Vec<String>> {
     Some(positional)
 }
 
+/// A command's words as a package manager's script runner reads them, so
+/// a rule written one way meets a line written another: `npm run test`,
+/// `npm run-script test` and `npm t` are `npm test`, as are `pnpm run
+/// build` and `pnpm build`. Any other command is itself.
+pub(crate) fn canonical_form(words: &[String]) -> Vec<String> {
+    let Some((prog, args)) = words.split_first() else { return Vec::new() };
+    if !matches!(basename(prog), "npm" | "pnpm" | "yarn" | "bun") {
+        return words.to_vec();
+    }
+    let mut out = vec![prog.clone()];
+    match args.split_first() {
+        Some((run, rest)) if matches!(run.as_str(), "run" | "run-script" | "rum" | "urn") => out.extend(rest.iter().cloned()),
+        Some((t, rest)) if matches!(t.as_str(), "t" | "tst") => {
+            out.push("test".into());
+            out.extend(rest.iter().cloned());
+        }
+        _ => out.extend(args.iter().cloned()),
+    }
+    out
+}
+
+/// A Bash rule's specifier as `canonical_form` reads its command, when that
+/// differs from it.
+fn canonical_spec(spec: &str) -> Option<String> {
+    let spec = spec.trim();
+    let (body, suffix) = match spec.strip_suffix(":*") {
+        Some(b) => (b, ":*"),
+        None => (spec, ""),
+    };
+    let words: Vec<String> = if body.contains('*') { body.split_whitespace().map(String::from).collect() } else { rule_words(body) };
+    let canon = canonical_form(&words);
+    (canon != words && !canon.is_empty()).then(|| format!("{}{suffix}", canon.join(" ")))
+}
+
 /// A Bash rule against a command line: every simple command with words
 /// (`all`, for allow and ask) or any one of them in any of its forms (deny).
 fn bash_matches(spec: Option<&str>, cmd: &str, all: bool, cwd: &Path) -> bool {
@@ -2002,7 +2036,10 @@ fn bash_matches(spec: Option<&str>, cmd: &str, all: bool, cwd: &Path) -> bool {
     if spec.is_none() {
         return true;
     }
-    split(cmd).commands.iter().any(|c| forms(c).iter().any(|f| spec_matches(spec, f)))
+    // A deny or ask rule meets every spelling of a script the package
+    // manager runs (`canonical_form`), on both sides.
+    let canon = spec.and_then(canonical_spec);
+    split(cmd).commands.iter().any(|c| forms(c).iter().any(|f| spec_matches(spec, f) || spec_matches(Some(canon.as_deref().unwrap_or(spec.unwrap_or_default())), &canonical_form(f))))
 }
 
 /// Whether every simple command of a line is covered by one of `rules`,
