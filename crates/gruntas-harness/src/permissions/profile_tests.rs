@@ -496,7 +496,7 @@ fn r_dir_5_a_path_a_read_or_edit_rule_holds_keeps_the_profile_from_covering_a_li
     ] {
         assert_eq!(bash(&held, cmd), '?', "{cmd:?}");
     }
-    for cmd in ["git status", "npm test", "git add src/a.rs"] {
+    for cmd in ["git status", "npm test"] {
         assert_eq!(bash(&held, cmd), 'Y', "{cmd:?}");
     }
     // Round F2: what a line reaches without spelling it. The reviews'
@@ -583,16 +583,36 @@ fn r_dir_5_a_path_a_read_or_edit_rule_holds_keeps_the_profile_from_covering_a_li
     ] {
         assert_eq!(bash(&held, cmd), '?', "{cmd:?}");
     }
-    for cmd in ["git log -1 --format=%B", "git status -s", "git branch -vv", "git rev-parse HEAD", "git -C src status", "git diff --stat", "git stash list", "git log --oneline --graph -n 5", "git --no-pager log --oneline -3", "git -C config status"] {
+    // Round F4: git is covered only from a hard allowlist, nothing of git's
+    // option grammar modelled — an option that swallows the next word, a
+    // revision holding a colon, a pathspec, a global option: all asked.
+    let mut probes: Vec<String> = [
+        "git log --pretty -p", "git reflog --pretty -p", "git log --pretty -U3", "git log --pretty --binary", "git log --format -p",
+        "git show 'HEAD^{/fix: rotate}'", "git show HEAD^{/a:b}", "git show :/rotate", "git show HEAD", "git show", "git show HEAD:src/a.rs",
+        "git log HEAD^{/a:b}", "git log :/rotate", "git log HEAD -- src", "git log src", "git log main HEAD", "git log -1 --format=%B",
+        "git branch -vv", "git branch topic", "git status -v", "git status src", "git status --ignored", "git rev-parse HEAD:.env", "git rev-parse src",
+        "git -C src status", "git --no-pager log --oneline -3", "git diff --stat", "git stash list", "git add src/a.rs", "git commit -m x",
+        "git diff -- src/a.rs", "git grep KEY -- src/a.rs", "git checkout HEAD -- src/a.rs", "git restore src/a.rs", "git fetch origin",
+    ].into_iter().map(String::from).collect();
+    // Each option of git log, show and reflog that takes a value, before `-p`.
+    for opt in ["--pretty", "--format", "--date", "--since", "--until", "--author", "--grep", "-n", "--max-count", "--skip", "--decorate", "--abbrev", "-S", "-G"] {
+        for sub in ["log", "show", "reflog"] {
+            probes.push(format!("git {sub} {opt} -p"));
+        }
+    }
+    for cmd in &probes {
+        assert_eq!(bash(&held, cmd), '?', "{cmd:?}");
+    }
+    for cmd in ["git status", "git status -s", "git status --short -b", "git status --porcelain", "git branch", "git rev-parse HEAD", "git rev-parse --abbrev-ref HEAD", "git rev-parse --show-toplevel", "git log", "git log --oneline -5", "git log --oneline --graph -n 5", "git log --oneline origin/main", "git log --decorate HEAD~3", "git log --oneline main..HEAD"] {
         assert_eq!(bash(&held, cmd), 'Y', "{cmd:?}");
     }
     // What spells every file it reaches, none held, is still covered.
-    for cmd in ["git status", "npm test", "git add src/a.rs", "git commit -m \"Fix it\"", "git log --oneline -5", "git diff -- src/a.rs", "git show HEAD:src/a.rs", "git grep KEY -- src/a.rs", "git checkout HEAD -- src/a.rs", "git restore src/a.rs", &format!("git push origin {BRANCH}"), "git fetch origin"] {
+    for cmd in ["git status", "npm test", "git log --oneline -5"] {
         assert_eq!(bash(&held, cmd), 'Y', "{cmd:?}");
     }
     // With no Read or Edit rule, those lines are as they were.
     let open = gate(start(loaded(&d), Profile::Safe, Some(BRANCH)), PermissionMode::Default);
-    for cmd in ["git add -A", "git commit -am x", "git show HEAD", "git diff --cached", "git log -p"] {
+    for cmd in ["git add -A", "git commit -am x", "git show HEAD", "git diff --cached", "git log -p", "git add src/a.rs", "git commit -m x", "git diff -- src/a.rs", "git show HEAD:src/a.rs", "git log --pretty -p", "git fetch origin", &format!("git push origin {BRANCH}"), "git branch -vv", "git stash list"] {
         assert_eq!(bash(&open, cmd), 'Y', "{cmd:?}");
     }
 }

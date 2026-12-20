@@ -893,7 +893,7 @@ fn r_perm_1_an_allow_rule_does_not_cover_a_path_a_read_or_edit_rule_holds() {
     for cmd in ["git add -f .env", "git commit --allow-empty -F .env", "npm test < .env", "git rm config/prod.yml", "cd src && npm test"] {
         assert_eq!(letter(&gate(&p, PermissionMode::Default).verdict(&bash(cmd))), '?', "{cmd:?}");
     }
-    for cmd in ["git status", "npm test", "git add src/a.rs"] {
+    for cmd in ["git status", "npm test"] {
         assert_eq!(letter(&gate(&p, PermissionMode::Default).verdict(&bash(cmd))), 'Y', "{cmd:?}");
     }
     // Round F2: nor a line that reaches what it does not spell.
@@ -901,7 +901,11 @@ fn r_perm_1_an_allow_rule_does_not_cover_a_path_a_read_or_edit_rule_holds() {
     for cmd in ["git add -f . && git diff --cached", "git add -A", "git commit -am x", "git show HEAD:.env", "git show :.env", "git cat-file -p HEAD:.env", "git -C config rm prod.yml", "git grep --untracked --no-exclude-standard -e KEY", "git checkout HEAD~3 -- config", "git reset --hard HEAD~3", "git stash", "git log -p", "git -C config add -f prod.yml", "git commit --allow-empty -qF.env", "git show :1:.env", "git log -U3", "git log --patch-with-stat", "git log -L1,1:.env", "git bisect start HEAD HEAD~5"] {
         assert_eq!(letter(&gate(&p, PermissionMode::Default).verdict(&bash(cmd))), '?', "{cmd:?}");
     }
-    for cmd in ["git log --oneline -5", "git diff -- src/a.rs", "git commit -m x"] {
+    // Round F4: only the hard allowlist is covered.
+    for cmd in ["git add src/a.rs", "git diff -- src/a.rs", "git commit -m x", "git log --pretty -p", "git show HEAD^{/a:b}", "git show :/rotate", "git show HEAD"] {
+        assert_eq!(letter(&gate(&p, PermissionMode::Default).verdict(&bash(cmd))), '?', "{cmd:?}");
+    }
+    for cmd in ["git log --oneline -5", "git status -s", "git branch", "git rev-parse HEAD"] {
         assert_eq!(letter(&gate(&p, PermissionMode::Default).verdict(&bash(cmd))), 'Y', "{cmd:?}");
     }
     let _ = std::fs::remove_dir_all(&d);
