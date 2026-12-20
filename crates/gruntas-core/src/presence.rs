@@ -133,8 +133,9 @@ pub struct Announcement {
     pub teammates: Option<Teammates>,
     /// Its auto-upgrade state, the release it has staged and when its
     /// restart onto it is due (auto-upgrade R-AUP-17). None from a host
-    /// older than auto-upgrade, which a reader shows as nothing, never as
-    /// off; one this device cannot read reads as none.
+    /// older than auto-upgrade, which a reader shows as older than
+    /// auto-upgrade with what to run on it (AU12), never as off; one this
+    /// device cannot read reads as none, and is shown as nothing.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
     pub auto_upgrade: Option<AutoUpgrade>,
     /// It is about to sleep (FL10): its last word before the OS suspends
