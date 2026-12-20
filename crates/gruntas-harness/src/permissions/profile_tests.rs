@@ -745,12 +745,37 @@ fn r_dir_5_a_rule_naming_options_is_not_slipped_by_reordering_them() {
         ("git push -q origin <own>", '?'),
         ("git push --quiet origin <own>", '?'),
         ("git --no-pager push origin <own>", '?'),
+        // A rule's options are not looked for: its subcommand asks.
+        ("git reset --soft HEAD~1", '?'),
+        ("git commit -m x", '?'),
         // What no rule names still runs.
-        ("git reset --soft HEAD~1", 'Y'),
-        ("git commit -m x", 'Y'),
-        ("git commit -am x", 'Y'),
         ("git status", 'Y'),
+        ("git add src/a.rs", 'Y'),
         ("npm test", 'Y'),
+    ] {
+        assert_eq!(bash(&g, &own(cmd)), want, "{cmd}");
+    }
+    // Round F6: a rule written with a short option is not slipped by the
+    // long form or a bundle either.
+    let mut p = loaded(&d);
+    for (k, r) in [(Kind::Deny, "Bash(git commit -n:*)"), (Kind::Deny, "Bash(git add -A:*)"), (Kind::Ask, "Bash(git checkout -f:*)")] {
+        p.loaded.rules.push((k, rules::parse(r, "test", &d).unwrap()));
+    }
+    let g = gate(start(p, Profile::Safe, Some(BRANCH)), PermissionMode::Default);
+    for (cmd, want) in [
+        ("git commit -n -m x", 'N'),
+        ("git add -A", 'N'),
+        ("git checkout -f main", '?'),
+        ("git commit -nm x", '?'),
+        ("git commit -qn -m x", '?'),
+        ("git commit --no-verify -m x", '?'),
+        ("git add --all", '?'),
+        ("git add -vA", '?'),
+        ("git add -Av", '?'),
+        ("git checkout --force main", '?'),
+        ("git checkout -qf main", '?'),
+        ("git status", 'Y'),
+        ("git push origin <own>", 'Y'),
     ] {
         assert_eq!(bash(&g, &own(cmd)), want, "{cmd}");
     }

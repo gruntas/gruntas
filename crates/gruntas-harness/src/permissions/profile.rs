@@ -356,15 +356,16 @@ fn bash_allows(p: &Policy, units: &[Simple], branch: Option<&str>) -> bool {
 }
 
 /// Whether a Bash deny or ask rule names `c`'s program and every other
-/// word of it appears in some form of `c` (`rules::forms`), in any order:
-/// the rule matches by prefix, so moving an option past it (`git reset
-/// HEAD~1 --hard` against `Bash(git reset --hard:*)`, `git push -q origin
-/// …` against `Bash(git push origin:*)`) would slip it. Such a line is not
-/// the profile's to run: it is asked about. A long option counts as there
-/// when it is spelled, glued to a value, abbreviated (`--no-ver`), or when a
-/// short option word holds its first letter (`-nm` for `--no-verify`, `-f`
-/// for `--force`), git's own spelling for most of them. The rule still
-/// denies only what it matches exactly.
+/// word of it but its options appears in some form of `c` (`rules::forms`),
+/// in any order. The rule matches by prefix, so moving an option past it
+/// (`git reset HEAD~1 --hard` against `Bash(git reset --hard:*)`, `git push
+/// -q origin …` against `Bash(git push origin:*)`) would slip it; and an
+/// option has spellings no list holds (`-n` for `--no-verify`, `--all` for
+/// `-A`, a bundle, an abbreviation), so a rule's options are not looked for
+/// at all: wherever its program and other words are there, the line is not
+/// the profile's to run, and is asked about. Only who wrote such a rule
+/// pays for it (`Bash(git commit -n:*)` asks about every `git commit`). The
+/// rule still denies only what it matches exactly.
 fn rule_reordered(p: &Policy, c: &Simple) -> bool {
     let wanted: Vec<Vec<String>> = p
         .loaded
@@ -374,28 +375,13 @@ fn rule_reordered(p: &Policy, c: &Simple) -> bool {
         .filter_map(|(_, r)| r.spec.as_deref())
         .map(|spec| {
             let spec = spec.trim();
-            rules::rule_words(spec.strip_suffix(":*").unwrap_or(spec)).into_iter().filter(|w| !w.contains('*')).collect::<Vec<String>>()
+            rules::rule_words(spec.strip_suffix(":*").unwrap_or(spec)).into_iter().filter(|w| !w.contains('*') && (!w.starts_with('-') || w == "-")).collect::<Vec<String>>()
         })
         .filter(|w| !w.is_empty())
         .collect();
-    if wanted.is_empty() {
-        return false;
-    }
-    let present = |word: &str, line: &[String]| {
-        line.iter().any(|w| {
-            w == word
-                || match word.strip_prefix("--") {
-                    Some(long) if !long.is_empty() => {
-                        w.strip_prefix("--").map(|l| l.split('=').next().unwrap_or(l)).is_some_and(|name| name.len() >= 2 && long.starts_with(name))
-                            || (w.len() > 1 && w.starts_with('-') && !w.starts_with("--") && long.chars().next().is_some_and(|f| w[1..].contains(f)))
-                    }
-                    _ => false,
-                }
-        })
-    };
     rules::forms(c).iter().any(|f| {
         let Some((prog, args)) = f.split_first() else { return false };
-        wanted.iter().any(|w| rules::basename(&w[0]) == rules::basename(prog) && w[1..].iter().all(|x| present(x, args)))
+        wanted.iter().any(|w| rules::basename(&w[0]) == rules::basename(prog) && w[1..].iter().all(|x| args.contains(x)))
     })
 }
 
