@@ -834,19 +834,6 @@ fn safe_git(c: &Simple, cwd: &Path, branch: Option<&str>, leads_inside: &dyn Fn(
         }
     }
     match sub {
-        // `uncoverable` lets only reads of the config through; `CONFIG_READ`
-        // never another file's. The person's own config (global, system)
-        // is outside the worktree: one named key of it is read, never a
-        // listing, and only of a section that holds no credential (not
-        // `credential.*`, `http.*`, `url.*`, a remote's URL); a listing only
-        // of this repository's (`--local`, `--worktree`).
-        "config" => {
-            let scoped = rest.iter().any(|a| matches!(a.as_str(), "--local" | "--worktree"));
-            let listing = short('l') || rest.iter().any(|a| ["--list", "--get-regexp", "--get-urlmatch", "--regexp", "--url"].iter().any(|o| a == o || a.starts_with(&format!("{o}="))));
-            let plain_key = |k: &str| k.split_once('.').is_some_and(|(section, _)| PLAIN_SECTIONS.contains(&section.to_ascii_lowercase().as_str()));
-            let one_key = !listing && matches!(positional.as_slice(), [k] | ["get", k] if k.contains('.') && (scoped || plain_key(k)));
-            after.is_empty() && (scoped || one_key)
-        }
         // The stash is shared by every worktree of the repository: nothing
         // that drops an entry (`drop`, `pop`, `clear`, `branch`); `push`
         // stores the session's own. `-p` only as `show -p`: elsewhere it is
@@ -1054,7 +1041,6 @@ fn safe_list(sub: &str) -> Option<&'static rules::Safe> {
         "checkout" => &CHECKOUT,
         "cherry-pick" => &CHERRY_PICK,
         "commit" => &COMMIT,
-        "config" => &CONFIG_READ,
         "describe" => &DESCRIBE,
         "diff" | "log" | "show" | "shortlog" | "rev-list" | "reflog" => &VIEW,
         "fetch" => rules::FETCH,
@@ -1081,9 +1067,6 @@ fn safe_list(sub: &str) -> Option<&'static rules::Safe> {
     })
 }
 
-/// The config sections of the person's own git config a started session
-/// reads one key of unasked: none of them holds a credential.
-const PLAIN_SECTIONS: &[&str] = &["user", "init", "core", "pull", "push", "merge", "rebase", "diff", "color", "branch", "fetch", "status", "log", "commit", "tag"];
 
 const fn safe(flags: &'static str, valued: &'static str, long: &'static [&'static str], long_valued: &'static [&'static str], long_optional: &'static [&'static str]) -> rules::Safe {
     rules::Safe { flags, valued, long, long_valued, long_optional }
@@ -1099,7 +1082,6 @@ const COMMIT: rules::Safe = safe("aqvns", "mFC", &["--all", "--quiet", "--verbos
 /// What `uncoverable` reads of git's config, less another file's or the
 /// person's own (`-f`, `--file`, `--blob`, `--global`, `--system`,
 /// `--includes`).
-const CONFIG_READ: rules::Safe = safe("lz", "", &["--local", "--worktree", "--show-origin", "--show-scope", "--name-only", "--null", "--no-includes", "--bool", "--int", "--bool-or-int", "--path", "--expiry-date", "--list", "--get", "--get-all", "--get-regexp", "--get-urlmatch", "--get-color", "--get-colorbool", "--all", "--fixed-value"], &["--type", "--default", "--regexp", "--value", "--url"], &[]);
 const DESCRIBE: rules::Safe = safe("", "", &["--tags", "--all", "--long", "--always", "--contains", "--first-parent", "--exact-match"], &["--match", "--exclude", "--candidates"], &["--dirty", "--broken", "--abbrev"]);
 /// `diff`, `log`, `show`, `shortlog`, `rev-list` and `reflog show`: what
 /// they show, never `--output`, `--no-index`, `--ext-diff`, `--textconv`

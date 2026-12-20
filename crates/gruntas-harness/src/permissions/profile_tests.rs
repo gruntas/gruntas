@@ -156,7 +156,7 @@ fn r_dir_5_the_safe_profile_runs_the_worktrees_git_tests_and_builds_and_asks_the
         ("git stash", 'Y'),
         ("git fetch origin", 'Y'),
         ("git rebase origin/main", 'Y'),
-        ("git config --get user.name", 'Y'),
+        ("git config --get user.name", '?'),
         ("git remote -v", 'Y'),
         ("git push origin <own>", 'Y'),
         ("git push origin HEAD:<own>", 'Y'),
@@ -334,20 +334,24 @@ fn r_dir_5_the_safe_profile_runs_the_worktrees_git_tests_and_builds_and_asks_the
         ("git fetch -- 'ext::sh x.sh'", '?'),
         ("git fetch -- origin", 'Y'),
         ("git remote -- add evil x", '?'),
-        // The person's own config is outside the worktree: one named key,
-        // or this repository's.
+        // Round F13: git config is never the profile's, read or write: a
+        // listing or a key may hold a credential, and `--local` can be an
+        // option's value.
         ("git config --list", '?'),
         ("git config -l", '?'),
         ("git config --get-regexp .", '?'),
         ("git config get --regexp .", '?'),
-        ("git config --local --list", 'Y'),
-        ("git config get user.name", 'Y'),
-        ("git config --get user.email", 'Y'),
-        // A key that may hold a credential: only this repository's.
+        ("git config --local --list", '?'),
+        ("git config get user.name", '?'),
+        ("git config --get user.email", '?'),
         ("git config --get http.https://github.com/.extraheader", '?'),
         ("git config --get credential.helper", '?'),
         ("git config get url.https://x@github.com/.insteadof", '?'),
-        ("git config --local --get credential.helper", 'Y'),
+        ("git config --local --get credential.helper", '?'),
+        ("git config get --default --worktree --regexp extraheader", '?'),
+        ("git config --default --local --get credential.helper", '?'),
+        ("git config get --value --local --regexp url", '?'),
+        ("git config get --all --regexp .", '?'),
         // `-p` is `--patch`, which waits on a person, except under `show`.
         ("git stash -p", '?'),
         ("git stash push -p", '?'),
