@@ -364,7 +364,7 @@ fn bash_allows(p: &Policy, units: &[Simple], branch: Option<&str>) -> bool {
     // brings). Such a line, with any file it names to read or write, or a
     // `cd`, is not covered.
     let changing: Vec<usize> = (0..units.len()).filter(|&k| is_git(&units[k]) && !inert_git(&units[k])).collect();
-    if changing.iter().any(|&k| units.iter().enumerate().any(|(j, c)| j != k && names_file(c, &p.cwd))) {
+    if changing.iter().any(|&k| units.iter().enumerate().any(|(j, c)| (j != k || c.looped) && names_file(c, &p.cwd))) {
         return false;
     }
     for c in units {
@@ -447,10 +447,11 @@ fn names_file(c: &Simple, cwd: &Path) -> bool {
     }
     let Some((sub, rest)) = c.words.get(1..).and_then(rules::git_subcommand) else { return true };
     let reader = match sub {
-        // Its paths are the files it moves or removes.
-        "mv" | "rm" => return true,
+        // What reads, moves or removes the worktree's files, or walks it.
+        "mv" | "rm" | "blame" | "grep" | "ls-files" | "add" | "restore" => return true,
+        // A path after `--` (`git diff -- l/id`, `git checkout x -- l`).
+        _ if rest.iter().any(|a| a == "--") => return true,
         "commit" | "merge" | "tag" => ('F', "--file"),
-        "grep" => ('f', ""),
         _ => return false,
     };
     safe_list(sub).is_none_or(|list| read_files(rest, list, reader.0, reader.1).iter().any(|(_, f)| *f != "-"))
@@ -768,6 +769,7 @@ fn safe_git(c: &Simple, cwd: &Path, branch: Option<&str>, leads_inside: &dyn Fn(
     }
     let Some(list) = list else { return false };
     let Some((positional, after)) = walk(rest, list) else { return false };
+    let short = |letter: char| rest.iter().any(|a| a.starts_with('-') && !a.starts_with("--") && a.contains(letter));
     let reader = match sub {
         "commit" | "merge" | "tag" => Some(('F', "--file")),
         "grep" => Some(('f', "")),
@@ -775,21 +777,49 @@ fn safe_git(c: &Simple, cwd: &Path, branch: Option<&str>, leads_inside: &dyn Fn(
     };
     // Read where git runs: in the directory `-C` moves it to.
     let Some((moved, _)) = rules::git_globals(&words[1..]) else { return false };
-    if let Some((letter, long)) = reader
-        && !read_files(rest, list, letter, long).iter().all(|(_, f)| *f == "-" || moved.join(f).to_str().is_some_and(leads_inside))
-    {
+    let at = cwd.join(&moved);
+    let root = worktree_root(cwd);
+    let files: Vec<&str> = reader.map(|(letter, long)| read_files(rest, list, letter, long).into_iter().map(|(_, f)| f).filter(|f| *f != "-").collect()).unwrap_or_default();
+    if !files.iter().all(|f| moved.join(f).to_str().is_some_and(leads_inside)) {
         return false;
     }
     // A pathspec is a glob, and `*` in it crosses `/`: `git rm '*'` or
-    // `.cl*/settings.json` names what no argument spells, and `:(icase)`
-    // magic does the same. Asked about where a pathspec changes the
-    // worktree or the index, and after `--` everywhere.
-    let magic = |p: &&str| p.contains(['*', '?', '[']) || p.starts_with(':');
-    let paths = matches!(sub, "add" | "checkout" | "commit" | "mv" | "reset" | "restore" | "rm" | "stash");
-    if after.iter().any(magic) || (paths && positional.iter().any(magic)) {
+    // `.cl*/settings.json` names what no argument spells, `\` escapes
+    // (`'\l/id'` is `l/id`), and `:(icase)`, `:/` or `:!` magic, or a
+    // global that makes every pathspec magic, does the same. Asked about
+    // wherever git takes a path (grep's pattern is not one).
+    let magic = |p: &&str| p.contains(['*', '?', '[', '\\']) || p.starts_with(':');
+    let paths = matches!(sub, "add" | "checkout" | "commit" | "mv" | "reset" | "restore" | "rm" | "stash" | "grep" | "blame" | "diff" | "log" | "show" | "ls-files" | "status" | "shortlog");
+    let pattern = usize::from(sub == "grep" && !rest.iter().any(|a| a == "-e" || a.starts_with("--regexp") || (a.starts_with('-') && !a.starts_with("--") && a.contains(['e', 'f']))));
+    let named: Vec<&str> = positional.iter().skip(pattern).chain(&after).copied().collect();
+    let globals = ["--icase-pathspecs", "--glob-pathspecs", "--noglob-pathspecs", "--literal-pathspecs"];
+    if after.iter().any(magic) || (paths && named.iter().any(magic)) || words.iter().any(|w| globals.contains(&w.as_str())) {
         return false;
     }
-    let short = |letter: char| rest.iter().any(|a| a.starts_with('-') && !a.starts_with("--") && a.contains(letter));
+    // Every path git is given, and every file an option names, leads
+    // inside the worktree, out of its fences, through whatever links are
+    // on the way (a tracked `l -> ../out` makes `l/id` a file outside);
+    // so does the directory `-C` moves it to. A word that is not there
+    // (a revision, a new name) names nothing yet.
+    if !lands_inside(&root, cwd, &moved.to_string_lossy()) || !named.iter().chain(&files).all(|w| lands_inside(&root, &at, w)) {
+        return false;
+    }
+    // What walks a tree reads every file in it: no link there may lead out.
+    let walks = match sub {
+        "grep" => !rest.iter().any(|a| a == "--cached"),
+        "ls-files" => true,
+        "add" => rest.iter().any(|a| matches!(a.as_str(), "-A" | "--all" | "-u" | "--update")) || named.is_empty(),
+        "rm" => short('r'),
+        _ => false,
+    };
+    if walks {
+        let dirs: Vec<PathBuf> = named.iter().map(|w| at.join(w)).filter(|d| d.is_dir()).collect();
+        let whole = named.is_empty() || named.iter().all(|w| !at.join(w).exists());
+        let scan = if whole { vec![root.clone()] } else { dirs };
+        if scan.iter().any(|d| links_out(&root, d)) {
+            return false;
+        }
+    }
     match sub {
         // `uncoverable` lets only reads of the config through; `CONFIG_READ`
         // never another file's. The person's own config (global, system)
@@ -819,38 +849,80 @@ fn safe_git(c: &Simple, cwd: &Path, branch: Option<&str>, leads_inside: &dyn Fn(
         "fetch" | "pull" => rest.iter().all(|a| !matches!(a.as_str(), "--all" | "--multiple" | "--set-upstream")) && positional.iter().chain(&after).next().is_none_or(|r| *r == "origin"),
         // Untracked and ignored files, read past what git tracks.
         "grep" => !rest.iter().any(|a| a == "--no-index"),
-        // Each path through real directories only, inside the worktree:
-        // git moves or removes through a link (`git mv -f two l/existing`
-        // with `l` leading out, or into `.git`), and `-f` skips git's own
-        // check of one.
-        "rm" => !positional.iter().chain(&after).any(|p| Path::new(p).components().all(|c| c == std::path::Component::CurDir)) && positional.iter().chain(&after).all(|p| unlinked(&cwd.join(&moved), p)),
-        "mv" => !short('f') && !rest.iter().any(|a| a == "--force") && positional.iter().chain(&after).all(|p| unlinked(&cwd.join(&moved), p)),
+        "rm" => !positional.iter().chain(&after).any(|p| Path::new(p).components().all(|c| c == std::path::Component::CurDir)),
+        // `-f` moves over what is there, past git's own check of a link.
+        "mv" => !short('f') && !rest.iter().any(|a| a == "--force"),
         _ => true,
     }
 }
 
-/// Whether `path`, from `at`, leads through no symbolic link: each part of
-/// it that is there is a real directory (the last a real file or
-/// directory), and what is not there yet holds no link either. `path` is a
-/// fixed relative path (`inside` keeps out `..`, absolute paths and the
-/// fences); a line that could make a part of it first is held by
-/// `bash_allows` (git that changes the worktree beside a path it names).
-fn unlinked(at: &Path, path: &str) -> bool {
-    let parts: Vec<_> = Path::new(path).components().filter(|c| *c != std::path::Component::CurDir).collect();
-    let mut here = at.to_path_buf();
-    for (k, part) in parts.iter().enumerate() {
-        if !matches!(part, std::path::Component::Normal(_)) {
-            return false;
+/// The worktree's root, canonical: the nearest directory from `cwd` up that
+/// holds `.git`, or `cwd` itself.
+fn worktree_root(cwd: &Path) -> PathBuf {
+    let canon = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
+    canon.ancestors().find(|d| d.join(".git").exists()).map_or(canon.clone(), Path::to_path_buf)
+}
+
+/// Whether `target`, canonical, is inside `root` and out of its fences.
+fn within(root: &Path, target: &Path) -> bool {
+    target.strip_prefix(root).is_ok_and(|rel| {
+        !rel.components().any(|c| matches!(c, std::path::Component::Normal(n) if matches!(n.to_string_lossy().trim_end_matches(['.', ' ']).to_ascii_lowercase().as_str(), ".git" | ".claude" | ".gruntas" | ".codex")))
+    })
+}
+
+/// Whether `path`, from `at`, leads inside the worktree (`root`, canonical)
+/// and out of its fences: each part of it that is there, links resolved,
+/// is within `root`; a part that is not there names nothing yet, and
+/// nothing past it is there either. A word that may hold a value (`a=b`)
+/// is judged on each side.
+fn lands_inside(root: &Path, at: &Path, path: &str) -> bool {
+    path.split([':', '=']).all(|path| {
+        let mut here = at.to_path_buf();
+        for part in Path::new(path).components() {
+            match part {
+                std::path::Component::CurDir => continue,
+                std::path::Component::Normal(n) => here.push(n),
+                _ => return false,
+            }
+            if std::fs::symlink_metadata(&here).is_err() {
+                return true;
+            }
+            if !here.canonicalize().is_ok_and(|c| within(root, &c)) {
+                return false;
+            }
         }
-        here.push(part);
-        match std::fs::symlink_metadata(&here) {
-            Ok(m) if m.file_type().is_symlink() => return false,
-            Ok(m) if k + 1 < parts.len() && !m.is_dir() => return false,
-            Ok(_) => {}
-            Err(_) => return true,
+        // `at` itself (where `-C` moves git).
+        here != *at || at.canonicalize().is_ok_and(|c| c == *root || within(root, &c))
+    })
+}
+
+/// Whether any link under `dir` (its `.git` aside) leads out of the
+/// worktree (`root`, canonical) or into its fences, or cannot be followed;
+/// also when `dir` holds more than can be looked through.
+fn links_out(root: &Path, dir: &Path) -> bool {
+    const MOST: usize = 200_000;
+    let mut todo = vec![dir.to_path_buf()];
+    let mut seen = 0;
+    while let Some(d) = todo.pop() {
+        let Ok(entries) = std::fs::read_dir(&d) else { return true };
+        for e in entries {
+            let Ok(e) = e else { return true };
+            seen += 1;
+            if seen > MOST {
+                return true;
+            }
+            let Ok(kind) = e.file_type() else { return true };
+            let path = e.path();
+            if kind.is_symlink() {
+                if !path.canonicalize().is_ok_and(|c| within(root, &c)) {
+                    return true;
+                }
+            } else if kind.is_dir() && e.file_name() != ".git" {
+                todo.push(path);
+            }
         }
     }
-    true
+    false
 }
 
 /// `rest`'s positional arguments before `--` and after it, when every

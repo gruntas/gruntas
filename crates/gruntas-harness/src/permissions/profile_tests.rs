@@ -1450,7 +1450,8 @@ fn r_dir_5_a_redirection_after_git_that_changes_the_worktree_asks() {
         ("git pull && npm test -- test", '?'),
         ("git pull && cargo build --target build", '?'),
         // No redirection, or only git that leaves the worktree as it is.
-        ("git add -A && git commit -m x && git push origin <own>", 'Y'),
+        // Round F11: `git add -A` walks a tree holding a link out.
+        ("git add -A && git commit -m x && git push origin <own>", '?'),
         ("git add src/a.rs && git commit -m x && git push origin <own>", 'Y'),
         ("npm test > log 2>&1", 'Y'),
         ("git pull && git commit -F - <<'EOF'\nmsg\nEOF", 'Y'),
@@ -1508,5 +1509,80 @@ fn r_dir_5_git_mv_and_rm_never_go_through_a_link() {
         assert_eq!(bash(&g, &own(cmd)), want, "{cmd}");
     }
     let _ = std::fs::remove_dir_all(&d);
+    let _ = std::fs::remove_dir_all(&out);
+}
+
+/// Round F11: every path git is given, and every file an option names,
+/// leads inside the worktree through whatever links are on the way; no
+/// pathspec magic; and git that walks a tree runs only where no link in it
+/// leads out. A looped git that changes the worktree is paired with itself.
+#[test]
+fn r_dir_5_every_path_git_is_given_leads_inside_the_worktree() {
+    let d = worktree("git-paths");
+    let out = std::env::temp_dir().join(format!("gruntas-profile-git-paths-out-{}", std::process::id()));
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::write(out.join("id"), "TOPSECRET\n").unwrap();
+    for (name, to) in [("l", out.clone()), ("g", d.join(".git")), ("s", d.join("src"))] {
+        let _ = std::fs::remove_file(d.join(name));
+        std::os::unix::fs::symlink(&to, d.join(name)).unwrap();
+    }
+    std::fs::write(d.join("m"), "msg").unwrap();
+    std::fs::write(d.join("src/a.rs"), "x").unwrap();
+    let g = gate(start(loaded(&d), Profile::Safe, Some(BRANCH)), PermissionMode::Default);
+    let own = |s: &str| s.replace("<own>", BRANCH);
+    for (cmd, want) in [
+        ("git grep -n . l/id", '?'),
+        ("git grep foo", '?'),
+        ("git grep -n . 'l/*'", '?'),
+        ("git --icase-pathspecs grep -n . L/id", '?'),
+        ("git blame l/id", '?'),
+        ("git checkout origin/evil && git reset origin/B && git grep -n . l/id", '?'),
+        ("git checkout origin/evil -- l && git blame l/id", '?'),
+        ("git rm -f '\\l/id'", '?'),
+        ("git rm '\\l/id'", '?'),
+        ("git --icase-pathspecs rm -f L/id", '?'),
+        ("git --literal-pathspecs rm -f '\\l/id'", '?'),
+        ("git rm -f l/id", '?'),
+        ("git diff -- l/id", '?'),
+        ("git log -p -- l", '?'),
+        ("git show HEAD -- l/id", '?'),
+        ("git add l/id", '?'),
+        ("git add -A", '?'),
+        ("git ls-files", '?'),
+        ("git grep foo src", 'Y'),
+        ("git mv two l/planted", '?'),
+        ("git mv -f two g/config", '?'),
+        ("git rm g/config", '?'),
+        ("git commit -F l/id", '?'),
+        ("git -C l status", '?'),
+        ("git log :/fix", '?'),
+        ("git add ':(icase)SRC/a.rs'", '?'),
+        // A looped git that changes the worktree, beside a file it reads.
+        ("while git merge -F m FETCH_HEAD; do git fetch origin evil2; done", '?'),
+        ("while git merge --no-ff -F m FETCH_HEAD; do git fetch origin evil2; done", '?'),
+        ("until git merge -F m other; do git fetch origin x; done", '?'),
+        ("while git merge -F m other; do git status; done", '?'),
+        // Everyday git still runs.
+        ("git merge -F m other", 'Y'),
+        ("git status", 'Y'),
+        ("git diff", 'Y'),
+        ("git diff -- src/a.rs", 'Y'),
+        ("git add src/a.rs", 'Y'),
+        ("git add s/a.rs", 'Y'),
+        ("git commit -m x", 'Y'),
+        ("git push origin <own>", 'Y'),
+        ("git log --oneline -5", 'Y'),
+        ("git blame src/a.rs", 'Y'),
+    ] {
+        assert_eq!(bash(&g, &own(cmd)), want, "{cmd}");
+    }
+    // Where no link leads out, git that walks the tree runs.
+    let clean = worktree("git-paths-clean");
+    let g = gate(start(loaded(&clean), Profile::Safe, Some(BRANCH)), PermissionMode::Default);
+    for cmd in ["git grep foo", "git grep -n TODO", "git ls-files", "git add -A", "git add -A && git commit -m x"] {
+        assert_eq!(bash(&g, cmd), 'Y', "{cmd}");
+    }
+    let _ = std::fs::remove_dir_all(&d);
+    let _ = std::fs::remove_dir_all(&clean);
     let _ = std::fs::remove_dir_all(&out);
 }
