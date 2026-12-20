@@ -811,9 +811,16 @@ fn run(me: &Arc<Commands>, c: &Config, host: &str, id: &str, from: &DeviceId, se
         HostCommand::PlanStep(request) => return plan_step(c, o, host, id, from, request, tell),
         HostCommand::Lower { setting, value } => return tell(super::remote::lower(&c.sessions, host, setting, &value)),
         // This machine's logins, for another of the person's machines
-        // (the login copy spec, R-LOGIN-6): answered once LC04 builds the
-        // holder, and until then refused as an older holder refuses it.
-        HostCommand::Logins { .. } => return tell(crate::logins::copy::not_holding()),
+        // (the login copy spec, R-LOGIN-6, D7): answered without asking,
+        // the device list brought up to date and verified against its pin
+        // first.
+        HostCommand::Logins { have } => {
+            let Some(home) = c.gruntas_home.as_deref() else { return tell(HostAnswer::refused("host_failed", format!("{host} has no gruntas home to read its accounts from"))) };
+            return tell(match (o.keys)(true) {
+                Ok(a) => crate::logins::holder::answer_here(home, &a, id, from, &have),
+                Err(super::announce::Refusal { code, message, .. }) => HostAnswer::refused(&code, message),
+            });
+        }
         // A magic packet on this machine's own network (FL23).
         HostCommand::Wake { mac, subnet } => return tell(super::wake::answer(&*o.wire(), &mac, &subnet)),
         // Direction's one action (D1): dark until U11 installs it.

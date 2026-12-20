@@ -12,13 +12,51 @@
 //! what each ended in, as types the CLI renders every line from, so the
 //! entry points are filled without the CLI changing.
 
+use crate::connect::ProviderAuth;
 use crate::engine::EngineError;
-use gruntas_client::logins::Reason;
+use crate::instances::Registry;
+use gruntas_client::logins::{Kind, Reason};
+use std::path::PathBuf;
 
 pub mod copy;
-mod holder;
+pub mod holder;
 mod install;
 pub mod share;
+
+/// A Claude Code or Codex account here that runs on its vendor's own
+/// login: no API key, stored or named. Accounts on a key are not copied
+/// (the spec's non-goals).
+#[derive(Clone)]
+pub(crate) struct Account {
+    pub name: String,
+    pub kind: Kind,
+    /// The directory its vendor keeps its login in, when there is a home
+    /// to find it in.
+    pub home: Option<PathBuf>,
+    /// Whether its vendor's CLI was found.
+    pub installed: bool,
+    /// Whether config.json defines it, rather than it being one of the two
+    /// every machine has (`claude`, `codex`).
+    pub defined: bool,
+}
+
+/// Every account here that runs on its vendor's own login, by name.
+pub(crate) fn accounts(provider: &ProviderAuth<'_>) -> Result<Vec<Account>, EngineError> {
+    let reg = Registry::resolve(&provider.definitions()?, provider.env);
+    Ok(reg
+        .instances
+        .values()
+        .filter_map(|r| {
+            let kind = match r.kind {
+                "claude-code" => Kind::Claude,
+                "codex-app-server" => Kind::Codex,
+                _ => return None,
+            };
+            let b = r.backend.as_ref().filter(|_| r.api_key_env.is_empty() && r.stored == crate::keys::Stored::No)?;
+            Some(Account { name: r.name.clone(), kind, home: b.home.clone(), installed: b.path.is_some(), defined: reg.configured.contains(&r.name) })
+        })
+        .collect())
+}
 
 /// The ticket that builds an entry point, said until it has.
 fn not_built(what: &str, ticket: &str) -> String {
