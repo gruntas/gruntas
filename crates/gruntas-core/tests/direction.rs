@@ -262,7 +262,7 @@ fn d13_an_mcp_start_with_no_origin_is_held_as_a_chat() {
 }
 
 /// A host older than `direct` answers `unknown_command`, said as "needs
-/// updating"; so does this one, until U11 installs the action.
+/// updating"; so does a host with no action installed.
 #[test]
 fn d1_an_older_host_refuses_direct_as_needing_updating() {
     let older = HostAnswer::refused(host_command::refusal::UNKNOWN_COMMAND, "this machine does not know the command \"direct\". Upgrade gruntas on it");

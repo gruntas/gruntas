@@ -1,0 +1,326 @@
+use super::*;
+use crate::sync::placement::Candidate;
+use crate::sync::start::fakes::FakeEngine;
+use crate::sync::start_place::DaemonPlace;
+use gruntas_client::direction::fake::{self, FakeAction, FakeHeld, OTHER, SESSION};
+use gruntas_client::direction::hooks::{End, Profile, StartedBy};
+use gruntas_client::direction::policy::{Counted, Policy};
+use gruntas_client::direction::{Decision, Entrance, Intent, Origin};
+use gruntas_client::host_command::HostCommand;
+use gruntas_client::presence::{AnnouncedRepository, Announcement, Capacity, Slots};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
+
+const SENDER: &str = "laptop-device";
+
+/// Dark: with no action installed, `direct` is answered as an older
+/// host answers it.
+#[test]
+fn d1_with_no_action_the_entry_answers_as_an_older_host() {
+    let a = answer(None, Request::new("fix the login test", Entrance::Terminal), SENDER);
+    assert!(a.needs_updating(), "{a:?}");
+}
+
+/// The entry answers with the installed action's decision.
+#[test]
+fn d1_the_entry_answers_with_the_actions_decision() {
+    let action = FakeAction::every_kind();
+    for (sentence, want) in [("fix it", fake::started()), ("carry on sent", fake::sent()), ("which asked", fake::asked())] {
+        assert_eq!(answer(Some(&action), Request::new(sentence, Entrance::Mcp), SENDER), HostAnswer::Directed(Box::new(want)));
+    }
+}
+
+/// Waiting stays with the entrance's own daemon: the action never
+/// waits on a request from another machine.
+#[test]
+fn d1_a_request_from_another_machine_does_not_wait() {
+    let action = FakeAction::every_kind();
+    let mut r = Request::new("fix it", Entrance::Terminal);
+    r.wait = true;
+    answer(Some(&action), r, SENDER);
+    assert!(!action.asked.lock().unwrap()[0].wait);
+}
+
+/// An entrance a newer machine added reaches the action as a chat: it
+/// never sees `Unknown`.
+#[test]
+fn d13_the_action_never_sees_an_unknown_entrance() {
+    let action = FakeAction::every_kind();
+    for e in [Entrance::Unknown, Entrance::Chat, Entrance::Assistant, Entrance::Terminal, Entrance::Mcp] {
+        answer(Some(&action), Request::new("fix it", e), SENDER);
+    }
+    let seen: Vec<Entrance> = action.asked.lock().unwrap().iter().map(|r| r.entrance).collect();
+    assert_eq!(seen, [Entrance::Chat, Entrance::Chat, Entrance::Assistant, Entrance::Terminal, Entrance::Mcp]);
+    assert!(action.asked.lock().unwrap().iter().all(|r| r.remote), "every one is another machine's");
+}
+
+/// No sender can say a request is this machine's own: `remote` is not
+/// on the wire, and the entry marks every request it answers.
+#[test]
+fn d13_a_sender_cannot_claim_a_request_is_local() {
+    let claimed: Request = serde_json::from_value(serde_json::json!({"sentence": "fix it", "entrance": "mcp", "remote": false, "fromHere": true})).unwrap();
+    assert!(!claimed.remote, "read from the wire, not yet marked");
+    let named: Request = serde_json::from_value(serde_json::json!({"sentence": "fix it", "entrance": "mcp", "sentFrom": "someone-else"})).unwrap();
+    assert_eq!(named.sent_from, None, "no sender names its own signer");
+    assert!(serde_json::to_value(&Request { remote: true, ..Request::new("x", Entrance::Mcp) }).unwrap().get("remote").is_none(), "never sent");
+    let action = FakeAction::every_kind();
+    answer(Some(&action), claimed, SENDER);
+    assert!(action.asked.lock().unwrap()[0].remote);
+    assert_eq!(action.asked.lock().unwrap()[0].sent_from.as_deref(), Some(SENDER), "the signer, not a claim");
+}
+
+/// The hooks' "As a session ends": a turn done, a stop and a failure are
+/// each told once, as written; nothing else is.
+#[test]
+fn a_session_ends_when_its_record_says_so() {
+    use gruntas_client::direction::SessionState::*;
+    assert_eq!(ended_by(Some(Running), Idle), Some(End::Done));
+    assert_eq!(ended_by(Some(Waiting), Idle), Some(End::Done));
+    assert_eq!(ended_by(Some(Idle), Ended), Some(End::Stopped));
+    assert_eq!(ended_by(Some(Queued), Ended), Some(End::Stopped));
+    assert_eq!(ended_by(Some(Running), Failed), Some(End::Failed));
+    for (b, a) in [(Ended, Ended), (Idle, Running), (Running, Running), (Queued, Running), (Idle, Idle)] {
+        assert_eq!(ended_by(Some(b), a), None, "{b:?} to {a:?}");
+    }
+    assert_eq!(ended_by(None, Running), None, "a start is no end");
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let t = told.clone();
+    let store = Ending { store: Arc::new(FakeHeld::default()), on_end: Arc::new(move |e: SessionEnded, _| t.lock().unwrap().push(e.end)) };
+    let h = fake::held_session();
+    store.put(h.clone());
+    store.put(HeldSession { state: Idle, ..h.clone() });
+    store.put(HeldSession { state: Idle, ..h.clone() });
+    store.put(HeldSession { state: Ended, ..h });
+    assert_eq!(*told.lock().unwrap(), [End::Done, End::Stopped]);
+}
+
+// ---- U11's local path (moved from gruntas-core's direction_pending.rs) ----
+
+/// A machine named `name`, with a trusted clone of `cloud` and `shop` and
+/// `room` free agent slots, holding `sessions`.
+fn machine(name: &str, here: bool, room: u32, sessions: Vec<String>) -> Candidate {
+    let capacity = Capacity { cores: 8, load_1m: 0.0, free_memory: 16 << 30, memory_pressure: None, build_slots: Slots { in_use: 0, total: 4 }, agent_slots: Slots { in_use: 8 - room, total: 8 } };
+    let repositories = ["cloud", "shop"].iter().map(|p| AnnouncedRepository { directory: format!("/home/ann/{name}/{p}"), origin: format!("github.com/acme/{p}") }).collect();
+    let announcement = Announcement { device: format!("{name}-id"), name: name.into(), os: "linux".into(), version: "dev".into(), capacity: Some(capacity), repositories, accepting: true, sessions, ..Default::default() };
+    Candidate { announcement, online: true, here, placed_recently: 0, teammate: None, chain_name: None }
+}
+
+/// The checkout session the other machine (`laptop`) holds.
+const CHECKOUT: &str = "0190f3c2-0000-7000-8000-00000000d1ff";
+
+fn held(session: &str, title: &str, project: &str, started_by: StartedBy, profile: Profile) -> HeldSession {
+    HeldSession { session: session.into(), title: title.into(), project: project.into(), started_by, profile, ..fake::held_session() }
+}
+
+fn with(sentence: &str, entrance: Entrance, f: impl FnOnce(&mut Request)) -> Request {
+    let mut r = Request::new(sentence, entrance);
+    f(&mut r);
+    r
+}
+
+/// This daemon's own entrance handing `request` to the action, over this
+/// machine's held sessions, with `room` free slots here. One other machine
+/// (`laptop`) is online, with a trusted clone of every project and room,
+/// and holds a running session titled "Checkout totals are off" in `shop`:
+/// so a `direct` could leave. The dial is Go ahead. Answers the decision,
+/// and how many `direct` commands left for other machines.
+fn local_direct(here: FakeHeld, room: usize, request: Request) -> (Decision, usize) {
+    let here: Arc<dyn HeldSessions> = Arc::new(here);
+    let sent = Arc::new(AtomicUsize::new(0));
+    let s = sent.clone();
+    // The laptop names its session by title in its sealed announcement
+    // (D5): this daemon routes and names it from there, as it does live.
+    let laptop = {
+        let checkout = HeldSession { machine: "laptop".into(), ..held(CHECKOUT, "Checkout totals are off", "shop", StartedBy::Terminal, Profile::Safe) };
+        let mut m = machine("laptop", false, 8, vec![CHECKOUT.into()]);
+        m.announcement.held = held_to_announce(&[checkout]);
+        m
+    };
+    let seen = laptop.announcement.clone();
+    let others: Box<dyn Fn() -> Vec<HeldSession> + Send + Sync> = Box::new(move || held_announced(&seen));
+    let machines = move || vec![machine("studio", true, room as u32, Vec::new()), laptop.clone()];
+    let send = move |_: &Announcement, c: &HostCommand, _| {
+        assert!(matches!(c, HostCommand::Direct(_)), "{c:?}");
+        s.fetch_add(1, Ordering::SeqCst);
+        Ok(Some(HostAnswer::Directed(Box::new(fake::started()))))
+    };
+    let h = here.clone();
+    let policy = Arc::new(Policy { held: Box::new(move |s| h.get(s)), opted_in: Box::new(|_| true), sandboxed: true, starts: Box::new(Counted::default()) });
+    let (action, _path) = build(Parts {
+        here,
+        others,
+        projects: Box::new(|| vec![Project::named("cloud"), Project::named("shop")]),
+        policy,
+        hold: Arc::new(fake::FakeHold::default()),
+        engine: Arc::new(FakeEngine::new(room)),
+        place: Arc::new(DaemonPlace::new(Box::new(machines), Box::new(send))),
+        ask_first: Box::new(|| false),
+        on_end: Arc::new(|_, _| {}),
+    });
+    let d = action.direct(request);
+    (d, sent.load(Ordering::SeqCst))
+}
+
+#[test]
+fn u11_the_daemon_holding_a_chat_started_session_refuses_its_start_before_any_direct_leaves() {
+    // Layer 1 (D13): the request from inside the chat-started session
+    // reaches the daemon holding it first, which refuses it and sends
+    // nothing on, whatever entrance it came through.
+    let chat = || FakeHeld::with(vec![held(SESSION, "Fix the login test", "gruntas", StartedBy::Chat, Profile::Chat)]);
+    // Held to a chat's limits though started by an agent: chat-started too.
+    let capped = || FakeHeld::with(vec![held(SESSION, "Clean up", "gruntas", StartedBy::Agent, Profile::Chat)]);
+    // Started at a terminal, but in a chat turn: chat-started for now.
+    let in_chat_turn = || FakeHeld::with(vec![HeldSession { chat_turn: true, ..held(SESSION, "Ship it", "gruntas", StartedBy::Terminal, Profile::Safe) }]);
+    for store in [chat as fn() -> FakeHeld, capped, in_chat_turn] {
+        for entrance in [Entrance::Mcp, Entrance::Terminal] {
+            let r = with("start a cleanup in cloud", entrance, |q| q.origin = Some(Origin::Session { session: SESSION.into() }));
+            let (d, sent) = local_direct(store(), 1, r);
+            assert!(matches!(d, Decision::Refused(_)), "{entrance:?}: {d:?}");
+            assert_eq!(sent, 0, "{entrance:?}: no direct left this machine");
+        }
+    }
+}
+
+#[test]
+fn u11_a_daemon_never_forwards_an_origin_session_it_does_not_hold() {
+    // An origin session this machine does not hold (stopped and removed,
+    // stale or made up) is never placed elsewhere, even with no room here:
+    // it runs here under this machine's policy (a chat's limits), queued,
+    // or is refused. No direct leaves, so no other machine reads it as an
+    // agent's start.
+    for entrance in [Entrance::Mcp, Entrance::Terminal] {
+        let r = with("start a cleanup in cloud", entrance, |q| q.origin = Some(Origin::Session { session: OTHER.into() }));
+        let (d, sent) = local_direct(FakeHeld::default(), 0, r);
+        assert_eq!(sent, 0, "{entrance:?}: no direct left this machine: {d:?}");
+        assert!(matches!(&d, Decision::Refused(_)) || matches!(&d, Decision::Started(s) if s.state == gruntas_client::direction::SessionState::Queued), "{entrance:?}: here or not at all: {d:?}");
+        // Nor a message to a session on the other machine.
+        let m = with("use cents", entrance, |q| {
+            q.origin = Some(Origin::Session { session: OTHER.into() });
+            q.intent = Some(Intent::Message { to: "the checkout one".into() });
+        });
+        let (d, sent) = local_direct(FakeHeld::default(), 0, m);
+        assert_eq!(sent, 0, "{entrance:?}: no message left this machine: {d:?}");
+        assert!(matches!(d, Decision::Refused(_)), "{entrance:?}: {d:?}");
+    }
+    // The control: an origin held here, started at a terminal, is placed
+    // on the machine with room.
+    let terminal_started = || FakeHeld::with(vec![held(OTHER, "Ship it", "gruntas", StartedBy::Terminal, Profile::Safe)]);
+    let r = with("start a cleanup in cloud", Entrance::Mcp, |q| q.origin = Some(Origin::Session { session: OTHER.into() }));
+    let (d, sent) = local_direct(terminal_started(), 0, r);
+    assert_eq!(sent, 1, "a held, terminal-started origin leaves: {d:?}");
+    let m = with("use cents", Entrance::Mcp, |q| {
+        q.origin = Some(Origin::Session { session: OTHER.into() });
+        q.intent = Some(Intent::Message { to: "the checkout one".into() });
+    });
+    let (d, sent) = local_direct(terminal_started(), 0, m);
+    assert_eq!(sent, 1, "and its message to the other machine's session leaves: {d:?}");
+}
+
+/// D11: a stop sent over an hour before it arrives does nothing: the
+/// action is never asked. A start, a stop within the hour, or one that
+/// says no send time, is.
+#[test]
+fn d11_an_expired_stop_on_an_asleep_machine_does_nothing() {
+    use gruntas_client::direction::{Not, Undo};
+    let now = 1_790_000_000_000_i64;
+    let hour = STOP_EXPIRES.as_millis() as i64;
+    let action = FakeAction::every_kind();
+    let sent = |r: Request, at: i64| Request { sent_at_ms: Some(at), ..r };
+    let with = |intent| Request { intent: Some(intent), ..Request::new("", Entrance::Terminal) };
+    for r in [with(Intent::Stop), with(Intent::StopAll), Request { not: Some(Not { session: SESSION.into(), undo: Undo::Start }), ..Request::new("fix it", Entrance::Chat) }] {
+        let a = answer_at(Some(&action), sent(r.clone(), now - hour - 1), SENDER, now);
+        assert!(matches!(&a, HostAnswer::Refused { code, .. } if code == "stop_expired"), "{a:?}");
+        assert!(!expired(&sent(r.clone(), now - hour), now), "within the hour it stops");
+        assert!(!expired(&r, now), "no send time: the registry's hold alone");
+    }
+    assert!(action.asked.lock().unwrap().is_empty(), "nothing was done");
+    assert!(!expired(&sent(with(Intent::New), now - 2 * hour), now), "only a stop expires");
+    answer_at(Some(&action), sent(with(Intent::Stop), now - 5_000), SENDER, now);
+    assert_eq!(action.asked.lock().unwrap().len(), 1);
+}
+
+/// D17: the chat's pinned count is counted from the person's held
+/// sessions on every machine: this machine's store, and every other
+/// machine's as its sealed announcement names them (`Everywhere`, which
+/// the daemon installs as `held`).
+#[test]
+fn u11_the_pin_counts_the_held_sessions_on_every_machine() {
+    use gruntas_client::direction::telegram::Counts;
+    use gruntas_client::direction::SessionState;
+    let here: Arc<dyn HeldSessions> = Arc::new(FakeHeld::with(vec![HeldSession { state: SessionState::Running, ..fake::held_session() }]));
+    let theirs = [HeldSession { session: CHECKOUT.into(), title: "Checkout totals are off".into(), state: SessionState::Waiting, ..fake::held_session() }, HeldSession { session: OTHER.into(), state: SessionState::Idle, ..fake::held_session() }];
+    let laptop = Announcement { name: "laptop".into(), held: held_to_announce(&theirs), ..Default::default() };
+    let everywhere = Everywhere { here, others: Box::new(move || held_announced(&laptop)) };
+    let all = everywhere.list();
+    assert_eq!(all.len(), 3);
+    assert_eq!(Counts::of(&all).pin(), "1 need you · 1 ready · 1 running");
+    let named = everywhere.get(CHECKOUT).unwrap();
+    assert_eq!((named.title.as_str(), named.machine.as_str()), ("Checkout totals are off", "laptop"), "named and placed by the other machine's announcement");
+}
+
+/// D5 across machines: an announcement carries each held session's title,
+/// project and state for the person's devices, never an ended one, and
+/// never in the copy sealed for teammates.
+#[test]
+fn u11_held_sessions_are_announced_to_the_persons_devices_only() {
+    use gruntas_client::direction::SessionState;
+    use gruntas_client::presence::Teammates;
+    let held = [fake::held_session(), HeldSession { session: OTHER.into(), state: SessionState::Ended, ..fake::held_session() }];
+    let mut a = Announcement { device: "00".repeat(16), name: "studio".into(), os: "linux".into(), version: "dev".into(), held: held_to_announce(&held), ..Default::default() };
+    assert_eq!(a.held.len(), 1, "an ended session is not named");
+    assert_eq!((a.held[0].title.as_str(), a.held[0].project.as_str()), ("Fix the login test", "gruntas"));
+    a.check().unwrap();
+    let back: Announcement = serde_json::from_slice(&serde_json::to_vec(&a).unwrap()).unwrap();
+    assert_eq!(back.held, a.held, "it round-trips");
+    a.teammates = Some(Teammates::default());
+    assert!(a.for_teammates(0).unwrap().held.is_empty(), "a title is content: never a teammate's");
+}
+
+/// Review round 1 (security m7): a request that waits on its turn, sent to
+/// a daemon older than the frame (it answers nothing), is found out within
+/// the entrance's own wait, never the turn's hours; a daemon that knows
+/// the frame answers its quick call at once, and the turn's wait holds
+/// from then on.
+#[test]
+fn u11_waiting_on_an_older_daemon_is_found_out_without_waiting_for_the_turn() {
+    use crate::protocol::ServerFrame;
+    use gruntas_client::direction::{LocalCall, LocalReply};
+    use std::io::{BufRead, Write};
+    use std::time::{Duration, Instant};
+    let dir = std::path::PathBuf::from(format!("/tmp/gruntas-u11-wait-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let serve = |name: &str, answers: bool| {
+        let socket = dir.join(name);
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        std::thread::spawn(move || {
+            let (s, _) = listener.accept().unwrap();
+            let mut w = s.try_clone().unwrap();
+            for line in std::io::BufReader::new(s).lines() {
+                let Ok(line) = line else { return };
+                let Ok(crate::protocol::ClientFrame::Direction { id, .. }) = serde_json::from_str(&line) else { continue };
+                if !answers {
+                    continue;
+                }
+                if id == 1 {
+                    // The turn's answer, later than the entrance's own wait.
+                    std::thread::sleep(Duration::from_millis(600));
+                }
+                let reply = if id == 0 { LocalReply::Held { held: Vec::new() } } else { LocalReply::Decided { decision: Box::new(Decision::Unplaced) } };
+                let frame = ServerFrame::Direction { id, error: None, reply: Some(Box::new(reply)) };
+                let _ = writeln!(w, "{}", serde_json::to_string(&frame).unwrap());
+            }
+        });
+        dir.join(name)
+    };
+    let direct = || LocalCall::Direct { request: Box::new(Request::new("fix it", Entrance::Terminal)) };
+    let old = serve("old.sock", false);
+    let at = Instant::now();
+    let e = call_local_within(&old, "/", "test", direct(), Some(Duration::from_secs(6 * 3600)), Duration::from_millis(300)).unwrap_err();
+    assert_eq!(e.0, "needs_updating", "{e:?}");
+    assert!(at.elapsed() < Duration::from_secs(5), "found out in {:?}", at.elapsed());
+    let new = serve("new.sock", true);
+    let r = call_local_within(&new, "/", "test", direct(), Some(Duration::from_secs(60)), Duration::from_millis(300)).unwrap();
+    assert!(matches!(r, LocalReply::Decided { .. }), "{r:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

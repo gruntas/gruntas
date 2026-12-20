@@ -73,6 +73,28 @@ impl HeldStore {
     }
 }
 
+/// The held sessions the store in `dir` keeps, read as they are on disk,
+/// for a process that has no store open (a host outside the daemon): none
+/// when there is no file; why not when it does not read, which is never
+/// taken for none.
+pub fn read(dir: &Path) -> Result<Vec<HeldSession>, String> {
+    let file = dir.join(FILE);
+    match std::fs::read(&file) {
+        Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("{} does not read: {e}", file.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(format!("{} cannot be read: {e}", file.display())),
+    }
+}
+
+/// A record the store in `dir` could not read and kept aside as it
+/// started over (`held.json.unread.<time>`), while one is there: a turn in
+/// a started worktree is refused until it is dealt with
+/// (`start_engine::started_in`).
+pub fn unread_aside(dir: &Path) -> Option<PathBuf> {
+    let prefix = format!("{FILE}.unread.");
+    std::fs::read_dir(dir).ok()?.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(&prefix))).min()
+}
+
 impl HeldSessions for HeldStore {
     fn get(&self, session: &str) -> Option<HeldSession> {
         self.lock().iter().find(|h| h.session == session).cloned()
@@ -88,13 +110,18 @@ impl HeldSessions for HeldStore {
             Some(h) => *h = held,
             None => all.push(held),
         }
+        let mut gone = Vec::new();
         while all.len() > MAX_HELD {
             match all.iter().position(|h| h.state == SessionState::Ended) {
-                Some(i) => drop(all.remove(i)),
+                Some(i) => gone.push(all.remove(i)),
                 None => break,
             }
         }
         self.write(&all);
+        // Its pin goes with it, unless another held there keeps it.
+        for h in gone.iter().filter(|g| !g.worktree.is_empty() && !all.iter().any(|h| h.worktree == g.worktree)) {
+            super::start_engine::unpin_started(&self.dir, Path::new(&h.worktree));
+        }
     }
 
     fn remove(&self, session: &str) {

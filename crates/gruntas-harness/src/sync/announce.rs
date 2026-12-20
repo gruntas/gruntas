@@ -164,6 +164,10 @@ pub struct Options {
     /// with no `--permission-mode` resolves it. Never anything a command
     /// carries. Errors are `(code, message)`, and refuse the start.
     pub mode_for: ModeFor,
+    /// What a directory's repository settings are now (`permissions::Policy::pin`),
+    /// taken by the start path once a started session's worktree is made,
+    /// before its first turn (Direction D4). Errors refuse the start.
+    pub pin_for: PinFor,
     /// How this host takes up a session another holds, as a `take` command
     /// asks (R-HAND-1, R-HAND-4): `gruntas sync take <session>` run in the
     /// directory, detached, as the target's own take. None takes none.
@@ -213,6 +217,9 @@ impl Options {
         self.wire.clone().unwrap_or_else(|| Arc::new(crate::wake::System))
     }
 }
+
+/// A directory's repository settings as they are now (`Policy::pin`).
+pub type PinFor = Box<dyn Fn(&Path) -> Result<crate::permissions::profile::Pin, String> + Send + Sync>;
 
 /// The host's default permission mode for a directory.
 pub type ModeFor = Box<dyn Fn(&Path) -> Result<crate::protocol::PermissionMode, (String, String)> + Send + Sync>;
@@ -532,6 +539,20 @@ pub fn fit(a: &mut Announcement) {
     // Kept newest: the daemon lists them as it took them up.
     let over = a.sessions.len().saturating_sub(MAX_SESSIONS);
     a.sessions.drain(..over);
+    // A title or project is cut to its bound, never dropped for its length.
+    let cut = |s: &str| -> String {
+        let s: String = s.chars().map(|c| if refused_in_name(c) { ' ' } else { c }).collect();
+        let mut end = s.len().min(presence::MAX_HELD_TEXT);
+        while !s.is_char_boundary(end) {
+            end -= 1;
+        }
+        s[..end].to_string()
+    };
+    a.held.retain(|h| clean(&h.session));
+    for h in &mut a.held {
+        (h.title, h.project) = (cut(&h.title), cut(&h.project));
+    }
+    a.held.truncate(presence::MAX_HELD);
     a.repositories.retain(|r| clean(&r.directory) && clean(&r.origin));
     a.repositories.truncate(MAX_REPOSITORIES);
     a.cloned.retain(|o| clean(o));
@@ -570,6 +591,10 @@ pub fn fit(a: &mut Announcement) {
             u.reason.take().is_some()
         } else if a.fetch_from.take().is_some() {
             // Read only as a machine joins (A15).
+            true
+        } else if a.held.pop().is_some() {
+            // Naming across machines (Direction D5), the oldest first:
+            // where the machines route work goes on without it.
             true
         } else if let Some(i) = a.instances.iter_mut().filter(|i| !i.windows.is_empty()).max_by_key(|i| i.windows.len()) {
             // Usage next, the oldest reading first: a hint for spending
@@ -1054,7 +1079,14 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
     if let Some(shared) = record.teammates.as_mut() {
         shared.spend = t.spend.clone();
     }
+    // The sessions Direction started here, by title, for the person's
+    // other machines to name (D5).
+    record.held = super::direction::announced_held();
     fit(&mut record);
+    // Direction's action reads this machine as it announces itself, and
+    // is installed once it can (`direction::install_daemon`).
+    super::direction::announced(&record);
+    super::direction::install_daemon(c);
     // Told to stop while it gathered: nothing more is put, so the stop's
     // take-down is the last word.
     if t.stopping() {

@@ -801,7 +801,14 @@ impl Answers {
             // a teammate's session, which runs inside its sandbox only.
             "item/commandExecution/requestApproval" if self.foreign => Ok(decide(t, Err("gruntas declined it: a teammate's task on this shared machine runs inside its sandbox only".into()))),
             "item/commandExecution/requestApproval" => {
-                let command = str_of(params, "command").to_string();
+                let mut command = str_of(params, "command").to_string();
+                // In a started session (Direction D4) a command is judged
+                // where it runs: elsewhere than the worktree, it is that
+                // `cd` and the command, which the safe profile asks about.
+                let cwd = str_of(params, "cwd");
+                if self.gate.policy().started.is_some() && !cwd.is_empty() {
+                    command = permissions::judged_at(&self.cwd, Path::new(cwd), &command);
+                }
                 let verdict = self.permit(Ok(command_call(&command)), "shell", params, asking).await;
                 Ok(decide(t, verdict))
             }
@@ -1885,6 +1892,39 @@ mod tests {
         let denied = Answers { gate: Gate::new(policy, PermissionMode::Default, Default::default(), Some(permissions::Approvals::default()), None, "s-1", "t-1"), ..ask };
         let got = denied.answer("item/tool/requestUserInput", &params, &mut Translator::default(), Some((&tx, &cancel))).await.unwrap();
         assert!(!got["answers"]["db"]["answers"][0].as_str().unwrap().contains("Postgres"), "{got}");
+    }
+
+    /// Direction D4: in a started session, a command Codex asks to run
+    /// elsewhere than the worktree is judged as that `cd` and the command,
+    /// which the safe profile asks about; a session nobody started is
+    /// judged as before.
+    #[tokio::test(flavor = "current_thread")]
+    async fn r_dir_5_a_command_codex_runs_elsewhere_is_judged_with_its_cd() {
+        let cwd = std::env::temp_dir().join(format!("gruntas-codex-cd-{}", std::process::id()));
+        std::fs::create_dir_all(cwd.join(".git")).unwrap();
+        let cwd = cwd.canonicalize().unwrap();
+        let answers = |started: bool| {
+            let p = permissions::Policy::modes_only(&cwd);
+            let p = if started {
+                let pin = p.pin();
+                p.started(gruntas_client::direction::Profile::Safe, Some("b"), &pin)
+            } else {
+                p
+            };
+            Answers { session_id: "s-1".into(), turn_id: "t-1".into(), model: ModelRef { instance: "codex:team".into(), model: "gpt-5.5".into() }, cwd: cwd.clone(), gruntas_version: "test".into(), gate: Gate::new(p, PermissionMode::Default, Default::default(), None, None, "s-1", "t-1"), evidence: None, foreign: false }
+        };
+        async fn decision(a: &Answers, at: &Path) -> Value {
+            let params = json!({"itemId": "i", "command": "git status", "cwd": at.display().to_string()});
+            a.answer("item/commandExecution/requestApproval", &params, &mut Translator::default(), None).await.unwrap()["decision"].clone()
+        }
+        let started = answers(true);
+        assert_eq!(decision(&started, &cwd).await, "accept");
+        assert_eq!(decision(&started, Path::new("/")).await, "decline", "`cd / && git status` is asked about, and nobody is there to answer");
+        std::fs::create_dir_all(cwd.join("sub")).unwrap();
+        assert_eq!(decision(&started, &cwd.join("sub")).await, "decline", "`cd ./sub && git status`: git after a cd is asked about");
+        let today = answers(false);
+        assert_eq!(decision(&today, Path::new("/")).await, decision(&today, &cwd).await);
+        let _ = std::fs::remove_dir_all(&cwd);
     }
 
     #[tokio::test(flavor = "current_thread")]

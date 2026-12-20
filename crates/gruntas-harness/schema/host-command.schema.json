@@ -388,6 +388,23 @@
       "required": [
         "type"
       ]
+    },
+    {
+      "description": "A line about work the person asked for at this machine's terminal,\nwhich another of their machines runs (Direction, D14): its outcome,\nor that it needs them. Kept for this machine's `gruntas status`.\nAnswered `recorded`, or refused `unknown_command` by a host older\nthan it (the running machine keeps the line on its own `status`).",
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "outcome"
+        }
+      },
+      "required": [
+        "type",
+        "text"
+      ]
     }
   ],
   "$defs": {
@@ -1379,6 +1396,23 @@
             "kind",
             "chat",
             "message"
+          ]
+        },
+        {
+          "description": "A person at another of their machines' terminal: the device that\nsent the `direct` (its signer), whose `gruntas status` keeps the\nsession's outcomes and questions. Set only by the machine that runs\nthe session, on its held record (`HeldSession::origin`), never\ncarried by a request: one that says it is unfit.",
+          "type": "object",
+          "properties": {
+            "device": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "terminal"
+            }
+          },
+          "required": [
+            "kind",
+            "device"
           ]
         },
         {

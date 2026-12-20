@@ -302,7 +302,11 @@ pub fn outcome(o: &Outcome, title: &str, project: &str) -> Said {
             let r = super::failure::crashed(crashed_title);
             Said::new(format!("{}:\n{}", line(&r.line), line(&r.fix.command)), vec![follow])
         }
-        End::Failed | End::Unknown => Said::new(format!("✗ Failed · {title} · {project}"), vec![follow]),
+        // Why, in one line, as the terminal says it (D18).
+        End::Failed | End::Unknown => match o.ended.reason.as_deref().map(clean).filter(|r| !r.is_empty()) {
+            Some(why) => Said::new(format!("✗ Failed · {title} · {project}\n{}", line(&why)), vec![follow]),
+            None => Said::new(format!("✗ Failed · {title} · {project}"), vec![follow]),
+        },
     }
 }
 

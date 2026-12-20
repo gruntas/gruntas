@@ -1503,3 +1503,55 @@ fn r_mcp_21_a_daemon_hosted_session_reports_its_servers_and_reconnects_one() {
     });
     let _ = daemon.join();
 }
+
+/// Every request the installed action was handed (Direction D1).
+static DIRECTED: Mutex<Vec<gruntas_client::direction::Request>> = Mutex::new(Vec::new());
+
+struct Recording;
+
+impl gruntas_client::direction::Action for Recording {
+    fn direct(&self, request: gruntas_client::direction::Request) -> gruntas_client::direction::Decision {
+        DIRECTED.lock().unwrap().push(request);
+        gruntas_client::direction::Decision::Unplaced
+    }
+}
+
+/// Review round 1 (security 4): a sentence reaches the daemon's action on
+/// its unix socket only. A WebSocket client's (the relay's side, a
+/// browser's) is refused `local_only`, the action never handed it; a
+/// local client's request claiming to be another machine's (`remote`, a
+/// signer) is run as this machine's own.
+#[test]
+fn u11_a_sentence_is_taken_on_the_unix_socket_only_and_never_as_another_machines() {
+    use gruntas_client::direction::{Entrance, LocalCall, LocalReply, Request};
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    assert!(gruntas_harness::sync::direction::install(Box::new(Recording)));
+    let home = Home::new("u11-direction", None);
+    let daemon = home.serve(ws::HEARTBEAT, Caps::default());
+    let claimed = || Request { remote: true, sent_from: Some("laptop-device".into()), ..Request::new("fix the login test", Entrance::Unknown) };
+    rt().block_on(async {
+        let (addr, token) = home.websocket().await;
+        let (mut c, welcome) = Ws::connect(&addr, Some(&token), &home.repo()).await;
+        assert!(matches!(welcome, ServerFrame::Welcome { .. }), "{welcome:?}");
+        c.send(&ClientFrame::Direction { id: 7, call: LocalCall::Direct { request: Box::new(claimed()) } }).await;
+        let refused = 'read: loop {
+            let Some(Got::Batch(_, frames)) = c.next().await else { continue };
+            for f in frames {
+                if let ServerFrame::Direction { id: 7, error, reply } = f {
+                    assert!(reply.is_none());
+                    break 'read error.expect("refused");
+                }
+            }
+        };
+        assert_eq!(refused.code, "local_only", "{refused:?}");
+        assert!(DIRECTED.lock().unwrap().is_empty(), "the action was never handed it");
+        // On the unix socket, while the WebSocket client keeps the daemon up.
+        let reply = gruntas_harness::sync::direction::call_local(&home.socket(), "/", "test", LocalCall::Direct { request: Box::new(claimed()) }, None).unwrap();
+        assert!(matches!(reply, LocalReply::Decided { .. }), "{reply:?}");
+    });
+    let seen = DIRECTED.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1);
+    assert!(!seen[0].remote && seen[0].sent_from.is_none(), "run as this machine's own: {:?}", seen[0]);
+    assert_ne!(seen[0].entrance, Entrance::Unknown, "an unknown entrance is narrowed");
+    daemon.join().unwrap().unwrap();
+}

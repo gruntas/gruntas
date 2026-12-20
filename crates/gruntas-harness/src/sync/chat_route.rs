@@ -422,6 +422,12 @@ pub fn outcome(dir: &Path, o: &Outcome, held: &HeldSession, now: Timestamp) -> s
     say(dir, &line, first, now)
 }
 
+/// Whether this machine said a route line that started or messaged
+/// `session`: its outcome edits that line.
+pub fn has_line(dir: &Path, session: &str, now: Timestamp) -> bool {
+    Lines::load(dir, now).lines.iter().any(|l| l.session.as_deref() == Some(session) && l.decision.is_some())
+}
+
 /// The pinned count's message, as kept.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Pinned {

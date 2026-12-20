@@ -71,6 +71,7 @@
 //!   killed with pi's (`kill_tree`); a sandboxed command's goes with its
 //!   sandbox (`--die-with-parent`).
 
+pub mod check;
 pub mod gate;
 pub mod stream;
 

@@ -410,6 +410,45 @@
         "type",
         "id"
       ]
+    },
+    {
+      "description": "The answer to `direction`: the action's reply, or why not.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorInfo"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reply": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocalReply2"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": {
+          "type": "string",
+          "const": "direction"
+        }
+      },
+      "required": [
+        "type",
+        "id"
+      ]
     }
   ],
   "$defs": {
@@ -3920,6 +3959,680 @@
           }
         }
       }
+    },
+    "LocalReply2": {
+      "description": "The daemon's answer to a `LocalCall`.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "decision": {
+              "$ref": "#/$defs/Decision2"
+            },
+            "reply": {
+              "type": "string",
+              "const": "decided"
+            }
+          },
+          "required": [
+            "reply",
+            "decision"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "held": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/HeldSession"
+              }
+            },
+            "reply": {
+              "type": "string",
+              "const": "held"
+            }
+          },
+          "required": [
+            "reply",
+            "held"
+          ]
+        }
+      ]
+    },
+    "Decision2": {
+      "description": "What the action did (D1).",
+      "oneOf": [
+        {
+          "description": "A new session took the sentence: running, or accepted and queued or\ncloning (`SessionRef::state`).",
+          "type": "object",
+          "properties": {
+            "decision": {
+              "type": "string",
+              "const": "started"
+            }
+          },
+          "$ref": "#/$defs/SessionRef",
+          "required": [
+            "decision"
+          ]
+        },
+        {
+          "description": "The sentence went to a session already running: as a message, as\nits stop, or as the withdrawal of a message (`SessionRef::act`).",
+          "type": "object",
+          "properties": {
+            "decision": {
+              "type": "string",
+              "const": "sent"
+            }
+          },
+          "$ref": "#/$defs/SessionRef",
+          "required": [
+            "decision"
+          ]
+        },
+        {
+          "description": "Every session gruntas started was stopped (D11).",
+          "type": "object",
+          "properties": {
+            "decision": {
+              "type": "string",
+              "const": "stoppedAll"
+            }
+          },
+          "$ref": "#/$defs/StoppedAll",
+          "required": [
+            "decision"
+          ]
+        },
+        {
+          "description": "Nothing was done: a question with its choices.",
+          "type": "object",
+          "properties": {
+            "decision": {
+              "type": "string",
+              "const": "asked"
+            }
+          },
+          "$ref": "#/$defs/Asked",
+          "required": [
+            "decision"
+          ]
+        },
+        {
+          "description": "Nothing was done: one short line and one fix (D18).",
+          "type": "object",
+          "properties": {
+            "decision": {
+              "type": "string",
+              "const": "refused"
+            }
+          },
+          "$ref": "#/$defs/Refusal",
+          "required": [
+            "decision"
+          ]
+        },
+        {
+          "description": "Nothing was done: the rules placed nothing, and the sentence is not\na request for work they would ask `Where?` about (\"thanks\", \"what's\non today?\"). Only for a chat: Telegram hands it to the assistant\n(D5) and says so. A terminal or an agent is asked instead.",
+          "type": "object",
+          "properties": {
+            "decision": {
+              "type": "string",
+              "const": "unplaced"
+            }
+          },
+          "required": [
+            "decision"
+          ]
+        },
+        {
+          "description": "One a newer side added: \"this machine needs updating\".",
+          "type": "object",
+          "properties": {
+            "decision": {
+              "type": "string",
+              "const": "unknown"
+            }
+          },
+          "required": [
+            "decision"
+          ]
+        }
+      ]
+    },
+    "Harness": {
+      "description": "The harness a session runs on, named on screens as D6 says: Claude Code,\nCodex or pi.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "claude",
+            "codex",
+            "pi"
+          ]
+        },
+        {
+          "description": "One a newer side added. In a request, refused as needing an update\n(`Request::newer`); in a decision, said as \"the harness\".",
+          "type": "string",
+          "const": "unknown"
+        }
+      ]
+    },
+    "SessionState": {
+      "description": "Where a session stands: in a decision (`SessionRef`), a held session\nand a pick-one's candidate.",
+      "oneOf": [
+        {
+          "description": "Running a turn.",
+          "type": "string",
+          "const": "running"
+        },
+        {
+          "description": "Waiting on the person: a question held for them (D5, rule 6).",
+          "type": "string",
+          "const": "waiting"
+        },
+        {
+          "description": "Its turn done, taking a message (D9): where a finished turn leaves\nit, its `SessionEnded { end: Done }` reported. Still held, and\nreached by a reply, by its words and by `attach`; a reply to Done\ncontinues it (D14).",
+          "type": "string",
+          "const": "idle"
+        },
+        {
+          "description": "Failed or crashed, its work kept: still held, and reached by\n`attach` (the crash's own fix, `failure::crashed`) and by a reply,\nbut never picked by the focus or rule 6.",
+          "type": "string",
+          "const": "failed"
+        },
+        {
+          "description": "Stopped (D11, an undo, `stop --all`): the only state never named or\nrouted to. Its worktree and branch are kept.",
+          "type": "string",
+          "const": "ended"
+        },
+        {
+          "description": "Accepted, waiting on its machine for a free slot (D8): it may be\nstopped or undone as a running one is. The machine is named (D19).",
+          "type": "string",
+          "const": "queued"
+        },
+        {
+          "description": "Accepted, its machine getting the project's clone first (D8,\nonboarding A08). The machine is named (D19).",
+          "type": "string",
+          "const": "cloning"
+        },
+        {
+          "description": "One a newer side added: shown as running, and never read as ended.",
+          "type": "string",
+          "const": "unknown"
+        }
+      ]
+    },
+    "Act": {
+      "description": "What a `sent` decision did to its session (D11, R-DIR-14): the entrance\noffers `[Not that one]` after a message, `[Stop]`'s undo nothing.",
+      "oneOf": [
+        {
+          "description": "The sentence went to it as a message.",
+          "type": "string",
+          "const": "message"
+        },
+        {
+          "description": "It was stopped. Its worktree and branch are kept (D11).",
+          "type": "string",
+          "const": "stop"
+        },
+        {
+          "description": "`[Not that one]` (D12): with `SessionRef::message` set, that message\nwas withdrawn before the session read it; with it `None`, it had\nbeen read, or withdrawn already, and nothing was done (the entrance\nclaims nothing about delivery: it cannot tell the two apart).",
+          "type": "string",
+          "const": "withdraw"
+        },
+        {
+          "description": "One a newer side added: the entrance says it was sent, and offers no\nundo.",
+          "type": "string",
+          "const": "unknown"
+        }
+      ]
+    },
+    "Refusal": {
+      "description": "A refusal (D18): one short line and exactly one fix.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "description": "A `Failure`'s code, or one a newer side added.",
+          "type": "string"
+        },
+        "line": {
+          "description": "The one line: what happened.",
+          "type": "string"
+        },
+        "fix": {
+          "$ref": "#/$defs/Fix"
+        }
+      },
+      "required": [
+        "code",
+        "line",
+        "fix"
+      ]
+    },
+    "Fix": {
+      "description": "The one fix a refusal offers: what to do, and the command that does it.",
+      "type": "object",
+      "properties": {
+        "label": {
+          "description": "As a person reads it: \"Wake it\".",
+          "type": "string"
+        },
+        "command": {
+          "description": "The command, alone: `gruntas machines wake studio`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "label",
+        "command"
+      ]
+    },
+    "SessionRef": {
+      "description": "A session a decision names: what an entrance shows of it, and its id\nfor the entrance's own use, never shown (D19).",
+      "type": "object",
+      "properties": {
+        "session": {
+          "description": "The session's id: for a reply, an attach or an undo, never a screen.",
+          "type": "string"
+        },
+        "title": {
+          "description": "Its title (D7): the one string status, the route line, Telegram,\nattach and the PR title all use.",
+          "type": "string"
+        },
+        "project": {
+          "description": "The project's name.",
+          "type": "string"
+        },
+        "harness": {
+          "$ref": "#/$defs/Harness",
+          "default": "unknown"
+        },
+        "machine": {
+          "description": "The machine it runs on: named only in the terminal's after-line, or\nwhen `state` is queued or cloning (D19); another entrance leaves it\nunsaid otherwise.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "description": "Running, queued or cloning. Running from a side older than it.",
+          "$ref": "#/$defs/SessionState"
+        },
+        "act": {
+          "description": "On `sent`: a message, a stop or a withdrawal. Always a message on\n`started`.",
+          "$ref": "#/$defs/Act"
+        },
+        "message": {
+          "description": "On `sent` as a message: the message's id, for the entrance's own use\n(`[Not that one]`'s `Undo::Message`), never shown. On `sent` as a\nwithdrawal: the id withdrawn, or `None` when nothing was.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "notice": {
+          "description": "A catalog line said beside the decision (D18), not instead of it:\n`failure::queued` when `state` is queued.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Refusal"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "answered": {
+          "description": "What the session said as its first turn ended, when the request\nwaited (`Request::wait`). Filled only by the entrance's own daemon,\nnever carried from another machine.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "session",
+        "title",
+        "project"
+      ]
+    },
+    "StoppedAll": {
+      "description": "What `stop --all` did (D11): the sessions gruntas started that it\nstopped, and how many of the person's own it left running.",
+      "type": "object",
+      "properties": {
+        "stopped": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SessionRef"
+          },
+          "default": []
+        },
+        "leftRunning": {
+          "description": "\"+ N of yours left running\".",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        },
+        "notStopped": {
+          "description": "Sessions gruntas started that were not stopped: the `steer` setting\nkept them, or their stop failed. Said, never dropped silently.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "unreached": {
+          "description": "The machines that could not be asked, or did not answer: what runs\nthere is not known to be stopped.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "AskKind": {
+      "description": "The kinds of question the action asks (D3, D5, D11): pinned, so every\nentrance renders and answers them alike, and an agent answers each with\na flag and is never blocked.\n\n| Kind | Asks | Choices (ids) | Terminal flag |\n|---|---|---|---|\n| `confirmStart` | Ask first's yes/no before a start (D3) | [`choice::YES`], [`choice::NO`], [`choice::ELSEWHERE`] (`[Somewhere else]`), and from the fifth start [`choice::ALWAYS`] | `--yes` |\n| `project` | `Where?` (D5, rule 7) | a project's name each | `--project <name>` |\n| `session` | a pick-one of sessions (D7), and R-DIR-14's one-tap confirm of a named one | a session's id each; an answer may also be words (`--session <words>`), which routing names again (D7) | `--session <words>` |\n| `confirmStopAll` | `stop --all`'s yes/no, naming the count (D11) | [`choice::YES`], [`choice::NO`] | `--yes` |\n| `newOrReply` | `New work, or a reply to \"<title>\"?` (D5, rule 6) | [`choice::NEW`], [`choice::REPLY`] | `--session <words>` replies; U05 names the flag for new |",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "confirmStart",
+            "confirmStopAll",
+            "project",
+            "session",
+            "newOrReply"
+          ]
+        },
+        {
+          "description": "One a newer side added. An entrance asked one says \"this machine\nneeds updating\"; a request answering one is refused as needing an\nupdate.",
+          "type": "string",
+          "const": "unknown"
+        }
+      ]
+    },
+    "Choice2": {
+      "description": "One choice a question offers: a session's title or a project's name,\nnever an id.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "What the answer sends back: never shown.",
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "detail": {
+          "description": "What tells two alike labels apart, shown after the label: a\nsession's project and age (\"gruntas · 2 h\"). Never an id or a path.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "label"
+      ]
+    },
+    "Asked": {
+      "description": "A question the action asks instead of acting (0 wrong acts): which\nproject, which session, start it or not. Answered by the same request\nsent again with an `Answer` of its kind added.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "description": "What it asks: how an entrance renders it (`[y/N]` or a pick-one) and\nwhich flag answers it.",
+          "$ref": "#/$defs/AskKind"
+        },
+        "question": {
+          "description": "As the person reads it: \"Which project is this for?\"",
+          "type": "string"
+        },
+        "choices": {
+          "description": "The choices, most likely first. None: the person writes the answer.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Choice2"
+          }
+        }
+      },
+      "required": [
+        "kind",
+        "question"
+      ]
+    },
+    "HeldSession": {
+      "description": "What the daemon holds for each session it started from a sentence,\nkept by session id on the machine that runs it: everything an entrance,\nstatus and the PR say of it, and what its turns are held to.",
+      "type": "object",
+      "properties": {
+        "session": {
+          "description": "Its session id: never shown.",
+          "type": "string"
+        },
+        "title": {
+          "description": "Its title (D7, `words::title`).",
+          "type": "string"
+        },
+        "project": {
+          "description": "The project's name.",
+          "type": "string"
+        },
+        "machine": {
+          "description": "The machine that runs it, by its name on the device list.",
+          "type": "string"
+        },
+        "worktree": {
+          "description": "Its worktree's path on that machine: where the PR (U10) pushes\nfrom. Never shown.",
+          "type": "string"
+        },
+        "branch": {
+          "description": "The branch its worktree is on.",
+          "type": "string"
+        },
+        "entrance": {
+          "description": "The entrance the sentence that started it came from.",
+          "$ref": "#/$defs/Entrance"
+        },
+        "origin": {
+          "description": "Who sent that sentence (`Request::origin`): where its outcomes and\nquestions go back to (D14).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Origin2"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "harness": {
+          "$ref": "#/$defs/Harness"
+        },
+        "profile": {
+          "description": "Read through `Profile::or_narrowest`.",
+          "$ref": "#/$defs/Profile"
+        },
+        "rollover": {
+          "description": "It rolls over onto another account when one runs out.",
+          "type": "boolean",
+          "default": false
+        },
+        "startedBy": {
+          "description": "Read through `StartedBy::or_narrowest`.",
+          "$ref": "#/$defs/StartedBy"
+        },
+        "startedMs": {
+          "description": "When it started, in milliseconds since the Unix epoch: a pick-one's\nage (`Candidate::age_secs`).",
+          "type": "integer",
+          "format": "int64",
+          "default": 0
+        },
+        "state": {
+          "description": "Queued, cloning, running, waiting on the person, idle, failed or\nended.\nUnknown from a record older than it, and for a value this side does\nnot know: never read as ended, so such a session stays nameable.",
+          "$ref": "#/$defs/SessionState",
+          "default": "unknown"
+        },
+        "chatTurn": {
+          "description": "It has a turn outstanding that the start policy held to a chat's\nlimits (D13: a chat's message to a session not started from a chat\nruns that turn under the same limits). While set, the session is\nread as chat-started (both `StartPolicy` layers). False from a\nrecord older than it.\n\n- **Set** by the start path (U03) from the policy's\n  `Allow(Profile::Chat)` answer to a `Turn::Turn`, and written\n  (`HeldSessions::put`) *before* the message is delivered to the\n  harness, so no call the turn makes can find it unset.\n- **Held** until the session is idle with every chat-held message\n  read or withdrawn. Chat turns can overlap (a second message before the first\n  is read): the starter counts them itself, and the bool means \"any\n  outstanding\".\n- **Cleared** by the start path when that holds, as the turn's\n  `SessionEnded { end: Done }` is reported to U09. A daemon start\n  clears a mark only for a session that is idle with no chat-held\n  message unread; any other keeps it, and the starter rebuilds its\n  count from the unread chat-held messages.\n- A turn writes neither `profile` nor `started_by`: they stay what\n  the session started under.\n- Only the starter writes the record (`HeldSessions::put`).",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [
+        "session",
+        "title",
+        "project",
+        "machine",
+        "worktree",
+        "branch",
+        "entrance",
+        "harness",
+        "profile",
+        "startedBy"
+      ]
+    },
+    "Entrance": {
+      "description": "Where a sentence came in (D1).",
+      "oneOf": [
+        {
+          "description": "A person at a terminal (`gruntas`'s own prompt).",
+          "type": "string",
+          "const": "terminal"
+        },
+        {
+          "description": "An agent, through the MCP tool.",
+          "type": "string",
+          "const": "mcp"
+        },
+        {
+          "description": "A person in a chat (Telegram).",
+          "type": "string",
+          "const": "chat"
+        },
+        {
+          "description": "The assistant, on the person's word in a chat.",
+          "type": "string",
+          "const": "assistant"
+        },
+        {
+          "description": "One a newer side added, which this side does not know. Read as\n`Chat` for every policy purpose (`or_narrowest`): D1's likeliest new\nentrance is another unsigned chat, and nothing unsigned widens (D13).",
+          "type": "string",
+          "const": "unknown"
+        }
+      ]
+    },
+    "Origin2": {
+      "description": "Who sent the sentence, for what goes back to them: outcomes to where\nthe work was asked (D14, R-DIR-13), the focus kept per caller (D5, rule\n4), and the start policy's \"a chat-started session starts no further\nwork\" (D13). Copied into the `HeldSession` a start makes and into each\n`PolicyAsk`. Asserted by the sending device, as `entrance` is: never a\nreason to widen anything.",
+      "oneOf": [
+        {
+          "description": "Any request made from inside the session `session`: an agent's MCP\ncall, or `gruntas sessions new` run in that session's own shell\n(the terminal entrance sets it when it runs inside a held session).\n\n**A session started from a chat starts no further work (D13)**, in\nthe two layers the start policy's doc pins (`hooks::StartPolicy`):\nthe daemon holding `session` refuses before any `direct` leaves, and\nnever forwards an origin session it does not hold (it runs that\nrequest only here, held to a chat's limits); a machine a start was\nplaced on does not refuse merely for not holding `session`.",
+          "type": "object",
+          "properties": {
+            "session": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "session"
+            }
+          },
+          "required": [
+            "kind",
+            "session"
+          ]
+        },
+        {
+          "description": "A chat message: the chat adapter (`telegram`) and the message's id\nthere, which outcomes reply to.",
+          "type": "object",
+          "properties": {
+            "chat": {
+              "type": "string"
+            },
+            "message": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "kind": {
+              "type": "string",
+              "const": "chat"
+            }
+          },
+          "required": [
+            "kind",
+            "chat",
+            "message"
+          ]
+        },
+        {
+          "description": "A person at another of their machines' terminal: the device that\nsent the `direct` (its signer), whose `gruntas status` keeps the\nsession's outcomes and questions. Set only by the machine that runs\nthe session, on its held record (`HeldSession::origin`), never\ncarried by a request: one that says it is unfit.",
+          "type": "object",
+          "properties": {
+            "device": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "terminal"
+            }
+          },
+          "required": [
+            "kind",
+            "device"
+          ]
+        },
+        {
+          "description": "One a newer side added: refused as needing an update.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "unknown"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        }
+      ]
+    },
+    "Profile": {
+      "description": "The permission profile a session runs under (D4, D13).",
+      "oneOf": [
+        {
+          "description": "The safe profile (D4): what a started session may do without asking.",
+          "type": "string",
+          "const": "safe"
+        },
+        {
+          "description": "The safe profile plus the repo's allow profile (its per-repo\npermission rules).",
+          "type": "string",
+          "const": "safeAllow"
+        },
+        {
+          "description": "Started from a chat (D13): the safe profile's rules only, never the\nallow profile; runs inside the OS sandbox; it starts\nno further work; it ends as a PR and never merges; a risky Allow\nneeds Face ID. No third, narrower rule set.",
+          "type": "string",
+          "const": "chat"
+        },
+        {
+          "description": "One a newer side added: read as the narrowest, `Chat`\n(`Profile::or_narrowest`).",
+          "type": "string",
+          "const": "unknown"
+        }
+      ]
+    },
+    "StartedBy": {
+      "description": "Who started a session: a person at a terminal, an agent, or a chat.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "terminal",
+            "agent",
+            "chat"
+          ]
+        },
+        {
+          "description": "One a newer side added: read as `Chat` for every policy purpose\n(`or_narrowest`).",
+          "type": "string",
+          "const": "unknown"
+        }
+      ]
     }
   }
 }

@@ -27,7 +27,10 @@
 //! 7. An allow rule, or a grant remembered for the session or the project,
 //!    allows it — all of it: every path it names, every command of a
 //!    command line.
-//! 8. Otherwise the mode decides: reading inside the working directory and
+//! 8. In a session gruntas started, its profile's layer (`profile`, the
+//!    Direction spec's D4) allows what it lists: editing inside the
+//!    worktree, its git, its test and build commands.
+//! 9. Otherwise the mode decides: reading inside the working directory and
 //!    the directories the settings add (`additionalDirectories`) runs; editing there runs under
 //!    `acceptEdits` and is asked about under `default`; anything reaching
 //!    outside them, every command, fetch and MCP tool is asked
@@ -44,6 +47,8 @@
 
 pub(crate) mod glob;
 pub mod hooks;
+pub mod pi;
+pub mod profile;
 pub mod rules;
 pub mod scope;
 pub mod settings;
@@ -101,6 +106,9 @@ pub struct Policy {
     /// What path rules that are not anchored are written against, when not
     /// `cwd` (`Places::rules_cwd`).
     pub rules_cwd: Option<PathBuf>,
+    /// A session gruntas started, and its profile (`profile`, Direction
+    /// D4): set by `Policy::started`.
+    pub started: Option<profile::Started>,
 }
 
 impl Policy {
@@ -116,7 +124,7 @@ impl Policy {
         let default = cfg.home.as_ref().map(|h| gruntas_api::home::lexical(h).join(".gruntas"));
         let krowk = default.as_deref().map(gruntas_api::migrate::krowk_home);
         let secrets = cfg.gruntas_dir.iter().chain(default.iter()).chain(krowk.iter()).flat_map(|d| gruntas_api::home::siblings(d)).flat_map(|d| [d.canonicalize().ok(), Some(d)]).flatten().collect();
-        Ok(Policy { loaded, cwd: cwd.to_path_buf(), home: cfg.home.clone(), read_dirs: Vec::new(), protected, secrets, sandbox: cfg.sandbox, walk: Default::default(), rules_cwd: None })
+        Ok(Policy { loaded, cwd: cwd.to_path_buf(), home: cfg.home.clone(), read_dirs: Vec::new(), protected, secrets, sandbox: cfg.sandbox, walk: Default::default(), rules_cwd: None, started: None })
     }
 
     /// A policy with no settings: the modes alone.
@@ -253,6 +261,37 @@ fn remember(call: &Call) -> Vec<String> {
     }
 }
 
+/// Whether `a` and `b` are one directory: the same path once each is
+/// resolved where it exists (macOS's `/var` is `/private/var`).
+pub(crate) fn same_dir(a: &Path, b: &Path) -> bool {
+    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    a == b || real(a) == real(b)
+}
+
+/// Whether `at` is the directory `cwd` or one below it, each resolved where
+/// it exists.
+pub(crate) fn within(cwd: &Path, at: &Path) -> bool {
+    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    same_dir(at, cwd) || real(at).starts_with(real(cwd))
+}
+
+/// Command line `cmd`, run by a shell that is in `at` rather than the
+/// session's directory `cwd`, as the evaluator judges it: that `cd` and
+/// the line. A directory inside `cwd` is spelled from it (`cd ./pkg &&
+/// npm test`), which the safe profile follows (and never into git); any
+/// other by its absolute path, which it does not follow.
+pub(crate) fn judged_at(cwd: &Path, at: &Path, cmd: &str) -> String {
+    if same_dir(at, cwd) {
+        return cmd.to_string();
+    }
+    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let to = match real(at).strip_prefix(real(cwd)) {
+        Ok(rel) if !rel.as_os_str().is_empty() => format!("./{}", rel.display()),
+        _ => at.display().to_string(),
+    };
+    format!("cd {} && {cmd}", quote(&to))
+}
+
 /// A word as the shell would need it written to read back as one word:
 /// `rm 'a b'` is remembered as that, never as `rm a b`, which removes two
 /// other files.
@@ -359,7 +398,10 @@ impl std::fmt::Debug for Gate {
 }
 
 impl Gate {
+    /// A gate in `mode`, or in what a started session's profile holds it
+    /// to (`Policy::mode_for`).
     pub fn new(policy: Policy, mode: PermissionMode, grants: SessionGrants, approvals: Option<Approvals>, grants_file: Option<PathBuf>, session_id: &str, turn_id: &str) -> Gate {
+        let mode = policy.mode_for(mode);
         Gate(Arc::new(Inner { policy, mode, grants, approvals, grants_file, session_id: session_id.into(), turn_id: turn_id.into() }))
     }
 
@@ -437,10 +479,14 @@ impl Gate {
 
     fn allowed(&self, call: &Call) -> bool {
         let at = self.0.policy.places();
-        let grants = self.0.grants.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        // A chat start keeps no grant (Direction D13).
+        let chat = self.0.policy.started.as_ref().is_some_and(|s| s.chat());
+        let grants = if chat { Vec::new() } else { self.0.grants.lock().unwrap_or_else(|e| e.into_inner()).clone() };
         let allow: Vec<&Rule> = self.0.policy.loaded.rules.iter().filter(|(k, _)| *k == Kind::Allow).map(|(_, r)| r).chain(grants.iter()).collect();
         match &call.access {
-            Access::Bash(cmd) => rules::bash_covered(&allow, cmd, &self.0.policy.cwd),
+            // A path the line names that a Read or Edit deny or ask rule
+            // holds keeps every allow rule from covering it.
+            Access::Bash(cmd) => rules::bash_covered(&allow, cmd, &self.0.policy.cwd) && !profile::names_held(&self.0.policy, cmd),
             Access::Read(ps) | Access::Edit(ps) | Access::Publish(ps) => {
                 !ps.is_empty() && ps.iter().all(|p| {
                     let one = Call {
@@ -458,8 +504,16 @@ impl Gate {
         }
     }
 
-    /// The evaluator itself (see the module's notes for the order).
+    /// The evaluator itself (see the module's notes for the order). A
+    /// chat start's question offers nothing to remember (Direction D13).
     pub fn verdict(&self, call: &Call) -> Verdict {
+        match self.judged(call) {
+            Verdict::Ask { reason, .. } if self.0.policy.started.as_ref().is_some_and(|s| s.chat()) => Verdict::Ask { reason, remember: Vec::new() },
+            v => v,
+        }
+    }
+
+    fn judged(&self, call: &Call) -> Verdict {
         if self.0.mode == PermissionMode::Unhinged {
             return Verdict::Allow(Opens { outside: true, fences: true });
         }
@@ -492,21 +546,37 @@ impl Gate {
         if let Some((_, r)) = p.loaded.rules.iter().find(|(k, r)| *k == Kind::Ask && rules::matches(r, call, &at, false)) {
             return Verdict::Ask { reason: format!("the rule {} in {} asks first", r.text, r.source), remember: remember(call) };
         }
-        // A command line whose program the shell computes, or that gruntas
-        // cannot follow, cannot be held to a deny rule: where one applies,
-        // it is asked about — in bypassPermissions too, and refused where
-        // nobody can be asked.
+        // A command line gruntas does not read exactly — one the grammar
+        // does not admit, or whose program the shell computes or builds —
+        // cannot be held to a deny or ask rule or the tooling guard: where
+        // a Bash deny or ask rule exists, or the guard applies, it is asked
+        // about in every mode, bypassPermissions included, and refused where
+        // nobody can be asked. Where none does, it is judged as any line no
+        // allow rule covers.
         if let Access::Bash(cmd) = &call.access
-            && p.loaded.rules.iter().any(|(k, r)| *k == Kind::Deny && r.tool == "Bash")
             && rules::split(cmd).opaque
+            && p.loaded.rules.iter().any(|(k, r)| matches!(k, Kind::Deny | Kind::Ask) && r.tool == "Bash")
         {
-            return Verdict::Ask { reason: "gruntas cannot tell which program it runs (a name the shell expands, a quote it cannot follow), so a deny rule could not hold it".into(), remember: Vec::new() };
+            return Verdict::Ask { reason: "gruntas cannot read exactly which programs it runs (a comment, a substitution, a name the shell computes or a line it builds), so a deny or ask rule could not hold it".into(), remember: Vec::new() };
+        }
+        if let Access::Bash(cmd) = &call.access {
+            if crate::tooling_guard::unread(cmd, true) {
+                return Verdict::Ask { reason: crate::tooling_guard::UNREAD.into(), remember: Vec::new() };
+            }
+            // A word the shell expands may make a deny or ask rule match
+            // once it is known: asked, bypass included.
+            if let Some((_, r)) = p.loaded.rules.iter().find(|(k, r)| matches!(k, Kind::Deny | Kind::Ask) && r.tool == "Bash" && rules::could_match_expanded(r.spec.as_deref(), cmd)) {
+                return Verdict::Ask { reason: format!("a word the shell expands could make it match the rule {} in {}, so gruntas cannot tell whether it holds", r.text, r.source), remember: Vec::new() };
+            }
         }
         if bypass {
             return Verdict::Allow(Opens { outside: true, fences: true });
         }
         if self.allowed(call) {
             return Verdict::Allow(Opens { outside: !outside.is_empty(), fences: false });
+        }
+        if profile::allows(p, call, !outside.is_empty()) {
+            return Verdict::Allow(Opens::default());
         }
         let out = |ps: &[PathBuf]| ps.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ");
         let reason = match &call.access {
@@ -518,6 +588,9 @@ impl Gate {
             Access::Publish(_) if !outside.is_empty() => format!("it publishes files from outside the working directory {} ({})", p.cwd.display(), out(&outside)),
             Access::Publish(_) if mode == PermissionMode::AcceptEdits => return Verdict::Allow(Opens::default()),
             Access::Publish(_) => "it uploads files to a link anyone can open, and this session is in the default mode, which asks first".into(),
+            // A commit message gruntas cannot read exactly in the template
+            // form: the form it reads with any body.
+            Access::Bash(cmd) if cmd.contains("$(cat <<") => "it runs a command, and no allow rule covers it. For a commit message with quotes or parentheses, git commit -F - <<'EOF' … EOF is read exactly".into(),
             Access::Bash(_) => "it runs a command, and no allow rule covers it".into(),
             Access::Fetch(_) => "it fetches from the network, and no allow rule covers the host".into(),
             Access::Mcp { .. } => "it calls an MCP tool no allow rule covers".into(),
@@ -534,11 +607,18 @@ impl Gate {
     /// the person to see. Returns what the allowed call may reach, or the
     /// refusal the model reads.
     pub async fn check(&self, call: &Call, tool: &str, input: &Value, events: &Events, cancel: &watch::Receiver<bool>) -> Result<Opens, String> {
-        let (reason, remember) = match self.verdict(call) {
-            Verdict::Allow(o) => return Ok(o),
-            Verdict::Deny(m) => return Err(m),
-            Verdict::Ask { reason, remember } => (reason, remember),
-        };
+        match self.verdict(call) {
+            Verdict::Allow(o) => Ok(o),
+            Verdict::Deny(m) => Err(m),
+            Verdict::Ask { reason, remember } => self.put(call, tool, input, reason, remember, events, cancel).await,
+        }
+    }
+
+    /// Puts a call judged `Ask` (why, and what a grant would remember) to
+    /// the person, as `check` does: pi's calls are judged by
+    /// `pi::judge`, then asked here.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn put(&self, call: &Call, tool: &str, input: &Value, reason: String, remember: Vec<String>, events: &Events, cancel: &watch::Receiver<bool>) -> Result<Opens, String> {
         let what = summary(call);
         let Some(approvals) = &self.0.approvals else { return Err(self.nobody_to_ask(call, &what, &reason, &remember)) };
         let request_id = gruntas_store::new_id();
