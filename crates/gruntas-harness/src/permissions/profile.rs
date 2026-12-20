@@ -769,6 +769,12 @@ fn safe_git(c: &Simple, cwd: &Path, branch: Option<&str>, leads_inside: &dyn Fn(
     if words[1..].iter().enumerate().any(|(k, a)| !(k >= before && messages.contains(&(k - before))) && !inside(a)) {
         return false;
     }
+    // Into every submodule: git runs there, in another repository, with
+    // its own config and hooks. Any word (fail closed), and the config key
+    // that turns it on (`-c submodule.recurse=true`).
+    if words.iter().any(|w| w.starts_with("--recurse-submodules") || w.to_ascii_lowercase().contains("submodule.recurse")) {
+        return false;
+    }
     if sub == "push" {
         return own_push(rest, branch);
     }
