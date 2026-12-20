@@ -88,7 +88,9 @@ fn share_error(e: &ShareError) -> Error {
     match e {
         // A Problem, whose first line is shown as written: the command's
         // name opens it, in lower case as it is typed.
-        ShareError::NoTerminal => Problem::new("no_terminal", "gruntas providers share needs a terminal: Claude's sign-in opens a browser for you to approve.").into(),
+        // A next step for an agent that ran it: the person runs it, at a
+        // terminal, never a command a script runs here.
+        ShareError::NoTerminal => Problem::new("no_terminal", "gruntas providers share needs a terminal: Claude's sign-in opens a browser for you to approve.").fix_elsewhere("Run it at a terminal", "gruntas providers share").into(),
         ShareError::NotBuilt => fail("not_built", sharing::not_built()),
         ShareError::Other(e) => engine(e),
     }
@@ -309,8 +311,15 @@ mod tests {
         // As a person reads it: the command's name as it is typed, never capitalised.
         let e = share_error(&ShareError::NoTerminal);
         assert_eq!(e.code(), "no_terminal");
-        assert_eq!(crate::output::error(&e, Format::Human, false, false), "✗ gruntas providers share needs a terminal: Claude's sign-in opens a browser for you to approve.");
-        assert_eq!(crate::output::error_body(&e)["message"], "gruntas providers share needs a terminal: Claude's sign-in opens a browser for you to approve.");
+        assert_eq!(
+            crate::output::error(&e, Format::Human, false, false),
+            "✗ gruntas providers share needs a terminal: Claude's sign-in opens a browser for you to approve.\n\n→ Run it at a terminal:\n    gruntas providers share"
+        );
+        let body = crate::output::error_body(&e);
+        assert_eq!(body["message"], "gruntas providers share needs a terminal: Claude's sign-in opens a browser for you to approve.");
+        // An agent is told the next step, and never handed it to run here.
+        assert_eq!(fix(e.clone()), "gruntas providers share needs a terminal: Claude's sign-in opens a browser for you to approve. Run it at a terminal: gruntas providers share");
+        assert_eq!(body["fix_command"], serde_json::Value::Null);
         let e = share_error(&ShareError::NotBuilt);
         assert_eq!((e.code().as_str(), fix(e).as_str()), ("not_built", "gruntas providers share is not built yet (LC03)"));
         assert_eq!(fix(share_error(&ShareError::Other(EngineError::new("no_instance", "no account named claude:x")))), "no account named claude:x");

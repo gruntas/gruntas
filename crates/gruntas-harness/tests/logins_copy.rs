@@ -616,6 +616,66 @@ fn lc04_logins_over_one_answer_are_fetched_by_a_second_copy() {
     }
 }
 
+/// A login that can never fit one answer (a Codex login file over the
+/// answer's room) is named too large on every copy. The mark that leaves
+/// received Claude accounts out of the next request is dropped by the first
+/// copy that installs no Claude login, so a re-shared token still reaches
+/// them on the copy after (D8).
+#[test]
+fn followup_a_login_that_never_fits_does_not_hold_back_a_refresh() {
+    let w = World::new("never-fits");
+    let h = &w.holder;
+    let (herder, huge) = (h.dir("claude:herder"), h.dir("codex:huge"));
+    std::fs::write(huge.join(LOGIN_FILE), "x".repeat(format::MAX_SEALED + 1)).unwrap();
+    h.define(&[("claude:herder", true, &herder), ("codex:huge", false, &huge)]);
+    h.share("claude:herder", CLAUDE_LOGIN);
+    let too_large = |c: &Copied| c.not_copied.iter().any(|(a, why)| a == "codex:huge" && *why == NotCopied::TooLarge);
+    let served = w.serve(3, as_is);
+    // Installs the Claude login: the mark is set.
+    let first = w.copy(None).unwrap();
+    assert_eq!(names(&first.copied), copied(&["claude:herder"]), "{first:?}");
+    assert!(too_large(&first), "{first:?}");
+    // Leaves claude:herder out and installs nothing: the mark is dropped.
+    let second = w.copy(None).unwrap();
+    assert!(second.copied.is_empty(), "{second:?}");
+    assert!(too_large(&second), "{second:?}");
+    // Shared again: the next copy refreshes it.
+    w.holder.share("claude:herder", CLAUDE_LOGIN_AGAIN);
+    let third = w.copy(None).unwrap();
+    served.join().unwrap();
+    assert_eq!(names(&third.copied), copied(&["claude:herder"]), "{third:?}");
+    assert_eq!(w.target.kept()["claude:herder"].0, CLAUDE_LOGIN_AGAIN);
+}
+
+/// A Codex account that never reads as signed in here is filled again on
+/// every copy. That is no Claude login installed, so it does not keep the
+/// mark: a re-shared Claude token still arrives (D8).
+#[test]
+fn followup_a_codex_account_filled_on_every_copy_does_not_hold_back_a_refresh() {
+    let w = World::new("never-signed-in");
+    let h = &w.holder;
+    let (herder, work, huge) = (h.dir("claude:herder"), h.dir("codex:work"), h.dir("codex:huge"));
+    std::fs::write(work.join(LOGIN_FILE), CODEX_LOGIN).unwrap();
+    std::fs::write(huge.join(LOGIN_FILE), "x".repeat(format::MAX_SEALED + 1)).unwrap();
+    h.define(&[("claude:herder", true, &herder), ("codex:work", false, &work), ("codex:huge", false, &huge)]);
+    h.share("claude:herder", CLAUDE_LOGIN);
+    // On the target, Codex never says it is signed in.
+    let never = w.target.root.join("bin").join("codex");
+    std::fs::write(&never, "#!/bin/bash\nif [ \"$1 $2\" = 'login status' ]; then echo 'Not logged in'; exit 1; fi\nexit 1\n").unwrap();
+    std::fs::set_permissions(&never, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let served = w.serve(3, as_is);
+    let first = w.copy(None).unwrap();
+    assert_eq!(names(&first.copied), copied(&["claude:herder", "codex:work"]), "{first:?}");
+    // The mark leaves claude:herder out; codex:work is filled again.
+    let second = w.copy(None).unwrap();
+    assert_eq!(names(&second.copied), copied(&["codex:work"]), "{second:?}");
+    w.holder.share("claude:herder", CLAUDE_LOGIN_AGAIN);
+    let third = w.copy(None).unwrap();
+    served.join().unwrap();
+    assert!(names(&third.copied).contains(&"claude:herder".to_string()), "{third:?}");
+    assert_eq!(w.target.kept()["claude:herder"].0, CLAUDE_LOGIN_AGAIN);
+}
+
 /// R-LOGIN-13: a holder older than login copy refuses `unknown_command`,
 /// said as needing an update. So does a holder of a release between LC02
 /// and LC04 (`not_holding`), which knows the command and refuses it the

@@ -42,6 +42,9 @@ exit: 0
 $ gruntas providers share --format human
 stderr:
 ✗ gruntas providers share needs a terminal: Claude's sign-in opens a browser for you to approve.
+
+→ Run it at a terminal:
+    gruntas providers share
 exit: 1
 
 $ gruntas providers share claude:work --json
@@ -50,8 +53,9 @@ stderr:
   "ok": false,
   "error": {
     "error": "no_terminal",
-    "fix": "",
+    "fix": "gruntas providers share",
     "fix_command": null,
+    "hint": "Run it at a terminal",
     "message": "gruntas providers share needs a terminal: Claude's sign-in opens a browser for you to approve.",
     "question": null,
     "retryable": false
