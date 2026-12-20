@@ -387,6 +387,7 @@ pub(super) fn permissions_config(ctx: &Ctx, config: &serde_json::Value, trusted:
         trusted: Some(trusted),
         approvals,
         sandbox: None,
+        #[cfg(unix)]
         held: gruntas_harness::sync::start_engine::HeldAt::here(),
     }
 }

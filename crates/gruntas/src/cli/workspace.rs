@@ -96,6 +96,19 @@ pub(crate) fn config_set(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
 #[cfg(feature = "harness")]
 const RENAME_KEY: &str = "rename";
 
+/// The `harness` setting's key (the Direction spec, D8): the harness's
+/// `sync::start_engine::HARNESS_KEY`, which is Unix-only, as every setting
+/// here is read on every platform.
+#[cfg(feature = "harness")]
+const HARNESS_KEY: &str = "harness";
+
+/// Where a session started from a sentence cannot run: the host daemon it
+/// runs in needs a unix socket this platform's build does not have yet.
+#[cfg(all(feature = "harness", not(unix)))]
+fn harness_unsupported() -> Error {
+    fail("not_supported", "the harness setting chooses where a session started from a sentence runs, in the host daemon, which needs a unix socket this platform's build does not have yet")
+}
+
 /// `config set defaultMode|rollover|steer|decide`: always the global config, as the
 /// terminal UI's settings wrote it.
 #[cfg(feature = "harness")]
@@ -108,7 +121,7 @@ fn config_set_global(ctx: &mut Ctx, key: &str, value: Option<&str>) -> Result<()
     if key == "assistant" {
         return config_set_assistant(ctx, value);
     }
-    if key == gruntas_harness::sync::start_engine::HARNESS_KEY {
+    if key == HARNESS_KEY {
         return config_set_harness(ctx, value);
     }
     if key == gruntas_client::remote::KEY {
@@ -192,7 +205,7 @@ fn config_set_start(ctx: &mut Ctx, value: Option<&str>) -> Result<(), Error> {
 /// `config set harness claude|codex|pi` (the Direction spec, D8): the
 /// harness a session started from a sentence runs on, when the sentence
 /// names none. Global only; read at each start.
-#[cfg(feature = "harness")]
+#[cfg(all(feature = "harness", unix))]
 fn config_set_harness(ctx: &mut Ctx, value: Option<&str>) -> Result<(), Error> {
     use gruntas_harness::sync::start_engine::{harness_word, parse_harness, HARNESS_KEY, HARNESS_WORDS};
     let Some(value) = value else {
@@ -206,6 +219,11 @@ fn config_set_harness(ctx: &mut Ctx, value: Option<&str>) -> Result<(), Error> {
     .map_err(|e| fail("config_unwritable", format!("could not write {}: {e}", path.display())))?;
     let rendered = render::config_wrote(HARNESS_KEY, word, &path.display().to_string(), ctx.format, ctx.f.quiet, ctx.colour);
     ctx.emit(&rendered)
+}
+
+#[cfg(all(feature = "harness", not(unix)))]
+fn config_set_harness(_: &mut Ctx, _: Option<&str>) -> Result<(), Error> {
+    Err(harness_unsupported())
 }
 
 /// The key in the global config.json that records, with its date, the
@@ -610,7 +628,12 @@ pub(super) fn effective_global(ctx: &Ctx, key: &str) -> Result<(String, String),
             },
         });
     }
-    if key == gruntas_harness::sync::start_engine::HARNESS_KEY {
+    #[cfg(not(unix))]
+    if key == HARNESS_KEY {
+        return Err(harness_unsupported());
+    }
+    #[cfg(unix)]
+    if key == HARNESS_KEY {
         use gruntas_harness::sync::start_engine::{harness_word, parse_harness, DEFAULT_HARNESS};
         // Global only, as a start reads it; a value that does not read is
         // said, never shown as the default.
