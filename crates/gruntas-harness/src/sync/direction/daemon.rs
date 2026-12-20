@@ -3,9 +3,8 @@
 //! this machine's record (`announced`): the record names it, its clones,
 //! its accounts and its room, as the Placer reads every machine.
 
-use super::{build, end_hook, held_announced, install, install_held, install_here, worktree_changed, Everywhere, Parts};
+use super::{build, end_hook, held_announced, install, install_held, open_here, worktree_changed, Everywhere, Parts};
 use crate::sync::auto::Config;
-use crate::sync::held_store::HeldStore;
 use crate::sync::outcomes::{Ask, Forward, Holder, Reporter, Tell};
 use crate::sync::questions::{Answerer, Hold};
 use crate::sync::placement::{Candidate, Fleet};
@@ -144,7 +143,8 @@ pub fn install_daemon(c: &Arc<Config>) {
 fn daemon(c: Arc<Config>) -> gruntas_client::direction::action::Direct<'static> {
     let home = c.gruntas_home.clone().expect("checked by install_daemon");
     let dir = c.socket.parent().expect("checked by install_daemon").to_path_buf();
-    let here: Arc<dyn HeldSessions> = Arc::new(HeldStore::open(&dir));
+    // The store the daemon opened as it started (`server::serve`).
+    let here: Arc<dyn HeldSessions> = open_here(&dir);
     let (c1, c2, c3, c4, c5, c6) = (c.clone(), c.clone(), c.clone(), c.clone(), c.clone(), c.clone());
     let machine = Machine {
         name: last().name,
@@ -202,7 +202,6 @@ fn daemon(c: Arc<Config>) -> gruntas_client::direction::action::Direct<'static> 
     let c6 = c.clone();
     let everywhere: Arc<dyn HeldSessions> = Arc::new(Everywhere { here: here.clone(), others: Box::new(move || others_held(&c6)) });
     install_held(everywhere);
-    install_here(here.clone());
     let policy = Arc::new(crate::start_settings::policy(&home, here.clone(), clone_here));
     let dial_home = home.clone();
     let c7 = c.clone();

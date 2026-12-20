@@ -73,6 +73,19 @@ impl HeldStore {
     }
 }
 
+/// The held sessions the store in `dir` keeps, read as they are on disk,
+/// for a process that has no store open (a host outside the daemon): none
+/// when there is no file; why not when it does not read, which is never
+/// taken for none.
+pub fn read(dir: &Path) -> Result<Vec<HeldSession>, String> {
+    let file = dir.join(FILE);
+    match std::fs::read(&file) {
+        Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("{} does not read: {e}", file.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(format!("{} cannot be read: {e}", file.display())),
+    }
+}
+
 impl HeldSessions for HeldStore {
     fn get(&self, session: &str) -> Option<HeldSession> {
         self.lock().iter().find(|h| h.session == session).cloned()

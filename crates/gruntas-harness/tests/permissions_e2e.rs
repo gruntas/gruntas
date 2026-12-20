@@ -223,3 +223,39 @@ fn u11_a_chat_held_turn_of_a_terminal_started_session_gets_none_of_the_repos_all
     assert!(!made.exists(), "a chat's turn: no allow rule of the repository's");
     assert!(tool_result_sent(&lines).contains("nobody is here to give it"), "{}", tool_result_sent(&lines));
 }
+
+/// Review round 1 (correctness 1, security m6; D4, D10): a host with no
+/// held-session store open (no action installed: sync off, before the
+/// announcer's first tick, or a host outside the daemon) still finds a
+/// started session by the daemon's record on disk, and holds its turn to
+/// its profile: a mode that asks nobody runs as `default`, so with nobody
+/// to ask a call no rule allows is refused. Elsewhere that mode runs it.
+/// A record that does not read refuses the turn.
+#[test]
+fn u11_with_no_action_installed_a_started_sessions_turn_still_runs_under_its_profile() {
+    use gruntas_client::direction::fake;
+    let h = Home::new("u11-no-action", &one_bash("touch made.txt", "made.txt"));
+    let made = h.repo().join("made.txt");
+    let dir = gruntas_harness::sync::start_engine::held_dir().expect("the daemon's directory");
+    std::fs::create_dir_all(&dir).unwrap();
+    let held = gruntas_client::direction::HeldSession { worktree: h.repo().display().to_string(), profile: gruntas_client::direction::hooks::Profile::SafeAllow, ..fake::held_session() };
+    let file = dir.join(gruntas_harness::sync::held_store::FILE);
+    std::fs::write(&file, serde_json::to_vec(&vec![held]).unwrap()).unwrap();
+    let (lines, r) = run(&h.host(trusting(&h)), prompt("make the file", PermissionMode::BypassPermissions));
+    assert_eq!(r.result, "Done.");
+    assert!(!made.exists(), "held to its profile: asked, and nobody is here");
+    assert!(tool_result_sent(&lines).contains("nobody is here to give it"), "{}", tool_result_sent(&lines));
+    // Not held: the mode asked runs it.
+    std::fs::write(&file, b"[]").unwrap();
+    let (_, r) = run(&h.host(trusting(&h)), prompt("make the file", PermissionMode::BypassPermissions));
+    assert_eq!(r.result, "Done.");
+    assert!(made.exists(), "elsewhere, the mode asked");
+    // A record that does not read: no turn.
+    std::fs::write(&file, b"not json").unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let host = h.host(trusting(&h));
+    let e = rt.block_on(host.execute(prompt("make the file", PermissionMode::BypassPermissions), tokio::sync::mpsc::channel(4096).0)).unwrap_err();
+    assert_eq!(e.code, "held_unread", "{e:?}");
+    rt.block_on(host.shutdown());
+    let _ = std::fs::remove_file(&file);
+}

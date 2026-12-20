@@ -102,6 +102,16 @@ pub fn held_announced(a: &gruntas_client::presence::Announcement) -> Vec<HeldSes
         .collect()
 }
 
+/// This machine's held sessions, the store in the daemon's directory `dir`
+/// (`held_store`), opened once: as the daemon starts, whether or not its
+/// action is ever installed (sync off, or before the announcer's first
+/// tick), so the host finds every started session's profile from its
+/// first turn (`start_engine::started_in`). The action's own parts take
+/// the same store.
+pub fn open_here(dir: &std::path::Path) -> Arc<dyn HeldSessions> {
+    HERE.get_or_init(|| Arc::new(super::held_store::HeldStore::open(dir))).clone()
+}
+
 /// Installs `here` as this machine's held sessions, which its
 /// announcement names: the first one installed stays.
 pub fn install_here(here: Arc<dyn HeldSessions>) -> bool {

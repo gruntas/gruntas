@@ -302,12 +302,29 @@ pub fn pin_started(worktree: &Path, pin: crate::permissions::profile::Pin) {
 }
 
 /// The session this machine started whose worktree `cwd` is, from the
-/// sessions held here (`direction::announced_held`'s store): any turn run
-/// there, by the start path or by a person attached, is that session's.
-/// None for any other directory, or before the action is installed.
-pub fn started_in(cwd: &Path) -> Option<StartedHere> {
-    let held = super::direction::here()?;
-    started_among(&held.list(), cwd)
+/// sessions held here (the store the daemon opens as it starts,
+/// `direction::open_here`): any turn run there, by the start path or by a
+/// person attached, is that session's. None for any other directory.
+/// In a process with no store open (a host outside the daemon) the
+/// daemon's record is read from disk (`held_dir`); one that does not read
+/// is why not, never taken for none (fail closed).
+pub fn started_in(cwd: &Path) -> Result<Option<StartedHere>, String> {
+    let held = match super::direction::here() {
+        Some(h) => h.list(),
+        None => match held_dir() {
+            Some(dir) => super::held_store::read(&dir)?,
+            None => Vec::new(),
+        },
+    };
+    Ok(started_among(&held, cwd))
+}
+
+/// The daemon's directory in this process's environment, where its held
+/// sessions are kept, without making it (`daemon::dir` makes it).
+pub fn held_dir() -> Option<PathBuf> {
+    let env = gruntas_api::home::process_env;
+    let home = gruntas_api::home::resolve(&env).ok()?;
+    Some(crate::slots::runtime_dir(&env).join(crate::daemon::home_key(&home)))
 }
 
 /// `started_in`, among `held`.

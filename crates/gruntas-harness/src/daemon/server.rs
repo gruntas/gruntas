@@ -533,6 +533,10 @@ pub async fn serve(mut opts: Options, factory: Factory) -> Result<(Option<Handov
         eprintln!("the registrations cannot be written: {e}");
     }
     let mut tasks = Tasks::load(socket.parent().unwrap_or(Path::new("/")));
+    // The sessions this machine started from a sentence, open from the
+    // start: every turn in one's worktree is held to its profile, whether
+    // or not the action is ever installed (Direction D4, D13).
+    crate::sync::direction::open_here(socket.parent().unwrap_or(Path::new("/")));
     let now = super::tasks::now();
     // A session registered before this daemon kept status (or whose status
     // could not be read) has a Task from its registration; one whose
