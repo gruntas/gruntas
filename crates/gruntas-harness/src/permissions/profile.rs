@@ -446,11 +446,16 @@ fn names_file(c: &Simple, cwd: &Path) -> bool {
         Some(_) => {}
     }
     let Some((sub, rest)) = c.words.get(1..).and_then(rules::git_subcommand) else { return true };
+    // `git commit <pathspec>` reads what is under it (`safe_git`).
+    if sub == "commit" && safe_list(sub).and_then(|l| walk(rest, l)).is_none_or(|(p, a)| !p.is_empty() || !a.is_empty()) {
+        return true;
+    }
     let reader = match sub {
         // What reads, moves or removes the worktree's files, or walks it.
-        "mv" | "rm" | "blame" | "grep" | "ls-files" | "add" | "restore" => return true,
-        // A path after `--` (`git diff -- l/id`, `git checkout x -- l`).
-        _ if rest.iter().any(|a| a == "--") => return true,
+        "mv" | "rm" | "blame" | "grep" => return true,
+        // A path after `--` where git reads or writes the worktree's files
+        // there (`git checkout x -- l`).
+        "checkout" | "restore" if rest.iter().any(|a| a == "--") => return true,
         "commit" | "merge" | "tag" => ('F', "--file"),
         _ => return false,
     };
@@ -764,6 +769,12 @@ fn safe_git(c: &Simple, cwd: &Path, branch: Option<&str>, leads_inside: &dyn Fn(
     if words[1..].iter().enumerate().any(|(k, a)| !(k >= before && messages.contains(&(k - before))) && !inside(a)) {
         return false;
     }
+    // Into every submodule: git runs there, in another repository, with
+    // its own config and hooks. Any word (fail closed), and the config key
+    // that turns it on (`-c submodule.recurse=true`).
+    if words.iter().any(|w| w.starts_with("--recurse-submodules") || w.to_ascii_lowercase().contains("submodule.recurse")) {
+        return false;
+    }
     if sub == "push" {
         return own_push(rest, branch);
     }
@@ -805,11 +816,19 @@ fn safe_git(c: &Simple, cwd: &Path, branch: Option<&str>, leads_inside: &dyn Fn(
         return false;
     }
     // What walks a tree reads every file in it: no link there may lead out.
+    // Only what real git reads through a link with no link spelled:
+    // worktree `grep`, and `commit <pathspec>`. `add` in every form,
+    // `ls-files`, `status`, `diff`, `log`, `commit` and `commit -a`,
+    // `stash`, `restore`, `checkout --`, `reset --hard` and `rm` store a
+    // link as a link or see what is under it as gone (checked against git
+    // 2.56.1 in a repository with a link to a directory outside, tracked
+    // and in a chain).
     let walks = match sub {
-        "grep" => !rest.iter().any(|a| a == "--cached"),
-        "ls-files" => true,
-        "add" => rest.iter().any(|a| matches!(a.as_str(), "-A" | "--all" | "-u" | "--update")) || named.is_empty(),
-        "rm" => short('r'),
+        "grep" => !options(rest, list).is_some_and(|o| o.contains(&"--cached")),
+        // `git commit <pathspec>` reads each index path under it from the
+        // worktree, through a linked directory above it (`git commit -m x .`
+        // commits `l/id` from where `l` leads).
+        "commit" => !named.is_empty(),
         _ => false,
     };
     if walks {
@@ -821,19 +840,6 @@ fn safe_git(c: &Simple, cwd: &Path, branch: Option<&str>, leads_inside: &dyn Fn(
         }
     }
     match sub {
-        // `uncoverable` lets only reads of the config through; `CONFIG_READ`
-        // never another file's. The person's own config (global, system)
-        // is outside the worktree: one named key of it is read, never a
-        // listing, and only of a section that holds no credential (not
-        // `credential.*`, `http.*`, `url.*`, a remote's URL); a listing only
-        // of this repository's (`--local`, `--worktree`).
-        "config" => {
-            let scoped = rest.iter().any(|a| matches!(a.as_str(), "--local" | "--worktree"));
-            let listing = short('l') || rest.iter().any(|a| ["--list", "--get-regexp", "--get-urlmatch", "--regexp", "--url"].iter().any(|o| a == o || a.starts_with(&format!("{o}="))));
-            let plain_key = |k: &str| k.split_once('.').is_some_and(|(section, _)| PLAIN_SECTIONS.contains(&section.to_ascii_lowercase().as_str()));
-            let one_key = !listing && matches!(positional.as_slice(), [k] | ["get", k] if k.contains('.') && (scoped || plain_key(k)));
-            after.is_empty() && (scoped || one_key)
-        }
         // The stash is shared by every worktree of the repository: nothing
         // that drops an entry (`drop`, `pop`, `clear`, `branch`); `push`
         // stores the session's own. `-p` only as `show -p`: elsewhere it is
@@ -844,9 +850,24 @@ fn safe_git(c: &Simple, cwd: &Path, branch: Option<&str>, leads_inside: &dyn Fn(
         "reflog" => matches!(positional.first(), None | Some(&"show")),
         "remote" => after.is_empty() && (positional.is_empty() || (matches!(positional.first(), Some(&"show" | &"get-url")) && positional.len() <= 2 && positional.get(1).is_none_or(|r| *r == "origin"))),
         // From origin only, its name never an option's value nor after
-        // `--`, no other remote (`--all`, `--multiple`) and no upstream set
-        // (config).
-        "fetch" | "pull" => rest.iter().all(|a| !matches!(a.as_str(), "--all" | "--multiple" | "--set-upstream")) && positional.iter().chain(&after).next().is_none_or(|r| *r == "origin"),
+        // `--`; only options known to write no config and move no other
+        // branch (`--filter` makes the clone partial in `.git/config`,
+        // `--set-upstream` sets one, `--depth` shallows it, `-f` forces);
+        // a refspec only into `refs/remotes/`, never forced (`+`).
+        "fetch" | "pull" => {
+            let pull = sub == "pull";
+            let allowed = |o: &str| match o.strip_prefix("--") {
+                Some(long) => {
+                    matches!(long, "quiet" | "verbose" | "prune" | "no-prune" | "tags" | "no-tags" | "progress" | "no-progress" | "dry-run")
+                        || (pull && matches!(long, "rebase" | "rebase=true" | "rebase=false" | "rebase=merges" | "no-rebase" | "ff" | "no-ff" | "ff-only" | "stat" | "no-stat" | "autostash" | "no-autostash" | "commit" | "no-commit"))
+                }
+                None => o.chars().skip(1).all(|l| matches!(l, 'q' | 'v' | 'p' | 't') || (pull && l == 'r')),
+            };
+            let refspec = |r: &&str| !r.starts_with('+') && r.split_once(':').is_none_or(|(_, to)| to.is_empty() || to.starts_with("refs/remotes/"));
+            options(rest, list).is_some_and(|o| o.iter().all(|o| allowed(o)))
+                && positional.iter().chain(&after).next().is_none_or(|r| *r == "origin")
+                && positional.iter().chain(&after).skip(1).all(refspec)
+        }
         // Untracked and ignored files, read past what git tracks.
         "grep" => !rest.iter().any(|a| a == "--no-index"),
         "rm" => !positional.iter().chain(&after).any(|p| Path::new(p).components().all(|c| c == std::path::Component::CurDir)),
@@ -898,12 +919,19 @@ fn lands_inside(root: &Path, at: &Path, path: &str) -> bool {
 
 /// Whether any link under `dir` (its `.git` aside) leads out of the
 /// worktree (`root`, canonical) or into its fences, or cannot be followed;
-/// also when `dir` holds more than can be looked through.
+/// also when `dir` holds more than can be looked through. Each link is
+/// resolved to its final target, through every link after it; one that
+/// leads to a directory inside is looked through as well, since what is
+/// under it is under `dir` to git (`src/x -> ../other`, `other/y -> out`).
 fn links_out(root: &Path, dir: &Path) -> bool {
     const MOST: usize = 200_000;
     let mut todo = vec![dir.to_path_buf()];
+    let mut visited: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
     let mut seen = 0;
     while let Some(d) = todo.pop() {
+        if !visited.insert(d.canonicalize().unwrap_or_else(|_| d.clone())) {
+            continue;
+        }
         let Ok(entries) = std::fs::read_dir(&d) else { return true };
         for e in entries {
             let Ok(e) = e else { return true };
@@ -914,8 +942,12 @@ fn links_out(root: &Path, dir: &Path) -> bool {
             let Ok(kind) = e.file_type() else { return true };
             let path = e.path();
             if kind.is_symlink() {
-                if !path.canonicalize().is_ok_and(|c| within(root, &c)) {
+                let Ok(target) = path.canonicalize() else { return true };
+                if !within(root, &target) {
                     return true;
+                }
+                if target.is_dir() {
+                    todo.push(target);
                 }
             } else if kind.is_dir() && e.file_name() != ".git" {
                 todo.push(path);
@@ -923,6 +955,27 @@ fn links_out(root: &Path, dir: &Path) -> bool {
         }
     }
     false
+}
+
+/// `rest`'s options as git reads them: each word before `--` that is an
+/// option on `list`, never the value an option before it takes, nor a
+/// pathspec. An exemption an option grants is looked up here, not in every
+/// word (`git grep -e --cached -e .` greps the worktree).
+fn options<'a>(rest: &'a [String], list: &rules::Safe) -> Option<Vec<&'a str>> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while let Some(a) = rest.get(i) {
+        if a == "--" {
+            break;
+        }
+        if a.starts_with('-') && a != "-" {
+            out.push(a.as_str());
+            i += if rules::known(a, list)? == rules::Takes::Next { 2 } else { 1 };
+        } else {
+            i += 1;
+        }
+    }
+    Some(out)
 }
 
 /// `rest`'s positional arguments before `--` and after it, when every
@@ -1009,7 +1062,6 @@ fn safe_list(sub: &str) -> Option<&'static rules::Safe> {
         "checkout" => &CHECKOUT,
         "cherry-pick" => &CHERRY_PICK,
         "commit" => &COMMIT,
-        "config" => &CONFIG_READ,
         "describe" => &DESCRIBE,
         "diff" | "log" | "show" | "shortlog" | "rev-list" | "reflog" => &VIEW,
         "fetch" => rules::FETCH,
@@ -1036,15 +1088,12 @@ fn safe_list(sub: &str) -> Option<&'static rules::Safe> {
     })
 }
 
-/// The config sections of the person's own git config a started session
-/// reads one key of unasked: none of them holds a credential.
-const PLAIN_SECTIONS: &[&str] = &["user", "init", "core", "pull", "push", "merge", "rebase", "diff", "color", "branch", "fetch", "status", "log", "commit", "tag"];
 
 const fn safe(flags: &'static str, valued: &'static str, long: &'static [&'static str], long_valued: &'static [&'static str], long_optional: &'static [&'static str]) -> rules::Safe {
     rules::Safe { flags, valued, long, long_valued, long_optional }
 }
 
-const ADD: rules::Safe = safe("vnfAuN", "", &["--verbose", "--dry-run", "--force", "--all", "--no-all", "--update", "--ignore-removal", "--no-ignore-removal", "--intent-to-add", "--refresh", "--ignore-errors", "--ignore-missing", "--renormalize", "--sparse"], &["--chmod"], &[]);
+const ADD: rules::Safe = safe("vnfAuN", "", &["--verbose", "--dry-run", "--force", "--all", "--no-all", "--update", "--ignore-removal", "--no-ignore-removal", "--intent-to-add", "--refresh", "--ignore-errors", "--ignore-missing", "--sparse"], &["--chmod"], &[]);
 const BLAME: rules::Safe = safe("lstfnpecwbMC", "L", &["--root", "--show-stats", "--porcelain", "--line-porcelain", "--incremental", "--show-name", "--show-number", "--show-email", "--minimal", "--progress", "--no-progress", "--color-lines", "--color-by-age"], &["--date"], &["--abbrev"]);
 const BRANCH: rules::Safe = safe("avrlq", "", &["--list", "--all", "--remotes", "--verbose", "--quiet", "--show-current", "--no-color", "--ignore-case", "--omit-empty", "--no-track", "--no-column", "--create-reflog"], &["--points-at", "--sort", "--format"], &["--merged", "--no-merged", "--contains", "--no-contains", "--color", "--abbrev", "--column"]);
 const CAT_FILE: rules::Safe = safe("tsep", "", &[], &[], &[]);
@@ -1054,7 +1103,6 @@ const COMMIT: rules::Safe = safe("aqvns", "mFC", &["--all", "--quiet", "--verbos
 /// What `uncoverable` reads of git's config, less another file's or the
 /// person's own (`-f`, `--file`, `--blob`, `--global`, `--system`,
 /// `--includes`).
-const CONFIG_READ: rules::Safe = safe("lz", "", &["--local", "--worktree", "--show-origin", "--show-scope", "--name-only", "--null", "--no-includes", "--bool", "--int", "--bool-or-int", "--path", "--expiry-date", "--list", "--get", "--get-all", "--get-regexp", "--get-urlmatch", "--get-color", "--get-colorbool", "--all", "--fixed-value"], &["--type", "--default", "--regexp", "--value", "--url"], &[]);
 const DESCRIBE: rules::Safe = safe("", "", &["--tags", "--all", "--long", "--always", "--contains", "--first-parent", "--exact-match"], &["--match", "--exclude", "--candidates"], &["--dirty", "--broken", "--abbrev"]);
 /// `diff`, `log`, `show`, `shortlog`, `rev-list` and `reflog show`: what
 /// they show, never `--output`, `--no-index`, `--ext-diff`, `--textconv`
