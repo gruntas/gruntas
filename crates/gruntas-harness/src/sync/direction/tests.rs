@@ -275,3 +275,52 @@ fn u11_held_sessions_are_announced_to_the_persons_devices_only() {
     a.teammates = Some(Teammates::default());
     assert!(a.for_teammates(0).unwrap().held.is_empty(), "a title is content: never a teammate's");
 }
+
+/// Review round 1 (security m7): a request that waits on its turn, sent to
+/// a daemon older than the frame (it answers nothing), is found out within
+/// the entrance's own wait, never the turn's hours; a daemon that knows
+/// the frame answers its quick call at once, and the turn's wait holds
+/// from then on.
+#[test]
+fn u11_waiting_on_an_older_daemon_is_found_out_without_waiting_for_the_turn() {
+    use crate::protocol::ServerFrame;
+    use gruntas_client::direction::{LocalCall, LocalReply};
+    use std::io::{BufRead, Write};
+    use std::time::{Duration, Instant};
+    let dir = std::path::PathBuf::from(format!("/tmp/gruntas-u11-wait-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let serve = |name: &str, answers: bool| {
+        let socket = dir.join(name);
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        std::thread::spawn(move || {
+            let (s, _) = listener.accept().unwrap();
+            let mut w = s.try_clone().unwrap();
+            for line in std::io::BufReader::new(s).lines() {
+                let Ok(line) = line else { return };
+                let Ok(crate::protocol::ClientFrame::Direction { id, .. }) = serde_json::from_str(&line) else { continue };
+                if !answers {
+                    continue;
+                }
+                if id == 1 {
+                    // The turn's answer, later than the entrance's own wait.
+                    std::thread::sleep(Duration::from_millis(600));
+                }
+                let reply = if id == 0 { LocalReply::Held { held: Vec::new() } } else { LocalReply::Decided { decision: Box::new(Decision::Unplaced) } };
+                let frame = ServerFrame::Direction { id, error: None, reply: Some(Box::new(reply)) };
+                let _ = writeln!(w, "{}", serde_json::to_string(&frame).unwrap());
+            }
+        });
+        dir.join(name)
+    };
+    let direct = || LocalCall::Direct { request: Box::new(Request::new("fix it", Entrance::Terminal)) };
+    let old = serve("old.sock", false);
+    let at = Instant::now();
+    let e = call_local_within(&old, "/", "test", direct(), Some(Duration::from_secs(6 * 3600)), Duration::from_millis(300)).unwrap_err();
+    assert_eq!(e.0, "needs_updating", "{e:?}");
+    assert!(at.elapsed() < Duration::from_secs(5), "found out in {:?}", at.elapsed());
+    let new = serve("new.sock", true);
+    let r = call_local_within(&new, "/", "test", direct(), Some(Duration::from_secs(60)), Duration::from_millis(300)).unwrap();
+    assert!(matches!(r, LocalReply::Decided { .. }), "{r:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
