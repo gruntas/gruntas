@@ -32,8 +32,8 @@ fn shown(s: &str) -> String {
 /// One step of a share, as it is told.
 fn step_line(step: ShareStep<'_>) -> String {
     match step {
-        ShareStep::SigningIn { account } => format!("{} — a browser opens for Claude's sign-in. Approve it in the Claude account this one uses.", shown(account)),
-        ShareStep::Shareable { account } => format!("{} — shareable with your other machines.", shown(account)),
+        ShareStep::SigningIn { account } => format!("{}: a browser opens for Claude's sign-in. Approve it in the Claude account this one uses.", shown(account)),
+        ShareStep::Shareable { account } => format!("{} is shareable with your other machines.", shown(account)),
     }
 }
 
@@ -107,7 +107,7 @@ fn copy_lines(done: &Copied, holder: &str) -> Vec<String> {
     for (account, why) in &done.not_copied {
         let account = shown(account);
         match why {
-            NotCopied::NotShared => lines.push(format!("Not copied: {account} isn't shared yet — run `gruntas providers share` on {holder}")),
+            NotCopied::NotShared => lines.push(format!("Not copied: {account} isn't shared yet; run gruntas providers share on {holder}")),
             NotCopied::NotFile => lines.push(format!("Not copied: {account} keeps its login in the system credential store on {holder}")),
             NotCopied::NotInstalled(why) => lines.push(format!("Not copied: {account} couldn't be installed here ({})", shown(why))),
             NotCopied::TooLarge => {}
@@ -149,7 +149,7 @@ fn copy_error(e: &CopyError, holder: &str) -> Error {
     match e {
         CopyError::NotYours => fail("not_your_machine", format!("{holder} isn't one of your machines.")),
         CopyError::ThisMachine => fail("this_machine", format!("{holder} is this machine. Name another of your machines.")),
-        CopyError::Silent => fail("host_silent", format!("{holder} didn't answer within a minute — is it online? `gruntas machines` lists it.")),
+        CopyError::Silent => fail("host_silent", format!("{holder} didn't answer within a minute. Is it online? gruntas machines lists it.")),
         CopyError::Outdated => fail("host_outdated", format!("{holder} needs updating before it can share logins.")),
         CopyError::BadAnswer => fail("bad_answer", format!("The answer from {holder} didn't check out; nothing was written.")),
         CopyError::NothingToShare => fail("nothing_to_share", format!("{holder} has no logins to share.")),
@@ -218,8 +218,8 @@ mod tests {
     /// The spec's Screens, share: each line as written there.
     #[test]
     fn lc02_share_prints_the_screens_lines() {
-        assert_eq!(step_line(ShareStep::SigningIn { account: "claude:elvinas-herder" }), "claude:elvinas-herder — a browser opens for Claude's sign-in. Approve it in the Claude account this one uses.");
-        assert_eq!(step_line(ShareStep::Shareable { account: "claude:elvinas-herder" }), "claude:elvinas-herder — shareable with your other machines.");
+        assert_eq!(step_line(ShareStep::SigningIn { account: "claude:elvinas-herder" }), "claude:elvinas-herder: a browser opens for Claude's sign-in. Approve it in the Claude account this one uses.");
+        assert_eq!(step_line(ShareStep::Shareable { account: "claude:elvinas-herder" }), "claude:elvinas-herder is shareable with your other machines.");
         let done = Shared { shareable: vec!["claude:elvinas-herder".into(), "claude:elvinas-herder-2".into(), "claude:primevise".into()], not_shared: vec![("claude:trip1".into(), ShareStopped::Cancelled)] };
         assert_eq!(share_lines(&done, Some("primevise-arch")), ["3 Claude accounts shareable. Not shared: claude:trip1 (the sign-in was cancelled).", "On another machine: gruntas providers copy --from primevise-arch"]);
         let one = Shared { shareable: vec!["claude:work".into()], not_shared: vec![] };
@@ -252,7 +252,7 @@ mod tests {
             [
                 "Copied from primevise-arch: claude:elvinas-herder, claude:primevise, claude:trip1",
                 "Kept (already signed in here): claude",
-                "Not copied: claude:elvinas-herder-2 isn't shared yet — run `gruntas providers share` on primevise-arch",
+                "Not copied: claude:elvinas-herder-2 isn't shared yet; run gruntas providers share on primevise-arch",
                 "Not copied: codex keeps its login in the system credential store on primevise-arch",
             ]
         );
@@ -284,7 +284,7 @@ mod tests {
             (e.code(), fix(e))
         };
         for (e, code, line) in [
-            (CopyError::Silent, "host_silent", "primevise-arch didn't answer within a minute — is it online? `gruntas machines` lists it."),
+            (CopyError::Silent, "host_silent", "primevise-arch didn't answer within a minute. Is it online? gruntas machines lists it."),
             (CopyError::Outdated, "host_outdated", "primevise-arch needs updating before it can share logins."),
             (CopyError::NotYours, "not_your_machine", "primevise-arch isn't one of your machines."),
             (CopyError::BadAnswer, "bad_answer", "The answer from primevise-arch didn't check out; nothing was written."),
