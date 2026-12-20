@@ -34,6 +34,9 @@ triggers:
   - group these uploads
   - take this down
   - delete the upload
+  - share a diagram
+  - draw a diagram
+  - mermaid diagram
   # Lists and decisions
   - gruntas list
   - gruntas lists
@@ -361,6 +364,26 @@ expires within the day and the embed goes with it. Check `data.artifacts[0]` for
 a `claim_token` before pasting, and if there is one, say so — claiming it needs
 a key and is the person's call, but a broken image in a merged PR is not
 something either of you can fix later.
+
+### Share a diagram
+
+Write the diagram in Mermaid syntax and push the text, never a screenshot of
+it: the card page draws it as SVG with [Pele](https://pele.run), which reads
+every diagram type Mermaid has (flowchart, sequence, class, state, ER, Gantt,
+pie and the rest), in the page's own light or dark theme.
+
+```bash
+gruntas push flow.mmd --caption "How a push reaches the card" --json
+```
+
+- A `.mmd` or `.mermaid` file is drawn as one diagram.
+- In a `.md` file, each ```` ```mermaid ```` block is drawn in place, so a
+  report can carry its prose and its diagrams in one artifact.
+- A block that does not parse shows its source instead, so check the syntax
+  when the card shows code where a diagram should be.
+
+The diagram is drawn on the card page only: paste `paste.markdown` or
+`paste.url` as for any other file, and the reader clicks through to see it.
 
 ### A whole session's output under one run
 
