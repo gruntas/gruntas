@@ -196,7 +196,9 @@ fn started_here(h: &Home, profile: gruntas_client::direction::hooks::Profile) {
     let held = gruntas_client::direction::HeldSession { worktree: h.repo().display().to_string(), branch: "gruntas/fix".into(), profile, chat_turn: false, ..fake::held_session() };
     assert!(gruntas_harness::sync::direction::install_here(Arc::new(fake::FakeHeld::with(vec![held]))));
     let pin = gruntas_harness::permissions::Policy::load(&trusting(h), &h.repo()).unwrap().pin();
-    gruntas_harness::sync::start_engine::pin_started(&h.repo(), pin);
+    let dir = gruntas_harness::sync::start_engine::held_dir().expect("the daemon's directory");
+    std::fs::create_dir_all(&dir).unwrap();
+    gruntas_harness::sync::start_engine::pin_started(&dir, &h.repo(), pin).unwrap();
 }
 
 fn fenced(text: &str) -> Command {

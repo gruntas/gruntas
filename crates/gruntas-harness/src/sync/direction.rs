@@ -102,6 +102,14 @@ pub fn held_announced(a: &gruntas_client::presence::Announcement) -> Vec<HeldSes
         .collect()
 }
 
+static HERE_DIR: OnceLock<std::path::PathBuf> = OnceLock::new();
+
+/// The daemon's directory the held sessions were opened in, once opened:
+/// where each one's pin is kept beside them (`start_engine::pin_started`).
+pub(crate) fn here_dir() -> Option<std::path::PathBuf> {
+    HERE_DIR.get().cloned()
+}
+
 /// This machine's held sessions, the store in the daemon's directory `dir`
 /// (`held_store`), opened once: as the daemon starts, whether or not its
 /// action is ever installed (sync off, or before the announcer's first
@@ -109,6 +117,7 @@ pub fn held_announced(a: &gruntas_client::presence::Announcement) -> Vec<HeldSes
 /// first turn (`start_engine::started_in`). The action's own parts take
 /// the same store.
 pub fn open_here(dir: &std::path::Path) -> Arc<dyn HeldSessions> {
+    let _ = HERE_DIR.set(dir.to_path_buf());
     HERE.get_or_init(|| Arc::new(super::held_store::HeldStore::open(dir))).clone()
 }
 
