@@ -172,7 +172,7 @@ mod tg08 {
     fn given_by_the_laptop(w: &World) {
         let consents = w.consents();
         assert_eq!(consents.len(), 1, "{consents:?}");
-        assert_eq!((consents[0]["version"].as_str(), consents[0]["device"].as_str(), &consents[0]["withdrawn_at"]), (Some("telegram-transfer/2026-12-14"), Some(w.laptop().as_str()), &Value::Null), "{consents:?}");
+        assert_eq!((consents[0]["version"].as_str(), consents[0]["device"].as_str(), &consents[0]["withdrawn_at"]), (Some("telegram-transfer/2026-12-20"), Some(w.laptop().as_str()), &Value::Null), "{consents:?}");
         assert!(consents[0]["given_at"].as_str().is_some_and(|t| t.parse::<jiff::Timestamp>().is_ok()), "{consents:?}");
     }
 
@@ -343,7 +343,7 @@ mod tg08 {
         assert_eq!(e.status, 403, "{e:?}");
         assert_eq!(w.consents(), Vec::<Value>::new());
 
-        // Given by the laptop: recorded, and the account binds.
+        // Given by the laptop in the first wording, as an older gruntas does: recorded, and the account binds.
         let given = laptop.telegram_consent("telegram-transfer/2026-12-14").unwrap();
         assert_eq!((given.version.as_str(), given.device.as_str()), ("telegram-transfer/2026-12-14", w.laptop().as_str()), "{given:?}");
         assert!(given.given_at.parse::<jiff::Timestamp>().is_ok(), "{given:?}");
@@ -364,7 +364,7 @@ mod tg08 {
         laptop.open_telegram_pairing(&again, &[]).unwrap();
         let (status, body) = w.http("POST", &format!("/v1/telegram/pairing/{again}/join"), Some(json!({ "pairing": { "joiner_message": "00" } })));
         assert_eq!((status, body["error"]["code"].as_str()), (409, Some("telegram_consent_required")), "{body}");
-        laptop.telegram_consent("telegram-transfer/2026-12-14").unwrap();
+        laptop.telegram_consent("telegram-transfer/2026-12-20").unwrap();
         assert_eq!(w.consents()[0]["withdrawn_at"], Value::Null, "given again clears the withdrawal");
     }
 }

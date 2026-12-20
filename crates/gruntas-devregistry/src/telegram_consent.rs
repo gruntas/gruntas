@@ -30,7 +30,7 @@ use crate::sync::SyncStore;
 use jiff::Timestamp;
 
 /// The consent texts' versions the stand-in knows, as the registry does.
-pub const VERSIONS: [&str; 1] = ["telegram-transfer/2026-12-14"];
+pub const VERSIONS: [&str; 2] = ["telegram-transfer/2026-12-14", "telegram-transfer/2026-12-20"];
 
 /// The person's consent as recorded: the latest yes, and its withdrawal.
 #[derive(Clone, Debug, Default)]
