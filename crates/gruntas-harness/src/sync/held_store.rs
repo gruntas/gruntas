@@ -110,13 +110,18 @@ impl HeldSessions for HeldStore {
             Some(h) => *h = held,
             None => all.push(held),
         }
+        let mut gone = Vec::new();
         while all.len() > MAX_HELD {
             match all.iter().position(|h| h.state == SessionState::Ended) {
-                Some(i) => drop(all.remove(i)),
+                Some(i) => gone.push(all.remove(i)),
                 None => break,
             }
         }
         self.write(&all);
+        // Its pin goes with it, unless another held there keeps it.
+        for h in gone.iter().filter(|g| !g.worktree.is_empty() && !all.iter().any(|h| h.worktree == g.worktree)) {
+            super::start_engine::unpin_started(&self.dir, Path::new(&h.worktree));
+        }
     }
 
     fn remove(&self, session: &str) {

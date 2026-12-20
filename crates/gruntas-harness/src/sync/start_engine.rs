@@ -305,22 +305,42 @@ pub fn unpinned() -> crate::permissions::profile::Pin {
 
 fn pins_in(dir: &Path) -> Result<Pins, String> {
     let file = dir.join(PINS);
+    let fix = "Fix or delete it (its sessions then hold none of their repositories' allow rules)";
     match std::fs::read(&file) {
-        Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("{} does not read: {e}", file.display())),
+        Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("the started sessions' settings, kept in {}, do not read ({e}). {fix}", file.display())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Pins::new()),
-        Err(e) => Err(format!("{} cannot be read: {e}", file.display())),
+        Err(e) => Err(format!("the started sessions' settings, kept in {}, cannot be read ({e}). {fix}", file.display())),
     }
 }
 
 /// Keeps `pin` as the repository settings of the session started in
 /// `worktree`, in the daemon's directory `dir`, once: a later one never
-/// replaces it. Kept on disk, so a restart keeps it (D4).
+/// replaces it. Kept on disk, so a restart keeps it (D4). One kept for a
+/// worktree that is gone is dropped: no turn runs there again.
 pub fn pin_started(dir: &Path, worktree: &Path, pin: crate::permissions::profile::Pin) -> Result<(), String> {
     let _lock = super::questions::locked(dir, PINS_LOCK).map_err(|e| e.to_string())?;
     let mut pins = pins_in(dir)?;
+    pins.retain(|at, _| Path::new(at).is_dir());
     pins.entry(real(worktree).display().to_string()).or_insert(pin);
     let bytes = serde_json::to_vec(&pins).map_err(|e| e.to_string())?;
     crate::daemon::registry::write_private(dir, PINS, &bytes).map_err(|e| e.to_string())
+}
+
+/// Drops the pin kept for the session started in `worktree`, once no
+/// session is held there: its start discarded, or its record let go
+/// (`held_store::MAX_HELD`). A pins file that does not read is left as it
+/// is, never written over.
+pub fn unpin_started(dir: &Path, worktree: &Path) {
+    let Ok(_lock) = super::questions::locked(dir, PINS_LOCK) else { return };
+    let Ok(mut pins) = pins_in(dir) else { return };
+    let before = pins.len();
+    pins.remove(&real(worktree).display().to_string());
+    pins.remove(&worktree.display().to_string());
+    if pins.len() != before
+        && let Err(e) = serde_json::to_vec(&pins).map_err(|e| e.to_string()).and_then(|b| crate::daemon::registry::write_private(dir, PINS, &b).map_err(|e| e.to_string()))
+    {
+        eprintln!("gruntas: a started session's settings could not be let go from {}: {e}", dir.join(PINS).display());
+    }
 }
 
 /// The session this machine started whose worktree `cwd` is, from the
@@ -591,6 +611,9 @@ impl Engine for DaemonEngine {
             drop(live);
             if trusted {
                 (self.m.untrust)(&wt.path);
+                if let Some(dir) = self.m.socket.parent() {
+                    unpin_started(dir, &wt.path);
+                }
             }
             let _ = crate::worktree::discard(&wt);
         };
@@ -1074,6 +1097,47 @@ mod tests {
         assert!(started_in(&other, Some(&HeldAt { worktrees: None, ..at.clone() })).is_err(), "no root known: refused anywhere");
         std::fs::remove_file(&aside).unwrap();
         assert!(started_in(&wt, Some(&at)).unwrap().is_none(), "the file gone: the turn runs");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Review round 2 (security 5, correctness 4): a pin goes once no
+    /// session is held in its worktree: its start discarded
+    /// (`unpin_started`), its worktree gone, or its record let go past
+    /// `held_store::MAX_HELD`. A pins file that does not read names itself.
+    #[test]
+    fn u11_the_pins_of_sessions_no_longer_held_are_let_go() {
+        use crate::permissions::profile::Pin;
+        let root = std::env::temp_dir().join(format!("gruntas-pins-pruned-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (a, b, c, dir) = (root.join("a"), root.join("b"), root.join("c"), root.join("daemon"));
+        for d in [&a, &b, &c, &dir] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let pin = Pin(vec![(".claude/settings.json".into(), Some("abc".into()))], Vec::new());
+        let kept = |at: &Path| pins_in(&dir).unwrap().contains_key(&real(at).display().to_string());
+        pin_started(&dir, &a, pin.clone()).unwrap();
+        pin_started(&dir, &b, pin.clone()).unwrap();
+        unpin_started(&dir, &a);
+        assert!(!kept(&a) && kept(&b), "a discarded start's pin goes, no other");
+        std::fs::remove_dir_all(&b).unwrap();
+        pin_started(&dir, &c, pin.clone()).unwrap();
+        assert!(!kept(&b) && kept(&c), "a worktree gone: its pin goes");
+        // Let go past the most kept: its pin goes with it.
+        let store = super::super::held_store::HeldStore::open(&dir);
+        store.put(HeldSession { session: "old".into(), worktree: c.display().to_string(), state: SessionState::Ended, ..fake::held_session() });
+        for i in 0..super::super::held_store::MAX_HELD - 1 {
+            store.put(HeldSession { session: format!("s{i}"), worktree: String::new(), state: SessionState::Ended, ..fake::held_session() });
+        }
+        assert!(kept(&c), "still held");
+        store.put(HeldSession { session: "new".into(), worktree: String::new(), state: SessionState::Ended, ..fake::held_session() });
+        assert!(store.get("old").is_none());
+        assert!(!kept(&c), "let go with its record");
+        // One that does not read names itself, and is never written over.
+        std::fs::write(dir.join(PINS), b"not json").unwrap();
+        let e = pin_started(&dir, &a, pin).unwrap_err();
+        assert!(e.contains(&dir.join(PINS).display().to_string()) && e.contains("delete"), "{e}");
+        unpin_started(&dir, &a);
+        assert_eq!(std::fs::read(dir.join(PINS)).unwrap(), b"not json");
         let _ = std::fs::remove_dir_all(&root);
     }
 
