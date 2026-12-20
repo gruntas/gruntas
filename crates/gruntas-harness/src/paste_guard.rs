@@ -235,9 +235,9 @@ fn read_body(path: &Path) -> Option<String> {
 /// One heredoc: the command it was opened in — the part of its command
 /// line, continuation lines joined, between the `;`, `&&`, `||` or `&` on
 /// either side of its `<<` — and its body.
-struct Heredoc {
-    opener: String,
-    body: String,
+pub(crate) struct Heredoc {
+    pub(crate) opener: String,
+    pub(crate) body: String,
 }
 
 impl Heredoc {
@@ -272,7 +272,7 @@ fn normal(path: &Path) -> PathBuf {
 /// `<<`, `<<-`, and the delimiter quoted or not; `<<<` is a here-string
 /// and has no body. A `<<` whose delimiter never closes a line is text — a
 /// shift in a quoted body — and is left where it is.
-fn heredocs(command: &str) -> (String, Vec<Heredoc>) {
+pub(crate) fn heredocs(command: &str) -> (String, Vec<Heredoc>) {
     let lines: Vec<&str> = command.split('\n').collect();
     // Where each line stands, as it is and with `<<-`'s leading tabs off,
     // so finding a delimiter's line is a lookup, not a scan.
