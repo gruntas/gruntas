@@ -118,18 +118,32 @@ pub fn ask(a: &Announcer, to: &DeviceId, name: &str, command: &HostCommand, wait
 /// holds them separately (`gruntas machines wake`).
 #[allow(clippy::too_many_arguments)]
 pub fn ask_with(api: &gruntas_api::Client, keys: &gruntas_client::user_key::UserKeys, chain: &gruntas_client::device_chain::Chain, device: &DeviceId, to: &DeviceId, name: &str, command: &HostCommand, wait: Duration) -> Result<HostAnswer, (String, String)> {
+    ask_as(&Announced { api, keys, chain, device }, to, name, command, &super::fleet::command_id(), wait)
+}
+
+/// The pieces of an `Announcer` `ask_as` asks with.
+pub struct Announced<'a> {
+    pub api: &'a gruntas_api::Client,
+    pub keys: &'a gruntas_client::user_key::UserKeys,
+    pub chain: &'a gruntas_client::device_chain::Chain,
+    pub device: &'a DeviceId,
+}
+
+/// `ask_with`, under the command id `id`, for a caller whose answer binds
+/// it (a login copy's, `crate::logins::copy`).
+pub fn ask_as(a: &Announced<'_>, to: &DeviceId, name: &str, command: &HostCommand, id: &str, wait: Duration) -> Result<HostAnswer, (String, String)> {
+    let Announced { api, keys, chain, device } = *a;
     let target = to.to_string();
-    let id = super::fleet::command_id();
-    let sealed = host_command::seal_command(command, &id, device, to, keys, chain.generation()).map_err(|e| ("seal_failed".to_string(), e))?;
+    let sealed = host_command::seal_command(command, id, device, to, keys, chain.generation()).map_err(|e| ("seal_failed".to_string(), e))?;
     let registry = |e: gruntas_api::Error| (e.code(), format!("{name} could not be asked: {}", e.fix()));
-    api.send_host_command(&target, &id, &sealed).map_err(registry)?;
+    api.send_host_command(&target, id, &sealed).map_err(registry)?;
     let bad = |e: String| ("bad_answer".to_string(), e);
     let deadline = Instant::now() + wait;
     let answer = loop {
-        let s = api.host_command(&target, &id).map_err(registry)?;
+        let s = api.host_command(&target, id).map_err(registry)?;
         if s.answered {
             let sealed = s.answer.ok_or_else(|| bad(format!("{name} answered with nothing this gruntas reads")))?;
-            break host_command::open_answer(&sealed, &id, to, device, keys, chain).map_err(bad)?;
+            break host_command::open_answer(&sealed, id, to, device, keys, chain).map_err(bad)?;
         }
         if Instant::now() >= deadline {
             return Err(("host_silent".into(), format!("{name} didn't answer within {} s", wait.as_secs())));
@@ -138,8 +152,8 @@ pub fn ask_with(api: &gruntas_api::Client, keys: &gruntas_client::user_key::User
     };
     let answer = match answer {
         HostAnswer::Recorded => {
-            let record = api.answer_record(&target, &id).map_err(registry)?.ok_or_else(|| bad(format!("{name} answered in a record that is not there")))?;
-            host_command::open_record(&record.sealed, &id, to, device, keys, chain).map_err(bad)?
+            let record = api.answer_record(&target, id).map_err(registry)?.ok_or_else(|| bad(format!("{name} answered in a record that is not there")))?;
+            host_command::open_record(&record.sealed, id, to, device, keys, chain).map_err(bad)?
         }
         answer => answer,
     };

@@ -366,7 +366,7 @@ pub fn connect_command(instance: &str, kind: &str) -> String {
 /// subscription — so it can never pass for another method's instance, and
 /// the part after the prefix holds no `:` of its own: an account's
 /// directory is made from it, and `a:b` and `a-b` would make the same one.
-fn new_instance(provider: &str, name: &str) -> Result<String, EngineError> {
+pub(crate) fn new_instance(provider: &str, name: &str) -> Result<String, EngineError> {
     check_name(name)?;
     let rest = match name.split_once(':') {
         None => name,
@@ -705,7 +705,7 @@ fn check_name(name: &str) -> Result<(), EngineError> {
     Ok(())
 }
 
-fn private_dir(dir: &Path) -> std::io::Result<()> {
+pub(crate) fn private_dir(dir: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
@@ -738,7 +738,7 @@ impl ProviderAuth<'_> {
 
     /// Writes one definition, or takes it away, keeping every other key of
     /// config.json as it was; replaced by rename, never in place.
-    fn write(&self, instance: &str, def: Option<&InstanceKind>) -> Result<(), EngineError> {
+    pub(crate) fn write(&self, instance: &str, def: Option<&InstanceKind>) -> Result<(), EngineError> {
         self.edit(|raw| {
             let all = raw.entry("instances").or_insert_with(|| Value::Object(Map::new()));
             if !all.is_object() {
@@ -775,7 +775,7 @@ impl ProviderAuth<'_> {
         write_config(&self.config, &raw).map_err(|e| unwritable(e.to_string()))
     }
 
-    fn home(&self) -> Result<PathBuf, EngineError> {
+    pub(crate) fn home(&self) -> Result<PathBuf, EngineError> {
         gruntas_api::home::dir(self.env).map_err(|e| EngineError::new(&e.code(), e.fix()))
     }
 

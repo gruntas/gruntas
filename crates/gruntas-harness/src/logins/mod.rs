@@ -12,13 +12,62 @@
 //! what each ended in, as types the CLI renders every line from, so the
 //! entry points are filled without the CLI changing.
 
+use crate::connect::ProviderAuth;
 use crate::engine::EngineError;
-use gruntas_client::logins::Reason;
+use crate::instances::Registry;
+use gruntas_client::logins::{Kind, Reason};
+use std::path::PathBuf;
 
 pub mod copy;
-mod holder;
+pub mod holder;
 mod install;
 pub mod share;
+
+/// A Claude Code or Codex account here that runs on its vendor's own
+/// login: no API key, stored or named. Accounts on a key are not copied
+/// (the spec's non-goals).
+#[derive(Clone)]
+pub(crate) struct Account {
+    pub name: String,
+    pub kind: Kind,
+    /// The directory its vendor keeps its login in, when there is a home
+    /// to find it in.
+    pub home: Option<PathBuf>,
+    /// Whether its vendor's CLI was found.
+    pub installed: bool,
+    /// Whether config.json defines it, rather than it being one of the two
+    /// every machine has (`claude`, `codex`).
+    pub defined: bool,
+}
+
+/// Every account here that runs on its vendor's own login, by name.
+pub(crate) fn accounts(provider: &ProviderAuth<'_>) -> Result<Vec<Account>, EngineError> {
+    let reg = Registry::resolve(&provider.definitions()?, provider.env);
+    Ok(reg
+        .instances
+        .values()
+        .filter_map(|r| {
+            let kind = match r.kind {
+                "claude-code" => Kind::Claude,
+                "codex-app-server" => Kind::Codex,
+                _ => return None,
+            };
+            let b = r.backend.as_ref().filter(|_| r.api_key_env.is_empty() && r.stored == crate::keys::Stored::No)?;
+            Some(Account { name: r.name.clone(), kind, home: b.home.clone(), installed: b.path.is_some(), defined: reg.configured.contains(&r.name) })
+        })
+        .collect())
+}
+
+/// The readiness of the accounts `names`, in that order: asked of each
+/// vendor all at once, each check bounded as `providers list --check`
+/// bounds it.
+pub(crate) fn reports(provider: &ProviderAuth<'_>, names: &[&str]) -> Result<Vec<crate::readiness::Report>, EngineError> {
+    use crate::readiness::{self, Probe};
+    let reg = Registry::resolve(&provider.definitions()?, provider.env);
+    let probe = Probe::at(readiness::neutral_dir(&provider.home()?).map_err(|e| EngineError::new("data_dir_unwritable", e))?);
+    let resolved: Vec<_> = names.iter().filter_map(|n| reg.instances.get(*n)).collect();
+    Ok(readiness::check_all(&resolved, &provider.credentials, &probe))
+}
 
 /// The ticket that builds an entry point, said until it has.
 fn not_built(what: &str, ticket: &str) -> String {
@@ -80,6 +129,8 @@ pub enum NotCopied {
     NotFile,
     /// A login that did not fit the answer: the same command again fetches it.
     TooLarge,
+    /// A Codex account whose login file the holder could not read.
+    Unreadable,
     /// Its login came, and installing it here failed, with why: whatever
     /// the account wrote is removed (R-LOGIN-10).
     NotInstalled(String),
@@ -91,6 +142,7 @@ impl From<Reason> for NotCopied {
             Reason::NotShared => NotCopied::NotShared,
             Reason::NotFile => NotCopied::NotFile,
             Reason::TooLarge => NotCopied::TooLarge,
+            Reason::Unreadable => NotCopied::Unreadable,
         }
     }
 }
@@ -100,7 +152,9 @@ impl From<Reason> for NotCopied {
 pub struct Copied {
     /// The accounts created, filled or refreshed here.
     pub copied: Vec<CopiedAccount>,
-    /// The accounts left alone: the vendor's own CLI signed them in here.
+    /// The accounts signed in here by the vendor's own CLI, which the
+    /// holder is told to leave out and a copy never touches (the Screens'
+    /// "Kept (already signed in here)").
     pub kept: Vec<String>,
     /// The accounts no login was installed for, each with why.
     pub not_copied: Vec<(String, NotCopied)>,

@@ -117,6 +117,7 @@ fn copy_lines(done: &Copied, holder: &str) -> Vec<String> {
             NotCopied::NotShared => lines.push(format!("Not copied: {account} isn't shared yet; run gruntas providers share on {holder}")),
             NotCopied::NotFile => lines.push(format!("Not copied: {account} keeps its login in the system credential store on {holder}")),
             NotCopied::NotInstalled(why) => lines.push(format!("Not copied: {account} couldn't be installed here ({})", shown(why))),
+            NotCopied::Unreadable => lines.push(format!("Not copied: {account}'s login file couldn't be read on {holder}")),
             NotCopied::TooLarge => {}
         }
     }
@@ -133,6 +134,7 @@ fn not_copied_code(why: &NotCopied) -> &'static str {
         NotCopied::NotFile => "not_file",
         NotCopied::TooLarge => "too_large",
         NotCopied::NotInstalled(_) => "not_installed",
+        NotCopied::Unreadable => "unreadable",
     }
 }
 
@@ -151,22 +153,30 @@ fn copy_data(done: &Copied, holder: &str) -> Value {
     })
 }
 
-/// Why a copy from `holder` wrote nothing, as its one line. For the
-/// command here and for adding a machine (LC05), which says it after
-/// "Couldn't copy accounts from <machine>:" (`Error::fix`).
-pub(super) fn copy_error(e: &CopyError, holder: &str) -> Error {
+/// Why a copy from `holder` wrote nothing: its code and its one line. For
+/// the command here and for adding a machine (LC05), which says the line
+/// after "Couldn't copy accounts from <machine>:".
+pub(super) fn copy_error_line(e: &CopyError, holder: &str) -> (String, String) {
     let holder = shown(holder);
-    match e {
-        CopyError::NotYours => fail("not_your_machine", format!("{holder} isn't one of your machines.")),
-        CopyError::ThisMachine => fail("this_machine", format!("{holder} is this machine. Name another of your machines.")),
-        CopyError::Silent => fail("host_silent", format!("{holder} didn't answer within a minute. Is it online? gruntas machines lists it.")),
-        CopyError::Outdated => fail("host_outdated", format!("{holder} needs updating before it can share logins.")),
-        CopyError::BadAnswer => fail("bad_answer", format!("The answer from {holder} didn't check out; nothing was written.")),
-        CopyError::NothingToShare => fail("nothing_to_share", format!("{holder} has no logins to share.")),
-        CopyError::Busy => fail("copy_running", "A copy is already running on this machine."),
-        CopyError::NotBuilt => fail("not_built", copying::not_built()),
-        CopyError::Other(e) => engine(e),
-    }
+    let (code, line) = match e {
+        CopyError::NotYours => ("not_your_machine", format!("{holder} isn't one of your machines.")),
+        CopyError::ThisMachine => ("this_machine", format!("{holder} is this machine. Name another of your machines.")),
+        CopyError::Silent => ("host_silent", format!("{holder} didn't answer within a minute. Is it online? gruntas machines lists it.")),
+        CopyError::Outdated => ("host_outdated", format!("{holder} needs updating before it can share logins.")),
+        CopyError::BadAnswer => ("bad_answer", format!("The answer from {holder} didn't check out; nothing was written.")),
+        CopyError::NothingToShare => ("nothing_to_share", format!("{holder} has no logins to share.")),
+        CopyError::Busy => ("copy_running", "A copy is already running on this machine.".to_string()),
+        CopyError::NotBuilt => ("not_built", copying::not_built()),
+        CopyError::Other(e) => return (e.code.clone(), shown(&e.message)),
+    };
+    (code.to_string(), line)
+}
+
+/// `copy_error_line` as the command's error: a Problem, whose line is
+/// shown as written, so a machine's name that opens it keeps its case.
+pub(super) fn copy_error(e: &CopyError, holder: &str) -> Error {
+    let (code, line) = copy_error_line(e, holder);
+    Problem::new(&code, line).into()
 }
 
 fn say(ctx: &mut Ctx, lines: &[String], data: Value) -> Result<(), Error> {
@@ -220,6 +230,11 @@ pub(super) struct CopyRun {
 /// is this machine's own: not set up, its keys unreadable, a name two
 /// machines answer to.
 pub(super) fn copy_from(ctx: &mut Ctx, machine: &str) -> Result<CopyRun, Error> {
+    // Not set up says so first; then the list brought up to date from the
+    // registry and verified, as before anything is sealed, so a machine
+    // removed since this one last looked is no longer one to copy from.
+    keys(ctx)?;
+    super::synced::current(ctx)?;
     let k = keys(ctx)?;
     let api = signed(ctx, &k, "gruntas providers copy")?;
     let named = super::synced::named(ctx, &k, &api);
@@ -334,6 +349,8 @@ mod tests {
             ]
         );
         assert_eq!(copy_data(&partial, "arch")["not_copied"][1], json!({ "account": "codex:c", "reason": "not_installed", "detail": "its directory could not be written" }));
+        let unreadable = Copied { not_copied: vec![("codex:e".into(), NotCopied::Unreadable)], ..Copied::default() };
+        assert_eq!(copy_lines(&unreadable, "arch"), ["Not copied: codex:e's login file couldn't be read on arch"]);
         // Every reason the holder gives has its line.
         for r in gruntas_client::logins::Reason::ALL {
             assert_eq!(not_copied_code(&NotCopied::from(r)), r.code());
@@ -344,7 +361,7 @@ mod tests {
     fn lc02_copy_says_each_error() {
         let said = |e: CopyError| {
             let e = copy_error(&e, "primevise-arch");
-            (e.code(), fix(e))
+            (e.code(), crate::output::error_body(&e)["message"].as_str().unwrap().to_string())
         };
         for (e, code, line) in [
             (CopyError::Silent, "host_silent", "primevise-arch didn't answer within a minute. Is it online? gruntas machines lists it."),
@@ -358,6 +375,12 @@ mod tests {
         ] {
             assert_eq!(said(e), (code.to_string(), line.to_string()));
         }
+        // A machine's name opens the line as it is written, never capitalised.
+        let e = copy_error(&CopyError::NotYours, "no-such-machine");
+        assert_eq!(crate::output::error(&e, Format::Human, false, false), "✗ no-such-machine isn't one of your machines.");
+        assert_eq!(copy_error_line(&CopyError::Silent, "arch").1, "arch didn't answer within a minute. Is it online? gruntas machines lists it.");
+        let e = copy_error(&CopyError::Other(EngineError::new("host_failed", "arch refused: \u{1b}[2Jno")), "arch");
+        assert_eq!((e.code().as_str(), crate::output::error(&e, Format::Human, false, false).as_str()), ("host_failed", "✗ arch refused: [2Jno"));
     }
 
     /// R-LOGIN-5, D1: `--from` takes one of the person's own machines and

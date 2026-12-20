@@ -811,9 +811,16 @@ fn run(me: &Arc<Commands>, c: &Config, host: &str, id: &str, from: &DeviceId, se
         HostCommand::PlanStep(request) => return plan_step(c, o, host, id, from, request, tell),
         HostCommand::Lower { setting, value } => return tell(super::remote::lower(&c.sessions, host, setting, &value)),
         // This machine's logins, for another of the person's machines
-        // (the login copy spec, R-LOGIN-6): answered once LC04 builds the
-        // holder, and until then refused as an older holder refuses it.
-        HostCommand::Logins { .. } => return tell(crate::logins::copy::not_holding()),
+        // (the login copy spec, R-LOGIN-6, D7): answered without asking,
+        // the device list brought up to date and verified against its pin
+        // first.
+        HostCommand::Logins { have } => {
+            let Some(home) = c.gruntas_home.as_deref() else { return tell(HostAnswer::refused("host_failed", format!("{host} has no gruntas home to read its accounts from"))) };
+            return tell(match (o.keys)(true) {
+                Ok(a) => crate::logins::holder::answer_here(home, &a, id, from, &have),
+                Err(super::announce::Refusal { code, message, .. }) => HostAnswer::refused(&code, message),
+            });
+        }
         // A magic packet on this machine's own network (FL23).
         HostCommand::Wake { mac, subnet } => return tell(super::wake::answer(&*o.wire(), &mac, &subnet)),
         // Direction's one action (D1): dark until U11 installs it.
@@ -1943,6 +1950,43 @@ mod tests {
         assert_eq!(code(ran(Intent::Stop, Some(ago(5)), &stamped(5))), host_command::refusal::UNKNOWN_COMMAND, "within the hour: on to the action");
         assert_eq!(code(ran(Intent::New, Some(ago(120)), &stamped(0))), host_command::refusal::UNKNOWN_COMMAND, "only a stop expires");
         assert_eq!(code(ran(Intent::Stop, None, &stamped(120))), host_command::refusal::UNKNOWN_COMMAND, "no send time");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// R-LOGIN-6, through the daemon's own path: a `logins` command has the
+    /// device list brought up to date from the registry and verified
+    /// against its pin (`keys(true)`) before anything is read or sealed,
+    /// and one whose list cannot be had is refused in that refusal's own
+    /// words, with nothing sealed. A host with no gruntas home is refused
+    /// without asking for the list at all.
+    #[test]
+    fn lc04_a_logins_command_refreshes_the_list_first_and_fails_closed() {
+        let dir = std::env::temp_dir().join(format!("gruntas-lc04-run-{}", std::process::id()));
+        let from = DeviceId::parse("00112233445566778899aabbccddeeff").unwrap();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let host = |home: Option<std::path::PathBuf>| {
+            let mut c = bare_host(&dir);
+            c.gruntas_home = home;
+            let asked = asked.clone();
+            c.announce.as_mut().unwrap().keys = Box::new(move |refresh| {
+                asked.lock().unwrap().push(refresh);
+                Err(super::super::announce::Refusal { code: "list_unverified".into(), message: "the device list did not verify against its pin".into(), retryable: true })
+            });
+            c
+        };
+        let me = Arc::new(Commands::default());
+        let ran = |c: &Config| {
+            let said = Mutex::new(None);
+            run(&me, c, "desk", "cmd_1", &from, Instant::now(), HostCommand::Logins { have: vec!["claude".into()] }, &|a| *said.lock().unwrap() = Some(a));
+            said.into_inner().unwrap().expect("answered")
+        };
+        let refused = ran(&host(Some(dir.join("home"))));
+        assert_eq!(*asked.lock().unwrap(), [true], "the list is refreshed and verified, not read as kept");
+        assert_eq!(refused, HostAnswer::refused("list_unverified", "the device list did not verify against its pin"), "nothing sealed");
+        asked.lock().unwrap().clear();
+        let refused = ran(&host(None));
+        assert!(matches!(&refused, HostAnswer::Refused { code, message } if code == "host_failed" && message.contains("no gruntas home")), "{refused:?}");
+        assert!(asked.lock().unwrap().is_empty(), "no list asked for with no home to answer from");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
