@@ -1,0 +1,95 @@
+$ gruntas providers --help --format human
+stdout:
+gruntas providers
+Low-level instance config (add, list, next, rename, remove, share, copy)
+
+Commands
+  add     Add an account, or sign one in
+  list    List every account, and whether it is ready
+  next    Where a session goes when its account runs out
+  remove  Remove an account, and forget its login
+  rename  Rename an account, its login and sessions with it
+  share   Make this machine's Claude accounts shareable
+  copy    Copy accounts from another of your machines
+
+For agents: gruntas providers --agents
+exit: 0
+
+$ gruntas providers share --help --format human
+stdout:
+gruntas providers share · Make this machine's Claude accounts shareable
+
+  gruntas providers share [<account>…]
+
+Arguments and flags
+  [account]  The Claude Code accounts to make shareable, e.g. claude:wo…
+
+For agents: gruntas providers share --agents
+exit: 0
+
+$ gruntas providers copy --help --format human
+stdout:
+gruntas providers copy · Copy accounts from another of your machines
+
+  gruntas providers copy --from <machine>
+
+Arguments and flags
+  --from <string>  The machine of yours to copy from, as gruntas machin…
+
+For agents: gruntas providers copy --agents
+exit: 0
+
+$ gruntas providers share --format human
+stderr:
+✗ gruntas providers share needs a terminal: Claude's sign-in opens a browser for you to approve.
+exit: 1
+
+$ gruntas providers share claude:work --json
+stderr:
+{
+  "ok": false,
+  "error": {
+    "error": "no_terminal",
+    "fix": "",
+    "fix_command": null,
+    "message": "gruntas providers share needs a terminal: Claude's sign-in opens a browser for you to approve.",
+    "question": null,
+    "retryable": false
+  }
+}
+exit: 1
+
+$ gruntas providers copy --format human
+stderr:
+✗ Name the machine to copy from
+  gruntas machines lists yours
+
+→ Like this:
+    gruntas providers copy --from <machine>
+exit: 1
+
+$ gruntas providers copy --from primevise-arch --format human
+stderr:
+✗ Not set up on this machine
+  This machine holds no sync keys yet
+
+→ Set it up:
+    gruntas setup
+exit: 1
+
+$ gruntas providers copy --from primevise-arch extra --json
+stderr:
+{
+  "ok": false,
+  "error": {
+    "error": "unexpected_argument",
+    "fix": "gruntas providers copy --from <machine>",
+    "fix_command": null,
+    "hint": "Like this",
+    "message": "gruntas providers copy takes --from <machine> and nothing else, and got \"extra\"",
+    "question": null,
+    "retryable": false
+  }
+}
+exit: 1
+

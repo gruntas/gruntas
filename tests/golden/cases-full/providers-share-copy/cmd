@@ -1,0 +1,12 @@
+# `gruntas providers share` and `gruntas providers copy --from <machine>` (the
+# login copy spec, D6): both listed under providers, each with its own help.
+# Off a terminal, share fails at once with its one line and exit 1 (R-LOGIN-1),
+# having changed nothing. copy needs --from, and a machine that is set up.
+gruntas providers --help --format human
+gruntas providers share --help --format human
+gruntas providers copy --help --format human
+gruntas providers share --format human
+gruntas providers share claude:work --json
+gruntas providers copy --format human
+gruntas providers copy --from primevise-arch --format human
+gruntas providers copy --from primevise-arch extra --json

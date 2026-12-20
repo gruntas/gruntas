@@ -2357,7 +2357,7 @@ impl Placer {
                     Ok(Some(HostAnswer::Started { session_id })) => turned("bad_answer", format!("it answered with {session_id:?}, which is no session id"), false),
                     Ok(Some(HostAnswer::Refused { code, message })) => turned(&code, message, false),
                     Ok(Some(HostAnswer::Taken { .. })) => turned("bad_answer", "it answered the task as a move".into(), false),
-                    Ok(Some(HostAnswer::Pong { .. } | HostAnswer::Recorded | HostAnswer::Page(_) | HostAnswer::Changes(_) | HostAnswer::Delivered { .. } | HostAnswer::Lists(_) | HostAnswer::Decided(_) | HostAnswer::Repository(_) | HostAnswer::Ledger(_) | HostAnswer::Reply(_) | HostAnswer::Lowered { .. } | HostAnswer::Ring(_) | HostAnswer::Shown { .. } | HostAnswer::Woke { .. } | HostAnswer::AddEnded { .. } | HostAnswer::Directed(_))) => turned("bad_answer", "it answered the task as another command".into(), false),
+                    Ok(Some(HostAnswer::Logins { .. } | HostAnswer::Pong { .. } | HostAnswer::Recorded | HostAnswer::Page(_) | HostAnswer::Changes(_) | HostAnswer::Delivered { .. } | HostAnswer::Lists(_) | HostAnswer::Decided(_) | HostAnswer::Repository(_) | HostAnswer::Ledger(_) | HostAnswer::Reply(_) | HostAnswer::Lowered { .. } | HostAnswer::Ring(_) | HostAnswer::Shown { .. } | HostAnswer::Woke { .. } | HostAnswer::AddEnded { .. } | HostAnswer::Directed(_))) => turned("bad_answer", "it answered the task as another command".into(), false),
                     // It may still start it, so its slot stays booked.
                     Ok(None) => turned("no_answer", format!("it did not answer within {} s", t.answer_wait.as_secs()), true),
                     Err(e) => turned("unreachable", e, false),

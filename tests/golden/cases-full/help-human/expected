@@ -201,6 +201,8 @@ More
   providers remove        Remove an account, and forget its login
   providers rename        Rename an account, its login and sessions with
                          it
+  providers share         Make this machine's Claude accounts shareable
+  providers copy          Copy accounts from another of your machines
   sync init               Set up sync: this machine, your user key and a
                          recovery kit
   sync recover            Back in from the kit's 12 words, on a new

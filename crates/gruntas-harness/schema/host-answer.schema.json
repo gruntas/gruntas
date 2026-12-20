@@ -315,6 +315,23 @@
       "required": [
         "type"
       ]
+    },
+    {
+      "description": "The answer to a `logins`: one record, in hex, sealed again to the\nasking machine alone (`logins::seal`, opened with `logins::open`).\nEverything the holder says is inside it: nothing travels beside it.",
+      "type": "object",
+      "properties": {
+        "sealed": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "logins"
+        }
+      },
+      "required": [
+        "type",
+        "sealed"
+      ]
     }
   ],
   "$defs": {
