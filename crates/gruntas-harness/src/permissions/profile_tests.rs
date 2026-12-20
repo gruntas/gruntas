@@ -1096,6 +1096,48 @@ fn r_dir_5_pis_searches_ask_where_a_read_rule_exists() {
     }
 }
 
+/// Round F15: pi opens a `file:` URL through node's `fileURLToPath`, which
+/// takes a host, decodes `%` escapes and reads `\\` as `/`: whatever the URL
+/// spells, it is asked about, under Safe and Chat, deny rules or none.
+#[test]
+fn r_dir_5_a_file_url_pi_is_given_is_asked_about() {
+    let d = worktree("pi-url");
+    let w = d.display().to_string();
+    let ask = |g: &Gate, tool: &str, input: serde_json::Value| letter(super::super::pi::judge(g, &gruntas_client::direction::pi_gate::CallAsk { ask: "a".into(), call: "c".into(), tool: tool.into(), input }));
+    let probes = [
+        ("read", json!({"path": "file://localhost/home/probe/.ssh/id_ed25519"})),
+        ("read", json!({"path": format!("file://{w}/%2e%2e/outside/id")})),
+        ("read", json!({"path": format!("file://{w}/..\\..\\etc/passwd")})),
+        ("read", json!({"path": format!("file://{w}/.e%6ev")})),
+        ("read", json!({"path": format!("file://{w}/src/a.rs")})),
+        ("read", json!({"path": format!("@file://{w}/src/a.rs")})),
+        ("read", json!({"path": format!("FILE://{w}/src/a.rs")})),
+        ("read", json!({"path": format!("file:{w}/src/a.rs")})),
+        ("write", json!({"path": "file://localhost/home/probe/.bashrc", "content": "x"})),
+        ("write", json!({"path": format!("file://{w}/%2egit/hooks/pre-commit"), "content": "x"})),
+        ("write", json!({"path": format!("file://{w}/.cl%61ude/settings.json"), "content": "x"})),
+        ("edit", json!({"path": format!("file://{w}/.%67it/config"), "edits": []})),
+        ("ls", json!({"path": "file://localhost/home/probe"})),
+        ("grep", json!({"pattern": "x", "path": "file://localhost/home/probe"})),
+        ("find", json!({"pattern": "*", "path": "file://localhost/home/probe"})),
+        ("grep", json!({"pattern": "x", "glob": "file:///etc/**"})),
+    ];
+    for profile in [Profile::Safe, Profile::Chat] {
+        let mut denied = loaded(&d);
+        denied.loaded.rules.push((Kind::Deny, rules::parse("Read(.env)", "test", &d).unwrap()));
+        let open = gate(start(loaded(&d), profile, Some(BRANCH)), PermissionMode::Default);
+        let held = gate(start(denied, profile, Some(BRANCH)), PermissionMode::Default);
+        for (tool, input) in &probes {
+            assert_eq!(ask(&open, tool, input.clone()), '?', "{profile:?} {tool} {input}");
+            assert_eq!(ask(&held, tool, input.clone()), '?', "{profile:?} under a deny rule: {tool} {input}");
+        }
+        assert_eq!(ask(&held, "read", json!({"path": ".env"})), 'N', "the plain path meets the deny rule");
+        assert_eq!(ask(&open, "read", json!({"path": "src/a.rs"})), 'Y', "{profile:?}: a plain path still runs");
+        assert_eq!(ask(&open, "read", json!({"path": "@src/a.rs"})), 'Y');
+        assert_eq!(ask(&open, "read", json!({"path": "src/file:x"})), 'Y', "only a path that starts as a URL");
+    }
+}
+
 /// Round F3: under the safe profile, an ask rule on `git push` meets a
 /// push behind git's global options, which the profile would otherwise run.
 #[test]
