@@ -47,8 +47,9 @@ fn letter(v: Verdict) -> char {
     }
 }
 
+/// Line `cmd`, judged as the first of a session (`Gate::unmoved`).
 fn bash(g: &Gate, cmd: &str) -> char {
-    letter(g.verdict(&Call { tool: "Bash".into(), access: Access::Bash(cmd.into()), subject: None }))
+    letter(g.unmoved().verdict(&Call { tool: "Bash".into(), access: Access::Bash(cmd.into()), subject: None }))
 }
 
 fn edit(g: &Gate, p: PathBuf) -> char {
@@ -465,7 +466,7 @@ fn r_dir_5_the_safe_profile_runs_the_worktrees_git_tests_and_builds_and_asks_the
     assert_eq!(bash(&g, "git commit -m \"$(cat <<'EOF'\nFix the login test\nEOF\n)\""), 'Y');
     assert_eq!(bash(&g, "git commit -F - <<'EOF'\nFix the `login` test (don't skip)\nEOF"), 'Y');
     let quoted = "git commit -m \"$(cat <<'EOF'\nFix the login test (don't skip)\nEOF\n)\"";
-    match g.verdict(&Call { tool: "Bash".into(), access: Access::Bash(quoted.into()), subject: None }) {
+    match g.unmoved().verdict(&Call { tool: "Bash".into(), access: Access::Bash(quoted.into()), subject: None }) {
         Verdict::Ask { reason, .. } => assert!(reason.contains("git commit -F -"), "{reason}"),
         v => panic!("{v:?}"),
     }
@@ -503,6 +504,75 @@ fn r_dir_5_the_safe_profile_runs_the_worktrees_git_tests_and_builds_and_asks_the
     // No own branch: no push unasked.
     let nameless = gate(start(loaded(&d), Profile::Safe, None), PermissionMode::Default);
     assert_eq!(bash(&nameless, &own("git push origin <own>")), '?');
+}
+
+/// Whole-unit M5: Claude Code's shell keeps its working directory from one
+/// call to the next, so after a line that could move it, git is covered by
+/// neither the profile nor an allow rule for the rest of the session, nor
+/// is any line where a Read or Edit deny or ask rule exists. Other lines,
+/// and lines before any move, are as they were; bypassPermissions too.
+#[test]
+fn r_dir_5_git_after_a_cd_in_an_earlier_line_is_not_covered() {
+    let d = worktree("moved");
+    let line = |g: &Gate, cmd: &str| letter(g.verdict(&Call { tool: "Bash".into(), access: Access::Bash(cmd.into()), subject: None }));
+    let safe = || gate(start(loaded(&d), Profile::Safe, Some(BRANCH)), PermissionMode::Default);
+    // The safe profile.
+    let g = safe();
+    assert_eq!(line(&g, "git status"), 'Y', "before any move");
+    assert_eq!(line(&g, "cd src"), 'Y');
+    assert_eq!(line(&g, "git status"), '?', "git after a cd in an earlier line");
+    assert_eq!(line(&g, "npm test"), 'Y', "what is not git is as it was");
+    // Every way a line could move the shell, quoted or nested included.
+    for mover in ["cd src", "pushd src", "popd", "builtin cd src", "command cd src", "echo hi; cd src", "cd", "chdir src", "source x.sh", ". ./x.sh", "eval \"$X\"", "$X src", "\"cd\" src", "c''d src", "ls # x\ncd src", "ls # $(x)"] {
+        let g = safe();
+        line(&g, mover);
+        assert_eq!(line(&g, "git status"), '?', "after {mover:?}");
+    }
+    // A line that does not move it leaves git covered.
+    for still in ["ls src", "git add .", "npm test", "cargo build 2>&1 | tail -20", "echo cdrom", "ls ./src", "ls abcd"] {
+        let g = safe();
+        line(&g, still);
+        assert_eq!(line(&g, "git status"), 'Y', "after {still:?}");
+    }
+    // git however it is reached.
+    for git in ["git log --oneline -5", "/usr/bin/git status", "g''it status", "env git status", "npm test && git status"] {
+        let g = safe();
+        line(&g, "cd src");
+        assert_eq!(line(&g, git), '?', "{git:?}");
+    }
+    // An allow rule does not cover it either, nor a grant.
+    let mut allowing = loaded(&d);
+    allowing.loaded.rules.push((Kind::Allow, rules::parse("Bash(git:*)", "test", &d).unwrap()));
+    let g = gate(allowing, PermissionMode::Default);
+    assert_eq!(line(&g, "git status"), 'Y');
+    line(&g, "cd /tmp");
+    assert_eq!(line(&g, "git status"), '?');
+    let granted = Gate::new(loaded(&d), PermissionMode::Default, SessionGrants::new(vec![rules::parse("Bash(git status)", "a grant for this session", &d).unwrap()]), None, None, "s", "t");
+    line(&granted, "cd src");
+    assert_eq!(line(&granted, "git status"), '?');
+    // A move is remembered whatever it is answered: an asked line may be run.
+    let g = safe();
+    assert_eq!(line(&g, "cd /tmp && curl x"), '?');
+    assert_eq!(line(&g, "git status"), '?');
+    // The session's later turns: the grants are what each turn's gate is
+    // built with.
+    let grants = SessionGrants::default();
+    let turn = |t: &str| Gate::new(start(loaded(&d), Profile::Safe, Some(BRANCH)), PermissionMode::Default, grants.clone(), None, None, "s", t);
+    line(&turn("t1"), "cd src");
+    assert_eq!(line(&turn("t2"), "git status"), '?', "a later turn");
+    assert_eq!(line(&Gate::new(start(loaded(&d), Profile::Safe, Some(BRANCH)), PermissionMode::Default, SessionGrants::default(), None, None, "s2", "t"), "git status"), 'Y', "another session");
+    // Where a Read or Edit deny or ask rule exists, nothing is covered
+    // after a move: its paths are not followed to where they lead.
+    let mut held = loaded(&d);
+    held.loaded.rules.push((Kind::Deny, rules::parse("Read(./.env)", "test", &d).unwrap()));
+    let g = gate(start(held, Profile::Safe, Some(BRANCH)), PermissionMode::Default);
+    assert_eq!(line(&g, "npm test"), 'Y');
+    line(&g, "cd pkg");
+    assert_eq!(line(&g, "npm test"), '?');
+    // bypassPermissions is as it was.
+    let g = gate(loaded(&d), PermissionMode::BypassPermissions);
+    line(&g, "cd src");
+    assert_eq!(line(&g, "git status"), 'Y');
 }
 
 /// D4 and D13: the repository's allow rules add to the safe profile
@@ -548,7 +618,7 @@ fn r_dir_5_the_allow_profile_adds_to_the_safe_one_and_a_chat_start_ignores_it() 
         assert_eq!(bash(&echo, cmd), '?', "{cmd:?}");
     }
     // A chat start keeps no grant and offers none to remember.
-    let grants: SessionGrants = Arc::new(std::sync::Mutex::new(vec![rules::parse("Bash(curl:*)", "a grant for this session", &d).unwrap()]));
+    let grants = SessionGrants::new(vec![rules::parse("Bash(curl:*)", "a grant for this session", &d).unwrap()]);
     let chat = Gate::new(start(p.clone(), Profile::Chat, Some(BRANCH)), PermissionMode::Default, grants.clone(), None, None, "s", "t");
     assert!(matches!(chat.verdict(&Call { tool: "Bash".into(), access: Access::Bash("curl https://example.com".into()), subject: None }), Verdict::Ask { remember, .. } if remember.is_empty()));
     let safe = Gate::new(start(p.clone(), Profile::Safe, Some(BRANCH)), PermissionMode::Default, grants, None, None, "s", "t");

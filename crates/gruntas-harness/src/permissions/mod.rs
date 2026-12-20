@@ -23,7 +23,10 @@
 //!    grant, since what is written there decides what runs next (git's
 //!    hooks, Claude Code's and Codex's settings, gruntas's own rules).
 //! 5. An ask rule that matches asks.
-//! 6. `bypassPermissions` allows the rest.
+//! 6. `bypassPermissions` allows the rest. After an earlier line of the
+//!    session that could have moved the shell's working directory, a line
+//!    that may run git, or any line where a Read or Edit deny or ask rule
+//!    exists, is asked: 7 and 8 do not cover it.
 //! 7. An allow rule, or a grant remembered for the session or the project,
 //!    allows it — all of it: every path it names, every command of a
 //!    command line.
@@ -342,8 +345,47 @@ pub const NOBODY_TO_ASK: &str = "nobody is here to answer: this session cannot a
 /// alone), which the decline does not tell apart.
 pub const DECLINED: &str = "no answer came: the person declined, or was not there. Carry on with your best judgment, or ask something else.";
 
-/// Grants a person gave for the rest of a session.
-pub type SessionGrants = Arc<Mutex<Vec<Rule>>>;
+/// What a session keeps from turn to turn for its gate: the grants a person
+/// gave for the rest of it, and whether a line it judged could have moved
+/// the shell's working directory (`moved`).
+#[derive(Clone, Default, Debug)]
+pub struct SessionGrants {
+    rules: Arc<Mutex<Vec<Rule>>>,
+    moved: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl SessionGrants {
+    /// A session that starts with `rules` granted.
+    pub fn new(rules: Vec<Rule>) -> SessionGrants {
+        SessionGrants { rules: Arc::new(Mutex::new(rules)), moved: Default::default() }
+    }
+
+    /// The grants.
+    pub fn lock(&self) -> std::sync::LockResult<std::sync::MutexGuard<'_, Vec<Rule>>> {
+        self.rules.lock()
+    }
+
+    /// A line judged in this session could have moved the shell's working
+    /// directory. Claude Code's shell keeps it from one call to the next,
+    /// so every later line may run somewhere gruntas did not judge.
+    fn moved(&self) -> bool {
+        self.moved.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn mark_moved(&self) {
+        self.moved.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+#[cfg(test)]
+impl Gate {
+    /// This gate in a session no line has moved yet, with its grants: what
+    /// a table of independent lines is judged by.
+    pub(crate) fn unmoved(&self) -> Gate {
+        let grants = SessionGrants { rules: self.0.grants.rules.clone(), moved: Default::default() };
+        Gate(Arc::new(Inner { policy: self.0.policy.clone(), mode: self.0.mode, grants, approvals: self.0.approvals.clone(), grants_file: self.0.grants_file.clone(), session_id: self.0.session_id.clone(), turn_id: self.0.turn_id.clone() }))
+    }
+}
 
 /// One turn's permissions: the policy, the mode, the session's grants, and
 /// who answers when a call is asked about.
@@ -483,6 +525,16 @@ impl Gate {
     }
 
     fn judged(&self, call: &Call) -> Verdict {
+        // Claude Code's shell keeps its working directory from one call to
+        // the next: a line that could move it is remembered for the rest
+        // of the session, whatever it is answered (an asked line may be run).
+        // A move within the line itself is judged with the line (`units`).
+        let moved = self.0.grants.moved();
+        if let Access::Bash(cmd) = &call.access
+            && rules::could_move(cmd)
+        {
+            self.0.grants.mark_moved();
+        }
         if self.0.mode == PermissionMode::Unhinged {
             return Verdict::Allow(Opens { outside: true, fences: true });
         }
@@ -541,6 +593,17 @@ impl Gate {
         }
         if bypass {
             return Verdict::Allow(Opens { outside: true, fences: true });
+        }
+        // After a line that could have moved the shell, a line runs where
+        // gruntas did not judge: git there reads that repository's hooks
+        // and configuration, and a path there is not the one a Read or Edit
+        // deny or ask rule was held to. Neither allow rules nor the profile
+        // cover those for the rest of the session.
+        if let Access::Bash(cmd) = &call.access
+            && moved
+            && (rules::may_run_git(cmd) || profile::path_rules(p))
+        {
+            return Verdict::Ask { reason: "an earlier command in this session could have changed the shell's working directory, so gruntas cannot tell where this one runs: git there, or a path a Read or Edit rule holds, is not covered".into(), remember: Vec::new() };
         }
         if self.allowed(call) {
             return Verdict::Allow(Opens { outside: !outside.is_empty(), fences: false });
