@@ -1579,6 +1579,11 @@ fn r_dir_5_every_path_git_is_given_leads_inside_the_worktree() {
         ("git push origin <own>", 'Y'),
         ("git log --oneline -5", 'Y'),
         ("git blame src/a.rs", 'Y'),
+        // Round F13: `--cached` exempts only as an option.
+        ("git grep -e --cached -e .", '?'),
+        ("git grep -n . -- --cached .", '?'),
+        ("git grep -n -e . -- --cached .", '?'),
+        ("git grep --cached -n TOPSECRET", 'Y'),
         // Round F13: `--renormalize` re-reads every tracked path through a
         // linked directory above it.
         ("git add --renormalize .", '?'),
@@ -1652,6 +1657,9 @@ fn r_dir_5_a_chain_of_links_is_followed_to_its_end() {
         ("git commit -m x src", '?'),
         ("git commit -m x src/x/y/id", '?'),
         ("git grep -n . other", '?'),
+        ("git grep -e --cached -e .", '?'),
+        ("git grep -n . -- --cached .", '?'),
+        ("git grep -n -e . -- --cached src", '?'),
         ("git status", 'Y'),
         ("git diff -- src", 'Y'),
     ] {

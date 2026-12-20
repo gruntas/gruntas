@@ -818,7 +818,7 @@ fn safe_git(c: &Simple, cwd: &Path, branch: Option<&str>, leads_inside: &dyn Fn(
     // 2.56.1 in a repository with a link to a directory outside, tracked
     // and in a chain).
     let walks = match sub {
-        "grep" => !rest.iter().any(|a| a == "--cached"),
+        "grep" => !options(rest, list).is_some_and(|o| o.contains(&"--cached")),
         // `git commit <pathspec>` reads each index path under it from the
         // worktree, through a linked directory above it (`git commit -m x .`
         // commits `l/id` from where `l` leads).
@@ -947,6 +947,27 @@ fn links_out(root: &Path, dir: &Path) -> bool {
         }
     }
     false
+}
+
+/// `rest`'s options as git reads them: each word before `--` that is an
+/// option on `list`, never the value an option before it takes, nor a
+/// pathspec. An exemption an option grants is looked up here, not in every
+/// word (`git grep -e --cached -e .` greps the worktree).
+fn options<'a>(rest: &'a [String], list: &rules::Safe) -> Option<Vec<&'a str>> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while let Some(a) = rest.get(i) {
+        if a == "--" {
+            break;
+        }
+        if a.starts_with('-') && a != "-" {
+            out.push(a.as_str());
+            i += if rules::known(a, list)? == rules::Takes::Next { 2 } else { 1 };
+        } else {
+            i += 1;
+        }
+    }
+    Some(out)
 }
 
 /// `rest`'s positional arguments before `--` and after it, when every
