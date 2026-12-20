@@ -356,13 +356,14 @@ fn bash_allows(p: &Policy, units: &[Simple], branch: Option<&str>) -> bool {
     if let Some(to) = narrowed(units) {
         dirs = vec![p.cwd.join(to)];
     }
-    // A redirection is judged before the line runs: git on the same line
-    // that changes the worktree can put a link out of it where the
-    // redirection then leads (`git mv link out.txt && npm test > out.txt`,
-    // a link a pull or a cherry-pick brings). Such a line, with any file
-    // redirection or `cd`, is not covered.
-    let redirects = |c: &Simple| cd_into(c).is_some() || c.reads.iter().chain(&c.writes_to).any(|(t, _)| t != "/dev/null");
-    if units.iter().any(changes_worktree) && units.iter().any(redirects) {
+    // A file a line reads or writes is judged before the line runs: git on
+    // it that is not known to leave the worktree's files and links alone
+    // (`inert_git`) can put a link out of it where that file then leads
+    // (`git mv link out.txt && npm test > out.txt`, `git bisect reset x &&
+    // head < l2`, `git pull && git commit -F msg`, a link a fetched commit
+    // brings). Such a line, with any file it names to read or write, or a
+    // `cd`, is not covered.
+    if units.iter().any(|c| is_git(c) && !inert_git(c)) && units.iter().any(|c| names_file(c, &p.cwd)) {
         return false;
     }
     for c in units {
@@ -386,16 +387,50 @@ fn bash_allows(p: &Policy, units: &[Simple], branch: Option<&str>) -> bool {
     true
 }
 
-/// Whether `c` is git that can change the worktree's files: a subcommand
-/// that checks out, moves, removes, merges or applies, or one not known.
-fn changes_worktree(c: &Simple) -> bool {
-    let Some((program, args)) = c.words.split_first() else { return false };
-    if rules::basename(program) != "git" {
-        return false;
+/// Whether `c` runs git.
+fn is_git(c: &Simple) -> bool {
+    c.words.first().is_some_and(|w| rules::basename(w) == "git")
+}
+
+/// Whether git `c` is known never to change the worktree's files or links:
+/// a read (`status`, `log`, `show`, `diff`, `rev-parse`, `describe`,
+/// `shortlog`, `blame`, `ls-files`, `remote`, `config`, `branch` with no
+/// name), or what writes only `.git` and the index (`add`, `commit`,
+/// `push`, `fetch`). Any other subcommand, or one not known, may.
+fn inert_git(c: &Simple) -> bool {
+    let Some((sub, rest)) = c.words.get(1..).and_then(rules::git_subcommand) else { return false };
+    match sub {
+        "status" | "log" | "show" | "diff" | "rev-parse" | "describe" | "shortlog" | "blame" | "ls-files" | "remote" | "config" | "add" | "commit" | "push" | "fetch" => true,
+        "branch" => rest.iter().all(|a| a.starts_with('-')),
+        _ => false,
     }
-    rules::git_subcommand(args).is_none_or(|(sub, _)| {
-        matches!(sub, "checkout" | "switch" | "reset" | "restore" | "stash" | "merge" | "pull" | "rebase" | "cherry-pick" | "revert" | "am" | "apply" | "clean" | "rm" | "mv" | "worktree" | "submodule")
-    })
+}
+
+/// Whether `c` names a file it reads or writes before or as it runs: a
+/// redirection (not `/dev/null`), a `cd`, a git option that reads a file
+/// (`commit -F`, `merge --file`, `tag -F`, `grep -f`, `--pathspec-from-file`
+/// on any subcommand), or, for any other program, a word that is a file or
+/// directory there.
+fn names_file(c: &Simple, cwd: &Path) -> bool {
+    if cd_into(c).is_some() || c.reads.iter().chain(&c.writes_to).any(|(t, _)| t != "/dev/null") {
+        return true;
+    }
+    if !is_git(c) {
+        return c.words.iter().skip(1).any(|w| {
+            let v = w.split_once('=').map_or(w.as_str(), |(_, v)| v);
+            !v.is_empty() && std::fs::symlink_metadata(cwd.join(v)).is_ok()
+        });
+    }
+    if c.words.iter().any(|w| w.starts_with("--pathspec-from-file")) {
+        return true;
+    }
+    let Some((sub, rest)) = c.words.get(1..).and_then(rules::git_subcommand) else { return true };
+    let reader = match sub {
+        "commit" | "merge" | "tag" => ('F', "--file"),
+        "grep" => ('f', ""),
+        _ => return false,
+    };
+    safe_list(sub).is_none_or(|list| read_files(rest, list, reader.0, reader.1).iter().any(|(_, f)| *f != "-"))
 }
 
 /// The directory of `cd <dir> && <command>` when that is the whole line,
