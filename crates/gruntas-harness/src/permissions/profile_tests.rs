@@ -1426,6 +1426,15 @@ fn r_dir_5_a_redirection_after_git_that_changes_the_worktree_asks() {
         ("git mv link msg && git commit --allow-empty -F msg && git push origin <own>", '?'),
         ("git pull && git commit -F msg", '?'),
         ("git pull && git add --pathspec-from-file=list", '?'),
+        // Round F10: a directory `-C` moves git into is a path the line names.
+        ("git mv dlink d2 && git -C d2 log -p", '?'),
+        ("git mv dlink d2 && git -C d2 push origin <own>", '?'),
+        ("git checkout origin/evil -- d3 && git -C d3 show HEAD:secret", '?'),
+        ("git pull && git -C d4 log -p", '?'),
+        ("git pull && git -Cd4 log -p", '?'),
+        ("git pull && git -C d4 status", '?'),
+        ("git pull && git --git-dir=d4/.git log", '?'),
+        ("git pull && git -C . status", 'Y'),
         // No redirection, or only git that leaves the worktree as it is.
         ("git add -A && git commit -m x && git push origin <own>", 'Y'),
         ("git add src/a.rs && git commit -m x && git push origin <own>", 'Y'),

@@ -422,8 +422,15 @@ fn names_file(c: &Simple, cwd: &Path) -> bool {
             !v.is_empty() && std::fs::symlink_metadata(cwd.join(v)).is_ok()
         });
     }
-    if c.words.iter().any(|w| w.starts_with("--pathspec-from-file")) {
+    if c.words.iter().any(|w| w.starts_with("--pathspec-from-file") || w.starts_with("--git-dir") || w.starts_with("--work-tree")) {
         return true;
+    }
+    // A directory `-C` moves git into: git earlier on the line can make it
+    // a link to another repository.
+    match rules::git_globals(&c.words[1..]) {
+        Some((moved, _)) if moved.components().any(|p| p != std::path::Component::CurDir) => return true,
+        None => return true,
+        Some(_) => {}
     }
     let Some((sub, rest)) = c.words.get(1..).and_then(rules::git_subcommand) else { return true };
     let reader = match sub {
