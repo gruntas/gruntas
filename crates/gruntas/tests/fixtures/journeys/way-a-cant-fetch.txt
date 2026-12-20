@@ -2,3 +2,7 @@
 ✓ '<name>' joined your machines. It came through your ssh.
 ✓ Ready for work · Claude Code signed in
 ! <name> can't fetch acme/app yet
+! Couldn't copy accounts from first: <name> didn't answer within a
+  minute. Is it online? gruntas machines lists it.
+  The machine is added. To try again:
+    ssh <name> .local/bin/gruntas providers copy --from <name>

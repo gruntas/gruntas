@@ -1386,6 +1386,10 @@ fn lc_studio_added_by(w: &world::World, n: usize, adds: bool) -> (bool, String, 
     if adds {
         assert!(t.wait_on_screen("Start the server", world::WAIT).is_some(), "{}", t.screen());
         t.write(b"n\r");
+        // The offer to copy the adding machine's accounts (the login copy
+        // spec, D7): no.
+        assert!(t.wait_on_screen("Copy your accounts from", world::WAIT).is_some(), "{}", t.screen());
+        t.write(b"n\r");
         assert!(t.wait(world::WAIT).is_some_and(|s| s.success()), "{}", t.screen());
     }
     let ok = a.wait(world::WAIT).is_some_and(|s| s.success());
