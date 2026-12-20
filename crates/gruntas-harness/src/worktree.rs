@@ -890,6 +890,79 @@ pub(crate) fn ahead(dir: &Path, base: &str, head: &str) -> Result<usize, Error> 
 /// names a commit.
 const DEFAULT_TIPS: [&str; 3] = ["refs/remotes/origin/HEAD", "refs/remotes/origin/main", "refs/remotes/origin/master"];
 
+/// The commit the project's default branch names in the repository `dir`
+/// is in: `origin`'s (`DEFAULT_TIPS`), else a local `main` or `master`.
+pub fn default_commit(dir: &Path) -> Option<String> {
+    default_tip(dir).or_else(|| {
+        ["refs/heads/main", "refs/heads/master"].into_iter().find_map(|r| {
+            let mut c = query(dir).ok()?;
+            read(c.args(["rev-parse", "--verify", "--quiet", &format!("{r}^{{commit}}")]), "rev-parse").ok().filter(|c| !c.is_empty())
+        })
+    })
+}
+
+/// A fresh worktree of the repository `cwd` is in, on its own branch
+/// (`gruntas/<hex>`), from the project's default branch (`default_commit`),
+/// never from what `cwd` has checked out: where a started session works
+/// (the Direction spec, D2). Held live for `owner`. Blocking.
+pub fn create_from_default(cwd: &Path, root: &Path, owner: &str) -> Result<(Worktree, manage::Held), Error> {
+    refresh_origin(cwd, FETCH_WAIT);
+    let commit = default_commit(cwd).ok_or_else(|| Error::Failed("the repository has no default branch to start a worktree from".into()))?;
+    create_at(cwd, root, owner, &commit)
+}
+
+/// The longest a start waits on `refresh_origin`.
+pub const FETCH_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// `origin`'s default branch fetched into the repository `dir`, best
+/// effort and for at most `wait`, so a started session branches from it as
+/// it is now, not as it was when the clone last fetched (D2). Offline, with
+/// no `origin`, or a fetch that would ask anything (a password, a passphrase,
+/// a host key): the clone's own, as it is. Only that one remote-tracking
+/// ref changes. Past `wait` the fetch is asked to stop (SIGTERM, which git
+/// cleans its lock files and its `ssh` up on) before it is killed.
+pub fn refresh_origin(dir: &Path, wait: std::time::Duration) {
+    let Ok(mut c) = git(dir) else { return };
+    // The default branch alone, when the clone knows which it is.
+    let branch = query(dir).ok().and_then(|mut q| read(q.args(["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"]), "symbolic-ref").ok()).and_then(|r| r.strip_prefix("origin/").map(str::to_string)).filter(|b| !b.is_empty() && !b.starts_with('-'));
+    c.args(["fetch", "--quiet", "--no-tags", "origin"]);
+    if let Some(b) = &branch {
+        c.arg(format!("+refs/heads/{b}:refs/remotes/origin/{b}"));
+    }
+    // Nothing asks: not git, not an askpass helper, not ssh. A person's
+    // own ssh command, when they set one, is theirs to keep.
+    c.env("GIT_TERMINAL_PROMPT", "0").env("GIT_ASKPASS", "true").env("SSH_ASKPASS", "true").env("SSH_ASKPASS_REQUIRE", "never");
+    let own_ssh = std::env::var_os("GIT_SSH_COMMAND").is_some() || std::env::var_os("GIT_SSH").is_some() || query(dir).ok().and_then(|mut q| read(q.args(["config", "--get", "core.sshCommand"]), "config").ok()).is_some_and(|v| !v.is_empty());
+    if !own_ssh {
+        c.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
+    }
+    c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    let Ok(mut child) = c.spawn() else { return };
+    let done = |child: &mut std::process::Child, wait: std::time::Duration| {
+        let until = std::time::Instant::now() + wait;
+        while std::time::Instant::now() < until {
+            match child.try_wait() {
+                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),
+                _ => return true,
+            }
+        }
+        false
+    };
+    if done(&mut child, wait) {
+        return;
+    }
+    #[cfg(unix)]
+    if let Ok(pid) = i32::try_from(child.id()) {
+        // SAFETY: signals our own child, not yet reaped, so the pid is its.
+        unsafe { libc::kill(pid, libc::SIGTERM) };
+        if done(&mut child, std::time::Duration::from_secs(2)) {
+            return;
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 fn default_tip(dir: &Path) -> Option<String> {
     DEFAULT_TIPS.into_iter().find_map(|r| {
         let mut c = query(dir).ok()?;

@@ -25,10 +25,13 @@
 //! connected in that directory and answering approvals as a bridge's does,
 //! sends the prompt and waits for the turn's `turn.started`, whose session
 //! id is the answer. Automatic sync takes the session up at that first
-//! turn, and the client stays until the session's bridge answers its
-//! approvals (or `HOLD` has passed, or the turn is over): a request asked
-//! with no answering client following is denied at once. Then it goes, and
-//! the turn runs on in the daemon.
+//! turn, and the client follows that turn to its end (`follow_start`): each
+//! approval and question it asks waits for the person — handed to the
+//! question hold (`announce::Options::questions`) when there is one, else
+//! answered from the session's bridge or an attached client — and none is
+//! denied for want of an answering client, after a minute or ever (the
+//! Direction spec, replacing the 60-second hold). The session runs in a
+//! fresh worktree of the directory (D2), held live until that turn ends.
 //!
 //! **Take.** The directory checked as for a start, then `gruntas sync take
 //! <session>` run there (`Options::take`), detached, as the person would run
@@ -97,13 +100,6 @@ pub const KEEP: usize = 4096;
 
 /// How many ids that did not open are kept, apart from the answered ones.
 const UNOPENED: usize = 256;
-
-/// How long a started session's client stays for its bridge to come and
-/// answer the turn's approvals.
-const HOLD: Duration = Duration::from_secs(60);
-
-/// How often a held client asks the daemon whether the bridge is there.
-const HOLD_EVERY: Duration = Duration::from_millis(200);
 
 /// How long a take is waited for: its own wait for the session's host to
 /// hand it over (five minutes), and a minute for the rest.
@@ -815,7 +811,7 @@ fn run(me: &Arc<Commands>, c: &Config, host: &str, id: &str, from: &DeviceId, se
         // A magic packet on this machine's own network (FL23).
         HostCommand::Wake { mac, subnet } => return tell(super::wake::answer(&*o.wire(), &mac, &subnet)),
         // Direction's one action (D1): dark until U11 installs it.
-        HostCommand::Direct(request) => return tell(super::direction::answer(super::direction::installed(), request)),
+        HostCommand::Direct(request) => return tell(super::direction::answer_at(super::direction::installed(), request, &from.to_string(), jiff::Timestamp::now().as_millisecond())),
         HostCommand::RepoRead(_) | HostCommand::Ledger(_) | HostCommand::RuleAnswer(_) | HostCommand::AssistantRequest(_) => return tell(super::assistant::answer(c, from, sent, command)),
         HostCommand::Start { ref cwd, .. } | HostCommand::Take { ref cwd, from_log: None, .. } => cwd.clone(),
         // A continue names the repository: the host's own clone of it is
@@ -862,10 +858,50 @@ fn run(me: &Arc<Commands>, c: &Config, host: &str, id: &str, from: &DeviceId, se
         Ok(m) => m,
         Err((code, message)) => return tell(HostAnswer::refused(&code, message)),
     };
+    // This machine's own account when the one sent is not ready here or
+    // is at its limit (the Direction spec, D8): never refused for want of
+    // the sender's.
+    let model = match super::start_engine::account_for(&super::start_engine::instances_now(o, c.gruntas_home.as_deref()), &model, now_ms()) {
+        Ok(m) => m,
+        Err(r) => return tell(HostAnswer::refused(&r.code, r.line)),
+    };
+    // A fresh worktree on its own branch from the project's default
+    // branch, never the clone itself (D2).
+    let Some(worktrees) = gruntas_api::home::worktrees_root(&gruntas_api::home::process_env) else { return tell(HostAnswer::refused("host_failed", format!("{host} found no home directory to make worktrees under"))) };
+    let (wt, live) = match crate::worktree::create_from_default(Path::new(&cwd), &worktrees, &gruntas_store::new_id()) {
+        Ok(w) => w,
+        Err(e) => return tell(HostAnswer::refused("worktree_failed", format!("{host} could not make a worktree of {cwd}: {e}"))),
+    };
+    // The worktree is the trusted repository's, which a backend may run in.
+    let root = crate::trust::root(&wt.path);
+    let discard = |live: crate::worktree::manage::Held, trusted: bool| {
+        drop(live);
+        if trusted {
+            let _ = o.trusted.revoke(&root);
+        }
+        let _ = crate::worktree::discard(&wt);
+    };
+    if let Err(e) = o.trusted.trust(&root) {
+        discard(live, false);
+        return tell(HostAnswer::refused("trust_failed", format!("{host} could not trust the worktree it made of {cwd}: {e}")));
+    }
     let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
+        discard(live, true);
         return tell(HostAnswer::refused("host_failed", format!("{host} has no async runtime for the start. Try again")));
     };
-    rt.block_on(start(c, &cwd, model, prompt, sending_session, mode, tell));
+    let dir = wt.path.display().to_string();
+    let started = std::cell::Cell::new(false);
+    // Held live — `gruntas worktrees remove` leaves it be — while the first
+    // turn runs: `start` follows it to its end.
+    rt.block_on(start(c, &dir, model, prompt, sending_session, mode, &|answer: HostAnswer| {
+        started.set(started.get() || matches!(answer, HostAnswer::Started { .. }));
+        tell(answer)
+    }));
+    if started.get() {
+        drop(live);
+    } else {
+        discard(live, true);
+    }
 }
 
 /// A step of a plan the person approved (the assistant's D11, D12), from
@@ -1580,7 +1616,9 @@ async fn start(c: &Config, cwd: &str, model: crate::protocol::ModelRef, prompt: 
         return tell(refused(e));
     }
     let (tx, mut rx) = tokio::sync::mpsc::channel(256);
-    let prompt = Command::Prompt { session_id: None, text: prompt, images: Vec::new(), model: Some(model), permission_mode: mode, toolset: None, effort: None, rollover: None, budget: None, attendance: Some(Attendance::Unattended), fenced: false, origin: sent_by(sending_session.as_deref()) };
+    let title = prompt.lines().next().unwrap_or_default().chars().take(60).collect::<String>();
+    // Rollover on, recorded by the session for every later turn (D2).
+    let prompt = super::start_engine::first_prompt(&prompt, model, mode, false, sent_by(sending_session.as_deref()));
     let run = d.execute(prompt, tx);
     tokio::pin!(run);
     let started = |l: &StreamLine| match l {
@@ -1615,7 +1653,8 @@ async fn start(c: &Config, cwd: &str, model: crate::protocol::ModelRef, prompt: 
     // approvals: sending blocks this thread's runtime, and the daemon
     // queues this client's lines meanwhile.
     tell(HostAnswer::Started { session_id: session.clone() });
-    hold(&d, &session, &mut rx, run).await;
+    let questions = c.announce.as_ref().and_then(|o| o.questions.clone());
+    follow_start(&title, &mut rx, run, questions.as_deref()).await;
 }
 
 /// A take, run (R-HAND-1, R-HAND-4): `gruntas sync take` started in `cwd`
@@ -1779,27 +1818,36 @@ fn refusal(out: &str) -> Option<(String, String)> {
     error.or_else(|| out.lines().map(str::trim).rfind(|l| !l.is_empty()).map(|l| (String::new(), l.strip_prefix("gruntas: ").unwrap_or(l).to_string())))
 }
 
-/// Stays, following the session, until another client answers its
-/// approvals — its bridge — or the turn is over, or `HOLD` has passed.
-async fn hold<F: std::future::Future>(d: &Daemon, session: &str, rx: &mut tokio::sync::mpsc::Receiver<StreamLine>, run: std::pin::Pin<&mut F>) {
-    let until = Instant::now() + HOLD;
+/// Follows a started session's first turn to its end, as the
+/// approval-answering client that sent it: each approval and question the
+/// turn asks waits for the person, handed to the question hold (U01's
+/// `QuestionHold`, `titled`) when there is one, and none is refused for want
+/// of an answering client however long it waits. No deadline of its own:
+/// the turn's end, or the daemon's, ends it. Its lines drained meanwhile, so
+/// its stream never backs up.
+async fn follow_start<F: std::future::Future>(titled: &str, rx: &mut tokio::sync::mpsc::Receiver<StreamLine>, run: std::pin::Pin<&mut F>, hold: Option<&dyn gruntas_client::direction::hooks::QuestionHold>) {
     let mut run = run;
-    let (mut ended, mut closed) = (false, false);
-    while !ended && Instant::now() < until {
-        let tick = tokio::time::sleep(HOLD_EVERY);
-        tokio::pin!(tick);
-        // Its lines drained meanwhile, so its stream never backs up.
-        loop {
-            tokio::select! {
-                line = rx.recv(), if !closed => closed = line.is_none(),
-                _ = &mut run, if !ended => ended = true,
-                () = &mut tick => break,
-            }
-        }
-        let Ok(Ok(status)) = tokio::time::timeout(HOLD_EVERY * 5, d.status()).await else { return };
-        match status.sessions.iter().find(|s| s.session_id == session) {
-            Some(s) if s.running && s.answering < 2 => {}
-            _ => return,
+    let mut closed = false;
+    loop {
+        tokio::select! {
+            biased;
+            line = rx.recv(), if !closed => match line {
+                Some(StreamLine::Live(crate::protocol::LiveEvent::ApprovalRequested(r))) => {
+                    if let Some(hold) = hold {
+                        for question in super::start_engine::questions_of(&r) {
+                            hold.hold(gruntas_client::direction::hooks::HeldQuestion { session: r.session_id.clone(), title: titled.to_string(), request: r.request_id.clone(), question });
+                        }
+                    }
+                }
+                Some(StreamLine::Live(crate::protocol::LiveEvent::ApprovalResolved { session_id, request_id, .. })) => {
+                    if let Some(hold) = hold {
+                        hold.answered(&session_id, &request_id);
+                    }
+                }
+                Some(_) => {}
+                None => closed = true,
+            },
+            _ = &mut run => return,
         }
     }
 }
@@ -1809,6 +1857,123 @@ mod tests {
     use super::*;
     use gruntas_client::host_command::JobRef;
     use gruntas_client::protocol::BudgetLimits;
+
+    /// A host's config for `run`'s own path, with nothing behind it: no
+    /// keys, no instances, no repository.
+    fn bare_host(dir: &Path) -> Config {
+        let options = Options {
+            every: Duration::from_secs(60),
+            ttl: 10,
+            online_since_ms: 0,
+            keys: Box::new(|_| Err(super::super::announce::Refusal { code: "none".into(), message: "none".into(), retryable: false })),
+            instances: Box::new(|| (crate::instances::Registry::default(), Vec::new())),
+            catalog: Box::new(|| None),
+            trusted: crate::trust::Store::new(None, None),
+            mode_for: Box::new(|_| Ok(PermissionMode::Default)),
+            take: None,
+            introductions: None,
+            joins: None,
+            announced: None,
+            on_battery: Box::new(|| false),
+            ledger: None,
+            upgrade: None,
+            awake: false,
+            wire: None,
+            questions: None,
+        };
+        Config {
+            socket: dir.join("daemon.sock"),
+            sessions: dir.join("sessions"),
+            version: "test".into(),
+            gruntas_home: None,
+            build: Box::new(|_, _| Err(("none".into(), "none".into()))),
+            policy: Box::new(|| Err("off".into())),
+            ready: Box::new(|| Ok(())),
+            bridged: Default::default(),
+            paid_pause: super::super::auto::PAID_PAUSE,
+            parked_recheck: super::super::auto::PARKED_RECHECK,
+            lease_held_wait: Duration::from_secs(1),
+            announce: Some(options),
+        }
+    }
+
+    /// D11, through the daemon's own path: a `direct` stop that reaches
+    /// this machine over an hour after it was sent, by this machine's
+    /// clock, does nothing, however recently the registry stamped it. One
+    /// sent within the hour, or a start, goes on to the action (dark here:
+    /// `unknown_command`). One the registry stamped long ago but that says
+    /// no send time is judged by the registry's 10-minute hold alone.
+    #[test]
+    fn d11_a_stop_that_waited_over_an_hour_does_nothing_on_arrival() {
+        use gruntas_client::direction::{Entrance, Intent, Request};
+        let dir = std::env::temp_dir().join(format!("gruntas-d11-run-{}", std::process::id()));
+        let c = bare_host(&dir);
+        let me = Arc::new(Commands::default());
+        let from = DeviceId::parse("00112233445566778899aabbccddeeff").unwrap();
+        let now = jiff::Timestamp::now();
+        let ago = |mins: i64| now.as_millisecond() - mins * 60_000;
+        let stamped = |mins: i64| (now - jiff::SignedDuration::from_mins(mins)).to_string();
+        let ran = |intent: Intent, sent_at_ms: Option<i64>, created_at: &str| {
+            let r = Request { intent: Some(intent), sent_at_ms, ..Request::new("", Entrance::Terminal) };
+            let said = Mutex::new(None);
+            run(&me, &c, "desk", "cmd_1", &from, sent_at(created_at), HostCommand::Direct(r), &|a| *said.lock().unwrap() = Some(a));
+            said.into_inner().unwrap().expect("answered")
+        };
+        let code = |a: HostAnswer| match a {
+            HostAnswer::Refused { code, .. } => code,
+            a => panic!("{a:?}"),
+        };
+        assert_eq!(code(ran(Intent::Stop, Some(ago(61)), &stamped(0))), "stop_expired");
+        assert_eq!(code(ran(Intent::StopAll, Some(ago(61)), &stamped(1))), "stop_expired");
+        assert_eq!(code(ran(Intent::Stop, Some(ago(5)), &stamped(5))), host_command::refusal::UNKNOWN_COMMAND, "within the hour: on to the action");
+        assert_eq!(code(ran(Intent::New, Some(ago(120)), &stamped(0))), host_command::refusal::UNKNOWN_COMMAND, "only a stop expires");
+        assert_eq!(code(ran(Intent::Stop, None, &stamped(120))), host_command::refusal::UNKNOWN_COMMAND, "no send time");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The Direction spec (replacing the 60-second hold): a started
+    /// session's question asked well past a minute is still handed to the
+    /// question hold, its client still following the turn, which only the
+    /// turn's end ends.
+    #[test]
+    fn direction_a_started_sessions_question_waits_past_60_seconds() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().unwrap();
+        rt.block_on(async {
+            let hold = gruntas_client::direction::fake::FakeHold::default();
+            let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+            let (end, ended) = tokio::sync::oneshot::channel::<()>();
+            let run = async move {
+                let _ = ended.await;
+            };
+            tokio::pin!(run);
+            let follow = follow_start("Fix the login test", &mut rx, run, Some(&hold));
+            tokio::pin!(follow);
+            // Ten minutes pass with nothing asked: still following.
+            tokio::select! {
+                () = &mut follow => panic!("stopped following before the turn ended"),
+                () = tokio::time::sleep(Duration::from_secs(600)) => {}
+            }
+            let asked = crate::protocol::ApprovalRequest { session_id: "s1".into(), turn_id: "t".into(), request_id: "r1".into(), tool: "Bash".into(), input: serde_json::Value::Null, summary: "Bash rm -rf build".into(), reason: String::new(), remember: Vec::new(), questions: Vec::new() };
+            tx.send(StreamLine::Live(crate::protocol::LiveEvent::ApprovalRequested(asked))).await.unwrap();
+            tokio::select! {
+                () = &mut follow => panic!("stopped following before the turn ended"),
+                () = tokio::time::sleep(Duration::from_secs(61)) => {}
+            }
+            let held = hold.held.lock().unwrap().clone();
+            assert_eq!(held.len(), 1, "handed to the hold, not refused");
+            assert_eq!((held[0].session.as_str(), held[0].title.as_str(), held[0].request.as_str(), held[0].question.id.as_str()), ("s1", "Fix the login test", "r1", "r1"));
+            // Answered at the terminal: the hold is told, and rings no more.
+            tx.send(StreamLine::Live(crate::protocol::LiveEvent::ApprovalResolved { session_id: "s1".into(), turn_id: "t".into(), request_id: "r1".into(), decision: crate::protocol::ApprovalDecision::Allow })).await.unwrap();
+            tokio::select! {
+                () = &mut follow => panic!("stopped following before the turn ended"),
+                () = tokio::time::sleep(Duration::from_secs(1)) => {}
+            }
+            assert_eq!(*hold.answered.lock().unwrap(), [("s1".to_string(), "r1".to_string())]);
+            // Only the turn's end ends it.
+            end.send(()).unwrap();
+            follow.await;
+        });
+    }
 
     /// W1 D8 (review): a delegated child's slot is named for its harness's
     /// own session id, the one its hooks register under, never for

@@ -32,7 +32,7 @@ mod device_list;
 use device_list::People;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -270,6 +270,11 @@ impl Machine {
         let mut c = Command::new(env!("CARGO_BIN_EXE_gruntas"));
         c.args(args).env_clear().envs(self.env.iter().map(|(k, v)| (k, v))).current_dir(&self.repo);
         c
+    }
+
+    /// Where this machine's daemon makes worktrees.
+    fn worktrees(&self) -> PathBuf {
+        self.home.join(".local/share/gruntas/worktrees")
     }
 
     /// The one session this machine has logged.
@@ -1181,6 +1186,15 @@ fn a_as_b_sees_it(b: &Machine, a: &Machine, want: impl Fn(&serde_json::Value) ->
     }
 }
 
+/// Make `repo` a real repository with one commit on `main`: a start there
+/// makes a worktree from its default branch.
+fn committed(repo: &Path) {
+    let out = Command::new("git").current_dir(repo).args(["-c", "init.defaultBranch=main", "init", "-q"]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let out = Command::new("git").current_dir(repo).args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "first"]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
 /// The commands the stand-in holds, by its own read.
 fn commands_held(w: &World) -> Vec<serde_json::Value> {
     let url = format!("{}/_host_commands", w.api.trim_end_matches("/v1"));
@@ -1204,6 +1218,7 @@ fn sync_new_refused(w: &World, b: &Machine, args: &[&str]) -> String {
 fn r_host_4_sync_new_starts_a_session_on_a_and_b_follows_it_live() {
     let w = World::new("new");
     let (a, b, _serve) = serving(&w);
+    committed(&a.repo);
     let repo = a.repo.display().to_string();
     let mut view = Running::spawn(b.command(&["sync", "new", "--host", "A", "--cwd", &repo, "--json", "say hi"]));
     view.said("the wait", |l| l == "gruntas: asked a to start the session, waiting for it (up to 10 s)…");
@@ -1224,7 +1239,10 @@ fn r_host_4_sync_new_starts_a_session_on_a_and_b_follows_it_live() {
     let out = a.command(&["sync", "sessions", "--json"]).stdin(Stdio::null()).output().unwrap();
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     let listed = v["sessions"].as_array().unwrap().iter().find(|s| s["id"] == session.as_str()).cloned().unwrap_or_else(|| panic!("A lists {session}: {v}"));
-    assert_eq!(listed["cwd"], repo.as_str(), "{listed}");
+    // In a fresh worktree of the clone, never the clone itself (the
+    // Direction spec, D2).
+    let cwd = listed["cwd"].as_str().unwrap_or_default();
+    assert!(cwd != repo && Path::new(cwd).starts_with(a.worktrees()), "{listed}");
     // A has the log: the one writer (R-SYNC-2).
     assert_eq!(a.session(), session);
 }
@@ -1236,6 +1254,7 @@ fn r_host_4_sync_new_starts_a_session_on_a_and_b_follows_it_live() {
 fn r_ease_10_sessions_lists_every_machine_and_new_on_and_attach_work() {
     let w = World::new("easenew");
     let (a, b, _serve) = serving(&w);
+    committed(&a.repo);
     let repo = a.repo.display().to_string();
     let mut view = Running::spawn(b.command(&["sessions", "new", "--on", "A", "--cwd", &repo, "--json", "say hi"]));
     let started = view.heard_within("the turn", true, Duration::from_secs(45), |v| v["type"] == "turn.started");
@@ -1255,7 +1274,10 @@ fn r_ease_10_sessions_lists_every_machine_and_new_on_and_attach_work() {
         assert!(Instant::now() < deadline, "B never listed {session}: {v}");
         std::thread::sleep(Duration::from_millis(250));
     };
-    assert_eq!((listed["machine"].as_str(), listed["this_machine"].as_bool(), listed["synced"].as_bool(), listed["directory"].as_str()), (Some("a"), Some(false), Some(true), Some(repo.as_str())), "{listed}");
+    assert_eq!((listed["machine"].as_str(), listed["this_machine"].as_bool(), listed["synced"].as_bool()), (Some("a"), Some(false), Some(true)), "{listed}");
+    // `--on` and `--cwd` start in a fresh worktree too (D2).
+    let dir = listed["directory"].as_str().unwrap_or_default();
+    assert!(dir != repo && Path::new(dir).starts_with(a.worktrees()), "{listed}");
     let out = b.command(&["sessions", "--format", "human"]).stdin(Stdio::null()).output().unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("Machine") && text.lines().any(|l| l.contains(&session) && l.split_whitespace().any(|w| w == "a")), "{text}");

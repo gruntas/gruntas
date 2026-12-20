@@ -2861,6 +2861,77 @@ pub fn told(o: &Outcome) -> String {
     text
 }
 
+
+// ---- Direction (D8): a start placed by project, with no bundle ----
+
+/// Where a start from a sentence goes (the Direction spec, D8, U03): it
+/// carries no bundle, since a chat start has no sender clone, so a machine
+/// is picked by the project's `origin` alone, among the person's own
+/// machines in `candidates` (this one `here`). In order:
+///
+/// 1. this machine, with a clone of it and room;
+/// 2. the other machine with a clone and the most room (`headroom`);
+/// 3. a machine with room that clones on demand (onboarding A08), this one
+///    first: it says it is cloning;
+/// 4. full everywhere: queued on a machine with a clone, this one first.
+///
+/// With `may_leave` false only this machine is weighed. No machine with or
+/// able to get a clone: `NoClone`. A teammate's machine is never one.
+pub fn by_project(candidates: &[Candidate], origin: &str, may_leave: bool) -> super::start::Placement {
+    use super::start::Placement;
+    let reachable = |c: &&Candidate| c.teammate.is_none() && c.online && (c.here || (!c.announcement.asleep && c.announcement.capacity.is_some() && c.announcement.not_accepting().is_none()));
+    let ours: Vec<&Candidate> = candidates.iter().filter(reachable).filter(|c| c.here || may_leave).collect();
+    let room = |c: &Candidate| c.announcement.capacity.as_ref().is_some_and(|cap| room_in(cap, c.placed_recently));
+    let warm = |c: &Candidate| c.announcement.has_clone(origin);
+    let to = |c: &Candidate, here: Placement| if c.here { here } else { Placement::There(c.announcement.name.clone()) };
+    // This machine first, then the most room.
+    let best = |fits: &dyn Fn(&Candidate) -> bool| ours.iter().copied().filter(|c| fits(c)).max_by(|a, b| a.here.cmp(&b.here).then_with(|| headroom(a).total_cmp(&headroom(b))));
+    if let Some(c) = ours.iter().find(|c| c.here && warm(c) && room(c)) {
+        return to(c, Placement::Here);
+    }
+    if let Some(c) = ours.iter().copied().filter(|c| warm(c) && room(c)).max_by(|a, b| headroom(a).total_cmp(&headroom(b))) {
+        return to(c, Placement::Here);
+    }
+    if let Some(c) = best(&|c| c.announcement.clones_on_demand && room(c)) {
+        return to(c, Placement::Cloning);
+    }
+    if let Some(c) = best(&|c| warm(c)) {
+        return to(c, Placement::Queued);
+    }
+    Placement::NoClone
+}
+
+/// Whether a machine announcing `cap` has room for one more session, with
+/// `placed` more placed on it since it announced: it is not busy, and a
+/// free agent slot is left. A machine announcing no slots has none, as the
+/// task Placer reads it. The one reading of room for a start (D8): the
+/// Placer's (`by_project`) and the machine's own
+/// (`start_engine::DaemonEngine::has_room`), whoever's sessions take the
+/// slots.
+pub fn room_in(cap: &Capacity, placed: u32) -> bool {
+    let slots = &cap.agent_slots;
+    busy(cap).is_none() && slots.total > 0 && slots.in_use.saturating_add(placed) < slots.total
+}
+
+/// The account a start from a sentence runs on, on this machine (D8): its
+/// own ready account for the harness (`kind`, `launch::Harness::kind`) with
+/// the most usage left, one at its limit skipped, one whose usage is not
+/// known last. Never the sending machine's: the live finding of 2026-12-15
+/// was a placed start refused for want of the sender's default account,
+/// then run on one already at its 5-hour limit.
+pub fn own_account<'a>(instances: &'a [AnnouncedInstance], kind: &str, now: i64) -> Account<'a> {
+    let ready: Vec<&AnnouncedInstance> = instances.iter().filter(|i| i.ready && i.kind == kind && !i.models.is_empty()).collect();
+    if ready.is_empty() {
+        return Account::Missing(format!("no {kind} account is signed in here"));
+    }
+    let model = |i: &AnnouncedInstance| i.models[0].clone();
+    let open = ready.iter().filter(|i| limited(i, &model(i), now).is_none() && !i.limited(now)).min_by(|a, b| used(a, &model(a), now).unwrap_or(f64::INFINITY).total_cmp(&used(b, &model(b), now).unwrap_or(f64::INFINITY)));
+    match open {
+        Some(i) => Account::Ready(i),
+        None => Account::Limited(ready.iter().filter_map(|i| limited(i, &model(i), now).flatten()).min()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2897,6 +2968,61 @@ mod tests {
             ..Default::default()
         };
         Candidate { announcement, online: true, here, placed_recently: 0, teammate: None, chain_name: None }
+    }
+
+    /// Direction D8: a start placed by project, with no bundle. Here when
+    /// this machine has the clone and room; else the other machine with a
+    /// clone and the most room; else one that clones on demand, saying so;
+    /// full everywhere, queued; no clone anywhere, refused.
+    #[test]
+    fn direction_d8_a_start_is_placed_by_project_with_no_bundle() {
+        use super::super::start::Placement;
+        let full = |mut c: Candidate| {
+            cap(&mut c).agent_slots.in_use = 8;
+            c
+        };
+        let bare = |mut c: Candidate| {
+            c.announcement.repositories.clear();
+            c
+        };
+        let (here, attic, studio) = (machine("here", true), machine("attic", false), machine("studio", false));
+        assert_eq!(by_project(&[here.clone(), attic.clone()], ORIGIN, true), Placement::Here);
+        // Full here: the other machine with a clone and the most room.
+        let mut roomy = studio.clone();
+        cap(&mut roomy).load_1m = 0.0;
+        assert_eq!(by_project(&[full(here.clone()), attic.clone(), roomy.clone()], ORIGIN, true), Placement::There("studio".into()));
+        // A local request that may not leave stays here, queued.
+        assert_eq!(by_project(&[full(here.clone()), attic.clone()], ORIGIN, false), Placement::Queued);
+        // No clone anywhere but a machine that clones on demand: cloning.
+        let mut cloner = bare(attic.clone());
+        cloner.announcement.clones_on_demand = true;
+        assert_eq!(by_project(&[bare(here.clone()), cloner.clone()], ORIGIN, true), Placement::There("attic".into()));
+        let mut cloning_here = bare(here.clone());
+        cloning_here.announcement.clones_on_demand = true;
+        assert_eq!(by_project(&[cloning_here, cloner], ORIGIN, true), Placement::Cloning);
+        // Every machine with a clone full: queued, here first.
+        assert_eq!(by_project(&[full(here.clone()), full(attic.clone())], ORIGIN, true), Placement::Queued);
+        assert_eq!(by_project(&[bare(here.clone()), full(attic.clone())], ORIGIN, true), Placement::There("attic".into()));
+        // Nobody has or can get it; an asleep or offline machine is none.
+        let mut asleep = attic.clone();
+        asleep.announcement.asleep = true;
+        let mut offline = studio.clone();
+        offline.online = false;
+        assert_eq!(by_project(&[bare(here.clone()), asleep, offline], ORIGIN, true), Placement::NoClone);
+        assert_eq!(by_project(std::slice::from_ref(&here), "github.com/acme/other", true), Placement::NoClone);
+        // A machine announcing no slots has no room: never placed on, nor
+        // one announcing no capacity at all.
+        let none = |mut c: Candidate| {
+            cap(&mut c).agent_slots = Slots { in_use: 0, total: 0 };
+            c
+        };
+        assert_eq!(by_project(&[none(here.clone()), attic.clone()], ORIGIN, true), Placement::There("attic".into()));
+        assert_eq!(by_project(&[none(here.clone()), none(attic.clone())], ORIGIN, true), Placement::Queued);
+        let mut unknown = attic.clone();
+        unknown.announcement.capacity = None;
+        assert_eq!(by_project(&[none(here.clone()), unknown], ORIGIN, true), Placement::Queued);
+        assert!(!room_in(cap(&mut none(here.clone())), 0));
+        assert!(room_in(cap(&mut here.clone()), 0));
     }
 
     fn cap(c: &mut Candidate) -> &mut Capacity {

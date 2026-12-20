@@ -171,6 +171,25 @@ fn r_aup_3_auto_upgrade_settings_are_set_read_refused_and_global_only() {
     assert!(!out.status.success() && said(&out).contains("does not upgrade itself"), "a value that does not read is said: {}", said(&out));
 }
 
+/// Direction D8: `config set harness` names the harness a session started
+/// from a sentence runs on; global only, and a value that is no harness is
+/// refused, naming the valid ones.
+#[test]
+fn d8_the_harness_is_set_read_and_global_only() {
+    let b = Sandbox::new("harness");
+    assert_eq!(b.get("harness"), ("claude".into(), "default".into()));
+    let wrote = b.ok(&["config", "set", "harness", "codex", "--json"]);
+    assert_eq!(wrote["data"]["value"], "codex");
+    assert_eq!(b.read_global()["harness"], "codex");
+    assert_eq!(b.get("harness"), ("codex".into(), "global".into()));
+    assert!(!b.root.join("repo/.gruntas/config.json").exists(), "never the repo's");
+    let out = b.gruntas(&["config", "set", "harness", "emacs"]);
+    assert!(!out.status.success() && said(&out).contains("claude, codex, pi"), "{}", said(&out));
+    let out = b.gruntas(&["config", "set", "harness"]);
+    assert!(!out.status.success() && said(&out).contains("claude|codex|pi"), "{}", said(&out));
+    assert_eq!(b.read_global()["harness"], "codex", "nothing refused was written");
+}
+
 #[test]
 fn r_cut_7_get_reads_workspace_and_refuses_an_unknown_key() {
     let b = Sandbox::new("workspace");

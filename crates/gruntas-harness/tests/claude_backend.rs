@@ -2170,3 +2170,32 @@ fn r_sub_7_a_prompt_while_a_background_agents_end_is_still_queued_finds_its_chil
         host.shutdown().await;
     }));
 }
+
+/// The Direction spec, D13 (review round 2): a turn that asks for the fence
+/// gets it on a Claude Code session begun without one — a chat-held turn of
+/// a session the person started at a terminal. The process that ran the
+/// unfenced turn is not kept for it: a new one starts, on `--resume`, with
+/// the gruntas home denied to its sandbox.
+#[test]
+fn d13_a_fenced_turn_of_an_unfenced_session_runs_in_a_fenced_process() {
+    let home = Home::new("fenced-resume");
+    let dir = home.signed_in("cfg");
+    let mut cfg = home.config(vec![("claude", home.instance(&dir, None))], trust::allow_all(), None);
+    let gruntas = home.root.join("home/.gruntas");
+    cfg.permissions.gruntas_dir = Some(gruntas.clone());
+    let host = Host::new(cfg);
+    rt().block_on(async {
+        let (_, r) = run(&host, prompt(None, "hello", "claude/sonnet", PermissionMode::Default)).await;
+        let sid = r.unwrap().unwrap().session_id;
+        let Command::Prompt { session_id, text, images, model, permission_mode, toolset, effort, rollover, budget, attendance, origin, .. } = prompt(Some(&sid), "and now?", "claude/sonnet", PermissionMode::Default) else { unreachable!() };
+        let (_, r) = run(&host, Command::Prompt { session_id, text, images, model, permission_mode, toolset, effort, rollover, budget, attendance, fenced: true, origin }).await;
+        assert_eq!(r.unwrap().unwrap().status, TurnStatus::Completed);
+        host.shutdown().await;
+    });
+    let fake = home.fake_log();
+    let argv: Vec<&str> = fake.lines().filter(|l| l.starts_with("argv -p ")).collect();
+    assert_eq!(argv.len(), 2, "a new process for the fenced turn: {fake}");
+    let hidden = format!(r#""{}""#, gruntas.display());
+    assert!(!argv[0].contains(r#""denyRead":["#), "begun unfenced: {}", argv[0]);
+    assert!(argv[1].contains(r#""denyRead":["#) && argv[1].contains(&hidden) && argv[1].contains(&format!("--resume {VENDOR_SESSION}")), "the chat-held turn runs fenced, resuming the session: {}", argv[1]);
+}

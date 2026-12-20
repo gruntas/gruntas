@@ -2623,6 +2623,7 @@ mod cl07 {
             upgrade: None,
             awake: false,
             wire: None,
+            questions: None,
         };
         let policy = || auto::policy(&|_| String::new(), None).map(|p| auto::Policy { accepting: true, ..p });
         let supervisor = auto::Supervisor::spawn(auto::Config { socket, sessions: w.sessions.clone(), version: "test".into(), gruntas_home: Some(desk.home.clone()), build, policy: Box::new(policy), ready: Box::new(|| Ok(())), bridged, paid_pause: auto::PAID_PAUSE, parked_recheck: auto::PARKED_RECHECK, lease_held_wait: Duration::from_secs(1), announce: Some(options) }, turns_rx);

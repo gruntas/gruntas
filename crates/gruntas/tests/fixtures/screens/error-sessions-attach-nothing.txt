@@ -1,0 +1,5 @@
+$ gruntas sessions attach nothing
+✗ No session goes by "nothing"
+
+→ See them:
+    gruntas status

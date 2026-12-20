@@ -23,7 +23,12 @@
 //!   with a fake in [`fake`]: the held-session record and its store,
 //!   routing, naming, starting, the start policy, the question hold, the
 //!   PR and outcomes, and the action itself.
+//! - [`routing`]: D5's rules and D7's naming (U02): [`routing::Routing`],
+//!   the `Router` and `Namer` the action is handed.
 //! - [`pi_gate`]: the pi gate's handshake (U04 the gate, U07 the engine).
+//! - [`policy`]: the start policy (U08, D13), over this machine's settings.
+//! - [`telegram`]: the Telegram entrance's screens (U06): the route line,
+//!   its buttons, outcomes and the pinned count.
 //! - The announcement field that says a machine routes chats is
 //!   `presence::Announcement::routes_chats`, for the person's devices, and
 //!   [`RoutesChatsFlag`], the same bit in the clear for the registry
@@ -69,6 +74,9 @@ pub mod failure;
 pub mod fake;
 pub mod hooks;
 pub mod pi_gate;
+pub mod policy;
+pub mod routing;
+pub mod telegram;
 pub mod words;
 
 pub use failure::{Failure, Fix, Refusal};
@@ -93,7 +101,7 @@ pub const MAX_CHAT: usize = 32;
 
 /// The fields this side knows, as a request's `needs` names them: a
 /// `needs` entry outside these is refused as needing an update.
-pub const KNOWN_FIELDS: [&str; 12] = ["sentence", "entrance", "replyTo", "project", "harness", "folder", "wait", "answers", "not", "origin", "intent", "needs"];
+pub const KNOWN_FIELDS: [&str; 14] = ["sentence", "entrance", "replyTo", "project", "harness", "folder", "wait", "answers", "not", "origin", "intent", "needs", "sentAtMs", "attendance"];
 
 /// Where a sentence came in (D1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -382,6 +390,21 @@ pub struct Request {
     /// [`KNOWN_FIELDS`] is refused as needing an update.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub needs: Vec<String>,
+    /// When the entrance sent it, in ms since the epoch on the sender's
+    /// clock. A stop carries it: one that reaches its machine over an hour
+    /// later does nothing (D11), judged on that machine's clock as it
+    /// arrives, however long the registry held it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_at_ms: Option<i64>,
+    /// The attendance of the session an `Origin::Session` names, as its own
+    /// machine records it: what today's `gruntas_message` from that session
+    /// carries in its origin (`protocol::Origin::attendance`), so the
+    /// `steer` setting judges a request from it as it judges that message.
+    /// Read only beside a session origin. A remote session origin with none
+    /// is judged unattended: the only one a daemon forwards is a session it
+    /// holds, and every held session runs unattended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attendance: Option<crate::protocol::Attendance>,
     /// It came from another machine's `direct`: set true by the daemon's
     /// `direct` entry (gruntas-harness `sync::direction::answer`), false
     /// from this daemon's own entrances. Never on the wire, so no sender
@@ -392,11 +415,18 @@ pub struct Request {
     /// beside it, or stores the policy's answer and does not ask again.
     #[serde(skip)]
     pub remote: bool,
+    /// The device that sent it, for a `remote` request: the signer of its
+    /// `direct` command, set by that same entry and never read from the
+    /// wire. A remote request is held to the `steer` setting as that
+    /// device's (gruntas-harness `start_engine::steering_origin`), never on
+    /// the word of an origin it carries.
+    #[serde(skip)]
+    pub sent_from: Option<String>,
 }
 
 impl Request {
     pub fn new(sentence: impl Into<String>, entrance: Entrance) -> Request {
-        Request { sentence: sentence.into(), entrance, reply_to: None, project: None, harness: None, folder: None, wait: false, answers: Vec::new(), not: None, origin: None, intent: None, needs: Vec::new(), remote: false }
+        Request { sentence: sentence.into(), entrance, reply_to: None, project: None, harness: None, folder: None, wait: false, answers: Vec::new(), not: None, origin: None, intent: None, needs: Vec::new(), sent_at_ms: None, attendance: None, remote: false, sent_from: None }
     }
 
     /// The answer to a question of `kind`, when the request carries one.
@@ -666,7 +696,7 @@ pub struct Choice {
 
 /// What `stop --all` did (D11): the sessions gruntas started that it
 /// stopped, and how many of the person's own it left running.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct StoppedAll {
     #[serde(default)]
@@ -674,6 +704,18 @@ pub struct StoppedAll {
     /// "+ N of yours left running".
     #[serde(default)]
     pub left_running: u32,
+    /// Sessions gruntas started that were not stopped: the `steer` setting
+    /// kept them, or their stop failed. Said, never dropped silently.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub not_stopped: u32,
+    /// The machines that could not be asked, or did not answer: what runs
+    /// there is not known to be stopped.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unreached: Vec<String>,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// What the action did (D1).
@@ -730,6 +772,13 @@ pub const ROUTES_CHATS_FLAG: &str = "/key/device/routes";
 /// away). Shaped as `chat::AssistantFlag` is, on its own path, so a
 /// registry that knows only the assistant's flag is not handed a field it
 /// refuses.
+///
+/// **What the registry owes back (U12).** A routing machine that is not the
+/// assistant's never acknowledges free text the action left unplaced: it
+/// tells the chat once that the text waits for the assistant and leaves the
+/// update unacknowledged. The registry keeps such an update for the
+/// assistant's machine and hands it there when it returns, within the time
+/// it holds updates; an acknowledged one is placed, or refused, for good.
 ///
 /// **What it discloses:** one boolean per device, readable by the registry
 /// (and so by whoever runs it): that this machine routes chats. Nothing of

@@ -84,7 +84,7 @@ pub fn repo_path(dir: &str) -> Option<PathBuf> {
 
 /// The keys that only ever live in the global config, never a repo's.
 #[cfg(feature = "harness")]
-pub const GLOBAL_ONLY: &[&str] = &["defaultMode", "rollover", "steer", "decide", "rename", "assistant", "remote", "permissions", gruntas_api::autoupgrade::MODE_KEY, gruntas_api::autoupgrade::WINDOW_KEY];
+pub const GLOBAL_ONLY: &[&str] = &["defaultMode", "rollover", "harness", "steer", "decide", "rename", "assistant", "remote", "permissions", "start", gruntas_api::autoupgrade::MODE_KEY, gruntas_api::autoupgrade::WINDOW_KEY];
 #[cfg(not(feature = "harness"))]
 pub const GLOBAL_ONLY: &[&str] = &[];
 

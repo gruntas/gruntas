@@ -1,0 +1,3 @@
+$ gruntas sessions stop
+✓ Stopped "Fix the login test" in gruntas. Its work is kept
+✓ Gruntas asks before each start from now on

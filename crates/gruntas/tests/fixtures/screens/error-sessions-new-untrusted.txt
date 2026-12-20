@@ -1,0 +1,5 @@
+$ gruntas sessions new 'fix the login test untrusted'
+✗ gruntas is not trusted yet
+
+→ In its clone, run:
+    gruntas trust

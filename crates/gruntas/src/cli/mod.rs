@@ -112,6 +112,8 @@ pub(crate) mod backlog;
 mod providers;
 #[cfg(feature = "sessions")]
 mod sessions;
+#[cfg(all(feature = "harness", unix))]
+pub(crate) mod direct;
 mod suggest;
 #[cfg(feature = "harness")]
 mod status;
@@ -639,6 +641,8 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         #[cfg(all(feature = "harness", unix))]
         ["server", "accept", ..] => accept::accept(ctx, rest(2)),
         #[cfg(all(feature = "harness", unix))]
+        ["server", "chats", ..] => accept::chats(ctx, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
         ["server", "install", ..] | ["host", "enable", ..] => server::install(ctx),
         #[cfg(all(feature = "harness", unix))]
         ["server", "uninstall", ..] | ["host", "disable", ..] => server::uninstall(ctx),
@@ -778,12 +782,27 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         ["sync", "take", ..] => synced::take(ctx, rest(2)),
         #[cfg(all(feature = "harness", unix))]
         ["sync", "new", ..] => synced::new_session(ctx, rest(2), "sync new"),
+        // Named by words or an id (Direction D7, D11).
         #[cfg(all(feature = "harness", unix))]
-        ["sessions", "attach", ..] => synced::attach(ctx, rest(2)),
+        ["sessions", "attach", ..] => {
+            let session = direct::resolve(ctx, rest(2), "attach")?;
+            synced::attach(ctx, &session)
+        }
         #[cfg(all(feature = "harness", unix))]
-        ["sessions", "take", ..] => synced::take(ctx, rest(2)),
+        ["sessions", "take", ..] => {
+            let session = direct::resolve(ctx, rest(2), "take")?;
+            synced::take(ctx, &session)
+        }
+        // `--on` names the machine as before; without it the sentence goes
+        // to Direction's action (R-DIR-12).
         #[cfg(all(feature = "harness", unix))]
-        ["sessions", "new", ..] => synced::new_session(ctx, rest(2), "sessions new"),
+        ["sessions", "new", ..] if !ctx.f.host.trim().is_empty() => synced::new_session(ctx, rest(2), "sessions new"),
+        #[cfg(all(feature = "harness", unix))]
+        ["sessions", "new", ..] => direct::run(ctx, direct::Verb::New, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["sessions", "stop", ..] => direct::run(ctx, direct::Verb::Stop, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["sessions", "message", ..] => direct::run(ctx, direct::Verb::Message, rest(2)),
         // `gruntas run <harness> …` was routed before the flags were read;
         // here it is a flag before the harness, or no harness.
         #[cfg(all(feature = "harness", unix))]
@@ -1077,7 +1096,7 @@ fn filter_has_something_to_read(filtering: bool, f: &Flags, p: &[String]) -> Res
 /// the builds that have it, and in the agent's build the views a repository
 /// defaults to its project (projects D18).
 #[cfg(all(feature = "harness", unix))]
-const ALL_OWNERS: &str = "gruntas sessions, gruntas status, gruntas lists, gruntas project, gruntas project activity and gruntas help";
+const ALL_OWNERS: &str = "gruntas sessions, gruntas sessions stop, gruntas status, gruntas lists, gruntas project, gruntas project activity and gruntas help";
 #[cfg(all(feature = "sessions", not(all(feature = "harness", unix))))]
 const ALL_OWNERS: &str = "gruntas sessions and gruntas help";
 #[cfg(not(any(feature = "sessions", all(feature = "harness", unix))))]
@@ -1130,12 +1149,12 @@ fn reject_misplaced_sessions_flags(f: &Flags, p: &[String]) -> Result<(), Error>
         ("from", "gruntas sessions import, gruntas sessions restore, gruntas worktrees add and gruntas providers next", import || words.starts_with(&["sessions", "restore"]) || words.starts_with(&["worktrees", "add"]) || words.starts_with(&["providers", "next"])),
         ("harness", HARNESS_OWNERS, list || (cfg!(all(feature = "harness", unix)) && (words.starts_with(&["assistant", "on"]) || words.starts_with(&["assistant", "move"])))),
         ("worktree", WORKTREE_OWNERS, list),
-        ("all", ALL_OWNERS, list || (cfg!(all(feature = "harness", unix)) && project_view)),
+        ("all", ALL_OWNERS, list || (cfg!(all(feature = "harness", unix)) && (project_view || words.starts_with(&["sessions", "stop"])))),
         ("since", "gruntas project activity", cfg!(all(feature = "harness", unix)) && words.starts_with(&["project", "activity"])),
         ("thinking", "gruntas sessions show", show),
         ("older-than", "gruntas sessions archive", words.starts_with(&["sessions", "archive"])),
         ("weekly", "gruntas sessions archive", words.starts_with(&["sessions", "archive"])),
-        ("yes", "gruntas sessions rebuild", rebuild),
+        ("yes", "gruntas sessions rebuild, gruntas sessions new and gruntas sessions stop", rebuild || (cfg!(all(feature = "harness", unix)) && (words.starts_with(&["sessions", "new"]) || words.starts_with(&["sessions", "stop"])))),
         ("no-network", "gruntas sessions sync", sync),
     ];
     #[cfg(feature = "harness")]

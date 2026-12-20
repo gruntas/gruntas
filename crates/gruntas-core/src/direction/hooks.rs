@@ -43,7 +43,7 @@ pub enum Profile {
     /// permission rules).
     SafeAllow,
     /// Started from a chat (D13): the safe profile's rules only, never the
-    /// allow profile; run only on a machine with an OS sandbox; it starts
+    /// allow profile; runs inside the OS sandbox; it starts
     /// no further work; it ends as a PR and never merges; a risky Allow
     /// needs Face ID. No third, narrower rule set.
     Chat,
@@ -424,12 +424,16 @@ pub trait StartPolicy: Send + Sync {
 }
 
 /// A started session's question, handed to the daemon to hold: the
-/// session, its title, and the question as the harness asked it. Where it
-/// rings is the held session's origin (`HeldSessions::get`).
+/// session, its title, the approval it came in (`request`), and the
+/// question as the harness asked it. Where it rings is the held session's
+/// origin (`HeldSessions::get`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct HeldQuestion {
     pub session: String,
     pub title: String,
+    /// The `approval.requested`'s `requestId`: what the daemon's answer
+    /// (`Command::Approve`) names when the person answers.
+    pub request: String,
     pub question: crate::protocol::Question,
 }
 
@@ -438,6 +442,10 @@ pub struct HeldQuestion {
 /// the person, and answers the session itself when they answer.
 pub trait QuestionHold: Send + Sync {
     fn hold(&self, question: HeldQuestion);
+    /// `session`'s approval `request` was answered where it was asked (an
+    /// attached client answered it, or the hold's own answer came back):
+    /// its questions no longer wait on the person, nor ring.
+    fn answered(&self, session: &str, request: &str);
 }
 
 /// How a session ended.
@@ -467,6 +475,10 @@ pub struct SessionEnded {
     /// It left commits or changes on `branch`.
     pub changed: bool,
     pub end: End,
+    /// Why, in one line, when it failed or crashed: what its harness or
+    /// the daemon said. Outcomes says it after "failed" (D14, D18).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 impl SessionEnded {

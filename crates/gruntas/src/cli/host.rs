@@ -345,6 +345,7 @@ fn auto_sync(ctx: &Ctx, socket: &std::path::Path, sessions: std::path::PathBuf, 
             upgrade,
             awake: true,
             wire: None,
+            questions: None,
         }),
     }
 }

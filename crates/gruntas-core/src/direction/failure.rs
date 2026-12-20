@@ -154,7 +154,9 @@ pub const MAX_ECHOED: usize = 80;
 /// sentence with a terminal's rights).
 pub fn at_cap(cap: usize, sentence: &str) -> Refusal {
     let sentence = crate::lists::clean(sentence);
-    let command = if sentence.chars().count() > MAX_ECHOED { "gruntas sessions new".to_string() } else { format!("gruntas sessions new {}", operand(&sentence)) };
+    // No sentence (the start policy is not handed one) or a long one: the
+    // bare command.
+    let command = if sentence.trim().is_empty() || sentence.chars().count() > MAX_ECHOED { "gruntas sessions new".to_string() } else { format!("gruntas sessions new {}", operand(&sentence)) };
     Refusal::new(Failure::AtCap, format!("You started {cap} sessions from a chat today"), "Start it at a terminal", command)
 }
 
@@ -249,6 +251,7 @@ mod tests {
         // A long sentence is not echoed: the fix stays one short line.
         let long = "x ".repeat(41);
         assert_eq!(at_cap(20, &long).fix.command, "gruntas sessions new");
+        assert_eq!(at_cap(20, "").fix.command, "gruntas sessions new");
         assert_eq!(at_cap(20, &"y".repeat(MAX_ECHOED)).fix.command, format!("gruntas sessions new '{}'", "y".repeat(MAX_ECHOED)));
     }
 

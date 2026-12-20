@@ -1567,6 +1567,25 @@
           "items": {
             "type": "string"
           }
+        },
+        "sentAtMs": {
+          "description": "When the entrance sent it, in ms since the epoch on the sender's\nclock. A stop carries it: one that reaches its machine over an hour\nlater does nothing (D11), judged on that machine's clock as it\narrives, however long the registry held it.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "attendance": {
+          "description": "The attendance of the session an `Origin::Session` names, as its own\nmachine records it: what today's `gruntas_message` from that session\ncarries in its origin (`protocol::Origin::attendance`), so the\n`steer` setting judges a request from it as it judges that message.\nRead only beside a session origin. A remote session origin with none\nis judged unattended: the only one a daemon forwards is a session it\nholds, and every held session runs unattended.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Attendance"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [

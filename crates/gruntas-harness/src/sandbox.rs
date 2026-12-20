@@ -1077,17 +1077,76 @@ fn toolchains(home: Option<&Path>, env: &dyn Fn(&str) -> Option<std::ffi::OsStri
 /// own, the private home and `/tmp`. Everything else — `*_API_KEY`,
 /// `*_TOKEN`, `GRUNTAS_*`, `AWS_*`, `SSH_AUTH_SOCK`, `GPG_AGENT_INFO` — is
 /// left out, allowlisted rather than denylisted, so a variable gruntas has
-/// never heard of is left out too.
+/// never heard of is left out too. `RUSTUP_TOOLCHAIN` is kept: a toolchain
+/// version manager (mise) pins the toolchain with it, and it names a
+/// version, nothing secret.
+///
+/// mise's shim directories are taken off the search path (`unshimmed`):
+/// every program in them is mise itself, which reads its config and trust
+/// records from the home the sandbox replaces and refuses to run, so a
+/// `cargo` there would shadow the real one. The real one is rustup's, in
+/// the cargo home's `bin`, where mise installs Rust; it stays on the path,
+/// or takes the first shim directory's place when only the shims led to
+/// it, so it still comes before a distribution's `cargo` in `/usr/bin`.
+/// Only Rust gets a replacement: any other tool reached only through
+/// mise's shims (node, python, …) is not on the sandbox's path. A single
+/// `cargo` symlinked to the `mise` binary in an ordinary directory is not
+/// recognised as a shim and still shadows.
 pub fn env() -> Vec<(String, String)> {
-    let keep = |k: &str| matches!(k, "PATH" | "TERM" | "LANG" | "USER" | "LOGNAME") || k.starts_with("LC_");
+    let keep = |k: &str| matches!(k, "PATH" | "TERM" | "LANG" | "USER" | "LOGNAME" | "RUSTUP_TOOLCHAIN") || k.starts_with("LC_");
     let mut out: Vec<(String, String)> = std::env::vars().filter(|(k, _)| keep(k)).collect();
+    let var = |k: &str| std::env::var_os(k);
+    if let Some((_, v)) = out.iter_mut().find(|(k, _)| k == "PATH") {
+        *v = unshimmed(v, &var);
+    }
     if !out.iter().any(|(k, _)| k == "PATH") {
-        out.push(("PATH".into(), "/usr/local/bin:/usr/bin:/bin".into()));
+        out.push(("PATH".into(), DEFAULT_PATH.into()));
     }
     out.push(("HOME".into(), HOME.into()));
     out.push(("TMPDIR".into(), "/tmp".into()));
     out.sort();
     out
+}
+
+/// mise's data directory, as mise finds it: `MISE_DATA_DIR`, else
+/// `$XDG_DATA_HOME/mise`, else `~/.local/share/mise`.
+fn mise_data(env: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
+    let set = |k: &str| env(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+    set("MISE_DATA_DIR").or_else(|| set("XDG_DATA_HOME").map(|d| d.join("mise"))).or_else(|| set("HOME").map(|h| h.join(".local/share/mise")))
+}
+
+/// The search path used when there is none: an empty one would be read as
+/// the current directory.
+const DEFAULT_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
+
+/// `path` without mise's shim directories (`shims` and
+/// `command-wrappers/bin`, in mise's data directory or any `…/mise`,
+/// named so or through a symlink), with the cargo home's `bin`
+/// (`CARGO_HOME`, else `~/.cargo`, canonical, as `toolchains` binds it) in
+/// the first dropped one's place when it exists and is not on the path
+/// already. Never empty: `DEFAULT_PATH` when nothing is left.
+fn unshimmed(path: &str, env: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> String {
+    const SHIMS: [&str; 2] = ["shims", "command-wrappers/bin"];
+    let mise = mise_data(env);
+    let named: Vec<PathBuf> = SHIMS.iter().filter_map(|s| mise.as_ref().map(|m| m.join(s))).collect();
+    let real: Vec<PathBuf> = named.iter().filter_map(|d| d.canonicalize().ok()).collect();
+    let like = |d: &Path| named.iter().chain(&real).any(|m| d == m) || SHIMS.iter().any(|s| d.ends_with(Path::new("mise").join(s)));
+    let shim = |d: &Path| like(d) || d.canonicalize().is_ok_and(|c| like(&c));
+    let set = |k: &str| env(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let cargo = set("CARGO_HOME").or_else(|| set("HOME").map(|h| h.join(".cargo"))).and_then(|c| c.join("bin").canonicalize().ok()).filter(|b| b.is_dir());
+    let all: Vec<PathBuf> = std::env::split_paths(path).collect();
+    let present = |b: &Path| all.iter().any(|d| d == b || d.canonicalize().is_ok_and(|c| c == b));
+    let mut cargo = cargo.filter(|b| !present(b));
+    let mut kept = Vec::new();
+    for d in all.iter() {
+        if !shim(d) {
+            kept.push(d.clone());
+        } else if let Some(b) = cargo.take() {
+            kept.push(b);
+        }
+    }
+    let joined = kept.iter().map(|d| d.display().to_string()).collect::<Vec<_>>().join(":");
+    if joined.is_empty() { DEFAULT_PATH.into() } else { joined }
 }
 
 /// The program that enforces a plan here, or why none can: the `fix` a
@@ -1273,6 +1332,67 @@ mod tests {
             let cached = t.elapsed();
             eprintln!("walk {total} entries ({} directories): first {first:?}, cached {cached:?}", cache.dirs.len());
         }
+    }
+
+    /// R-PERM-3: mise's shims, which cannot run with the sandbox's home,
+    /// are off the sandbox's search path, so the real toolchain is what a
+    /// command finds; mise's install directories stay, the cargo home's
+    /// `bin` takes the first shim's place when only the shims led to it,
+    /// and the path is never left empty.
+    #[cfg(unix)]
+    #[test]
+    fn r_perm_3_the_sandbox_path_drops_mise_shims() {
+        let path = "/h/.local/share/mise/command-wrappers/bin:/h/.cargo/bin:/h/.local/share/mise/installs/node/22/bin:/h/.local/share/mise/shims:/opt/m/shims:/x/mise/shims:/usr/bin";
+        let env = |k: &str| (k == "HOME").then(|| "/h".into());
+        assert_eq!(mise_data(&env), Some(PathBuf::from("/h/.local/share/mise")));
+        assert_eq!(unshimmed(path, &env), "/h/.cargo/bin:/h/.local/share/mise/installs/node/22/bin:/opt/m/shims:/usr/bin");
+        let env = |k: &str| (k == "MISE_DATA_DIR").then(|| "/opt/m".into());
+        assert_eq!(unshimmed(path, &env), "/h/.cargo/bin:/h/.local/share/mise/installs/node/22/bin:/usr/bin");
+        assert_eq!(unshimmed("/usr/bin:/bin", &env), "/usr/bin:/bin", "a path without shims is as it was");
+        // Only the shims led to cargo: the cargo home's bin takes their place.
+        let base = std::env::temp_dir().join(format!("gruntas-unshim-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let base = base.canonicalize().unwrap();
+        let cargo = base.join("cargo");
+        let shims = base.join("home/.local/share/mise/shims");
+        std::fs::create_dir_all(cargo.join("bin")).unwrap();
+        std::fs::create_dir_all(&shims).unwrap();
+        let env_with = |c: PathBuf| {
+            let home = base.join("home");
+            move |k: &str| match k {
+                "HOME" => Some(home.clone().into_os_string()),
+                "CARGO_HOME" => Some(c.clone().into_os_string()),
+                _ => None,
+            }
+        };
+        let env = env_with(cargo.clone());
+        let bin = cargo.join("bin");
+        let (s, b) = (shims.display(), bin.display());
+        assert_eq!(unshimmed(&format!("{s}:/usr/bin"), &env), format!("{b}:/usr/bin"), "in the shims' place, as mise ordered it");
+        // The host service's path: shims, then /usr/bin with a distribution's cargo, no cargo home.
+        let service = format!("/usr/share/omarchy/bin:{s}:/usr/local/sbin:/usr/local/bin:/usr/bin:/h/.local/bin");
+        let got = unshimmed(&service, &env);
+        assert_eq!(got, format!("/usr/share/omarchy/bin:{b}:/usr/local/sbin:/usr/local/bin:/usr/bin:/h/.local/bin"));
+        assert!(got.find(&*b.to_string()) < got.find(":/usr/bin:"), "rustup's cargo before /usr/bin: {got}");
+        assert_eq!(unshimmed(&format!("{s}:/usr/bin:{s}"), &env), format!("{b}:/usr/bin"), "once, at the first shim");
+        assert_eq!(unshimmed("/usr/bin", &env), "/usr/bin", "no shim dropped, nothing added");
+        assert_eq!(unshimmed(&format!("{b}:{s}"), &env), b.to_string(), "already there, not twice");
+        // Nothing left: the default path, never an empty one (the current directory).
+        let none = env_with(base.join("no-cargo"));
+        assert_eq!(unshimmed(&format!("{s}:/x/mise/shims"), &none), DEFAULT_PATH);
+        // A symlinked cargo home: its canonical bin, the one the sandbox binds.
+        let link = base.join("cargo-link");
+        std::os::unix::fs::symlink(&cargo, &link).unwrap();
+        let linked = env_with(link.clone());
+        assert_eq!(unshimmed(&format!("{s}:/usr/bin"), &linked), format!("{b}:/usr/bin"));
+        let l = link.join("bin");
+        assert_eq!(unshimmed(&format!("{}:{s}", l.display()), &linked), l.display().to_string(), "on the path through its link, not twice");
+        // A path entry that is a symlink to mise's shims is a shim too.
+        let mine = base.join("my-shims");
+        std::os::unix::fs::symlink(&shims, &mine).unwrap();
+        assert_eq!(unshimmed(&format!("{}:/usr/bin", mine.display()), &env), format!("{b}:/usr/bin"));
+        let _ = std::fs::remove_dir_all(base);
     }
 
     /// R-PERM-3: on a system without bubblewrap, a sandboxed run refuses

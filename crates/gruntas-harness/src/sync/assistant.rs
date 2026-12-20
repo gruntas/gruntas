@@ -426,7 +426,7 @@ fn run_request(c: &Config, d: &mut Designated, dir: &Path, adapter: Box<dyn crat
         Lane::Chat(_, message) => {
             let sessions = known_sessions(a);
             let names = a.chain.devices().iter().map(|x| (x.id().to_string(), shown_name(&a.chain, &x.id().to_string()))).collect();
-            let acts = crate::assistant::chat::Acts::new(message, d.record.epoch, sessions.clone(), inputs.decisions.clone(), names, &ask);
+            let acts = crate::assistant::chat::Acts::new(message, d.record.epoch, sessions.clone(), inputs.decisions.clone(), names, &ask).with_action(super::direction::installed(), crate::assistant::chat::person_wrote(text));
             Some(crate::assistant::chat::Gated { inner: &tools, remote: super::remote::level(&c.sessions), me: me(&a.chain, &a.device), status: machines_status(&a.api, &a.chain, &a.device, &d.designation.reach, &sessions), read: &read, acts })
         }
         Lane::Person => None,

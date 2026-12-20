@@ -1,0 +1,5 @@
+$ gruntas sessions new 'bump serde cloning'
+✓ Accepted "Fix the login test" in gruntas
+studio gets its clone first
+→ Follow it:
+    gruntas sessions attach 'fix login test'

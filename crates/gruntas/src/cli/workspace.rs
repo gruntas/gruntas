@@ -108,11 +108,17 @@ fn config_set_global(ctx: &mut Ctx, key: &str, value: Option<&str>) -> Result<()
     if key == "assistant" {
         return config_set_assistant(ctx, value);
     }
+    if key == gruntas_harness::sync::start_engine::HARNESS_KEY {
+        return config_set_harness(ctx, value);
+    }
     if key == gruntas_client::remote::KEY {
         return config_set_remote(ctx, value);
     }
     if key == "permissions" {
         return config_set_permissions(ctx, value);
+    }
+    if key == gruntas_harness::start_settings::KEY {
+        return config_set_start(ctx, value);
     }
     if key == autoupgrade::MODE_KEY || key == autoupgrade::WINDOW_KEY {
         return config_set_auto_upgrade(ctx, key, value);
@@ -157,6 +163,48 @@ fn config_set_auto_upgrade(ctx: &mut Ctx, key: &str, value: Option<&str>) -> Res
     })
     .map_err(|e| fail("config_unwritable", format!("could not write {}: {e}", path.display())))?;
     let rendered = render::config_wrote(key, &value, &path.display().to_string(), ctx.format, ctx.f.quiet, ctx.colour);
+    ctx.emit(&rendered)
+}
+
+/// `config set start ask|go` (Direction D3): whether a start from a
+/// sentence asks first or goes ahead. Go ahead is set only by a person at
+/// a terminal, never an agent or a script; Ask first from anywhere, since
+/// it only narrows.
+#[cfg(feature = "harness")]
+fn config_set_start(ctx: &mut Ctx, value: Option<&str>) -> Result<(), Error> {
+    use gruntas_harness::start_settings::{self, Dial};
+    let Some(value) = value else {
+        return Err(Problem::new("missing_argument", "Pass the value").fix("Like this", format!("gruntas config set start <{}>", Dial::NAMES.join("|"))).into());
+    };
+    let dial = Dial::parse(value).map_err(|e| fail("bad_config_value", e))?;
+    let person = super::origin::of(ctx) == super::origin::Origin::Person;
+    let at = gruntas_client::add_machine::AtTerminal::confirm(ctx.io.stdin_tty, ctx.io.err_tty, !ctx.env("CI").is_empty()).filter(|_| person);
+    if dial == Dial::Go && at.is_none() {
+        return Err(Problem::new("needs_a_person", "Go ahead is set at a terminal only").fix("In a terminal, run", "gruntas config set start go").into());
+    }
+    let path = config::global_path()?;
+    let home = path.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+    start_settings::set_dial(&home, dial, at).map_err(|e| fail("config_unwritable", e))?;
+    let rendered = render::config_wrote(start_settings::KEY, dial.name(), &path.display().to_string(), ctx.format, ctx.f.quiet, ctx.colour);
+    ctx.emit(&rendered)
+}
+
+/// `config set harness claude|codex|pi` (the Direction spec, D8): the
+/// harness a session started from a sentence runs on, when the sentence
+/// names none. Global only; read at each start.
+#[cfg(feature = "harness")]
+fn config_set_harness(ctx: &mut Ctx, value: Option<&str>) -> Result<(), Error> {
+    use gruntas_harness::sync::start_engine::{harness_word, parse_harness, HARNESS_KEY, HARNESS_WORDS};
+    let Some(value) = value else {
+        return Err(Problem::new("missing_argument", "Pass the value").fix("Like this", format!("gruntas config set {HARNESS_KEY} <{}>", HARNESS_WORDS.join("|"))).into());
+    };
+    let word = harness_word(parse_harness(value).map_err(|e| fail("bad_config_value", e))?);
+    let path = config::global_path()?;
+    config::edit(&path, |raw| {
+        raw.insert(HARNESS_KEY.into(), serde_json::Value::String(word.into()));
+    })
+    .map_err(|e| fail("config_unwritable", format!("could not write {}: {e}", path.display())))?;
+    let rendered = render::config_wrote(HARNESS_KEY, word, &path.display().to_string(), ctx.format, ctx.f.quiet, ctx.colour);
     ctx.emit(&rendered)
 }
 
@@ -562,6 +610,18 @@ pub(super) fn effective_global(ctx: &Ctx, key: &str) -> Result<(String, String),
             },
         });
     }
+    if key == gruntas_harness::sync::start_engine::HARNESS_KEY {
+        use gruntas_harness::sync::start_engine::{harness_word, parse_harness, DEFAULT_HARNESS};
+        // Global only, as a start reads it; a value that does not read is
+        // said, never shown as the default.
+        return Ok(match raw.get(key).filter(|v| !v.is_null()) {
+            None => (harness_word(DEFAULT_HARNESS).into(), "default".into()),
+            Some(v) => {
+                let h = v.as_str().map(parse_harness).transpose().map_err(|e| fail("bad_config", format!("{}: harness: {e}", config::global_text())))?;
+                (harness_word(h.ok_or_else(|| fail("bad_config", format!("{}: harness is not a string", config::global_text())))?).into(), "global".into())
+            }
+        });
+    }
     if key == gruntas_client::remote::KEY {
         use gruntas_client::remote::Remote;
         // As the host reads it (`sync::remote::level`), but a value that
@@ -584,6 +644,12 @@ pub(super) fn effective_global(ctx: &Ctx, key: &str) -> Result<(String, String),
         let value = if key == autoupgrade::MODE_KEY { settings.mode.name().to_string() } else { settings.window.to_string() };
         let source = if raw.get(key).is_some_and(|v| !v.is_null()) { "global" } else { "default" };
         return Ok((value, source.into()));
+    }
+    if key == gruntas_harness::start_settings::KEY {
+        // As the daemon reads it (`start_settings::dial`): Go ahead only
+        // when it says go.
+        let source = if raw.get(key).is_some_and(|v| !v.is_null()) { "global" } else { "default" };
+        return Ok((gruntas_harness::start_settings::Dial::of(&raw).name().into(), source.into()));
     }
     if key == "steer" || key == "decide" || key == RENAME_KEY {
         // Global only: no repository or environment layer names it.
