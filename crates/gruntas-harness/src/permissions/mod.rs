@@ -607,11 +607,18 @@ impl Gate {
     /// the person to see. Returns what the allowed call may reach, or the
     /// refusal the model reads.
     pub async fn check(&self, call: &Call, tool: &str, input: &Value, events: &Events, cancel: &watch::Receiver<bool>) -> Result<Opens, String> {
-        let (reason, remember) = match self.verdict(call) {
-            Verdict::Allow(o) => return Ok(o),
-            Verdict::Deny(m) => return Err(m),
-            Verdict::Ask { reason, remember } => (reason, remember),
-        };
+        match self.verdict(call) {
+            Verdict::Allow(o) => Ok(o),
+            Verdict::Deny(m) => Err(m),
+            Verdict::Ask { reason, remember } => self.put(call, tool, input, reason, remember, events, cancel).await,
+        }
+    }
+
+    /// Puts a call judged `Ask` (why, and what a grant would remember) to
+    /// the person, as `check` does: pi's calls are judged by
+    /// `pi::judge`, then asked here.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn put(&self, call: &Call, tool: &str, input: &Value, reason: String, remember: Vec<String>, events: &Events, cancel: &watch::Receiver<bool>) -> Result<Opens, String> {
         let what = summary(call);
         let Some(approvals) = &self.0.approvals else { return Err(self.nobody_to_ask(call, &what, &reason, &remember)) };
         let request_id = gruntas_store::new_id();

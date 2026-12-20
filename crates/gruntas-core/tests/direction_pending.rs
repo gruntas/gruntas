@@ -7,9 +7,10 @@
 //! unit that needs one changed says so in its PR.
 //!
 //! The acceptance script (T3a–c, T4a–c, T-undo) is U11's, and runs:
-//! crates/gruntas/tests/direction_acceptance.rs. What stays ignored here
-//! waits on a unit still in flight (U04, U05, U06, U09), named in each
-//! reason.
+//! crates/gruntas/tests/direction_acceptance.rs. Every unit has landed:
+//! nothing here stays ignored. U04's gate tests live beside the gate
+//! (npm/pi/src/gate.test.ts), and its wiring into started sessions beside
+//! the host's (gruntas-harness `sync::start_engine`, `pi::check`).
 
 use gruntas_core::direction::failure::{self, Failure};
 use gruntas_core::direction::fake::{self, FakeHeld, FakeRouter, OTHER, SESSION};

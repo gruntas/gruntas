@@ -389,6 +389,12 @@ impl Instances {
     }
 }
 
+/// A pi session's engine configuration (U07), where pi runs.
+#[cfg(unix)]
+type PiCfg = crate::pi::PiConfig;
+#[cfg(not(unix))]
+type PiCfg = ();
+
 /// A session's backend engine, the instance it was made for, and when a
 /// turn last finished on it.
 struct Backend {
@@ -895,7 +901,9 @@ impl Shared {
     /// The session's backend engine on `instance`: the one already running
     /// it, else a new one (and a process started by its first turn).
     /// `generation` is the instance's when `instance` was read.
-    fn backend_for(&self, session_id: &str, instance: &Resolved, generation: u64) -> Result<Arc<dyn Engine>, EngineError> {
+    /// `pi`: the session is one this machine started on pi, its engine
+    /// U07's, configured so.
+    fn backend_for(&self, session_id: &str, instance: &Resolved, generation: u64, pi: Option<PiCfg>) -> Result<Arc<dyn Engine>, EngineError> {
         let mut backends = self.backends.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(b) = backends.get(session_id)
             && b.instance == instance.name
@@ -914,6 +922,14 @@ impl Shared {
         // A stored key's command, run once (`key_off_thread` ran it before
         // the turn): the process is handed the key it gave.
         let instance = &*crate::keys::materialise(instance)?;
+        #[cfg(unix)]
+        if let Some(cfg) = pi {
+            let e: Arc<dyn Engine> = Arc::new(crate::pi::check::Gated::new(|check| crate::pi::PiEngine::new(crate::pi::PiConfig { check, ..cfg }, Arc::new(crate::pi::PiBinary { pi: "pi".into() }))));
+            let old = backends.insert(session_id.to_string(), Backend { instance: instance.name.clone(), engine: e.clone(), used: Instant::now(), generation, children });
+            drop(backends);
+            drop(old);
+            return Ok(e);
+        }
         let e: Arc<dyn Engine> = match instance.wire_api {
             WireApi::CodexAppServer => Arc::new(CodexEngine::new(instance.clone(), &self.cfg.gruntas_version)?),
             _ => Arc::new(ClaudeEngine::new(instance.clone(), &self.cfg.gruntas_version)?.watched(self.teller(session_id, children.clone()))),
@@ -1082,6 +1098,31 @@ impl Shared {
         }
         let at = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
         readiness::check_async(instance, creds, &readiness::Probe::at(at)).await.refusal(instance).map_or(Ok(()), Err)
+    }
+
+    /// The pi engine's configuration for `started`, a session this machine
+    /// started on pi (U07's `PiConfig`), under `policy`, its turn's: the
+    /// carried extension `gruntas pi extension` writes, its gate's socket
+    /// under the gruntas home (else the daemon's runtime directory), its
+    /// sandbox kept from what the policy keeps every tool from, and
+    /// bubblewrap as that sandbox. Its check is the turn's gate, set when
+    /// the engine is made (`pi::check::Gated`).
+    #[cfg(unix)]
+    async fn pi_config(&self, started: &crate::sync::start_engine::StartedHere, policy: &permissions::Policy) -> Result<crate::pi::PiConfig, EngineError> {
+        let home = self.cfg.permissions.gruntas_dir.clone().ok_or_else(|| EngineError::new("pi_unsupported", "this session runs on pi, and this host does not know the gruntas home its gate is made under"))?;
+        let extension = carried_pi_extension().await?;
+        let env = gruntas_api::home::process_env;
+        Ok(crate::pi::PiConfig {
+            setup: crate::pi::Setup { profile: started.profile, started_by: started.started_by, trusted: true },
+            extension,
+            gates: home.join("pi-gates"),
+            runtime: crate::slots::runtime_dir(&env).join(crate::daemon::home_key(&home)),
+            confine: crate::pi::Confine { home: policy.home.clone(), read_dirs: policy.read_dirs.clone(), protected: policy.protected.clone(), secrets: policy.secrets.clone() },
+            enforcer: crate::pi::bubblewrap,
+            check: Arc::new(crate::pi::check::TurnGate::default()),
+            proof_within: crate::pi::PROOF_WITHIN,
+            stop_within: crate::pi::STOP_WITHIN,
+        })
     }
 
     /// `Host::route_model`, off the runtime's thread: a vendor check blocks
@@ -1413,6 +1454,16 @@ impl Shared {
         // runs. A settings file that does not parse refuses the prompt: a
         // deny rule it held would otherwise silently stop holding.
         let mut policy = permissions::Policy::load(&self.cfg.permissions, &cwd).map_err(|e| EngineError::new("bad_settings", format!("{e}. Fix the file, then send the prompt again")))?;
+        // A session this machine started (Direction D4, D13): every turn in
+        // its worktree is held to its profile, against its repository's
+        // settings as they were when it started (U04), and runs on the
+        // harness it started on (U07's pi).
+        #[cfg(unix)]
+        let started_here = crate::sync::start_engine::started_in(&cwd);
+        #[cfg(unix)]
+        if let Some(s) = &started_here {
+            policy = policy.started(s.profile, Some(&s.branch), &s.pin);
+        }
         // R-PERM-3, fail closed: a sandbox this machine cannot enforce, or
         // a backend that runs its own tools outside it, refuses the turn
         // rather than running it unsandboxed.
@@ -1427,6 +1478,13 @@ impl Shared {
         // sandbox, as the owner, with the owner's logins.
         let mut compat = if teammates { compat::Compat { skills: compat::Compat::load(&self.cfg.permissions, &cwd).skills, ..Default::default() } } else { compat::Compat::load(&self.cfg.permissions, &cwd) };
         policy.read_dirs = compat.skills.iter().map(|k| k.dir.clone()).collect();
+        #[cfg(unix)]
+        let pi = match &started_here {
+            Some(s) if s.harness == gruntas_client::direction::Harness::Pi => Some(self.pi_config(s, &policy).await.map_err(staying)?),
+            _ => None,
+        };
+        #[cfg(not(unix))]
+        let pi: Option<PiCfg> = None;
         let (log, events) = match opened {
             Some(opened) => opened,
             None => {
@@ -1455,7 +1513,7 @@ impl Shared {
             }
         };
         let session_id = log.session_id.clone();
-        let engine = self.backend_for(&session_id, &instance, generation)?;
+        let engine = self.backend_for(&session_id, &instance, generation, pi)?;
         // A backend keeps its own thread and reads nothing of the log: the
         // thread it resumes — its own, or another account's of the same
         // vendor copied over — and what to tell it of the turns it did not
@@ -1602,7 +1660,9 @@ impl Shared {
             foreign: plan.foreign,
             delegated: plan.delegated,
             session_dir,
-            permission_mode: plan.permission_mode,
+            // The gate's: under a started session's profile, `default` or
+            // `plan` (`Policy::mode_for`).
+            permission_mode: gate.mode(),
             effort: plan.effort,
             model_info: plan.info.clone(),
             cancel,
@@ -2648,5 +2708,30 @@ impl Writer<'_> {
             }
         }
         Ok(())
+    }
+}
+
+/// pi's carried gruntas extension (the provider and the gate, U04), as
+/// this gruntas writes it (`gruntas pi extension --json`): written once in
+/// the daemon's life, again when it is gone.
+#[cfg(unix)]
+async fn carried_pi_extension() -> Result<PathBuf, EngineError> {
+    static CARRIED: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+    if let Some(p) = CARRIED.lock().unwrap_or_else(|e| e.into_inner()).clone().filter(|p| p.is_file()) {
+        return Ok(p);
+    }
+    let gruntas = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("gruntas"));
+    let mut cmd = tokio::process::Command::new(&gruntas);
+    cmd.args(["pi", "extension", "--json"]).stdin(std::process::Stdio::null()).kill_on_drop(true);
+    let failed = |why: String| EngineError::new("pi_extension", format!("pi's gruntas extension could not be written ({why}): run gruntas pi extension"));
+    let out = tokio::time::timeout(std::time::Duration::from_secs(120), cmd.output()).await.map_err(|_| failed("it took over 120 s".into()))?.map_err(|e| failed(e.to_string()))?;
+    let said: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
+    match said.pointer("/data/extension").and_then(serde_json::Value::as_str) {
+        Some(p) if out.status.success() => {
+            let p = PathBuf::from(p);
+            *CARRIED.lock().unwrap_or_else(|e| e.into_inner()) = Some(p.clone());
+            Ok(p)
+        }
+        _ => Err(failed(gruntas_client::lists::clean(String::from_utf8_lossy(&out.stderr).trim()))),
     }
 }

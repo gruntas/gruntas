@@ -14,13 +14,19 @@
 //!   (`placement::own_account`). Never the sender's.
 //! - **The harness**: the sentence's, else `gruntas config set harness`'s
 //!   (`configured_harness`), else Claude Code. pi runs on its own engine
-//!   (U07), not here.
+//!   (U07, `pi::PiEngine`), which the host makes for a session this
+//!   machine started on pi ([`started_in`]), on a Claude Code account here,
+//!   its every tool call put to the turn's gate (U04, `pi::check`).
 //! - **The mode**: the machine's own default for the clone, made `default`
 //!   when it asks nobody, as a start from another device is; kept from the
 //!   first turn for every later one, so continuing keeps it and nothing the
 //!   session writes in its worktree changes it. A session held from before
 //!   a restart continues in `default`. The profile (D4) is the held
-//!   record's, which the permission check reads (U04); no turn changes it.
+//!   record's, which the permission check reads (U04): the host finds the
+//!   session by its worktree ([`started_in`]) and holds every turn to
+//!   `Policy::started`, with the repository's settings as they were when
+//!   the worktree was made (`Policy::pin`, taken by [`DaemonEngine`]'s
+//!   `begin` before the first turn); no turn changes it.
 //! - **The sandbox** (D13): a chat-held start or turn is fenced
 //!   (`Command::Prompt::fenced`), as a `gruntas run --unattended` session
 //!   is: the Claude Code and Codex engines run it in their OS sandbox, the
@@ -92,7 +98,10 @@ pub fn account_here(instances: &[AnnouncedInstance], harness: Harness, now_ms: i
     let kind = match harness {
         Harness::Claude => crate::launch::Harness::Claude.kind(),
         Harness::Codex => crate::launch::Harness::Codex.kind(),
-        Harness::Pi | Harness::Unknown => return Err(failure::not_signed_in(harness)),
+        // pi runs its model on gruntas's provider, on a Claude Code
+        // account here (`launch::PI_ACCOUNT`).
+        Harness::Pi => crate::launch::Harness::Claude.kind(),
+        Harness::Unknown => return Err(failure::not_signed_in(harness)),
     };
     match super::placement::own_account(instances, kind, now_ms) {
         super::placement::Account::Ready(i) => Ok(ModelRef { instance: i.name.clone(), model: i.models[0].clone() }),
@@ -242,6 +251,60 @@ pub type Trust = Box<dyn Fn(&Path) -> Result<(), String> + Send + Sync>;
 /// A machine's own default mode for a directory, or its refusal.
 pub type ModeFor = Box<dyn Fn(&Path) -> Result<PermissionMode, (String, String)> + Send + Sync>;
 
+/// A session this machine started, as the host holds its turns to it
+/// (Direction D4, D13; U04): its profile, who started it, its harness, the
+/// branch it pushes, and its repository settings as they were when its
+/// worktree was made.
+#[derive(Debug, Clone)]
+pub struct StartedHere {
+    pub session: String,
+    pub profile: gruntas_client::direction::hooks::Profile,
+    pub started_by: gruntas_client::direction::hooks::StartedBy,
+    pub harness: Harness,
+    pub branch: String,
+    /// Default when the pin was not taken in this daemon's life (one held
+    /// from before a restart): no settings file matches it, so none of the
+    /// repository's allow rules is believed (`Started::moved`).
+    pub pin: crate::permissions::profile::Pin,
+}
+
+type Pins = Mutex<HashMap<PathBuf, crate::permissions::profile::Pin>>;
+
+fn pins() -> &'static Pins {
+    static PINS: std::sync::OnceLock<Pins> = std::sync::OnceLock::new();
+    PINS.get_or_init(Default::default)
+}
+
+fn real(p: &Path) -> PathBuf {
+    p.canonicalize().unwrap_or_else(|_| p.to_path_buf())
+}
+
+/// Keeps `pin` as the repository settings of the session started in
+/// `worktree`, once: a later one never replaces it.
+pub fn pin_started(worktree: &Path, pin: crate::permissions::profile::Pin) {
+    pins().lock().unwrap_or_else(|e| e.into_inner()).entry(real(worktree)).or_insert(pin);
+}
+
+/// The session this machine started whose worktree `cwd` is, from the
+/// sessions held here (`direction::announced_held`'s store): any turn run
+/// there, by the start path or by a person attached, is that session's.
+/// None for any other directory, or before the action is installed.
+pub fn started_in(cwd: &Path) -> Option<StartedHere> {
+    let held = super::direction::here()?;
+    started_among(&held.list(), cwd)
+}
+
+/// `started_in`, among `held`.
+pub fn started_among(held: &[HeldSession], cwd: &Path) -> Option<StartedHere> {
+    let at = real(cwd);
+    let h = held.iter().filter(|h| !h.worktree.is_empty() && real(Path::new(&h.worktree)) == at).max_by_key(|h| h.started_ms)?;
+    let pin = pins().lock().unwrap_or_else(|e| e.into_inner()).get(&at).cloned().unwrap_or_default();
+    Some(StartedHere { session: h.session.clone(), profile: h.profile, started_by: h.started_by, harness: h.harness, branch: h.branch.clone(), pin })
+}
+
+/// A directory's repository settings as they are now (`Policy::pin`), or why not.
+pub type PinFor = crate::sync::announce::PinFor;
+
 /// What the daemon engine needs of this machine, read at each use.
 pub struct Machine {
     /// Its name on the person's device list.
@@ -271,6 +334,12 @@ pub struct Machine {
     pub untrust: Box<dyn Fn(&Path) + Send + Sync>,
     /// Its own default mode for a directory.
     pub mode_for: ModeFor,
+    /// The pi a pi session would start, found (`pi::PiBinary::resolved`),
+    /// or why there is none.
+    pub pi: Box<dyn Fn() -> Result<PathBuf, crate::engine::EngineError> + Send + Sync>,
+    /// A started session's repository settings, taken as its worktree is
+    /// made (`Policy::pin`).
+    pub pin_for: PinFor,
 }
 
 /// The daemon engine: this machine's `Engine`.
@@ -408,8 +477,8 @@ impl Engine for DaemonEngine {
 
     fn can_run(&self, harness: Harness) -> Result<(), Refusal> {
         if harness == Harness::Pi {
-            // pi's engine is its own (U07).
-            return Err(super::start::cannot_do());
+            // pi's engine (U07) starts the pi on the PATH: none, no start.
+            (self.m.pi)().map_err(|e| Refusal { code: e.code, line: e.message, fix: Fix { label: "Install pi, then send it again".into(), command: "gruntas pi extension".into() } })?;
         }
         account_here(&(self.m.instances)(), harness, now_ms()).map(drop)
     }
@@ -437,6 +506,15 @@ impl Engine for DaemonEngine {
         if let Err(e) = (self.m.trust)(&wt.path) {
             discard(live, false);
             return Err(host_refusal("trust_failed", &format!("The worktree for {} could not be trusted: {e}", plan.project)));
+        }
+        // Its repository settings as they are before anything of it runs:
+        // what its profile holds every turn to (D4).
+        match (self.m.pin_for)(&wt.path) {
+            Ok(pin) => pin_started(&wt.path, pin),
+            Err(e) => {
+                discard(live, true);
+                return Err(host_refusal("bad_settings", &format!("The settings of {} do not read: {e}", plan.project)));
+            }
         }
         // Held, profile and all, before its first turn runs; stopped
         // meanwhile, nothing runs.
@@ -780,6 +858,8 @@ mod tests {
             trust: Box::new(|_| panic!("trusted past the sandbox check")),
             untrust: Box::new(|_| {}),
             mode_for: Box::new(|_| Ok(PermissionMode::Default)),
+            pi: Box::new(|| Err(crate::engine::EngineError::new("pi_missing", "no pi in this test"))),
+            pin_for: Box::new(|_| Ok(Default::default())),
         }
     }
 
@@ -822,6 +902,46 @@ mod tests {
         assert_eq!(engine.parent_of(&own).and_then(|o| o.session_id), Some(fake::SESSION.to_string()), "a session with a log here");
         assert!(engine.parent_of(&Plan { remote: true, ..own }).is_none());
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// U04 wired: the host finds a started session by its worktree, with
+    /// its profile, harness and branch, and the settings pinned as its
+    /// worktree was made; none pinned (held from before a restart) is the
+    /// default pin, which no settings match. Any other directory is no
+    /// started session's.
+    #[test]
+    fn u04_u11_a_started_session_is_found_by_its_worktree_with_its_pin() {
+        use crate::permissions::profile::Pin;
+        let root = std::env::temp_dir().join(format!("gruntas-started-in-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (wt, other) = (root.join("wt"), root.join("elsewhere"));
+        std::fs::create_dir_all(&wt).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let h = HeldSession { worktree: wt.display().to_string(), branch: "gruntas/fix".into(), harness: Harness::Pi, profile: gruntas_client::direction::hooks::Profile::Chat, ..fake::held_session() };
+        let held = vec![h];
+        let s = started_among(&held, &wt).unwrap();
+        assert_eq!((s.session.as_str(), s.harness, s.profile, s.branch.as_str()), (fake::SESSION, Harness::Pi, gruntas_client::direction::hooks::Profile::Chat, "gruntas/fix"));
+        assert_eq!(s.pin, Pin::default(), "none pinned in this daemon's life");
+        let pinned = Pin(vec![(".claude/settings.json".into(), Some("abc".into()))], Vec::new());
+        pin_started(&wt, pinned.clone());
+        pin_started(&wt, Pin::default());
+        assert_eq!(started_among(&held, &wt.join(".")).unwrap().pin, pinned, "the first pin stays");
+        assert!(started_among(&held, &other).is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// U07 wired: pi is a harness a start runs on here, on a Claude Code
+    /// account, when the pi it would start is found; else one line says so.
+    #[test]
+    fn u07_u11_pi_starts_where_pi_and_an_account_are() {
+        let held: Arc<dyn HeldSessions> = Arc::new(fake::FakeHeld::with(Vec::new()));
+        let with_pi = DaemonEngine::new(Machine { pi: Box::new(|| Ok(PathBuf::from("/usr/local/bin/pi"))), ..machine_without_sandbox() }, held.clone());
+        assert!(with_pi.can_run(Harness::Pi).is_ok());
+        assert_eq!(account_here(&[instance("claude", "claude-code", Some(10.0), false)], Harness::Pi, now_ms()).unwrap().instance, "claude");
+        let no_pi = DaemonEngine::new(machine_without_sandbox(), held.clone());
+        assert_eq!(no_pi.can_run(Harness::Pi).unwrap_err().code, "pi_missing");
+        let no_account = DaemonEngine::new(Machine { pi: Box::new(|| Ok(PathBuf::from("/usr/local/bin/pi"))), instances: Box::new(Vec::new), ..machine_without_sandbox() }, held);
+        assert_eq!(no_account.can_run(Harness::Pi).unwrap_err().failure(), Some(Failure::NotSignedIn));
     }
 
     /// A tool call and an agent's questions reach the hold, named so

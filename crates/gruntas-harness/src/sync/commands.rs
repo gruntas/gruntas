@@ -1878,6 +1878,7 @@ mod tests {
             catalog: Box::new(|| None),
             trusted: crate::trust::Store::new(None, None),
             mode_for: Box::new(|_| Ok(PermissionMode::Default)),
+            pin_for: Box::new(|_| Ok(Default::default())),
             take: None,
             introductions: None,
             joins: None,

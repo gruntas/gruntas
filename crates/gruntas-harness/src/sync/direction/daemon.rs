@@ -142,7 +142,7 @@ fn daemon(c: Arc<Config>) -> gruntas_client::direction::action::Direct<'static> 
     let home = c.gruntas_home.clone().expect("checked by install_daemon");
     let dir = c.socket.parent().expect("checked by install_daemon").to_path_buf();
     let here: Arc<dyn HeldSessions> = Arc::new(HeldStore::open(&dir));
-    let (c1, c2, c3, c4, c5) = (c.clone(), c.clone(), c.clone(), c.clone(), c.clone());
+    let (c1, c2, c3, c4, c5, c6) = (c.clone(), c.clone(), c.clone(), c.clone(), c.clone(), c.clone());
     let machine = Machine {
         name: last().name,
         socket: c.socket.clone(),
@@ -165,6 +165,8 @@ fn daemon(c: Arc<Config>) -> gruntas_client::direction::action::Direct<'static> 
             Some(o) => (o.mode_for)(path),
             None => Ok(crate::protocol::PermissionMode::Default),
         }),
+        pi: Box::new(|| crate::pi::PiBinary { pi: "pi".into() }.resolved()),
+        pin_for: Box::new(move |path| c6.announce.as_ref().map_or(Ok(Default::default()), |o| (o.pin_for)(path))),
     };
     let engine = Arc::new(DaemonEngine::new(machine, here.clone()));
     let machines = move || {

@@ -164,6 +164,10 @@ pub struct Options {
     /// with no `--permission-mode` resolves it. Never anything a command
     /// carries. Errors are `(code, message)`, and refuse the start.
     pub mode_for: ModeFor,
+    /// What a directory's repository settings are now (`permissions::Policy::pin`),
+    /// taken by the start path once a started session's worktree is made,
+    /// before its first turn (Direction D4). Errors refuse the start.
+    pub pin_for: PinFor,
     /// How this host takes up a session another holds, as a `take` command
     /// asks (R-HAND-1, R-HAND-4): `gruntas sync take <session>` run in the
     /// directory, detached, as the target's own take. None takes none.
@@ -213,6 +217,9 @@ impl Options {
         self.wire.clone().unwrap_or_else(|| Arc::new(crate::wake::System))
     }
 }
+
+/// A directory's repository settings as they are now (`Policy::pin`).
+pub type PinFor = Box<dyn Fn(&Path) -> Result<crate::permissions::profile::Pin, String> + Send + Sync>;
 
 /// The host's default permission mode for a directory.
 pub type ModeFor = Box<dyn Fn(&Path) -> Result<crate::protocol::PermissionMode, (String, String)> + Send + Sync>;

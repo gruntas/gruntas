@@ -20,7 +20,8 @@
 //! | the question hold, outcomes | U09 | `questions::Hold` (ticked by the daemon), `outcomes::Reporter` |
 //! | chat route lines, the pin | U06 | `Reporter::routing_chats`, [`held`] |
 //! | naming across machines | U11 | each machine's `Announcement::held` |
-//! | the profiles, pi's gate | U04 | **in flight**: [`seams`] (pi is not started yet) |
+//! | the profiles, pi's gate | U04 | `Policy::started` and `Policy::pin` on every started session's turn (`start_engine::started_in`); pi's calls to the turn's gate (`pi::check`) |
+//! | pi as a started session's harness | U07 | `pi::PiEngine`, made by the host for a session started on pi |
 //! | the terminal, MCP | U05 | they call [`installed`] through the daemon |
 
 use super::start::{Engine, Place, StartPath};
@@ -53,6 +54,12 @@ pub(crate) fn held() -> Option<&'static dyn HeldSessions> {
 }
 
 static HERE: OnceLock<Arc<dyn HeldSessions>> = OnceLock::new();
+
+/// This machine's held sessions, once installed: what the host finds a
+/// started session's profile in (`start_engine::started_in`).
+pub(crate) fn here() -> Option<Arc<dyn HeldSessions>> {
+    HERE.get().cloned()
+}
 
 /// This machine's held sessions, as its announcement names them to the
 /// person's other machines (D5): every one not ended, newest first, at
@@ -105,15 +112,6 @@ pub fn install_here(here: Arc<dyn HeldSessions>) -> bool {
 /// the first one installed stays.
 pub fn install_held(held: Arc<dyn HeldSessions>) -> bool {
     HELD.set(held).is_ok()
-}
-
-/// The parts still in flight, each behind one seam: the unit that builds
-/// the real one swaps it in here.
-pub mod seams {
-    /// U04 (pi's gate): whether a pi session may start here. Until the gate
-    /// and the daemon's permission check land, the start path refuses pi
-    /// (`start_engine::DaemonEngine::can_run`), so no pi runs ungated.
-    pub const PI_STARTS: bool = false;
 }
 
 /// The person's sessions on every machine, as routing and naming read them
