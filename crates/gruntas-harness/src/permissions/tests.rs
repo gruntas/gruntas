@@ -911,6 +911,35 @@ fn r_perm_1_an_allow_rule_does_not_cover_a_path_a_read_or_edit_rule_holds() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// Round F4: where a Read or Edit rule exists, a word an allowed program
+/// is given is held as a file only when it is one: a directory, `.`, a
+/// link, or a path not there yet may reach a held file, so it asks.
+#[test]
+fn r_perm_1_a_word_that_is_not_a_plain_file_is_not_covered_past_a_read_rule() {
+    let d = repo("plain-file");
+    std::fs::create_dir_all(d.join("src")).unwrap();
+    std::fs::write(d.join("src/a.rs"), "x").unwrap();
+    std::fs::write(d.join(".env"), "SECRET=1").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(d.join(".env"), d.join("link")).unwrap();
+    let p = policy(&d, &[(Kind::Allow, "Bash(cat:*)"), (Kind::Allow, "Bash(grep:*)"), (Kind::Allow, "Bash(npm test)"), (Kind::Deny, "Read(./.env)")]);
+    let judge = |cmd: &str| letter(&gate(&p, PermissionMode::Default).verdict(&bash(cmd)));
+    for cmd in ["grep -r KEY src", "grep -r KEY .", "grep -r KEY ./", "grep -r KEY src/", "cat ../x", "cat .env", "grep KEY src/../.env"] {
+        assert_eq!(judge(cmd), '?', "{cmd:?}");
+    }
+    #[cfg(unix)]
+    assert_eq!(judge("cat link"), '?', "a link is not a plain file");
+    for cmd in ["cat src/a.rs", "grep KEY src/a.rs", "npm test", "cat src/missing.rs"] {
+        assert_eq!(judge(cmd), 'Y', "{cmd:?}");
+    }
+    // With no Read or Edit rule, the words are not read for it.
+    let open = policy(&d, &[(Kind::Allow, "Bash(cat:*)"), (Kind::Allow, "Bash(grep:*)")]);
+    for cmd in ["grep -r KEY src", "grep -r KEY ."] {
+        assert_eq!(letter(&gate(&open, PermissionMode::Default).verdict(&bash(cmd))), 'Y', "{cmd:?}");
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 /// Round F3: git's global options before the subcommand do not carry a
 /// line past a rule on the subcommand, in any mode.
 #[test]

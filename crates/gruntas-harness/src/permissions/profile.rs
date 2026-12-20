@@ -346,9 +346,9 @@ fn spells_held(p: &Policy, c: &Simple, dir: &Path) -> bool {
 /// Whether `c`, run from `dir`, may read or change a file no word of it
 /// spells. Where a Read or Edit deny or ask rule exists, such a line is
 /// covered by neither the profile nor an allow rule: the rule could hold
-/// what it reaches. A word the shell expands, or one naming a directory
-/// (`.`, `src/`, one that is there), reaches past what it spells for any
-/// program; git reaches past its words in the ways `git_reaches` lists.
+/// what it reaches. A word the shell expands, or one that is not a plain
+/// file (`plain_file`: `.`, `src/`, a directory, a link), reaches past what
+/// it spells for any program; git reaches past its words in the ways `git_reaches` lists.
 fn reaches_unspelled(c: &Simple, dir: &Path) -> bool {
     let Some(start) = c.words.iter().position(|w| !(w.contains('=') && !w.starts_with('='))) else { return false };
     if c.dynamic.iter().any(|d| *d) || c.reads.iter().chain(&c.writes_to).any(|(_, d)| *d) {
@@ -358,14 +358,22 @@ fn reaches_unspelled(c: &Simple, dir: &Path) -> bool {
     match rules::basename(&c.words[start]) {
         "cd" | "pushd" | "popd" => false,
         "git" => git_reaches(args, dir),
-        _ => args.iter().any(|w| !w.starts_with('-') && names_dir(w, dir)),
+        _ => args.iter().any(|w| !w.starts_with('-') && !plain_file(w, dir)),
     }
 }
 
-/// Whether path `t`, from `dir`, names a directory: empty, `.` or `..`
-/// alone, ending in `/`, or a directory that is there.
-fn names_dir(t: &str, dir: &Path) -> bool {
-    t.is_empty() || t.ends_with('/') || Path::new(t).components().all(|c| matches!(c, std::path::Component::CurDir | std::path::Component::ParentDir)) || dir.join(t).is_dir()
+/// Whether word `t`, from `dir`, is at most one file a rule can hold by its
+/// name: an existing regular file (not a link), or a word naming nothing
+/// (`test` of `npm test`, a URL). Anything else may reach files it does not
+/// spell: `.` or `..` anywhere in it, a word ending `/`, a directory, a link.
+fn plain_file(t: &str, dir: &Path) -> bool {
+    if t.is_empty() || t.ends_with('/') || Path::new(t).components().any(|c| matches!(c, std::path::Component::CurDir | std::path::Component::ParentDir)) {
+        return false;
+    }
+    match std::fs::symlink_metadata(dir.join(t)) {
+        Ok(m) => m.file_type().is_file(),
+        Err(_) => true,
+    }
 }
 
 /// Whether git with `args` (its words after `git`), run from `dir`, may
