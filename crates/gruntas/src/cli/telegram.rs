@@ -49,14 +49,14 @@ pub const BOT_LINK: &str = "https://t.me/gruntas_bot?startapp=";
 /// (GDPR Article 49(1)(a): explicit consent, informed of the transfer's
 /// risks), word for word as `CONSENT_VERSION` names it. Telegram receives
 /// what the bot sends; Gruntas never gives it more.
-pub const CONSENT: &str = "Gruntas in Telegram goes through Telegram. Telegram Messenger Inc. (its group is in the British Virgin Islands and the United Arab Emirates, outside the EEA) receives what the bot sends you: your rings, and what your machines say in the chat, which can include what your agents wrote and other people's data in it. It keeps that as its own, under its own privacy policy. No EU adequacy decision covers it, and Gruntas has no safeguards such as Standard Contractual Clauses with it, so EU data-protection law may not protect that data there: authorities there may reach it, and you may not be able to enforce your rights as you could in the EU. You decide what your machines send there. What Gruntas keeps: https://gruntas.com/privacy-policy (3.5, 8). To withdraw, unpair the phone (`gruntas machines remove <its name>`); what Telegram already holds stays until you delete it in Telegram.";
+pub const CONSENT: &str = "Gruntas in Telegram goes through Telegram. Telegram Messenger Inc. (its group is in the British Virgin Islands and the United Arab Emirates, outside the EEA) receives what the bot sends you: your rings, and what your machines say in the chat, which can include what your agents wrote and other people's data in it. It keeps that as its own, under its own privacy policy. No EU adequacy decision covers it, and Gruntas has no safeguards such as Standard Contractual Clauses with it, so EU data-protection law may not protect that data there: authorities there may reach it, and you may not be able to enforce your rights as you could in the EU. You decide what your machines send there. What Gruntas keeps: https://gruntas.com/privacy-policy (3.5, 8). To withdraw, unpair the phone by running gruntas machines remove <its name>. What Telegram already holds stays until you delete it in Telegram.";
 
 /// The consent question: a no pairs nothing.
 pub const CONSENT_QUESTION: &str = "Send rings and the chat through Telegram on that basis? [y/N]";
 
 /// The version of `CONSENT`'s wording the registry records a yes to: a
 /// change to the wording is a new version, which the registry must know.
-pub const CONSENT_VERSION: &str = "telegram-transfer/2026-12-14";
+pub const CONSENT_VERSION: &str = "telegram-transfer/2026-12-20";
 
 /// How long the phone has, after its acknowledgement, to put its approval
 /// key into the pairing: it does so at once.
@@ -159,6 +159,9 @@ fn record_consent(client: &gruntas_api::Client, device: e2e::DeviceId) -> Result
         Ok(c) => (format!("the registry's answer doesn't record it as given by this machine in wording '{CONSENT_VERSION}' (it said '{}', by '{}')", printable(&c.version), printable(&c.device)), String::new()),
         // A registry from before consent was recorded.
         Err(e) if e.status == 404 => ("your registry doesn't record it yet".to_string(), e.code()),
+        // A registry from before this wording: its own message would say
+        // to update gruntas, which is already the newest here.
+        Err(e) if e.code() == "telegram_consent_version" => ("your registry doesn't know this wording of it yet, so try again once it updates".to_string(), e.code()),
         Err(e) => {
             let text = |k: &str| e.body.get(k).and_then(|m| m.as_str()).filter(|m| !m.is_empty()).map(str::to_string);
             // Not reached, or no answer (status 0): the client's own fix

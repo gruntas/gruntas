@@ -1,3 +1,0 @@
-# Non-test string literals with an em dash or a backtick, per file: 1 in all.
-# Only ever lowered; see tests/string_ratchet.rs.
-1 gruntas/src/cli/telegram.rs

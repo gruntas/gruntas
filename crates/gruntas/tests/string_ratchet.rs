@@ -1,14 +1,11 @@
-//! The string ratchet (CLI language D13, R-CLI-13): how many non-test
-//! string literals in each source file of gruntas, gruntas-harness,
-//! gruntas-api, gruntas-core and gruntas-client carry an em dash or a
-//! backtick, which human output never says. The counts are checked in
-//! (tests/fixtures/ratchet/counts.txt) and may only fall: a file whose
-//! count rises fails, and one whose count fell fails until its line is
-//! lowered, so the fall is kept. The strings lists take them to zero.
+//! The string ratchet (CLI language D13, R-CLI-13), held at zero: no
+//! non-test string literal in a source file of gruntas, gruntas-harness,
+//! gruntas-api, gruntas-core or gruntas-client carries an em dash or a
+//! backtick, which human output never says.
 //!
 //! tests/fixtures/ratchet/allow.txt names what is not human output, a
 //! file whole (MCP tool descriptions, markdown output, JSON-only strings),
-//! with the reason after a `#`. `GRUNTAS_BLESS=1` rewrites the counts.
+//! with the reason after a `#`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -193,7 +190,7 @@ fn carries(lit: &str) -> bool {
     lit.contains('—') || lit.contains('`')
 }
 
-/// `path` relative to crates/, counted.
+/// The files that carry one, relative to crates/, with how many.
 fn counts() -> BTreeMap<String, usize> {
     let allowed = allowed();
     let mut files = Vec::new();
@@ -223,54 +220,21 @@ fn allowed() -> Vec<String> {
         .collect()
 }
 
-fn recorded() -> BTreeMap<String, usize> {
-    std::fs::read_to_string(fixture("counts.txt"))
-        .unwrap_or_default()
-        .lines()
-        .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
-        .map(|l| {
-            let (n, f) = l.trim().split_once(' ').unwrap_or_else(|| panic!("a counts line is `<n> <file>`: {l}"));
-            (f.trim().to_string(), n.parse().unwrap())
-        })
-        .collect()
-}
-
-/// What the counts `now` break against the counts `was`: a rise, and a
-/// fall not yet written down.
-fn breaches(was: &BTreeMap<String, usize>, now: &BTreeMap<String, usize>) -> Vec<String> {
-    let mut failed = Vec::new();
-    for (f, n) in now {
-        let before = was.get(f).copied().unwrap_or(0);
-        if *n > before {
-            failed.push(format!("{f}: {n} strings with an em dash or a backtick, up from {before}: say it without them"));
-        }
-    }
-    for (f, before) in was {
-        let n = now.get(f).copied().unwrap_or(0);
-        if n < *before {
-            failed.push(format!("{f}: down to {n} from {before}: lower its line in tests/fixtures/ratchet/counts.txt (GRUNTAS_BLESS=1)"));
-        }
-    }
-    failed
-}
-
-/// R-CLI-13: no file's count rises, and a fall is written down.
+/// R-CLI-13: not one string with an em dash or a backtick, outside the
+/// allowlist.
 #[test]
-fn r_cli_13_the_string_ratchet_only_falls() {
-    let now = counts();
-    let was = recorded();
-    // Blessing writes the falls down, never a rise.
-    if std::env::var_os("GRUNTAS_BLESS").is_some() {
-        let kept: BTreeMap<String, usize> = now.iter().map(|(f, n)| (f.clone(), (*n).min(was.get(f).copied().unwrap_or(0)))).filter(|(_, n)| *n > 0).collect();
-        let total: usize = kept.values().sum();
-        let mut text = format!("# Non-test string literals with an em dash or a backtick, per file: {total} in all.\n# Only ever lowered; see tests/string_ratchet.rs.\n");
-        for (f, n) in &kept {
-            text.push_str(&format!("{n} {f}\n"));
-        }
-        std::fs::write(fixture("counts.txt"), text).unwrap();
-    }
-    let failed = breaches(&recorded(), &now);
+fn r_cli_13_the_string_ratchet_is_at_zero() {
+    let failed: Vec<String> = counts().iter().map(|(f, n)| format!("{f}: {n} strings with an em dash or a backtick: say it without them")).collect();
     assert!(failed.is_empty(), "the string ratchet:\n{}", failed.join("\n"));
+}
+
+/// Every allowlist entry says why, after a `#`.
+#[test]
+fn r_cli_13_every_allowed_path_says_why() {
+    let text = std::fs::read_to_string(fixture("allow.txt")).unwrap();
+    for l in text.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#')) {
+        assert!(l.split_once('#').is_some_and(|(_, why)| !why.trim().is_empty()), "{l} is allowlisted without a reason after a #");
+    }
 }
 
 /// Every allowlisted path is there: a renamed file is not allowed by name.
@@ -297,17 +261,4 @@ fn r_cli_13_the_scanner_reads_literals_outside_tests_and_comments() {
     let lits = literals(src);
     let said: Vec<&String> = lits.iter().filter(|l| carries(l)).collect();
     assert_eq!(said, ["one — two", "raw `x`", "esc \\\" `q`", "after — tests"]);
-}
-
-/// A rise fails, a new file with one fails, and a fall must be written down.
-#[test]
-fn r_cli_13_a_rise_fails() {
-    let was: BTreeMap<String, usize> = [("a.rs".to_string(), 2), ("c.rs".to_string(), 4)].into();
-    let now: BTreeMap<String, usize> = [("a.rs".to_string(), 3), ("b.rs".to_string(), 1), ("c.rs".to_string(), 4)].into();
-    let failed = breaches(&was, &now);
-    assert_eq!(failed.len(), 2, "{failed:?}");
-    assert!(failed[0].starts_with("a.rs: 3") && failed[1].starts_with("b.rs: 1"));
-    assert!(breaches(&was, &was).is_empty());
-    let fell: BTreeMap<String, usize> = [("a.rs".to_string(), 1), ("c.rs".to_string(), 4)].into();
-    assert_eq!(breaches(&was, &fell), ["a.rs: down to 1 from 2: lower its line in tests/fixtures/ratchet/counts.txt (GRUNTAS_BLESS=1)"]);
 }
