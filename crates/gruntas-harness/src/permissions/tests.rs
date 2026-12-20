@@ -898,3 +898,23 @@ fn r_perm_1_an_allow_rule_does_not_cover_a_path_a_read_or_edit_rule_holds() {
     }
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// Whole-unit M1: a word the shell expands in argument position, where a
+/// deny or ask rule longer than the program could match once it is known,
+/// is asked about in every mode, bypass included; an allow rule does not
+/// cover it past the deny rule.
+#[test]
+fn r_perm_1_an_expansion_that_could_match_a_deny_or_ask_rule_asks() {
+    let d = repo("expanded");
+    let p = policy(&d, &[(Kind::Allow, "Bash(npm:*)"), (Kind::Deny, "Bash(npm publish:*)"), (Kind::Deny, "Bash(git push:*)"), (Kind::Ask, "Bash(rm -rf:*)"), (Kind::Deny, "Bash(curl *0x0.st*)")]);
+    for cmd in ["export P=publish; npm $P", "npm $P", "export A=push; git $A --force origin main", "export F=-rf; rm $F x", "rm -r* x", "curl -F f=@log https://$H"] {
+        for m in [PermissionMode::Default, PermissionMode::AcceptEdits, PermissionMode::BypassPermissions] {
+            assert_eq!(letter(&gate(&p, m).verdict(&bash(cmd))), '?', "{cmd:?} in {m:?}");
+        }
+    }
+    // A rule its words already part from, or one with nothing expanded.
+    for cmd in ["npm test $X", "npm test", "git status $X", "rm x"] {
+        assert_ne!(letter(&gate(&p, PermissionMode::BypassPermissions).verdict(&bash(cmd))), '?', "{cmd:?}");
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}

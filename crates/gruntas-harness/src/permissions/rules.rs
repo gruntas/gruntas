@@ -1379,16 +1379,59 @@ fn deny_forms(words: &[(String, bool)], out: &mut Vec<Vec<String>>, depth: usize
     unknown
 }
 
+/// A word the shell may expand into other text, or into more words or
+/// none: it holds `$` or a glob character, or starts with `~`.
+fn expands(w: &str) -> bool {
+    w.contains(['$', '*', '?', '[']) || w.starts_with('~')
+}
+
+/// Whether a deny or ask rule's specifier could match a form of `cmd`, a
+/// line read exactly, once a word the shell expands is known (`export
+/// P=publish; npm $P` against `Bash(npm publish:*)`): the rule's words
+/// agree with a form's up to a word that expands, or the rule is a
+/// wildcard on the form's program and any word expands.
+pub fn could_match_expanded(spec: Option<&str>, cmd: &str) -> bool {
+    let Some(spec) = spec else { return false };
+    split(cmd).commands.iter().flat_map(forms).any(|f| spec_could_match(spec.trim(), &f))
+}
+
+fn spec_could_match(spec: &str, words: &[String]) -> bool {
+    if !words.iter().any(|w| expands(w)) {
+        return false;
+    }
+    let prefix = spec.strip_suffix(":*");
+    let body = prefix.unwrap_or(spec);
+    if body.contains('*') {
+        let first = body.split_whitespace().next().unwrap_or_default();
+        return first.contains('*') || words.first().is_some_and(|p| *p == first || expands(p));
+    }
+    let want = rule_words(body);
+    for (i, w) in want.iter().enumerate() {
+        match words.get(i) {
+            None => return false,
+            Some(f) if expands(f) => return true,
+            Some(f) if f != w => return false,
+            _ => {}
+        }
+    }
+    // An exact rule also matches once the words past it expand to nothing.
+    prefix.is_none() && words.len() > want.len() && words[want.len()..].iter().all(|w| expands(w))
+}
+
+/// A rule's command, read by the grammar, or else word by word.
+fn rule_words(s: &str) -> Vec<String> {
+    match grammar(s) {
+        (units, true) => units.into_iter().next().map(|c| c.words).unwrap_or_default(),
+        _ => s.split_whitespace().map(String::from).collect(),
+    }
+}
+
 /// One simple command's words against a Bash rule's specifier.
 fn spec_matches(spec: Option<&str>, words: &[String]) -> bool {
     let Some(spec) = spec else { return true };
     let spec = spec.trim();
     let subject = words.join(" ");
-    // A rule's command, read by the grammar, or else word by word.
-    let read = |s: &str| match grammar(s) {
-        (units, true) => units.into_iter().next().map(|c| c.words).unwrap_or_default(),
-        _ => s.split_whitespace().map(String::from).collect(),
-    };
+    let read = rule_words;
     if let Some(prefix) = spec.strip_suffix(":*") {
         let want = read(prefix);
         return !want.is_empty() && words.len() >= want.len() && words[..want.len()] == want[..];

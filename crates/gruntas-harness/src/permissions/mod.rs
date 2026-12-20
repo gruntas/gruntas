@@ -528,8 +528,15 @@ impl Gate {
             if p.loaded.rules.iter().any(|(k, r)| matches!(k, Kind::Deny | Kind::Ask) && r.tool == "Bash") {
                 return Verdict::Ask { reason: "gruntas cannot read exactly which programs it runs (a comment, a substitution, a name the shell computes or a line it builds), so a deny or ask rule could not hold it".into(), remember: Vec::new() };
             }
+        }
+        if let Access::Bash(cmd) = &call.access {
             if crate::tooling_guard::unread(cmd, true) {
                 return Verdict::Ask { reason: crate::tooling_guard::UNREAD.into(), remember: Vec::new() };
+            }
+            // A word the shell expands may make a deny or ask rule match
+            // once it is known: asked, bypass included.
+            if let Some((_, r)) = p.loaded.rules.iter().find(|(k, r)| matches!(k, Kind::Deny | Kind::Ask) && r.tool == "Bash" && rules::could_match_expanded(r.spec.as_deref(), cmd)) {
+                return Verdict::Ask { reason: format!("a word the shell expands could make it match the rule {} in {}, so gruntas cannot tell whether it holds", r.text, r.source), remember: Vec::new() };
             }
         }
         if bypass {
