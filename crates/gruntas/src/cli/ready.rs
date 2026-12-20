@@ -189,7 +189,7 @@ pub(super) fn cant_fetch(name: &str, origins: &[String]) -> Option<String> {
 }
 
 /// `host` as the person types it at a shell, quoted when it must be.
-fn shown_host(host: &str) -> String {
+pub(super) fn shown_host(host: &str) -> String {
     if host.chars().all(|c| c.is_ascii_alphanumeric() || "@._-:%/".contains(c)) { host.to_string() } else { super::way_a::quote(host) }
 }
 

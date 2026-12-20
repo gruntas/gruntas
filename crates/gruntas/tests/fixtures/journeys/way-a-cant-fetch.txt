@@ -5,4 +5,4 @@
 ! Couldn't copy accounts from first: <name> didn't answer within a
   minute. Is it online? gruntas machines lists it.
   The machine is added. To try again:
-    gruntas providers copy --from <name>
+    ssh <name> .local/bin/gruntas providers copy --from <name>

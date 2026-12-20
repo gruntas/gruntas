@@ -698,7 +698,7 @@ pub(super) fn add(ctx: &mut Ctx, typed: &str) -> Result<(), Error> {
     for line in super::ready::lines(done.ready.as_ref().unwrap_or(&checking), &name, Some(&again)) {
         say(ctx, &line);
     }
-    copy_over(ctx, &ssh, &bin, &name);
+    copy_over(ctx, &ssh, &bin, &name, &again, done.ready.as_ref().is_some_and(|r| r.on_path));
     if human {
         return Ok(());
     }
@@ -724,9 +724,11 @@ pub(super) fn add(ctx: &mut Ctx, typed: &str) -> Result<(), Error> {
 /// to it (`to`), asked here, where the person is; on a yes, or with no
 /// terminal, B runs `gruntas providers copy --from <this machine>` over the
 /// same connection. The enrolment's lines are all said before it, as they
-/// were. B's summary is said as B says it, on stdout (stderr with
-/// `--json`); a copy that fails leaves B added and says how to try again.
-fn copy_over(ctx: &mut Ctx, ssh: &Ssh, bin: &str, to: &str) {
+/// were. B's summary is said on stdout (stderr with `--json`), each line
+/// under B's name, as "here" in it is B; a copy that fails leaves B added
+/// and says how to try again on B over ssh, at `host`, the address the
+/// person gave, with gruntas on its PATH when `on_path`.
+fn copy_over(ctx: &mut Ctx, ssh: &Ssh, bin: &str, to: &str, host: &str, on_path: bool) {
     let me = match super::synced::keys(ctx) {
         Ok(k) => k.chain.devices().iter().find(|d| d.id() == k.device).map(|d| (k.device, d.name.clone())),
         Err(_) => None,
@@ -743,21 +745,30 @@ fn copy_over(ctx: &mut Ctx, ssh: &Ssh, bin: &str, to: &str) {
         Ok(out) if out.status.success() => {
             let said = String::from_utf8_lossy(&out.stdout);
             for line in said.lines().filter(|l| !l.trim().is_empty()) {
-                let line = super::sync::printable(line);
-                let _ = if ctx.format == Format::Human { writeln!(ctx.io.stdout, "{line}") } else { writeln!(ctx.io.stderr, "{line}") };
+                super::copy_on_add::say_line(ctx, &format!("{to}: {}", super::sync::printable(line)));
             }
             return;
         }
-        // B's own line for it: its error's first line, else its last.
         Ok(out) => {
             let said = String::from_utf8_lossy(&out.stderr);
-            let mut lines = said.lines().map(str::trim).filter(|l| !l.is_empty());
-            let error = said.lines().find_map(|l| l.trim().strip_prefix("✗ "));
-            error.map(str::to_string).or_else(|| lines.next_back().map(str::to_string)).unwrap_or_else(|| format!("{} ended without saying why", super::sync::printable(to)))
+            let last = said.lines().map(str::trim).rfind(|l| !l.is_empty()).map(super::sync::printable);
+            match said.lines().find_map(|l| l.trim().strip_prefix("✗ ")) {
+                // A holder with nothing to share is no failure.
+                Some(e) if e.trim_end().ends_with(" has no logins to share.") => {
+                    return super::copy_on_add::say_line(ctx, &super::copy_on_add::nothing_to_share(&name));
+                }
+                // B's own line for why.
+                Some(e) => e.to_string(),
+                // ssh's own failure: its last line.
+                None if out.status.code() == Some(255) => format!("ssh to {} failed ({})", super::ready::shown_host(host), last.unwrap_or_default()),
+                // A gruntas with no `providers copy` says no error of its own.
+                None => format!("{to} needs updating before it can copy accounts"),
+            }
         }
         Err(e) => format!("ssh could not be run here: {e}"),
     };
-    super::copy_on_add::say_failed(ctx, &name, &why);
+    let remote = format!("ssh {} {}gruntas", super::ready::shown_host(host), if on_path { "" } else { ".local/bin/" });
+    super::copy_on_add::say_failed(ctx, &name, &why, Some(&remote));
 }
 
 /// Whether this machine holds lock mode (D9), as it kept it: a kept file
