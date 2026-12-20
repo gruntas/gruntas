@@ -17,8 +17,23 @@ use std::path::{Component, Path, PathBuf};
 
 /// `ask`, judged by `gate`. An `Ask` is the engine's to put to the
 /// person; the gate runs only on an allow.
+///
+/// A bash call meets the tooling and paste guards first, as Claude Code's
+/// does in its `PreToolUse` (`claude::shell_guard`): what they refuse is
+/// denied, and a line they cannot read is asked about, whatever the allow
+/// rules say. pi's extension has an older hook for `gruntas run pi`, but it
+/// lets a call run when `gruntas` is slow or missing, so the gate does not
+/// rest on it.
 pub fn judge(gate: &Gate, ask: &CallAsk) -> Verdict {
     let p = gate.policy();
+    if ask.tool == "bash"
+        && let Some(command) = ask.input.get("command").and_then(Value::as_str)
+        && let Some(answer) = crate::paste_guard::bash_answer(command, &p.cwd, true, true)
+    {
+        let out = &answer["hookSpecificOutput"];
+        let reason = out["permissionDecisionReason"].as_str().unwrap_or("gruntas refused this command").to_string();
+        return if out["permissionDecision"] == "ask" { Verdict::Ask { reason, remember: Vec::new() } } else { Verdict::Deny(reason) };
+    }
     let call = call_of(&ask.tool, &ask.input, &p.cwd, p.home.as_deref());
     // pi's searches read a whole directory, and nothing but this gate holds
     // them to a Read rule (Claude Code applies its own inside its Grep):
