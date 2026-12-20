@@ -84,7 +84,9 @@ fn r_dir_5_the_safe_profile_runs_the_worktrees_git_tests_and_builds_and_asks_the
         ("git commit -F msg.txt", 'Y'),
         ("git commit -F - <<'EOF'\nFix the login test\nEOF", 'Y'),
         ("git switch -c topic", 'Y'),
-        ("git checkout src/a.rs", 'Y'),
+        // Round F7: without `--` the word may be a branch.
+        ("git checkout src/a.rs", '?'),
+        ("git checkout -- src/a.rs", 'Y'),
         ("git restore src/a.rs", 'Y'),
         ("git stash push", 'Y'),
         ("git fetch origin", 'Y'),
@@ -213,12 +215,14 @@ fn r_dir_5_the_safe_profile_runs_the_worktrees_git_tests_and_builds_and_asks_the
         // The second security check's cases. C1's chains: each step runs
         // unasked, and what they carry into `.claude` is not believed
         // (`r_dir_5_settings_git_carries_into_the_fences_are_not_believed`).
-        ("git switch --orphan t", 'Y'),
+        // Round F7: a checkout of another commit, or of `.`, is not run
+        // while the repository's settings are there.
+        ("git switch --orphan t", '?'),
         ("git add x && git commit -m Q", 'Y'),
         ("git checkout -b m", 'Y'),
         ("git commit -am M", 'Y'),
-        ("git checkout t", 'Y'),
-        ("git checkout main -- .", 'Y'),
+        ("git checkout t", '?'),
+        ("git checkout main -- .", '?'),
         ("git rm x/settings.json", 'Y'),
         ("git commit -m K", 'Y'),
         ("git cherry-pick t", 'Y'),
@@ -1337,4 +1341,73 @@ fn r_dir_5_a_cd_the_shell_reads_as_an_option_is_not_followed() {
         assert_eq!(bash(&g, cmd), '?', "{cmd:?}");
     }
     assert_eq!(bash(&g, "cd pkg && npm test"), 'Y', "an ordinary directory still is");
+}
+
+/// Round F7: the profile's git cannot take the repository's settings away
+/// or put others in their place without naming them, and a settings file
+/// that is gone or lost a rule still holds the deny and ask rules it held at
+/// the start.
+#[test]
+fn r_dir_5_the_profiles_git_never_replaces_the_repositorys_settings() {
+    let d = worktree("settings-held");
+    let g = gate(start(loaded(&d), Profile::Safe, Some(BRANCH)), PermissionMode::Default);
+    let own = |s: &str| s.replace("<own>", BRANCH);
+    for (cmd, want) in [
+        ("git checkout main", '?'),
+        ("git checkout HEAD~3", '?'),
+        ("git checkout --orphan fresh", '?'),
+        ("git checkout -b fresh main", '?'),
+        ("git checkout -- .", '?'),
+        ("git checkout HEAD~3 -- .", '?'),
+        ("git switch main", '?'),
+        ("git switch --orphan fresh", '?'),
+        ("git switch -c fresh main", '?'),
+        ("git reset --hard HEAD~1", '?'),
+        ("git reset --merge HEAD~1", '?'),
+        ("git reset --keep HEAD~1", '?'),
+        ("git restore .", '?'),
+        ("git restore --source HEAD~3 .", '?'),
+        ("git restore --source=HEAD~3 -- .", '?'),
+        ("git stash apply", '?'),
+        ("git -C src checkout HEAD~3 -- ..", '?'),
+        // What a session does all day still runs.
+        ("git checkout -b fresh", 'Y'),
+        ("git switch -c fresh", 'Y'),
+        ("git checkout -- src/a.rs", 'Y'),
+        ("git checkout HEAD~3 -- src/a.rs", 'Y'),
+        ("git restore src/a.rs", 'Y'),
+        ("git reset --soft HEAD~1", 'Y'),
+        ("git reset HEAD~1", 'Y'),
+        ("git stash list", 'Y'),
+        ("git stash", 'Y'),
+        ("git stash push", 'Y'),
+        ("git restore --source HEAD~3 src", 'Y'),
+        ("git rm src/a.rs", 'Y'),
+        ("git mv src/a.rs src/b.rs", 'Y'),
+        ("git add src/a.rs", 'Y'),
+        ("git commit -m x", 'Y'),
+        ("git push origin <own>", 'Y'),
+    ] {
+        assert_eq!(bash(&g, &own(cmd)), want, "{cmd}");
+    }
+    // With no settings file there, nothing is held back.
+    let bare = worktree("settings-none");
+    std::fs::remove_file(bare.join(".claude/settings.json")).unwrap();
+    let g = gate(start(loaded(&bare), Profile::Safe, Some(BRANCH)), PermissionMode::Default);
+    assert_eq!(bash(&g, "git checkout main"), 'Y');
+    assert_eq!(bash(&g, "git stash apply"), 'Y');
+
+    // A settings file deleted (or stripped) mid-session keeps its deny and
+    // ask rules.
+    std::fs::write(d.join(".claude/settings.json"), r#"{"permissions":{"deny":["Bash(npm run deploy:*)","Read(config/secrets.yml)"],"ask":["Bash(git log:*)"]}}"#).unwrap();
+    let pin = loaded(&d).pin();
+    std::fs::remove_file(d.join(".claude/settings.json")).unwrap();
+    let g = gate(loaded(&d).started(Profile::Safe, Some(BRANCH), &pin), PermissionMode::Default);
+    assert_eq!(bash(&g, "npm run deploy"), 'N');
+    assert_eq!(bash(&g, "git log --oneline -3"), '?');
+    assert_eq!(read(&g, d.join("config/secrets.yml")), 'N');
+    std::fs::write(d.join(".claude/settings.json"), r#"{"permissions":{"allow":["Bash(npm run deploy:*)"]}}"#).unwrap();
+    let g = gate(loaded(&d).started(Profile::SafeAllow, Some(BRANCH), &pin), PermissionMode::Default);
+    assert_eq!(bash(&g, "npm run deploy"), 'N');
+    assert_eq!(bash(&g, "git log --oneline -3"), '?');
 }
