@@ -308,13 +308,8 @@ fn bash_allows(p: &Policy, units: &[Simple], branch: Option<&str>) -> bool {
     // prod.yml`) is not covered either (`reaches_unspelled`); a test or
     // build command runs the project's own code, which reaches what it
     // will whatever the line spells, so it is judged by the words alone.
-    //
-    // Where no file git tracks or ever tracked is held (`history_clear`),
-    // git reads nothing a rule holds unless it is told to take in what it
-    // does not track, so it runs as D4 says (`relaxed`).
     let any_rule = path_rules(p);
-    let relaxed = any_rule && relaxed_git(p, units);
-    let names_ruled = |c: &Simple, dir: &Path| spells_held(p, c, dir) || (any_rule && !manifest_command(c, dir) && !filter(c) && reaches_unspelled(c, dir, relaxed.then_some(p)));
+    let names_ruled = |c: &Simple, dir: &Path| spells_held(p, c, dir) || (any_rule && !manifest_command(c, dir) && !filter(c) && reaches_unspelled(c, dir));
     // Where the next command may run; and where it runs when every joint
     // since the last `cd` was `&&`.
     let mut dirs = vec![p.cwd.clone()];
@@ -415,8 +410,7 @@ pub(crate) fn names_held(p: &Policy, cmd: &str) -> bool {
     // anything: held wherever such a rule exists (Claude Code's hook asks).
     let units = rules::writing_units(cmd, &p.cwd).filter(|_| !rules::split(cmd).opaque);
     let Some(units) = units else { return path_rules(p) };
-    let relaxed = path_rules(p) && relaxed_git(p, &units);
-    if path_rules(p) && units.iter().any(|c| c.words.first().is_some_and(|w| matches!(rules::basename(w), "cd" | "pushd" | "popd")) || reaches_unspelled(c, &p.cwd, relaxed.then_some(p))) {
+    if path_rules(p) && units.iter().any(|c| c.words.first().is_some_and(|w| matches!(rules::basename(w), "cd" | "pushd" | "popd")) || reaches_unspelled(c, &p.cwd)) {
         return true;
     }
     units.iter().any(|c| spells_held(p, c, &p.cwd))
@@ -452,10 +446,8 @@ fn spells_held(p: &Policy, c: &Simple, dir: &Path) -> bool {
 /// covered by neither the profile nor an allow rule: the rule could hold
 /// what it reaches. A word the shell expands, or one that is not a plain
 /// file (`plain_file`: `.`, `src/`, a directory, a link), reaches past what
-/// it spells for any program; git reaches past its words in the ways
-/// `git_reaches` lists, or `relaxed` (`relaxed_git`) only those
-/// `relaxed_git_reaches` lists.
-fn reaches_unspelled(c: &Simple, dir: &Path, relaxed: Option<&Policy>) -> bool {
+/// it spells for any program; git reaches past its words in the ways `git_reaches` lists.
+fn reaches_unspelled(c: &Simple, dir: &Path) -> bool {
     let Some(start) = c.words.iter().position(|w| !(w.contains('=') && !w.starts_with('='))) else { return false };
     if c.dynamic.iter().any(|d| *d) || c.reads.iter().chain(&c.writes_to).any(|(_, d)| *d) {
         return true;
@@ -463,7 +455,6 @@ fn reaches_unspelled(c: &Simple, dir: &Path, relaxed: Option<&Policy>) -> bool {
     let args = &c.words[start + 1..];
     match rules::basename(&c.words[start]) {
         "cd" | "pushd" | "popd" => false,
-        "git" if let Some(p) = relaxed => relaxed_git_reaches(p, args, dir),
         "git" => git_reaches(args, dir),
         _ => args.iter().any(|w| !w.starts_with('-') && !plain_file(w, dir)),
     }
@@ -481,116 +472,6 @@ fn plain_file(t: &str, dir: &Path) -> bool {
         Ok(m) => m.file_type().is_file(),
         Err(_) => true,
     }
-}
-
-/// Whether git on line `units` may be judged `relaxed`: no file git tracks
-/// now, or any commit, ref or reflog of the worktree's repository ever
-/// held, is one a Read or Edit deny or ask rule holds (`history_clear`), and
-/// no `fetch` or `pull` on the line comes before another git, which would
-/// then read what the remote brought in, not yet looked at.
-fn relaxed_git(p: &Policy, units: &[Simple]) -> bool {
-    let git = |c: &Simple| c.words.first().is_some_and(|w| rules::basename(w) == "git");
-    let fetches = |c: &Simple| git(c) && rules::git_subcommand(&c.words[1..]).is_some_and(|(sub, _)| matches!(sub, "fetch" | "pull"));
-    let fetched_then_git = units.iter().position(fetches).is_some_and(|i| units[i + 1..].iter().any(git));
-    !fetched_then_git && history_clear(p)
-}
-
-/// Whether git with `args`, run from `dir`, may reach a file its words do
-/// not spell, where no file git tracks or has tracked is held
-/// (`relaxed_git`): git then shows only what a rule does not hold, unless
-/// it is told to take in or read what it does not track. So it reaches
-/// unspelled files when:
-///
-/// - a global option moves it (`-C`, a submodule's own history), or one
-///   is not known;
-/// - `pull`, which merges what the remote brought into the worktree
-///   (over an ignored file too);
-/// - `add` forced (`-f`, taking in ignored files), or given anything but
-///   existing plain files (`.`, a directory, `-A`, a pathspec) while an
-///   untracked file a rule holds is there to be taken in;
-/// - `grep` over untracked or ignored files (`--untracked`,
-///   `--no-exclude-standard`, `--no-index`);
-/// - `stash` of untracked or ignored files (`-u`, `-a`).
-fn relaxed_git_reaches(p: &Policy, args: &[String], dir: &Path) -> bool {
-    let Some((moved, i)) = rules::git_globals(args) else { return true };
-    if !moved.as_os_str().is_empty() {
-        return true;
-    }
-    let Some((sub, rest)) = args[i..].split_first() else { return false };
-    let short = |letter: char| rest.iter().take_while(|a| *a != "--").any(|a| a.starts_with('-') && !a.starts_with("--") && a.contains(letter));
-    let long = |names: &[&str]| rest.iter().take_while(|a| *a != "--").any(|a| names.iter().any(|n| a == n || a.starts_with(&format!("{n}="))));
-    match sub.as_str() {
-        "pull" => true,
-        "add" => {
-            if short('f') || long(&["--force"]) {
-                return true;
-            }
-            let broad = short('A') || short('u') || long(&["--all", "--update", "--no-ignore-removal", "--ignore-removal", "--pathspec-from-file"]) || rest.iter().filter(|a| !a.starts_with('-')).any(|a| !plain_file(a, dir) || !dir.join(a).exists());
-            broad && untracked_held(p, dir)
-        }
-        "grep" => long(&["--untracked", "--no-exclude-standard", "--no-index"]),
-        "stash" => short('u') || short('a') || long(&["--include-untracked", "--all"]),
-        _ => false,
-    }
-}
-
-/// Whether no file a Read or Edit deny or ask rule holds is one git knows
-/// in the worktree's repository: tracked now (`ls-files`), or named by any
-/// commit reachable from a ref or a reflog (`log --all --reflog`, merges
-/// and roots included, renames as both names). Then no git read of the
-/// index or the history shows a held file. Remembered per repository,
-/// while its refs, `HEAD`, index and the rules are what they were. False
-/// whenever git cannot say: not a repository, or git failing.
-fn history_clear(p: &Policy) -> bool {
-    use std::sync::{Mutex, OnceLock};
-    static SEEN: OnceLock<Mutex<std::collections::HashMap<PathBuf, (String, bool)>>> = OnceLock::new();
-    let Some(out) = git_out(&p.cwd, &["rev-parse", "--show-toplevel", "--git-path", "index"]) else { return false };
-    let mut lines = out.lines();
-    let (Some(top), Some(index)) = (lines.next(), lines.next()) else { return false };
-    let top = PathBuf::from(top);
-    let Some(refs) = git_out(&p.cwd, &["for-each-ref", "--format=%(objectname) %(refname)"]) else { return false };
-    let head = git_out(&p.cwd, &["rev-parse", "--verify", "-q", "HEAD"]).unwrap_or_default();
-    let index = std::fs::metadata(p.cwd.join(index)).ok().map(|m| format!("{} {:?}", m.len(), m.modified().ok())).unwrap_or_default();
-    let ruled: Vec<String> = p.loaded.rules.iter().filter(|(k, r)| matches!(k, Kind::Deny | Kind::Ask) && r.spec.is_some() && matches!(r.tool.as_str(), "Read" | "Write" | "Edit" | "MultiEdit" | "NotebookEdit" | "NotebookRead" | "Grep" | "Glob" | "LS")).map(|(_, r)| format!("{} {} {}", r.text, r.root.display(), r.source)).collect();
-    let key = format!("{refs}\0{head}\0{index}\0{}\0{}", ruled.join("\0"), p.cwd.display());
-    let seen = SEEN.get_or_init(Default::default);
-    if let Some((k, clear)) = seen.lock().unwrap_or_else(|e| e.into_inner()).get(&top)
-        && *k == key
-    {
-        return *clear;
-    }
-    let tracked = git_out(&p.cwd, &["ls-files", "-z", "--full-name"]);
-    let history = git_out(&p.cwd, &["log", "--all", "--reflog", "--root", "-m", "--no-renames", "--format=", "--name-only", "-z"]);
-    let clear = match (tracked, history) {
-        (Some(t), Some(h)) => !t.split('\0').chain(h.split(['\0', '\n'])).filter(|f| !f.is_empty()).any(|f| held_file(p, &top, f)),
-        _ => false,
-    };
-    seen.lock().unwrap_or_else(|e| e.into_inner()).insert(top, (key, clear));
-    clear
-}
-
-/// Whether an untracked file git would take in (`ls-files --others
-/// --exclude-standard`, run from `dir`) is one a rule holds; true when git
-/// cannot say.
-fn untracked_held(p: &Policy, dir: &Path) -> bool {
-    let Some(top) = git_out(dir, &["rev-parse", "--show-toplevel"]) else { return true };
-    let top = PathBuf::from(top.trim_end());
-    let Some(files) = git_out(dir, &["ls-files", "-z", "--others", "--exclude-standard", "--full-name"]) else { return true };
-    files.split('\0').filter(|f| !f.is_empty()).any(|f| held_file(p, &top, f))
-}
-
-/// Whether `f`, a path from the repository's top `top`, is one a Read or
-/// Edit deny or ask rule holds.
-fn held_file(p: &Policy, top: &Path, f: &str) -> bool {
-    path_ruled(p, "Read", top, f) || path_ruled(p, "Write", top, f)
-}
-
-/// What git run in `dir` with `args` prints, when it succeeds: a query
-/// (`gruntas_api::git::query`: no hooks, no file system monitor, no
-/// optional locks), never asking for anything.
-fn git_out(dir: &Path, args: &[&str]) -> Option<String> {
-    let out = gruntas_api::git::query(dir).ok()?.arg("--no-pager").args(args).env("GIT_TERMINAL_PROMPT", "0").stderr(std::process::Stdio::null()).output().ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// Whether git with `args` (its words after `git`), run from `dir`, may
