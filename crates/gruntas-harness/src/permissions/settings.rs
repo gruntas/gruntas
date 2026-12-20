@@ -81,6 +81,8 @@ pub struct Config {
     /// Where this machine's started sessions are held (Direction D4, D13;
     /// `start_engine::HeldAt`), so each turn in one's worktree is held to
     /// its profile. None: only a store open in this process is read.
+    /// Unix only, as `sync` is.
+    #[cfg(unix)]
     pub held: Option<crate::sync::start_engine::HeldAt>,
 }
 

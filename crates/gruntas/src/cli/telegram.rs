@@ -89,7 +89,9 @@ pub(super) fn telegram(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let _ = writeln!(ctx.io.stderr, "{CONSENT}");
     if !super::input::person_yes(ctx, "consent", CONSENT_QUESTION)? {
         let _ = writeln!(ctx.io.stderr, "Nothing was paired.");
-        // A no is the phone offer declined (the Direction spec, D17).
+        // A no is the phone offer declined (the Direction spec, D17). No
+        // daemon offers it where there is no unix socket.
+        #[cfg(unix)]
         if let Ok(dir) = gruntas_harness::daemon::dir(ctx.io.env) {
             let _ = gruntas_harness::sync::questions::decline_offer(&dir);
         }

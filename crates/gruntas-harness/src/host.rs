@@ -909,7 +909,11 @@ impl Shared {
     /// U07's, configured so.
     fn backend_for(&self, session_id: &str, instance: &Resolved, generation: u64, pi: Option<PiCfg>) -> Result<Arc<dyn Engine>, EngineError> {
         let mut backends = self.backends.lock().unwrap_or_else(|e| e.into_inner());
+        #[cfg(unix)]
         let pi_profile = pi.as_ref().map(|c| c.setup.profile);
+        // No pi where pi does not run (`PiCfg` is `()`): no profile.
+        #[cfg(not(unix))]
+        let pi_profile = pi.and(None);
         if let Some(b) = backends.get(session_id)
             && b.instance == instance.name
             && b.generation == generation
