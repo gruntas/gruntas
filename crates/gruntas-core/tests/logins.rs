@@ -217,7 +217,7 @@ fn lc02_a_signed_body_that_is_not_the_layout_is_refused() {
         ("kind 0", body_of(1, &login_entry(b"claude", 0, 3, b"abc"))),
         ("kind 3", body_of(1, &login_entry(b"claude", 3, 3, b"abc"))),
         ("reason 0", body_of(1, &named_entry(b"codex", 0))),
-        ("reason 4", body_of(1, &named_entry(b"codex", 4))),
+        ("reason 5", body_of(1, &named_entry(b"codex", 5))),
         ("a login of no bytes", body_of(1, &login_entry(b"claude", 1, 0, b""))),
         ("a login said to be longer than the body", body_of(1, &login_entry(b"claude", 1, 4, b"abc"))),
         ("a login said to be 4 GiB", body_of(1, &login_entry(b"claude", 1, 0xFFFF_FFFF, b"abc"))),
