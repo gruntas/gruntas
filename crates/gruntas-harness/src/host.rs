@@ -2720,7 +2720,9 @@ async fn carried_pi_extension() -> Result<PathBuf, EngineError> {
     if let Some(p) = CARRIED.lock().unwrap_or_else(|e| e.into_inner()).clone().filter(|p| p.is_file()) {
         return Ok(p);
     }
-    let gruntas = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("gruntas"));
+    // The daemon's own path, captured at its start: after a swap, the
+    // binary it runs, not the one now on disk (R-AUP-11).
+    let gruntas = crate::daemon::own_exe().unwrap_or_else(|_| PathBuf::from("gruntas"));
     let mut cmd = tokio::process::Command::new(&gruntas);
     cmd.args(["pi", "extension", "--json"]).stdin(std::process::Stdio::null()).kill_on_drop(true);
     let failed = |why: String| EngineError::new("pi_extension", format!("pi's gruntas extension could not be written ({why}): run gruntas pi extension"));
