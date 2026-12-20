@@ -328,22 +328,41 @@ pub fn pin_started(dir: &Path, worktree: &Path, pin: crate::permissions::profile
 /// `direction::open_here`): any turn run there, by the start path or by a
 /// person attached, is that session's. None for any other directory.
 /// In a process with no store open (a host outside the daemon) the
-/// daemon's record is read from disk (`held_dir`); one that does not read
-/// is why not, never taken for none (fail closed).
-pub fn started_in(cwd: &Path) -> Result<Option<StartedHere>, String> {
+/// daemon's record is read from disk, in `at`'s directory (the host's
+/// config, `permissions::Config::held`); one that does not read is why
+/// not, never taken for none (fail closed).
+pub fn started_in(cwd: &Path, at: Option<&HeldAt>) -> Result<Option<StartedHere>, String> {
     let held = match super::direction::here() {
         Some(h) => h.list(),
-        None => match held_dir() {
-            Some(dir) => super::held_store::read(&dir)?,
+        None => match at {
+            Some(at) => super::held_store::read(&at.dir)?,
             None => Vec::new(),
         },
     };
-    Ok(started_among(&held, cwd, super::direction::here_dir().or_else(held_dir).as_deref()))
+    let dir = super::direction::here_dir().or_else(|| at.map(|a| a.dir.clone()));
+    Ok(started_among(&held, cwd, dir.as_deref()))
+}
+
+/// Where a host finds this machine's started sessions: the daemon's
+/// directory, which holds their records (`held_store::FILE`) and pins
+/// (`PINS`). A host is given it (`permissions::Config::held`); nothing in
+/// a host reads it from the process's environment, so a test's host reads
+/// its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldAt {
+    pub dir: PathBuf,
+}
+
+impl HeldAt {
+    /// The daemon's, in this process's environment (`held_dir`).
+    pub fn here() -> Option<HeldAt> {
+        Some(HeldAt { dir: held_dir()? })
+    }
 }
 
 /// The daemon's directory in this process's environment, where its held
 /// sessions are kept, without making it (`daemon::dir` makes it).
-pub fn held_dir() -> Option<PathBuf> {
+fn held_dir() -> Option<PathBuf> {
     let env = gruntas_api::home::process_env;
     let home = gruntas_api::home::resolve(&env).ok()?;
     Some(crate::slots::runtime_dir(&env).join(crate::daemon::home_key(&home)))

@@ -1468,7 +1468,7 @@ impl Shared {
         // A turn a chat holds runs under the chat's limits (D13), on pi too.
         // A record that does not read refuses the turn: it may be a started
         // session's, and would otherwise run with no profile.
-        let started_here = crate::sync::start_engine::started_in(&cwd).map_err(|e| staying(EngineError::new("held_unread", format!("{e}. This machine's started sessions are not known, so nothing runs here until it reads"))))?.map(|s| s.for_turn(begin.fenced || past.fenced));
+        let started_here = crate::sync::start_engine::started_in(&cwd, self.cfg.permissions.held.as_ref()).map_err(|e| staying(EngineError::new("held_unread", format!("{e}. This machine's started sessions are not known, so nothing runs here until it reads"))))?.map(|s| s.for_turn(begin.fenced || past.fenced));
         #[cfg(unix)]
         if let Some(s) = &started_here {
             policy = policy.started(s.profile, Some(&s.branch), &s.pin);

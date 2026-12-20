@@ -78,6 +78,10 @@ pub struct Config {
     /// run their own tools outside it, so a turn with one is refused, and
     /// every turn runs without one.
     pub sandbox: Option<crate::sandbox::Sandbox>,
+    /// Where this machine's started sessions are held (Direction D4, D13;
+    /// `start_engine::HeldAt`), so each turn in one's worktree is held to
+    /// its profile. None: only a store open in this process is read.
+    pub held: Option<crate::sync::start_engine::HeldAt>,
 }
 
 impl std::fmt::Debug for Config {

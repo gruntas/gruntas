@@ -30,6 +30,7 @@ impl Home {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("home")).unwrap();
         std::fs::create_dir_all(root.join("repo/.git")).unwrap();
+        std::fs::create_dir_all(root.join("daemon")).unwrap();
         let root = root.canonicalize().unwrap();
         let instances = InstancesConfig { instances: [("claude".to_string(), fake::claude(&root, "claude", Some(scenario)))].into_iter().collect(), ..Default::default() };
         Home { root, instances }
@@ -45,6 +46,13 @@ impl Home {
 
     fn repo(&self) -> PathBuf {
         self.root.join("repo")
+    }
+
+    /// This home's own daemon directory, where its started sessions are
+    /// held: never the process environment's (`start_engine::held_dir`),
+    /// which every test in a run, and a developer's daemon, share.
+    fn held(&self) -> gruntas_harness::sync::start_engine::HeldAt {
+        gruntas_harness::sync::start_engine::HeldAt { dir: self.root.join("daemon") }
     }
 
     fn host(&self, permissions: Config) -> Host {
@@ -185,7 +193,7 @@ fn repo_allows(h: &Home, command: &str) {
 
 /// The permissions a trusting host has, as `Home::host` completes them.
 fn trusting(h: &Home) -> Config {
-    Config { trusted: Some(Arc::new(|_: &std::path::Path| true)), home: Some(h.root.join("home")), gruntas_dir: Some(h.root.join("home/.gruntas")), ..Config::default() }
+    Config { trusted: Some(Arc::new(|_: &std::path::Path| true)), home: Some(h.root.join("home")), gruntas_dir: Some(h.root.join("home/.gruntas")), held: Some(h.held()), ..Config::default() }
 }
 
 /// The repository held as the worktree of a session this machine started
@@ -196,9 +204,7 @@ fn started_here(h: &Home, profile: gruntas_client::direction::hooks::Profile) {
     let held = gruntas_client::direction::HeldSession { worktree: h.repo().display().to_string(), branch: "gruntas/fix".into(), profile, chat_turn: false, ..fake::held_session() };
     assert!(gruntas_harness::sync::direction::install_here(Arc::new(fake::FakeHeld::with(vec![held]))));
     let pin = gruntas_harness::permissions::Policy::load(&trusting(h), &h.repo()).unwrap().pin();
-    let dir = gruntas_harness::sync::start_engine::held_dir().expect("the daemon's directory");
-    std::fs::create_dir_all(&dir).unwrap();
-    gruntas_harness::sync::start_engine::pin_started(&dir, &h.repo(), pin).unwrap();
+    gruntas_harness::sync::start_engine::pin_started(&h.held().dir, &h.repo(), pin).unwrap();
 }
 
 fn fenced(text: &str) -> Command {
@@ -238,8 +244,7 @@ fn u11_with_no_action_installed_a_started_sessions_turn_still_runs_under_its_pro
     use gruntas_client::direction::fake;
     let h = Home::new("u11-no-action", &one_bash("touch made.txt", "made.txt"));
     let made = h.repo().join("made.txt");
-    let dir = gruntas_harness::sync::start_engine::held_dir().expect("the daemon's directory");
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = h.held().dir;
     let held = gruntas_client::direction::HeldSession { worktree: h.repo().display().to_string(), profile: gruntas_client::direction::hooks::Profile::SafeAllow, ..fake::held_session() };
     let file = dir.join(gruntas_harness::sync::held_store::FILE);
     std::fs::write(&file, serde_json::to_vec(&vec![held]).unwrap()).unwrap();
@@ -259,7 +264,6 @@ fn u11_with_no_action_installed_a_started_sessions_turn_still_runs_under_its_pro
     let e = rt.block_on(host.execute(prompt("make the file", PermissionMode::BypassPermissions), tokio::sync::mpsc::channel(4096).0)).unwrap_err();
     assert_eq!(e.code, "held_unread", "{e:?}");
     rt.block_on(host.shutdown());
-    let _ = std::fs::remove_file(&file);
 }
 
 /// Review round 1 (security 5): the host holds a turn in a started
