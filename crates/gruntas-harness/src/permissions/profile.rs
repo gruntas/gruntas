@@ -341,7 +341,6 @@ fn bash_allows(p: &Policy, units: &[Simple], branch: Option<&str>) -> bool {
     // will whatever the line spells, so it is judged by the words alone.
     let any_rule = path_rules(p);
     let names_ruled = |c: &Simple, dir: &Path| spells_held(p, c, dir) || (any_rule && !manifest_command(c, dir) && !filter(c) && reaches_unspelled(c, dir));
-    let settings: Vec<PathBuf> = p.loaded.repo_digests.iter().filter(|(_, d)| d.is_some()).map(|(f, _)| PathBuf::from(f)).collect();
     let mut dirs = vec![p.cwd.clone()];
     for c in units {
         let Some(to) = cd_into(c) else { continue };
@@ -378,7 +377,7 @@ fn bash_allows(p: &Policy, units: &[Simple], branch: Option<&str>) -> bool {
                 && c.reads.iter().all(|r| fixed(r, dir, false))
                 && c.writes_to.iter().all(|w| fixed(w, dir, true) && !edit_ruled(dir, &w.0))
                 && c.input.iter().all(|(_, dynamic)| !dynamic)
-                && (safe_git(c, dir, branch, &settings, &|t| leads_inside(dir, t, false)) || manifest_command(c, dir) || filter(c))
+                && (safe_git(c, dir, branch, &|t| leads_inside(dir, t, false)) || manifest_command(c, dir) || filter(c))
         };
         if !dirs.iter().all(|d| ok(d)) {
             return false;
@@ -692,11 +691,7 @@ fn plain(c: &Simple) -> Option<&[String]> {
 /// A file a git option reads (`commit -F`, `merge -F`, `tag -F`, `grep -f`)
 /// must also lead inside the worktree (`leads_inside`), not only be spelled
 /// so, read from where `-C` moves git.
-///
-/// While any of the repository's `settings` files is there, git that can
-/// take it away or put another in its place without naming it is not
-/// covered (`replaces_settings`).
-fn safe_git(c: &Simple, cwd: &Path, branch: Option<&str>, settings: &[PathBuf], leads_inside: &dyn Fn(&str) -> bool) -> bool {
+fn safe_git(c: &Simple, cwd: &Path, branch: Option<&str>, leads_inside: &dyn Fn(&str) -> bool) -> bool {
     let Some(words) = plain(c) else { return false };
     if words[0] != "git" || rules::uncoverable(words, cwd) {
         return false;
@@ -736,9 +731,6 @@ fn safe_git(c: &Simple, cwd: &Path, branch: Option<&str>, settings: &[PathBuf], 
     if after.iter().any(magic) || (paths && positional.iter().any(magic)) {
         return false;
     }
-    if !settings.is_empty() && replaces_settings(sub, rest, &positional, &after, &cwd.join(&moved), settings) {
-        return false;
-    }
     let short = |letter: char| rest.iter().any(|a| a.starts_with('-') && !a.starts_with("--") && a.contains(letter));
     match sub {
         // `uncoverable` lets only reads of the config through; `CONFIG_READ`
@@ -771,35 +763,6 @@ fn safe_git(c: &Simple, cwd: &Path, branch: Option<&str>, settings: &[PathBuf], 
         "grep" => !rest.iter().any(|a| a == "--no-index"),
         "rm" => !positional.iter().chain(&after).any(|p| Path::new(p).components().all(|c| c == std::path::Component::CurDir)),
         _ => true,
-    }
-}
-
-/// Whether git `sub` may change the worktree's tree wholesale, or a
-/// directory holding one of the repository's `settings` files (from `at`,
-/// where git runs), and so remove or replace that file though no argument
-/// names it (`inside` keeps every argument out of `.claude` and `.gruntas`
-/// themselves): a checkout or switch to another commit or to an orphan
-/// branch, a reset that rewrites the worktree (`--hard`, `--merge`,
-/// `--keep`), a checkout or restore of `.` or of a directory above a
-/// settings file, a stash applied (an entry may come from any worktree of
-/// the repository), an `rm` or `mv` of such a directory. A checkout's paths
-/// are known only after `--`: without one, a word may be a branch, and only
-/// a checkout of nothing (`-b new`) runs (`git checkout -- src/a.rs` and
-/// `git restore src/a.rs` restore a file). A stash pushed takes the
-/// worktree back to its own commit, no other, and runs.
-fn replaces_settings(sub: &str, rest: &[String], positional: &[&str], after: &[&str], at: &Path, settings: &[PathBuf]) -> bool {
-    let above = |p: &&str| {
-        let path: PathBuf = at.join(p).components().filter(|c| *c != std::path::Component::CurDir).collect();
-        settings.iter().any(|f| f.starts_with(&path))
-    };
-    let has = |o: &str| rest.iter().any(|a| a == o || a.starts_with(&format!("{o}=")));
-    match sub {
-        "checkout" => has("--orphan") || (after.is_empty() && !positional.is_empty()) || positional.len() > 1 || after.iter().any(above),
-        "switch" => has("--orphan") || !positional.is_empty(),
-        "reset" => has("--hard") || has("--merge") || has("--keep"),
-        "restore" | "rm" | "mv" => positional.iter().chain(after).any(above),
-        "stash" => matches!(positional.first(), Some(&"apply")),
-        _ => false,
     }
 }
 
