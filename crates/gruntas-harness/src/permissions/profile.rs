@@ -157,40 +157,66 @@ impl Policy {
         }
     }
 
-    /// The repository's Claude Code settings, merged root down as Claude
-    /// Code merges them, for `--settings`: only under the allow profile
-    /// while they are what they were when the session started, and only
-    /// when the repository is trusted. They are the bytes gruntas read and
-    /// compared with the `Pin` this turn, so the repository's hooks keep
-    /// running and its allow rules are the pinned ones. Only what gruntas
-    /// means to carry is handed over, its `hooks` and its permission lists
-    /// (`allow`, `ask`, `deny`, `additionalDirectories`): the value shares
-    /// one `--settings` with gruntas's own and the fence's, and Claude Code
-    /// skips a whole settings value it finds invalid (a `defaultMode` it
-    /// does not know), which would take the fence with it. None otherwise,
-    /// and None over `MAX_HANDED`, which one argument could not carry.
-    /// The repository's instructions are not settings: `claude_instructions`.
+    /// The settings handed to a started session's Claude Code in
+    /// `--settings`, which reads no project file itself
+    /// (`claude_setting_sources`):
+    ///
+    /// - **every started session:** every ask and deny rule gruntas holds
+    ///   (the repository's, the person's, gruntas's own), in Claude Code's
+    ///   spelling. Claude Code decides the calls its mode never asks about
+    ///   (a read, a search, read-only Bash) before it asks gruntas, so an
+    ///   ask rule it is not handed would never be asked; they only narrow.
+    /// - **the allow profile, its settings unmoved, the repository
+    ///   trusted:** the repository's own settings, merged root down as Claude
+    ///   Code merges them: its `hooks` and its permission lists (`allow`,
+    ///   `ask`, `deny`, `additionalDirectories`). They are the bytes gruntas
+    ///   read and compared with the `Pin` this turn, so its hooks keep
+    ///   running and its allow rules are the pinned ones. Only these are
+    ///   carried: the value shares one `--settings` with gruntas's own and
+    ///   the fence's, and Claude Code skips a whole settings value it finds
+    ///   invalid (a `defaultMode` it does not know), which would take the
+    ///   fence with it.
+    ///
+    /// None for a session that was not started. Over `MAX_HANDED`, which
+    /// one argument could not carry, the repository's part is left out
+    /// first, then everything (the deny rules still reach Claude Code as
+    /// `--disallowedTools`). The repository's instructions are not
+    /// settings: `claude_instructions`.
     pub fn claude_settings(&self) -> Option<String> {
         let s = self.started.as_ref()?;
-        if s.profile != Profile::SafeAllow || s.moved || self.loaded.repo_claude.is_empty() {
-            return None;
-        }
-        let merged = self.loaded.repo_claude.iter().cloned().fold(serde_json::Value::Object(Default::default()), crate::launch::merge);
-        let mut out = serde_json::Map::new();
-        if let Some(h) = merged.get("hooks").filter(|h| h.is_object()) {
-            out.insert("hooks".into(), h.clone());
-        }
-        let mut perms = serde_json::Map::new();
-        for key in ["allow", "ask", "deny", "additionalDirectories"] {
-            if let Some(list) = merged.pointer(&format!("/permissions/{key}")).filter(|v| v.as_array().is_some_and(|a| a.iter().all(|r| r.is_string()))) {
-                perms.insert(key.into(), list.clone());
+        let mut rules = serde_json::Map::new();
+        for (kind, key) in [(Kind::Ask, "ask"), (Kind::Deny, "deny")] {
+            let mut list: Vec<serde_json::Value> = Vec::new();
+            for (_, r) in self.loaded.rules.iter().filter(|(k, _)| *k == kind) {
+                if let Some(text) = rules::claude_spelling(r).map(serde_json::Value::String)
+                    && !list.contains(&text)
+                {
+                    list.push(text);
+                }
+            }
+            if !list.is_empty() {
+                rules.insert(key.into(), list.into());
             }
         }
-        if !perms.is_empty() {
-            out.insert("permissions".into(), perms.into());
+        let ours = if rules.is_empty() { serde_json::json!({}) } else { serde_json::json!({ "permissions": rules }) };
+        let mut repo = serde_json::Map::new();
+        if s.profile == Profile::SafeAllow && !s.moved && !self.loaded.repo_claude.is_empty() {
+            let merged = self.loaded.repo_claude.iter().cloned().fold(serde_json::Value::Object(Default::default()), crate::launch::merge);
+            if let Some(h) = merged.get("hooks").filter(|h| h.is_object()) {
+                repo.insert("hooks".into(), h.clone());
+            }
+            let mut perms = serde_json::Map::new();
+            for key in ["allow", "ask", "deny", "additionalDirectories"] {
+                if let Some(list) = merged.pointer(&format!("/permissions/{key}")).filter(|v| v.as_array().is_some_and(|a| a.iter().all(|r| r.is_string()))) {
+                    perms.insert(key.into(), list.clone());
+                }
+            }
+            if !perms.is_empty() {
+                repo.insert("permissions".into(), perms.into());
+            }
         }
-        let text = serde_json::Value::Object(out).to_string();
-        (text.len() <= MAX_HANDED).then_some(text)
+        let fits = |v: &serde_json::Value| v.as_object().is_some_and(|o| !o.is_empty()).then(|| v.to_string()).filter(|t| t.len() <= MAX_HANDED);
+        fits(&crate::launch::merge(serde_json::Value::Object(repo), ours.clone())).or_else(|| fits(&ours))
     }
 
     /// The project's instructions for a started Claude Code session, for

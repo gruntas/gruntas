@@ -226,11 +226,12 @@ pub struct Launch {
     /// them. None reads what it reads by default. A change starts a new
     /// process: the running one keeps the sources it was started with.
     pub sources: Option<&'static str>,
-    /// The repository's Claude Code settings as gruntas read and pinned
-    /// them (`Policy::claude_settings`), handed over in `--settings` to a
-    /// started session that reads only the person's own files: its hooks
-    /// still run, and a change the session makes to the live files is not
-    /// believed by Claude Code. A change starts a new process.
+    /// What a started session's Claude Code is handed in `--settings`
+    /// (`Policy::claude_settings`), since it reads no project file itself:
+    /// every ask and deny rule gruntas holds, and under the allow profile
+    /// the repository's settings as gruntas read and pinned them, so its
+    /// hooks still run and a change the session makes to the live files is
+    /// not believed. A change starts a new process.
     pub repo_settings: Option<String>,
     /// The project's instructions (`Policy::claude_instructions`), for a
     /// started session, which reads no project file itself: read when the

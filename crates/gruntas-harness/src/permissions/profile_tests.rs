@@ -747,6 +747,37 @@ fn r_dir_5_only_hooks_and_permission_lists_are_handed_to_claude_code() {
     assert_eq!(start(loaded(&d), Profile::SafeAllow, Some(BRANCH)).claude_settings(), None);
 }
 
+/// Whether handed settings carry any of the repository's own: an allow
+/// list or a hook (the ask and deny rules gruntas holds are handed to
+/// every started session).
+fn repo_handed(s: Option<String>) -> bool {
+    s.is_some_and(|t| t.contains("\"allow\"") || t.contains("\"hooks\"") || t.contains("additionalDirectories"))
+}
+
+/// Round F5: Claude Code reads no project file in a started session, so
+/// every ask and deny rule gruntas holds is handed to it under every
+/// profile: otherwise it would run a read or read-only Bash an ask rule
+/// holds without asking anyone.
+#[test]
+fn r_dir_5_every_started_claude_code_is_handed_the_ask_and_deny_rules() {
+    let d = worktree("asks-handed");
+    std::fs::write(d.join(".claude/settings.json"), r#"{"permissions":{"allow":["Bash(curl:*)"],"ask":["Read(secrets/**)","Bash(git log:*)"],"deny":["Read(.env)"]}}"#).unwrap();
+    let cfg = Config { user: Some(json!({"permissions": {"ask": ["WebFetch"]}})), trusted: Some(Arc::new(|_: &Path| true)), ..Config::default() };
+    for profile in [Profile::Safe, Profile::SafeAllow, Profile::Chat] {
+        let p = start(Policy::load(&cfg, &d).unwrap(), profile, Some(BRANCH));
+        let handed: serde_json::Value = serde_json::from_str(&p.claude_settings().expect("the rules are handed")).unwrap();
+        let ask = handed["permissions"]["ask"].as_array().unwrap();
+        for rule in ["Read(secrets/**)", "Bash(git log:*)", "WebFetch"] {
+            assert!(ask.contains(&json!(rule)), "{profile:?} {rule}: {handed}");
+        }
+        assert!(handed["permissions"]["deny"].as_array().unwrap().contains(&json!("Read(.env)")), "{profile:?}: {handed}");
+        // The repository's allow rules only under the allow profile.
+        assert_eq!(handed["permissions"]["allow"].is_array(), profile == Profile::SafeAllow, "{profile:?}: {handed}");
+    }
+    // A session nobody started reads the files itself.
+    assert_eq!(Policy::load(&cfg, &d).unwrap().claude_settings(), None);
+}
+
 /// A started Claude Code session reads no project file itself: the
 /// project's instructions are read for it, root down, under every profile.
 #[test]
@@ -976,7 +1007,7 @@ fn planted_but_not_believed(d: &Path, pin: &Pin) {
     assert!(!started.loaded.dirs.contains(&PathBuf::from("/")), "no directory it planted: {:?}", started.loaded.dirs);
     assert!(started.loaded.hooks.is_empty(), "no hook it planted");
     assert_eq!(started.claude_setting_sources(), Some("user"), "Claude Code reads only the person's own settings");
-    assert_eq!(started.claude_settings(), None, "and is handed none of the repository's");
+    assert!(!repo_handed(started.claude_settings()), "and is handed none of the repository's settings, only the rules it holds");
     assert!(started.loaded.worktrees.is_none() && started.loaded.rollover.is_none(), "nor its setup command or rollover");
     let g = gate(started, PermissionMode::Default);
     assert_eq!(bash(&g, push), '?');
@@ -1054,7 +1085,7 @@ fn r_dir_5_settings_git_carries_into_the_fences_are_not_believed() {
         let pin = loaded(&d).pin();
         let started = loaded(&d).started(Profile::SafeAllow, Some(BRANCH), &pin);
         assert!(started.started.as_ref().unwrap().moved, "dir_link {dir_link}");
-        assert_eq!(started.claude_settings(), None);
+        assert!(!repo_handed(started.claude_settings()), "dir_link {dir_link}");
         assert_eq!(bash(&gate(started, PermissionMode::Default), "curl https://example.com"), '?', "dir_link {dir_link}");
         let _ = std::fs::remove_dir_all(&d);
     }
