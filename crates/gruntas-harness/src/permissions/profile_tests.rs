@@ -782,6 +782,40 @@ fn r_dir_5_a_rule_naming_options_is_not_slipped_by_reordering_them() {
     }
 }
 
+/// Round F5: everyday test lines run. `./...` is go's pattern for every
+/// package below, not a climb; a `cd` joined by `&&` to what follows runs
+/// it only where it succeeded, so a monorepo's package is judged in its own
+/// directory alone; a `cd` in a loop is not followed.
+#[test]
+fn r_dir_5_go_patterns_and_a_packages_tests_run() {
+    let d = worktree("gopkgs");
+    std::fs::write(d.join("go.mod"), "module x\n").unwrap();
+    std::fs::remove_file(d.join("package.json")).unwrap();
+    let g = gate(start(loaded(&d), Profile::Safe, Some(BRANCH)), PermissionMode::Default);
+    for (cmd, want) in [
+        ("go test ./...", 'Y'),
+        ("go build ./...", 'Y'),
+        ("go test ./pkg/...", 'Y'),
+        ("go test ./../x", '?'),
+        ("go test ../...", '?'),
+        // `pkg` has a test script, the root none.
+        ("cd pkg && npm test", 'Y'),
+        ("cd pkg && npm test 2>&1 | tail -20", 'Y'),
+        ("cd pkg &&\nnpm test", 'Y'),
+        ("cd pkg && if npm test; then npm run build; fi", '?'),
+        // Where the `cd` may have failed, the root is judged too.
+        ("cd pkg; npm test", '?'),
+        ("cd pkg || npm test", '?'),
+        ("cd pkg && true; npm test", '?'),
+        ("cd pkg | npm test", '?'),
+        // A loop runs its `cd` again from where the last round left.
+        ("while true; do cd pkg && npm test; done", '?'),
+        ("until false; do cd pkg; done", '?'),
+    ] {
+        assert_eq!(bash(&g, cmd), want, "{cmd:?}");
+    }
+}
+
 /// Whether handed settings carry any of the repository's own: an allow
 /// list or a hook (the ask and deny rules gruntas holds are handed to
 /// every started session).

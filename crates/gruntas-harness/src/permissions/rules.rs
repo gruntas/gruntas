@@ -457,6 +457,12 @@ pub struct Simple {
     /// The text it is fed: a here-document's body, which is fixed, or a
     /// here-string's word, dynamic when the shell expands it.
     pub input: Vec<(String, bool)>,
+    /// It is joined to the command before it by `&&`: it runs only where
+    /// that one succeeded.
+    pub and: bool,
+    /// It is inside a `while` or `until` loop, so it may run again where
+    /// the commands after it left the shell.
+    pub looped: bool,
 }
 
 /// A command line, as gruntas judges it: by the grammar (`grammar`).
@@ -713,7 +719,7 @@ const RESERVED: &[&str] = &["for", "case", "esac", "in", "select", "function", "
 /// assumes non-interactive bash, with no aliases.
 fn grammar(cmd: &str) -> (Vec<Simple>, bool) {
     let chars: Vec<char> = cmd.chars().collect();
-    let mut g = Grammar { chars: &chars, i: 0, units: Vec::new(), cur: Simple::default(), first: true, redirected: false, here: None };
+    let mut g = Grammar { chars: &chars, i: 0, units: Vec::new(), cur: Simple::default(), first: true, redirected: false, here: None, and: false, loops: 0 };
     let whole = g.line().is_some();
     let Grammar { mut units, cur, .. } = g;
     if !whole && !cur.words.is_empty() {
@@ -734,6 +740,10 @@ struct Grammar<'a> {
     redirected: bool,
     /// The delimiter of the here-document opened on this line.
     here: Option<String>,
+    /// The command being read follows `&&`.
+    and: bool,
+    /// How many `while` or `until` loops it is inside.
+    loops: usize,
 }
 
 /// A word read, and how it was written.
@@ -774,7 +784,7 @@ impl Grammar<'_> {
                 '\\' if self.at(1) == Some('\n') && self.i > 0 && matches!(self.chars[self.i - 1], ' ' | '\t') => self.i += 2,
                 '\n' => {
                     self.i += 1;
-                    self.end()?;
+                    self.join(false)?;
                     if let Some(delim) = self.here.take() {
                         let body = self.body(&delim)?;
                         self.units.last_mut()?.input.push((body, false));
@@ -782,15 +792,15 @@ impl Grammar<'_> {
                 }
                 ';' if self.at(1) != Some(';') => {
                     self.i += 1;
-                    self.end()?;
+                    self.join(false)?;
                 }
                 '&' if self.at(1) == Some('&') => {
                     self.i += 2;
-                    self.end()?;
+                    self.join(true)?;
                 }
                 '|' if self.at(1) != Some('&') => {
                     self.i += if self.at(1) == Some('|') { 2 } else { 1 };
-                    self.end()?;
+                    self.join(false)?;
                 }
                 '<' | '>' => self.redirection(None)?,
                 _ => {
@@ -814,6 +824,11 @@ impl Grammar<'_> {
     fn push(&mut self, w: Word) -> Option<()> {
         if self.first && !self.redirected && !w.quoted && !w.dynamic {
             if KEYWORDS.contains(&w.text.as_str()) {
+                match w.text.as_str() {
+                    "while" | "until" => self.loops += 1,
+                    "done" => self.loops = self.loops.saturating_sub(1),
+                    _ => {}
+                }
                 return Some(());
             }
             if RESERVED.contains(&w.text.as_str()) {
@@ -829,6 +844,18 @@ impl Grammar<'_> {
         Some(())
     }
 
+    /// Ends the command being read at an operator, `&&` (`and`) or
+    /// another: the next command follows it. One with no words (a keyword's
+    /// place, a line ending after `&&`) leaves the joint as it was.
+    fn join(&mut self, and: bool) -> Option<()> {
+        let had = !self.cur.words.is_empty();
+        self.end()?;
+        if had {
+            self.and = and;
+        }
+        Some(())
+    }
+
     /// Ends the command being read; one that redirects needs a word.
     fn end(&mut self) -> Option<()> {
         let mut c = std::mem::take(&mut self.cur);
@@ -838,6 +865,8 @@ impl Grammar<'_> {
             return (!redirected).then_some(());
         }
         c.writes = !c.writes_to.is_empty();
+        c.and = self.and;
+        c.looped = self.loops > 0;
         self.units.push(c);
         Some(())
     }

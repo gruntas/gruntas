@@ -50,7 +50,7 @@ use super::rules::{self, Access, Call, Kind, Simple};
 use super::Policy;
 use crate::protocol::PermissionMode;
 use gruntas_client::direction::Profile;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// A started session's profile, and the branch it was started on: the one
 /// branch it pushes to `origin` without asking. None pushes nothing
@@ -288,8 +288,11 @@ pub(super) fn allows(p: &Policy, call: &Call, outside: bool) -> bool {
 ///
 /// A `cd` into the worktree moves where the commands after it are judged:
 /// each is judged in every directory the line may then be in, since a `cd`
-/// that fails leaves the shell where it was. git after a `cd` is never run
-/// (`rules::allow_units`).
+/// that fails leaves the shell where it was, except that one joined to it
+/// by `&&` (and each after that, while `&&` joins them) runs only where it
+/// succeeded (`cd pkg && npm test`). A `cd` in a loop is not followed: a
+/// later round would run it from where the last one left. git after a
+/// `cd` is never run (`rules::allow_units`).
 fn bash_allows(p: &Policy, units: &[Simple], branch: Option<&str>) -> bool {
     let leads_inside = |dir: &Path, t: &str, edit: bool| p.scope(super::Opens::default()).reach(&dir.join(t), edit) == super::scope::Reach::Inside;
     let fixed = |(t, dynamic): &(String, bool), dir: &Path, edit: bool| !dynamic && (t == "/dev/null" || (path_inside(t) && leads_inside(dir, t, edit)));
@@ -307,14 +310,26 @@ fn bash_allows(p: &Policy, units: &[Simple], branch: Option<&str>) -> bool {
     // will whatever the line spells, so it is judged by the words alone.
     let any_rule = path_rules(p);
     let names_ruled = |c: &Simple, dir: &Path| spells_held(p, c, dir) || (any_rule && !manifest_command(c, dir) && !filter(c) && reaches_unspelled(c, dir));
+    // Where the next command may run; and where it runs when every joint
+    // since the last `cd` was `&&`.
     let mut dirs = vec![p.cwd.clone()];
+    let mut chained: Option<Vec<PathBuf>> = None;
     for c in units {
+        if !c.and {
+            chained = None;
+        }
+        let here = chained.clone().unwrap_or_else(|| dirs.clone());
         if let Some(to) = cd_into(c) {
-            if dirs.len() > 8 || !dirs.iter().all(|d| path_inside(to) && leads_inside(d, to, false)) {
+            if c.looped || dirs.len() > 8 || !here.iter().all(|d| path_inside(to) && leads_inside(d, to, false)) {
                 return false;
             }
-            let moved: Vec<_> = dirs.iter().map(|d| d.join(to)).collect();
-            dirs.extend(moved);
+            let moved: Vec<PathBuf> = here.iter().map(|d| d.join(to)).collect();
+            for m in &moved {
+                if !dirs.contains(m) {
+                    dirs.push(m.clone());
+                }
+            }
+            chained = Some(moved);
             continue;
         }
         if rule_reordered(p, c) {
@@ -327,7 +342,7 @@ fn bash_allows(p: &Policy, units: &[Simple], branch: Option<&str>) -> bool {
                 && c.input.iter().all(|(_, dynamic)| !dynamic)
                 && (safe_git(c, dir, branch, &|t| leads_inside(dir, t, false)) || manifest_command(c, dir) || filter(c))
         };
-        if !dirs.iter().all(|d| ok(d)) {
+        if !here.iter().all(|d| ok(d)) {
             return false;
         }
     }
@@ -906,7 +921,7 @@ fn manifest_command(c: &Simple, cwd: &Path) -> bool {
             matches!(script, "test" | "build") && after.first().is_none_or(|a| *a == "--") && script_defined(cwd, script)
         }
         ["cargo", "test" | "build", args @ ..] => cwd.join("Cargo.toml").is_file() && args.iter().all(|a| !["--manifest-path", "--config", "-Z", "--target-dir"].iter().any(|o| a.starts_with(o))),
-        ["go", "test" | "build", args @ ..] => cwd.join("go.mod").is_file() && args.iter().all(|a| !a.contains("..")) && args.iter().all(|a| a.starts_with("./") || *a == "." || matches!(*a, "-v" | "-race" | "-short") || a.starts_with("-run=") || a.starts_with("-count=")),
+        ["go", "test" | "build", args @ ..] => cwd.join("go.mod").is_file() && args.iter().all(|a| !Path::new(a).components().any(|c| c == std::path::Component::ParentDir)) && args.iter().all(|a| a.starts_with("./") || *a == "." || matches!(*a, "-v" | "-race" | "-short") || a.starts_with("-run=") || a.starts_with("-count=")),
         ["make", target @ ("test" | "build" | "check")] => make_target(cwd, target),
         _ => false,
     }
