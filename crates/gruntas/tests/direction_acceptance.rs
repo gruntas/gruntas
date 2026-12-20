@@ -806,7 +806,7 @@ fn t3_t4_undo_through_the_terminal_over_the_daemons_socket() {
     let wrong = w.titled("shop-api", "Fix the cart badge");
     let (screen, ok) = d.run(&["sessions", "stop"], "");
     assert!(ok, "{screen}");
-    assert_eq!(w.acts().stopped, [wrong.session.clone()], "the bare stop stops the focus, the wrong one:\n{screen}");
+    assert_eq!(w.acts().stopped, std::slice::from_ref(&wrong.session), "the bare stop stops the focus, the wrong one:\n{screen}");
     let (screen, ok) = d.run(&["sessions", "new", "fix the cart badge", "--project", "shop", "--yes"], "");
     assert!(ok, "{screen}");
     let acts = w.acts();
@@ -1001,7 +1001,7 @@ fn t3_t4_undo_through_the_telegram_desk_and_the_fake_bot_api() {
     assert_eq!(line.buttons.iter().filter(|(_, r)| r.starts_with("dir:pick:")).count(), 2, "exactly the two checkouts: {line:?}");
     assert!(w.acts().stopped.is_empty(), "nothing stopped yet");
     chat.pick(&line, n);
-    assert_eq!(w.acts().stopped, [api.session.clone()], "that one only");
+    assert_eq!(w.acts().stopped, std::slice::from_ref(&api.session), "that one only");
     assert_eq!(w.titled("shop", "Checkout totals are off").state, shop.state);
 
     // T4c: stop everything, then its yes.
@@ -1021,7 +1021,7 @@ fn t3_t4_undo_through_the_telegram_desk_and_the_fake_bot_api() {
     assert!(line.text.contains("shop-api"), "{line:?}");
     let wrong = w.titled("shop-api", "Fix the cart badge");
     let line = chat.press(&line, "Wrong place");
-    assert_eq!(w.acts().stopped, [wrong.session.clone()], "the wrong one stopped");
+    assert_eq!(w.acts().stopped, std::slice::from_ref(&wrong.session), "the wrong one stopped");
     assert!(line.buttons.iter().all(|(t, _)| t != "shop-api"), "never the wrong place again: {line:?}");
     let shop = line.buttons.iter().position(|(t, _)| t == "shop").expect("shop offered");
     let mut line = chat.pick(&line, shop);
