@@ -273,7 +273,14 @@ fn bash_allows(p: &Policy, units: &[Simple], branch: Option<&str>) -> bool {
     // ask rule holds: the profile does not cover the line, whatever the
     // program does with it (`git add -f .env`, `git commit -F .env`,
     // `npm test < .env`, `git checkout HEAD -- denied.yml`).
-    let names_ruled = |c: &Simple, dir: &Path| named_paths(c).iter().any(|t| path_ruled(p, "Read", dir, t) || path_ruled(p, "Write", dir, t));
+    //
+    // Where any such rule exists, a line that may reach a file it does not
+    // spell (`git add -f .`, `git show HEAD:config`, `git -C config rm
+    // prod.yml`) is not covered either (`reaches_unspelled`); a test or
+    // build command runs the project's own code, which reaches what it
+    // will whatever the line spells, so it is judged by the words alone.
+    let any_rule = path_rules(p);
+    let names_ruled = |c: &Simple, dir: &Path| spells_held(p, c, dir) || (any_rule && !manifest_command(c, dir) && !filter(c) && reaches_unspelled(c, dir));
     let mut dirs = vec![p.cwd.clone()];
     for c in units {
         if let Some(to) = cd_into(c) {
@@ -311,21 +318,109 @@ fn path_ruled(p: &Policy, tool: &str, dir: &Path, t: &str) -> bool {
 /// exist, is held too: its paths are not followed to where they lead.
 pub(super) fn names_held(p: &Policy, cmd: &str) -> bool {
     let Some(units) = rules::writing_units(cmd, &p.cwd) else { return false };
-    let any_rule = p.loaded.rules.iter().any(|(k, r)| matches!(k, Kind::Deny | Kind::Ask) && matches!(r.tool.as_str(), "Read" | "Write" | "Edit" | "MultiEdit" | "NotebookEdit" | "NotebookRead" | "Grep" | "Glob" | "LS"));
-    if any_rule && units.iter().any(|c| c.words.first().is_some_and(|w| matches!(rules::basename(w), "cd" | "pushd" | "popd"))) {
+    if path_rules(p) && units.iter().any(|c| c.words.first().is_some_and(|w| matches!(rules::basename(w), "cd" | "pushd" | "popd")) || reaches_unspelled(c, &p.cwd)) {
         return true;
     }
-    units.iter().any(|c| named_paths(c).iter().any(|t| path_ruled(p, "Read", &p.cwd, t) || path_ruled(p, "Write", &p.cwd, t)))
+    units.iter().any(|c| spells_held(p, c, &p.cwd))
+}
+
+/// Whether any Read or Edit deny or ask rule exists: one a file a line
+/// reaches could fall under.
+fn path_rules(p: &Policy) -> bool {
+    p.loaded.rules.iter().any(|(k, r)| matches!(k, Kind::Deny | Kind::Ask) && matches!(r.tool.as_str(), "Read" | "Write" | "Edit" | "MultiEdit" | "NotebookEdit" | "NotebookRead" | "Grep" | "Glob" | "LS"))
+}
+
+/// Whether a Read or Edit deny or ask rule holds a path `c` spells, run
+/// from `dir`: each taken from `dir` and, for git, from where `-C` moves it.
+fn spells_held(p: &Policy, c: &Simple, dir: &Path) -> bool {
+    let mut dirs = vec![dir.to_path_buf()];
+    if c.words.first().is_some_and(|w| rules::basename(w) == "git")
+        && let Some((moved, _)) = rules::git_globals(&c.words[1..])
+        && !moved.as_os_str().is_empty()
+    {
+        dirs.push(dir.join(moved));
+    }
+    named_paths(c).iter().any(|t| dirs.iter().any(|d| path_ruled(p, "Read", d, t) || path_ruled(p, "Write", d, t)))
+}
+
+/// Whether `c`, run from `dir`, may read or change a file no word of it
+/// spells. Where a Read or Edit deny or ask rule exists, such a line is
+/// covered by neither the profile nor an allow rule: the rule could hold
+/// what it reaches. A word the shell expands, or one naming a directory
+/// (`.`, `src/`, one that is there), reaches past what it spells for any
+/// program; git reaches past its words in the ways `git_reaches` lists.
+fn reaches_unspelled(c: &Simple, dir: &Path) -> bool {
+    let Some(start) = c.words.iter().position(|w| !(w.contains('=') && !w.starts_with('='))) else { return false };
+    if c.dynamic.iter().any(|d| *d) || c.reads.iter().chain(&c.writes_to).any(|(_, d)| *d) {
+        return true;
+    }
+    let args = &c.words[start + 1..];
+    match rules::basename(&c.words[start]) {
+        "cd" | "pushd" | "popd" => false,
+        "git" => git_reaches(args, dir),
+        _ => args.iter().any(|w| !w.starts_with('-') && names_dir(w, dir)),
+    }
+}
+
+/// Whether path `t`, from `dir`, names a directory: empty, `.` or `..`
+/// alone, ending in `/`, or a directory that is there.
+fn names_dir(t: &str, dir: &Path) -> bool {
+    t.is_empty() || t.ends_with('/') || Path::new(t).components().all(|c| matches!(c, std::path::Component::CurDir | std::path::Component::ParentDir)) || dir.join(t).is_dir()
+}
+
+/// Whether git with `args` (its words after `git`), run from `dir`, may
+/// read or change a file its words do not spell: run elsewhere (`-C`,
+/// `--git-dir`, `--work-tree`); `add` of a directory or with `-A`/`-u`;
+/// `commit -a`; a `rev:path` or `:path` naming a tree; `grep` of what no
+/// pathspec after `--` spells, or past what git tracks; `show`, `cat-file`
+/// of a whole commit or object; `diff` without a file after `--`; `log -p`;
+/// `stash`; `checkout`, `reset` or `restore` without a file; a directory
+/// pathspec; and whatever moves the worktree to another commit (`switch`,
+/// `merge`, `rebase`, `pull`, `cherry-pick`, `revert`). A subcommand the
+/// safe profile does not know reaches, but for `push` and `fetch`.
+fn git_reaches(args: &[String], dir: &Path) -> bool {
+    let Some((sub, rest)) = rules::git_subcommand(args) else { return true };
+    let globals = &args[..args.len() - rest.len() - 1];
+    if globals.iter().any(|a| a.starts_with("-C") || a.starts_with("--git-dir") || a.starts_with("--work-tree") || a.starts_with("--namespace")) {
+        return true;
+    }
+    let Some(list) = safe_list(sub) else { return !matches!(sub, "push" | "fetch") };
+    let Some((positional, after)) = walk(rest, list) else { return true };
+    let options = || rest.iter().take_while(|a| *a != "--").filter(|a| a.starts_with('-'));
+    let long = |names: &[&str]| options().any(|a| names.iter().any(|n| a == n || a.starts_with(&format!("{n}="))));
+    let short = |letters: &str| options().any(|a| !a.starts_with("--") && a[1..].contains(|c| letters.contains(c)));
+    let paths: Vec<&str> = positional.iter().chain(&after).copied().collect();
+    let dir_path = |p: &&str| names_dir(p, dir);
+    if paths.iter().any(|p| p.split_once(':').is_some_and(|(_, t)| names_dir(t, dir))) {
+        return true;
+    }
+    match sub {
+        "add" => short("Au") || long(&["--all", "--update", "--no-ignore-removal"]) || paths.iter().any(dir_path),
+        "commit" => short("a") || long(&["--all"]) || paths.iter().any(dir_path),
+        "grep" => long(&["--untracked", "--no-exclude-standard", "--no-index"]) || after.is_empty() || after.iter().any(dir_path),
+        "show" | "cat-file" => paths.is_empty() || paths.iter().any(|p| !p.contains(':')),
+        "diff" => after.is_empty() || after.iter().any(dir_path),
+        "log" | "reflog" => short("pu") || long(&["--patch", "--full-diff", "--cc"]),
+        "stash" | "switch" | "merge" | "rebase" | "pull" | "cherry-pick" | "revert" => true,
+        "checkout" | "reset" => after.is_empty() || after.iter().any(dir_path),
+        "restore" => paths.is_empty() || paths.iter().any(dir_path),
+        "rm" | "mv" | "ls-files" | "ls-tree" | "blame" => paths.iter().any(dir_path),
+        _ => after.iter().any(dir_path),
+    }
 }
 
 /// Every path `c` may name: each word after the program, the value glued
-/// to an option (`--file=x`, `-Fx`), and the files it reads and writes
+/// to an option (`--file=x`, `-Fx`), the path of a `REV:path`, and the files it reads and writes
 /// through redirections.
 fn named_paths(c: &Simple) -> Vec<String> {
     let mut out = Vec::new();
     for w in c.words.iter().skip(1) {
         out.push(w.clone());
         if let Some((_, v)) = w.split_once('=') {
+            out.push(v.to_string());
+        }
+        // git's `REV:path` and `:path` name the path after the colon.
+        if let Some((_, v)) = w.split_once(':').filter(|_| !w.starts_with('-')) {
             out.push(v.to_string());
         }
         if w.len() > 2 && w.starts_with('-') && !w.starts_with("--") {

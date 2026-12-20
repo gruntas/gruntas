@@ -499,6 +499,70 @@ fn r_dir_5_a_path_a_read_or_edit_rule_holds_keeps_the_profile_from_covering_a_li
     for cmd in ["git status", "npm test", "git add src/a.rs"] {
         assert_eq!(bash(&held, cmd), 'Y', "{cmd:?}");
     }
+    // Round F2: what a line reaches without spelling it. The reviews'
+    // probes, each asked.
+    std::fs::create_dir_all(d.join("config")).unwrap();
+    std::fs::write(d.join("config/prod.yml"), "x").unwrap();
+    std::fs::write(d.join("src/a.rs"), "x").unwrap();
+    let mut held = loaded(&d);
+    for (k, r) in [(Kind::Deny, "Read(./.env)"), (Kind::Deny, "Edit(config/prod.yml)"), (Kind::Deny, "Read(config/secrets.yml)")] {
+        held.loaded.rules.push((k, rules::parse(r, "test", &d).unwrap()));
+    }
+    let held = gate(start(held, Profile::Safe, Some(BRANCH)), PermissionMode::Default);
+    for cmd in [
+        "git add -f .",
+        "git add -f . && git diff --cached",
+        "git add .",
+        "git add -A",
+        "git add -u",
+        "git add --all",
+        "git add -f config",
+        "git add src/",
+        "git commit -am x",
+        "git commit -a -m x",
+        "git commit --all -m x",
+        "git commit -m x src",
+        "git show HEAD:.env",
+        "git show :.env",
+        "git cat-file -p HEAD:.env",
+        "git show HEAD:config",
+        "git show HEAD:",
+        "git show HEAD",
+        "git show",
+        "git -C config add -f secrets.yml",
+        "git -C config rm prod.yml",
+        "git -C config status",
+        "git grep --untracked --no-exclude-standard -e KEY",
+        "git grep KEY",
+        "git grep KEY -- .",
+        "git checkout HEAD~3 -- config",
+        "git checkout HEAD~3",
+        "git reset --hard HEAD~3",
+        "git restore --source HEAD~1 .",
+        "git restore --source HEAD~1 config",
+        "git stash",
+        "git stash show -p",
+        "git log -p",
+        "git log --patch -1",
+        "git diff",
+        "git diff --cached",
+        "git diff HEAD~3 -- config",
+        "git switch main",
+        "git pull",
+        "git rebase origin/main",
+        "git rm -r config",
+    ] {
+        assert_eq!(bash(&held, cmd), '?', "{cmd:?}");
+    }
+    // What spells every file it reaches, none held, is still covered.
+    for cmd in ["git status", "npm test", "git add src/a.rs", "git commit -m \"Fix it\"", "git log --oneline -5", "git diff -- src/a.rs", "git show HEAD:src/a.rs", "git grep KEY -- src/a.rs", "git checkout HEAD -- src/a.rs", "git restore src/a.rs", &format!("git push origin {BRANCH}"), "git fetch origin"] {
+        assert_eq!(bash(&held, cmd), 'Y', "{cmd:?}");
+    }
+    // With no Read or Edit rule, those lines are as they were.
+    let open = gate(start(loaded(&d), Profile::Safe, Some(BRANCH)), PermissionMode::Default);
+    for cmd in ["git add -A", "git commit -am x", "git show HEAD", "git diff --cached", "git log -p"] {
+        assert_eq!(bash(&open, cmd), 'Y', "{cmd:?}");
+    }
 }
 
 /// Whole-unit M4: the commit form, inert under bash 3.2, runs; one whose

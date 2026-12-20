@@ -896,6 +896,14 @@ fn r_perm_1_an_allow_rule_does_not_cover_a_path_a_read_or_edit_rule_holds() {
     for cmd in ["git status", "npm test", "git add src/a.rs"] {
         assert_eq!(letter(&gate(&p, PermissionMode::Default).verdict(&bash(cmd))), 'Y', "{cmd:?}");
     }
+    // Round F2: nor a line that reaches what it does not spell.
+    std::fs::create_dir_all(d.join("config")).unwrap();
+    for cmd in ["git add -f . && git diff --cached", "git add -A", "git commit -am x", "git show HEAD:.env", "git show :.env", "git cat-file -p HEAD:.env", "git -C config rm prod.yml", "git grep --untracked --no-exclude-standard -e KEY", "git checkout HEAD~3 -- config", "git reset --hard HEAD~3", "git stash", "git log -p", "git -C config add -f secrets.yml"] {
+        assert_eq!(letter(&gate(&p, PermissionMode::Default).verdict(&bash(cmd))), '?', "{cmd:?}");
+    }
+    for cmd in ["git log --oneline -5", "git diff -- src/a.rs", "git commit -m x"] {
+        assert_eq!(letter(&gate(&p, PermissionMode::Default).verdict(&bash(cmd))), 'Y', "{cmd:?}");
+    }
     let _ = std::fs::remove_dir_all(&d);
 }
 
