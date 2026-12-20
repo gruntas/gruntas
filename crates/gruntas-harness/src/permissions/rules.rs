@@ -478,8 +478,32 @@ pub struct Parsed {
     pub opaque: bool,
 }
 
-/// Splits a command line into the commands it runs.
+/// Splits a command line into the commands it runs. A line that is only a
+/// login zsh around one fixed line (`zsh -lc 'npm test'`, how Codex runs
+/// every command on macOS) is that line, judged as a top-level line is: a
+/// Bash tool's line may run under zsh too, so what zsh reads its own way
+/// is already unknown there (`=rm`, `noglob`, `repeat`). A zsh nested any
+/// deeper, or around a line it computes, stays unknown.
 pub fn split(cmd: &str) -> Parsed {
+    match outer_zsh_line(cmd) {
+        Some(line) => split_line(&line),
+        None => split_line(cmd),
+    }
+}
+
+/// The line of `zsh -lc LINE`, Codex's spelling, when `cmd` is exactly that,
+/// with no redirection or word the shell expands.
+fn outer_zsh_line(cmd: &str) -> Option<String> {
+    let (commands, exact) = grammar(cmd);
+    let [c] = commands.as_slice() else { return None };
+    let plain = exact && c.dynamic.iter().all(|d| !d) && c.reads.is_empty() && c.writes_to.is_empty() && c.input.is_empty();
+    match c.words.as_slice() {
+        [zsh, flags, line] if plain && basename(zsh) == "zsh" && flags == "-lc" => Some(line.clone()),
+        _ => None,
+    }
+}
+
+fn split_line(cmd: &str) -> Parsed {
     let (commands, exact) = grammar(cmd);
     let unknown = commands.iter().any(|c| unit_forms(c, &mut Vec::new(), 0));
     Parsed { commands, exact, unknown, opaque: !exact || unknown }
@@ -2206,6 +2230,7 @@ pub(crate) mod tests {
                 format!("integer x='a[$({u})]'"),
                 format!("float y='a[$({u})]'"),
                 format!("zsh -c '={u}'"),
+                format!("nohup zsh -lc '={u}'"),
                 format!("ksh -c '{u}'"),
                 "env =rm -rf x".into(),
                 // Round 9: env and watch options read loosely.

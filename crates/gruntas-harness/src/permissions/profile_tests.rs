@@ -665,8 +665,10 @@ fn r_dir_5_claude_code_codex_and_pi_get_the_same_verdicts() {
         let claude = judge(crate::claude::call_of("Bash", &json!({"command": cmd}), &d));
         let codex = judge(crate::codex::command_call(cmd));
         let codex_shell = judge(crate::codex::command_call(&format!("bash -lc {}", super::super::quote(cmd))));
+        // Codex on macOS: the person's zsh around the line.
+        let codex_zsh = judge(crate::codex::command_call(&format!("/bin/zsh -lc {}", super::super::quote(cmd))));
         let pi = judge(super::super::pi::call_of("bash", &json!({"command": cmd}), &d, None));
-        assert_eq!([claude, codex, codex_shell], [pi; 3], "{cmd}");
+        assert_eq!([claude, codex, codex_shell, codex_zsh], [pi; 4], "{cmd}");
     }
     for (path, want) in [("src/a.rs", 'Y'), ("/tmp/elsewhere.rs", '?'), (".git/config", '?')] {
         let claude = judge(crate::claude::call_of("Edit", &json!({"file_path": path}), &d));
