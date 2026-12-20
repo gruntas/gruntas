@@ -795,6 +795,27 @@ fn r_dir_5_a_profile_holds_the_mode_and_meets_every_deny_rule() {
 
 /// R-DIR-5: Claude Code, Codex and pi get the same verdicts: each
 /// backend's call, as it maps it, through the one evaluator.
+/// Round F4: pi's directory-wide searches ask where any Read deny or ask
+/// rule exists, since nothing but gruntas's gate holds them to it; without
+/// one they run as before.
+#[test]
+fn r_dir_5_pis_searches_ask_where_a_read_rule_exists() {
+    let d = worktree("pi-read");
+    let ask = |g: &Gate, tool: &str, input: serde_json::Value| letter(super::super::pi::judge(g, &gruntas_client::direction::pi_gate::CallAsk { ask: "a".into(), call: "c".into(), tool: tool.into(), input }));
+    let mut held = loaded(&d);
+    held.loaded.rules.push((Kind::Deny, rules::parse("Read(config/secrets.yml)", "test", &d).unwrap()));
+    let held = gate(start(held, Profile::Safe, Some(BRANCH)), PermissionMode::Default);
+    for (tool, input) in [("grep", json!({"pattern": "TOKEN"})), ("grep", json!({"pattern": "TOKEN", "path": "config"})), ("grep", json!({"pattern": "TOKEN", "path": "src"})), ("find", json!({"pattern": "*.yml"})), ("ls", json!({})), ("ls", json!({"path": "config"}))] {
+        assert_eq!(ask(&held, tool, input.clone()), '?', "{tool} {input}");
+    }
+    assert_eq!(ask(&held, "read", json!({"path": "config/secrets.yml"})), 'N', "the deny rule itself");
+    assert_eq!(ask(&held, "read", json!({"path": "src/a.rs"})), 'Y');
+    let open = gate(start(loaded(&d), Profile::Safe, Some(BRANCH)), PermissionMode::Default);
+    for (tool, input) in [("grep", json!({"pattern": "TOKEN"})), ("find", json!({"pattern": "*.yml"})), ("ls", json!({}))] {
+        assert_eq!(ask(&open, tool, input.clone()), 'Y', "{tool} {input}");
+    }
+}
+
 /// Round F3: under the safe profile, an ask rule on `git push` meets a
 /// push behind git's global options, which the profile would otherwise run.
 #[test]

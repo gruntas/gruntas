@@ -334,6 +334,12 @@ fn path_rules(p: &Policy) -> bool {
     p.loaded.rules.iter().any(|(k, r)| matches!(k, Kind::Deny | Kind::Ask) && matches!(r.tool.as_str(), "Read" | "Write" | "Edit" | "MultiEdit" | "NotebookEdit" | "NotebookRead" | "Grep" | "Glob" | "LS"))
 }
 
+/// Whether any Read deny or ask rule exists (a rule of a tool that reads:
+/// `Read`, `NotebookRead`, `Grep`, `Glob`, `LS`).
+pub(crate) fn read_rules(p: &Policy) -> bool {
+    p.loaded.rules.iter().any(|(k, r)| matches!(k, Kind::Deny | Kind::Ask) && matches!(r.tool.as_str(), "Read" | "NotebookRead" | "Grep" | "Glob" | "LS"))
+}
+
 /// Whether a Read or Edit deny or ask rule holds a path `c` spells, run
 /// from `dir`: each taken from `dir` and, for git, from where `-C` moves it.
 fn spells_held(p: &Policy, c: &Simple, dir: &Path) -> bool {

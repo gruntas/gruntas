@@ -19,7 +19,18 @@ use std::path::{Component, Path, PathBuf};
 /// person; the gate runs only on an allow.
 pub fn judge(gate: &Gate, ask: &CallAsk) -> Verdict {
     let p = gate.policy();
-    gate.verdict(&call_of(&ask.tool, &ask.input, &p.cwd, p.home.as_deref()))
+    let call = call_of(&ask.tool, &ask.input, &p.cwd, p.home.as_deref());
+    // pi's searches read a whole directory, and nothing but this gate holds
+    // them to a Read rule (Claude Code applies its own inside its Grep):
+    // where any Read deny or ask rule exists, they are asked about, after
+    // a deny rule has had its say.
+    if matches!(ask.tool.as_str(), "grep" | "find" | "ls")
+        && super::profile::read_rules(p)
+        && !matches!(gate.verdict(&call), Verdict::Deny(_))
+    {
+        return Verdict::Ask { reason: format!("pi's {} reads a whole directory, and a Read deny or ask rule could hold a file under it", ask.tool), remember: Vec::new() };
+    }
+    gate.verdict(&call)
 }
 
 /// pi's call of `tool` with `input`, in `cwd`.
