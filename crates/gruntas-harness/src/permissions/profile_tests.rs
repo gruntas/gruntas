@@ -1424,3 +1424,35 @@ fn r_dir_5_the_profiles_git_never_replaces_the_repositorys_settings() {
     assert_eq!(bash(&g, "npm run deploy"), 'N');
     assert_eq!(bash(&g, "git log --oneline -3"), '?');
 }
+
+/// Round F8: git that changes the worktree can turn a redirection's target
+/// into a link out of it before the redirection runs, so a line holding
+/// both is not covered.
+#[test]
+fn r_dir_5_a_redirection_after_git_that_changes_the_worktree_asks() {
+    let d = worktree("git-redirect");
+    let outside = std::env::temp_dir().join(format!("gruntas-profile-git-redirect-out-{}", std::process::id()));
+    let _ = std::fs::remove_file(d.join("link"));
+    std::os::unix::fs::symlink(&outside, d.join("link")).unwrap();
+    let g = gate(start(loaded(&d), Profile::Safe, Some(BRANCH)), PermissionMode::Default);
+    let own = |s: &str| s.replace("<own>", BRANCH);
+    for (cmd, want) in [
+        ("git mv link out.txt && npm test > out.txt", '?'),
+        ("git mv link out.txt && head -c 9 > out.txt <<< x", '?'),
+        ("git mv link l2 && head -c 99 < l2", '?'),
+        ("git restore -s HEAD~1 out.txt && head -c 9 < out.txt", '?'),
+        ("git pull && npm test > out.txt", '?'),
+        ("git cherry-pick abc123 && npm test > out.txt", '?'),
+        ("git stash && cd pkg && npm test", '?'),
+        ("npm test > out.txt; git checkout -b x", '?'),
+        // No redirection, or only git that leaves the worktree as it is.
+        ("git add -A && git commit -m x && git push origin <own>", 'Y'),
+        ("git pull && npm test", 'Y'),
+        ("git pull && npm test 2>&1 | tail -20", 'Y'),
+        ("git status > /dev/null && git checkout -b x", 'Y'),
+        ("git log --oneline -3 > out.txt", 'Y'),
+    ] {
+        assert_eq!(bash(&g, &own(cmd)), want, "{cmd}");
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}

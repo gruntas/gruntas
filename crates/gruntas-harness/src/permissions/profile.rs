@@ -357,6 +357,15 @@ fn bash_allows(p: &Policy, units: &[Simple], branch: Option<&str>) -> bool {
     if let Some(to) = narrowed(units) {
         dirs = vec![p.cwd.join(to)];
     }
+    // A redirection is judged before the line runs: git on the same line
+    // that changes the worktree can put a link out of it where the
+    // redirection then leads (`git mv link out.txt && npm test > out.txt`,
+    // a link a pull or a cherry-pick brings). Such a line, with any file
+    // redirection or `cd`, is not covered.
+    let redirects = |c: &Simple| cd_into(c).is_some() || c.reads.iter().chain(&c.writes_to).any(|(t, _)| t != "/dev/null");
+    if units.iter().any(changes_worktree) && units.iter().any(redirects) {
+        return false;
+    }
     for c in units {
         if cd_into(c).is_some() {
             continue;
@@ -376,6 +385,18 @@ fn bash_allows(p: &Policy, units: &[Simple], branch: Option<&str>) -> bool {
         }
     }
     true
+}
+
+/// Whether `c` is git that can change the worktree's files: a subcommand
+/// that checks out, moves, removes, merges or applies, or one not known.
+fn changes_worktree(c: &Simple) -> bool {
+    let Some((program, args)) = c.words.split_first() else { return false };
+    if rules::basename(program) != "git" {
+        return false;
+    }
+    rules::git_subcommand(args).is_none_or(|(sub, _)| {
+        matches!(sub, "checkout" | "switch" | "reset" | "restore" | "stash" | "merge" | "pull" | "rebase" | "cherry-pick" | "revert" | "am" | "apply" | "clean" | "rm" | "mv" | "worktree" | "submodule")
+    })
 }
 
 /// The directory of `cd <dir> && <command>` when that is the whole line,
