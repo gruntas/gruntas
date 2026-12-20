@@ -644,9 +644,11 @@ const RESERVED: &[&str] = &["for", "case", "esac", "in", "select", "function", "
 ///   only in a command with a word, and a word glued before one only `1` or
 ///   `2` before `>`.
 /// - **One template word:** `"$(cat <<'WORD'⏎body⏎WORD⏎)"`, whose body holds
-///   no backtick, `$`, `\` or `"`, is one fixed word: the body. It is
-///   Claude Code's commit form; those four kept out of the body keep it
-///   inert even under an older bash that ends the `$(` early.
+///   no backtick, `$`, `\`, `"`, `'`, `(` or `)`, is one fixed word: the
+///   body. It is Claude Code's commit form; those seven kept out of the body
+///   keep it inert under bash 3.2, which scans the body for the `)` ending
+///   the `$(`, tracking each of them. A message holding one asks; `git
+///   commit -F - <<'WORD'` is admitted with any body.
 ///
 /// Every context is closed by one unambiguous terminator, and every other
 /// metacharacter is refused, so words split where bash splits them. It
@@ -940,7 +942,11 @@ impl Grammar<'_> {
                 j = eol;
                 break;
             }
-            if line.iter().any(|c| matches!(c, '`' | '$' | '\\' | '"') || (c.is_control() && *c != '\t')) {
+            // bash 3.2 (macOS's /bin/bash) does not know a here-document
+            // inside `$(`: it scans the body for the `)` that ends it, tracking
+            // quotes, `\`, `$(` and parentheses. With none of those in the
+            // body, the first `)` it finds is the one after the delimiter.
+            if line.iter().any(|c| matches!(c, '`' | '$' | '\\' | '"' | '\'' | '(' | ')') || (c.is_control() && *c != '\t')) {
                 return None;
             }
             body.push(line.iter().collect());
@@ -2442,10 +2448,24 @@ pub(crate) mod tests {
         assert_eq!(admitted("> f do git status"), Some(vec![w(&["do", "git", "status"])]));
         assert!(!bash("Bash(git status:*)", "> f do git status", true));
         // Claude Code's commit form: one fixed word, the body.
-        let idiom = "git commit -m \"$(cat <<'EOF'\nFix it\n\nrm -rf build (it's stale)\n\nCo-Authored-By: A <a@b.c>\nEOF\n)\"\ngit status";
-        assert_eq!(admitted(idiom), Some(vec![w(&["git", "commit", "-m", "Fix it\n\nrm -rf build (it's stale)\n\nCo-Authored-By: A <a@b.c>"]), w(&["git", "status"])]));
+        let idiom = "git commit -m \"$(cat <<'EOF'\nFix it\n\nrm -rf build, it is stale. #12\n\nCo-Authored-By: A <a@b.c>\nEOF\n)\"\ngit status";
+        assert_eq!(admitted(idiom), Some(vec![w(&["git", "commit", "-m", "Fix it\n\nrm -rf build, it is stale. #12\n\nCo-Authored-By: A <a@b.c>"]), w(&["git", "status"])]));
         assert!(bash("Bash(git commit:*)", "git commit -m \"$(cat <<'EOF'\nFix\nEOF\n)\"", true));
-        // Its body holds no backtick, `$`, `\` or `"`; it is a whole word.
+        // Its body holds no backtick, `$`, `\`, `"`, `'`, `(` or `)`; it is a
+        // whole word. Whole-unit M4: under bash 3.2 an apostrophe or a
+        // parenthesis in the body would open a quote or a group that runs
+        // what follows the template.
+        for cmd in [
+            "git commit -m \"$(cat <<'EOF'\na ' b\nEOF\n)\" ; grep ') \" ; rm -rf x #'",
+            "git commit -m \"$(cat <<'EOF'\nfix (part\nEOF\n)\" ; grep ') ; rm -rf x #'",
+            "git commit -m \"$(cat <<'EOF'\ndon't crash\nEOF\n)\"",
+            "git commit -m \"$(cat <<'EOF'\na)\nEOF\n)\"",
+        ] {
+            assert_eq!(admitted(cmd), None, "{cmd:?}");
+            assert!(!bash("Bash", cmd, true), "{cmd:?}");
+        }
+        // The form that takes any body.
+        assert!(admitted("git commit -F - <<'EOF'\ndon't crash (really)\nEOF").is_some());
         for cmd in ["git commit -m \"$(cat <<'EOF'\n`id`\nEOF\n)\"", "git commit -m \"$(cat <<'EOF'\n$x\nEOF\n)\"", "git commit -m \"$(cat <<'EOF'\na\\b\nEOF\n)\"", "git commit -m \"$(cat <<'EOF'\na\"b\nEOF\n)\"", "git commit -m x\"$(cat <<'EOF'\na\nEOF\n)\"", "git commit -m \"$(cat <<'EOF'\na\nEOF\n)\"x", "git commit -m \"$(cat <<EOF\na\nEOF\n)\"", "git commit -m \"$(cat <<'EOF'\na\nEOF)\""] {
             assert_eq!(admitted(cmd), None, "{cmd:?}");
         }

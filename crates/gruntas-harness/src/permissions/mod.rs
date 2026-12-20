@@ -558,6 +558,9 @@ impl Gate {
             Access::Publish(_) if !outside.is_empty() => format!("it publishes files from outside the working directory {} ({})", p.cwd.display(), out(&outside)),
             Access::Publish(_) if mode == PermissionMode::AcceptEdits => return Verdict::Allow(Opens::default()),
             Access::Publish(_) => "it uploads files to a link anyone can open, and this session is in the default mode, which asks first".into(),
+            // A commit message gruntas cannot read exactly in the template
+            // form: the form it reads with any body.
+            Access::Bash(cmd) if cmd.contains("$(cat <<") => "it runs a command, and no allow rule covers it. For a commit message with quotes or parentheses, git commit -F - <<'EOF' … EOF is read exactly".into(),
             Access::Bash(_) => "it runs a command, and no allow rule covers it".into(),
             Access::Fetch(_) => "it fetches from the network, and no allow rule covers the host".into(),
             Access::Mcp { .. } => "it calls an MCP tool no allow rule covers".into(),

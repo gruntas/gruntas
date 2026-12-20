@@ -76,7 +76,11 @@ fn r_dir_5_the_safe_profile_runs_the_worktrees_git_tests_and_builds_and_asks_the
         ("git commit -m 'Fix the login test'", 'Y'),
         ("git commit -m \"fix(login): don't crash on an empty name (#12)\"", 'Y'),
         ("git commit -m \"Fix #123: a & b; c — é\"", 'Y'),
-        ("git commit -m \"$(cat <<'EOF'\nFix the login test\n\nIt's (finally) done.\n\nCo-Authored-By: Claude <noreply@anthropic.com>\nEOF\n)\"", 'Y'),
+        ("git commit -m \"$(cat <<'EOF'\nFix the login test\n\nIt is finally done.\n\nCo-Authored-By: Claude <noreply@anthropic.com>\nEOF\n)\"", 'Y'),
+        // Whole-unit M4: a quote or a parenthesis in the template's body is
+        // not inert under bash 3.2; the `-F -` form takes any body.
+        ("git commit -m \"$(cat <<'EOF'\nFix the login test\n\nIt's (finally) done.\nEOF\n)\"", '?'),
+        ("git commit -F - <<'EOF'\nFix the login test\n\nIt's (finally) done.\nEOF", 'Y'),
         ("git commit -F msg.txt", 'Y'),
         ("git commit -F - <<'EOF'\nFix the login test\nEOF", 'Y'),
         ("git switch -c topic", 'Y'),
@@ -455,6 +459,15 @@ fn r_dir_5_the_safe_profile_runs_the_worktrees_git_tests_and_builds_and_asks_the
     }
     for cmd in ["git status", "npm test", "git add src/a.rs"] {
         assert_eq!(bash(&held, cmd), 'Y', "{cmd:?}");
+    }
+    // Whole-unit M4: the commit form, inert under bash 3.2, runs; one whose
+    // message holds a quote or a parenthesis asks, steered to `-F -`.
+    assert_eq!(bash(&g, "git commit -m \"$(cat <<'EOF'\nFix the login test\nEOF\n)\""), 'Y');
+    assert_eq!(bash(&g, "git commit -F - <<'EOF'\nFix the `login` test (don't skip)\nEOF"), 'Y');
+    let quoted = "git commit -m \"$(cat <<'EOF'\nFix the login test (don't skip)\nEOF\n)\"";
+    match g.verdict(&Call { tool: "Bash".into(), access: Access::Bash(quoted.into()), subject: None }) {
+        Verdict::Ask { reason, .. } => assert!(reason.contains("git commit -F -"), "{reason}"),
+        v => panic!("{v:?}"),
     }
     // A redirected write is judged by where it leads: a link in the
     // worktree (one a checkout made) leading out of it is asked.
