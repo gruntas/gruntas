@@ -482,16 +482,13 @@ fn looks_of(a: Option<&gruntas_harness::sync::hosts::Announced>, online: bool, w
     looks
 }
 
-/// A machine's key and value from its announcement, for `machines show`:
-/// when it was seen, its version, capacity, accounts, upgrades, directories
-/// (home as `~`), how it is reached, and teammates' spend on it.
 /// The first release with auto-upgrade: a machine announcing an older one
 /// can't reach it by itself (AU12).
 const AUTO_UPGRADE_SINCE: &str = "2026.12.18";
 
 /// What a machine older than auto-upgrade is shown, with what to run on it:
 /// its server is restarted, never stopped (D16).
-const OLDER_THAN_AUTO_UPGRADE: &str = "older than auto-upgrade. On it: gruntas upgrade, then gruntas server restart";
+const OLDER_THAN_AUTO_UPGRADE: &str = "older than auto-upgrade: on it, run gruntas upgrade, then gruntas server restart";
 
 /// Whether a machine that announces no auto-upgrade runs a release older
 /// than auto-upgrade (R-AUP-17, AU12); never for a source build.
@@ -499,6 +496,9 @@ fn older_than_auto_upgrade(version: &str) -> bool {
     super::upgrade::version_less(version, AUTO_UPGRADE_SINCE)
 }
 
+/// A machine's key and value from its announcement, for `machines show`:
+/// when it was seen, its version, capacity, accounts, upgrades, directories
+/// (home as `~`), how it is reached, and teammates' spend on it.
 fn detail_of(a: Option<&gruntas_harness::sync::hosts::Announced>, now: jiff::Timestamp, tz: &jiff::tz::TimeZone) -> Vec<(String, String)> {
     let mut detail: Vec<(String, String)> = Vec::new();
     let Some(a) = a else { return detail };
@@ -1533,7 +1533,7 @@ mod tests {
             super::detail_of(Some(&a), "2026-12-20T14:00:00Z".parse().unwrap(), &jiff::tz::TimeZone::UTC).into_iter().find(|(k, _)| k == "Upgrades").map(|(_, v)| v)
         };
         let said = on("2026.12.5").expect("a line for 2026.12.5");
-        assert_eq!(said, "older than auto-upgrade. On it: gruntas upgrade, then gruntas server restart");
+        assert_eq!(said, "older than auto-upgrade: on it, run gruntas upgrade, then gruntas server restart");
         assert!(!said.contains("server stop") && !said.contains("off"), "{said}");
         assert!(on("2026.12.17").is_some() && on("0.31.0").is_some(), "every release before 2026.12.18");
         for version in ["2026.12.18", "2026.12.26", "dev", "0.0.0-golden", "0.9.0-12-gabc"] {
