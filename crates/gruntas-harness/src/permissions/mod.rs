@@ -576,10 +576,9 @@ impl Gate {
         // allow rule covers.
         if let Access::Bash(cmd) = &call.access
             && rules::split(cmd).opaque
+            && p.loaded.rules.iter().any(|(k, r)| matches!(k, Kind::Deny | Kind::Ask) && r.tool == "Bash")
         {
-            if p.loaded.rules.iter().any(|(k, r)| matches!(k, Kind::Deny | Kind::Ask) && r.tool == "Bash") {
-                return Verdict::Ask { reason: "gruntas cannot read exactly which programs it runs (a comment, a substitution, a name the shell computes or a line it builds), so a deny or ask rule could not hold it".into(), remember: Vec::new() };
-            }
+            return Verdict::Ask { reason: "gruntas cannot read exactly which programs it runs (a comment, a substitution, a name the shell computes or a line it builds), so a deny or ask rule could not hold it".into(), remember: Vec::new() };
         }
         if let Access::Bash(cmd) = &call.access {
             if crate::tooling_guard::unread(cmd, true) {

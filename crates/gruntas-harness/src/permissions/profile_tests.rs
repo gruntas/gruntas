@@ -439,37 +439,6 @@ fn r_dir_5_the_safe_profile_runs_the_worktrees_git_tests_and_builds_and_asks_the
     let ruled = gate(start(ruled, Profile::Safe, Some(BRANCH)), PermissionMode::Default);
     assert_eq!(bash(&ruled, "git status > notes.txt"), '?');
     assert_eq!(bash(&ruled, "git status > other.txt"), 'Y');
-    // Whole-unit A: any path the line names that a Read or Edit deny or
-    // ask rule holds keeps the profile from covering it.
-    let mut held = loaded(&d);
-    for (k, r) in [(Kind::Deny, "Read(./.env)"), (Kind::Deny, "Edit(config/prod.yml)"), (Kind::Ask, "Read(secrets/**)")] {
-        held.loaded.rules.push((k, rules::parse(r, "test", &d).unwrap()));
-    }
-    let held = gate(start(held, Profile::Safe, Some(BRANCH)), PermissionMode::Default);
-    for cmd in [
-        "git add -f .env && git diff --cached -- .env",
-        "git commit --allow-empty -F .env",
-        "git commit --allow-empty -F.env",
-        "git commit --allow-empty --file=.env",
-        "npm test < .env",
-        "git checkout HEAD -- config/prod.yml",
-        "git rm config/prod.yml",
-        "git add secrets/key",
-    ] {
-        assert_eq!(bash(&held, cmd), '?', "{cmd:?}");
-    }
-    for cmd in ["git status", "npm test", "git add src/a.rs"] {
-        assert_eq!(bash(&held, cmd), 'Y', "{cmd:?}");
-    }
-    // Whole-unit M4: the commit form, inert under bash 3.2, runs; one whose
-    // message holds a quote or a parenthesis asks, steered to `-F -`.
-    assert_eq!(bash(&g, "git commit -m \"$(cat <<'EOF'\nFix the login test\nEOF\n)\""), 'Y');
-    assert_eq!(bash(&g, "git commit -F - <<'EOF'\nFix the `login` test (don't skip)\nEOF"), 'Y');
-    let quoted = "git commit -m \"$(cat <<'EOF'\nFix the login test (don't skip)\nEOF\n)\"";
-    match g.unmoved().verdict(&Call { tool: "Bash".into(), access: Access::Bash(quoted.into()), subject: None }) {
-        Verdict::Ask { reason, .. } => assert!(reason.contains("git commit -F -"), "{reason}"),
-        v => panic!("{v:?}"),
-    }
     // A redirected write is judged by where it leads: a link in the
     // worktree (one a checkout made) leading out of it is asked.
     #[cfg(unix)]
@@ -504,6 +473,48 @@ fn r_dir_5_the_safe_profile_runs_the_worktrees_git_tests_and_builds_and_asks_the
     // No own branch: no push unasked.
     let nameless = gate(start(loaded(&d), Profile::Safe, None), PermissionMode::Default);
     assert_eq!(bash(&nameless, &own("git push origin <own>")), '?');
+}
+
+/// Whole-unit A: any path a line names that a Read or Edit deny or ask rule
+/// holds keeps the safe profile from covering it.
+#[test]
+fn r_dir_5_a_path_a_read_or_edit_rule_holds_keeps_the_profile_from_covering_a_line() {
+    let d = worktree("held");
+    let mut held = loaded(&d);
+    for (k, r) in [(Kind::Deny, "Read(./.env)"), (Kind::Deny, "Edit(config/prod.yml)"), (Kind::Ask, "Read(secrets/**)")] {
+        held.loaded.rules.push((k, rules::parse(r, "test", &d).unwrap()));
+    }
+    let held = gate(start(held, Profile::Safe, Some(BRANCH)), PermissionMode::Default);
+    for cmd in [
+        "git add -f .env && git diff --cached -- .env",
+        "git commit --allow-empty -F .env",
+        "git commit --allow-empty -F.env",
+        "git commit --allow-empty --file=.env",
+        "npm test < .env",
+        "git checkout HEAD -- config/prod.yml",
+        "git rm config/prod.yml",
+        "git add secrets/key",
+    ] {
+        assert_eq!(bash(&held, cmd), '?', "{cmd:?}");
+    }
+    for cmd in ["git status", "npm test", "git add src/a.rs"] {
+        assert_eq!(bash(&held, cmd), 'Y', "{cmd:?}");
+    }
+}
+
+/// Whole-unit M4: the commit form, inert under bash 3.2, runs; one whose
+/// message holds a quote or a parenthesis asks, steered to `-F -`.
+#[test]
+fn r_dir_5_the_commit_template_runs_only_with_a_body_inert_under_bash_3_2() {
+    let d = worktree("template");
+    let g = gate(start(loaded(&d), Profile::Safe, Some(BRANCH)), PermissionMode::Default);
+    assert_eq!(bash(&g, "git commit -m \"$(cat <<'EOF'\nFix the login test\nEOF\n)\""), 'Y');
+    assert_eq!(bash(&g, "git commit -F - <<'EOF'\nFix the `login` test (don't skip)\nEOF"), 'Y');
+    let quoted = "git commit -m \"$(cat <<'EOF'\nFix the login test (don't skip)\nEOF\n)\"";
+    match g.unmoved().verdict(&Call { tool: "Bash".into(), access: Access::Bash(quoted.into()), subject: None }) {
+        Verdict::Ask { reason, .. } => assert!(reason.contains("git commit -F -"), "{reason}"),
+        v => panic!("{v:?}"),
+    }
 }
 
 /// Whole-unit M5: Claude Code's shell keeps its working directory from one
