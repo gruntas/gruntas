@@ -196,9 +196,12 @@ pub fn is_call(request: &str, q: &Question) -> bool {
 /// A held tool call's decision (`is_call`, opened not reversible): its No,
 /// the option that refuses the call. A No is answered by a tap, as a
 /// permission prompt's Deny is; only its Yes takes Face ID (R-DIR-14).
-/// None for any other decision.
+/// None for any other decision, an agent's own of the same shape among
+/// them: only the daemon's own lists (`LIST_PREFIX`, outside any project)
+/// hold calls, and nothing unsigned widens past them (D13).
 pub fn call_no(d: &lists::Decision) -> Option<Choice> {
-    if d.kind.as_deref() != Some(KIND) || d.reversible || d.options.len() != YES_NO.len() {
+    let held = d.project == gruntas_client::project::NOT_A_REPO && d.list.starts_with(LIST_PREFIX);
+    if !held || d.kind.as_deref() != Some(KIND) || d.reversible || d.options.len() != YES_NO.len() {
         return None;
     }
     d.options.iter().find(|o| o.label == YES_NO[1]).map(|o| Choice::Option(o.id.clone()))
@@ -660,6 +663,50 @@ mod tests {
         assert_eq!(approve.1.lock().unwrap().len(), before + 1);
         // An agent's own question has no Deny: a Deny pressed there is not taken.
         assert!(call_no(Store::read(&dir, t0()).unwrap().decisions().iter().find(|d| d.reversible).unwrap()).is_none());
+    }
+
+    /// Review round 3 (D13): an agent's own decision shaped as a held call
+    /// (`gruntas_ask`, kind `question`, Yes/No, not reversible) is not one.
+    /// Its card is the plain Face ID one, and a Deny pressed on it answers
+    /// nothing; a held call's Deny still refuses the call.
+    #[test]
+    fn u11_an_agents_own_yes_no_question_is_not_a_held_call() {
+        let (dir, sessions) = dirs("lookalike");
+        let hold = hold(&dir, Arc::new(Mutex::new(t0())));
+        let approve = Approve::default();
+        let ask = NewDecision { key: "backups".into(), kind: Some(KIND.into()), question: "Keep the backups?".into(), options: YES_NO.iter().map(|o| (*o).into()).collect(), reversible: false, ..NewDecision::default() };
+        let id = Store::update(&dir, t0(), |s| {
+            s.put("github.com/acme/app", "train", Claim { title: "Train".into(), holder: SESSION.into(), ..Claim::default() }, t0())?;
+            s.ask("github.com/acme/app", "train", ask, SESSION, t0(), || "0190f3c2-0000-7000-8000-00000000d001".into()).map(|d| d.id.clone())
+        })
+        .unwrap()
+        .unwrap();
+        let d = Store::read(&dir, t0()).unwrap().decision(&id).unwrap().clone();
+        assert_eq!((d.kind.as_deref(), d.reversible, d.options.len()), (Some(KIND), false, 2));
+        assert!(call_no(&d).is_none(), "an agent's own decision is no held call");
+        let card = chat::decision(&d);
+        assert!(matches!(card.buttons.as_slice(), [chat::Btn::FaceId { .. }]), "{card:?}");
+        struct Nowhere;
+        impl rings::Ringer for Nowhere {
+            fn ring(&self, _: &gruntas_client::ring::RingRequest) -> Result<(), rings::Unsent> {
+                Ok(())
+            }
+            fn chat(&self, _: &gruntas_client::chat::ChatSend) -> Result<(), rings::Unsent> {
+                Ok(())
+            }
+        }
+        let device = gruntas_client::e2e::DeviceId([7; 16]);
+        let m = chat::Machine { dir: &dir, sessions: &sessions, name: "studio", user: "user", device: &device };
+        let deny = |n: u8, decision: &str| ChatUpdate { id: format!("0190f3c2-0000-7000-8000-0000000000{n:02x}"), at: t0().to_string(), input: ChatInput::Button { to: 7, reference: Press::Deny.reference(), item: ChatItem::Decision { decision: decision.into() } } };
+        chat::handle(&m, &deny(0xb1, &id), &Nowhere, t0());
+        assert_eq!(Store::read(&dir, t0()).unwrap().decision(&id).unwrap().state, DecisionState::Open, "a Deny does not answer it");
+        // A held call's Deny still refuses the call, by a tap.
+        hold.hold(call("req-call"));
+        let call_id = read(&dir).unwrap().held.last().unwrap().decision.clone().unwrap();
+        assert_eq!(chat::handle(&m, &deny(0xb2, &call_id), &Nowhere, t0()), chat::Handled::Done);
+        hold.tick(&approve, t0()).unwrap();
+        assert_eq!(approve.1.lock().unwrap().as_slice(), [ApprovalDecision::Deny]);
+        assert_eq!(Store::read(&dir, t0()).unwrap().decision(&id).unwrap().state, DecisionState::Open);
     }
 
     /// D14: answered by `gruntas decide` (the daemon's `decide`, as the CLI
