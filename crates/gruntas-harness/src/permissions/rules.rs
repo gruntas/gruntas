@@ -1080,7 +1080,8 @@ fn program(words: &[(String, bool)], out: &mut Vec<Vec<String>>) -> Result<Vec<(
             w.remove(0);
         }
         let Some((first, dynamic)) = w.first().cloned() else { return Err(false) };
-        if dynamic {
+        // zsh, which may run the line, expands `=rm` to rm's path.
+        if dynamic || first.starts_with('=') {
             return Err(true);
         }
         let prog = basename(&first).to_string();
@@ -1182,10 +1183,11 @@ fn program(words: &[(String, bool)], out: &mut Vec<Vec<String>>) -> Result<Vec<(
     Ok(w)
 }
 
-/// The shells whose options `shell_options` reads, which all run the first
-/// operand after `-c` as their line. Any other (`fish`, whose every `-c`
-/// value and `--command=` runs) is not read: what it runs is unknown.
-const READ_SHELLS: &[&str] = &["sh", "bash", "dash", "ash", "zsh", "ksh"];
+/// The shells whose options `shell_options` reads and whose lines the bash
+/// grammar reads as they do. Any other is not read, so what it runs is
+/// unknown: `fish` runs every `-c` value and `--command=`, zsh expands
+/// `=rm` and `$~x`, ksh93 has `${ cmd; }`.
+const READ_SHELLS: &[&str] = &["sh", "bash", "dash", "ash"];
 
 /// A shell's options, read only from a fixed list and failing closed on
 /// anything else, so gruntas never models bash's own option parsing: each
@@ -2051,6 +2053,8 @@ pub(crate) mod tests {
             "<in `printf rm` x".into(),
             // Round 9: octal ANSI-C.
             "$'\\562m' -rf x".into(),
+            // Round 13: zsh expands `=rm` to rm's path.
+            "=rm -rf x".into(),
         ];
         out.extend(probes().into_iter().map(|(cmd, _)| cmd));
         out
@@ -2142,6 +2146,10 @@ pub(crate) mod tests {
                 // Round 12: fish runs every `-c` value, and `--command=`.
                 format!("fish -c true -c '{u}'"),
                 format!("fish -c true --command='{u}'"),
+                // Round 13: zsh and ksh grammars run what bash's reads as text.
+                format!("zsh -c '={u}'"),
+                format!("ksh -c '{u}'"),
+                "env =rm -rf x".into(),
                 // Round 9: env and watch options read loosely.
                 format!("env -iS '{u}'"),
                 format!("env -vS '{u}'"),
