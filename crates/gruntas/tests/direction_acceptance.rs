@@ -94,6 +94,8 @@ const SEEDED: [(&str, &str, &str); 15] = [
 struct Named {
     name: String,
     e: FakeEngine,
+    /// The harness `gruntas config set harness` names on it.
+    configured: Harness,
 }
 
 impl Engine for Named {
@@ -107,7 +109,7 @@ impl Engine for Named {
         self.e.others_running()
     }
     fn harness(&self, asked: Option<Harness>) -> Harness {
-        self.e.harness(asked)
+        asked.filter(|h| *h != Harness::Unknown).unwrap_or(self.configured)
     }
     fn can_run(&self, harness: Harness) -> Result<(), Refusal> {
         self.e.can_run(harness)
@@ -180,7 +182,17 @@ impl World {
         World::forced(|_, _| None)
     }
 
+    /// Every machine configured to start work on pi (`gruntas config set
+    /// harness pi`).
+    fn on_pi() -> Arc<World> {
+        World::with(|_, _| None, Harness::Pi)
+    }
+
     fn forced(force: Force) -> Arc<World> {
+        World::with(force, Harness::Claude)
+    }
+
+    fn with(force: Force, configured: Harness) -> Arc<World> {
         let slot: Arc<OnceLock<Arc<World>>> = Arc::new(OnceLock::new());
         let mut machines = Vec::new();
         let mut n = 0;
@@ -213,7 +225,7 @@ impl World {
             let held = Arc::new(FakeHeld::with(seeded));
             let mut e = FakeEngine::new(4);
             e.others = own(name);
-            let engine = Arc::new(Named { name: name.into(), e });
+            let engine = Arc::new(Named { name: name.into(), e, configured });
             let (s1, s2, s3, s4) = (slot.clone(), slot.clone(), slot.clone(), slot.clone());
             let machines_view = move || {
                 let w = s1.get().expect("the world is built");
@@ -422,6 +434,32 @@ fn t3b_follow_up_on_running_work() {
         let after = w.acts();
         assert_eq!((after.begun.len(), after.stopped.len()), (before.begun.len(), before.stopped.len()), "{at:?}: no new session, nothing stopped");
         assert!(after.turns.iter().all(|(s, _)| *s == started.session || before.turns.iter().any(|(b, _)| b == s)), "{at:?}: only the T3a session took a turn");
+    }
+}
+
+/// T3 and T4 on pi (U07, U04): a start runs on the harness the machine is
+/// configured for, pi, held as a pi session; a follow-up reaches it, and a
+/// stop stops it alone, as on Claude Code.
+#[test]
+fn t3_t4_on_pi() {
+    for at in BOTH {
+        let w = World::on_pi();
+        let started = t3a(&w, at);
+        assert_eq!(started.harness, Harness::Pi, "{at:?}: held as a pi session");
+        assert_eq!(w.on("mini").engine.e.begun.lock().unwrap().last().map(|p| p.harness), Some(Harness::Pi), "{at:?}: begun on pi");
+        let before = w.acts();
+        let d = w.send(said(at, "also bump tokio"));
+        assert!(matches!(&d, Decision::Sent(s) if s.session == started.session && s.act == Act::Message), "{at:?}: {d:?}");
+        let first = match at {
+            At::Terminal => Request { intent: Some(Intent::Stop), ..said(at, "the serde one") },
+            At::Telegram => said(at, "stop the serde one"),
+        };
+        let d = w.send(first);
+        assert!(matches!(&d, Decision::Sent(s) if s.session == started.session && s.act == Act::Stop), "{at:?}: {d:?}");
+        let after = w.acts();
+        assert_eq!(after.stopped, [before.stopped.clone(), vec![started.session.clone()]].concat(), "{at:?}: that one only");
+        assert_eq!(after.begun, before.begun, "{at:?}: nothing else started");
+        assert_eq!(w.titled("cloud", "Bump serde").state, SessionState::Ended);
     }
 }
 
