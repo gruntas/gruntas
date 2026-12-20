@@ -482,6 +482,20 @@ fn looks_of(a: Option<&gruntas_harness::sync::hosts::Announced>, online: bool, w
     looks
 }
 
+/// The first release with auto-upgrade: a machine announcing an older one
+/// can't reach it by itself (AU12).
+const AUTO_UPGRADE_SINCE: &str = "2026.12.18";
+
+/// What a machine older than auto-upgrade is shown, with what to run on it:
+/// its server is restarted, never stopped (D16).
+const OLDER_THAN_AUTO_UPGRADE: &str = "older than auto-upgrade: on it, run gruntas upgrade, then gruntas server restart";
+
+/// Whether a machine that announces no auto-upgrade runs a release older
+/// than auto-upgrade (R-AUP-17, AU12); never for a source build.
+fn older_than_auto_upgrade(version: &str) -> bool {
+    super::upgrade::version_less(version, AUTO_UPGRADE_SINCE)
+}
+
 /// A machine's key and value from its announcement, for `machines show`:
 /// when it was seen, its version, capacity, accounts, upgrades, directories
 /// (home as `~`), how it is reached, and teammates' spend on it.
@@ -516,6 +530,8 @@ fn detail_of(a: Option<&gruntas_harness::sync::hosts::Announced>, now: jiff::Tim
     }
     if let Some(u) = &r.auto_upgrade {
         detail.push(("Upgrades".into(), super::sync::printable(&gruntas_harness::sync::upgrades::line(u, now, tz))));
+    } else if older_than_auto_upgrade(&r.version) {
+        detail.push(("Upgrades".into(), OLDER_THAN_AUTO_UPGRADE.into()));
     }
     if !r.directories.is_empty() {
         let mut dirs: Vec<String> = r.directories.iter().take(3).map(|d| home_as_tilde(d)).collect();
@@ -1474,17 +1490,22 @@ mod tests {
     }
 
     /// R-AUP-17: a machine's auto-upgrade is one line under it, as its
-    /// announcement says it; a machine on a gruntas older than auto-upgrade
-    /// announces none and shows nothing there, never "off".
+    /// announcement says it; a machine that announces none on a release
+    /// that has auto-upgrade (its state didn't read) shows nothing there,
+    /// and no machine is ever shown "off" unless it says so.
     #[test]
     fn r_aup_17_an_older_machine_shows_nothing_never_off() {
         use gruntas_client::presence::{Announcement, AutoUpgrade, UpgradeState};
-        let older: Announcement = serde_json::from_value(serde_json::json!({ "device": "d", "name": "old", "os": "linux", "version": "2026.12.1", "onlineSinceMs": 0 })).unwrap();
-        assert_eq!(older.auto_upgrade, None);
-        let mut a = gruntas_harness::sync::hosts::Announced { online: true, updated_at: "2026-12-16T14:00:00Z".into(), announcement: older };
+        let unread: Announcement = serde_json::from_value(serde_json::json!({ "device": "d", "name": "old", "os": "linux", "version": "2026.12.20", "onlineSinceMs": 0 })).unwrap();
+        assert_eq!(unread.auto_upgrade, None);
+        let mut a = gruntas_harness::sync::hosts::Announced { online: true, updated_at: "2026-12-16T14:00:00Z".into(), announcement: unread };
         let now: jiff::Timestamp = "2026-12-16T14:00:00Z".parse().unwrap();
         let utc = jiff::tz::TimeZone::UTC;
         assert!(!super::detail_of(Some(&a), now, &utc).iter().any(|(k, _)| k == "Upgrades"), "nothing about auto-upgrade");
+        for version in ["2026.12.5", "2026.12.20", "dev", "0.0.0-golden"] {
+            a.announcement.version = version.into();
+            assert!(!super::detail_of(Some(&a), now, &utc).iter().any(|(_, v)| v.contains("off")), "{version}: never off");
+        }
         let says = |a: &mut gruntas_harness::sync::hosts::Announced, u: AutoUpgrade| {
             a.announcement.auto_upgrade = Some(u);
             let d = super::detail_of(Some(a), now, &utc);
@@ -1496,6 +1517,28 @@ mod tests {
         assert_eq!(says(&mut a, AutoUpgrade { state: UpgradeState::Blocked, reason: Some("can't verify 2026.12.18".into()), ..AutoUpgrade::default() }), "auto-upgrade: blocked: can't verify 2026.12.18. Reinstall gruntas");
         assert_eq!(says(&mut a, AutoUpgrade { state: UpgradeState::Off, ..AutoUpgrade::default() }), "auto-upgrade: off");
         assert_eq!(says(&mut a, AutoUpgrade { state: UpgradeState::Unsupported, reason: Some("installed by npm".into()), ..AutoUpgrade::default() }), "auto-upgrade: unsupported: installed by npm");
+    }
+
+    /// R-AUP-17, AU12: a machine announcing no auto-upgrade from a release
+    /// older than auto-upgrade (2026.12.18) says so, with what to run on it:
+    /// `gruntas upgrade`, then a restart of its server, never a stop (D16).
+    /// A source or golden build, or a release with auto-upgrade, does not.
+    #[test]
+    fn r_aup_17_a_machine_older_than_auto_upgrade_says_how_to_join_it() {
+        use gruntas_client::presence::Announcement;
+        let on = |version: &str| {
+            let announcement: Announcement = serde_json::from_value(serde_json::json!({ "device": "d", "name": "m3", "os": "macos", "version": version, "onlineSinceMs": 0 })).unwrap();
+            assert_eq!(announcement.auto_upgrade, None);
+            let a = gruntas_harness::sync::hosts::Announced { online: true, updated_at: "2026-12-20T14:00:00Z".into(), announcement };
+            super::detail_of(Some(&a), "2026-12-20T14:00:00Z".parse().unwrap(), &jiff::tz::TimeZone::UTC).into_iter().find(|(k, _)| k == "Upgrades").map(|(_, v)| v)
+        };
+        let said = on("2026.12.5").expect("a line for 2026.12.5");
+        assert_eq!(said, "older than auto-upgrade: on it, run gruntas upgrade, then gruntas server restart");
+        assert!(!said.contains("server stop") && !said.contains("off"), "{said}");
+        assert!(on("2026.12.17").is_some() && on("0.31.0").is_some(), "every release before 2026.12.18");
+        for version in ["2026.12.18", "2026.12.26", "dev", "0.0.0-golden", "0.9.0-12-gabc"] {
+            assert_eq!(on(version), None, "{version}");
+        }
     }
 
     /// R-HOST-4, R-SWITCH-4: `gruntas sync new` refuses, from the host's
