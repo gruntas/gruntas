@@ -1382,6 +1382,18 @@ fn deny_forms(words: &[(String, bool)], out: &mut Vec<Vec<String>>, depth: usize
     };
     out.push(texts(&w));
     let prog = w[0].0.clone();
+    // git's global options before the subcommand (`git --no-pager push`,
+    // `git -P push`, `git -C . push`): the form without them too, so a
+    // rule on `git push` meets it. One git does not read as a global
+    // option it is known to be is unknown.
+    if prog == "git" {
+        let args = texts(&w[1..]);
+        match git_globals(&args) {
+            Some((_, i)) if i > 0 && i < args.len() => out.push(std::iter::once("git".to_string()).chain(args[i..].iter().cloned()).collect()),
+            Some(_) => {}
+            None => unknown = true,
+        }
+    }
     // `bash -c 'rm x'`, `eval 'rm x'`, `trap 'rm x' EXIT`, `alias x='rm
     // x'`: the string is a command line.
     let nested: Vec<(String, bool)> = if SHELLS.contains(&prog.as_str()) {

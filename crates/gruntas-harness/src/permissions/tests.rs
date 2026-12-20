@@ -907,6 +907,26 @@ fn r_perm_1_an_allow_rule_does_not_cover_a_path_a_read_or_edit_rule_holds() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// Round F3: git's global options before the subcommand do not carry a
+/// line past a rule on the subcommand, in any mode.
+#[test]
+fn r_perm_1_a_git_global_option_does_not_pass_a_subcommand_rule() {
+    let d = repo("git-globals");
+    let p = policy(&d, &[(Kind::Allow, "Bash(git:*)"), (Kind::Deny, "Bash(git push:*)"), (Kind::Deny, "Bash(git reset --hard:*)"), (Kind::Ask, "Bash(git commit:*)")]);
+    for cmd in ["git --no-pager push origin main", "git -P push --force origin main", "git --literal-pathspecs push origin main", "git -C . push origin main", "git -C. push origin main", "git --no-pager -C . push", "git -P reset --hard HEAD~1"] {
+        for m in [PermissionMode::Default, PermissionMode::BypassPermissions] {
+            assert_eq!(letter(&gate(&p, m).verdict(&bash(cmd))), 'N', "{cmd:?} in {m:?}");
+        }
+    }
+    for cmd in ["git --no-pager commit -m x", "git -P commit -m x", "git -C . commit -m x"] {
+        assert_eq!(letter(&gate(&p, PermissionMode::BypassPermissions).verdict(&bash(cmd))), '?', "{cmd:?}");
+    }
+    for cmd in ["git --no-pager log --oneline", "git -P status", "git -C . status"] {
+        assert_eq!(letter(&gate(&p, PermissionMode::Default).verdict(&bash(cmd))), 'Y', "{cmd:?}");
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 /// Whole-unit M1: a word the shell expands in argument position, where a
 /// deny or ask rule longer than the program could match once it is known,
 /// is asked about in every mode, bypass included; an allow rule does not

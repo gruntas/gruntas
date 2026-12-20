@@ -775,6 +775,21 @@ fn r_dir_5_a_profile_holds_the_mode_and_meets_every_deny_rule() {
 
 /// R-DIR-5: Claude Code, Codex and pi get the same verdicts: each
 /// backend's call, as it maps it, through the one evaluator.
+/// Round F3: under the safe profile, an ask rule on `git push` meets a
+/// push behind git's global options, which the profile would otherwise run.
+#[test]
+fn r_dir_5_an_ask_rule_on_a_git_subcommand_holds_behind_global_options() {
+    let d = worktree("globals");
+    let mut p = loaded(&d);
+    p.loaded.rules.push((Kind::Ask, rules::parse("Bash(git push:*)", "test", &d).unwrap()));
+    let g = gate(start(p, Profile::Safe, Some(BRANCH)), PermissionMode::Default);
+    for cmd in ["git push origin <own>", "git --no-pager push origin <own>", "git -P push origin <own>", "git --literal-pathspecs push origin <own>", "git -C . push origin <own>"] {
+        let cmd = cmd.replace("<own>", BRANCH);
+        assert_eq!(bash(&g, &cmd), '?', "{cmd:?}");
+    }
+    assert_eq!(bash(&g, "git --no-pager log --oneline -3"), 'Y');
+}
+
 /// Round F2: no line sets anything for the lines after it. In one gate,
 /// everyday D4 git runs after ordinary lines (a commit naming `eval` or
 /// `source`, a `cd` into the worktree and back) in Claude Code, Codex and
