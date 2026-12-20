@@ -1450,8 +1450,8 @@ fn r_dir_5_a_redirection_after_git_that_changes_the_worktree_asks() {
         ("git pull && npm test -- test", '?'),
         ("git pull && cargo build --target build", '?'),
         // No redirection, or only git that leaves the worktree as it is.
-        // Round F11: `git add -A` walks a tree holding a link out.
-        ("git add -A && git commit -m x && git push origin <own>", '?'),
+        // Round F12: `git add -A` reads nothing through a link.
+        ("git add -A && git commit -m x && git push origin <own>", 'Y'),
         ("git add src/a.rs && git commit -m x && git push origin <own>", 'Y'),
         ("npm test > log 2>&1", 'Y'),
         ("git pull && git commit -F - <<'EOF'\nmsg\nEOF", 'Y'),
@@ -1547,8 +1547,14 @@ fn r_dir_5_every_path_git_is_given_leads_inside_the_worktree() {
         ("git log -p -- l", '?'),
         ("git show HEAD -- l/id", '?'),
         ("git add l/id", '?'),
-        ("git add -A", '?'),
-        ("git ls-files", '?'),
+        // Round F12: git stores a link as a link; nothing is read through it.
+        ("git add -A", 'Y'),
+        ("git add -u", 'Y'),
+        ("git add", 'Y'),
+        ("git ls-files", 'Y'),
+        ("git ls-files --eol", 'Y'),
+        ("git checkout -b x && git add -A && git commit -m y", 'Y'),
+        ("git pull && git diff -- src", 'Y'),
         ("git grep foo src", 'Y'),
         ("git mv two l/planted", '?'),
         ("git mv -f two g/config", '?'),
@@ -1596,6 +1602,18 @@ fn r_dir_5_every_path_git_is_given_leads_inside_the_worktree() {
     for cmd in ["git grep foo", "git grep -n TODO", "git ls-files", "git add -A", "git add -A && git commit -m x"] {
         assert_eq!(bash(&g, cmd), 'Y', "{cmd}");
     }
+    // Round F12: an ignored `.venv` or build directory that links out keeps
+    // only a worktree grep from running; everyday git runs.
+    std::fs::create_dir_all(clean.join(".venv/bin")).unwrap();
+    let _ = std::fs::remove_file(clean.join(".venv/bin/python"));
+    std::os::unix::fs::symlink("/usr/bin/env", clean.join(".venv/bin/python")).unwrap();
+    let _ = std::fs::remove_file(clean.join("target"));
+    std::os::unix::fs::symlink(std::env::temp_dir(), clean.join("target")).unwrap();
+    let g = gate(start(loaded(&clean), Profile::Safe, Some(BRANCH)), PermissionMode::Default);
+    for cmd in ["git add -A", "git add -u", "git add", "git add .", "git ls-files", "git add -A && git commit -m x", "git commit -am x", "git status", "git diff", "git grep -n TODO src", "git checkout -b fix && git add -A && git commit -m x", "git switch -c x && git add src/a.rs", "git merge origin/main && git add -A"] {
+        assert_eq!(bash(&g, cmd), 'Y', "{cmd}");
+    }
+    assert_eq!(bash(&g, "git grep foo"), '?');
     let _ = std::fs::remove_dir_all(&d);
     let _ = std::fs::remove_dir_all(&clean);
     let _ = std::fs::remove_dir_all(&out);

@@ -452,9 +452,10 @@ fn names_file(c: &Simple, cwd: &Path) -> bool {
     }
     let reader = match sub {
         // What reads, moves or removes the worktree's files, or walks it.
-        "mv" | "rm" | "blame" | "grep" | "ls-files" | "add" | "restore" => return true,
-        // A path after `--` (`git diff -- l/id`, `git checkout x -- l`).
-        _ if rest.iter().any(|a| a == "--") => return true,
+        "mv" | "rm" | "blame" | "grep" => return true,
+        // A path after `--` where git reads or writes the worktree's files
+        // there (`git checkout x -- l`).
+        "checkout" | "restore" if rest.iter().any(|a| a == "--") => return true,
         "commit" | "merge" | "tag" => ('F', "--file"),
         _ => return false,
     };
@@ -809,11 +810,15 @@ fn safe_git(c: &Simple, cwd: &Path, branch: Option<&str>, leads_inside: &dyn Fn(
         return false;
     }
     // What walks a tree reads every file in it: no link there may lead out.
+    // Only what real git reads through a link with no link spelled:
+    // worktree `grep`, and `commit <pathspec>`. `add` in every form,
+    // `ls-files`, `status`, `diff`, `log`, `commit` and `commit -a`,
+    // `stash`, `restore`, `checkout --`, `reset --hard` and `rm` store a
+    // link as a link or see what is under it as gone (checked against git
+    // 2.56.1 in a repository with a link to a directory outside, tracked
+    // and in a chain).
     let walks = match sub {
         "grep" => !rest.iter().any(|a| a == "--cached"),
-        "ls-files" => true,
-        "add" => rest.iter().any(|a| matches!(a.as_str(), "-A" | "--all" | "-u" | "--update")) || named.is_empty(),
-        "rm" => short('r'),
         // `git commit <pathspec>` reads each index path under it from the
         // worktree, through a linked directory above it (`git commit -m x .`
         // commits `l/id` from where `l` leads).
