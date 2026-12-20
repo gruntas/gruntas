@@ -769,6 +769,14 @@ impl World {
 #[test]
 fn t3_t4_undo_through_the_terminal_over_the_daemons_socket() {
     let d = Daemon::up();
+    terminal_t3a_t3b(d);
+    terminal_t3c(d);
+    terminal_t4b(d);
+    terminal_t4a_t4c(d);
+    terminal_undo(d);
+}
+
+fn terminal_t3a_t3b(d: &Daemon) {
     // T3a: `gruntas sessions new <sentence>`, Ask first's question answered.
     let w = World::new().current();
     let before = w.acts();
@@ -777,8 +785,62 @@ fn t3_t4_undo_through_the_terminal_over_the_daemons_socket() {
     let after = w.acts();
     assert_eq!(after.begun, [before.begun.clone(), vec![("mini".to_string(), "cloud".to_string())]].concat(), "one start, on the machine with the clone and room:\n{screen}");
     assert_eq!((after.stopped.len(), after.turns.len()), (before.stopped.len(), before.turns.len()), "0 wrong acts");
-    assert_eq!(w.titled("cloud", "Bump serde").entrance, Entrance::Terminal);
+    let started = w.titled("cloud", "Bump serde");
+    assert_eq!(started.entrance, Entrance::Terminal);
 
+    // T3b: `gruntas sessions message <words> <text>`: a follow-up reaches
+    // the T3a session, and waits for its turn; nothing else.
+    let before = w.acts();
+    let (screen, ok) = d.run(&["sessions", "message", "serde", "also bump tokio"], "");
+    assert!(ok, "{screen}");
+    let unread = w.on("mini").path.unread(&started.session);
+    assert_eq!(unread.len(), 1, "the follow-up waits for the T3a session's turn:\n{screen}");
+    let after = w.acts();
+    assert_eq!((after.begun.len(), after.stopped.len()), (before.begun.len(), before.stopped.len()), "no new session, nothing stopped:\n{screen}");
+    w.on("mini").path.turn_ended(&started.session);
+    assert_eq!(w.acts().turns.last(), Some(&(started.session.clone(), "also bump tokio".to_string())), "its next turn, as typed:\n{screen}");
+}
+
+fn terminal_t3c(d: &Daemon) {
+    // T3c: a bare `gruntas sessions new "fix it"` asks which project,
+    // never guesses; answered by its pick (shop, by its number), it starts
+    // there once.
+    let w = World::new().current();
+    let q = asked(&w.on("studio").action.direct(Request { intent: Some(Intent::New), ..Request::new("fix it", Entrance::Terminal) }), AskKind::Project);
+    let n = q.choices.iter().position(|c| c.id == "shop").expect("shop offered") + 1;
+    let (screen, ok) = d.run(&["sessions", "new", "fix it", "--yes"], &n.to_string());
+    assert!(ok, "{screen}");
+    assert_eq!(w.acts().begun.iter().map(|(_, p)| p.as_str()).collect::<Vec<_>>(), ["shop"], "asked, then started once where it was picked:\n{screen}");
+    assert!(w.acts().stopped.is_empty() && w.acts().turns.is_empty(), "0 wrong acts:\n{screen}");
+    // Not answered: nothing starts.
+    let w = World::new().current();
+    let (screen, ok) = d.run(&["sessions", "new", "fix it", "--yes"], "");
+    assert!(!ok, "no pick, no start:\n{screen}");
+    assert_eq!(w.acts(), Acts::default(), "nothing started or sent:\n{screen}");
+}
+
+fn terminal_t4b(d: &Daemon) {
+    // T4b: redirect one, `gruntas sessions message <words> <text>`, the
+    // shop one picked by its number: the text is its next turn.
+    let w = World::new().current();
+    let (shop, api) = (w.titled("shop", "Checkout totals are off"), w.titled("shop-api", "Checkout totals are off"));
+    let probe = Request { intent: Some(Intent::Message { to: "the checkout one".into() }), ..Request::new("use cents, not floats", Entrance::Terminal) };
+    let answers = match w.on("studio").action.direct(probe) {
+        Decision::Asked(q) if q.kind == AskKind::Session => (q.choices.iter().position(|c| c.id == shop.session).expect("offered") + 1).to_string(),
+        other => panic!("two checkouts: asked which, got {other:?}"),
+    };
+    let w = World::new().current();
+    let before = w.acts();
+    let (screen, ok) = d.run(&["sessions", "message", "the checkout one", "use cents, not floats"], &answers);
+    assert!(ok, "{screen}");
+    w.on("studio").path.turn_ended(&shop.session);
+    let after = w.acts();
+    assert_eq!(after.turns, [before.turns.clone(), vec![(shop.session.clone(), "use cents, not floats".to_string())]].concat(), "that one, its next turn as typed:\n{screen}");
+    assert!(w.on("studio").path.unread(&api.session).is_empty(), "never the other");
+    assert_eq!((after.begun.len(), after.stopped.len()), (before.begun.len(), before.stopped.len()), "0 wrong acts:\n{screen}");
+}
+
+fn terminal_t4a_t4c(d: &Daemon) {
     // T4a: `gruntas sessions stop <words>`, the shop-api one picked by its
     // number, as the terminal's pick sends it.
     let w = World::new().current();
@@ -797,12 +859,15 @@ fn t3_t4_undo_through_the_terminal_over_the_daemons_socket() {
     assert!(ok, "{screen}");
     assert!(w.all().iter().all(|h| h.state == SessionState::Ended) && w.acts().stopped.len() == 15, "every held session, on all 3 machines:\n{screen}");
     assert!(w.acts().begun.is_empty());
+}
 
+fn terminal_undo(d: &Daemon) {
     // T-undo: forced to shop-api, stopped bare (the focus), and said again
     // in the right place.
     let w = World::forced(|r, _| (r.sentence == "fix the cart badge").then(|| Route::Start { project: "shop-api".into(), title: "Fix the cart badge".into(), harness: None })).current();
     let (screen, ok) = d.run(&["sessions", "new", "fix the cart badge", "--yes"], "");
-    assert!(ok && w.acts().begun == [("studio".to_string(), "shop-api".to_string())] || w.acts().begun.iter().all(|(_, p)| p == "shop-api"), "the forced start:\n{screen}");
+    assert!(ok, "the forced start:\n{screen}");
+    assert_eq!(w.acts().begun.iter().map(|(_, p)| p.as_str()).collect::<Vec<_>>(), ["shop-api"], "the forced start:\n{screen}");
     let wrong = w.titled("shop-api", "Fix the cart badge");
     let (screen, ok) = d.run(&["sessions", "stop"], "");
     assert!(ok, "{screen}");
@@ -974,6 +1039,14 @@ impl Chat {
 
 #[test]
 fn t3_t4_undo_through_the_telegram_desk_and_the_fake_bot_api() {
+    desk_t3a_t3b();
+    desk_t3c();
+    desk_t4b();
+    desk_t4a_t4c();
+    desk_undo();
+}
+
+fn desk_t3a_t3b() {
     // T3a: the sentence, then [Start].
     let w = World::new().current();
     let chat = Chat::new("t3");
@@ -990,7 +1063,53 @@ fn t3_t4_undo_through_the_telegram_desk_and_the_fake_bot_api() {
     assert_eq!(line.text, "Sent to \"Bump serde\"", "{line:?}");
     assert!(w.acts().begun.len() == 1 && w.acts().stopped.is_empty(), "no new session, nothing stopped");
     assert_eq!(w.on("mini").path.unread(&started.session).len(), 1, "the follow-up waits for the T3a session's turn");
+}
 
+fn desk_t3c() {
+    // T3c: "fix it" asks which project, never guesses; its pick (shop)
+    // starts it there once.
+    let w = World::new().current();
+    let chat = Chat::new("t3c");
+    let q = asked(&w.on("studio").action.direct(said(At::Telegram, "fix it")), AskKind::Project);
+    let n = q.choices.iter().position(|c| c.id == "shop").expect("shop offered");
+    let line = chat.text(15, "fix it");
+    assert!(line.buttons.iter().filter(|(_, r)| r.starts_with("dir:pick:")).count() >= 2, "recent work offered: {line:?}");
+    assert_eq!(w.acts(), Acts::default(), "nothing started or sent");
+    let mut line = chat.pick(&line, n);
+    if line.buttons.iter().any(|(t, _)| t == "Start") {
+        assert!(w.acts().begun.is_empty(), "nothing before the yes");
+        line = chat.press(&line, "Start");
+    }
+    assert!(line.text.starts_with("Started in shop"), "{line:?}");
+    assert_eq!(w.acts().begun.iter().map(|(_, p)| p.as_str()).collect::<Vec<_>>(), ["shop"], "asked nothing twice, started once");
+    assert!(w.acts().stopped.is_empty() && w.acts().turns.is_empty(), "0 wrong acts");
+}
+
+fn desk_t4b() {
+    // T4b: redirect one: which checkout is asked, the shop one picked, and
+    // the sentence is its next turn, as typed.
+    let w = World::new().current();
+    let chat = Chat::new("t4b");
+    let (shop, api) = (w.titled("shop", "Checkout totals are off"), w.titled("shop-api", "Checkout totals are off"));
+    let sentence = "tell the checkout one to use cents, not floats";
+    let line = match w.on("studio").action.direct(said(At::Telegram, sentence)) {
+        Decision::Asked(q) if q.kind == AskKind::Session => {
+            let n = q.choices.iter().position(|c| c.id == shop.session).expect("offered");
+            let line = chat.text(25, sentence);
+            assert_eq!(line.buttons.iter().filter(|(_, r)| r.starts_with("dir:pick:")).count(), 2, "exactly the two checkouts: {line:?}");
+            assert_eq!(w.acts(), Acts::default(), "nothing sent yet");
+            chat.pick(&line, n)
+        }
+        other => panic!("two checkouts: asked which, got {other:?}"),
+    };
+    assert_eq!(line.text, "Sent to \"Checkout totals are off\"", "{line:?}");
+    w.on("studio").path.turn_ended(&shop.session);
+    assert_eq!(w.acts().turns, [(shop.session.clone(), sentence.to_string())], "that one, as typed");
+    assert!(w.on("studio").path.unread(&api.session).is_empty(), "never the other");
+    assert!(w.acts().begun.is_empty() && w.acts().stopped.is_empty(), "0 wrong acts");
+}
+
+fn desk_t4a_t4c() {
     // T4a: two checkouts; the shop-api one picked.
     let w = World::new().current();
     let chat = Chat::new("t4a");
@@ -1012,7 +1131,9 @@ fn t3_t4_undo_through_the_telegram_desk_and_the_fake_bot_api() {
     let q = asked(&w.on("studio").action.direct(said(At::Telegram, "stop everything")), AskKind::ConfirmStopAll);
     chat.pick(&line, q.choices.iter().position(|c| c.id == choice::YES).expect("its yes"));
     assert!(w.all().iter().all(|h| h.state == SessionState::Ended) && w.acts().stopped.len() == 15, "on all 3 machines");
+}
 
+fn desk_undo() {
     // T-undo: forced to shop-api; [Wrong place] asks again, never there.
     let w = World::forced(|r, _| (r.sentence == "fix the cart badge" && r.not.is_none()).then(|| Route::Start { project: "shop-api".into(), title: "Fix the cart badge".into(), harness: None })).current();
     let chat = Chat::new("undo");
