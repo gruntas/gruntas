@@ -261,3 +261,24 @@ fn u11_with_no_action_installed_a_started_sessions_turn_still_runs_under_its_pro
     rt.block_on(host.shutdown());
     let _ = std::fs::remove_file(&file);
 }
+
+/// Review round 1 (security 5): the host holds a turn in a started
+/// session's worktree to its profile, as the daemon finds the session (its
+/// store open): a mode that asks nobody runs as `default` there, so a call
+/// no rule allows is asked, and with nobody to ask refused. The same
+/// prompt in a directory no session was started in runs in the mode asked.
+#[test]
+fn u11_the_host_holds_a_turn_in_a_started_sessions_worktree_to_its_profile() {
+    let h = Home::new("u11-host-profile", &one_bash("touch made.txt", "made.txt"));
+    let made = h.repo().join("made.txt");
+    let (_, r) = run(&h.host(trusting(&h)), prompt("make the file", PermissionMode::BypassPermissions));
+    assert_eq!(r.result, "Done.");
+    assert!(made.exists(), "no session started here: the mode asked");
+    std::fs::remove_file(&made).unwrap();
+    started_here(&h, gruntas_client::direction::hooks::Profile::SafeAllow);
+    let (lines, r) = run(&h.host(trusting(&h)), prompt("make the file", PermissionMode::BypassPermissions));
+    assert_eq!(r.result, "Done.");
+    assert!(!made.exists(), "held to its profile: default, and nobody is here to ask");
+    let sent = tool_result_sent(&lines);
+    assert!(sent.contains("nobody is here to give it"), "{sent}");
+}
