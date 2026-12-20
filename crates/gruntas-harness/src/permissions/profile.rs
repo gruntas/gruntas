@@ -315,9 +315,13 @@ fn path_ruled(p: &Policy, tool: &str, dir: &Path, t: &str) -> bool {
 
 /// Whether a Read or Edit deny or ask rule holds a path line `cmd` names,
 /// so no allow rule covers it either. A line with a `cd`, where such rules
-/// exist, is held too: its paths are not followed to where they lead.
+/// exist, is held too: its paths are not followed to where they lead; and
+/// so is one gruntas cannot read.
 pub(crate) fn names_held(p: &Policy, cmd: &str) -> bool {
-    let Some(units) = rules::writing_units(cmd, &p.cwd) else { return false };
+    // A line gruntas cannot read, or whose git it does not cover, may reach
+    // anything: held wherever such a rule exists (Claude Code's hook asks).
+    let units = rules::writing_units(cmd, &p.cwd).filter(|_| !rules::split(cmd).opaque);
+    let Some(units) = units else { return path_rules(p) };
     if path_rules(p) && units.iter().any(|c| c.words.first().is_some_and(|w| matches!(rules::basename(w), "cd" | "pushd" | "popd")) || reaches_unspelled(c, &p.cwd)) {
         return true;
     }

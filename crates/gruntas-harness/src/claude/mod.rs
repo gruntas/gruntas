@@ -2388,7 +2388,8 @@ mod tests {
         let pin = held.pin();
         let held = held.started(gruntas_client::direction::Profile::Safe, Some("gruntas/x"), &pin);
         let ask = Answers { gate: Gate::new(held, PermissionMode::Default, Default::default(), None, None, "s", "t"), shells: Arc::default(), approved: Arc::default(), ..ask };
-        for cmd in ["git show HEAD:.env", "git log -p", "git diff", "git show :0:.env"] {
+        // Round F4: a line gruntas cannot read is asked about there too.
+        for cmd in ["git show HEAD:.env", "git log -p", "git diff", "git show :0:.env", "git show HEAD:.env # note", "git log -p --grep=é", "git show HEAD:.en\\v", "cat $(echo .env)", "git -c core.pager=cat log"] {
             assert_eq!(run(&ask, cmd, &d).await, ("ask".to_string(), "deny".to_string()), "{cmd}");
         }
         for cmd in ["git status", "git log --oneline -5"] {
