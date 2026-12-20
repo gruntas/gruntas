@@ -333,6 +333,28 @@ fn r_dir_5_the_safe_profile_runs_the_worktrees_git_tests_and_builds_and_asks_the
         ("git pull -- evil.example.com:x/y.git main", '?'),
         ("git fetch -- 'ext::sh x.sh'", '?'),
         ("git fetch -- origin", 'Y'),
+        // Round F16: `git pull` runs `git fetch` with its words and no
+        // `--`, so an option after `--` is an option there; asked about,
+        // for fetch too.
+        ("git pull origin -- --set-upstream main", '?'),
+        ("git pull origin -- --depth=1 main", '?'),
+        ("git pull origin -- \"--upload-pack=touch /tmp/f16-pwned; git-upload-pack\"", '?'),
+        ("git pull -- origin --upload-pack=x", '?'),
+        ("git pull origin main -- --upload-pack=x", '?'),
+        ("git pull origin -- -f main", '?'),
+        ("git pull origin -- --refmap=x", '?'),
+        ("git pull origin -- --all", '?'),
+        ("git pull origin -- --multiple evil", '?'),
+        ("git pull origin -- --unshallow", '?'),
+        ("git pull origin -- -o x", '?'),
+        ("git pull origin -- --prune-tags", '?'),
+        ("git pull origin -- --quiet", '?'),
+        ("git pull origin -- --recurse-submodules", '?'),
+        ("git fetch origin -- --upload-pack=x", '?'),
+        ("git fetch -- origin -f", '?'),
+        ("git pull -- origin main", 'Y'),
+        ("git fetch origin -- main", 'Y'),
+        ("git pull origin main", 'Y'),
         ("git remote -- add evil x", '?'),
         // Round F13: git config is never the profile's, read or write: a
         // listing or a key may hold a credential, and `--local` can be an

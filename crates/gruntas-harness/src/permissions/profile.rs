@@ -871,7 +871,12 @@ fn safe_git(c: &Simple, cwd: &Path, session: &Path, branch: Option<&str>, leads_
                 None => o.chars().skip(1).all(|l| matches!(l, 'q' | 'v' | 'p' | 't') || (pull && l == 'r')),
             };
             let refspec = |r: &&str| !r.starts_with('+') && r.split_once(':').is_none_or(|(_, to)| to.is_empty() || to.starts_with("refs/remotes/"));
+            // `git pull` runs `git fetch` with its words and no `--`, so a
+            // word after `--` that looks like an option is one there
+            // (`git pull origin -- --upload-pack=…`): asked about, for
+            // `fetch` too.
             options(rest, list).is_some_and(|o| o.iter().all(|o| allowed(o)))
+                && !after.iter().any(|a| a.starts_with('-'))
                 && positional.iter().chain(&after).next().is_none_or(|r| *r == "origin")
                 && positional.iter().chain(&after).skip(1).all(refspec)
         }

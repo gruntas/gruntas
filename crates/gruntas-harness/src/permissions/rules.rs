@@ -1787,6 +1787,12 @@ pub(crate) fn uncoverable(words: &[String], cwd: &Path) -> bool {
         _ => return false,
     };
     let Some(positional) = options(rest, opts) else { return true };
+    // `git pull` runs `git fetch` with its words and no `--`: a word after
+    // `--` that looks like an option is one there (`git pull origin --
+    // --upload-pack=…`), so it is not covered, for `fetch` too.
+    if matches!(sub.as_str(), "fetch" | "pull") && rest.iter().skip_while(|a| a.as_str() != "--").skip(1).any(|a| a.starts_with('-')) {
+        return true;
+    }
     match sub.as_str() {
         // Only reads: `--get*`/`--list`, `get`/`list`, or one key alone.
         "config" => {
@@ -3012,6 +3018,26 @@ pub(crate) mod tests {
             "git ls-remote --tags origin",
         ] {
             assert!(bash("Bash(git:*)", cmd, true), "{cmd} is still covered");
+        }
+    }
+
+    /// Round F16: `git pull` runs `git fetch` with its words and no `--`,
+    /// so an option after `--` is an option there: not covered by an allow
+    /// rule, for `fetch` too.
+    #[test]
+    fn r_perm_1_an_option_after_dash_dash_on_pull_or_fetch_is_not_covered() {
+        for (rule, cmd) in [
+            ("Bash(git pull:*)", "git pull origin -- --upload-pack=x"),
+            ("Bash(git pull:*)", "git pull origin -- --set-upstream main"),
+            ("Bash(git pull:*)", "git pull -- origin --depth=1"),
+            ("Bash(git pull:*)", "git pull origin main -- -o x"),
+            ("Bash(git:*)", "git pull origin -- --upload-pack=x"),
+            ("Bash(git fetch:*)", "git fetch origin -- --upload-pack=x"),
+        ] {
+            assert!(!bash(rule, cmd, true), "{rule} {cmd}");
+        }
+        for (rule, cmd) in [("Bash(git pull:*)", "git pull -- origin main"), ("Bash(git fetch:*)", "git fetch origin -- main"), ("Bash(git pull:*)", "git pull origin main")] {
+            assert!(bash(rule, cmd, true), "{rule} {cmd} is still covered");
         }
     }
 
