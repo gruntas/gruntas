@@ -316,7 +316,7 @@ fn path_ruled(p: &Policy, tool: &str, dir: &Path, t: &str) -> bool {
 /// Whether a Read or Edit deny or ask rule holds a path line `cmd` names,
 /// so no allow rule covers it either. A line with a `cd`, where such rules
 /// exist, is held too: its paths are not followed to where they lead.
-pub(super) fn names_held(p: &Policy, cmd: &str) -> bool {
+pub(crate) fn names_held(p: &Policy, cmd: &str) -> bool {
     let Some(units) = rules::writing_units(cmd, &p.cwd) else { return false };
     if path_rules(p) && units.iter().any(|c| c.words.first().is_some_and(|w| matches!(rules::basename(w), "cd" | "pushd" | "popd")) || reaches_unspelled(c, &p.cwd)) {
         return true;
@@ -369,66 +369,178 @@ fn names_dir(t: &str, dir: &Path) -> bool {
 }
 
 /// Whether git with `args` (its words after `git`), run from `dir`, may
-/// read or change a file its words do not spell: run elsewhere (`-C`,
-/// `--git-dir`, `--work-tree`); `add` of a directory or with `-A`/`-u`;
-/// `commit -a`; a `rev:path` or `:path` naming a tree; `grep` of what no
-/// pathspec after `--` spells, or past what git tracks; `show`, `cat-file`
-/// of a whole commit or object; `diff` without a file after `--`; `log -p`;
-/// `stash`; `checkout`, `reset` or `restore` without a file; a directory
-/// pathspec; and whatever moves the worktree to another commit (`switch`,
-/// `merge`, `rebase`, `pull`, `cherry-pick`, `revert`). A subcommand the
-/// safe profile does not know reaches, but for `push` and `fetch`.
+/// read or change a file its words do not spell: unless `git_inert` lists
+/// its subcommand, every option and its operands, it may.
 fn git_reaches(args: &[String], dir: &Path) -> bool {
-    let Some((sub, rest)) = rules::git_subcommand(args) else { return true };
-    let globals = &args[..args.len() - rest.len() - 1];
-    if globals.iter().any(|a| a.starts_with("-C") || a.starts_with("--git-dir") || a.starts_with("--work-tree") || a.starts_with("--namespace")) {
-        return true;
+    !git_inert(args, dir)
+}
+
+/// Whether git with `args`, run from `dir`, reaches no file beyond the
+/// paths it spells — an allowlist, failing closed on anything unlisted:
+/// global options only `-C` (spelled paths are then taken from where it
+/// moves git), `--no-pager`, `-P`; and one of
+///
+/// - `status`, `ls-files`, `branch`/`tag` listings, `log`/`reflog`/
+///   `shortlog` without any option that prints a diff or a format with
+///   `%(…)`, `rev-parse`, `describe`, `show-ref`, `merge-base`, `remote`
+///   (`show`, `get-url`), `fetch`, `push`, `config` reads: names and
+///   commits, never a file's contents;
+/// - `add`, `commit`, `rm`, `mv`, `restore`, `checkout`/`reset` after `--`,
+///   `diff` and `grep` after `--`, `show REV:path`: only of files each
+///   spells (not a directory, `.`, a glob or a `:` pathspec);
+/// - `diff` with only names or a stat, `stash list`, `stash show`.
+///
+/// Everything else asks: `bisect`, `switch`, `checkout`/`reset` without a
+/// file, `merge`, `rebase`, `pull`, `cherry-pick`, `revert`, `stash push`,
+/// and any option not listed (`-U3`, `--patch-with-stat`, `-L…`, `-c`).
+fn git_inert(args: &[String], dir: &Path) -> bool {
+    // Global options, and where `-C` moves git.
+    let mut i = 0;
+    let mut at = dir.to_path_buf();
+    while let Some(a) = args.get(i) {
+        if !a.starts_with('-') {
+            break;
+        }
+        if a == "-C" {
+            let Some(to) = args.get(i + 1) else { return false };
+            at.push(to);
+            i += 2;
+        } else if let Some(to) = a.strip_prefix("-C") {
+            at.push(to);
+            i += 1;
+        } else if matches!(a.as_str(), "--no-pager" | "-P") {
+            i += 1;
+        } else {
+            return false;
+        }
     }
-    let Some(list) = safe_list(sub) else { return !matches!(sub, "push" | "fetch") };
-    let Some((positional, after)) = walk(rest, list) else { return true };
-    let options = || rest.iter().take_while(|a| *a != "--").filter(|a| a.starts_with('-'));
-    let long = |names: &[&str]| options().any(|a| names.iter().any(|n| a == n || a.starts_with(&format!("{n}="))));
-    let short = |letters: &str| options().any(|a| !a.starts_with("--") && a[1..].contains(|c| letters.contains(c)));
-    let paths: Vec<&str> = positional.iter().chain(&after).copied().collect();
-    let dir_path = |p: &&str| names_dir(p, dir);
-    if paths.iter().any(|p| p.split_once(':').is_some_and(|(_, t)| names_dir(t, dir))) {
-        return true;
+    let Some(sub) = args.get(i) else { return false };
+    let rest = &args[i + 1..];
+    // A file it spells: not a directory, `.`, a glob, a `:` pathspec or an
+    // option.
+    let file = |p: &str| !p.starts_with(['-', ':']) && !p.contains(['*', '?', '[']) && !names_dir(p, &at);
+    let rev = |p: &str| !p.starts_with('-') && !p.contains(':');
+    let (flags, valued): (&[&str], &[&str]) = match sub.as_str() {
+        "status" => (&["-s", "--short", "-b", "--branch", "--porcelain", "--porcelain=v1", "--porcelain=v2", "--long", "--show-stash", "-uno", "-unormal", "-uall", "--ignored"], &[]),
+        "ls-files" => (&["-m", "-o", "-d", "-c", "--others", "--modified", "--deleted", "--cached", "--exclude-standard", "-z"], &[]),
+        "branch" => (&["-a", "-r", "-l", "--list", "-v", "-vv", "--all", "--remotes", "--show-current", "--merged", "--no-merged", "--no-color"], &["--contains", "--sort"]),
+        "tag" => (&["-l", "--list"], &["--contains", "--sort"]),
+        "log" | "reflog" | "shortlog" => (
+            &["--oneline", "--graph", "--decorate", "--no-decorate", "--all", "--first-parent", "--no-merges", "--merges", "--reverse", "--abbrev-commit", "--date-order", "--topo-order", "-s"],
+            &["-n", "--max-count", "--since", "--until", "--after", "--before", "--author", "--committer", "--grep", "--date", "--skip", "--pretty", "--format"],
+        ),
+        "rev-parse" => (&["--abbrev-ref", "--show-toplevel", "--short", "--verify", "--quiet", "-q", "--git-dir", "--is-inside-work-tree", "--show-prefix", "--symbolic-full-name", "--absolute-git-dir", "--git-common-dir", "--show-cdup"], &[]),
+        "describe" => (&["--tags", "--always", "--long", "--dirty"], &[]),
+        "show-ref" => (&["--heads", "--tags", "-s", "--verify", "-q", "--quiet"], &[]),
+        "merge-base" => (&["--is-ancestor", "--all"], &[]),
+        "remote" => (&["-v"], &[]),
+        "fetch" => (&["--prune", "-p", "--tags", "--no-tags", "-q", "--quiet"], &[]),
+        "config" => (&["--get", "--get-all", "--local", "--worktree", "--list", "-l", "--global"], &[]),
+        "add" => (&["-v", "--verbose", "-f", "--force"], &[]),
+        "commit" => (&["-q", "--quiet", "--allow-empty", "--amend", "--no-edit", "--no-verify", "-s", "--signoff"], &["-m", "--message"]),
+        "rm" => (&["--cached", "-q", "--quiet", "-f", "--force"], &[]),
+        "mv" => (&["-k", "-v"], &[]),
+        "restore" => (&["--staged", "-S", "--worktree", "-W", "-q", "--quiet"], &["--source", "-s"]),
+        "checkout" | "reset" => (&["-q", "--quiet"], &[]),
+        "diff" => (&["--cached", "--staged", "--stat", "--name-only", "--name-status", "--shortstat", "--numstat", "--quiet", "--exit-code", "--no-color"], &[]),
+        "grep" => (&["-n", "--line-number", "-i", "--ignore-case", "-w", "-l", "--files-with-matches", "-c", "--count", "-E", "--extended-regexp", "-q", "-I"], &["-e"]),
+        "stash" | "show" => (&[], &[]),
+        "push" => return true,
+        _ => return false,
+    };
+    // Options and their values, then the operands before `--` and after.
+    let mut opts: Vec<&str> = Vec::new();
+    let mut positional: Vec<&str> = Vec::new();
+    let mut after: Vec<&str> = Vec::new();
+    let mut k = 0;
+    while let Some(a) = rest.get(k) {
+        k += 1;
+        if a == "--" {
+            after = rest[k..].iter().map(String::as_str).collect();
+            break;
+        }
+        if !a.starts_with('-') || a == "-" {
+            positional.push(a);
+            continue;
+        }
+        // A value glued to a long option (`--format=…`) or to `-m`
+        // (`-mText`), or a count (`-5`, `-n9` of a tag).
+        let (name, value) = match a.split_once('=') {
+            Some((n, v)) if n.starts_with("--") => (n, Some(v)),
+            _ => (a.as_str(), None),
+        };
+        let count = a.len() > 1 && a[1..].chars().all(|c| c.is_ascii_digit()) && matches!(sub.as_str(), "log" | "reflog" | "shortlog");
+        let tag_lines = sub == "tag" && a.strip_prefix("-n").is_some_and(|n| n.chars().all(|c| c.is_ascii_digit()));
+        let message = sub == "commit" && a.len() > 2 && a.starts_with("-m");
+        if valued.contains(&name) {
+            let v = match value {
+                Some(v) => v,
+                None if flags.contains(&name) => "",
+                None => {
+                    let Some(v) = rest.get(k) else { return false };
+                    k += 1;
+                    v.as_str()
+                }
+            };
+            if v.contains("%(") {
+                return false;
+            }
+        } else if !(value.is_none() && flags.contains(&name) || count || tag_lines || message) {
+            return false;
+        }
+        opts.push(name);
     }
-    match sub {
-        "add" => short("Au") || long(&["--all", "--update", "--no-ignore-removal"]) || paths.iter().any(dir_path),
-        "commit" => short("a") || long(&["--all"]) || paths.iter().any(dir_path),
-        "grep" => long(&["--untracked", "--no-exclude-standard", "--no-index"]) || after.is_empty() || after.iter().any(dir_path),
-        "show" | "cat-file" => paths.is_empty() || paths.iter().any(|p| !p.contains(':')),
-        "diff" => after.is_empty() || after.iter().any(dir_path),
-        "log" | "reflog" => short("pu") || long(&["--patch", "--full-diff", "--cc"]),
-        "stash" | "switch" | "merge" | "rebase" | "pull" | "cherry-pick" | "revert" => true,
-        "checkout" | "reset" => after.is_empty() || after.iter().any(dir_path),
-        "restore" => paths.is_empty() || paths.iter().any(dir_path),
-        "rm" | "mv" | "ls-files" | "ls-tree" | "blame" => paths.iter().any(dir_path),
-        _ => after.iter().any(dir_path),
+    let all = |ps: &[&str], f: &dyn Fn(&str) -> bool| ps.iter().all(|p| f(p));
+    let listing = || opts.iter().any(|o| matches!(*o, "-l" | "--list"));
+    match sub.as_str() {
+        "status" | "ls-files" | "rev-parse" | "describe" | "show-ref" | "merge-base" | "log" | "reflog" | "shortlog" => all(&positional, &rev) && all(&after, &|p| !p.contains(':')),
+        "branch" | "tag" => after.is_empty() && (positional.is_empty() || (listing() && all(&positional, &rev))),
+        "remote" => after.is_empty() && matches!(positional.as_slice(), [] | ["show" | "get-url", "origin"]),
+        "fetch" => after.is_empty() && all(&positional, &|p| rev(p) && !p.starts_with('+')),
+        "config" => after.is_empty(),
+        "add" | "rm" | "restore" | "commit" => {
+            let paths: Vec<&str> = positional.iter().chain(&after).copied().collect();
+            all(&paths, &file) && (sub == "commit" || !paths.is_empty())
+        }
+        "mv" => after.is_empty() && positional.len() == 2 && all(&positional, &file),
+        "checkout" | "reset" => positional.len() <= 1 && all(&positional, &rev) && !after.is_empty() && all(&after, &file),
+        "diff" => {
+            let names_only = opts.iter().any(|o| matches!(*o, "--stat" | "--name-only" | "--name-status" | "--shortstat" | "--numstat" | "--quiet"));
+            positional.len() <= 2 && all(&positional, &rev) && all(&after, &file) && (names_only || !after.is_empty())
+        }
+        "grep" => all(&positional, &rev) && !after.is_empty() && all(&after, &file),
+        "show" => after.is_empty() && !positional.is_empty() && all(&positional, &|p| p.rsplit_once(':').is_some_and(|(_, t)| file(t))),
+        "stash" => after.is_empty() && opts.is_empty() && matches!(positional.as_slice(), ["list"] | ["show"] | ["show", _]),
+        _ => false,
     }
 }
 
 /// Every path `c` may name: each word after the program, the value glued
-/// to an option (`--file=x`, `-Fx`), the path of a `REV:path`, and the files it reads and writes
+/// to an option (`--file=x`, `-Fx`, any tail of a bundle), the path of a
+/// `REV:path` (after its first and its last colon), and the files it reads and writes
 /// through redirections.
 fn named_paths(c: &Simple) -> Vec<String> {
-    let mut out = Vec::new();
+    let mut out: Vec<String> = Vec::new();
     for w in c.words.iter().skip(1) {
-        out.push(w.clone());
+        let mut cands = vec![w.clone()];
         if let Some((_, v)) = w.split_once('=') {
-            out.push(v.to_string());
+            cands.push(v.to_string());
         }
-        // git's `REV:path` and `:path` name the path after the colon.
-        if let Some((_, v)) = w.split_once(':').filter(|_| !w.starts_with('-')) {
-            out.push(v.to_string());
-        }
+        // Every tail of a short-option bundle: a value glued after any
+        // letter (`-qF.env`, `-aF.env`).
         if w.len() > 2 && w.starts_with('-') && !w.starts_with("--") {
-            out.push(w[2..].to_string());
+            cands.extend(w.char_indices().skip(2).map(|(k, _)| w[k..].to_string()));
         }
+        // git's `REV:path`, `:path` and `:0:path`, and `-L1,1:path`: the
+        // path after the first colon and after the last.
+        let colons: Vec<String> = cands.iter().flat_map(|t| [t.split_once(':').map(|(_, v)| v.to_string()), t.rsplit_once(':').map(|(_, v)| v.to_string())]).flatten().collect();
+        cands.extend(colons);
+        out.extend(cands);
     }
     out.extend(c.reads.iter().chain(&c.writes_to).map(|(t, _)| t.clone()));
     out.retain(|t| !t.is_empty());
+    out.sort();
+    out.dedup();
     out
 }
 

@@ -531,7 +531,6 @@ fn r_dir_5_a_path_a_read_or_edit_rule_holds_keeps_the_profile_from_covering_a_li
         "git show",
         "git -C config add -f secrets.yml",
         "git -C config rm prod.yml",
-        "git -C config status",
         "git grep --untracked --no-exclude-standard -e KEY",
         "git grep KEY",
         "git grep KEY -- .",
@@ -551,8 +550,41 @@ fn r_dir_5_a_path_a_read_or_edit_rule_holds_keeps_the_profile_from_covering_a_li
         "git pull",
         "git rebase origin/main",
         "git rm -r config",
+        // Round F3: a spelled path read loosely, an option that prints a
+        // diff, bisect, and what reaches nothing but is not on the list.
+        "git commit --allow-empty -qF.env",
+        "git tag -aF.env t1",
+        "git show :0:config/secrets.yml",
+        "git cat-file -p :0:config/secrets.yml",
+        "git show :1:.env",
+        "git log -U3",
+        "git log --unified=3",
+        "git log --binary",
+        "git log --patch-with-stat",
+        "git log --patch-with-raw",
+        "git log -c",
+        "git log -L1,1:config/secrets.yml",
+        "git log -L 1,1:.env",
+        "git reflog -U1",
+        "git log --stat",
+        "git log --name-only",
+        "git log --format=%(trailers)",
+        "git bisect reset HEAD~3",
+        "git bisect start HEAD HEAD~5",
+        "git switch -c topic",
+        "git checkout -b topic",
+        "git reset --soft HEAD~1",
+        "git status -v",
+        "git diff --stat -p",
+        "git stash push",
+        "git -c core.pager=cat log",
+        "git --git-dir=.git status",
+        "git -C config show HEAD:secrets.yml",
     ] {
         assert_eq!(bash(&held, cmd), '?', "{cmd:?}");
+    }
+    for cmd in ["git log -1 --format=%B", "git status -s", "git branch -vv", "git rev-parse HEAD", "git -C src status", "git diff --stat", "git stash list", "git log --oneline --graph -n 5", "git --no-pager log --oneline -3", "git -C config status"] {
+        assert_eq!(bash(&held, cmd), 'Y', "{cmd:?}");
     }
     // What spells every file it reaches, none held, is still covered.
     for cmd in ["git status", "npm test", "git add src/a.rs", "git commit -m \"Fix it\"", "git log --oneline -5", "git diff -- src/a.rs", "git show HEAD:src/a.rs", "git grep KEY -- src/a.rs", "git checkout HEAD -- src/a.rs", "git restore src/a.rs", &format!("git push origin {BRANCH}"), "git fetch origin"] {

@@ -1107,12 +1107,30 @@ impl Answers {
     /// the profile nor an allow rule in settings covers it there.
     fn shell_guard(&self, input: &Value) -> Value {
         let answer = crate::paste_guard::pre_tool_use(input, true);
+        let decided = !answer.as_object().is_some_and(|o| o.is_empty());
+        // A Read or Edit deny or ask rule holds a file the line reaches:
+        // Claude Code runs its read-only git (`git show HEAD:.env`) without
+        // asking gruntas, and its own rule sees no path there, so the hook
+        // asks and `can_use_tool` judges the line.
+        if !decided
+            && input.get("tool_name").and_then(Value::as_str) == Some("Bash")
+            && self.gate.policy().started.is_some()
+            && let Some(cmd) = input.pointer("/tool_input/command").and_then(Value::as_str)
+            && permissions::profile::names_held(self.gate.policy(), cmd)
+        {
+            if let Some(at) = self.elsewhere(input)
+                && let Some(id) = input.get("tool_use_id").and_then(Value::as_str)
+            {
+                self.shells.lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string(), at);
+            }
+            return crate::paste_guard::ask("it may reach a file a Read or Edit deny or ask rule holds, which Claude Code's own rules do not see in a command line");
+        }
         let Some(at) = self.elsewhere(input) else { return answer };
         if let Some(id) = input.get("tool_use_id").and_then(Value::as_str) {
             self.shells.lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string(), at.clone());
         }
         let cmd = input.pointer("/tool_input/command").and_then(Value::as_str).unwrap_or_default();
-        if answer.as_object().is_some_and(|o| o.is_empty()) && permissions::rules::may_run_git(cmd) {
+        if !decided && permissions::rules::may_run_git(cmd) {
             return crate::paste_guard::ask(&format!("it runs git in {}, not in the session's directory {}, so gruntas did not judge which repository it reaches", at.display(), self.cwd.display()));
         }
         answer
@@ -2331,7 +2349,7 @@ mod tests {
         let n = std::cell::Cell::new(0);
         // The hook's answer (its decision, or "" for none) and then
         // `can_use_tool`'s behavior, for `cmd` run with the shell at `at`.
-        let run = async |cmd: &str, at: &Path| {
+        let run = async |ask: &Answers, cmd: &str, at: &Path| {
             n.set(n.get() + 1);
             let id = format!("call_{}", n.get());
             let hook = json!({"subtype": "hook_callback", "callback_id": PASTE_GUARD, "input": {"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": at, "tool_use_id": id}});
@@ -2344,24 +2362,38 @@ mod tests {
         let allowed = || (String::new(), "allow".to_string());
         // Everyday lines, then git, at the session's directory: run.
         for cmd in ["npm test", "git commit -m 'Refactor eval loop'", "git commit -m 'build: source maps'", "git grep source", "git status", "git commit -m 'Add eval harness'", "git status", "git log --oneline -5"] {
-            assert_eq!(run(cmd, &d).await, allowed(), "{cmd}");
+            assert_eq!(run(&ask, cmd, &d).await, allowed(), "{cmd}");
         }
         // The shell left in `sub` by an earlier call: git asks there,
         // however it is spelled, the hook forcing the question; what is not
         // git is left to `can_use_tool`, judged as `cd sub && …`.
         for cmd in ["git status", "git push origin HEAD:gruntas/x", "/usr/bin/git status", "g''it status", "env git log", "npm test && git status"] {
-            assert_eq!(run(cmd, &d.join("sub")).await, ("ask".to_string(), "deny".to_string()), "{cmd}");
+            assert_eq!(run(&ask, cmd, &d.join("sub")).await, ("ask".to_string(), "deny".to_string()), "{cmd}");
         }
-        assert_eq!(run("npm test", &d.join("sub")).await.0, "", "not git: the hook says nothing");
+        assert_eq!(run(&ask, "npm test", &d.join("sub")).await.0, "", "not git: the hook says nothing");
         // Back at the session's directory, git runs again; spelled another
         // way, it is the same directory.
-        assert_eq!(run("git status", &d).await, allowed());
-        assert_eq!(run("git status", &d.join("sub/..")).await, allowed());
+        assert_eq!(run(&ask, "git status", &d).await, allowed());
+        assert_eq!(run(&ask, "git status", &d.join("sub/..")).await, allowed());
         // No place given: the line alone is judged, its own `cd` included.
         let none = json!({"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "git status"}, "tool_use_id": "unseen"});
         assert_eq!(ask.answer("c", &none, None).await["response"]["response"]["behavior"], "allow");
         let cd = json!({"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "cd sub && git status"}});
         assert_eq!(ask.answer("c", &cd, None).await["response"]["response"]["behavior"], "deny");
+        // Round F3: where a Read deny rule exists, the hook asks about read-
+        // only git that reaches a held file at the session's directory too,
+        // which Claude Code would otherwise run without asking gruntas.
+        let mut held = permissions::Policy::load(&permissions::Config::default(), &d).unwrap();
+        held.loaded.rules.push((permissions::Kind::Deny, permissions::rules::parse("Read(./.env)", "test", &d).unwrap()));
+        let pin = held.pin();
+        let held = held.started(gruntas_client::direction::Profile::Safe, Some("gruntas/x"), &pin);
+        let ask = Answers { gate: Gate::new(held, PermissionMode::Default, Default::default(), None, None, "s", "t"), shells: Arc::default(), approved: Arc::default(), ..ask };
+        for cmd in ["git show HEAD:.env", "git log -p", "git diff", "git show :0:.env"] {
+            assert_eq!(run(&ask, cmd, &d).await, ("ask".to_string(), "deny".to_string()), "{cmd}");
+        }
+        for cmd in ["git status", "git log --oneline -5"] {
+            assert_eq!(run(&ask, cmd, &d).await, allowed(), "{cmd}");
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 
