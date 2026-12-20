@@ -747,6 +747,41 @@ fn r_dir_5_only_hooks_and_permission_lists_are_handed_to_claude_code() {
     assert_eq!(start(loaded(&d), Profile::SafeAllow, Some(BRANCH)).claude_settings(), None);
 }
 
+/// Round F5: a Bash deny or ask rule naming options is not slipped by
+/// moving them: the profile asks about a line holding every word of the
+/// rule in any order, and the rule still denies what it matches exactly.
+#[test]
+fn r_dir_5_a_rule_naming_options_is_not_slipped_by_reordering_them() {
+    let d = worktree("reorder");
+    let own = |s: &str| s.replace("<own>", BRANCH);
+    let mut p = loaded(&d);
+    for (k, r) in [(Kind::Deny, "Bash(git reset --hard:*)"), (Kind::Deny, "Bash(git commit --no-verify:*)"), (Kind::Ask, "Bash(git push origin:*)")] {
+        p.loaded.rules.push((k, rules::parse(r, "test", &d).unwrap()));
+    }
+    let g = gate(start(p, Profile::Safe, Some(BRANCH)), PermissionMode::Default);
+    for (cmd, want) in [
+        ("git reset --hard HEAD~1", 'N'),
+        ("git commit --no-verify -m x", 'N'),
+        ("git push origin <own>", '?'),
+        ("git reset HEAD~1 --hard", '?'),
+        ("git reset -q --hard HEAD~1", '?'),
+        ("git commit -m x --no-verify", '?'),
+        ("git commit -m x --no-ver", '?'),
+        ("git commit -nm x", '?'),
+        ("git push -q origin <own>", '?'),
+        ("git push --quiet origin <own>", '?'),
+        ("git --no-pager push origin <own>", '?'),
+        // What no rule names still runs.
+        ("git reset --soft HEAD~1", 'Y'),
+        ("git commit -m x", 'Y'),
+        ("git commit -am x", 'Y'),
+        ("git status", 'Y'),
+        ("npm test", 'Y'),
+    ] {
+        assert_eq!(bash(&g, &own(cmd)), want, "{cmd}");
+    }
+}
+
 /// Whether handed settings carry any of the repository's own: an allow
 /// list or a hook (the ask and deny rules gruntas holds are handed to
 /// every started session).

@@ -1537,7 +1537,7 @@ fn spec_could_match(spec: &str, words: &[String]) -> bool {
 }
 
 /// A rule's command, read by the grammar, or else word by word.
-fn rule_words(s: &str) -> Vec<String> {
+pub(crate) fn rule_words(s: &str) -> Vec<String> {
     match grammar(s) {
         (units, true) => units.into_iter().next().map(|c| c.words).unwrap_or_default(),
         _ => s.split_whitespace().map(String::from).collect(),
