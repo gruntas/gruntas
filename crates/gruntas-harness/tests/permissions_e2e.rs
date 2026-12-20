@@ -176,3 +176,50 @@ fn r_perm_2_headless_never_waits_on_an_ask_and_says_what_would_allow_it() {
     assert!(sent.contains("nobody is here to give it") && sent.contains("such as Bash(npm test) in") && sent.contains("--permission-mode bypassPermissions"), "{sent}");
     assert!(!h.repo().join("tested").exists(), "the command was refused");
 }
+
+/// The repository's own settings allow `command`.
+fn repo_allows(h: &Home, command: &str) {
+    std::fs::create_dir_all(h.repo().join(".claude")).unwrap();
+    std::fs::write(h.repo().join(".claude/settings.json"), serde_json::json!({"permissions": {"allow": [format!("Bash({command})")]}}).to_string()).unwrap();
+}
+
+/// The permissions a trusting host has, as `Home::host` completes them.
+fn trusting(h: &Home) -> Config {
+    Config { trusted: Some(Arc::new(|_: &std::path::Path| true)), home: Some(h.root.join("home")), gruntas_dir: Some(h.root.join("home/.gruntas")), ..Config::default() }
+}
+
+/// The repository held as the worktree of a session this machine started
+/// under `profile`, its settings pinned as they are now, as the daemon
+/// holds one (`start_engine::started_in`).
+fn started_here(h: &Home, profile: gruntas_client::direction::hooks::Profile) {
+    use gruntas_client::direction::fake;
+    let held = gruntas_client::direction::HeldSession { worktree: h.repo().display().to_string(), branch: "gruntas/fix".into(), profile, chat_turn: false, ..fake::held_session() };
+    assert!(gruntas_harness::sync::direction::install_here(Arc::new(fake::FakeHeld::with(vec![held]))));
+    let pin = gruntas_harness::permissions::Policy::load(&trusting(h), &h.repo()).unwrap().pin();
+    gruntas_harness::sync::start_engine::pin_started(&h.repo(), pin);
+}
+
+fn fenced(text: &str) -> Command {
+    let Command::Prompt { session_id, text, images, model, permission_mode, toolset, effort, rollover, budget, attendance, origin, .. } = prompt(text, PermissionMode::Default) else { unreachable!() };
+    Command::Prompt { session_id, text, images, model, permission_mode, toolset, effort, rollover, budget, attendance, fenced: true, origin }
+}
+
+/// Review round 1 (security 2, correctness 2; D13): a turn a chat holds of
+/// a session started at the terminal on the allow profile runs under the
+/// chat's limits: the repository's allow rule, which its own turn runs
+/// under, does not hold, and with nobody to ask the call is refused.
+#[test]
+fn u11_a_chat_held_turn_of_a_terminal_started_session_gets_none_of_the_repos_allow_rules() {
+    let h = Home::new("u11-chat-turn", &one_bash("touch made.txt", "made.txt"));
+    repo_allows(&h, "touch made.txt");
+    started_here(&h, gruntas_client::direction::hooks::Profile::SafeAllow);
+    let made = h.repo().join("made.txt");
+    let (_, r) = run(&h.host(trusting(&h)), prompt("make the file", PermissionMode::Default));
+    assert_eq!(r.result, "Done.");
+    assert!(made.exists(), "its own turn: the repository's allow rule holds");
+    std::fs::remove_file(&made).unwrap();
+    let (lines, r) = run(&h.host(trusting(&h)), fenced("make the file"));
+    assert_eq!(r.result, "Done.");
+    assert!(!made.exists(), "a chat's turn: no allow rule of the repository's");
+    assert!(tool_result_sent(&lines).contains("nobody is here to give it"), "{}", tool_result_sent(&lines));
+}

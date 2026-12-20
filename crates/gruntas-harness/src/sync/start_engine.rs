@@ -266,6 +266,22 @@ pub struct StartedHere {
     /// from before a restart): no settings file matches it, so none of the
     /// repository's allow rules is believed (`Started::moved`).
     pub pin: crate::permissions::profile::Pin,
+    /// A chat holds its turn now (`HeldSession::chat_turn`).
+    pub chat_turn: bool,
+}
+
+impl StartedHere {
+    /// This session as one turn of it runs: a turn a chat holds (`chat_held`:
+    /// the prompt is fenced, or the session began fenced; or its record
+    /// says a chat holds the turn) runs under the chat's limits whatever
+    /// the session's own profile (D13): the chat profile, never the
+    /// repository's allow rules.
+    pub fn for_turn(mut self, chat_held: bool) -> StartedHere {
+        if chat_held || self.chat_turn {
+            self.profile = gruntas_client::direction::hooks::Profile::Chat;
+        }
+        self
+    }
 }
 
 type Pins = Mutex<HashMap<PathBuf, crate::permissions::profile::Pin>>;
@@ -299,7 +315,7 @@ pub fn started_among(held: &[HeldSession], cwd: &Path) -> Option<StartedHere> {
     let at = real(cwd);
     let h = held.iter().filter(|h| !h.worktree.is_empty() && real(Path::new(&h.worktree)) == at).max_by_key(|h| h.started_ms)?;
     let pin = pins().lock().unwrap_or_else(|e| e.into_inner()).get(&at).cloned().unwrap_or_default();
-    Some(StartedHere { session: h.session.clone(), profile: h.profile, started_by: h.started_by, harness: h.harness, branch: h.branch.clone(), pin })
+    Some(StartedHere { session: h.session.clone(), profile: h.profile, started_by: h.started_by, harness: h.harness, branch: h.branch.clone(), pin, chat_turn: h.chat_turn })
 }
 
 /// A directory's repository settings as they are now (`Policy::pin`), or why not.
@@ -927,6 +943,23 @@ mod tests {
         pin_started(&wt, Pin::default());
         assert_eq!(started_among(&held, &wt.join(".")).unwrap().pin, pinned, "the first pin stays");
         assert!(started_among(&held, &other).is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Review round 1 (security 2, correctness 2; D13): a turn a chat holds
+    /// runs under the chat profile, whatever the session's own: by its
+    /// fenced prompt, or by its record's mark. Its own turn keeps its own.
+    #[test]
+    fn d13_a_chat_held_turn_runs_under_the_chat_profile() {
+        use gruntas_client::direction::hooks::Profile;
+        let root = std::env::temp_dir().join(format!("gruntas-chat-turn-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let h = HeldSession { worktree: root.display().to_string(), profile: Profile::SafeAllow, ..fake::held_session() };
+        let s = started_among(std::slice::from_ref(&h), &root).unwrap();
+        assert_eq!(s.clone().for_turn(false).profile, Profile::SafeAllow, "its own turn");
+        assert_eq!(s.for_turn(true).profile, Profile::Chat, "a fenced turn");
+        let marked = HeldSession { chat_turn: true, ..h };
+        assert_eq!(started_among(&[marked], &root).unwrap().for_turn(false).profile, Profile::Chat, "a turn its record says a chat holds");
         let _ = std::fs::remove_dir_all(&root);
     }
 

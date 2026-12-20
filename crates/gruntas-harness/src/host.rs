@@ -407,6 +407,10 @@ struct Backend {
     /// The agents its process runs, as the session's children (R-SUB-7):
     /// they live as long as the process does.
     children: SessionKids,
+    /// The profile a pi backend was made under: pi loads the project's
+    /// extensions as it starts, so a turn under another profile (a chat's
+    /// turn of a terminal-started session, D13) gets a pi of its own.
+    pi_profile: Option<gruntas_client::direction::hooks::Profile>,
 }
 
 /// A backend process kept this long without a turn is let go: a long-lived
@@ -905,9 +909,11 @@ impl Shared {
     /// U07's, configured so.
     fn backend_for(&self, session_id: &str, instance: &Resolved, generation: u64, pi: Option<PiCfg>) -> Result<Arc<dyn Engine>, EngineError> {
         let mut backends = self.backends.lock().unwrap_or_else(|e| e.into_inner());
+        let pi_profile = pi.as_ref().map(|c| c.setup.profile);
         if let Some(b) = backends.get(session_id)
             && b.instance == instance.name
             && b.generation == generation
+            && b.pi_profile == pi_profile
         {
             return Ok(b.engine.clone());
         }
@@ -925,7 +931,7 @@ impl Shared {
         #[cfg(unix)]
         if let Some(cfg) = pi {
             let e: Arc<dyn Engine> = Arc::new(crate::pi::check::Gated::new(|check| crate::pi::PiEngine::new(crate::pi::PiConfig { check, ..cfg }, Arc::new(crate::pi::PiBinary { pi: "pi".into() }))));
-            let old = backends.insert(session_id.to_string(), Backend { instance: instance.name.clone(), engine: e.clone(), used: Instant::now(), generation, children });
+            let old = backends.insert(session_id.to_string(), Backend { instance: instance.name.clone(), engine: e.clone(), used: Instant::now(), generation, children, pi_profile });
             drop(backends);
             drop(old);
             return Ok(e);
@@ -934,7 +940,7 @@ impl Shared {
             WireApi::CodexAppServer => Arc::new(CodexEngine::new(instance.clone(), &self.cfg.gruntas_version)?),
             _ => Arc::new(ClaudeEngine::new(instance.clone(), &self.cfg.gruntas_version)?.watched(self.teller(session_id, children.clone()))),
         };
-        let old = backends.insert(session_id.to_string(), Backend { instance: instance.name.clone(), engine: e.clone(), used: Instant::now(), generation, children });
+        let old = backends.insert(session_id.to_string(), Backend { instance: instance.name.clone(), engine: e.clone(), used: Instant::now(), generation, children, pi_profile });
         // Let go of outside the lock: its children's holds take `running`.
         drop(backends);
         drop(old);
@@ -1459,7 +1465,8 @@ impl Shared {
         // settings as they were when it started (U04), and runs on the
         // harness it started on (U07's pi).
         #[cfg(unix)]
-        let started_here = crate::sync::start_engine::started_in(&cwd);
+        // A turn a chat holds runs under the chat's limits (D13), on pi too.
+        let started_here = crate::sync::start_engine::started_in(&cwd).map(|s| s.for_turn(begin.fenced || past.fenced));
         #[cfg(unix)]
         if let Some(s) = &started_here {
             policy = policy.started(s.profile, Some(&s.branch), &s.pin);
