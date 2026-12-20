@@ -37,6 +37,7 @@ use super::rules::{self, Kind, Rule};
 use crate::permissions::hooks::{self, Hooks};
 use crate::protocol::PermissionMode;
 use serde_json::Value;
+use sha2::Digest as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -77,6 +78,10 @@ pub struct Config {
     /// run their own tools outside it, so a turn with one is refused, and
     /// every turn runs without one.
     pub sandbox: Option<crate::sandbox::Sandbox>,
+    /// Where this machine's started sessions are held (Direction D4, D13;
+    /// `start_engine::HeldAt`), so each turn in one's worktree is held to
+    /// its profile. None: only a store open in this process is read.
+    pub held: Option<crate::sync::start_engine::HeldAt>,
 }
 
 impl std::fmt::Debug for Config {
@@ -128,7 +133,30 @@ pub struct Loaded {
     pub worktrees: Option<crate::instances::WorktreesConfig>,
     /// The repository's own `rollover`, only when it is trusted (R-ROLL-5).
     pub rollover: Option<crate::instances::Rollover>,
+    /// The repository's own settings files, as their rules name their
+    /// `source`: whose allow rules are its allow profile (`profile`).
+    pub repo_sources: Vec<String>,
+    /// Every file the repository's settings could be in, as `load` read
+    /// it: a digest of its bytes, or None when it was not there
+    /// (`profile::Pin`).
+    pub repo_digests: Vec<(String, Option<String>)>,
+    /// The directories and hooks the repository's files added (only when
+    /// it is trusted), which a profile without them takes back out.
+    pub repo_dirs: Vec<PathBuf>,
+    pub user_hooks: Hooks,
+    /// The repository's own Claude Code settings files (`.claude/settings.json`
+    /// and `settings.local.json`, root down), as the very bytes `load`
+    /// believed and digested, only when it is trusted: what a started
+    /// session's Claude Code is handed (`Policy::claude_settings`) in place
+    /// of reading the live files itself.
+    pub repo_claude: Vec<Value>,
 }
+
+/// The digest noted for a settings path that is a symbolic link, or sits
+/// in a directory that is one: what it points at can change without the
+/// path's bytes being read again, so a started session counts it as moved
+/// (`Policy::started`).
+pub(crate) const SYMLINK: &str = "symlink";
 
 /// One settings file's worth, before it is believed or not.
 #[derive(Debug, Default)]
@@ -225,7 +253,7 @@ fn resolve_dir(d: &str, base: &Path, home: Option<&Path>) -> PathBuf {
 /// Reads a settings file, if there is one. A file that is there and cannot
 /// be read or parsed is an error, never an empty file.
 fn read_file(path: &Path, root: &Path, base: &Path, home: Option<&Path>) -> Result<Option<File>, String> {
-    let Some(v) = read_json(path)? else { return Ok(None) };
+    let Some(v) = read_json(path, None)? else { return Ok(None) };
     read_object(&v, &path.display().to_string(), root, base, home).map(Some)
 }
 
@@ -270,8 +298,21 @@ pub(crate) fn read_plain(path: &Path, max: u64, follow: bool) -> std::io::Result
 /// A settings file's JSON, if there is one: `read_file`'s first half. Read
 /// as `read_plain` reads, since `widens` reads a repository's before the
 /// trust question: a FIFO there is an error naming it, never a hang.
-fn read_json(path: &Path) -> Result<Option<Value>, String> {
-    let raw = match read_plain(path, MAX_SETTINGS, true) {
+/// With `digests`, the digest of the bytes read (None: not there) is
+/// noted, the very bytes believed: never a second read a swap could race.
+fn read_json(path: &Path, digests: Option<&mut Vec<(String, Option<String>)>>) -> Result<Option<Value>, String> {
+    let read = read_plain(path, MAX_SETTINGS, true);
+    if let Some(d) = digests {
+        let linked = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink());
+        let digest = match &read {
+            _ if linked(path) || path.parent().is_some_and(linked) => Some(SYMLINK.to_string()),
+            Ok(raw) => Some(sha2::Sha256::digest(raw).iter().map(|b| format!("{b:02x}")).collect()),
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => None,
+            Err(e) => Some(format!("unread: {e}")),
+        };
+        d.push((path.display().to_string(), digest));
+    }
+    let raw = match read {
         Ok(r) => r,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) if e.kind() == std::io::ErrorKind::NotADirectory => return Ok(None),
@@ -330,8 +371,10 @@ pub fn load(cfg: &Config, cwd: &Path) -> Result<Loaded, String> {
     let mut project: Vec<File> = Vec::new();
     let mut worktrees = None;
     let mut rollover = None;
+    let mut digests = Vec::new();
+    let mut claude: Vec<(String, Value)> = Vec::new();
     let own = root.join(".gruntas/config.json");
-    if let Some(v) = read_json(&own)? {
+    if let Some(v) = read_json(&own, Some(&mut digests))? {
         let source = own.display().to_string();
         if let Some(w) = v.get("worktrees") {
             worktrees = Some(crate::instances::WorktreesConfig::parse(w).map_err(|e| format!("{source}: {e}"))?);
@@ -344,8 +387,10 @@ pub fn load(cfg: &Config, cwd: &Path) -> Result<Loaded, String> {
     }
     for dir in chain(&root, cwd) {
         for name in ["settings.json", "settings.local.json"] {
-            if let Some(f) = read_file(&dir.join(".claude").join(name), &root, &dir, home)? {
-                project.push(f);
+            let path = dir.join(".claude").join(name);
+            if let Some(v) = read_json(&path, Some(&mut digests))? {
+                project.push(read_object(&v, &path.display().to_string(), &root, &dir, home)?);
+                claude.push((path.display().to_string(), v));
             }
         }
     }
@@ -354,6 +399,7 @@ pub fn load(cfg: &Config, cwd: &Path) -> Result<Loaded, String> {
     if let Some(dir) = cfg.claude_home() {
         let user_file = dir.join("settings.json").display().to_string();
         project.retain(|f| f.source != user_file);
+        claude.retain(|(source, _)| *source != user_file);
     }
     // A setup command widens as a hook does: it is a command the
     // repository names.
@@ -378,6 +424,12 @@ pub fn load(cfg: &Config, cwd: &Path) -> Result<Loaded, String> {
         out.default_mode = mode.or(out.default_mode);
         out.hooks.extend(f.hooks);
     }
+    out.repo_sources = project.iter().map(|f| f.source.clone()).collect();
+    out.repo_digests = digests;
+    if trusted {
+        out.repo_claude = claude.into_iter().map(|(_, v)| v).collect();
+    }
+    out.user_hooks = out.hooks.clone();
     for f in project {
         let widens = f.rules.iter().any(|(k, _)| *k == Kind::Allow) || !f.dirs.is_empty() || f.default_mode.is_some() || !f.hooks.is_empty();
         out.widens |= widens;
@@ -387,6 +439,7 @@ pub fn load(cfg: &Config, cwd: &Path) -> Result<Loaded, String> {
             let (mode, notice) = f.mode(home, &config);
             said(mode.filter(|m| !m.asks_nothing()), notice);
             out.rules.extend(f.rules);
+            out.repo_dirs.extend(f.dirs.iter().cloned());
             out.dirs.extend(f.dirs);
             out.default_mode = mode.filter(|m| !m.asks_nothing()).or(out.default_mode);
             out.hooks.extend(f.hooks);

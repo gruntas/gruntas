@@ -178,7 +178,7 @@ impl Registry {
 
     /// `command` sent to the machine, and its answer waited for up to
     /// `wait`: none when it did not answer.
-    fn send(&self, to: &Announcement, command: &HostCommand, wait: Duration) -> Result<Option<HostAnswer>, String> {
+    pub(crate) fn send(&self, to: &Announcement, command: &HostCommand, wait: Duration) -> Result<Option<HostAnswer>, String> {
         let a = &self.announcer;
         let target = DeviceId::parse(&to.device).ok_or_else(|| format!("{} announces no device id this gruntas reads", to.name))?;
         let id = command_id();

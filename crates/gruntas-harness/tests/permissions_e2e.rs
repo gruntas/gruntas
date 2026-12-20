@@ -30,6 +30,7 @@ impl Home {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("home")).unwrap();
         std::fs::create_dir_all(root.join("repo/.git")).unwrap();
+        std::fs::create_dir_all(root.join("daemon")).unwrap();
         let root = root.canonicalize().unwrap();
         let instances = InstancesConfig { instances: [("claude".to_string(), fake::claude(&root, "claude", Some(scenario)))].into_iter().collect(), ..Default::default() };
         Home { root, instances }
@@ -45,6 +46,13 @@ impl Home {
 
     fn repo(&self) -> PathBuf {
         self.root.join("repo")
+    }
+
+    /// This home's own daemon directory, where its started sessions are
+    /// held: never the process environment's (`start_engine::held_dir`),
+    /// which every test in a run, and a developer's daemon, share.
+    fn held(&self) -> gruntas_harness::sync::start_engine::HeldAt {
+        gruntas_harness::sync::start_engine::HeldAt { dir: self.root.join("daemon"), worktrees: Some(self.root.clone()) }
     }
 
     fn host(&self, permissions: Config) -> Host {
@@ -175,4 +183,115 @@ fn r_perm_2_headless_never_waits_on_an_ask_and_says_what_would_allow_it() {
     let sent = tool_result_sent(&lines);
     assert!(sent.contains("nobody is here to give it") && sent.contains("such as Bash(npm test) in") && sent.contains("--permission-mode bypassPermissions"), "{sent}");
     assert!(!h.repo().join("tested").exists(), "the command was refused");
+}
+
+/// The repository's own settings allow `command`.
+fn repo_allows(h: &Home, command: &str) {
+    std::fs::create_dir_all(h.repo().join(".claude")).unwrap();
+    std::fs::write(h.repo().join(".claude/settings.json"), serde_json::json!({"permissions": {"allow": [format!("Bash({command})")]}}).to_string()).unwrap();
+}
+
+/// The permissions a trusting host has, as `Home::host` completes them.
+fn trusting(h: &Home) -> Config {
+    Config { trusted: Some(Arc::new(|_: &std::path::Path| true)), home: Some(h.root.join("home")), gruntas_dir: Some(h.root.join("home/.gruntas")), held: Some(h.held()), ..Config::default() }
+}
+
+/// The repository held as the worktree of a session this machine started
+/// under `profile`, its settings pinned as they are now, as the daemon
+/// holds one (`start_engine::started_in`).
+fn started_here(h: &Home, profile: gruntas_client::direction::hooks::Profile) {
+    use gruntas_client::direction::fake;
+    let held = gruntas_client::direction::HeldSession { worktree: h.repo().display().to_string(), branch: "gruntas/fix".into(), profile, chat_turn: false, ..fake::held_session() };
+    assert!(gruntas_harness::sync::direction::install_here(Arc::new(fake::FakeHeld::with(vec![held]))));
+    let pin = gruntas_harness::permissions::Policy::load(&trusting(h), &h.repo()).unwrap().pin();
+    gruntas_harness::sync::start_engine::pin_started(&h.held().dir, &h.repo(), pin).unwrap();
+}
+
+fn fenced(text: &str) -> Command {
+    let Command::Prompt { session_id, text, images, model, permission_mode, toolset, effort, rollover, budget, attendance, origin, .. } = prompt(text, PermissionMode::Default) else { unreachable!() };
+    Command::Prompt { session_id, text, images, model, permission_mode, toolset, effort, rollover, budget, attendance, fenced: true, origin }
+}
+
+/// Review round 1 (security 2, correctness 2; D13): a turn a chat holds of
+/// a session started at the terminal on the allow profile runs under the
+/// chat's limits: the repository's allow rule, which its own turn runs
+/// under, does not hold, and with nobody to ask the call is refused.
+#[test]
+fn u11_a_chat_held_turn_of_a_terminal_started_session_gets_none_of_the_repos_allow_rules() {
+    let h = Home::new("u11-chat-turn", &one_bash("touch made.txt", "made.txt"));
+    repo_allows(&h, "touch made.txt");
+    started_here(&h, gruntas_client::direction::hooks::Profile::SafeAllow);
+    let made = h.repo().join("made.txt");
+    let (_, r) = run(&h.host(trusting(&h)), prompt("make the file", PermissionMode::Default));
+    assert_eq!(r.result, "Done.");
+    assert!(made.exists(), "its own turn: the repository's allow rule holds");
+    std::fs::remove_file(&made).unwrap();
+    let (lines, r) = run(&h.host(trusting(&h)), fenced("make the file"));
+    assert_eq!(r.result, "Done.");
+    assert!(!made.exists(), "a chat's turn: no allow rule of the repository's");
+    assert!(tool_result_sent(&lines).contains("nobody is here to give it"), "{}", tool_result_sent(&lines));
+}
+
+/// Review round 1 (correctness 1, security m6; D4, D10): a host with no
+/// held-session store open (no action installed: sync off, before the
+/// announcer's first tick, or a host outside the daemon) still finds a
+/// started session by the daemon's record on disk, and holds its turn to
+/// its profile: a mode that asks nobody runs as `default`, so with nobody
+/// to ask a call no rule allows is refused. Elsewhere that mode runs it.
+/// A record that does not read refuses the turn.
+#[test]
+fn u11_with_no_action_installed_a_started_sessions_turn_still_runs_under_its_profile() {
+    use gruntas_client::direction::fake;
+    let h = Home::new("u11-no-action", &one_bash("touch made.txt", "made.txt"));
+    let made = h.repo().join("made.txt");
+    let dir = h.held().dir;
+    let held = gruntas_client::direction::HeldSession { worktree: h.repo().display().to_string(), profile: gruntas_client::direction::hooks::Profile::SafeAllow, ..fake::held_session() };
+    let file = dir.join(gruntas_harness::sync::held_store::FILE);
+    std::fs::write(&file, serde_json::to_vec(&vec![held]).unwrap()).unwrap();
+    let (lines, r) = run(&h.host(trusting(&h)), prompt("make the file", PermissionMode::BypassPermissions));
+    assert_eq!(r.result, "Done.");
+    assert!(!made.exists(), "held to its profile: asked, and nobody is here");
+    assert!(tool_result_sent(&lines).contains("nobody is here to give it"), "{}", tool_result_sent(&lines));
+    // Not held: the mode asked runs it.
+    std::fs::write(&file, b"[]").unwrap();
+    let (_, r) = run(&h.host(trusting(&h)), prompt("make the file", PermissionMode::BypassPermissions));
+    assert_eq!(r.result, "Done.");
+    assert!(made.exists(), "elsewhere, the mode asked");
+    // A record that does not read: no turn.
+    std::fs::write(&file, b"not json").unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let host = h.host(trusting(&h));
+    let e = rt.block_on(host.execute(prompt("make the file", PermissionMode::BypassPermissions), tokio::sync::mpsc::channel(4096).0)).unwrap_err();
+    assert_eq!(e.code, "held_unread", "{e:?}");
+    rt.block_on(host.shutdown());
+    // Review round 2 (D4, D13): the daemon's store, opening on it, sets it
+    // aside and starts over; while it is aside, no turn either.
+    drop(gruntas_harness::sync::held_store::HeldStore::open(&dir));
+    assert!(!file.exists(), "set aside");
+    let host = h.host(trusting(&h));
+    let e = rt.block_on(host.execute(prompt("make the file", PermissionMode::BypassPermissions), tokio::sync::mpsc::channel(4096).0)).unwrap_err();
+    assert_eq!(e.code, "held_unread", "{e:?}");
+    assert!(e.message.contains("held.json.unread."), "names the file: {}", e.message);
+    rt.block_on(host.shutdown());
+}
+
+/// Review round 1 (security 5): the host holds a turn in a started
+/// session's worktree to its profile, as the daemon finds the session (its
+/// store open): a mode that asks nobody runs as `default` there, so a call
+/// no rule allows is asked, and with nobody to ask refused. The same
+/// prompt in a directory no session was started in runs in the mode asked.
+#[test]
+fn u11_the_host_holds_a_turn_in_a_started_sessions_worktree_to_its_profile() {
+    let h = Home::new("u11-host-profile", &one_bash("touch made.txt", "made.txt"));
+    let made = h.repo().join("made.txt");
+    let (_, r) = run(&h.host(trusting(&h)), prompt("make the file", PermissionMode::BypassPermissions));
+    assert_eq!(r.result, "Done.");
+    assert!(made.exists(), "no session started here: the mode asked");
+    std::fs::remove_file(&made).unwrap();
+    started_here(&h, gruntas_client::direction::hooks::Profile::SafeAllow);
+    let (lines, r) = run(&h.host(trusting(&h)), prompt("make the file", PermissionMode::BypassPermissions));
+    assert_eq!(r.result, "Done.");
+    assert!(!made.exists(), "held to its profile: default, and nobody is here to ask");
+    let sent = tool_result_sent(&lines);
+    assert!(sent.contains("nobody is here to give it"), "{sent}");
 }

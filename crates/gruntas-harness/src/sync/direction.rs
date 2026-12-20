@@ -2,26 +2,286 @@
 //! a `direct` command, start or continue work from a sentence, answered
 //! `directed` with the action's decision (`gruntas_client::direction`).
 //!
-//! Dark until U11: no action is installed (`installed`), and the entry
-//! answers `unknown_command`, as a host older than `direct` does, so a
-//! sender says "that machine needs updating" and nothing starts. No
-//! entrance sends `direct` yet. U11 installs the real action here; a test
-//! hands `answer` a `direction::fake::FakeAction`.
+//! **The action installed** (U11) is `direction::action::Direct` over the
+//! real parts, built once by [`daemon`] as the daemon's announcer first
+//! runs ([`install_daemon`]), and found by every entrance on this machine
+//! through [`installed`]: another machine's `direct` ([`answer`]), the
+//! assistant's start tool, and the terminal and MCP entrances (U05) once
+//! they send to it. Before it is installed (a daemon with sync off, or a
+//! test), `direct` is answered as a host older than it answers it,
+//! `unknown_command`.
+//!
+//! | Part | Unit | Here |
+//! |---|---|---|
+//! | routing and naming | U02 | `Routing`, over [`Everywhere`] and this machine's projects |
+//! | starting and placing | U03 | `StartPath` with `DaemonEngine` and `DaemonPlace` |
+//! | the start policy and the dial | U08 | `start_settings::policy`, `start_settings::dial` |
+//! | the PR as a session ends | U10 | `pr::GhPrOpener`, through [`Ending`] |
+//! | the question hold, outcomes | U09 | `questions::Hold` (ticked by the daemon), `outcomes::Reporter` |
+//! | chat route lines, the pin | U06 | `Reporter::routing_chats`, [`held`] |
+//! | naming across machines | U11 | each machine's `Announcement::held` |
+//! | the profiles, pi's gate | U04 | `Policy::started` and `Policy::pin` on every started session's turn (`start_engine::started_in`); pi's calls to the turn's gate (`pi::check`) |
+//! | pi as a started session's harness | U07 | `pi::PiEngine`, made by the host for a session started on pi |
+//! | the terminal, MCP | U05 | they call [`installed`] through the daemon |
 
-use gruntas_client::direction::{Action, HeldSessions};
-use gruntas_client::direction::Request;
+use super::start::{Engine, Place, StartPath};
+use gruntas_client::direction::action::{self, Direct};
+use gruntas_client::direction::hooks::{End, HeldSession, HeldSessions, Outcomes, PrOpener, QuestionHold, SessionEnded, StartPolicy};
+use gruntas_client::direction::routing::{Project, Routing};
+use gruntas_client::direction::{Action, Request, SessionState};
 use gruntas_client::host_command::{refusal, HostAnswer};
+use std::sync::{Arc, OnceLock};
 
-/// The action this daemon runs: none until U11 wires the real one.
+static ACTION: OnceLock<Box<dyn Action>> = OnceLock::new();
+
+/// The action this daemon runs, once installed.
 pub(crate) fn installed() -> Option<&'static dyn Action> {
-    None
+    ACTION.get().map(|a| &**a as &dyn Action)
 }
 
-/// The person's held sessions on every machine (`HeldSessions` over the
-/// board, which U11 owns, `direction::hooks`): what the chat's pinned count
-/// is counted from (D17). None until U11 installs it, and no pin is said.
+/// Installs `action` as this daemon's: the first one installed stays.
+pub fn install(action: Box<dyn Action>) -> bool {
+    ACTION.set(action).is_ok()
+}
+
+static HELD: OnceLock<Arc<dyn HeldSessions>> = OnceLock::new();
+
+/// The person's held sessions on every machine ([`Everywhere`]), as the
+/// daemon's action reads them: what the chat's pinned count is counted from
+/// (D17). None until the action is installed.
 pub(crate) fn held() -> Option<&'static dyn HeldSessions> {
-    None
+    HELD.get().map(|h| &**h)
+}
+
+static HERE: OnceLock<Arc<dyn HeldSessions>> = OnceLock::new();
+
+/// This machine's held sessions, once installed: what the host finds a
+/// started session's profile in (`start_engine::started_in`).
+pub(crate) fn here() -> Option<Arc<dyn HeldSessions>> {
+    HERE.get().cloned()
+}
+
+/// This machine's held sessions, as its announcement names them to the
+/// person's other machines (D5): every one not ended, newest first, at
+/// most `presence::MAX_HELD`. None before the action is installed.
+pub fn announced_held() -> Vec<gruntas_client::presence::AnnouncedHeld> {
+    HERE.get().map(|h| held_to_announce(&h.list())).unwrap_or_default()
+}
+
+/// `held` as an announcement names it.
+pub fn held_to_announce(held: &[HeldSession]) -> Vec<gruntas_client::presence::AnnouncedHeld> {
+    let mut all: Vec<&HeldSession> = held.iter().filter(|h| h.state != SessionState::Ended).collect();
+    all.sort_by_key(|h| std::cmp::Reverse(h.started_ms));
+    all.into_iter().take(gruntas_client::presence::MAX_HELD).map(|h| gruntas_client::presence::AnnouncedHeld { session: h.session.clone(), title: h.title.clone(), project: h.project.clone(), state: h.state, started_ms: h.started_ms }).collect()
+}
+
+/// The held sessions `a`'s machine announces, as routing and naming read
+/// them: by title, project, state and machine, nothing else known.
+pub fn held_announced(a: &gruntas_client::presence::Announcement) -> Vec<HeldSession> {
+    use gruntas_client::direction::{Entrance, Harness};
+    use gruntas_client::direction::hooks::{Profile, StartedBy};
+    a.held
+        .iter()
+        .map(|h| HeldSession {
+            session: h.session.clone(),
+            title: h.title.clone(),
+            project: h.project.clone(),
+            machine: a.name.clone(),
+            worktree: String::new(),
+            branch: String::new(),
+            entrance: Entrance::Unknown,
+            origin: None,
+            harness: Harness::Unknown,
+            profile: Profile::Unknown,
+            rollover: false,
+            started_by: StartedBy::Unknown,
+            started_ms: h.started_ms,
+            state: h.state,
+            chat_turn: false,
+        })
+        .collect()
+}
+
+static HERE_DIR: OnceLock<std::path::PathBuf> = OnceLock::new();
+
+/// The daemon's directory the held sessions were opened in, once opened:
+/// where each one's pin is kept beside them (`start_engine::pin_started`).
+pub(crate) fn here_dir() -> Option<std::path::PathBuf> {
+    HERE_DIR.get().cloned()
+}
+
+/// This machine's held sessions, the store in the daemon's directory `dir`
+/// (`held_store`), opened once: as the daemon starts, whether or not its
+/// action is ever installed (sync off, or before the announcer's first
+/// tick), so the host finds every started session's profile from its
+/// first turn (`start_engine::started_in`). The action's own parts take
+/// the same store.
+pub fn open_here(dir: &std::path::Path) -> Arc<dyn HeldSessions> {
+    let _ = HERE_DIR.set(dir.to_path_buf());
+    HERE.get_or_init(|| Arc::new(super::held_store::HeldStore::open(dir))).clone()
+}
+
+/// Installs `here` as this machine's held sessions, which its
+/// announcement names: the first one installed stays.
+pub fn install_here(here: Arc<dyn HeldSessions>) -> bool {
+    HERE.set(here).is_ok()
+}
+
+/// Installs `held` as the daemon's view of every machine's held sessions:
+/// the first one installed stays.
+pub fn install_held(held: Arc<dyn HeldSessions>) -> bool {
+    HELD.set(held).is_ok()
+}
+
+/// The person's sessions on every machine, as routing and naming read them
+/// (U01's `HeldSessions` scope): this machine's own store, and every other
+/// machine's from `others`. Read-only: `put` and `remove` are the store's,
+/// which only the start path writes.
+pub struct Everywhere {
+    pub here: Arc<dyn HeldSessions>,
+    pub others: Box<dyn Fn() -> Vec<HeldSession> + Send + Sync>,
+}
+
+impl HeldSessions for Everywhere {
+    fn get(&self, session: &str) -> Option<HeldSession> {
+        self.here.get(session).or_else(|| (self.others)().into_iter().find(|h| h.session == session))
+    }
+    fn list(&self) -> Vec<HeldSession> {
+        let mut all = self.here.list();
+        all.extend((self.others)());
+        all
+    }
+    fn put(&self, _held: HeldSession) {}
+    fn remove(&self, _session: &str) {}
+}
+
+/// How a held session's record moved: the end it says, if it ended (the
+/// hooks' "As a session ends"). A turn done leaves it idle; a stop, ended;
+/// a crash or failure, failed.
+pub fn ended_by(before: Option<SessionState>, after: SessionState) -> Option<End> {
+    use SessionState::*;
+    let before = before?;
+    if before == after {
+        return None;
+    }
+    match (before, after) {
+        (Running | Waiting, Idle) => Some(End::Done),
+        (_, Ended) => Some(End::Stopped),
+        (Running | Waiting | Idle | Queued | Cloning, Failed) => Some(End::Failed),
+        _ => None,
+    }
+}
+
+static REASONS: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+/// Why `session` failed, in one line, as the start path learned it (its
+/// harness or the daemon refused): said with its outcome (D18) when its
+/// record is written failed next.
+pub fn failed_because(session: &str, line: &str) {
+    let mut r = REASONS.lock().unwrap_or_else(|e| e.into_inner());
+    r.retain(|(s, _)| s != session);
+    r.push((session.to_string(), line.to_string()));
+    // A reason whose record never moved is not kept for long.
+    let over = r.len().saturating_sub(64);
+    r.drain(..over);
+}
+
+fn reason_of(session: &str) -> Option<String> {
+    let mut r = REASONS.lock().unwrap_or_else(|e| e.into_inner());
+    let i = r.iter().position(|(s, _)| s == session)?;
+    Some(r.remove(i).1)
+}
+
+/// What runs as a session ends: its end, and its record as it ended.
+pub type OnEnd = Arc<dyn Fn(SessionEnded, HeldSession) + Send + Sync>;
+
+/// The held-session store the start path writes through: each write that
+/// ends a session (`ended_by`) is told to `on_end`, after it is written.
+pub struct Ending {
+    pub store: Arc<dyn HeldSessions>,
+    pub on_end: OnEnd,
+}
+
+impl HeldSessions for Ending {
+    fn get(&self, session: &str) -> Option<HeldSession> {
+        self.store.get(session)
+    }
+    fn list(&self) -> Vec<HeldSession> {
+        self.store.list()
+    }
+    fn put(&self, held: HeldSession) {
+        let before = self.store.get(&held.session).map(|h| h.state);
+        let end = ended_by(before, held.state);
+        self.store.put(held.clone());
+        if let Some(end) = end {
+            (self.on_end)(SessionEnded { session: held.session.clone(), branch: held.branch.clone(), changed: false, end, reason: (end == End::Failed).then(|| reason_of(&held.session)).flatten() }, held);
+        }
+    }
+    fn remove(&self, session: &str) {
+        self.store.remove(session)
+    }
+}
+
+/// The end hook the daemon runs: on a thread of its own (the start path
+/// writes under its lock, and a push takes seconds), whether the worktree
+/// changed anything is read, then the PR first, then outcomes
+/// (`action::end_session`).
+pub fn end_hook(pr: Arc<dyn PrOpener>, outcomes: Arc<dyn Outcomes>, changed: fn(&HeldSession) -> bool) -> OnEnd {
+    Arc::new(move |ended, held| {
+        let (pr, outcomes) = (pr.clone(), outcomes.clone());
+        std::thread::spawn(move || {
+            let ended = SessionEnded { changed: ended.end == End::Done && changed(&held), ..ended };
+            action::end_session(&ended, &held, &*pr, &*outcomes);
+        });
+    })
+}
+
+/// Whether `held`'s worktree has changes: uncommitted, or commits on its
+/// branch no remote has.
+pub fn worktree_changed(held: &HeldSession) -> bool {
+    let dir = std::path::Path::new(&held.worktree);
+    if held.worktree.is_empty() || !dir.is_dir() {
+        return false;
+    }
+    let out = |args: &[&str]| gruntas_api::git::query(dir).ok().and_then(|mut c| c.args(args).output().ok()).filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+    let dirty = out(&["status", "--porcelain"]).is_some_and(|s| !s.is_empty());
+    let ahead = out(&["rev-list", "--count", "HEAD", "--not", "--remotes"]).is_some_and(|n| n != "0");
+    dirty || ahead
+}
+
+/// The real parts the action is built over.
+pub struct Parts {
+    /// This machine's held sessions: the start path's store.
+    pub here: Arc<dyn HeldSessions>,
+    /// Every other machine's, for routing and naming.
+    pub others: Box<dyn Fn() -> Vec<HeldSession> + Send + Sync>,
+    /// The person's projects, for routing.
+    pub projects: Box<dyn Fn() -> Vec<Project> + Send + Sync>,
+    pub policy: Arc<dyn StartPolicy>,
+    pub hold: Arc<dyn QuestionHold>,
+    pub engine: Arc<dyn Engine>,
+    pub place: Arc<dyn Place>,
+    /// Whether the dial is Ask first (D3), read at each start.
+    pub ask_first: Box<dyn Fn() -> bool + Send + Sync>,
+    pub on_end: OnEnd,
+}
+
+/// The action over `parts`, and its start path (whose queue the daemon
+/// drains as room frees).
+pub fn build(parts: Parts) -> (Direct<'static>, StartPath) {
+    build_routed(parts, |routing| routing)
+}
+
+/// `build`, with routing as `router` makes it of U02's: a test's forced
+/// route (T-undo) wraps it.
+pub fn build_routed<R: gruntas_client::direction::Router + 'static>(parts: Parts, router: impl FnOnce(Arc<Routing>) -> R) -> (Direct<'static>, StartPath) {
+    let everywhere = Arc::new(Everywhere { here: parts.here.clone(), others: parts.others });
+    let projects = parts.projects;
+    let routing = Arc::new(Routing::new(everywhere.clone(), projects));
+    let ending: Arc<dyn HeldSessions> = Arc::new(Ending { store: parts.here, on_end: parts.on_end });
+    let path = StartPath::new(parts.policy, parts.hold, ending, parts.engine, parts.place);
+    let ask_first = parts.ask_first;
+    (Direct::new(router(routing), path.clone(), everywhere, ask_first), path)
 }
 
 /// `request` run by `action`, as the answer to its `direct` command from
@@ -71,111 +331,80 @@ pub(crate) fn answer_at(action: Option<&dyn Action>, mut request: Request, from:
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use gruntas_client::direction::fake::{self, FakeAction};
-    use gruntas_client::direction::Entrance;
-
-    const SENDER: &str = "laptop-device";
-
-    /// Dark: with no action installed, `direct` is answered as an older
-    /// host answers it.
-    #[test]
-    fn d1_with_no_action_the_entry_answers_as_an_older_host() {
-        assert!(installed().is_none());
-        let a = answer(installed(), Request::new("fix the login test", Entrance::Terminal), SENDER);
-        assert!(a.needs_updating(), "{a:?}");
-    }
-
-    /// D11: a stop sent over an hour before it arrives does nothing: the
-    /// action is never asked. A start, a stop within the hour, or one that
-    /// says no send time, is.
-    #[test]
-    fn d11_an_expired_stop_on_an_asleep_machine_does_nothing() {
-        use gruntas_client::direction::{Intent, Not, Undo};
-        let now = 1_790_000_000_000_i64;
-        let hour = STOP_EXPIRES.as_millis() as i64;
-        let action = FakeAction::every_kind();
-        let sent = |r: Request, at: i64| Request { sent_at_ms: Some(at), ..r };
-        let with = |intent| Request { intent: Some(intent), ..Request::new("", Entrance::Terminal) };
-        for r in [with(Intent::Stop), with(Intent::StopAll), Request { not: Some(Not { session: fake::SESSION.into(), undo: Undo::Start }), ..Request::new("fix it", Entrance::Chat) }] {
-            let a = answer_at(Some(&action), sent(r.clone(), now - hour - 1), SENDER, now);
-            assert!(matches!(&a, HostAnswer::Refused { code, .. } if code == "stop_expired"), "{a:?}");
-            assert!(!expired(&sent(r.clone(), now - hour), now), "within the hour it stops");
-            assert!(!expired(&r, now), "no send time: the registry's hold alone");
+/// A call from this machine's own entrances on the installed action
+/// (`ClientFrame::Direction`), on the daemon: a request run as this
+/// machine's own (never `remote`, no signer: the socket is the person's
+/// own), or the held sessions on every machine for naming. Before the
+/// action is installed, why not.
+pub fn local(call: gruntas_client::direction::LocalCall) -> Result<gruntas_client::direction::LocalReply, (String, String)> {
+    use gruntas_client::direction::{LocalCall, LocalReply};
+    let not_yet = || ("needs_sync".to_string(), "This machine's daemon starts work from a sentence once sync is on and it has announced itself".to_string());
+    match call {
+        LocalCall::Direct { mut request } => {
+            let action = installed().ok_or_else(not_yet)?;
+            request.remote = false;
+            request.sent_from = None;
+            request.entrance = request.entrance.or_narrowest();
+            Ok(LocalReply::Decided { decision: Box::new(action.direct(*request)) })
         }
-        assert!(action.asked.lock().unwrap().is_empty(), "nothing was done");
-        assert!(!expired(&sent(with(Intent::New), now - 2 * hour), now), "only a stop expires");
-        answer_at(Some(&action), sent(with(Intent::Stop), now - 5_000), SENDER, now);
-        assert_eq!(action.asked.lock().unwrap().len(), 1);
-    }
-
-    /// D17: the chat's pinned count is counted from the person's held
-    /// sessions on every machine (`Live::sessions`); U11 installs them.
-    #[test]
-    #[ignore = "U11 un-pends: the held sessions on every machine, which the chat's pin counts"]
-    fn u11_the_pin_counts_the_held_sessions_on_every_machine() {
-        assert!(held().is_some());
-    }
-
-    /// D14: a chat-started session's outcome edits its route line to Done
-    /// with [Open PR #N] [Follow up] (`chat_route::outcome`): U11 calls it
-    /// from where U09 reports outcomes (`hooks::Outcomes`), on the machine
-    /// that said the line.
-    #[test]
-    #[ignore = "U11 un-pends: outcomes reported to the chat's route line (chat_route::outcome)"]
-    fn u11_an_outcome_is_said_on_its_route_line() {
-        // U11 wires hooks::Outcomes to sync::chat_route::outcome for a
-        // session whose origin is the chat, with the real action.
-        assert!(installed().is_some(), "U11 installs the action, and with it reports outcomes to the chat");
-    }
-
-    /// The entry answers with the installed action's decision.
-    #[test]
-    fn d1_the_entry_answers_with_the_actions_decision() {
-        let action = FakeAction::every_kind();
-        for (sentence, want) in [("fix it", fake::started()), ("carry on sent", fake::sent()), ("which asked", fake::asked())] {
-            assert_eq!(answer(Some(&action), Request::new(sentence, Entrance::Mcp), SENDER), HostAnswer::Directed(Box::new(want)));
-        }
-    }
-
-    /// Waiting stays with the entrance's own daemon: the action never
-    /// waits on a request from another machine.
-    #[test]
-    fn d1_a_request_from_another_machine_does_not_wait() {
-        let action = FakeAction::every_kind();
-        let mut r = Request::new("fix it", Entrance::Terminal);
-        r.wait = true;
-        answer(Some(&action), r, SENDER);
-        assert!(!action.asked.lock().unwrap()[0].wait);
-    }
-
-    /// An entrance a newer machine added reaches the action as a chat: it
-    /// never sees `Unknown`.
-    #[test]
-    fn d13_the_action_never_sees_an_unknown_entrance() {
-        let action = FakeAction::every_kind();
-        for e in [Entrance::Unknown, Entrance::Chat, Entrance::Assistant, Entrance::Terminal, Entrance::Mcp] {
-            answer(Some(&action), Request::new("fix it", e), SENDER);
-        }
-        let seen: Vec<Entrance> = action.asked.lock().unwrap().iter().map(|r| r.entrance).collect();
-        assert_eq!(seen, [Entrance::Chat, Entrance::Chat, Entrance::Assistant, Entrance::Terminal, Entrance::Mcp]);
-        assert!(action.asked.lock().unwrap().iter().all(|r| r.remote), "every one is another machine's");
-    }
-
-    /// No sender can say a request is this machine's own: `remote` is not
-    /// on the wire, and the entry marks every request it answers.
-    #[test]
-    fn d13_a_sender_cannot_claim_a_request_is_local() {
-        let claimed: Request = serde_json::from_value(serde_json::json!({"sentence": "fix it", "entrance": "mcp", "remote": false, "fromHere": true})).unwrap();
-        assert!(!claimed.remote, "read from the wire, not yet marked");
-        let named: Request = serde_json::from_value(serde_json::json!({"sentence": "fix it", "entrance": "mcp", "sentFrom": "someone-else"})).unwrap();
-        assert_eq!(named.sent_from, None, "no sender names its own signer");
-        assert!(serde_json::to_value(&Request { remote: true, ..Request::new("x", Entrance::Mcp) }).unwrap().get("remote").is_none(), "never sent");
-        let action = FakeAction::every_kind();
-        answer(Some(&action), claimed, SENDER);
-        assert!(action.asked.lock().unwrap()[0].remote);
-        assert_eq!(action.asked.lock().unwrap()[0].sent_from.as_deref(), Some(SENDER), "the signer, not a claim");
+        LocalCall::Held => Ok(LocalReply::Held { held: held().ok_or_else(not_yet)?.list() }),
     }
 }
+
+/// How long an entrance waits for the daemon's answer past a turn's own
+/// wait: a start places, and may ask another machine.
+pub const LOCAL_WAIT: std::time::Duration = std::time::Duration::from_secs(90);
+
+/// `call` on the daemon on `socket`, from an entrance in `cwd`: its reply,
+/// or a refusal's code and words. A daemon older than the frame says
+/// nothing, and is found within `LOCAL_WAIT`, even for a request that
+/// waits on its turn (`wait`): that one is preceded by a quick call the
+/// daemon answers at once (`LocalCall::Held`), and only once it is
+/// answered does the entrance wait `wait` longer.
+pub fn call_local(socket: &std::path::Path, cwd: &str, version: &str, call: gruntas_client::direction::LocalCall, wait: Option<std::time::Duration>) -> Result<gruntas_client::direction::LocalReply, (String, String)> {
+    call_local_within(socket, cwd, version, call, wait, LOCAL_WAIT)
+}
+
+/// `call_local`, an older daemon found within `within`.
+fn call_local_within(socket: &std::path::Path, cwd: &str, version: &str, call: gruntas_client::direction::LocalCall, wait: Option<std::time::Duration>, within: std::time::Duration) -> Result<gruntas_client::direction::LocalReply, (String, String)> {
+    use crate::protocol::{ClientFrame, ServerFrame, PROTOCOL_VERSION};
+    use std::io::{BufRead, BufReader, Write};
+    let gone = |why: String| ("no_daemon".to_string(), why);
+    let mut stream = std::os::unix::net::UnixStream::connect(socket).map_err(|e| gone(format!("no gruntas daemon on {}: {e}", socket.display())))?;
+    let _ = stream.set_read_timeout(Some(within));
+    let _ = stream.set_write_timeout(Some(within));
+    let reading = stream.try_clone().map_err(|e| gone(format!("the daemon's socket could not be read: {e}")))?;
+    let hello = ClientFrame::Hello { protocol_version: PROTOCOL_VERSION, cwd: cwd.to_string(), gruntas_version: version.to_string(), answers_approvals: false, token: None, background: true };
+    let mut out = serde_json::to_vec(&hello).expect("a frame serializes");
+    out.push(b'\n');
+    if wait.is_some() {
+        out.extend(serde_json::to_vec(&ClientFrame::Direction { id: 0, call: gruntas_client::direction::LocalCall::Held }).expect("a frame serializes"));
+        out.push(b'\n');
+    }
+    out.extend(serde_json::to_vec(&ClientFrame::Direction { id: 1, call }).expect("a frame serializes"));
+    out.push(b'\n');
+    stream.write_all(&out).map_err(|e| gone(format!("the daemon did not take the sentence: {e}")))?;
+    for line in BufReader::new(reading).lines() {
+        let line = line.map_err(|e| match e.kind() {
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => ("needs_updating".to_string(), "This machine's gruntas daemon did not answer: it may be older than starting work from a sentence".to_string()),
+            _ => gone(format!("the daemon's answer could not be read: {e}")),
+        })?;
+        match serde_json::from_str::<ServerFrame>(&line) {
+            // The daemon knows the frame: now the turn's own wait.
+            Ok(ServerFrame::Direction { id: 0, .. }) => {
+                let _ = stream.set_read_timeout(wait.map(|w| w + within));
+            }
+            Ok(ServerFrame::Direction { id: 1, error: None, reply: Some(r) }) => return Ok(*r),
+            Ok(ServerFrame::Direction { id: 1, error, .. }) => return Err(error.map_or_else(|| ("host_failed".into(), "the daemon answered nothing".into()), |e| (e.code, e.message))),
+            Ok(ServerFrame::Refused { message, .. }) => return Err(gone(format!("the daemon refused the hello: {message}"))),
+            _ => {}
+        }
+    }
+    Err(("needs_updating".into(), "This machine's gruntas daemon closed without answering: it is older than starting work from a sentence. Restart it with gruntas doctor --fix".into()))
+}
+
+mod daemon;
+pub use daemon::{announced, install_daemon};
+
+#[cfg(test)]
+mod tests;

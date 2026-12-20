@@ -14,13 +14,19 @@
 //!   (`placement::own_account`). Never the sender's.
 //! - **The harness**: the sentence's, else `gruntas config set harness`'s
 //!   (`configured_harness`), else Claude Code. pi runs on its own engine
-//!   (U07), not here.
+//!   (U07, `pi::PiEngine`), which the host makes for a session this
+//!   machine started on pi ([`started_in`]), on a Claude Code account here,
+//!   its every tool call put to the turn's gate (U04, `pi::check`).
 //! - **The mode**: the machine's own default for the clone, made `default`
 //!   when it asks nobody, as a start from another device is; kept from the
 //!   first turn for every later one, so continuing keeps it and nothing the
 //!   session writes in its worktree changes it. A session held from before
 //!   a restart continues in `default`. The profile (D4) is the held
-//!   record's, which the permission check reads (U04); no turn changes it.
+//!   record's, which the permission check reads (U04): the host finds the
+//!   session by its worktree ([`started_in`]) and holds every turn to
+//!   `Policy::started`, with the repository's settings as they were when
+//!   the worktree was made (`Policy::pin`, taken by [`DaemonEngine`]'s
+//!   `begin` before the first turn); no turn changes it.
 //! - **The sandbox** (D13): a chat-held start or turn is fenced
 //!   (`Command::Prompt::fenced`), as a `gruntas run --unattended` session
 //!   is: the Claude Code and Codex engines run it in their OS sandbox, the
@@ -92,7 +98,10 @@ pub fn account_here(instances: &[AnnouncedInstance], harness: Harness, now_ms: i
     let kind = match harness {
         Harness::Claude => crate::launch::Harness::Claude.kind(),
         Harness::Codex => crate::launch::Harness::Codex.kind(),
-        Harness::Pi | Harness::Unknown => return Err(failure::not_signed_in(harness)),
+        // pi runs its model on gruntas's provider, on a Claude Code
+        // account here (`launch::PI_ACCOUNT`).
+        Harness::Pi => crate::launch::Harness::Claude.kind(),
+        Harness::Unknown => return Err(failure::not_signed_in(harness)),
     };
     match super::placement::own_account(instances, kind, now_ms) {
         super::placement::Account::Ready(i) => Ok(ModelRef { instance: i.name.clone(), model: i.models[0].clone() }),
@@ -242,6 +251,171 @@ pub type Trust = Box<dyn Fn(&Path) -> Result<(), String> + Send + Sync>;
 /// A machine's own default mode for a directory, or its refusal.
 pub type ModeFor = Box<dyn Fn(&Path) -> Result<PermissionMode, (String, String)> + Send + Sync>;
 
+/// A session this machine started, as the host holds its turns to it
+/// (Direction D4, D13; U04): its profile, who started it, its harness, the
+/// branch it pushes, and its repository settings as they were when its
+/// worktree was made.
+#[derive(Debug, Clone)]
+pub struct StartedHere {
+    pub session: String,
+    pub profile: gruntas_client::direction::hooks::Profile,
+    pub started_by: gruntas_client::direction::hooks::StartedBy,
+    pub harness: Harness,
+    pub branch: String,
+    /// As its worktree was made, kept beside its held record
+    /// (`pin_started`), so a restart keeps it. None kept, or none that
+    /// reads, is `unpinned`: no settings file matches it, so none of the
+    /// repository's allow rules is believed, and its deny and ask rules are
+    /// the ones its files hold now.
+    pub pin: crate::permissions::profile::Pin,
+    /// A chat holds its turn now (`HeldSession::chat_turn`).
+    pub chat_turn: bool,
+}
+
+impl StartedHere {
+    /// This session as one turn of it runs: a turn a chat holds (`chat_held`:
+    /// the prompt is fenced, or the session began fenced; or its record
+    /// says a chat holds the turn) runs under the chat's limits whatever
+    /// the session's own profile (D13): the chat profile, never the
+    /// repository's allow rules.
+    pub fn for_turn(mut self, chat_held: bool) -> StartedHere {
+        if chat_held || self.chat_turn {
+            self.profile = gruntas_client::direction::hooks::Profile::Chat;
+        }
+        self
+    }
+}
+
+/// The file beside the held sessions (`held_store::FILE`) each started
+/// session's pin is kept in, by its worktree's real path.
+pub const PINS: &str = "held-pins.json";
+const PINS_LOCK: &str = "held-pins.lock";
+
+type Pins = std::collections::BTreeMap<String, crate::permissions::profile::Pin>;
+
+fn real(p: &Path) -> PathBuf {
+    p.canonicalize().unwrap_or_else(|_| p.to_path_buf())
+}
+
+/// The pin no settings match (`Policy::started` finds the settings
+/// moved): what a session with none kept is held to.
+pub fn unpinned() -> crate::permissions::profile::Pin {
+    crate::permissions::profile::Pin(vec![("(not pinned)".into(), Some("unpinned".into()))], Vec::new())
+}
+
+fn pins_in(dir: &Path) -> Result<Pins, String> {
+    let file = dir.join(PINS);
+    let fix = "Fix or delete it (its sessions then hold none of their repositories' allow rules)";
+    match std::fs::read(&file) {
+        Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("the started sessions' settings, kept in {}, do not read ({e}). {fix}", file.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Pins::new()),
+        Err(e) => Err(format!("the started sessions' settings, kept in {}, cannot be read ({e}). {fix}", file.display())),
+    }
+}
+
+/// Keeps `pin` as the repository settings of the session started in
+/// `worktree`, in the daemon's directory `dir`, once: a later one never
+/// replaces it. Kept on disk, so a restart keeps it (D4). One kept for a
+/// worktree that is gone is dropped: no turn runs there again.
+pub fn pin_started(dir: &Path, worktree: &Path, pin: crate::permissions::profile::Pin) -> Result<(), String> {
+    let _lock = super::questions::locked(dir, PINS_LOCK).map_err(|e| e.to_string())?;
+    let mut pins = pins_in(dir)?;
+    pins.retain(|at, _| Path::new(at).is_dir());
+    pins.entry(real(worktree).display().to_string()).or_insert(pin);
+    let bytes = serde_json::to_vec(&pins).map_err(|e| e.to_string())?;
+    crate::daemon::registry::write_private(dir, PINS, &bytes).map_err(|e| e.to_string())
+}
+
+/// Drops the pin kept for the session started in `worktree`, once no
+/// session is held there: its start discarded, or its record let go
+/// (`held_store::MAX_HELD`). A pins file that does not read is left as it
+/// is, never written over.
+pub fn unpin_started(dir: &Path, worktree: &Path) {
+    let Ok(_lock) = super::questions::locked(dir, PINS_LOCK) else { return };
+    let Ok(mut pins) = pins_in(dir) else { return };
+    let before = pins.len();
+    pins.remove(&real(worktree).display().to_string());
+    pins.remove(&worktree.display().to_string());
+    if pins.len() != before
+        && let Err(e) = serde_json::to_vec(&pins).map_err(|e| e.to_string()).and_then(|b| crate::daemon::registry::write_private(dir, PINS, &b).map_err(|e| e.to_string()))
+    {
+        eprintln!("gruntas: a started session's settings could not be let go from {}: {e}", dir.join(PINS).display());
+    }
+}
+
+/// The session this machine started whose worktree `cwd` is, from the
+/// sessions held here (the store the daemon opens as it starts,
+/// `direction::open_here`): any turn run there, by the start path or by a
+/// person attached, is that session's. None for any other directory.
+/// In a process with no store open (a host outside the daemon) the
+/// daemon's record is read from disk, in `at`'s directory (the host's
+/// config, `permissions::Config::held`); one that does not read is why
+/// not, never taken for none (fail closed).
+///
+/// A record set aside unread (`held_store::unread_aside`: the daemon's
+/// store started over without it) refuses every turn in a worktree under
+/// the worktrees root while the file is there: any of them may be one of
+/// its sessions, and would otherwise run with no profile.
+pub fn started_in(cwd: &Path, at: Option<&HeldAt>) -> Result<Option<StartedHere>, String> {
+    let dir = super::direction::here_dir().or_else(|| at.map(|a| a.dir.clone()));
+    let worktrees = at.and_then(|a| a.worktrees.as_deref());
+    // No root known: any directory may be one gruntas made.
+    if worktrees.is_none_or(|w| real(cwd).starts_with(real(w)))
+        && let Some(aside) = dir.as_deref().and_then(super::held_store::unread_aside)
+    {
+        return Err(format!("The sessions this machine started could not be read, and were kept aside at {}, so a turn here may be one of theirs. Once it reads, put it back as {} and restart gruntas in the background; or delete it", aside.display(), super::held_store::FILE));
+    }
+    let held = match super::direction::here() {
+        Some(h) => h.list(),
+        None => match at {
+            Some(at) => super::held_store::read(&at.dir)?,
+            None => Vec::new(),
+        },
+    };
+    Ok(started_among(&held, cwd, dir.as_deref()))
+}
+
+/// Where a host finds this machine's started sessions: the daemon's
+/// directory, which holds their records (`held_store::FILE`) and pins
+/// (`PINS`). A host is given it (`permissions::Config::held`); nothing in
+/// a host reads it from the process's environment, so a test's host reads
+/// its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldAt {
+    pub dir: PathBuf,
+    /// Where gruntas makes worktrees (`home::worktrees_root`); None, not
+    /// known, and any directory may be one.
+    pub worktrees: Option<PathBuf>,
+}
+
+impl HeldAt {
+    /// The daemon's, in this process's environment (`held_dir`).
+    pub fn here() -> Option<HeldAt> {
+        Some(HeldAt { dir: held_dir()?, worktrees: gruntas_api::home::worktrees_root(&gruntas_api::home::process_env) })
+    }
+}
+
+/// The daemon's directory in this process's environment, where its held
+/// sessions are kept, without making it (`daemon::dir` makes it).
+fn held_dir() -> Option<PathBuf> {
+    let env = gruntas_api::home::process_env;
+    let home = gruntas_api::home::resolve(&env).ok()?;
+    Some(crate::slots::runtime_dir(&env).join(crate::daemon::home_key(&home)))
+}
+
+/// `started_in`, among `held`, its pin read from the daemon's directory
+/// `dir` (`pin_started`); `unpinned` when none is kept there.
+pub fn started_among(held: &[HeldSession], cwd: &Path, dir: Option<&Path>) -> Option<StartedHere> {
+    let at = real(cwd);
+    let h = held.iter().filter(|h| !h.worktree.is_empty() && real(Path::new(&h.worktree)) == at).max_by_key(|h| h.started_ms)?;
+    let kept = dir.and_then(|d| pins_in(d).map_err(|e| eprintln!("gruntas: the started sessions' pins are not known ({e}): none of their repositories' allow rules is believed")).ok());
+    let pin = kept.and_then(|mut p| p.remove(&at.display().to_string())).unwrap_or_else(unpinned);
+    Some(StartedHere { session: h.session.clone(), profile: h.profile, started_by: h.started_by, harness: h.harness, branch: h.branch.clone(), pin, chat_turn: h.chat_turn })
+}
+
+/// A directory's repository settings as they are now (`Policy::pin`), or why not.
+pub type PinFor = crate::sync::announce::PinFor;
+
 /// What the daemon engine needs of this machine, read at each use.
 pub struct Machine {
     /// Its name on the person's device list.
@@ -271,6 +445,12 @@ pub struct Machine {
     pub untrust: Box<dyn Fn(&Path) + Send + Sync>,
     /// Its own default mode for a directory.
     pub mode_for: ModeFor,
+    /// The pi a pi session would start, found (`pi::PiBinary::resolved`),
+    /// or why there is none.
+    pub pi: Box<dyn Fn() -> Result<PathBuf, crate::engine::EngineError> + Send + Sync>,
+    /// A started session's repository settings, taken as its worktree is
+    /// made (`Policy::pin`).
+    pub pin_for: PinFor,
 }
 
 /// The daemon engine: this machine's `Engine`.
@@ -408,8 +588,8 @@ impl Engine for DaemonEngine {
 
     fn can_run(&self, harness: Harness) -> Result<(), Refusal> {
         if harness == Harness::Pi {
-            // pi's engine is its own (U07).
-            return Err(super::start::cannot_do());
+            // pi's engine (U07) starts the pi on the PATH: none, no start.
+            (self.m.pi)().map_err(|e| Refusal { code: e.code, line: e.message, fix: Fix { label: "Install pi, then send it again".into(), command: "gruntas pi extension".into() } })?;
         }
         account_here(&(self.m.instances)(), harness, now_ms()).map(drop)
     }
@@ -431,12 +611,26 @@ impl Engine for DaemonEngine {
             drop(live);
             if trusted {
                 (self.m.untrust)(&wt.path);
+                if let Some(dir) = self.m.socket.parent() {
+                    unpin_started(dir, &wt.path);
+                }
             }
             let _ = crate::worktree::discard(&wt);
         };
         if let Err(e) = (self.m.trust)(&wt.path) {
             discard(live, false);
             return Err(host_refusal("trust_failed", &format!("The worktree for {} could not be trusted: {e}", plan.project)));
+        }
+        // Its repository settings as they are before anything of it runs:
+        // what its profile holds every turn to (D4).
+        // Kept beside its held record, so a restart keeps it.
+        let pinned = (self.m.pin_for)(&wt.path).map_err(|e| format!("The settings of {} do not read: {e}", plan.project)).and_then(|pin| {
+            let dir = self.m.socket.parent().ok_or("this daemon has no directory to keep them in")?;
+            pin_started(dir, &wt.path, pin).map_err(|e| format!("The settings of {} could not be kept: {e}", plan.project))
+        });
+        if let Err(e) = pinned {
+            discard(live, true);
+            return Err(host_refusal("bad_settings", &e));
         }
         // Held, profile and all, before its first turn runs; stopped
         // meanwhile, nothing runs.
@@ -780,6 +974,8 @@ mod tests {
             trust: Box::new(|_| panic!("trusted past the sandbox check")),
             untrust: Box::new(|_| {}),
             mode_for: Box::new(|_| Ok(PermissionMode::Default)),
+            pi: Box::new(|| Err(crate::engine::EngineError::new("pi_missing", "no pi in this test"))),
+            pin_for: Box::new(|_| Ok(Default::default())),
         }
     }
 
@@ -824,6 +1020,158 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
+    /// U04 wired: the host finds a started session by its worktree, with
+    /// its profile, harness and branch, and the settings pinned as its
+    /// worktree was made; none pinned is `unpinned`, which no settings
+    /// match. Any other directory is no started session's.
+    ///
+    /// Review round 1 (security 3; D4): the pin is kept on disk beside the
+    /// held record, so a restart (a fresh read, nothing in memory) keeps
+    /// it, its deny and ask rules too. A session with none kept holds no
+    /// allow rule of its repository's and every deny and ask rule its
+    /// files hold now.
+    #[test]
+    fn u04_u11_a_started_session_is_found_by_its_worktree_with_its_pin() {
+        use crate::permissions::profile::{HeldRule, Pin};
+        let root = std::env::temp_dir().join(format!("gruntas-started-in-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (wt, other, dir) = (root.join("wt"), root.join("elsewhere"), root.join("daemon"));
+        for d in [&wt, &other, &dir] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let h = HeldSession { worktree: wt.display().to_string(), branch: "gruntas/fix".into(), harness: Harness::Pi, profile: gruntas_client::direction::hooks::Profile::Chat, ..fake::held_session() };
+        let held = vec![h];
+        let s = started_among(&held, &wt, Some(&dir)).unwrap();
+        assert_eq!((s.session.as_str(), s.harness, s.profile, s.branch.as_str()), (fake::SESSION, Harness::Pi, gruntas_client::direction::hooks::Profile::Chat, "gruntas/fix"));
+        assert_eq!(s.pin, unpinned(), "none kept");
+        assert_eq!(started_among(&held, &wt, None).unwrap().pin, unpinned());
+        let rule = HeldRule { deny: true, text: "Bash(rm *)".into(), source: ".claude/settings.json".into(), root: wt.clone() };
+        let pinned = Pin(vec![(".claude/settings.json".into(), Some("abc".into()))], vec![rule]);
+        pin_started(&dir, &wt, pinned.clone()).unwrap();
+        pin_started(&dir, &wt, Pin::default()).unwrap();
+        assert_eq!(started_among(&held, &wt.join("."), Some(&dir)).unwrap().pin, pinned, "the first pin stays, read back from disk as after a restart");
+        assert!(started_among(&held, &other, Some(&dir)).is_none());
+        // A pins file that does not read: unpinned, never a pin it made up.
+        std::fs::write(dir.join(PINS), b"not json").unwrap();
+        assert_eq!(started_among(&held, &wt, Some(&dir)).unwrap().pin, unpinned());
+        assert!(pin_started(&dir, &other, Pin::default()).is_err(), "nor written over");
+        // Unpinned, under the allow profile: the repository's allow rules
+        // dropped, its deny rules as its files hold them now.
+        let repo = root.join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::create_dir_all(repo.join(".claude")).unwrap();
+        std::fs::write(repo.join(".claude/settings.json"), r#"{"permissions":{"allow":["Bash(touch *)"],"deny":["Bash(rm *)"]}}"#).unwrap();
+        let cfg = crate::permissions::Config { trusted: Some(Arc::new(|_: &Path| true)), ..Default::default() };
+        let p = crate::permissions::Policy::load(&cfg, &repo).unwrap();
+        assert!(p.loaded.rules.iter().any(|(k, r)| *k == crate::permissions::rules::Kind::Allow && r.text == "Bash(touch *)"), "trusted, unstarted: allowed");
+        let p = p.started(gruntas_client::direction::hooks::Profile::SafeAllow, None, &unpinned());
+        assert!(p.started.as_ref().unwrap().moved);
+        assert!(!p.loaded.rules.iter().any(|(k, _)| *k == crate::permissions::rules::Kind::Allow), "no allow rule of the repository's");
+        assert!(p.loaded.rules.iter().any(|(k, r)| *k == crate::permissions::rules::Kind::Deny && r.text == "Bash(rm *)"), "its deny rule holds");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Review round 2 (security 3, correctness 3; D4, D13): a record the
+    /// daemon's store could not read, and set aside as it started over, is
+    /// never taken for no sessions: every turn in a worktree under the
+    /// worktrees root is refused while the file is there, naming it. A turn
+    /// elsewhere runs; with no root known, none does.
+    #[test]
+    fn u11_a_held_record_set_aside_unread_refuses_the_turns_in_the_worktrees() {
+        let root = std::env::temp_dir().join(format!("gruntas-held-aside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (worktrees, other, dir) = (root.join("worktrees"), root.join("elsewhere"), root.join("daemon"));
+        let wt = worktrees.join("shop/abc");
+        for d in [&wt, &other, &dir] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let at = HeldAt { dir: dir.clone(), worktrees: Some(worktrees.clone()) };
+        assert!(started_in(&wt, Some(&at)).unwrap().is_none(), "no record: none started");
+        std::fs::write(dir.join(super::super::held_store::FILE), b"{\"not\": \"a list\"}").unwrap();
+        let store = super::super::held_store::HeldStore::open(&dir);
+        assert!(store.list().is_empty(), "the store started over");
+        let aside = super::super::held_store::unread_aside(&dir).expect("kept aside");
+        let e = started_in(&wt, Some(&at)).unwrap_err();
+        assert!(e.contains(&aside.display().to_string()), "{e}");
+        assert!(started_in(&other, Some(&at)).unwrap().is_none(), "outside the worktrees: runs");
+        assert!(started_in(&other, Some(&HeldAt { worktrees: None, ..at.clone() })).is_err(), "no root known: refused anywhere");
+        std::fs::remove_file(&aside).unwrap();
+        assert!(started_in(&wt, Some(&at)).unwrap().is_none(), "the file gone: the turn runs");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Review round 2 (security 5, correctness 4): a pin goes once no
+    /// session is held in its worktree: its start discarded
+    /// (`unpin_started`), its worktree gone, or its record let go past
+    /// `held_store::MAX_HELD`. A pins file that does not read names itself.
+    #[test]
+    fn u11_the_pins_of_sessions_no_longer_held_are_let_go() {
+        use crate::permissions::profile::Pin;
+        let root = std::env::temp_dir().join(format!("gruntas-pins-pruned-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (a, b, c, dir) = (root.join("a"), root.join("b"), root.join("c"), root.join("daemon"));
+        for d in [&a, &b, &c, &dir] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let pin = Pin(vec![(".claude/settings.json".into(), Some("abc".into()))], Vec::new());
+        let kept = |at: &Path| pins_in(&dir).unwrap().contains_key(&real(at).display().to_string());
+        pin_started(&dir, &a, pin.clone()).unwrap();
+        pin_started(&dir, &b, pin.clone()).unwrap();
+        unpin_started(&dir, &a);
+        assert!(!kept(&a) && kept(&b), "a discarded start's pin goes, no other");
+        std::fs::remove_dir_all(&b).unwrap();
+        pin_started(&dir, &c, pin.clone()).unwrap();
+        assert!(!kept(&b) && kept(&c), "a worktree gone: its pin goes");
+        // Let go past the most kept: its pin goes with it.
+        let store = super::super::held_store::HeldStore::open(&dir);
+        store.put(HeldSession { session: "old".into(), worktree: c.display().to_string(), state: SessionState::Ended, ..fake::held_session() });
+        for i in 0..super::super::held_store::MAX_HELD - 1 {
+            store.put(HeldSession { session: format!("s{i}"), worktree: String::new(), state: SessionState::Ended, ..fake::held_session() });
+        }
+        assert!(kept(&c), "still held");
+        store.put(HeldSession { session: "new".into(), worktree: String::new(), state: SessionState::Ended, ..fake::held_session() });
+        assert!(store.get("old").is_none());
+        assert!(!kept(&c), "let go with its record");
+        // One that does not read names itself, and is never written over.
+        std::fs::write(dir.join(PINS), b"not json").unwrap();
+        let e = pin_started(&dir, &a, pin).unwrap_err();
+        assert!(e.contains(&dir.join(PINS).display().to_string()) && e.contains("delete"), "{e}");
+        unpin_started(&dir, &a);
+        assert_eq!(std::fs::read(dir.join(PINS)).unwrap(), b"not json");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Review round 1 (security 2, correctness 2; D13): a turn a chat holds
+    /// runs under the chat profile, whatever the session's own: by its
+    /// fenced prompt, or by its record's mark. Its own turn keeps its own.
+    #[test]
+    fn d13_a_chat_held_turn_runs_under_the_chat_profile() {
+        use gruntas_client::direction::hooks::Profile;
+        let root = std::env::temp_dir().join(format!("gruntas-chat-turn-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let h = HeldSession { worktree: root.display().to_string(), profile: Profile::SafeAllow, ..fake::held_session() };
+        let s = started_among(std::slice::from_ref(&h), &root, None).unwrap();
+        assert_eq!(s.clone().for_turn(false).profile, Profile::SafeAllow, "its own turn");
+        assert_eq!(s.for_turn(true).profile, Profile::Chat, "a fenced turn");
+        let marked = HeldSession { chat_turn: true, ..h };
+        assert_eq!(started_among(&[marked], &root, None).unwrap().for_turn(false).profile, Profile::Chat, "a turn its record says a chat holds");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// U07 wired: pi is a harness a start runs on here, on a Claude Code
+    /// account, when the pi it would start is found; else one line says so.
+    #[test]
+    fn u07_u11_pi_starts_where_pi_and_an_account_are() {
+        let held: Arc<dyn HeldSessions> = Arc::new(fake::FakeHeld::with(Vec::new()));
+        let with_pi = DaemonEngine::new(Machine { pi: Box::new(|| Ok(PathBuf::from("/usr/local/bin/pi"))), ..machine_without_sandbox() }, held.clone());
+        assert!(with_pi.can_run(Harness::Pi).is_ok());
+        assert_eq!(account_here(&[instance("claude", "claude-code", Some(10.0), false)], Harness::Pi, now_ms()).unwrap().instance, "claude");
+        let no_pi = DaemonEngine::new(machine_without_sandbox(), held.clone());
+        assert_eq!(no_pi.can_run(Harness::Pi).unwrap_err().code, "pi_missing");
+        let no_account = DaemonEngine::new(Machine { pi: Box::new(|| Ok(PathBuf::from("/usr/local/bin/pi"))), instances: Box::new(Vec::new), ..machine_without_sandbox() }, held);
+        assert_eq!(no_account.can_run(Harness::Pi).unwrap_err().failure(), Some(Failure::NotSignedIn));
+    }
+
     /// A tool call and an agent's questions reach the hold, named so
     /// `approve` can answer them.
     #[test]
@@ -848,7 +1196,7 @@ mod tests {
         use super::super::start::{Placement, StartPath};
         struct Nobody;
         impl Answerer for Nobody {
-            fn answer(&self, _: &str, _: &str, _: Vec<gruntas_client::protocol::QuestionAnswer>) -> bool {
+            fn answer(&self, _: &str, _: &str, _: crate::protocol::ApprovalDecision, _: Vec<gruntas_client::protocol::QuestionAnswer>) -> bool {
                 panic!("nobody answered it here")
             }
         }

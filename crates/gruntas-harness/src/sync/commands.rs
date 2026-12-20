@@ -812,6 +812,14 @@ fn run(me: &Arc<Commands>, c: &Config, host: &str, id: &str, from: &DeviceId, se
         HostCommand::Wake { mac, subnet } => return tell(super::wake::answer(&*o.wire(), &mac, &subnet)),
         // Direction's one action (D1): dark until U11 installs it.
         HostCommand::Direct(request) => return tell(super::direction::answer_at(super::direction::installed(), request, &from.to_string(), jiff::Timestamp::now().as_millisecond())),
+        // Work asked at this machine's terminal, run on another (D14).
+        HostCommand::Outcome { text } => {
+            let dir = c.socket.parent().unwrap_or(Path::new("/"));
+            return tell(match super::outcomes::keep(dir, &text) {
+                Ok(()) => HostAnswer::Recorded,
+                Err(e) => HostAnswer::refused("host_failed", format!("{host} could not keep it: {e}")),
+            });
+        }
         HostCommand::RepoRead(_) | HostCommand::Ledger(_) | HostCommand::RuleAnswer(_) | HostCommand::AssistantRequest(_) => return tell(super::assistant::answer(c, from, sent, command)),
         HostCommand::Start { ref cwd, .. } | HostCommand::Take { ref cwd, from_log: None, .. } => cwd.clone(),
         // A continue names the repository: the host's own clone of it is
@@ -1870,6 +1878,7 @@ mod tests {
             catalog: Box::new(|| None),
             trusted: crate::trust::Store::new(None, None),
             mode_for: Box::new(|_| Ok(PermissionMode::Default)),
+            pin_for: Box::new(|_| Ok(Default::default())),
             take: None,
             introductions: None,
             joins: None,

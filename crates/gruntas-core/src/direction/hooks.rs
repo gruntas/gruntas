@@ -552,3 +552,35 @@ pub trait Outcomes: Send + Sync {
 pub trait Action: Send + Sync {
     fn direct(&self, request: Request) -> Decision;
 }
+
+// Shared parts: the action holds its router, starter and view by `Arc`, so
+// an entrance and the daemon's end hook can hold the same ones.
+impl<T: Router + ?Sized> Router for std::sync::Arc<T> {
+    fn route(&self, request: &Request) -> Routed {
+        (**self).route(request)
+    }
+    fn acted(&self, request: &Request, decision: &Decision) {
+        (**self).acted(request, decision)
+    }
+}
+
+impl<T: Starter + ?Sized> Starter for std::sync::Arc<T> {
+    fn start(&self, request: &Request, route: &Route) -> Decision {
+        (**self).start(request, route)
+    }
+}
+
+impl<T: HeldSessions + ?Sized> HeldSessions for std::sync::Arc<T> {
+    fn get(&self, session: &str) -> Option<HeldSession> {
+        (**self).get(session)
+    }
+    fn list(&self) -> Vec<HeldSession> {
+        (**self).list()
+    }
+    fn put(&self, held: HeldSession) {
+        (**self).put(held)
+    }
+    fn remove(&self, session: &str) {
+        (**self).remove(session)
+    }
+}

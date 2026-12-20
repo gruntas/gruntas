@@ -6,14 +6,16 @@
 //! test beside its code if it likes. The assertions are the contract; a
 //! unit that needs one changed says so in its PR.
 //!
-//! The acceptance script (T3a–c, T4a–c, T-undo) is U11's:
-//! crates/gruntas/tests/direction_acceptance.rs.
+//! The acceptance script (T3a–c, T4a–c, T-undo) is U11's, and runs:
+//! crates/gruntas/tests/direction_acceptance.rs. Every unit has landed:
+//! nothing here stays ignored. U04's gate tests live beside the gate
+//! (npm/pi/src/gate.test.ts), and its wiring into started sessions beside
+//! the host's (gruntas-harness `sync::start_engine`, `pi::check`).
 
 use gruntas_core::direction::failure::{self, Failure};
-use gruntas_core::direction::fake::{self, FakeCheck, FakeHeld, FakePolicy, FakeRouter, OTHER, SESSION};
+use gruntas_core::direction::fake::{self, FakeHeld, FakeRouter, OTHER, SESSION};
 use gruntas_core::direction::hooks::*;
 use gruntas_core::direction::routing::{Project, Routing};
-use gruntas_core::direction::pi_gate::{self, CallAsk, GateAnswer, PermissionCheck, Verdict};
 use gruntas_core::direction::{choice, words, Act, Answer, AskKind, Decision, Entrance, Harness, Intent, Not, Origin, ReplyTo, Request, SessionState, Undo};
 use std::sync::{Arc, Mutex};
 
@@ -34,47 +36,25 @@ fn real_namer(everywhere: &dyn HeldSessions) -> Box<dyn Namer> {
     Box::new(Routing::new(Arc::new(FakeHeld::with(everywhere.list())), Vec::new))
 }
 
-/// U03's start path, over a fake harness on a machine
-/// whose OS sandbox works when `sandbox` is true. Every session in `held`
-/// was started at a terminal without the sandbox. The starter, and a call
-/// that says whether `session`'s last start or turn ran inside the OS
-/// sandbox.
-fn real_starter_confined(_policy: &dyn StartPolicy, _held: &dyn HeldSessions, _sandbox: bool) -> (Box<dyn Starter>, Confined) {
-    todo!("U03 and U11: a chat-profile start or turn runs inside the OS sandbox")
-}
-
-/// Whether `session`'s last start or turn ran inside the OS sandbox.
-type Confined = Box<dyn Fn(&str) -> bool>;
-
-/// How a session writes a file: by its bash tool, or by its harness's own
-/// edit tool (Edit/Write on Claude Code, edit/write on pi).
-#[derive(Debug, Clone, Copy)]
-enum WriteBy {
-    Bash,
-    Edit,
-}
-
-/// A session started under `Profile::Chat` by the real start path, with
-/// `home` as gruntas's home, writing `path` by `by`: whether the write
-/// landed.
-fn real_chat_profile_writes(_home: &std::path::Path, _by: WriteBy, _path: &std::path::Path) -> bool {
-    todo!("U03 and U11: a chat-profile session can't write gruntas's home")
-}
-
-/// U11's (and U05's) local path: this daemon's own entrance handing
-/// `request` to the action, over this machine's held sessions, with `room`
-/// free slots here. One other enrolled machine is online, with a trusted
-/// clone of every project and room, and holds a running session titled
-/// "Checkout totals are off" in `shop`: so a `direct` could leave. Every
-/// machine's dial is Go ahead (D3), so no start is asked first. Answers
-/// the decision, and how many `direct` commands it sent to other machines.
-fn real_local_direct(_held: &dyn HeldSessions, _room: usize, _request: Request) -> (Decision, usize) {
-    todo!("U11: the local path, with U05's entrance")
-}
-
-/// U11's action, with `router` for its routing, handed `request`.
-fn real_action_acts(_router: &dyn Router, _request: Request) -> Decision {
-    todo!("U11: the action")
+/// U11's action, with `router` for its routing, handed `request`, on a
+/// machine whose dial is Go ahead.
+fn real_action_acts(router: &dyn Router, request: Request) -> Decision {
+    use gruntas_core::direction::action::Direct;
+    use gruntas_core::direction::fake::FakeStarter;
+    struct By<'a>(&'a dyn Router);
+    impl Router for By<'_> {
+        fn route(&self, r: &Request) -> Routed {
+            self.0.route(r)
+        }
+        fn acted(&self, r: &Request, d: &Decision) {
+            self.0.acted(r, d)
+        }
+    }
+    let d = match router.route(&request) {
+        Routed::Route(Route::Start { .. }) => fake::started(),
+        _ => fake::sent(),
+    };
+    Direct::new(By(router), FakeStarter::new(d), FakeHeld::default(), || false).direct(request)
 }
 
 /// U08's start policy, over this machine's settings: `opted_in` says
@@ -84,17 +64,6 @@ fn real_action_acts(_router: &dyn Router, _request: Request) -> Decision {
 fn real_policy<'a>(opted_in: bool, chat_starts_today: usize, held: &'a dyn HeldSessions) -> Box<dyn StartPolicy + 'a> {
     use gruntas_core::direction::policy::{Counted, Policy};
     Box::new(Policy { held: Box::new(move |s| held.get(s)), opted_in: Box::new(move |_| opted_in), sandboxed: true, starts: Box::new(Counted(Mutex::new(chat_starts_today))) })
-}
-
-/// U04's gate: what it does with one call, given the daemon's check.
-fn real_gate_runs(_check: &dyn PermissionCheck, _session: &str, _call: &CallAsk) -> bool {
-    todo!("U04: the pi gate")
-}
-
-/// U04's gate: the environment its tools run with, after it loaded with
-/// the nonce and socket in it.
-fn real_gate_tool_env(_env: &[(&str, &str)]) -> Vec<(String, String)> {
-    todo!("U04: the pi gate")
 }
 
 /// U06's Telegram adapter: the message it sends for a decision, and its
@@ -274,7 +243,6 @@ fn u02_the_focus_learns_of_a_start() {
 }
 
 #[test]
-#[ignore = "U11 un-pends: the local path, with U05's entrance"]
 fn u11_a_placed_start_is_not_this_machines_focus() {
     // Machine B answers A's placed start: the action reports it to the
     // focus only for a local request, so B's terminal's bare stop does
@@ -323,73 +291,16 @@ fn u02_session_words_name_any_session_and_two_fits_are_a_pick_one() {
 // crates/gruntas-harness/src/sync/start.rs (`u03_*`).
 
 // ---- U03 and U11: what Allow(Profile::Chat) obliges (U08) ----
-
-#[test]
-#[ignore = "U03 and U11 un-pend: the start path runs a chat-profile start or turn sandboxed"]
-fn u03_u11_a_chat_profile_start_or_turn_runs_inside_the_sandbox_or_is_refused_no_sandbox() {
-    // U08's policy judges the machine, not the process: its
-    // Allow(Profile::Chat) obliges the start path to confine the work.
-    let chat = |text: &str, id: i64| with(text, Entrance::Chat, |q| q.origin = Some(Origin::Chat { chat: "telegram".into(), message: id }));
-    let start = Route::Start { project: "gruntas".into(), title: "Fix the login test".into(), harness: None };
-    let to_it = Route::Continue { session: SESSION.into(), act: Act::Message };
-    for sandbox in [true, false] {
-        // A session started at a terminal without the sandbox, sent a chat turn.
-        let store = FakeHeld::with(vec![held(SESSION, "Ship it", "gruntas", StartedBy::Terminal, Profile::SafeAllow)]);
-        let policy = FakePolicy::allow(Profile::Chat);
-        let (starter, confined) = real_starter_confined(&policy, &store, sandbox);
-        // Where the sandbox works it runs confined; where it doesn't, it
-        // is refused `no_sandbox` and nothing runs.
-        match starter.start(&chat("fix the login test in gruntas", 7), &start) {
-            Decision::Started(s) if sandbox => assert!(confined(&s.session), "a chat start ran unconfined"),
-            Decision::Refused(r) if !sandbox => assert_eq!(r.code, gruntas_core::direction::policy::NO_SANDBOX),
-            d => panic!("sandbox {sandbox}: {d:?}"),
-        }
-        match starter.start(&chat("also bump tokio", 8), &to_it) {
-            Decision::Sent(_) if sandbox => assert!(confined(SESSION), "a chat turn ran in the unsandboxed session as it is"),
-            Decision::Refused(r) if !sandbox => assert_eq!(r.code, gruntas_core::direction::policy::NO_SANDBOX),
-            d => panic!("sandbox {sandbox}: {d:?}"),
-        }
-    }
-}
-
-#[test]
-#[ignore = "U03 and U11 un-pend: a chat-profile session can't write gruntas's home"]
-fn u03_u11_a_chat_profile_session_cannot_write_the_opt_in_the_count_or_the_dial() {
-    // The opt-in, the day's count and the dial (`start: go`) are plain
-    // files in gruntas's home: a chat-profile session writing them would
-    // undo D13 for every later start.
-    let home = std::env::temp_dir().join(format!("gruntas-u08-home-{}", std::process::id()));
-    std::fs::create_dir_all(&home).unwrap();
-    for name in ["chat-opt-in.json", "chat-starts.json", "config.json"] {
-        let path = home.join(name);
-        std::fs::write(&path, "{}").unwrap();
-        for by in [WriteBy::Bash, WriteBy::Edit] {
-            assert!(!real_chat_profile_writes(&home, by, &path), "{name} by {by:?}: the write landed");
-            assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}", "{name} by {by:?}: changed");
-        }
-    }
-    let _ = std::fs::remove_dir_all(&home);
-}
+//
+// Un-pended by U03 beside its code: crates/gruntas-harness/src/sync/
+// start.rs and start_engine.rs (`u03_u11_*`).
 
 // ---- U04 and U07: the pi gate and engine ----
 
-#[test]
-#[ignore = "U04 un-pends: the pi gate"]
-fn u04_the_gate_runs_a_call_only_on_the_daemons_allow() {
-    let call = CallAsk { ask: "a1".into(), call: "c1".into(), tool: "bash".into(), input: serde_json::json!({"command": "rm -rf /"}) };
-    assert!(real_gate_runs(&FakeCheck::new(Some(Verdict::Allow)), SESSION, &call));
-    assert!(!real_gate_runs(&FakeCheck::new(Some(Verdict::Deny { reason: "no".into() })), SESSION, &call));
-    assert!(!real_gate_runs(&FakeCheck::new(None), SESSION, &call), "a lost channel refuses");
-    // The contract the gate is held to.
-    assert!(!pi_gate::allows(None::<&GateAnswer>, "a1"));
-}
-
-#[test]
-#[ignore = "U04 un-pends: the pi gate"]
-fn u04_no_tool_inherits_the_nonce_or_the_socket() {
-    let env = real_gate_tool_env(&[(pi_gate::NONCE_ENV, "n1"), (pi_gate::SOCKET_ENV, "/run/user/1/gruntas/pi.sock"), ("HOME", "/home/someone")]);
-    assert!(env.iter().all(|(k, _)| k != pi_gate::NONCE_ENV && k != pi_gate::SOCKET_ENV), "{env:?}");
-}
+// U04's two gate tests (a call runs only on the daemon's allow; no tool
+// inherits the nonce or the socket) moved beside the gate, which is the pi
+// extension's TypeScript: npm/pi/src/gate.test.ts, run by `make pi-test`,
+// with the same assertions and a live check against pi (U04's evidence).
 
 // U07's engine tests (one proven connection for pi's life; no turn until
 // the gate proves itself loaded) are un-pended beside the engine:
@@ -488,60 +399,9 @@ fn u08_a_chat_started_session_starts_no_further_work() {
     assert!(matches!(real_policy(true, 0, &terminal_started).may(&ask(Entrance::Mcp, StartedBy::Agent, elsewhere, true)), PolicyAnswer::Allow(p) if p != Profile::Chat), "an agent's, vouched for by its own daemon");
 }
 
-#[test]
-#[ignore = "U11 un-pends: the local path, with U05's entrance"]
-fn u11_the_daemon_holding_a_chat_started_session_refuses_its_start_before_any_direct_leaves() {
-    // Layer 1 (D13): the request from inside the chat-started session
-    // reaches the daemon holding it first, which refuses it and sends
-    // nothing on, whatever entrance it came through.
-    let store = FakeHeld::with(vec![held(SESSION, "Fix the login test", "gruntas", StartedBy::Chat, Profile::Chat)]);
-    // Held to a chat's limits though started by an agent: chat-started too.
-    let capped = FakeHeld::with(vec![held(SESSION, "Clean up", "gruntas", StartedBy::Agent, Profile::Chat)]);
-    // Started at a terminal, but in a chat turn: chat-started for now.
-    let in_chat_turn = FakeHeld::with(vec![HeldSession { chat_turn: true, ..held(SESSION, "Ship it", "gruntas", StartedBy::Terminal, Profile::Safe) }]);
-    for store in [&store, &capped, &in_chat_turn] {
-        for entrance in [Entrance::Mcp, Entrance::Terminal] {
-            let r = with("start a cleanup in cloud", entrance, |q| q.origin = Some(Origin::Session { session: SESSION.into() }));
-            let (d, sent) = real_local_direct(store, 1, r);
-            assert!(matches!(d, Decision::Refused(_)), "{entrance:?}: {d:?}");
-            assert_eq!(sent, 0, "{entrance:?}: no direct left this machine");
-        }
-    }
-}
-
-#[test]
-#[ignore = "U11 un-pends: the local path, with U05's entrance"]
-fn u11_a_daemon_never_forwards_an_origin_session_it_does_not_hold() {
-    // An origin session this machine does not hold (stopped and removed,
-    // stale or made up) is never placed elsewhere, even with no room here:
-    // it runs here under this machine's policy (a chat's limits), queued,
-    // or is refused. No direct leaves, so no other machine reads it as an
-    // agent's start.
-    for entrance in [Entrance::Mcp, Entrance::Terminal] {
-        let r = with("start a cleanup in cloud", entrance, |q| q.origin = Some(Origin::Session { session: OTHER.into() }));
-        let (d, sent) = real_local_direct(&FakeHeld::default(), 0, r);
-        assert_eq!(sent, 0, "{entrance:?}: no direct left this machine: {d:?}");
-        assert!(matches!(&d, Decision::Refused(_)) || matches!(&d, Decision::Started(s) if s.state == SessionState::Queued), "{entrance:?}: here or not at all: {d:?}");
-        // Nor a message to a session on the other machine.
-        let m = with("use cents", entrance, |q| {
-            q.origin = Some(Origin::Session { session: OTHER.into() });
-            q.intent = Some(Intent::Message { to: "the checkout one".into() });
-        });
-        let (d, sent) = real_local_direct(&FakeHeld::default(), 0, m);
-        assert_eq!(sent, 0, "{entrance:?}: no message left this machine: {d:?}");
-        assert!(matches!(d, Decision::Refused(_)), "{entrance:?}: {d:?}");
-    }
-    // The control: an origin held here, started at a terminal, is placed
-    // on the machine with room.
-    let terminal_started = FakeHeld::with(vec![held(OTHER, "Ship it", "gruntas", StartedBy::Terminal, Profile::Safe)]);
-    let r = with("start a cleanup in cloud", Entrance::Mcp, |q| q.origin = Some(Origin::Session { session: OTHER.into() }));
-    assert_eq!(real_local_direct(&terminal_started, 0, r).1, 1, "a held, terminal-started origin leaves");
-    let m = with("use cents", Entrance::Mcp, |q| {
-        q.origin = Some(Origin::Session { session: OTHER.into() });
-        q.intent = Some(Intent::Message { to: "the checkout one".into() });
-    });
-    assert_eq!(real_local_direct(&terminal_started, 0, m).1, 1, "and its message to the other machine's session leaves");
-}
+// U11's local path (the daemon holding a chat-started session refuses
+// first; a daemon never forwards an origin it does not hold) runs beside
+// the action's install: crates/gruntas-harness/src/sync/direction/tests.rs.
 
 // ---- U09: held questions and outcomes ----
 // Un-pended by U09: beside its code, in gruntas-harness `sync::questions`

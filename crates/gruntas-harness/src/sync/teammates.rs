@@ -839,7 +839,7 @@ mod tests {
         for p in [m.home.join(".ssh"), m.home.join(".cargo/credentials.toml"), m.wts.join("fedcba9876543210"), m.wts.join("apart/bb.git")] {
             assert!(rules.contains(&&*format!("Read(/{}/**)", p.display())), "{} has no rule: {rules:?}", p.display());
         }
-        let launch = crate::claude::Launch { model: "m".into(), resume: None, effort: None, plan: false, disallowed: Vec::new(), mcp: Vec::new(), fence: Some(fence.clone()), foreign: true, lowest: false };
+        let launch = crate::claude::Launch { model: "m".into(), resume: None, effort: None, plan: false, disallowed: Vec::new(), mcp: Vec::new(), fence: Some(fence.clone()), foreign: true, sources: None, repo_settings: None, instructions: None, lowest: false };
         let args = crate::claude::args(&launch, &[]);
         let settings: serde_json::Value = serde_json::from_str(&args[args.iter().position(|a| a == "--settings").unwrap() + 1]).unwrap();
         let gruntas = m.gruntas.display().to_string();

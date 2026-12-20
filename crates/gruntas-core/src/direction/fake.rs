@@ -346,12 +346,9 @@ impl Outcomes for FakeOutcomes {
 
 /// A session's end as the daemon runs it (`hooks`, "As a session ends"):
 /// the PR first when the end wants one, then outcomes with its result.
-/// What U11 wires; the fakes' tests and U09's and U10's use it.
+/// The real one, `action::end_session`, which the daemon runs.
 pub fn end_session(ended: &SessionEnded, held: &HeldSession, pr: &dyn PrOpener, outcomes: &dyn Outcomes) -> Outcome {
-    let pr = if ended.wants_pr() { pr.open(ended, held) } else { ended.no_pr() };
-    let outcome = Outcome { ended: ended.clone(), pr };
-    outcomes.report(&outcome);
-    outcome
+    super::action::end_session(ended, held, pr, outcomes)
 }
 
 /// The daemon's permission check, answering `verdict` to every call: None

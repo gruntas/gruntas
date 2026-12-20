@@ -2614,6 +2614,7 @@ mod cl07 {
             catalog: Box::new(|| None),
             trusted,
             mode_for: Box::new(|_| Ok(PermissionMode::Default)),
+            pin_for: Box::new(|_| Ok(Default::default())),
             take: None,
             introductions: None,
             joins: None,

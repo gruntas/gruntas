@@ -1,4 +1,4 @@
-// @gruntas/pi carried extension: sources sha256:d907a845d5030224564f731929dc62cf254613d9b856a208af6d308dff8395da body sha256:86d8871a881ea3b1d8ad2a4848772036d6f84cbc42513ff9b7e31787e421323d. Built by `make pi-bundle`; do not edit.
+// @gruntas/pi carried extension: sources sha256:2600da9be85ea4049178eb2545fe0f2dc469915e13a5d55dc0458b8a577fd831 body sha256:d0b943e4605f1b4aca39af9683502b9f3cee4898c2afa7557a1b93492fabefef. Built by `make pi-bundle`; do not edit.
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
@@ -3035,9 +3035,9 @@ var init_types = __esm({
         return this._def.options;
       }
     };
-    ZodUnion.create = (types, params) => {
+    ZodUnion.create = (types2, params) => {
       return new ZodUnion({
-        options: types,
+        options: types2,
         typeName: ZodFirstPartyTypeKind.ZodUnion,
         ...processCreateParams(params)
       });
@@ -8819,7 +8819,7 @@ function compactTypeUnion(schema) {
   const options = schema.anyOf;
   if (!Array.isArray(options) || options.length === 0 || schema.type !== void 0)
     return;
-  const types = [];
+  const types2 = [];
   for (const option of options) {
     if (!option || typeof option !== "object")
       return;
@@ -8831,12 +8831,12 @@ function compactTypeUnion(schema) {
     for (const member of Array.isArray(type) ? type : [type]) {
       if (typeof member !== "string")
         return;
-      if (!types.includes(member))
-        types.push(member);
+      if (!types2.includes(member))
+        types2.push(member);
     }
   }
   delete schema.anyOf;
-  schema.type = types.length === 1 ? types[0] : types;
+  schema.type = types2.length === 1 ? types2[0] : types2;
 }
 function undeclaredConstraint(member) {
   const extra = member.additionalProperties;
@@ -9213,8 +9213,8 @@ function stringifyKeyNames(bySchema, json, visited) {
     if (mapped.some((branch, i) => branch !== branches[i]))
       json = { ...json, [keyword]: mapped };
   }
-  const types = Array.isArray(json.type) ? json.type : [json.type];
-  const numericType = !types.includes("string") && types.some((t) => t === "number" || t === "integer");
+  const types2 = Array.isArray(json.type) ? json.type : [json.type];
+  const numericType = !types2.includes("string") && types2.some((t) => t === "number" || t === "integer");
   const values = json.enum ?? (json.const !== void 0 ? [json.const] : void 0);
   if (!numericType && !values?.some((v) => typeof v === "number"))
     return json;
@@ -9227,7 +9227,7 @@ function stringifyKeyNames(bySchema, json, visited) {
     return rest;
   rest.type = "string";
   if (!values)
-    rest.pattern = (types.includes("number") ? number : integer).source;
+    rest.pattern = (types2.includes("number") ? number : integer).source;
   return rest;
 }
 function rewriteKeyNames(ctx) {
@@ -13771,15 +13771,15 @@ function parseUnionDef(def, refs) {
     return asAnyOf(def, refs);
   const options = def.options instanceof Map ? Array.from(def.options.values()) : def.options;
   if (options.every((x) => x._def.typeName in primitiveMappings && (!x._def.checks || !x._def.checks.length))) {
-    const types = options.reduce((types2, x) => {
+    const types2 = options.reduce((types3, x) => {
       const type = primitiveMappings[x._def.typeName];
-      return type && !types2.includes(type) ? [...types2, type] : types2;
+      return type && !types3.includes(type) ? [...types3, type] : types3;
     }, []);
     return {
-      type: types.length > 1 ? types : types[0]
+      type: types2.length > 1 ? types2 : types2[0]
     };
   } else if (options.every((x) => x._def.typeName === "ZodLiteral" && !x.description)) {
-    const types = options.reduce((acc, x) => {
+    const types2 = options.reduce((acc, x) => {
       const type = typeof x._def.value;
       switch (type) {
         case "string":
@@ -13798,8 +13798,8 @@ function parseUnionDef(def, refs) {
           return acc;
       }
     }, []);
-    if (types.length === options.length) {
-      const uniqueTypes = types.filter((x, i, a) => a.indexOf(x) === i);
+    if (types2.length === options.length) {
+      const uniqueTypes = types2.filter((x, i, a) => a.indexOf(x) === i);
       return {
         type: uniqueTypes.length > 1 ? uniqueTypes : uniqueTypes[0],
         enum: options.reduce((acc, x) => {
@@ -16962,37 +16962,37 @@ var require_dataType = __commonJS({
       DataType2[DataType2["Wrong"] = 1] = "Wrong";
     })(DataType || (exports.DataType = DataType = {}));
     function getSchemaTypes(schema) {
-      const types = getJSONTypes(schema.type);
-      const hasNull = types.includes("null");
+      const types2 = getJSONTypes(schema.type);
+      const hasNull = types2.includes("null");
       if (hasNull) {
         if (schema.nullable === false)
           throw new Error("type: null contradicts nullable: false");
       } else {
-        if (!types.length && schema.nullable !== void 0) {
+        if (!types2.length && schema.nullable !== void 0) {
           throw new Error('"nullable" cannot be used without "type"');
         }
         if (schema.nullable === true)
-          types.push("null");
+          types2.push("null");
       }
-      return types;
+      return types2;
     }
     exports.getSchemaTypes = getSchemaTypes;
     function getJSONTypes(ts) {
-      const types = Array.isArray(ts) ? ts : ts ? [ts] : [];
-      if (types.every(rules_1.isJSONType))
-        return types;
-      throw new Error("type must be JSONType or JSONType[]: " + types.join(","));
+      const types2 = Array.isArray(ts) ? ts : ts ? [ts] : [];
+      if (types2.every(rules_1.isJSONType))
+        return types2;
+      throw new Error("type must be JSONType or JSONType[]: " + types2.join(","));
     }
     exports.getJSONTypes = getJSONTypes;
-    function coerceAndCheckDataType(it, types) {
+    function coerceAndCheckDataType(it, types2) {
       const { gen, data, opts } = it;
-      const coerceTo = coerceToTypes(types, opts.coerceTypes);
-      const checkTypes = types.length > 0 && !(coerceTo.length === 0 && types.length === 1 && (0, applicability_1.schemaHasRulesForType)(it, types[0]));
+      const coerceTo = coerceToTypes(types2, opts.coerceTypes);
+      const checkTypes = types2.length > 0 && !(coerceTo.length === 0 && types2.length === 1 && (0, applicability_1.schemaHasRulesForType)(it, types2[0]));
       if (checkTypes) {
-        const wrongType = checkDataTypes(types, data, opts.strictNumbers, DataType.Wrong);
+        const wrongType = checkDataTypes(types2, data, opts.strictNumbers, DataType.Wrong);
         gen.if(wrongType, () => {
           if (coerceTo.length)
-            coerceData(it, types, coerceTo);
+            coerceData(it, types2, coerceTo);
           else
             reportTypeError(it);
         });
@@ -17001,15 +17001,15 @@ var require_dataType = __commonJS({
     }
     exports.coerceAndCheckDataType = coerceAndCheckDataType;
     var COERCIBLE = /* @__PURE__ */ new Set(["string", "number", "integer", "boolean", "null"]);
-    function coerceToTypes(types, coerceTypes) {
-      return coerceTypes ? types.filter((t) => COERCIBLE.has(t) || coerceTypes === "array" && t === "array") : [];
+    function coerceToTypes(types2, coerceTypes) {
+      return coerceTypes ? types2.filter((t) => COERCIBLE.has(t) || coerceTypes === "array" && t === "array") : [];
     }
-    function coerceData(it, types, coerceTo) {
+    function coerceData(it, types2, coerceTo) {
       const { gen, data, opts } = it;
       const dataType = gen.let("dataType", (0, codegen_1._)`typeof ${data}`);
       const coerced = gen.let("coerced", (0, codegen_1._)`undefined`);
       if (opts.coerceTypes === "array") {
-        gen.if((0, codegen_1._)`${dataType} == 'object' && Array.isArray(${data}) && ${data}.length == 1`, () => gen.assign(data, (0, codegen_1._)`${data}[0]`).assign(dataType, (0, codegen_1._)`typeof ${data}`).if(checkDataTypes(types, data, opts.strictNumbers), () => gen.assign(coerced, data)));
+        gen.if((0, codegen_1._)`${dataType} == 'object' && Array.isArray(${data}) && ${data}.length == 1`, () => gen.assign(data, (0, codegen_1._)`${data}[0]`).assign(dataType, (0, codegen_1._)`typeof ${data}`).if(checkDataTypes(types2, data, opts.strictNumbers), () => gen.assign(coerced, data)));
       }
       gen.if((0, codegen_1._)`${coerced} !== undefined`);
       for (const t of coerceTo) {
@@ -17085,19 +17085,19 @@ var require_dataType = __commonJS({
         return checkDataType(dataTypes[0], data, strictNums, correct);
       }
       let cond;
-      const types = (0, util_1.toHash)(dataTypes);
-      if (types.array && types.object) {
+      const types2 = (0, util_1.toHash)(dataTypes);
+      if (types2.array && types2.object) {
         const notObj = (0, codegen_1._)`typeof ${data} != "object"`;
-        cond = types.null ? notObj : (0, codegen_1._)`!${data} || ${notObj}`;
-        delete types.null;
-        delete types.array;
-        delete types.object;
+        cond = types2.null ? notObj : (0, codegen_1._)`!${data} || ${notObj}`;
+        delete types2.null;
+        delete types2.array;
+        delete types2.object;
       } else {
         cond = codegen_1.nil;
       }
-      if (types.number)
-        delete types.integer;
-      for (const t in types)
+      if (types2.number)
+        delete types2.integer;
+      for (const t in types2)
         cond = (0, codegen_1.and)(cond, checkDataType(t, data, strictNums, correct));
       return cond;
     }
@@ -17902,9 +17902,9 @@ var require_validate = __commonJS({
     function typeAndKeywords(it, errsCount) {
       if (it.opts.jtd)
         return schemaKeywords(it, [], false, errsCount);
-      const types = (0, dataType_1.getSchemaTypes)(it.schema);
-      const checkedTypes = (0, dataType_1.coerceAndCheckDataType)(it, types);
-      schemaKeywords(it, types, !checkedTypes, errsCount);
+      const types2 = (0, dataType_1.getSchemaTypes)(it.schema);
+      const checkedTypes = (0, dataType_1.coerceAndCheckDataType)(it, types2);
+      schemaKeywords(it, types2, !checkedTypes, errsCount);
     }
     function checkRefsAndKeywords(it) {
       const { schema, errSchemaPath, opts, self } = it;
@@ -17954,7 +17954,7 @@ var require_validate = __commonJS({
       if (items instanceof codegen_1.Name)
         gen.assign((0, codegen_1._)`${evaluated}.items`, items);
     }
-    function schemaKeywords(it, types, typeErrors, errsCount) {
+    function schemaKeywords(it, types2, typeErrors, errsCount) {
       const { gen, schema, data, allErrors, opts, self } = it;
       const { RULES } = self;
       if (schema.$ref && (opts.ignoreKeywordsWithRef || !(0, util_1.schemaHasRulesButRef)(schema, RULES))) {
@@ -17962,7 +17962,7 @@ var require_validate = __commonJS({
         return;
       }
       if (!opts.jtd)
-        checkStrictTypes(it, types);
+        checkStrictTypes(it, types2);
       gen.block(() => {
         for (const group of RULES.rules)
           groupKeywords(group);
@@ -17974,7 +17974,7 @@ var require_validate = __commonJS({
         if (group.type) {
           gen.if((0, dataType_2.checkDataType)(group.type, data, opts.strictNumbers));
           iterateKeywords(it, group);
-          if (types.length === 1 && types[0] === group.type && typeErrors) {
+          if (types2.length === 1 && types2[0] === group.type && typeErrors) {
             gen.else();
             (0, dataType_2.reportTypeError)(it);
           }
@@ -17998,27 +17998,27 @@ var require_validate = __commonJS({
         }
       });
     }
-    function checkStrictTypes(it, types) {
+    function checkStrictTypes(it, types2) {
       if (it.schemaEnv.meta || !it.opts.strictTypes)
         return;
-      checkContextTypes(it, types);
+      checkContextTypes(it, types2);
       if (!it.opts.allowUnionTypes)
-        checkMultipleTypes(it, types);
+        checkMultipleTypes(it, types2);
       checkKeywordTypes(it, it.dataTypes);
     }
-    function checkContextTypes(it, types) {
-      if (!types.length)
+    function checkContextTypes(it, types2) {
+      if (!types2.length)
         return;
       if (!it.dataTypes.length) {
-        it.dataTypes = types;
+        it.dataTypes = types2;
         return;
       }
-      types.forEach((t) => {
+      types2.forEach((t) => {
         if (!includesType(it.dataTypes, t)) {
           strictTypesError(it, `type "${t}" not allowed by context "${it.dataTypes.join(",")}"`);
         }
       });
-      narrowSchemaTypes(it, types);
+      narrowSchemaTypes(it, types2);
     }
     function checkMultipleTypes(it, ts) {
       if (ts.length > 1 && !(ts.length === 2 && ts.includes("null"))) {
@@ -26051,6 +26051,197 @@ function systemHost() {
   return { platform: process.platform, onPath: (name = "gruntas") => onPath(name, process.env.PATH), run };
 }
 
+// src/gate.ts
+import { createConnection } from "node:net";
+import { types } from "node:util";
+var NONCE_ENV = "GRUNTAS_PI_GATE_NONCE";
+var SOCKET_ENV = "GRUNTAS_PI_GATE_SOCKET";
+var NO_ANSWER = "gruntas could not judge this call, so it was not run. Say what you needed it for instead.";
+var NOT_PLAIN = "gruntas refused this call: its input is not plain data, so it could not be judged as it would run.";
+function takeEnv(env) {
+  const socket = env[SOCKET_ENV];
+  const nonce = env[NONCE_ENV];
+  delete env[SOCKET_ENV];
+  delete env[NONCE_ENV];
+  if (socket === void 0 && nonce === void 0) return void 0;
+  return { socket, nonce };
+}
+var Gate = class {
+  line;
+  gone = false;
+  proved = false;
+  next = 0;
+  buffered = "";
+  waiting = /* @__PURE__ */ new Map();
+  judged = /* @__PURE__ */ new WeakMap();
+  /** A gate on `line`, proving itself with `nonce`; no line or nonce is a gate that refuses every call. */
+  nonce;
+  constructor(line2, nonce) {
+    this.line = line2;
+    this.nonce = nonce;
+    if (!line2 || !nonce) this.lost();
+  }
+  /**
+   * Sends the proof: call it once the gate's handler is registered, in
+   * every runtime pi loads (the engine holds a replaced runtime's turns
+   * until it comes again).
+   */
+  prove() {
+    if (this.gone || !this.line) return;
+    this.proved = true;
+    this.send(JSON.stringify({ type: "loaded", nonce: this.nonce }) + "\n");
+  }
+  send(line2) {
+    try {
+      this.line?.write(line2);
+    } catch {
+      this.lost();
+    }
+  }
+  /** Bytes from the engine: one JSON answer per line. A line it can't read, or an answer to an ask never made, loses the connection. */
+  data(chunk) {
+    this.buffered += chunk;
+    let at;
+    while ((at = this.buffered.indexOf("\n")) >= 0) {
+      const text = this.buffered.slice(0, at);
+      this.buffered = this.buffered.slice(at + 1);
+      if (!text.trim()) continue;
+      let a;
+      try {
+        a = JSON.parse(text);
+      } catch {
+        return this.lost();
+      }
+      const id = typeof a?.ask === "string" ? a.ask : "";
+      const done = this.waiting.get(id);
+      if (done) {
+        this.waiting.delete(id);
+        done(a);
+        continue;
+      }
+      const n = /^a([1-9][0-9]*)$/.exec(id);
+      if (!n || Number(n[1]) > this.next) return this.lost();
+    }
+  }
+  /** The connection is gone: every waiting call, and every call after, is refused. */
+  lost() {
+    this.gone = true;
+    const line2 = this.line;
+    this.line = void 0;
+    try {
+      line2?.close();
+    } catch {
+    }
+    for (const done of this.waiting.values()) done(void 0);
+    this.waiting.clear();
+  }
+  /**
+   * Whether the call runs: undefined when the daemon allowed it, else the
+   * refusal the model reads. `input` is frozen first, so what runs is what
+   * was judged.
+   */
+  judge(call, tool, input, signal) {
+    if (!seal(input)) return Promise.resolve(NOT_PLAIN);
+    let line2;
+    try {
+      line2 = JSON.stringify({ call, tool, input: input ?? {} });
+    } catch {
+      return Promise.resolve(NOT_PLAIN);
+    }
+    const key = typeof input === "object" && input !== null ? input : void 0;
+    const byTool = key && (this.judged.get(key) ?? /* @__PURE__ */ new Map());
+    const again = byTool && byTool.get(tool);
+    if (again) return again;
+    const verdict = this.ask(line2, signal);
+    if (key && byTool) {
+      byTool.set(tool, verdict);
+      this.judged.set(key, byTool);
+    }
+    return verdict;
+  }
+  async ask(call, signal) {
+    if (this.gone || !this.line || !this.proved || signal?.aborted) return NO_ANSWER;
+    const ask = `a${++this.next}`;
+    const answer = new Promise((resolve) => {
+      this.waiting.set(ask, resolve);
+      signal?.addEventListener("abort", () => void (this.waiting.delete(ask) && resolve(void 0)), { once: true });
+    });
+    this.line.hold?.(true);
+    this.send(`{"type":"ask","ask":${JSON.stringify(ask)},${call.slice(1)}
+`);
+    const a = await answer;
+    if (this.waiting.size === 0) this.line?.hold?.(false);
+    if (a?.ask !== ask) return NO_ANSWER;
+    if (a.verdict?.kind === "allow") return void 0;
+    if (a.verdict?.kind === "deny" && typeof a.verdict.reason === "string" && a.verdict.reason) return a.verdict.reason;
+    return NO_ANSWER;
+  }
+};
+function seal(v, seen = /* @__PURE__ */ new Set()) {
+  if (v === null || v === void 0) return true;
+  const t = typeof v;
+  if (t === "string" || t === "boolean" || t === "number") return true;
+  if (t !== "object") return false;
+  const o = v;
+  if (seen.has(o)) return false;
+  seen.add(o);
+  if (types.isProxy(o)) return false;
+  const proto = Object.getPrototypeOf(o);
+  if (proto !== Object.prototype && proto !== Array.prototype && proto !== null) return false;
+  for (const key of Reflect.ownKeys(o)) {
+    if (typeof key === "symbol") return false;
+    const d = Object.getOwnPropertyDescriptor(o, key);
+    if (!("value" in d) || !seal(d.value, seen)) return false;
+  }
+  Object.freeze(o);
+  return true;
+}
+function connect(started) {
+  if (!started.socket || !started.nonce) return new Gate(void 0, void 0);
+  const socket = createConnection(started.socket);
+  const hold = (on) => void (on ? socket.ref() : socket.unref());
+  const gate = new Gate({ write: (line2) => void socket.write(line2), close: () => socket.destroy(), hold }, started.nonce);
+  socket.setEncoding("utf8");
+  socket.on("data", (d) => gate.data(d));
+  socket.on("error", () => gate.lost());
+  socket.on("close", () => gate.lost());
+  hold(false);
+  return gate;
+}
+var HELD = /* @__PURE__ */ Symbol.for("gruntas.pi.gate");
+function gated(env, global = globalThis, open2 = connect) {
+  const started = takeEnv(env);
+  const held = global[HELD];
+  if (held && typeof held.judge === "function" && typeof held.prove === "function") return held;
+  if (!started) return void 0;
+  const gate = open2(started);
+  global[HELD] = gate;
+  return gate;
+}
+function installGate(on, gate) {
+  on("tool_call", async (e, ctx) => {
+    for (const k of ["toolName", "input"]) {
+      const d = e && Object.getOwnPropertyDescriptor(e, k);
+      if (!d || !("value" in d)) return { block: true, reason: NOT_PLAIN };
+      if (d.writable || d.configurable) {
+        try {
+          Object.defineProperty(e, k, { value: d.value, writable: false, configurable: false });
+        } catch {
+          return { block: true, reason: NOT_PLAIN };
+        }
+      }
+    }
+    let signal;
+    try {
+      signal = ctx?.signal;
+    } catch {
+    }
+    const reason = await gate.judge(String(e?.toolCallId ?? ""), String(e?.toolName ?? ""), e?.input, signal);
+    return reason === void 0 ? void 0 : { block: true, reason };
+  });
+  gate.prove();
+}
+
 // src/inbox.ts
 import { readFile, writeFile } from "node:fs/promises";
 var POLL_MS = 2e3;
@@ -26173,7 +26364,7 @@ function blockReason(out) {
 function denyReason(out) {
   try {
     const o = JSON.parse(out ?? "")?.hookSpecificOutput;
-    if (o?.permissionDecision !== "deny") return void 0;
+    if (o?.permissionDecision !== "deny" && o?.permissionDecision !== "ask") return void 0;
     return typeof o.permissionDecisionReason === "string" && o.permissionDecisionReason ? o.permissionDecisionReason : "gruntas refused this command.";
   } catch {
     return void 0;
@@ -26281,9 +26472,20 @@ async function loadRuntime() {
 }
 async function gruntas2(pi) {
   const host = systemHost();
-  if (process.env[PROVIDER_ONLY] === "1") return providerOnly(pi, host, process.env);
-  install(pi, host);
-  await claude(pi, host, process.env);
+  const gate = gated(process.env);
+  if (!gate) {
+    if (process.env[PROVIDER_ONLY] === "1") return providerOnly(pi, host, process.env);
+    install(pi, host);
+    await claude(pi, host, process.env);
+    return;
+  }
+  try {
+    install(pi, host);
+    await claude(pi, host, process.env);
+  } catch (e) {
+    pi.on("session_start", (_event, ctx) => ctx.ui.notify(`gruntas: ${e instanceof Error ? e.message : String(e)}`, "warning"));
+  }
+  installGate(pi.on.bind(pi), gate);
 }
 export {
   INSTALL_HINT,

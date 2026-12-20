@@ -203,6 +203,12 @@ pub enum HostCommand {
     /// `directed` with the action's decision, or refused `unknown_command`
     /// by a host older than it or with no action installed yet.
     Direct(crate::direction::Request),
+    /// A line about work the person asked for at this machine's terminal,
+    /// which another of their machines runs (Direction, D14): its outcome,
+    /// or that it needs them. Kept for this machine's `gruntas status`.
+    /// Answered `recorded`, or refused `unknown_command` by a host older
+    /// than it (the running machine keeps the line on its own `status`).
+    Outcome { text: String },
 }
 
 /// What a `repoRead` asks (the assistant's D6): one read of the repository
@@ -734,7 +740,7 @@ impl RunRefusal {
 }
 
 /// The command types a host runs.
-const KNOWN: [&str; 21] = ["direct", "start", "take", "run", "exec", "ping", "read", "changes", "message", "interrupt", "lists", "decide", "repoRead", "ledger", "planStep", "ruleAnswer", "assistantRequest", "lower", "ring", "showDecision", "wake"];
+const KNOWN: [&str; 22] = ["outcome", "direct", "start", "take", "run", "exec", "ping", "read", "changes", "message", "interrupt", "lists", "decide", "repoRead", "ledger", "planStep", "ruleAnswer", "assistantRequest", "lower", "ring", "showDecision", "wake"];
 
 /// The assistant's command types: a host before them refuses each
 /// `unknown_command`, said as `NEEDS_UPDATING`.
@@ -1000,6 +1006,7 @@ fn god_unfit(c: &HostCommand, browser: bool) -> Option<String> {
         HostCommand::AssistantRequest(a) => agent_origin(&a.origin, browser).or_else(|| (a.text.trim().is_empty() || a.text.len() > MAX_STEER_TEXT).then(|| format!("the request is empty or longer than {MAX_STEER_TEXT} bytes"))),
         HostCommand::Wake { mac, subnet } => crate::presence::mac_bytes(mac).is_none().then(|| "the wake command names no hardware address this host takes".into()).or_else(|| crate::presence::subnet_of(subnet).is_none().then(|| "the wake command names no subnet this host takes".into())),
         HostCommand::Direct(r) => r.unfit(),
+        HostCommand::Outcome { text } => (text.trim().is_empty() || text.len() > MAX_STEER_TEXT || text.chars().any(|c| c.is_control() && c != '\n')).then(|| format!("the outcome is empty, longer than {MAX_STEER_TEXT} bytes, or not printable")),
         HostCommand::Lower { setting, value } => setting.rank(value).is_none().then(|| format!("{:?} is no {} setting. Use {}", value.escape_debug().to_string(), setting.name(), setting.values().join(", "))),
         _ => None,
     }

@@ -3303,6 +3303,7 @@ impl World {
             catalog: Box::new(move || Some(serde_json::to_vec(&catalog).unwrap())),
             trusted,
             mode_for: Box::new(|_| Ok(PermissionMode::Default)),
+            pin_for: Box::new(|_| Ok(Default::default())),
             take: None,
             introductions: None,
             joins: None,
