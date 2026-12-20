@@ -968,7 +968,7 @@ mod tests {
         use super::super::start::{Placement, StartPath};
         struct Nobody;
         impl Answerer for Nobody {
-            fn answer(&self, _: &str, _: &str, _: Vec<gruntas_client::protocol::QuestionAnswer>) -> bool {
+            fn answer(&self, _: &str, _: &str, _: crate::protocol::ApprovalDecision, _: Vec<gruntas_client::protocol::QuestionAnswer>) -> bool {
                 panic!("nobody answered it here")
             }
         }

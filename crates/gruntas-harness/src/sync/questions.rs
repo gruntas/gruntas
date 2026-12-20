@@ -48,7 +48,7 @@ use crate::daemon::lists::{Claim, Store};
 use crate::daemon::registry::write_private_synced;
 use gruntas_client::direction::{HeldQuestion, HeldSessions, QuestionHold, SessionState};
 use gruntas_client::lists::{self, Choice, DecisionState, NewDecision, Resolution};
-use gruntas_client::protocol::{Question, QuestionAnswer};
+use gruntas_client::protocol::{ApprovalDecision, Question, QuestionAnswer};
 use gruntas_client::ring::{Class, Item};
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
@@ -179,10 +179,32 @@ fn read(dir: &Path) -> std::io::Result<State> {
 }
 
 /// How an answer reaches the session: the daemon's `approve` for
-/// `request`, `allow` with `answers`. Whether it was taken; false leaves
-/// the question held, to try again on the next look.
+/// `request`, with `decision` (`decision_for`) and `answers`. Whether it
+/// was taken; false leaves the question held, to try again on the next
+/// look.
 pub trait Answerer {
-    fn answer(&self, session: &str, request: &str, answers: Vec<QuestionAnswer>) -> bool;
+    fn answer(&self, session: &str, request: &str, decision: ApprovalDecision, answers: Vec<QuestionAnswer>) -> bool;
+}
+
+/// Whether `q`, held for `request`, is the tool call itself (a call that
+/// asks no questions of its own, `start_engine::questions_of`): its id is
+/// the request's, with no question's id after a `/`.
+pub fn is_call(request: &str, q: &Question) -> bool {
+    q.id == request
+}
+
+/// What `answers` to `request`'s questions tell its approval (D10, D13,
+/// D14), failing closed: a held tool call runs only on its Yes; its No, or
+/// any words typed instead, refuse it. An agent's own questions are
+/// answered, so their approval allows, carrying the answers.
+pub fn decision_for(request: &str, answers: &[QuestionAnswer]) -> ApprovalDecision {
+    let yes = |a: &QuestionAnswer| a.picked.is_empty() && a.text.as_deref().is_some_and(|t| t.trim().eq_ignore_ascii_case(YES_NO[0]));
+    match answers.iter().find(|a| a.id == request) {
+        Some(call) if yes(call) => ApprovalDecision::Allow,
+        Some(_) => ApprovalDecision::Deny,
+        None if answers.is_empty() => ApprovalDecision::Deny,
+        None => ApprovalDecision::Allow,
+    }
 }
 
 /// The daemon's question hold, over the state in `dir` (the daemon's).
@@ -275,7 +297,8 @@ impl Hold {
                     if !given(&self.dir, h, true)? {
                         continue;
                     }
-                    if answerer.answer(&h.session, &h.request, vec![answer_of(&h.question, &h.picks, &a.choice)]) {
+                    let answers = vec![answer_of(&h.question, &h.picks, &a.choice)];
+                    if answerer.answer(&h.session, &h.request, decision_for(&h.request, &answers), answers) {
                         // Held on when it would not close, to close on the
                         // next look; the answer given again is the same one.
                         match Store::update(&self.dir, now, |s| applied(s, id, now)) {
@@ -381,7 +404,7 @@ fn open(dir: &Path, q: &HeldQuestion, project: &str, now: Timestamp) -> std::io:
     let context = [cut(&q.title, 40), project.rsplit('/').next().unwrap_or_default().to_string()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
     let home = gruntas_client::project::NOT_A_REPO;
     let list = format!("{LIST_PREFIX}{}", q.session);
-    let new = NewDecision { key: format!("{KIND}:{}:{}", q.request, q.question.id), kind: Some(KIND.into()), question, context: Some(context).filter(|c| !c.is_empty()), options, reversible: true, ..NewDecision::default() };
+    let new = NewDecision { key: format!("{KIND}:{}:{}", q.request, q.question.id), kind: Some(KIND.into()), question, context: Some(context).filter(|c| !c.is_empty()), options, reversible: !is_call(&q.request, &q.question), ..NewDecision::default() };
     let opened = Store::update(dir, now, |s| {
         if s.list(home, &list).is_none_or(|l| l.state.is_finished()) {
             s.put(home, &list, Claim { title: "Questions".into(), reference: None, tasks: Vec::new(), holder: q.session.clone(), started_by: None }, now)?;
@@ -517,11 +540,12 @@ mod tests {
 
     /// The answers the daemon would `approve` with.
     #[derive(Default)]
-    struct Approve(Mutex<Vec<(String, String, Vec<QuestionAnswer>)>>);
+    struct Approve(Mutex<Vec<(String, String, Vec<QuestionAnswer>)>>, Mutex<Vec<ApprovalDecision>>);
 
     impl Answerer for Approve {
-        fn answer(&self, session: &str, request: &str, answers: Vec<QuestionAnswer>) -> bool {
+        fn answer(&self, session: &str, request: &str, decision: ApprovalDecision, answers: Vec<QuestionAnswer>) -> bool {
             self.0.lock().unwrap().push((session.into(), request.into(), answers));
+            self.1.lock().unwrap().push(decision);
             true
         }
     }
@@ -556,6 +580,63 @@ mod tests {
         let store = Store::read(&dir, t0()).unwrap();
         let d = store.decision(&decision_of(&dir)).unwrap();
         assert_eq!((d.options.len(), d.reversible), (2, true), "a question with no options takes yes or no, in one tap");
+    }
+
+    /// A tool call held as itself (no questions of its own: its id the
+    /// request's), as `start_engine::questions_of` holds it.
+    fn call(request: &str) -> HeldQuestion {
+        let q = question(&[]);
+        HeldQuestion { request: request.into(), question: Question { id: request.into(), header: "Bash".into(), question: "Bash rm -rf build".into(), ..q.question }, ..q }
+    }
+
+    /// Review round 1 (security 1, D10, D13, D14): a held tool call runs
+    /// only on its Yes. Its No refuses it, and so do words typed instead;
+    /// an agent's own question still allows, carrying its answer. A call
+    /// is not reversible, so a tap in the chat cannot allow it: it takes
+    /// Face ID, and nothing is answered meanwhile.
+    #[test]
+    fn u11_a_no_to_a_held_call_refuses_it_and_a_chat_tap_cannot_allow_it() {
+        let (dir, sessions) = dirs("call-no");
+        let hold = hold(&dir, Arc::new(Mutex::new(t0())));
+        let approve = Approve::default();
+        let person = || Origin { role: None, kind: OriginKind::Person, session_id: None, device: None, attendance: None, via: None };
+        let answer = |choice: Choice| {
+            let id = read(&dir).unwrap().held.last().unwrap().decision.clone().unwrap();
+            let request = DecideRequest { decision: id, choice, origin: person(), approval: None };
+            super::super::lists::answer(&dir, &sessions, "user", "desk", &request, t0()).unwrap().unwrap();
+            hold.tick(&approve, t0()).unwrap();
+            approve.1.lock().unwrap().last().copied()
+        };
+        hold.hold(call("req-no"));
+        assert_eq!(answer(Choice::Option("b".into())), Some(ApprovalDecision::Deny), "No refuses the call");
+        hold.hold(call("req-text"));
+        assert_eq!(answer(Choice::Text("go ahead".into())), Some(ApprovalDecision::Deny), "words typed instead refuse it");
+        hold.hold(call("req-yes"));
+        assert_eq!(answer(Choice::Option("a".into())), Some(ApprovalDecision::Allow), "Yes runs it");
+        hold.hold(question(&["Merge", "Wait"]));
+        assert_eq!(answer(Choice::Option("b".into())), Some(ApprovalDecision::Allow), "an agent's question is answered");
+        assert_eq!(decision_for("r", &[]), ApprovalDecision::Deny);
+        // A tap in the chat on a held call: refused for Face ID.
+        hold.hold(call("req-tap"));
+        let id = read(&dir).unwrap().held.last().unwrap().decision.clone().unwrap();
+        assert!(!Store::read(&dir, t0()).unwrap().decision(&id).unwrap().reversible);
+        let device = gruntas_client::e2e::DeviceId([7; 16]);
+        let m = chat::Machine { dir: &dir, sessions: &sessions, name: "studio", user: "user", device: &device };
+        let press = ChatUpdate { id: "0190f3c2-0000-7000-8000-0000000000ab".into(), at: t0().to_string(), input: ChatInput::Button { to: 7, reference: Press::Option("a".into()).reference(), item: ChatItem::Decision { decision: id.clone() } } };
+        struct Nowhere;
+        impl rings::Ringer for Nowhere {
+            fn ring(&self, _: &gruntas_client::ring::RingRequest) -> Result<(), rings::Unsent> {
+                Ok(())
+            }
+            fn chat(&self, _: &gruntas_client::chat::ChatSend) -> Result<(), rings::Unsent> {
+                Ok(())
+            }
+        }
+        let before = approve.1.lock().unwrap().len();
+        chat::handle(&m, &press, &Nowhere, t0());
+        hold.tick(&approve, t0()).unwrap();
+        assert_eq!(Store::read(&dir, t0()).unwrap().decision(&id).unwrap().state, DecisionState::Open, "a tap does not answer a call");
+        assert_eq!(approve.1.lock().unwrap().len(), before, "nothing allowed it");
     }
 
     /// D14: answered by `gruntas decide` (the daemon's `decide`, as the CLI
@@ -651,9 +732,9 @@ mod tests {
     struct Resolving<'a>(&'a Hold, Approve);
 
     impl Answerer for Resolving<'_> {
-        fn answer(&self, session: &str, request: &str, answers: Vec<QuestionAnswer>) -> bool {
+        fn answer(&self, session: &str, request: &str, decision: ApprovalDecision, answers: Vec<QuestionAnswer>) -> bool {
             self.0.answered_elsewhere(session, request, t0()).unwrap();
-            self.1.answer(session, request, answers)
+            self.1.answer(session, request, decision, answers)
         }
     }
 

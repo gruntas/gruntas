@@ -100,19 +100,22 @@ fn others_held(c: &Config) -> Vec<HeldSession> {
 }
 
 /// How the question hold's answer reaches a session: the daemon's
-/// `approve` for its request, over the daemon's socket, as an attached
-/// client answers it.
+/// `approve` for its request, with the hold's decision, over the daemon's
+/// socket, as an attached client answers it.
 struct Approve {
     socket: PathBuf,
     version: String,
 }
 
 impl Answerer for Approve {
-    fn answer(&self, session: &str, request: &str, answers: Vec<gruntas_client::protocol::QuestionAnswer>) -> bool {
+    fn answer(&self, session: &str, request: &str, decision: crate::protocol::ApprovalDecision, answers: Vec<gruntas_client::protocol::QuestionAnswer>) -> bool {
         use crate::daemon::client::Client;
         use crate::protocol::{ApprovalDecision, Command};
         let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return false };
-        let command = Command::Approve { session_id: session.to_string(), request_id: request.to_string(), decision: ApprovalDecision::Allow, answers, origin: None };
+        // The hold's own decision (`questions::decision_for`): a held call's
+        // No refuses it, and a refusal carries no answers.
+        let answers = if decision == ApprovalDecision::Deny { Vec::new() } else { answers };
+        let command = Command::Approve { session_id: session.to_string(), request_id: request.to_string(), decision, answers, origin: None };
         rt.block_on(async {
             match Client::connect_as(&self.socket, std::path::Path::new("/"), &self.version, false, true).await {
                 Ok(d) => d.execute(command, tokio::sync::mpsc::channel(1).0).await.is_ok(),
