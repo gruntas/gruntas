@@ -1398,6 +1398,9 @@ fn r_dir_5_the_repositorys_deny_and_ask_rules_are_pinned_for_the_session() {
 fn r_dir_5_a_redirection_after_git_that_changes_the_worktree_asks() {
     let d = worktree("git-redirect");
     let outside = std::env::temp_dir().join(format!("gruntas-profile-git-redirect-out-{}", std::process::id()));
+    for dir in ["test", "build"] {
+        std::fs::create_dir_all(d.join(dir)).unwrap();
+    }
     let _ = std::fs::remove_file(d.join("link"));
     std::os::unix::fs::symlink(&outside, d.join("link")).unwrap();
     let g = gate(start(loaded(&d), Profile::Safe, Some(BRANCH)), PermissionMode::Default);
@@ -1435,6 +1438,17 @@ fn r_dir_5_a_redirection_after_git_that_changes_the_worktree_asks() {
         ("git pull && git -C d4 status", '?'),
         ("git pull && git --git-dir=d4/.git log", '?'),
         ("git pull && git -C . status", 'Y'),
+        // Round F10: a runner's script or subcommand is not a file, though a
+        // directory of its name is there.
+        ("git pull && npm test", 'Y'),
+        ("git pull && npm test 2>&1 | tail -20", 'Y'),
+        ("git pull && npm run build", 'Y'),
+        ("git checkout main && npm test", 'Y'),
+        ("git stash && npm test", 'Y'),
+        ("git pull && make test", 'Y'),
+        ("git pull && cargo build", 'Y'),
+        ("git pull && npm test -- test", '?'),
+        ("git pull && cargo build --target build", '?'),
         // No redirection, or only git that leaves the worktree as it is.
         ("git add -A && git commit -m x && git push origin <own>", 'Y'),
         ("git add src/a.rs && git commit -m x && git push origin <own>", 'Y'),

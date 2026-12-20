@@ -417,7 +417,20 @@ fn names_file(c: &Simple, cwd: &Path) -> bool {
         return true;
     }
     if !is_git(c) {
-        return c.words.iter().skip(1).any(|w| {
+        // A filter reads no file; a runner's script or subcommand
+        // (`npm test`, `npm run build`, `make test`, `cargo build`) is not a
+        // file, nor go's options (`-run=Test`). Its other words may be (`go
+        // test ./pkg`, `cargo build --target x.json`, what follows `--`).
+        if filter(c) {
+            return false;
+        }
+        let first = c.words.first().map(String::as_str);
+        let named = match first {
+            Some("npm" | "pnpm" | "yarn" | "bun") if c.words.get(1).is_some_and(|w| w == "run" || w == "run-script") => 3,
+            Some("npm" | "pnpm" | "yarn" | "bun" | "make" | "go" | "cargo") => 2,
+            _ => 1,
+        };
+        return c.words.iter().skip(named).filter(|w| !(first == Some("go") && w.starts_with('-'))).any(|w| {
             let v = w.split_once('=').map_or(w.as_str(), |(_, v)| v);
             !v.is_empty() && std::fs::symlink_metadata(cwd.join(v)).is_ok()
         });
