@@ -1068,7 +1068,7 @@ const fn safe(flags: &'static str, valued: &'static str, long: &'static [&'stati
     rules::Safe { flags, valued, long, long_valued, long_optional }
 }
 
-const ADD: rules::Safe = safe("vnfAuN", "", &["--verbose", "--dry-run", "--force", "--all", "--no-all", "--update", "--ignore-removal", "--no-ignore-removal", "--intent-to-add", "--refresh", "--ignore-errors", "--ignore-missing", "--renormalize", "--sparse"], &["--chmod"], &[]);
+const ADD: rules::Safe = safe("vnfAuN", "", &["--verbose", "--dry-run", "--force", "--all", "--no-all", "--update", "--ignore-removal", "--no-ignore-removal", "--intent-to-add", "--refresh", "--ignore-errors", "--ignore-missing", "--sparse"], &["--chmod"], &[]);
 const BLAME: rules::Safe = safe("lstfnpecwbMC", "L", &["--root", "--show-stats", "--porcelain", "--line-porcelain", "--incremental", "--show-name", "--show-number", "--show-email", "--minimal", "--progress", "--no-progress", "--color-lines", "--color-by-age"], &["--date"], &["--abbrev"]);
 const BRANCH: rules::Safe = safe("avrlq", "", &["--list", "--all", "--remotes", "--verbose", "--quiet", "--show-current", "--no-color", "--ignore-case", "--omit-empty", "--no-track", "--no-column", "--create-reflog"], &["--points-at", "--sort", "--format"], &["--merged", "--no-merged", "--contains", "--no-contains", "--color", "--abbrev", "--column"]);
 const CAT_FILE: rules::Safe = safe("tsep", "", &[], &[], &[]);

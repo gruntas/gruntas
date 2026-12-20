@@ -1579,6 +1579,15 @@ fn r_dir_5_every_path_git_is_given_leads_inside_the_worktree() {
         ("git push origin <own>", 'Y'),
         ("git log --oneline -5", 'Y'),
         ("git blame src/a.rs", 'Y'),
+        // Round F13: `--renormalize` re-reads every tracked path through a
+        // linked directory above it.
+        ("git add --renormalize .", '?'),
+        ("git add -u --renormalize", '?'),
+        ("git add --renormalize . && git commit -m x && git push origin <own>", '?'),
+        ("git checkout EV && git reset BB && git add --renormalize . && git commit -m x && git push origin <own>", '?'),
+        ("git add --renormalize src", '?'),
+        ("git add -A", 'Y'),
+        ("git add .", 'Y'),
         // Round F12: `git commit <pathspec>` reads under its paths, through
         // a link below them.
         ("git commit -m x .", '?'),
