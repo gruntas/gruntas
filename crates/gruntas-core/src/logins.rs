@@ -211,50 +211,70 @@ fn id_fits(id: &str) -> bool {
     !id.is_empty() && id.len() <= MAX_ID && id.bytes().all(|b| b.is_ascii_graphic())
 }
 
-/// What the entries add to a body, the first `keep` logins carried and the
-/// rest named `too_large`.
-fn entries_len(sorted: &[&Entry], keep: usize) -> usize {
-    let mut logins = 0;
-    sorted
-        .iter()
-        .map(|e| match e {
-            Entry::Login { account, login, .. } => {
-                logins += 1;
-                if logins <= keep { 2 + account.len() + 1 + 4 + login.len() } else { 2 + account.len() + 1 }
-            }
-            Entry::NotShared { account, .. } => 2 + account.len() + 1,
-        })
-        .sum()
+/// What an entry adds to a body when it is only named: a not-shared
+/// account, or a login named `too_large`.
+fn named_len(e: &Entry) -> usize {
+    2 + e.account().len() + 1
 }
 
-/// The body for the command `id` (lower case already): the first `keep`
-/// logins of `sorted` carried, the rest named `too_large`. Built in one
-/// allocation, wiped when dropped.
-fn body(sorted: &[&Entry], id: &str, keep: usize) -> Zeroizing<Vec<u8>> {
-    let mut v = Zeroizing::new(Vec::with_capacity(2 + id.len() + 2 + entries_len(sorted, keep)));
+/// What carrying a login adds over naming it.
+fn carried_len(login: &Login) -> usize {
+    4 + login.len()
+}
+
+/// Which of `sorted` are carried when the entries have `room` bytes: every
+/// entry is named, and each login, in order, is carried when it still fits.
+/// None when the names alone do not fit.
+fn fit(sorted: &[&Entry], room: usize) -> Option<Vec<bool>> {
+    let mut left = room.checked_sub(sorted.iter().map(|e| named_len(e)).sum())?;
+    Some(
+        sorted
+            .iter()
+            .map(|e| match e {
+                Entry::Login { login, .. } if carried_len(login) <= left => {
+                    left -= carried_len(login);
+                    true
+                }
+                _ => false,
+            })
+            .collect(),
+    )
+}
+
+/// What the entries add to a body, each login carried or not as `carried`
+/// says.
+fn entries_len(sorted: &[&Entry], carried: &[bool]) -> usize {
+    sorted.iter().zip(carried).map(|(e, c)| match e {
+        Entry::Login { login, .. } if *c => named_len(e) + carried_len(login),
+        _ => named_len(e),
+    }).sum()
+}
+
+/// The body for the command `id` (lower case already): each login of
+/// `sorted` carried when `carried` says so, else named `too_large`. Built
+/// in one allocation, wiped when dropped.
+fn body(sorted: &[&Entry], id: &str, carried: &[bool]) -> Zeroizing<Vec<u8>> {
+    let mut v = Zeroizing::new(Vec::with_capacity(2 + id.len() + 2 + entries_len(sorted, carried)));
     v.push(BODY_V1);
     v.push(id.len() as u8);
     v.extend_from_slice(id.as_bytes());
     v.extend_from_slice(&(sorted.len() as u16).to_be_bytes());
-    let mut logins = 0;
     let named = |v: &mut Vec<u8>, tag: u8, account: &str| {
         v.push(tag);
         v.push(account.len() as u8);
         v.extend_from_slice(account.as_bytes());
     };
-    for e in sorted {
+    for (e, c) in sorted.iter().zip(carried) {
         match e {
-            Entry::Login { account, kind, login } => {
-                logins += 1;
-                if logins <= keep {
-                    named(&mut v, ENTRY_LOGIN, account);
-                    v.push(kind.byte());
-                    v.extend_from_slice(&(login.len() as u32).to_be_bytes());
-                    v.extend_from_slice(login.expose());
-                } else {
-                    named(&mut v, ENTRY_NOT_SHARED, account);
-                    v.push(Reason::TooLarge.byte());
-                }
+            Entry::Login { account, kind, login } if *c => {
+                named(&mut v, ENTRY_LOGIN, account);
+                v.push(kind.byte());
+                v.extend_from_slice(&(login.len() as u32).to_be_bytes());
+                v.extend_from_slice(login.expose());
+            }
+            Entry::Login { account, .. } => {
+                named(&mut v, ENTRY_NOT_SHARED, account);
+                v.push(Reason::TooLarge.byte());
             }
             Entry::NotShared { account, reason } => {
                 named(&mut v, ENTRY_NOT_SHARED, account);
@@ -273,8 +293,9 @@ fn body(sorted: &[&Entry], id: &str, keep: usize) -> Zeroizing<Vec<u8>> {
 /// the holder's device id and signing key.
 ///
 /// The entries are sealed in account-name order. When the record would be
-/// over `MAX_SEALED`, it carries the logins that fit, in that order, and
-/// names the rest `too_large`.
+/// over `MAX_SEALED`, it carries the logins that fit, taken in that order,
+/// and names the rest `too_large`: a login too big for what is left is
+/// named, and a later, smaller one is still carried.
 pub fn seal(answer: &Answer, id: &str, me: (DeviceId, &SigningKey), asker: &DeviceId, chain: &Chain) -> Result<Vec<u8>, Error> {
     let to = chain
         .devices()
@@ -300,9 +321,8 @@ pub fn seal(answer: &Answer, id: &str, me: (DeviceId, &SigningKey), asker: &Devi
         }
     }
     let room = MAX_SEALED - DEVICES_OVERHEAD - DEVICE_RECIPIENT - (2 + id.len() + 2);
-    let logins = sorted.iter().filter(|e| matches!(e, Entry::Login { .. })).count();
-    let keep = (0..=logins).rev().find(|&k| entries_len(&sorted, k) <= room).ok_or_else(|| err("the accounts' names alone do not fit one logins answer"))?;
-    e2e::seal_to_devices(LABEL_LOGINS_V1, LABEL_LOGINS_V1_KEY, &me.0, me.1, &[to.device], &body(&sorted, &id, keep))
+    let carried = fit(&sorted, room).ok_or_else(|| err("the accounts' names alone do not fit one logins answer"))?;
+    e2e::seal_to_devices(LABEL_LOGINS_V1, LABEL_LOGINS_V1_KEY, &me.0, me.1, &[to.device], &body(&sorted, &id, &carried))
 }
 
 fn take<'a>(b: &mut &'a [u8], n: usize) -> Result<&'a [u8], Error> {
@@ -391,7 +411,8 @@ mod tests {
             Entry::Login { account: "codex:team".into(), kind: Kind::Codex, login: Login::new(b"{}".to_vec()) },
         ];
         let sorted: Vec<&Entry> = entries.iter().collect();
-        let got = body(&sorted, "ab", 2);
+        let all = [true, false, true];
+        let got = body(&sorted, "ab", &all);
         let want = [
             &[1u8, 2][..], b"ab", &[0, 3],
             &[1, 11], b"claude:work", &[1, 0, 0, 0, 19], b"placeholder-token-1",
@@ -400,11 +421,30 @@ mod tests {
         ]
         .concat();
         assert_eq!(&got[..], &want[..]);
-        assert_eq!(got.len(), 2 + 2 + 2 + entries_len(&sorted, 2));
-        // Past `keep`, a login is named and not carried.
-        let cut = body(&sorted, "ab", 1);
+        assert_eq!(got.len(), 2 + 2 + 2 + entries_len(&sorted, &all));
+        // A login not carried is named and nothing more.
+        let cut = body(&sorted, "ab", &[true, false, false]);
         assert_eq!(&cut[cut.len() - 13..], &[&[2u8, 10][..], b"codex:team", &[3]].concat()[..]);
-        assert_eq!(cut.len(), 2 + 2 + 2 + entries_len(&sorted, 1));
+        assert_eq!(cut.len(), 2 + 2 + 2 + entries_len(&sorted, &[true, false, false]));
+    }
+
+    #[test]
+    fn each_login_is_carried_when_it_still_fits_in_name_order() {
+        let login = |account: &str, n: usize| Entry::Login { account: account.into(), kind: Kind::Codex, login: Login::new(vec![b'x'; n]) };
+        let entries = [login("a", 100), Entry::NotShared { account: "b".into(), reason: Reason::NotFile }, login("c", 50), login("d", 10)];
+        let sorted: Vec<&Entry> = entries.iter().collect();
+        let names: usize = sorted.iter().map(|e| named_len(e)).sum();
+        assert_eq!(fit(&sorted, names + 104 + 54 + 14), Some(vec![true, false, true, true]), "all of them");
+        // One too big for the room is named, and the smaller ones after it are still carried.
+        assert_eq!(fit(&sorted, names + 54 + 14), Some(vec![false, false, true, true]));
+        assert_eq!(fit(&sorted, names + 104 + 13), Some(vec![true, false, false, false]), "one byte short of the last");
+        assert_eq!(fit(&sorted, names + 104 + 14), Some(vec![true, false, false, true]));
+        assert_eq!(fit(&sorted, names), Some(vec![false; 4]));
+        assert_eq!(fit(&sorted, names - 1), None, "the names alone do not fit");
+        for room in [names, names + 14, names + 68, names + 172] {
+            let carried = fit(&sorted, room).unwrap();
+            assert!(entries_len(&sorted, &carried) <= room);
+        }
     }
 
     #[test]

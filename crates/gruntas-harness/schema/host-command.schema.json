@@ -405,6 +405,25 @@
         "type",
         "text"
       ]
+    },
+    {
+      "description": "This machine's logins, for the machine that sent it (the login copy\nspec, R-LOGIN-6, R-LOGIN-7): `have` names the accounts the sender\nalready has signed in by the vendor's own CLI, which the answer\nleaves out. Answered `logins`, through the answer record when over\n4 KB, or refused `unknown_command` by a host older than it. Never\ntaken from a browser device: `not_for_browser`.",
+      "type": "object",
+      "properties": {
+        "have": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "type": {
+          "type": "string",
+          "const": "logins"
+        }
+      },
+      "required": [
+        "type"
+      ]
     }
   ],
   "$defs": {

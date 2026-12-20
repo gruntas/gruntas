@@ -154,6 +154,11 @@ fn r_login_14_the_login_file_is_named_only_where_login_copy_reads_and_installs_i
     for allowed in LOGIN_FILE_NAMED_IN {
         plant(allowed, &names_it);
     }
+    // Each is a file of this workspace, so the list exempts nothing a
+    // reviewer has not seen: a path that is gone leaves the list with it.
+    for allowed in LOGIN_FILE_NAMED_IN {
+        assert!(workspace().join(allowed).is_file(), "R-BACK-3: LOGIN_FILE_NAMED_IN lists {allowed}, which is no file here");
+    }
     let roots = [ws.join("crates")];
     assert_eq!(scan(&ws, &roots), Vec::<String>::new(), "the login copy files may name the login file");
 

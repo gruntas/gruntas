@@ -16,6 +16,8 @@ use crate::engine::EngineError;
 use gruntas_client::logins::Reason;
 
 pub mod copy;
+mod holder;
+mod install;
 pub mod share;
 
 /// The ticket that builds an entry point, said until it has.

@@ -98,14 +98,28 @@ pub enum LoginOrigin {
     Received,
 }
 
-/// One account's login, as the credentials file's `logins` holds it. Its
-/// bytes are opaque and print as a placeholder (`gruntas_client::logins::Login`).
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+/// One account's login in the credentials file's `logins`. Its bytes are
+/// opaque and print as a placeholder (`gruntas_client::logins::Login`), and
+/// it has no serde form of its own: only the file's private one writes it.
+#[derive(Debug, PartialEq, Eq)]
 pub struct KeptLogin {
-    #[serde(with = "login_text")]
     pub login: Login,
     pub origin: LoginOrigin,
+}
+
+/// `KeptLogin` as the file holds it, and nowhere else.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct KeptEntry {
+    #[serde(with = "login_text")]
+    login: Login,
+    origin: LoginOrigin,
+}
+
+impl From<KeptEntry> for KeptLogin {
+    fn from(e: KeptEntry) -> KeptLogin {
+        KeptLogin { login: e.login, origin: e.origin }
+    }
 }
 
 /// A login as the file's JSON holds it: text. The words of a failure never
@@ -134,7 +148,7 @@ struct File {
     keys: BTreeMap<String, crate::keys::KeyRef>,
     /// Logins handed between the person's machines, by account.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    logins: BTreeMap<String, KeptLogin>,
+    logins: BTreeMap<String, KeptEntry>,
     /// Whatever a later gruntas writes that this one does not know, kept.
     #[serde(flatten)]
     other: serde_json::Map<String, Value>,
@@ -204,17 +218,17 @@ impl Store {
     /// A login that is not text is refused: the file holds text.
     pub fn save_login(&self, account: &str, login: &Login, origin: LoginOrigin) -> Result<(), EngineError> {
         let text = std::str::from_utf8(login.expose()).map_err(|_| fail(format!("the login for {account} is not text, so it is not kept")))?;
-        self.modify(|f| (f.logins.insert(account.into(), KeptLogin { login: Login::new(text.as_bytes().to_vec()), origin }), true)).map(drop)
+        self.modify(|f| (f.logins.insert(account.into(), KeptEntry { login: Login::new(text.as_bytes().to_vec()), origin }).is_some(), true)).map(drop)
     }
 
     /// `account`'s entry in `logins`.
     pub fn login(&self, account: &str) -> Result<Option<KeptLogin>, EngineError> {
-        Ok(self.read()?.logins.remove(account))
+        Ok(self.read()?.logins.remove(account).map(KeptLogin::from))
     }
 
     /// Every entry in `logins`, by account.
     pub fn logins(&self) -> Result<BTreeMap<String, KeptLogin>, EngineError> {
-        Ok(self.read()?.logins)
+        Ok(self.read()?.logins.into_iter().map(|(account, e)| (account, e.into())).collect())
     }
 
     /// Forgets `account`'s entry in `logins` alone. Whether there was one.

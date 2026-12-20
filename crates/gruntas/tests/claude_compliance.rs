@@ -173,6 +173,11 @@ fn r_login_14_the_token_variable_is_named_only_where_login_copy_launches_and_sto
     for allowed in TOKEN_VARIABLE_NAMED_IN {
         plant(allowed, &names_it);
     }
+    // Each is a file of this workspace, so the list exempts nothing a
+    // reviewer has not seen: a path that is gone leaves the list with it.
+    for allowed in TOKEN_VARIABLE_NAMED_IN {
+        assert!(workspace().join(allowed).is_file(), "R-BACK-2: TOKEN_VARIABLE_NAMED_IN lists {allowed}, which is no file here");
+    }
     let roots = [ws.join("crates")];
     assert_eq!(scan(&ws, &roots), Vec::<String>::new(), "the login copy files may name the variable");
 

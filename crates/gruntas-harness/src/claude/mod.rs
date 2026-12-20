@@ -102,6 +102,7 @@
 pub mod auth;
 pub mod children;
 pub mod messages;
+mod shared_login;
 pub mod stream;
 
 use crate::bridge::{self, BridgeEnv};

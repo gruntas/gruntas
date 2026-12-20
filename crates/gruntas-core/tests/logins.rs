@@ -214,12 +214,31 @@ fn lc02_logins_that_do_not_fit_are_named_too_large_in_name_order() {
         Entry::Login { account: "codex:a".into(), kind: Kind::Codex, login: big(12_000) },
         Entry::NotShared { account: "claude".into(), reason: Reason::NotShared },
         Entry::Login { account: "codex:b".into(), kind: Kind::Codex, login: big(12_000) },
+        Entry::Login { account: "codex:d".into(), kind: Kind::Codex, login: big(2_000) },
     ];
     let record = seal(&Answer { entries }, ID, (h.0.id(), &h.1), &target().0.id(), &holders_chain(DeviceKind::Device)).unwrap();
     assert!(record.len() <= MAX_SEALED);
     let got = open(&record, ID, &target().0, &h.0.id(), &chain_with_holder(DeviceKind::Device)).unwrap();
     let shape: Vec<(&str, Option<Reason>)> = got.entries.iter().map(|e| (e.account(), match e { Entry::NotShared { reason, .. } => Some(*reason), Entry::Login { .. } => None })).collect();
-    assert_eq!(shape, [("claude", Some(Reason::NotShared)), ("codex:a", None), ("codex:b", None), ("codex:c", Some(Reason::TooLarge))]);
+    // The third does not fit what the first two left; the smaller one after it does.
+    assert_eq!(shape, [("claude", Some(Reason::NotShared)), ("codex:a", None), ("codex:b", None), ("codex:c", Some(Reason::TooLarge)), ("codex:d", None)]);
+
+    // One login bigger than any answer is named, and never keeps the rest back.
+    let entries = vec![Entry::Login { account: "codex:a".into(), kind: Kind::Codex, login: big(MAX_SEALED) }, Entry::Login { account: "codex:b".into(), kind: Kind::Codex, login: big(100) }];
+    let record = seal(&Answer { entries }, ID, (h.0.id(), &h.1), &target().0.id(), &holders_chain(DeviceKind::Device)).unwrap();
+    let got = open(&record, ID, &target().0, &h.0.id(), &chain_with_holder(DeviceKind::Device)).unwrap();
+    assert_eq!(got.entries[0], Entry::NotShared { account: "codex:a".into(), reason: Reason::TooLarge });
+    assert!(matches!(&got.entries[1], Entry::Login { account, .. } if account == "codex:b"));
+
+    // The largest record is `MAX_SEALED` to the byte, and it opens.
+    let overhead = 2 + 2 + 16 + 32 + 32 + 16 + 24 + 16 + 64;
+    let fill = MAX_SEALED - overhead - (2 + ID.len() + 2) - (2 + 1 + 1 + 4);
+    let exact = |n: usize| seal(&Answer { entries: vec![Entry::Login { account: "c".into(), kind: Kind::Claude, login: big(n) }] }, ID, (h.0.id(), &h.1), &target().0.id(), &holders_chain(DeviceKind::Device)).unwrap();
+    let record = exact(fill);
+    assert_eq!(record.len(), MAX_SEALED);
+    assert!(matches!(&open(&record, ID, &target().0, &h.0.id(), &chain_with_holder(DeviceKind::Device)).unwrap().entries[0], Entry::Login { login, .. } if login.len() == fill));
+    let over = open(&exact(fill + 1), ID, &target().0, &h.0.id(), &chain_with_holder(DeviceKind::Device)).unwrap();
+    assert_eq!(over.entries, [Entry::NotShared { account: "c".into(), reason: Reason::TooLarge }]);
 }
 
 /// The largest record rides a `logins` answer, in hex, within a command's
