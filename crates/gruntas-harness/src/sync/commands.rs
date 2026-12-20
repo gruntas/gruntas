@@ -1953,6 +1953,43 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// R-LOGIN-6, through the daemon's own path: a `logins` command has the
+    /// device list brought up to date from the registry and verified
+    /// against its pin (`keys(true)`) before anything is read or sealed,
+    /// and one whose list cannot be had is refused in that refusal's own
+    /// words, with nothing sealed. A host with no gruntas home is refused
+    /// without asking for the list at all.
+    #[test]
+    fn lc04_a_logins_command_refreshes_the_list_first_and_fails_closed() {
+        let dir = std::env::temp_dir().join(format!("gruntas-lc04-run-{}", std::process::id()));
+        let from = DeviceId::parse("00112233445566778899aabbccddeeff").unwrap();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let host = |home: Option<std::path::PathBuf>| {
+            let mut c = bare_host(&dir);
+            c.gruntas_home = home;
+            let asked = asked.clone();
+            c.announce.as_mut().unwrap().keys = Box::new(move |refresh| {
+                asked.lock().unwrap().push(refresh);
+                Err(super::super::announce::Refusal { code: "list_unverified".into(), message: "the device list did not verify against its pin".into(), retryable: true })
+            });
+            c
+        };
+        let me = Arc::new(Commands::default());
+        let ran = |c: &Config| {
+            let said = Mutex::new(None);
+            run(&me, c, "desk", "cmd_1", &from, Instant::now(), HostCommand::Logins { have: vec!["claude".into()] }, &|a| *said.lock().unwrap() = Some(a));
+            said.into_inner().unwrap().expect("answered")
+        };
+        let refused = ran(&host(Some(dir.join("home"))));
+        assert_eq!(*asked.lock().unwrap(), [true], "the list is refreshed and verified, not read as kept");
+        assert_eq!(refused, HostAnswer::refused("list_unverified", "the device list did not verify against its pin"), "nothing sealed");
+        asked.lock().unwrap().clear();
+        let refused = ran(&host(None));
+        assert!(matches!(&refused, HostAnswer::Refused { code, message } if code == "host_failed" && message.contains("no gruntas home")), "{refused:?}");
+        assert!(asked.lock().unwrap().is_empty(), "no list asked for with no home to answer from");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The Direction spec (replacing the 60-second hold): a started
     /// session's question asked well past a minute is still handed to the
     /// question hold, its client still following the turn, which only the

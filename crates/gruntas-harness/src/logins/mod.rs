@@ -58,6 +58,17 @@ pub(crate) fn accounts(provider: &ProviderAuth<'_>) -> Result<Vec<Account>, Engi
         .collect())
 }
 
+/// The readiness of the accounts `names`, in that order: asked of each
+/// vendor all at once, each check bounded as `providers list --check`
+/// bounds it.
+pub(crate) fn reports(provider: &ProviderAuth<'_>, names: &[&str]) -> Result<Vec<crate::readiness::Report>, EngineError> {
+    use crate::readiness::{self, Probe};
+    let reg = Registry::resolve(&provider.definitions()?, provider.env);
+    let probe = Probe::at(readiness::neutral_dir(&provider.home()?).map_err(|e| EngineError::new("data_dir_unwritable", e))?);
+    let resolved: Vec<_> = names.iter().filter_map(|n| reg.instances.get(*n)).collect();
+    Ok(readiness::check_all(&resolved, &provider.credentials, &probe))
+}
+
 /// The ticket that builds an entry point, said until it has.
 fn not_built(what: &str, ticket: &str) -> String {
     format!("{what} is not built yet ({ticket})")
@@ -118,6 +129,8 @@ pub enum NotCopied {
     NotFile,
     /// A login that did not fit the answer: the same command again fetches it.
     TooLarge,
+    /// A Codex account whose login file the holder could not read.
+    Unreadable,
     /// Its login came, and installing it here failed, with why: whatever
     /// the account wrote is removed (R-LOGIN-10).
     NotInstalled(String),
@@ -129,6 +142,7 @@ impl From<Reason> for NotCopied {
             Reason::NotShared => NotCopied::NotShared,
             Reason::NotFile => NotCopied::NotFile,
             Reason::TooLarge => NotCopied::TooLarge,
+            Reason::Unreadable => NotCopied::Unreadable,
         }
     }
 }
@@ -138,7 +152,10 @@ impl From<Reason> for NotCopied {
 pub struct Copied {
     /// The accounts created, filled or refreshed here.
     pub copied: Vec<CopiedAccount>,
-    /// The accounts left alone: the vendor's own CLI signed them in here.
+    /// The accounts the holder handed a login for that were left alone:
+    /// the vendor's own CLI signed them in here. Only those: an account
+    /// signed in here that the holder was told to leave out (the request's
+    /// `have`) is not named, since nothing says the holder has it.
     pub kept: Vec<String>,
     /// The accounts no login was installed for, each with why.
     pub not_copied: Vec<(String, NotCopied)>,

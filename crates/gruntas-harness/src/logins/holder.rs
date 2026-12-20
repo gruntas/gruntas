@@ -21,6 +21,7 @@ use crate::sync::announce::Announcer;
 use gruntas_client::device_chain::Kind as DeviceKind;
 use gruntas_client::e2e::{hex, DeviceId, SigningKey};
 use gruntas_client::host_command::{refusal, HostAnswer};
+use crate::readiness::Readiness;
 use gruntas_client::logins::{self, Answer, Entry, Kind, Login, Reason};
 use std::path::Path;
 
@@ -65,23 +66,82 @@ pub fn answer_here(home: &Path, a: &Announcer, id: &str, from: &DeviceId, have: 
 /// less those named in `have` (R-LOGIN-7). An account the person never
 /// defined here is one only when its vendor's CLI is installed: a machine
 /// with no Codex has no Codex login to speak of.
+///
+/// A Codex account is asked of Codex first. One Codex says is not signed
+/// in, or whose login expired, has no login to hand over and is left out;
+/// one signed in with no login file keeps its login in the system
+/// credential store (`not_file`). Its login file is read only when it is a
+/// regular file no larger than an answer can carry: a link, a pipe or a
+/// directory there is `not_file`, a larger file `too_large`, and a file
+/// that could not be read `unreadable`.
 fn logins_here(provider: &ProviderAuth<'_>, have: &[String]) -> Result<Answer, crate::engine::EngineError> {
     let kept = crate::oauth::Store::new(provider.credentials.clone()).logins()?;
+    let accounts: Vec<Account> = super::accounts(provider)?.into_iter().filter(|a| !have.contains(&a.name) && (a.defined || a.installed)).collect();
+    let codex: Vec<&str> = accounts.iter().filter(|a| a.kind == Kind::Codex).map(|a| a.name.as_str()).collect();
+    let signed_out: Vec<String> = super::reports(provider, &codex)?.into_iter().filter(|r| matches!(r.readiness, Readiness::NotSignedIn | Readiness::Expired)).map(|r| r.instance).collect();
     let mut entries = Vec::new();
-    for Account { name, kind, home, installed, defined } in super::accounts(provider)? {
-        if have.contains(&name) || !(defined || installed) {
-            continue;
-        }
+    for Account { name, kind, home, .. } in accounts {
         entries.push(match kind {
             Kind::Claude => match kept.get(&name) {
                 Some(k) => Entry::Login { login: Login::new(k.login.expose().to_vec()), account: name, kind },
                 None => Entry::NotShared { account: name, reason: Reason::NotShared },
             },
-            Kind::Codex => match home.map(|h| std::fs::read(h.join(LOGIN_FILE))) {
-                Some(Ok(bytes)) if !bytes.is_empty() => Entry::Login { account: name, kind, login: Login::new(bytes) },
-                _ => Entry::NotShared { account: name, reason: Reason::NotFile },
+            Kind::Codex if signed_out.contains(&name) => continue,
+            Kind::Codex => match home.as_deref().map(|h| read_login(&h.join(LOGIN_FILE))) {
+                Some(Ok(login)) => Entry::Login { account: name, kind, login },
+                Some(Err(reason)) => Entry::NotShared { account: name, reason },
+                None => Entry::NotShared { account: name, reason: Reason::NotFile },
             },
         });
     }
     Ok(Answer { entries })
+}
+
+/// A Codex login file's bytes, read only when `path` is a regular file of
+/// its own (no link is followed, no pipe waited on) no larger than an
+/// answer carries, into a buffer of its size that is wiped when dropped.
+fn read_login(path: &Path) -> Result<Login, Reason> {
+    use std::io::Read as _;
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(Reason::NotFile),
+        Err(_) => return Err(Reason::Unreadable),
+    };
+    if !meta.file_type().is_file() {
+        return Err(Reason::NotFile);
+    }
+    let len = usize::try_from(meta.len()).unwrap_or(usize::MAX);
+    if len > logins::MAX_SEALED {
+        return Err(Reason::TooLarge);
+    }
+    let mut o = std::fs::OpenOptions::new();
+    o.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut o, libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    let f = o.open(path).map_err(|_| Reason::Unreadable)?;
+    // A link put at the path since it was looked at is refused, not
+    // followed, and a pipe is never waited on.
+    // Sized as it was, and one byte more to see a file that grew since:
+    // read in place, never grown, so no copy of a byte is left unwiped.
+    let mut buf = vec![0u8; len + 1];
+    let mut got = 0;
+    let read = loop {
+        match (&f).read(&mut buf[got..]) {
+            Ok(0) => break Ok(()),
+            Ok(n) if got + n < buf.len() => got += n,
+            Ok(_) => break Err(Reason::TooLarge),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => break Err(Reason::Unreadable),
+        }
+    };
+    match read {
+        Ok(()) if got > 0 => {
+            buf.truncate(got);
+            Ok(Login::new(buf))
+        }
+        done => {
+            buf.fill(0);
+            Err(done.err().unwrap_or(Reason::NotFile))
+        }
+    }
 }

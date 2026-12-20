@@ -54,10 +54,11 @@ fn fake_claude(root: &Path) -> String {
 }
 
 /// A fake `codex`: no app-server, so `login status` is asked; signed in
-/// when its home holds a login file, or when it is not one of the test's.
+/// when its home holds a login file, or `fake-store` (a login kept in the
+/// system credential store), or when it is not one of the test's.
 fn fake_codex(root: &Path) -> String {
     format!(
-        "#!/bin/bash\nif [ \"$1 $2\" = 'login status' ]; then\n  case \"$CODEX_HOME\" in\n    '{root}'/*) [ -f \"$CODEX_HOME/{LOGIN_FILE}\" ] || {{ echo 'Not logged in'; exit 1; }};;\n  esac\n  echo 'Logged in using ChatGPT'; exit 0\nfi\nexit 1\n",
+        "#!/bin/bash\nif [ \"$1 $2\" = 'login status' ]; then\n  case \"$CODEX_HOME\" in\n    '{root}'/*) [ -f \"$CODEX_HOME/{LOGIN_FILE}\" ] || [ -f \"$CODEX_HOME/fake-store\" ] || {{ echo 'Not logged in'; exit 1; }};;\n  esac\n  echo 'Logged in using ChatGPT'; exit 0\nfi\nexit 1\n",
         root = root.display()
     )
 }
@@ -211,6 +212,12 @@ impl World {
     /// The holder answering `n` commands, each as `reply` says, given the
     /// command opened and the holder's own answer to it.
     fn serve(&self, n: usize, reply: Reply) -> std::thread::JoinHandle<()> {
+        self.serve_as(n, reply, false)
+    }
+
+    /// `serve`, by a holder that hands over every login it has when
+    /// `everything`, whatever the request leaves out.
+    fn serve_as(&self, n: usize, reply: Reply, everything: bool) -> std::thread::JoinHandle<()> {
         let a = self.announcer(&self.holder);
         let (signing, root, config, credentials) = (self.holder.signing(), self.holder.root.clone(), self.holder.config(), self.holder.credentials());
         std::thread::spawn(move || {
@@ -222,7 +229,7 @@ impl World {
                     let from = DeviceId::parse(&c.from).unwrap();
                     let opened = host_command::open_command(&c.sealed, &c.id, &from, &a.device, &a.keys, &a.chain, gruntas_client::remote::Remote::Steer).unwrap();
                     let own = match &opened {
-                        Ok(HostCommand::Logins { have }) => holder::answer(&provider, &a, &signing, &c.id, &from, have),
+                        Ok(HostCommand::Logins { have }) => holder::answer(&provider, &a, &signing, &c.id, &from, if everything { &[] } else { have }),
                         Ok(other) => panic!("not a logins command: {other:?}"),
                         Err(refused) => refused.clone(),
                     };
@@ -302,6 +309,8 @@ fn spec_world(name: &str) -> World {
     let (herder, primevise, trip1, signed) = (h.dir("claude:herder"), h.dir("claude:primevise"), h.dir("claude:trip1"), h.dir("claude:signed"));
     let (work, store, odd) = (h.dir("codex:work"), h.dir("codex:store"), h.dir("odd"));
     std::fs::write(work.join(LOGIN_FILE), CODEX_LOGIN).unwrap();
+    // Signed in, with its login in the system credential store.
+    std::fs::write(store.join("fake-store"), "").unwrap();
     // Names the answer format takes and `providers add` never gives: no
     // name after the colon, two colons, and a Codex name on a Claude account.
     h.define(&[("claude:herder", true, &herder), ("claude:primevise", true, &primevise), ("claude:trip1", true, &trip1), ("claude:signed", true, &signed), ("codex:work", false, &work), ("codex:store", false, &store), ("claude:", true, &odd), ("claude:a:b", true, &odd), ("codex:mixed", true, &odd)]);
@@ -344,11 +353,14 @@ fn lc04_copy_creates_fills_refreshes_and_skips() {
     use gruntas_harness::oauth::LoginOrigin::{Made, Received};
     let w = spec_world("creates");
     let served = w.serve(2, as_is);
+    let signed_login = w.target.root.join("dirs/claude-signed/fake-login");
     let done = w.copy(None).unwrap();
     println!("first copy: {done:#?}");
     assert_eq!(names(&done.copied), copied(&["claude:herder", "claude:primevise", "codex:work"]));
-    // The vendor signed these in here: the holder was told to leave them out.
-    assert_eq!(done.kept, copied(&["claude", "claude:signed", "codex"]));
+    // The vendor signed `claude`, `codex` and claude:signed in here: the
+    // holder was told to leave them out, and so they are not said to be kept
+    // (nothing says the holder has them).
+    assert!(done.kept.is_empty(), "{:?}", done.kept);
     let refused = |why: &str| NotCopied::NotInstalled(why.into());
     assert_eq!(
         done.not_copied,
@@ -361,6 +373,10 @@ fn lc04_copy_creates_fills_refreshes_and_skips() {
         ]
     );
     assert_eq!(done.copied.iter().find(|c| c.account == "codex:work").unwrap().fix, None, "ready at once");
+    // A copied Claude account runs on its received token once a gruntas
+    // that launches it is here: no line tells it to sign in with Claude's
+    // own login, which would put a vendor login in place of the copy.
+    assert_eq!(done.copied.iter().find(|c| c.account == "claude:herder").unwrap().fix, None);
 
     // On disk: the Claude logins received, the new accounts made as
     // providers add makes them, the Codex login 0600 in its own home.
@@ -388,9 +404,48 @@ fn lc04_copy_creates_fills_refreshes_and_skips() {
     served.join().unwrap();
     println!("second copy: {again:#?}");
     assert_eq!(names(&again.copied), copied(&["claude:herder", "claude:primevise"]));
-    assert_eq!(again.kept, copied(&["claude", "claude:signed", "codex", "codex:work"]));
+    // codex:work reads as signed in now, so it was left out of the request
+    // too: neither refreshed nor said to be kept.
+    assert!(again.kept.is_empty(), "{:?}", again.kept);
     assert_eq!(t.kept()["claude:herder"], (CLAUDE_LOGIN_AGAIN.to_string(), Received));
     assert_eq!(w.holder.kept()["claude:herder"], (CLAUDE_LOGIN_AGAIN.to_string(), Made), "the holder's own is as it was");
+
+    // A holder that sends what it was told to leave out: the accounts it
+    // sent that the vendor signed in here are kept, and named as kept.
+    let everything = w.serve_as(1, as_is, true);
+    let third = w.copy(None).unwrap();
+    everything.join().unwrap();
+    println!("third copy: {third:#?}");
+    assert_eq!(third.kept, copied(&["claude:signed", "codex:work"]));
+    assert_eq!(std::fs::read(&signed_login).unwrap(), b"", "the vendor's own login is as it was");
+    assert_eq!(std::fs::read_to_string(accounts.join("codex-work").join(LOGIN_FILE)).unwrap(), CODEX_LOGIN);
+}
+
+/// D8: an account whose vendor CLI is not found here says nothing about
+/// whether it is signed in, so a copy leaves it as it is, and never
+/// replaces the login file in it.
+#[test]
+fn lc04_an_account_whose_vendor_cli_is_missing_is_left_as_it_is() {
+    let w = World::new("not-installed");
+    let h = &w.holder;
+    let work = h.dir("codex:work");
+    std::fs::write(work.join(LOGIN_FILE), CODEX_LOGIN).unwrap();
+    h.define(&[("codex:work", false, &work)]);
+    // The target has codex:work, signed in by Codex itself, and no codex.
+    let t = &w.target;
+    let own = t.dir("codex:work");
+    let vendor = "{\"placeholder\":\"the-targets-own-0001\"}";
+    std::fs::write(own.join(LOGIN_FILE), vendor).unwrap();
+    t.define(&[("codex:work", false, &own)]);
+    std::fs::remove_file(t.root.join("bin/codex")).unwrap();
+    let served = w.serve(1, as_is);
+    let done = w.copy(None).unwrap();
+    served.join().unwrap();
+    println!("{done:#?}");
+    assert!(done.copied.is_empty(), "{done:?}");
+    // (The holder's own `codex` keeps its login in its credential store.)
+    assert_eq!(done.not_copied.iter().find(|(a, _)| a == "codex:work").map(|(_, why)| why.clone()), Some(NotCopied::NotInstalled("its vendor CLI wasn't found here, so it is left as it is".into())));
+    assert_eq!(std::fs::read_to_string(own.join(LOGIN_FILE)).unwrap(), vendor, "the bytes are as they were");
 }
 
 /// R-LOGIN-10: an account that fails to install leaves nothing behind (no
@@ -522,32 +577,42 @@ fn lc04_a_late_answer_is_dropped_and_one_copy_runs_at_a_time() {
 }
 
 /// R-LOGIN-8: logins that do not fit one answer are named and fetched by
-/// the next copy, since installed accounts are then left out.
+/// the next copy, since installed accounts are then left out: Codex ones,
+/// which read as signed in once installed, and Claude ones, which a copy
+/// would otherwise refresh and so send again.
 #[test]
 fn lc04_logins_over_one_answer_are_fetched_by_a_second_copy() {
-    let w = World::new("too-large");
-    let h = &w.holder;
-    // Five Codex logins of 8 KB: four do not fit in one answer with the first.
-    let accounts: Vec<String> = (1..=5).map(|i| format!("codex:big{i}")).collect();
-    let dirs: Vec<PathBuf> = accounts.iter().map(|a| h.dir(a)).collect();
-    for (i, d) in dirs.iter().enumerate() {
-        std::fs::write(d.join(LOGIN_FILE), format!("{{\"placeholder\":\"{}\"}}", char::from(b'a' + i as u8).to_string().repeat(8 * 1024))).unwrap();
-    }
-    h.define(&accounts.iter().zip(&dirs).map(|(a, d)| (a.as_str(), false, d.as_path())).collect::<Vec<_>>());
-    let served = w.serve(2, as_is);
-    let first = w.copy(None).unwrap();
-    println!("first copy: {first:#?}");
-    let later: Vec<&str> = first.not_copied.iter().filter(|(_, why)| *why == NotCopied::TooLarge).map(|(a, _)| a.as_str()).collect();
-    assert!(!first.copied.is_empty() && !later.is_empty(), "{first:?}");
-    assert_eq!(first.copied.len() + later.len(), 5);
-    let second = w.copy(None).unwrap();
-    served.join().unwrap();
-    println!("second copy: {second:#?}");
-    assert_eq!(names(&second.copied), later, "the rest, fetched");
-    assert!(second.not_copied.is_empty(), "{second:?}");
-    for (a, d) in accounts.iter().zip(&dirs) {
-        let here = w.target.accounts_dir().join(a.replace(':', "-")).join(LOGIN_FILE);
-        assert_eq!(std::fs::read(here).unwrap(), std::fs::read(d.join(LOGIN_FILE)).unwrap(), "{a}");
+    for claude in [false, true] {
+        let w = World::new(if claude { "too-large-claude" } else { "too-large-codex" });
+        let h = &w.holder;
+        // Five logins of 8 KB: four do not fit in one answer with the first.
+        let vendor = if claude { "claude" } else { "codex" };
+        let accounts: Vec<String> = (1..=5).map(|i| format!("{vendor}:big{i}")).collect();
+        let dirs: Vec<PathBuf> = accounts.iter().map(|a| h.dir(a)).collect();
+        let login = |i: usize| format!("{{\"placeholder\":\"{}\"}}", char::from(b'a' + i as u8).to_string().repeat(8 * 1024));
+        for (i, (a, d)) in accounts.iter().zip(&dirs).enumerate() {
+            if claude {
+                h.share(a, &login(i));
+            } else {
+                std::fs::write(d.join(LOGIN_FILE), login(i)).unwrap();
+            }
+        }
+        h.define(&accounts.iter().zip(&dirs).map(|(a, d)| (a.as_str(), claude, d.as_path())).collect::<Vec<_>>());
+        let served = w.serve(2, as_is);
+        let first = w.copy(None).unwrap();
+        println!("{vendor}, first copy: {first:#?}");
+        let later: Vec<&str> = first.not_copied.iter().filter(|(_, why)| *why == NotCopied::TooLarge).map(|(a, _)| a.as_str()).collect();
+        assert!(!first.copied.is_empty() && !later.is_empty(), "{first:?}");
+        assert_eq!(first.copied.len() + later.len(), 5);
+        let second = w.copy(None).unwrap();
+        served.join().unwrap();
+        println!("{vendor}, second copy: {second:#?}");
+        assert_eq!(names(&second.copied), later, "{vendor}: the rest, fetched");
+        assert!(second.not_copied.is_empty(), "{second:?}");
+        for (i, a) in accounts.iter().enumerate() {
+            let here = if claude { w.target.kept()[a].0.clone() } else { std::fs::read_to_string(w.target.accounts_dir().join(a.replace(':', "-")).join(LOGIN_FILE)).unwrap() };
+            assert!(here == login(i), "{a}");
+        }
     }
 }
 

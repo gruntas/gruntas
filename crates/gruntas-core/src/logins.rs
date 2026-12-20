@@ -11,7 +11,7 @@
 //! entry  = 0x01 | u8 len | account | kind  | u32 BE len | login
 //!        | 0x02 | u8 len | account | reason
 //! kind   = 0x01 claude | 0x02 codex
-//! reason = 0x01 not_shared | 0x02 not_file | 0x03 too_large
+//! reason = 0x01 not_shared | 0x02 not_file | 0x03 too_large | 0x04 unreadable
 //! record = seal_to_devices("gruntas/logins/v1", "gruntas/logins/v1-key",
 //!                          holder id, holder signing key, [target], body)
 //! ```
@@ -147,16 +147,19 @@ pub enum Reason {
     NotFile,
     /// A login that did not fit this answer: the next copy fetches it.
     TooLarge,
+    /// A Codex account whose login file is there and could not be read.
+    Unreadable,
 }
 
 impl Reason {
-    pub const ALL: [Reason; 3] = [Reason::NotShared, Reason::NotFile, Reason::TooLarge];
+    pub const ALL: [Reason; 4] = [Reason::NotShared, Reason::NotFile, Reason::TooLarge, Reason::Unreadable];
 
     pub fn code(self) -> &'static str {
         match self {
             Reason::NotShared => "not_shared",
             Reason::NotFile => "not_file",
             Reason::TooLarge => "too_large",
+            Reason::Unreadable => "unreadable",
         }
     }
 
@@ -165,6 +168,7 @@ impl Reason {
             Reason::NotShared => 1,
             Reason::NotFile => 2,
             Reason::TooLarge => 3,
+            Reason::Unreadable => 4,
         }
     }
 
@@ -475,7 +479,8 @@ mod tests {
         for r in Reason::ALL {
             assert_eq!(Reason::of(r.byte()), Some(r));
         }
-        assert_eq!(Reason::ALL.map(Reason::code), ["not_shared", "not_file", "too_large"]);
+        assert_eq!(Reason::ALL.map(Reason::code), ["not_shared", "not_file", "too_large", "unreadable"]);
         assert_eq!((Kind::of(1), Kind::of(2), Kind::of(3), Reason::of(0)), (Some(Kind::Claude), Some(Kind::Codex), None, None));
+        assert_eq!(Reason::of(5), None);
     }
 }
