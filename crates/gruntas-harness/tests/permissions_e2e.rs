@@ -52,7 +52,7 @@ impl Home {
     /// held: never the process environment's (`start_engine::held_dir`),
     /// which every test in a run, and a developer's daemon, share.
     fn held(&self) -> gruntas_harness::sync::start_engine::HeldAt {
-        gruntas_harness::sync::start_engine::HeldAt { dir: self.root.join("daemon") }
+        gruntas_harness::sync::start_engine::HeldAt { dir: self.root.join("daemon"), worktrees: Some(self.root.clone()) }
     }
 
     fn host(&self, permissions: Config) -> Host {
@@ -263,6 +263,15 @@ fn u11_with_no_action_installed_a_started_sessions_turn_still_runs_under_its_pro
     let host = h.host(trusting(&h));
     let e = rt.block_on(host.execute(prompt("make the file", PermissionMode::BypassPermissions), tokio::sync::mpsc::channel(4096).0)).unwrap_err();
     assert_eq!(e.code, "held_unread", "{e:?}");
+    rt.block_on(host.shutdown());
+    // Review round 2 (D4, D13): the daemon's store, opening on it, sets it
+    // aside and starts over; while it is aside, no turn either.
+    drop(gruntas_harness::sync::held_store::HeldStore::open(&dir));
+    assert!(!file.exists(), "set aside");
+    let host = h.host(trusting(&h));
+    let e = rt.block_on(host.execute(prompt("make the file", PermissionMode::BypassPermissions), tokio::sync::mpsc::channel(4096).0)).unwrap_err();
+    assert_eq!(e.code, "held_unread", "{e:?}");
+    assert!(e.message.contains("held.json.unread."), "names the file: {}", e.message);
     rt.block_on(host.shutdown());
 }
 

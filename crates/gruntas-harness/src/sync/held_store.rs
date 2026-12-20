@@ -86,6 +86,15 @@ pub fn read(dir: &Path) -> Result<Vec<HeldSession>, String> {
     }
 }
 
+/// A record the store in `dir` could not read and kept aside as it
+/// started over (`held.json.unread.<time>`), while one is there: a turn in
+/// a started worktree is refused until it is dealt with
+/// (`start_engine::started_in`).
+pub fn unread_aside(dir: &Path) -> Option<PathBuf> {
+    let prefix = format!("{FILE}.unread.");
+    std::fs::read_dir(dir).ok()?.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(&prefix))).min()
+}
+
 impl HeldSessions for HeldStore {
     fn get(&self, session: &str) -> Option<HeldSession> {
         self.lock().iter().find(|h| h.session == session).cloned()

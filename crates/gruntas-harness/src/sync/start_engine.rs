@@ -331,7 +331,20 @@ pub fn pin_started(dir: &Path, worktree: &Path, pin: crate::permissions::profile
 /// daemon's record is read from disk, in `at`'s directory (the host's
 /// config, `permissions::Config::held`); one that does not read is why
 /// not, never taken for none (fail closed).
+///
+/// A record set aside unread (`held_store::unread_aside`: the daemon's
+/// store started over without it) refuses every turn in a worktree under
+/// the worktrees root while the file is there: any of them may be one of
+/// its sessions, and would otherwise run with no profile.
 pub fn started_in(cwd: &Path, at: Option<&HeldAt>) -> Result<Option<StartedHere>, String> {
+    let dir = super::direction::here_dir().or_else(|| at.map(|a| a.dir.clone()));
+    let worktrees = at.and_then(|a| a.worktrees.as_deref());
+    // No root known: any directory may be one gruntas made.
+    if worktrees.is_none_or(|w| real(cwd).starts_with(real(w)))
+        && let Some(aside) = dir.as_deref().and_then(super::held_store::unread_aside)
+    {
+        return Err(format!("The sessions this machine started could not be read, and were kept aside at {}, so a turn here may be one of theirs. Once it reads, put it back as {} and restart gruntas in the background; or delete it", aside.display(), super::held_store::FILE));
+    }
     let held = match super::direction::here() {
         Some(h) => h.list(),
         None => match at {
@@ -339,7 +352,6 @@ pub fn started_in(cwd: &Path, at: Option<&HeldAt>) -> Result<Option<StartedHere>
             None => Vec::new(),
         },
     };
-    let dir = super::direction::here_dir().or_else(|| at.map(|a| a.dir.clone()));
     Ok(started_among(&held, cwd, dir.as_deref()))
 }
 
@@ -351,12 +363,15 @@ pub fn started_in(cwd: &Path, at: Option<&HeldAt>) -> Result<Option<StartedHere>
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeldAt {
     pub dir: PathBuf,
+    /// Where gruntas makes worktrees (`home::worktrees_root`); None, not
+    /// known, and any directory may be one.
+    pub worktrees: Option<PathBuf>,
 }
 
 impl HeldAt {
     /// The daemon's, in this process's environment (`held_dir`).
     pub fn here() -> Option<HeldAt> {
-        Some(HeldAt { dir: held_dir()? })
+        Some(HeldAt { dir: held_dir()?, worktrees: gruntas_api::home::worktrees_root(&gruntas_api::home::process_env) })
     }
 }
 
@@ -1030,6 +1045,35 @@ mod tests {
         assert!(p.started.as_ref().unwrap().moved);
         assert!(!p.loaded.rules.iter().any(|(k, _)| *k == crate::permissions::rules::Kind::Allow), "no allow rule of the repository's");
         assert!(p.loaded.rules.iter().any(|(k, r)| *k == crate::permissions::rules::Kind::Deny && r.text == "Bash(rm *)"), "its deny rule holds");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Review round 2 (security 3, correctness 3; D4, D13): a record the
+    /// daemon's store could not read, and set aside as it started over, is
+    /// never taken for no sessions: every turn in a worktree under the
+    /// worktrees root is refused while the file is there, naming it. A turn
+    /// elsewhere runs; with no root known, none does.
+    #[test]
+    fn u11_a_held_record_set_aside_unread_refuses_the_turns_in_the_worktrees() {
+        let root = std::env::temp_dir().join(format!("gruntas-held-aside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (worktrees, other, dir) = (root.join("worktrees"), root.join("elsewhere"), root.join("daemon"));
+        let wt = worktrees.join("shop/abc");
+        for d in [&wt, &other, &dir] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let at = HeldAt { dir: dir.clone(), worktrees: Some(worktrees.clone()) };
+        assert!(started_in(&wt, Some(&at)).unwrap().is_none(), "no record: none started");
+        std::fs::write(dir.join(super::super::held_store::FILE), b"{\"not\": \"a list\"}").unwrap();
+        let store = super::super::held_store::HeldStore::open(&dir);
+        assert!(store.list().is_empty(), "the store started over");
+        let aside = super::super::held_store::unread_aside(&dir).expect("kept aside");
+        let e = started_in(&wt, Some(&at)).unwrap_err();
+        assert!(e.contains(&aside.display().to_string()), "{e}");
+        assert!(started_in(&other, Some(&at)).unwrap().is_none(), "outside the worktrees: runs");
+        assert!(started_in(&other, Some(&HeldAt { worktrees: None, ..at.clone() })).is_err(), "no root known: refused anywhere");
+        std::fs::remove_file(&aside).unwrap();
+        assert!(started_in(&wt, Some(&at)).unwrap().is_none(), "the file gone: the turn runs");
         let _ = std::fs::remove_dir_all(&root);
     }
 
