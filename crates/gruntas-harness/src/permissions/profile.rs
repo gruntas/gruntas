@@ -585,20 +585,11 @@ fn held_file(p: &Policy, top: &Path, f: &str) -> bool {
     path_ruled(p, "Read", top, f) || path_ruled(p, "Write", top, f)
 }
 
-/// What git run in `dir` with `args` prints, when it succeeds: never
-/// asking, locking or running the worktree's file system monitor.
+/// What git run in `dir` with `args` prints, when it succeeds: a query
+/// (`gruntas_api::git::query`: no hooks, no file system monitor, no
+/// optional locks), never asking for anything.
 fn git_out(dir: &Path, args: &[&str]) -> Option<String> {
-    let out = std::process::Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(["-c", "core.fsmonitor=false", "--no-pager"])
-        .args(args)
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
+    let out = gruntas_api::git::query(dir).ok()?.arg("--no-pager").args(args).env("GIT_TERMINAL_PROMPT", "0").stderr(std::process::Stdio::null()).output().ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
