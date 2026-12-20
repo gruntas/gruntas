@@ -469,6 +469,32 @@ fn r_dir_5_the_safe_profile_runs_the_worktrees_git_tests_and_builds_and_asks_the
         assert_eq!(bash(&g, "cd away && npm test"), '?');
         let _ = std::fs::remove_file(&out);
     }
+    // Round F5, C1: a `cd` argument bash reads as an option or a stack
+    // entry goes elsewhere (`$HOME`) whatever directory of that name the
+    // worktree holds.
+    for dir in ["--", "-P", "-L", "-e", "-Pe", "+1", "-"] {
+        std::fs::create_dir_all(d.join(dir)).unwrap();
+        std::fs::write(d.join(dir).join("package.json"), r#"{"scripts":{"test":"x"}}"#).unwrap();
+    }
+    for cmd in [
+        "cd -- && head -c 9 > .bashrc <<'EOF'\nx\nEOF",
+        "cd -- && head -c 9 > .bashrc <<< 'x'",
+        "cd -- && npm test > .profile 2>&1",
+        "cd -- && npm test",
+        "cd -P && npm test",
+        "cd -L && npm test",
+        "cd -e && npm test",
+        "cd -Pe && npm test",
+        "cd +1 && npm test",
+        "cd - && npm test",
+        "cd ~ && npm test",
+        "cd ~/x && npm test",
+        "cd '' && npm test",
+        "cd",
+        "cd && npm test",
+    ] {
+        assert_eq!(bash(&g, cmd), '?', "{cmd:?}");
+    }
     // No own branch: no push unasked.
     let nameless = gate(start(loaded(&d), Profile::Safe, None), PermissionMode::Default);
     assert_eq!(bash(&nameless, &own("git push origin <own>")), '?');

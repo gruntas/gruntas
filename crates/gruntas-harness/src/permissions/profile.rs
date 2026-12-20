@@ -468,10 +468,13 @@ fn named_paths(c: &Simple) -> Vec<String> {
 }
 
 /// The directory `c` moves into, when it is `cd` with one fixed argument
-/// and nothing else.
+/// and nothing else. Never an argument `cd` reads as an option or a stack
+/// entry rather than a directory (`cd --`, `cd -P`, `cd -`, zsh's `cd +1`,
+/// all of which may go to `$HOME` or elsewhere whatever the worktree
+/// holds), nor one the shell expands (`~`), nor an empty one.
 fn cd_into(c: &Simple) -> Option<&str> {
     match plain(c)? {
-        [cd, to] if cd == "cd" && c.reads.is_empty() && c.writes_to.is_empty() && c.input.is_empty() && to != "-" => Some(to.as_str()),
+        [cd, to] if cd == "cd" && c.reads.is_empty() && c.writes_to.is_empty() && c.input.is_empty() && !to.is_empty() && !to.starts_with(['-', '+', '~']) => Some(to.as_str()),
         _ => None,
     }
 }
