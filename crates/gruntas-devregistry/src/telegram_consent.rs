@@ -20,7 +20,9 @@
 //! The stand-in delivers nothing to Telegram, so it has no deliveries to
 //! hold back. Stand-in only: `GET /_telegram_consent` shows every record;
 //! `PUT /_telegram_consent/outage` with `{"gone": true}` answers the route
-//! 404, as a registry from before it does, until `false`.
+//! 404, as a registry from before it does, until `false`; with
+//! `{"first_only": true}` it knows only the first wording, as a registry
+//! from before the second.
 
 use crate::encode::Json;
 use crate::errors::{error, invalid};
@@ -48,6 +50,8 @@ pub struct Consents {
     pub by_person: std::collections::HashMap<String, Consent>,
     /// A registry from before the route: it answers 404.
     pub gone: bool,
+    /// A registry from before the second wording: it knows only the first.
+    pub first_only: bool,
 }
 
 /// A Telegram device: a browser the Mini App named (D2).
@@ -98,7 +102,8 @@ pub fn put(app: &App, req: &mut Req, by: &str) -> Resp {
         }
         let v: serde_json::Value = serde_json::from_slice(&body).map_err(|_| crate::errors::bad_request())?;
         let version = v.get("telegram_consent").and_then(|c| c.get("version")).and_then(|v| v.as_str()).ok_or_else(|| invalid("telegram_consent", "must be an object with a version"))?;
-        if !VERSIONS.contains(&version) {
+        let known = if s.sync.telegram_consents.first_only { &VERSIONS[..1] } else { &VERSIONS[..] };
+        if !known.contains(&version) {
             return Err(error(422, "telegram_consent_version", &format!("the consent text {:?} is not one this registry knows — update gruntas and run `gruntas telegram` again", version.chars().take(64).collect::<String>()), None));
         }
         let c = Consent { version: version.to_owned(), given_at: Some(now), device: by.to_owned(), withdrawn_at: None };
@@ -127,10 +132,14 @@ pub fn seen(app: &App) -> Resp {
     Resp::json(200, &Json::map([("telegram_consents", Json::Arr(records))]))
 }
 
-/// `PUT /_telegram_consent/outage` with `{"gone": bool}`. Stand-in only.
+/// `PUT /_telegram_consent/outage` with `{"gone": bool, "first_only":
+/// bool}`. Stand-in only.
 pub fn outage(app: &App, req: &mut Req) -> Resp {
     let Ok(body) = req.read_body(1 << 10) else { return crate::errors::bad_request() };
     let Ok(v) = serde_json::from_slice::<serde_json::Value>(&body) else { return crate::errors::bad_request() };
-    app.lock().sync.telegram_consents.gone = v.get("gone").and_then(serde_json::Value::as_bool).unwrap_or(false);
+    let flag = |k: &str| v.get(k).and_then(serde_json::Value::as_bool).unwrap_or(false);
+    let mut s = app.lock();
+    s.sync.telegram_consents.gone = flag("gone");
+    s.sync.telegram_consents.first_only = flag("first_only");
     Resp::empty(204)
 }

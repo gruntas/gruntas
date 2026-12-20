@@ -159,6 +159,9 @@ fn record_consent(client: &gruntas_api::Client, device: e2e::DeviceId) -> Result
         Ok(c) => (format!("the registry's answer doesn't record it as given by this machine in wording '{CONSENT_VERSION}' (it said '{}', by '{}')", printable(&c.version), printable(&c.device)), String::new()),
         // A registry from before consent was recorded.
         Err(e) if e.status == 404 => ("your registry doesn't record it yet".to_string(), e.code()),
+        // A registry from before this wording: its own message would say
+        // to update gruntas, which is already the newest here.
+        Err(e) if e.code() == "telegram_consent_version" => ("your registry doesn't know this wording of it yet, so try again once it updates".to_string(), e.code()),
         Err(e) => {
             let text = |k: &str| e.body.get(k).and_then(|m| m.as_str()).filter(|m| !m.is_empty()).map(str::to_string);
             // Not reached, or no answer (status 0): the client's own fix

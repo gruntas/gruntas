@@ -317,6 +317,24 @@ mod tg08 {
         assert_eq!(w.listed(), before, "the list unchanged");
     }
 
+    /// A registry that knows only an earlier wording: it says the registry
+    /// has to update, not gruntas, and pairs nothing.
+    #[test]
+    fn tg08_a_registry_that_knows_only_an_earlier_wording_pairs_nothing() {
+        let w = world("older-wording");
+        let before = w.listed();
+        assert_eq!(w.http("PUT", "/_telegram_consent/outage", Some(json!({ "first_only": true }))).0, 204);
+        let mut t = Pty::spawn(w.gruntas(&["telegram"]), 200, 80);
+        assert!(t.wait_for("Send rings and the chat through Telegram on that basis? [y/N]", WAIT).is_some(), "{:?}", t.text());
+        t.write(b"y\r");
+        assert!(t.wait(WAIT).is_some_and(|s| !s.success()), "{:?}", t.text());
+        let text = t.text();
+        assert!(text.contains("yes to going through Telegram wasn't recorded: your registry doesn't know this wording of it yet, so try again once it updates. Nothing was paired."), "{text}");
+        assert!(!text.contains("update gruntas"), "{text}");
+        assert_eq!(w.consents(), Vec::<Value>::new());
+        assert_eq!(w.listed(), before, "the list unchanged");
+    }
+
     /// The stand-in mirrors the registry's contract: a Telegram account is
     /// bound only on consent given and not withdrawn (409
     /// `telegram_consent_required`); consent is given by a machine (a

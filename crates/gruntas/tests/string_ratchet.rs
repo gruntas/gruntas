@@ -228,6 +228,15 @@ fn r_cli_13_the_string_ratchet_is_at_zero() {
     assert!(failed.is_empty(), "the string ratchet:\n{}", failed.join("\n"));
 }
 
+/// Every allowlist entry says why, after a `#`.
+#[test]
+fn r_cli_13_every_allowed_path_says_why() {
+    let text = std::fs::read_to_string(fixture("allow.txt")).unwrap();
+    for l in text.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#')) {
+        assert!(l.split_once('#').is_some_and(|(_, why)| !why.trim().is_empty()), "{l} is allowlisted without a reason after a #");
+    }
+}
+
 /// Every allowlisted path is there: a renamed file is not allowed by name.
 #[test]
 fn r_cli_13_every_allowed_path_exists() {
