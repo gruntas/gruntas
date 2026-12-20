@@ -76,6 +76,8 @@ mod launcher;
 #[cfg(all(feature = "harness", unix))]
 mod logins;
 #[cfg(all(feature = "harness", unix))]
+mod copy_on_add;
+#[cfg(all(feature = "harness", unix))]
 pub mod account;
 #[cfg(feature = "harness")]
 mod enrol;

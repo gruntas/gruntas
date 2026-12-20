@@ -58,6 +58,9 @@ fn gruntas(home: &Path, api: &str, token: &str, args: &[&str]) -> Command {
         .env("GRUNTAS_DEVICE_NAME", home.file_name().unwrap())
         .env("GRUNTAS_TEST_UNATTENDED_DEVICE_APPROVAL", "1")
         .env("GRUNTAS_TEST_NO_HOST_SECS", "3")
+        // A machine joined copies its accounts from the one that added it
+        // (the login copy spec, D7), which no test machine here answers.
+        .env("GRUNTAS_TEST_COPY_WAIT", "1")
         .current_dir(home)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1025,6 +1028,9 @@ fn b13_the_joined_screen() {
     assert!(t.wait_on_screen("? Code:", Duration::from_secs(30)).is_some(), "{}", t.screen());
     t.write(format!("{code}\r").as_bytes());
     assert!(t.wait_on_screen("Start the server", Duration::from_secs(60)).is_some(), "{}", t.screen());
+    t.write(b"n\r");
+    // The offer to copy the laptop's accounts (the login copy spec, D7): no.
+    assert!(t.wait_on_screen("Copy your accounts from laptop", Duration::from_secs(60)).is_some(), "{}", t.screen());
     t.write(b"n\r");
     assert!(t.wait(Duration::from_secs(30)).is_some_and(|s| s.success()), "{}", t.screen());
     assert!(wait(a, Duration::from_secs(30)).status.success());

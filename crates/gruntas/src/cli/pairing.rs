@@ -1085,6 +1085,7 @@ fn join_with(ctx: &mut Ctx, client: Client, offers: bool, piped: Option<PairingC
     }
     if !offers {
         say_ready(ctx, &name, &from, began);
+        copy_accounts(ctx, &from);
         return Ok(());
     }
     let service = offer_service(ctx);
@@ -1092,6 +1093,7 @@ fn join_with(ctx: &mut Ctx, client: Client, offers: bool, piped: Option<PairingC
     // its one next action (D18).
     let _ = writeln!(ctx.io.stderr, "{TAKES_WORK}");
     say_ready(ctx, &name, &from, began);
+    copy_accounts(ctx, &from);
     if ctx.format == Format::Human {
         return Ok(());
     }
@@ -1117,6 +1119,16 @@ fn say_ready(ctx: &mut Ctx, name: &str, from: &DeviceId, began: i64) {
 
 #[cfg(not(unix))]
 fn say_ready(_: &mut Ctx, _: &str, _: &DeviceId, _: i64) {}
+
+/// A join ends with the offer to copy the accounts of `from`, the machine
+/// that added this one (the login copy spec, D7, R-LOGIN-12).
+#[cfg(unix)]
+fn copy_accounts(ctx: &mut Ctx, from: &DeviceId) {
+    super::copy_on_add::after_join(ctx, from);
+}
+
+#[cfg(not(unix))]
+fn copy_accounts(_: &mut Ctx, _: &DeviceId) {}
 
 /// One pairing: the keys this machine joins with (new ones if a removed
 /// device left them), the pairing and its code, and the join. The last is
