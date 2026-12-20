@@ -25,6 +25,11 @@
 //! as does one whose daemon has no action installed yet.
 //! And `lower`, a setting narrowed (Telegram spec, D10, D11): `remote`,
 //! `steer`, `decide` or `permissions`, applied only when it narrows.
+//! And `logins`, a machine's logins asked for by another of the person's
+//! machines (the login copy spec, R-LOGIN-6): answered `logins`, whose only
+//! content is a record sealed again to the asking machine alone
+//! (`logins::seal`), since a browser device opens what this module seals.
+//! No `remote` level takes it from a browser.
 //! A browser device sends what the host's `remote` setting takes
 //! (`remote::Remote`): a command above it is refused `remote_too_low`,
 //! naming the level that takes it; one no level takes, `not_for_browser`.
@@ -209,6 +214,16 @@ pub enum HostCommand {
     /// Answered `recorded`, or refused `unknown_command` by a host older
     /// than it (the running machine keeps the line on its own `status`).
     Outcome { text: String },
+    /// This machine's logins, for the machine that sent it (the login copy
+    /// spec, R-LOGIN-6, R-LOGIN-7): `have` names the accounts the sender
+    /// already has signed in by the vendor's own CLI, which the answer
+    /// leaves out. Answered `logins`, through the answer record when over
+    /// 4 KB, or refused `unknown_command` by a host older than it. Never
+    /// taken from a browser device: `not_for_browser`.
+    Logins {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        have: Vec<String>,
+    },
 }
 
 /// What a `repoRead` asks (the assistant's D6): one read of the repository
@@ -740,7 +755,7 @@ impl RunRefusal {
 }
 
 /// The command types a host runs.
-const KNOWN: [&str; 22] = ["outcome", "direct", "start", "take", "run", "exec", "ping", "read", "changes", "message", "interrupt", "lists", "decide", "repoRead", "ledger", "planStep", "ruleAnswer", "assistantRequest", "lower", "ring", "showDecision", "wake"];
+const KNOWN: [&str; 23] = ["logins", "outcome", "direct", "start", "take", "run", "exec", "ping", "read", "changes", "message", "interrupt", "lists", "decide", "repoRead", "ledger", "planStep", "ruleAnswer", "assistantRequest", "lower", "ring", "showDecision", "wake"];
 
 /// The assistant's command types: a host before them refuses each
 /// `unknown_command`, said as `NEEDS_UPDATING`.
@@ -806,6 +821,10 @@ pub enum HostAnswer {
     AddEnded { outcome: String },
     /// The answer to a `direct`: what the action did.
     Directed(Box<crate::direction::Decision>),
+    /// The answer to a `logins`: one record, in hex, sealed again to the
+    /// asking machine alone (`logins::seal`, opened with `logins::open`).
+    /// Everything the holder says is inside it: nothing travels beside it.
+    Logins { sealed: String },
 }
 
 impl HostAnswer {
@@ -1007,6 +1026,7 @@ fn god_unfit(c: &HostCommand, browser: bool) -> Option<String> {
         HostCommand::Wake { mac, subnet } => crate::presence::mac_bytes(mac).is_none().then(|| "the wake command names no hardware address this host takes".into()).or_else(|| crate::presence::subnet_of(subnet).is_none().then(|| "the wake command names no subnet this host takes".into())),
         HostCommand::Direct(r) => r.unfit(),
         HostCommand::Outcome { text } => (text.trim().is_empty() || text.len() > MAX_STEER_TEXT || text.chars().any(|c| c.is_control() && c != '\n')).then(|| format!("the outcome is empty, longer than {MAX_STEER_TEXT} bytes, or not printable")),
+        HostCommand::Logins { have } => (have.len() > crate::logins::MAX_HAVE || have.iter().any(|a| !crate::logins::account_fits(a))).then(|| format!("the logins command names more than {} accounts, or one whose name is empty, too long or not printable", crate::logins::MAX_HAVE)),
         HostCommand::Lower { setting, value } => setting.rank(value).is_none().then(|| format!("{:?} is no {} setting. Use {}", value.escape_debug().to_string(), setting.name(), setting.values().join(", "))),
         _ => None,
     }

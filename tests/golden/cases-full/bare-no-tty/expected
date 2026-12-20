@@ -1613,7 +1613,7 @@ stdout:
     },
     {
       "name": "providers",
-      "summary": "Low-level instance config (add, list, next, rename, remove)",
+      "summary": "Low-level instance config (add, list, next, rename, remove, share, copy)",
       "subcommands": [
         {
           "name": "add",
@@ -1727,6 +1727,33 @@ stdout:
               "name": "new-name",
               "summary": "Its whole new name, e.g. claude:personal, the same <provider>: prefix; a server's has none. Asked at a terminal when absent",
               "required": false
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "share",
+          "usage": "gruntas providers share [<account>…]",
+          "summary": "Make this machine's Claude accounts shareable",
+          "args": [
+            {
+              "name": "account",
+              "summary": "The Claude Code accounts to make shareable, e.g. claude:work; absent, every one here that is not shared yet",
+              "required": false
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "copy",
+          "usage": "gruntas providers copy --from <machine>",
+          "summary": "Copy accounts from another of your machines",
+          "flags": [
+            {
+              "name": "from",
+              "type": "string",
+              "default": "",
+              "usage": "The machine of yours to copy from, as gruntas machines names it. Required"
             }
           ],
           "hidden": false
@@ -5575,7 +5602,7 @@ tty:
     },
     {
       "name": "providers",
-      "summary": "Low-level instance config (add, list, next, rename, remove)",
+      "summary": "Low-level instance config (add, list, next, rename, remove, share, copy)",
       "subcommands": [
         {
           "name": "add",
@@ -5689,6 +5716,33 @@ tty:
               "name": "new-name",
               "summary": "Its whole new name, e.g. claude:personal, the same <provider>: prefix; a server's has none. Asked at a terminal when absent",
               "required": false
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "share",
+          "usage": "gruntas providers share [<account>…]",
+          "summary": "Make this machine's Claude accounts shareable",
+          "args": [
+            {
+              "name": "account",
+              "summary": "The Claude Code accounts to make shareable, e.g. claude:work; absent, every one here that is not shared yet",
+              "required": false
+            }
+          ],
+          "hidden": false
+        },
+        {
+          "name": "copy",
+          "usage": "gruntas providers copy --from <machine>",
+          "summary": "Copy accounts from another of your machines",
+          "flags": [
+            {
+              "name": "from",
+              "type": "string",
+              "default": "",
+              "usage": "The machine of yours to copy from, as gruntas machines names it. Required"
             }
           ],
           "hidden": false

@@ -1586,6 +1586,13 @@ impl ProviderAuth<'_> {
         let defs = self.definitions()?;
         let reg = Registry::resolve(&defs, self.env);
         let r = reg.instances.get(instance).ok_or_else(|| EngineError::new("no_instance", format!("no account named {instance}. gruntas providers list --check lists them")))?;
+        // A login kept for it, shared from here or copied to here, goes
+        // with the sign-out (the login copy spec, R-LOGIN-3), and does not
+        // wait on the vendor: an account copied here has no vendor login,
+        // so a vendor CLI that is missing, or whose sign-out fails, must
+        // not leave the login behind. Only a person who was asked and said
+        // no, or was not there to ask, keeps it: nothing was signed out.
+        let forget_kept = || Store::new(self.credentials.clone()).remove_login(instance).map(drop).map_err(|e| EngineError::new("credentials_unwritable", e.message));
         let signed_out = match (&r.auth, &r.backend) {
             (Auth::OAuth { .. }, _) => SignedOut::Tokens { had: Store::new(self.credentials.clone()).remove(instance).map_err(|e| EngineError::new("credentials_unwritable", e.message))? },
             // A stored key is deleted — a key's Claude Code or Codex
@@ -1601,6 +1608,7 @@ impl ProviderAuth<'_> {
                 let codex = r.kind == "codex-app-server";
                 let (command, var) = if codex { ("codex logout", "CODEX_HOME") } else { ("claude auth logout", "CLAUDE_CONFIG_DIR") };
                 if b.path.is_none() {
+                    forget_kept()?;
                     return Err(EngineError::new("backend_not_found", format!("{} was not found, so {command} cannot run for {instance}", b.binary)));
                 }
                 // Refused before anyone is asked to agree to it.
@@ -1616,6 +1624,9 @@ impl ProviderAuth<'_> {
                         return Err(EngineError::new("selection_cancelled", format!("nothing was signed out, and {instance} is as it was")));
                     }
                 }
+                // The sign-out is under way: the kept login goes whatever
+                // the vendor's own command ends in.
+                forget_kept()?;
                 let probe = self.probe()?;
                 let exit = if codex { codex_auth::logout(b, &probe) } else { claude_auth::logout(b, &probe) }.map_err(backend_failed)?;
                 if !exit.success() {
@@ -1627,6 +1638,7 @@ impl ProviderAuth<'_> {
             (Auth::ApiKey, _) => SignedOut::Key { var: r.api_key_env.clone() },
             _ => SignedOut::Keyless,
         };
+        forget_kept()?;
         readiness::forget(instance);
         crate::keys::forget();
         let removed_definition = remove && defs.instances.contains_key(instance);

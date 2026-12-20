@@ -11,6 +11,10 @@
 //! which would replace everything stored in it. A file that is not JSON is
 //! named with a line and column only, never serde's words, which quote the
 //! value they could not take: a key, as often as not.
+//!
+//! The file's bytes, read or about to be written, are held in buffers that
+//! are wiped when dropped (`read`, `write`). What a reader parses them into
+//! is its own to wipe.
 
 use crate::error::{fail, Error};
 use serde::de::DeserializeOwned;
@@ -20,6 +24,7 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+use zeroize::{Zeroize as _, Zeroizing};
 
 /// The process environment, as the CLI reads it. Passed rather than read so
 /// a test can hand in its own.
@@ -35,20 +40,69 @@ pub fn not_valid(path: &Path, e: &serde_json::Error) -> String {
     format!("{} is not valid (line {}, column {})", path.display(), e.line(), e.column())
 }
 
-/// The file as `T`, or `T::default()` when there is none.
+/// The file as `T`, or `T::default()` when there is none. The bytes read
+/// are wiped once parsed: they hold every secret in the file.
 pub fn read<T: DeserializeOwned + Default>(path: &Path) -> Result<T, String> {
-    match std::fs::read(path) {
+    match read_wiped(path) {
         Ok(raw) => serde_json::from_slice(&raw).map_err(|e| not_valid(path, &e)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
         Err(e) => Err(format!("{} cannot be read: {e}", path.display())),
     }
 }
 
+/// The file's bytes, in one buffer that is wiped when dropped: sized from
+/// the file first, so reading never grows it and leaves a copy behind.
+fn read_wiped(path: &Path) -> std::io::Result<Zeroizing<Vec<u8>>> {
+    use std::io::Read as _;
+    let f = std::fs::File::open(path)?;
+    let mut raw = Zeroizing::new(Vec::new());
+    loop {
+        // Room for what is left, and one byte more to see the end with.
+        let left = usize::try_from(f.metadata()?.len()).unwrap_or(usize::MAX).saturating_sub(raw.len());
+        let mut next = Zeroizing::new(Vec::with_capacity(raw.len() + left + 1));
+        next.extend_from_slice(&raw);
+        raw = next;
+        let room = raw.capacity() - raw.len();
+        if (&f).take(room as u64).read_to_end(&mut raw)? < room {
+            return Ok(raw);
+        }
+    }
+}
+
 /// Replaces the file by rename with `v`, `0600`, synced before the rename.
-/// Pretty JSON and a newline.
+/// Pretty JSON and a newline, serialised into a buffer that is wiped.
 pub fn write<T: Serialize>(path: &Path, v: &T) -> Result<(), String> {
-    let data = serde_json::to_string_pretty(v).expect("credentials serialize") + "\n";
-    write_bytes(path, data.as_bytes())
+    let mut data = Wiped(Vec::new());
+    serde_json::to_writer_pretty(&mut data, v).expect("credentials serialize");
+    data.write_all(b"\n").expect("a buffer takes a byte");
+    write_bytes(path, &data.0)
+}
+
+/// A buffer the file is serialised into: wiped when dropped, and before it
+/// is left behind each time it grows.
+struct Wiped(Vec<u8>);
+
+impl Write for Wiped {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if self.0.capacity() - self.0.len() < bytes.len() {
+            let mut next = Vec::with_capacity((self.0.len() + bytes.len()).max(self.0.capacity() * 2).max(4096));
+            next.extend_from_slice(&self.0);
+            self.0.zeroize();
+            self.0 = next;
+        }
+        self.0.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Drop for Wiped {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
 }
 
 /// `write` for bytes the caller serialised itself — into a buffer it wipes,
@@ -447,4 +501,32 @@ pub fn set_default_workspace(name: &str) -> Result<String, String> {
     })
     .map_err(|e| e.fix())?;
     Ok(credentials_text())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The wiped buffers change nothing a reader sees: a file of any size
+    /// reads whole, and what is written is pretty JSON and a newline.
+    #[test]
+    fn lc02_the_file_reads_whole_and_writes_as_it_did_through_wiped_buffers() {
+        let dir = std::env::temp_dir().join(format!("gruntas-creds-wiped-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("credentials.json");
+        assert_eq!(read::<Map<String, Value>>(&path).unwrap(), Map::new(), "no file is an empty one");
+        for n in [0usize, 1, 4095, 4096, 4097, 70_000] {
+            let v: Map<String, Value> = [("default".to_string(), Value::String("ws".into())), ("pad".to_string(), Value::String("x".repeat(n)))].into_iter().collect();
+            write(&path, &v).unwrap();
+            let raw = std::fs::read(&path).unwrap();
+            assert_eq!(raw, (serde_json::to_string_pretty(&v).unwrap() + "\n").into_bytes(), "{n}");
+            assert_eq!(&read_wiped(&path).unwrap()[..], &raw[..], "{n}");
+            assert_eq!(read::<Map<String, Value>>(&path).unwrap(), v, "{n}");
+        }
+        std::fs::write(&path, "{\"token\": placeholder-not-json}").unwrap();
+        let e = read::<Map<String, Value>>(&path).unwrap_err();
+        assert!(e.contains("line 1") && !e.contains("placeholder"), "{e}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

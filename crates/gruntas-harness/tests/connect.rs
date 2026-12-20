@@ -9,7 +9,9 @@
 #![cfg(unix)]
 
 use gruntas_harness::connect::{Answer, AuthInteraction, Chosen, Method, Notice, Options, Prompt, ProviderAuth};
+use gruntas_client::logins::Login;
 use gruntas_harness::engine::EngineError;
+use gruntas_harness::oauth::{LoginOrigin, Store};
 use serde_json::json;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -205,6 +207,110 @@ fn signing_out_the_persons_own_claude_login_is_asked_first_and_no_keeps_it() {
     let mut ui = Script::new(true, Vec::new());
     pa.disconnect("claude:work", false, false, &mut ui).unwrap();
     assert!(ui.asked.is_empty());
+}
+
+const KEPT: &str = "placeholder-login-0001";
+
+/// The credentials file's `logins`, by account, with each origin.
+fn kept(b: &Sandbox) -> Vec<(String, LoginOrigin)> {
+    Store::new(b.root.join("home/.gruntas/credentials.json")).logins().unwrap().into_iter().map(|(account, k)| {
+        assert_eq!(k.login.expose(), KEPT.as_bytes());
+        (account, k.origin)
+    }).collect()
+}
+
+fn keep(b: &Sandbox, account: &str, origin: LoginOrigin) {
+    Store::new(b.root.join("home/.gruntas/credentials.json")).save_login(account, &Login::new(KEPT.into()), origin).unwrap();
+}
+
+/// R-LOGIN-3, through the verbs a person runs: disconnecting an account
+/// drops its `logins` entry and no other.
+#[test]
+fn lc02_disconnecting_an_account_drops_its_kept_login() {
+    let b = Sandbox::new("kept-disconnect");
+    let env = b.env();
+    let pa = auth(&b, &env);
+    keep(&b, "claude:work", LoginOrigin::Received);
+    keep(&b, "claude", LoginOrigin::Made);
+    let mut ui = Script::new(true, Vec::new());
+    pa.disconnect("claude:work", false, false, &mut ui).unwrap();
+    assert_eq!(kept(&b), [("claude".to_string(), LoginOrigin::Made)]);
+    // The person's own login is asked about first, and a no keeps the
+    // kept login with it: nothing was signed out.
+    let mut ui = Script::new(true, vec![Answer::Choice(0)]);
+    assert_eq!(pa.disconnect("claude", false, false, &mut ui).err().expect("no keeps it").code, "selection_cancelled");
+    let mut ui = Script::new(false, Vec::new());
+    assert_eq!(pa.disconnect("claude", false, false, &mut ui).err().expect("nobody to ask").code, "confirmation_required");
+    assert_eq!(kept(&b), [("claude".to_string(), LoginOrigin::Made)]);
+    let mut ui = Script::new(true, vec![Answer::Choice(1)]);
+    pa.disconnect("claude", false, false, &mut ui).unwrap();
+    assert_eq!(kept(&b), []);
+}
+
+/// An account copied here has no vendor login to sign out of, so its kept
+/// login goes whatever the vendor's own sign-out ends in: with the vendor
+/// CLI missing, and with its sign-out failing.
+#[test]
+fn lc02_a_kept_login_is_dropped_though_the_vendors_sign_out_fails() {
+    let b = Sandbox::new("kept-vendor-fails");
+    keep(&b, "claude:work", LoginOrigin::Received);
+    keep(&b, "claude", LoginOrigin::Made);
+    // No `claude` on PATH.
+    let nowhere = b.root.join("empty");
+    std::fs::create_dir_all(&nowhere).unwrap();
+    let env = |k: &str| match k {
+        "HOME" => b.root.join("home").display().to_string(),
+        "PATH" => nowhere.display().to_string(),
+        _ => String::new(),
+    };
+    let pa = auth(&b, &env);
+    let mut ui = Script::new(true, Vec::new());
+    let e = pa.disconnect("claude:work", false, false, &mut ui).err().expect("no claude to run");
+    assert_eq!(e.code, "backend_not_found");
+    assert!(!e.message.contains(KEPT), "{}", e.message);
+    assert_eq!(kept(&b), [("claude".to_string(), LoginOrigin::Made)], "its kept login is gone, the other's is not");
+    assert!(b.root.join("accounts/work/fake-login").exists(), "the vendor's own login is as it was");
+
+    // A `claude` whose sign-out stops with an error.
+    keep(&b, "claude:work", LoginOrigin::Received);
+    let failing = b.root.join("failing");
+    std::fs::create_dir_all(&failing).unwrap();
+    let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude/fake-claude");
+    std::fs::write(failing.join("claude"), format!("#!/bin/sh\nif [ \"$1 $2\" = \"auth logout\" ]; then exit 3; fi\nexec '{}' \"$@\"\n", fake.display())).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(failing.join("claude"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let env = |k: &str| match k {
+        "HOME" => b.root.join("home").display().to_string(),
+        "PATH" => format!("{}:/usr/bin:/bin", failing.display()),
+        _ => String::new(),
+    };
+    let pa = auth(&b, &env);
+    let e = pa.disconnect("claude:work", true, false, &mut ui).err().expect("the sign-out failed");
+    assert!(e.message.contains("claude auth logout stopped") && !e.message.contains(KEPT), "{}", e.message);
+    assert_eq!(kept(&b), [("claude".to_string(), LoginOrigin::Made)]);
+    assert!(std::fs::read_to_string(b.root.join("home/.gruntas/config.json")).unwrap().contains("claude:work"), "its definition stays: the sign-out did not work");
+}
+
+/// R-LOGIN-3: `gruntas providers remove` drops the account's kept login,
+/// and `gruntas providers rename` re-keys it, origin and all.
+#[test]
+fn lc02_removing_an_account_drops_its_kept_login_and_renaming_re_keys_it() {
+    let b = Sandbox::new("kept-remove-rename");
+    let env = b.env();
+    let pa = auth(&b, &env);
+    keep(&b, "claude:work", LoginOrigin::Received);
+    keep(&b, "claude", LoginOrigin::Made);
+    let done = pa.rename("claude:work", "claude:personal").unwrap();
+    assert!(done.login, "a kept login moved with it");
+    assert_eq!(kept(&b), [("claude".to_string(), LoginOrigin::Made), ("claude:personal".to_string(), LoginOrigin::Received)]);
+    let done = pa.remove("claude:personal").unwrap();
+    assert!(done.definition && done.login);
+    assert_eq!(kept(&b), [("claude".to_string(), LoginOrigin::Made)]);
+    assert!(b.root.join("accounts/work/fake-login").exists(), "the vendor's own login is the vendor's: kept");
+    // A kept login whose definition is gone already is still removed.
+    keep(&b, "claude:gone", LoginOrigin::Received);
+    assert!(pa.remove("claude:gone").unwrap().login);
+    assert_eq!(kept(&b), [("claude".to_string(), LoginOrigin::Made)]);
 }
 
 /// A front end during whose vendor login another connection finishes an

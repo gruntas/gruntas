@@ -74,6 +74,8 @@ mod own_worktree;
 #[cfg(all(feature = "harness", unix))]
 mod launcher;
 #[cfg(all(feature = "harness", unix))]
+mod logins;
+#[cfg(all(feature = "harness", unix))]
 pub mod account;
 #[cfg(feature = "harness")]
 mod enrol;
@@ -586,6 +588,10 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         ["providers", "remove", ..] => providers::remove(ctx, rest(2)),
         #[cfg(feature = "harness")]
         ["providers", "rename", ..] => providers::rename(ctx, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["providers", "share", ..] => logins::share(ctx, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["providers", "copy", ..] => logins::copy(ctx, rest(2)),
         #[cfg(all(feature = "harness", unix))]
         ["t3"] => t3::t3(ctx),
         #[cfg(all(feature = "harness", unix))]
@@ -1149,7 +1155,7 @@ fn reject_misplaced_sessions_flags(f: &Flags, p: &[String]) -> Result<(), Error>
     let owners = [
         ("dry-run", DRY_RUN_OWNERS, import || (cfg!(feature = "harness") && words.first() == Some(&"setup"))),
         ("file", "gruntas verify", words.first() == Some(&"verify")),
-        ("from", "gruntas sessions import, gruntas sessions restore, gruntas worktrees add and gruntas providers next", import || words.starts_with(&["sessions", "restore"]) || words.starts_with(&["worktrees", "add"]) || words.starts_with(&["providers", "next"])),
+        ("from", "gruntas sessions import, gruntas sessions restore, gruntas worktrees add, gruntas providers next and gruntas providers copy", import || words.starts_with(&["sessions", "restore"]) || words.starts_with(&["worktrees", "add"]) || words.starts_with(&["providers", "next"]) || words.starts_with(&["providers", "copy"])),
         ("harness", HARNESS_OWNERS, list || (cfg!(all(feature = "harness", unix)) && (words.starts_with(&["assistant", "on"]) || words.starts_with(&["assistant", "move"])))),
         ("worktree", WORKTREE_OWNERS, list),
         ("all", ALL_OWNERS, list || (cfg!(all(feature = "harness", unix)) && (project_view || words.starts_with(&["sessions", "stop"])))),

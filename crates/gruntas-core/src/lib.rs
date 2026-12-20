@@ -48,6 +48,9 @@
 //!   directories and session ids — sealed to the person's devices.
 //! - `host_command`: a command one device sends a host, and the host's
 //!   answer, each sealed and bound to its id and both devices.
+//! - `logins`: a machine's logins handed to another of the person's
+//!   machines — the `logins` answer's record, sealed to the asking machine
+//!   alone, and the type every login byte is held in.
 //! - `relay_ticket`, `relay_link`: the registry's signed word that a device
 //!   may join a relay channel, and the sealed frames sent over one.
 //! - `revision`: artifact revisions' ledger — the signed, hash-chained
@@ -100,6 +103,7 @@ pub mod enrol;
 pub mod host_command;
 pub mod keystore;
 pub mod lists;
+pub mod logins;
 pub mod machine_names;
 pub mod pairing;
 pub mod pairing_code;
