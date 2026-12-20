@@ -316,9 +316,23 @@ fn bash_allows(p: &Policy, units: &[Simple], branch: Option<&str>) -> bool {
     // negated it, and no `|` put it in a subshell. `a || cd x && b` runs
     // `b` where the shell was whenever `a` succeeds, `! cd x && b` whenever
     // the `cd` failed, and `a | cd x && b` never moved at all.
+    //
+    // A nested shell (`bash -c '…'`) starts where its own line is, and a
+    // `cd` inside it moves only it: the outer line's places are kept while
+    // it runs and taken back after it (`saved`, one per shell entered).
     let mut dirs = vec![p.cwd.clone()];
     let mut chained: Option<Vec<PathBuf>> = None;
+    let mut saved: Vec<(usize, Vec<PathBuf>, Option<Vec<PathBuf>>)> = Vec::new();
     for (k, c) in units.iter().enumerate() {
+        while saved.last().is_some_and(|(id, _, _)| !c.shells.contains(id)) {
+            let (_, d, ch) = saved.pop().unwrap_or_default();
+            (dirs, chained) = (d, ch);
+        }
+        for id in &c.shells {
+            if !saved.iter().any(|(s, _, _)| s == id) {
+                saved.push((*id, dirs.clone(), chained.clone()));
+            }
+        }
         if c.joint != rules::Joint::And {
             chained = None;
         }

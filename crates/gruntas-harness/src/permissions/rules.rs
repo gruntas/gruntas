@@ -461,6 +461,10 @@ pub struct Simple {
     pub joint: Joint,
     /// A `!` before it negates its pipeline's status.
     pub negated: bool,
+    /// The nested shells it runs in (`bash -c '…'` unwrapped by
+    /// `allow_units`), outermost first, each by a number of its own: a
+    /// `cd` moves only the shell it runs in. Empty at the top level.
+    pub shells: Vec<usize>,
     /// It is inside a `while` or `until` loop, so it may run again where
     /// the commands after it left the shell.
     pub looped: bool,
@@ -1619,17 +1623,18 @@ fn spec_matches(spec: Option<&str>, words: &[String]) -> bool {
 /// asks about, `bash -lc 'git status'` — is its command line, read by the
 /// same splitter.
 pub(crate) fn allow_units(cmd: &str, depth: usize, cwd: &Path) -> Option<Vec<Simple>> {
-    units(cmd, depth, cwd, false)
+    units(cmd, depth, cwd, false, &mut 0)
 }
 
 /// `allow_units`, but with a command that writes through a redirection
 /// kept as a unit, its targets in `Simple::writes_to`, for the safe
 /// profile to judge (`profile::allows`); no allow rule ever covers one.
 pub(crate) fn writing_units(cmd: &str, cwd: &Path) -> Option<Vec<Simple>> {
-    units(cmd, 0, cwd, true)
+    units(cmd, 0, cwd, true, &mut 0)
 }
 
-fn units(cmd: &str, depth: usize, cwd: &Path, writes: bool) -> Option<Vec<Simple>> {
+/// `allow_units`, with `shells` counting the nested shells unwrapped so far.
+fn units(cmd: &str, depth: usize, cwd: &Path, writes: bool, shells: &mut usize) -> Option<Vec<Simple>> {
     let parsed = split(cmd);
     if parsed.opaque || parsed.commands.is_empty() || depth > MAX_NESTING {
         return None;
@@ -1658,7 +1663,19 @@ fn units(cmd: &str, depth: usize, cwd: &Path, writes: bool) -> Option<Vec<Simple
         // its own is judged as itself: unwrapped, the redirection would be
         // lost.
         if shell && !c.dynamic[2] && c.reads.is_empty() && !c.writes && c.input.is_empty() {
-            out.extend(units(&c.words[2], depth + 1, cwd, writes)?);
+            // Its commands run in a shell of their own: marked so, the
+            // first joined to what came before as the shell itself was.
+            *shells += 1;
+            let id = *shells;
+            let mut inner = units(&c.words[2], depth + 1, cwd, writes, shells)?;
+            for u in &mut inner {
+                u.shells.insert(0, id);
+            }
+            if let Some(first) = inner.first_mut() {
+                first.joint = c.joint;
+                first.negated |= c.negated;
+            }
+            out.extend(inner);
         } else {
             out.push(c);
         }

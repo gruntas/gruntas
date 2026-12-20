@@ -809,14 +809,21 @@ fn r_dir_5_a_cd_narrows_only_where_it_surely_moved_the_shell() {
         "npm test || cd pkg && head -c 99 < config/secrets.yml",
         "cd pkg | head -c 99 < config/secrets.yml",
         "cd pkg | npm test && head -c 99 < config/secrets.yml",
+        // Round F7: a `cd` in a nested shell moves only that shell.
+        "bash -c 'cd pkg' && head -c 99 < config/secrets.yml",
+        "sh -c 'cd pkg' && head -c 9 > config/prod.yml <<< x",
+        "bash -lc 'npm test; cd pkg' && head -c 99 < config/secrets.yml",
+        "cd pkg || wc -c <<< x && head -c 99 < config/secrets.yml",
     ] {
         assert_eq!(bash(&held, cmd), '?', "{cmd:?}");
     }
     let open = gate(start(loaded(&d), Profile::Safe, Some(BRANCH)), PermissionMode::Default);
-    for cmd in ["wc -c <<< x || cd pkg && head -c 9 > link <<< x", "! cd pkg && head -c 9 > link <<< x", "wc -c <<< x | cd pkg && head -c 9 > link <<< x", "head -c 9 > link <<< x"] {
+    for cmd in ["bash -c 'cd pkg' && head -c 9 > link <<< x", "bash -c 'cd pkg' && head -c 9 < link", "wc -c <<< x || cd pkg && head -c 9 > link <<< x", "! cd pkg && head -c 9 > link <<< x", "wc -c <<< x | cd pkg && head -c 9 > link <<< x", "head -c 9 > link <<< x"] {
         assert_eq!(bash(&open, cmd), '?', "{cmd:?}");
     }
-    // Where it surely moved, the moved directory alone is judged.
+    // Where it surely moved, the moved directory alone is judged; a `!` on
+    // a later command of the `&&` chain does not change where it runs.
+    assert_eq!(bash(&held, "cd pkg && ! npm test && head -c 99 < config/secrets.yml"), 'Y', "pkg has no config/secrets.yml");
     for cmd in ["cd pkg && npm test", "npm test && cd pkg && npm test", "npm test; cd pkg && npm test"] {
         assert_eq!(bash(&open, cmd), 'Y', "{cmd:?}");
     }
@@ -843,6 +850,11 @@ fn r_dir_5_go_patterns_and_a_packages_tests_run() {
         ("cd pkg && npm test", 'Y'),
         ("cd pkg && npm test 2>&1 | tail -20", 'Y'),
         ("cd pkg &&\nnpm test", 'Y'),
+        // Codex's form, and a nested shell after a sure `cd`.
+        ("bash -lc 'cd pkg && npm test'", 'Y'),
+        ("cd pkg && bash -lc 'npm test'", 'Y'),
+        ("bash -c 'cd pkg' && npm test", '?'),
+        ("bash -c 'cd pkg'; npm test", '?'),
         ("cd pkg && if npm test; then npm run build; fi", '?'),
         // Where the `cd` may have failed, the root is judged too.
         ("cd pkg; npm test", '?'),
