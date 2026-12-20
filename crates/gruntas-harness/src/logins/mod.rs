@@ -152,10 +152,9 @@ impl From<Reason> for NotCopied {
 pub struct Copied {
     /// The accounts created, filled or refreshed here.
     pub copied: Vec<CopiedAccount>,
-    /// The accounts the holder handed a login for that were left alone:
-    /// the vendor's own CLI signed them in here. Only those: an account
-    /// signed in here that the holder was told to leave out (the request's
-    /// `have`) is not named, since nothing says the holder has it.
+    /// The accounts signed in here by the vendor's own CLI, which the
+    /// holder is told to leave out and a copy never touches (the Screens'
+    /// "Kept (already signed in here)").
     pub kept: Vec<String>,
     /// The accounts no login was installed for, each with why.
     pub not_copied: Vec<(String, NotCopied)>,

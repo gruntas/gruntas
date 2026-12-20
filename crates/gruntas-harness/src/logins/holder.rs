@@ -17,11 +17,11 @@
 
 use super::Account;
 use crate::connect::ProviderAuth;
+use crate::readiness::Readiness;
 use crate::sync::announce::Announcer;
 use gruntas_client::device_chain::Kind as DeviceKind;
 use gruntas_client::e2e::{hex, DeviceId, SigningKey};
 use gruntas_client::host_command::{refusal, HostAnswer};
-use crate::readiness::Readiness;
 use gruntas_client::logins::{self, Answer, Entry, Kind, Login, Reason};
 use std::path::Path;
 
@@ -119,6 +119,11 @@ fn read_login(path: &Path) -> Result<Login, Reason> {
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::custom_flags(&mut o, libc::O_NOFOLLOW | libc::O_NONBLOCK);
     let f = o.open(path).map_err(|_| Reason::Unreadable)?;
+    // What was opened is what was looked at: a pipe or a device put at the
+    // path between the two is refused, not read.
+    if !f.metadata().map_err(|_| Reason::Unreadable)?.file_type().is_file() {
+        return Err(Reason::NotFile);
+    }
     // A link put at the path since it was looked at is refused, not
     // followed, and a pipe is never waited on.
     // Sized as it was, and one byte more to see a file that grew since:

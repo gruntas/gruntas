@@ -134,8 +134,11 @@ pub fn copy(asked: &Copy<'_>) -> Result<Copied, CopyError> {
         }
     }
     // Logins still to come from this holder: the next copy from it leaves
-    // out what this one installed.
-    if done.not_copied.iter().any(|(_, why)| *why == NotCopied::TooLarge) {
+    // out what this one installed. Only when this one installed something:
+    // a login that can never fit one answer would otherwise keep the mark
+    // for good, and every later copy would leave the received accounts out,
+    // so a re-shared token would never reach them.
+    if !done.copied.is_empty() && done.not_copied.iter().any(|(_, why)| *why == NotCopied::TooLarge) {
         let _ = std::fs::write(&rest, asked.holder.to_string());
     } else {
         let _ = std::fs::remove_file(&rest);
