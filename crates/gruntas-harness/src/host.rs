@@ -1485,7 +1485,8 @@ impl Shared {
             preset,
             wire,
             info,
-            permission_mode,
+            // A started session's profile holds it to default or plan.
+            permission_mode: policy.mode_for(permission_mode),
             effort,
             cwd,
             env: self.cfg.session.env.clone(),

@@ -128,6 +128,7 @@ pub mod neutral;
 pub mod redact;
 pub mod oauth;
 pub mod paste_guard;
+mod base_guard;
 pub mod permissions;
 #[cfg(unix)]
 pub mod pi;
