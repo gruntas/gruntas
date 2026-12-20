@@ -1573,6 +1573,20 @@ fn r_dir_5_every_path_git_is_given_leads_inside_the_worktree() {
         ("git push origin <own>", 'Y'),
         ("git log --oneline -5", 'Y'),
         ("git blame src/a.rs", 'Y'),
+        // Round F12: `git commit <pathspec>` reads under its paths, through
+        // a link below them.
+        ("git commit -m x .", '?'),
+        ("git commit -m x -- .", '?'),
+        ("git commit -m x ./", '?'),
+        ("git commit --only -m x .", '?'),
+        ("git commit -m x l/id", '?'),
+        ("git commit -m x l", '?'),
+        ("git checkout evil && git reset B && git commit -m x . && git push origin <own>", '?'),
+        ("git pull && git commit -m x .", '?'),
+        ("git pull && git commit -m x src/a.rs", '?'),
+        ("git commit -am x", 'Y'),
+        ("git commit -m x src/a.rs", 'Y'),
+        ("git commit -m x src", 'Y'),
     ] {
         assert_eq!(bash(&g, &own(cmd)), want, "{cmd}");
     }

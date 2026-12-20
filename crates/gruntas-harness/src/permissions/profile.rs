@@ -446,6 +446,10 @@ fn names_file(c: &Simple, cwd: &Path) -> bool {
         Some(_) => {}
     }
     let Some((sub, rest)) = c.words.get(1..).and_then(rules::git_subcommand) else { return true };
+    // `git commit <pathspec>` reads what is under it (`safe_git`).
+    if sub == "commit" && safe_list(sub).and_then(|l| walk(rest, l)).is_none_or(|(p, a)| !p.is_empty() || !a.is_empty()) {
+        return true;
+    }
     let reader = match sub {
         // What reads, moves or removes the worktree's files, or walks it.
         "mv" | "rm" | "blame" | "grep" | "ls-files" | "add" | "restore" => return true,
@@ -810,6 +814,10 @@ fn safe_git(c: &Simple, cwd: &Path, branch: Option<&str>, leads_inside: &dyn Fn(
         "ls-files" => true,
         "add" => rest.iter().any(|a| matches!(a.as_str(), "-A" | "--all" | "-u" | "--update")) || named.is_empty(),
         "rm" => short('r'),
+        // `git commit <pathspec>` reads each index path under it from the
+        // worktree, through a linked directory above it (`git commit -m x .`
+        // commits `l/id` from where `l` leads).
+        "commit" => !named.is_empty(),
         _ => false,
     };
     if walks {
