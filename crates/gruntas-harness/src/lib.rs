@@ -121,6 +121,8 @@ pub mod keys;
 pub mod ladder;
 pub mod launch;
 pub mod log;
+#[cfg(unix)]
+pub mod logins;
 pub mod mcp;
 pub mod memcap;
 pub mod mcp_oauth;

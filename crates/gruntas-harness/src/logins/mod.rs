@@ -1,0 +1,129 @@
+//! Login copy (the login copy spec): one of the person's machines hands
+//! its Claude Code and Codex logins to another of their machines.
+//!
+//! `gruntas providers share` makes a Claude Code account's login one that
+//! can be handed over (`share`); `gruntas providers copy --from <machine>`
+//! fetches every login this machine lacks from a holder (`copy`). The
+//! format, its seal and the type every login byte is held in are
+//! `gruntas_client::logins`; where a login is kept is the credentials
+//! file's `logins` (`crate::oauth::Store`).
+//!
+//! This module is the contract between the two entry points and the CLI:
+//! what each ended in, as types the CLI renders every line from, so the
+//! entry points are filled without the CLI changing.
+
+use crate::engine::EngineError;
+use gruntas_client::logins::Reason;
+
+pub mod copy;
+pub mod share;
+
+/// The ticket that builds an entry point, said until it has.
+fn not_built(what: &str, ticket: &str) -> String {
+    format!("{what} is not built yet ({ticket})")
+}
+
+/// A step of `share`, told as it happens: the vendor's own sign-in runs
+/// between the two.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShareStep<'a> {
+    /// Claude's sign-in is about to open a browser for `account`.
+    SigningIn { account: &'a str },
+    /// `account`'s login is kept, and can be handed to another machine.
+    Shareable { account: &'a str },
+}
+
+/// Why `share` left an account as it was.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShareStopped {
+    Cancelled,
+    Failed,
+}
+
+/// What `share` ended in.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Shared {
+    /// The accounts whose login this run made shareable.
+    pub shareable: Vec<String>,
+    /// The accounts it left as they were, each with why.
+    pub not_shared: Vec<(String, ShareStopped)>,
+}
+
+/// Why `share` did nothing.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ShareError {
+    /// Nobody is at a terminal to approve Claude's sign-in (R-LOGIN-1).
+    NoTerminal,
+    /// The entry point is not built yet: LC03 builds it.
+    NotBuilt,
+    /// Anything else, in its own words.
+    Other(EngineError),
+}
+
+/// An account a copy installed here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CopiedAccount {
+    pub account: String,
+    /// What to do when its readiness check says it cannot run here yet (a
+    /// missing binary, say): the login is kept either way (R-LOGIN-10).
+    pub fix: Option<String>,
+}
+
+/// Why a copy brought no login for an account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotCopied {
+    /// A Claude Code account with no shared login on the holder.
+    NotShared,
+    /// A Codex account whose login the holder does not keep in a file.
+    NotFile,
+    /// A login that did not fit the answer: the same command again fetches it.
+    TooLarge,
+    /// Its login came, and installing it here failed, with why: whatever
+    /// the account wrote is removed (R-LOGIN-10).
+    NotInstalled(String),
+}
+
+impl From<Reason> for NotCopied {
+    fn from(r: Reason) -> NotCopied {
+        match r {
+            Reason::NotShared => NotCopied::NotShared,
+            Reason::NotFile => NotCopied::NotFile,
+            Reason::TooLarge => NotCopied::TooLarge,
+        }
+    }
+}
+
+/// What a copy ended in (R-LOGIN-10).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Copied {
+    /// The accounts created, filled or refreshed here.
+    pub copied: Vec<CopiedAccount>,
+    /// The accounts left alone: the vendor's own CLI signed them in here.
+    pub kept: Vec<String>,
+    /// The accounts no login was installed for, each with why.
+    pub not_copied: Vec<(String, NotCopied)>,
+}
+
+/// Why a copy wrote nothing.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CopyError {
+    /// The machine named is not one of the person's own machines (D1).
+    NotYours,
+    /// The machine named is this one.
+    ThisMachine,
+    /// No answer within `copy::WAIT` (R-LOGIN-5).
+    Silent,
+    /// A holder older than login copy (R-LOGIN-13).
+    Outdated,
+    /// The answer did not open as the holder's, for this machine and this
+    /// command (R-LOGIN-9).
+    BadAnswer,
+    /// The holder has no account to hand over.
+    NothingToShare,
+    /// Another copy runs on this machine (R-LOGIN-5).
+    Busy,
+    /// The entry point is not built yet: LC04 builds it.
+    NotBuilt,
+    /// Anything else, in its own words.
+    Other(EngineError),
+}

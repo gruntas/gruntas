@@ -17,6 +17,15 @@
 //!   rustls's platform verifier uses to read the system's trusted
 //!   certificates — and only while that is all that uses it.
 //!
+//! The login copy spec (D9, R-LOGIN-14) narrows one of these and no other:
+//! gruntas may keep the token Claude Code's own headless sign-in command
+//! makes, opaquely, and hand it to Claude Code in Claude Code's own token
+//! variable. So that variable's name, and only it, may appear in exactly
+//! the files `TOKEN_VARIABLE_NAMED_IN` lists: the module that launches
+//! Claude Code with a shared token, the one that makes and stores it, and
+//! their tests. Every other needle is held in those files too, and the
+//! variable everywhere else.
+//!
 //! The needles are assembled from pieces, so this file does not trip its
 //! own check.
 
@@ -28,6 +37,17 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+
+/// Claude Code's own token variable.
+fn token_variable() -> String {
+    ["CLAUDE_CODE_", "OAUTH_TOKEN"].concat()
+}
+
+/// The only files that may name Claude Code's token variable (the login
+/// copy spec, D9), by their exact path in the workspace: where Claude Code
+/// is launched with a shared token, where `gruntas providers share` makes
+/// and stores one, and the tests of the two.
+const TOKEN_VARIABLE_NAMED_IN: &[&str] = &["crates/gruntas-harness/src/claude/shared_login.rs", "crates/gruntas-harness/src/logins/share.rs", "crates/gruntas-harness/tests/logins_share.rs"];
 
 fn needles() -> Vec<String> {
     let c = |parts: &[&str]| parts.concat();
@@ -52,7 +72,7 @@ fn needles() -> Vec<String> {
         c(&["console.anthropic.com/v1/", "oauth"]),
         c(&["platform.claude.com/v1/", "oauth"]),
         c(&["9d1c250a-e61b-44d9", "-88ed-5944d1962f5e"]),
-        c(&["CLAUDE_CODE_", "OAUTH_TOKEN"]),
+        token_variable(),
         c(&["sk-ant-", "oat"]),
         // Claude Code's own headers and prompt.
         c(&["claude-code-", "20250219"]),
@@ -95,19 +115,24 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// The findings, as `file: needle`, over every source file under `roots`.
-fn scan(roots: &[PathBuf]) -> Vec<String> {
+/// The findings, as `file: needle`, over every source file under `roots`,
+/// which are in the workspace `ws`: a file is exempt from the token
+/// variable's needle, and from no other, when its path in `ws` is one of
+/// `TOKEN_VARIABLE_NAMED_IN`.
+fn scan(ws: &Path, roots: &[PathBuf]) -> Vec<String> {
     let mut files = Vec::new();
     for r in roots {
         walk(r, &mut files);
     }
     let needles = needles();
+    let variable = token_variable();
     let mut found = Vec::new();
     for f in files {
         let Ok(text) = std::fs::read_to_string(&f) else { continue };
         let lower = text.to_lowercase();
+        let may_name_it = f.strip_prefix(ws).is_ok_and(|rel| TOKEN_VARIABLE_NAMED_IN.iter().any(|p| rel == Path::new(p)));
         for n in &needles {
-            if lower.contains(&n.to_lowercase()) {
+            if lower.contains(&n.to_lowercase()) && !(may_name_it && *n == variable) {
                 found.push(format!("{}: {n}", f.display()));
             }
         }
@@ -119,16 +144,58 @@ fn scan(roots: &[PathBuf]) -> Vec<String> {
 fn r_back_2_no_source_file_names_claudes_credentials_its_oauth_or_its_headers() {
     let ws = workspace();
     let roots: Vec<PathBuf> = ["crates", "tests", "scripts", "npm", "skills"].iter().map(|d| ws.join(d)).collect();
-    let found = scan(&roots);
+    let found = scan(&ws, &roots);
     assert!(found.is_empty(), "R-BACK-2: gruntas never reads Claude's credentials, runs its OAuth or spoofs Claude Code:\n{}", found.join("\n"));
 
     // The check itself: a file that reads the path is caught.
     let canary = std::env::temp_dir().join(format!("gruntas-compliance-canary-{}", std::process::id()));
     std::fs::create_dir_all(&canary).unwrap();
     std::fs::write(canary.join("broken.rs"), ["let _ = std::fs::read(home.join(\"", ".claude/", ".credentials", ".json\"));"].concat()).unwrap();
-    let caught = scan(std::slice::from_ref(&canary));
+    let caught = scan(&canary, std::slice::from_ref(&canary));
     let _ = std::fs::remove_dir_all(&canary);
     assert!(!caught.is_empty(), "the source check did not catch a read of the credentials path");
+}
+
+/// R-LOGIN-14: the token variable is named in exactly the login copy
+/// files, and a use planted anywhere else still fails — beside them, in
+/// another crate, under one of their names in another directory. In those
+/// files every other needle still fails.
+#[test]
+fn r_login_14_the_token_variable_is_named_only_where_login_copy_launches_and_stores_it() {
+    let ws = std::env::temp_dir().join(format!("gruntas-compliance-planted-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&ws);
+    let plant = |rel: &str, text: &str| {
+        let p = ws.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    };
+    let names_it = format!("cmd.env(\"{}\", login);", token_variable());
+    for allowed in TOKEN_VARIABLE_NAMED_IN {
+        plant(allowed, &names_it);
+    }
+    let roots = [ws.join("crates")];
+    assert_eq!(scan(&ws, &roots), Vec::<String>::new(), "the login copy files may name the variable");
+
+    let elsewhere = ["crates/gruntas-harness/src/claude/mod.rs", "crates/gruntas-harness/src/logins/copy.rs", "crates/gruntas-harness/src/launch.rs", "crates/gruntas/src/cli/logins.rs", "crates/gruntas/src/claude/shared_login.rs", "crates/gruntas-harness/src/logins/share.rs.bak/share.rs", "crates/gruntas-harness/tests/fixtures/claude/fake-claude"];
+    for planted in elsewhere {
+        plant(planted, &names_it);
+    }
+    let mut caught = scan(&ws, &roots);
+    caught.sort();
+    let mut want: Vec<String> = elsewhere.iter().map(|p| format!("{}: {}", ws.join(p).display(), token_variable())).collect();
+    want.sort();
+    assert_eq!(caught, want, "R-BACK-2: a use of the token variable outside the login copy files is caught");
+
+    // The exemption is the variable's alone: Claude's credentials file in
+    // an exempt file is still a finding.
+    for planted in elsewhere {
+        std::fs::remove_file(ws.join(planted)).unwrap();
+    }
+    plant(TOKEN_VARIABLE_NAMED_IN[0], &[&names_it, "\nlet _ = std::fs::read(dir.join(\"", ".credentials", ".json\"));"].concat());
+    let caught = scan(&ws, &roots);
+    let _ = std::fs::remove_dir_all(&ws);
+    assert_eq!(caught.len(), 1, "{caught:?}");
+    assert!(caught[0].starts_with(&ws.join(TOKEN_VARIABLE_NAMED_IN[0]).display().to_string()) && !caught[0].ends_with(&token_variable()), "{caught:?}");
 }
 
 /// Keychain and secret-store clients, by crate name.
@@ -303,6 +370,8 @@ fn r_back_2_a_whole_claude_workflow_never_opens_claudes_credentials_or_a_keychai
         (vec!["-p", "hello", "--model", "claude/haiku", "--trust", "--output-format", "json"], None, true),
         (vec!["sessions", "sync", "--json"], None, false),
         (vec!["sessions", "--json"], None, true),
+        (vec!["providers", "share", "claude:work", "--json"], None, false),
+        (vec!["providers", "copy", "--from", "another-machine", "--json"], None, false),
         (vec!["providers", "remove", "claude:work", "--json"], None, true),
     ];
     for (args, scenario, must_succeed) in steps {

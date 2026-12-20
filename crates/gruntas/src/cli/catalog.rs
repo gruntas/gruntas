@@ -1456,8 +1456,18 @@ fn providers_command() -> Command {
                 ],
                 ..cmd("rename", "gruntas providers rename [instance] [new-name]", "Rename an account, its login and sessions with it")
             },
+            #[cfg(unix)]
+            Command {
+                args: vec![arg("account", "The Claude Code accounts to make shareable, e.g. claude:work; absent, every one here that is not shared yet", false)],
+                ..cmd("share", "gruntas providers share [<account>…]", "Make this machine's Claude accounts shareable")
+            },
+            #[cfg(unix)]
+            Command {
+                flags: vec![flag("from", STRING, "The machine of yours to copy from, as gruntas machines names it. Required")],
+                ..cmd("copy", "gruntas providers copy --from <machine>", "Copy accounts from another of your machines")
+            },
         ],
-        ..cmd("providers", "", "Low-level instance config (add, list, next, rename, remove)")
+        ..cmd("providers", "", "Low-level instance config (add, list, next, rename, remove, share, copy)")
     }
 }
 
@@ -1748,6 +1758,21 @@ login opens your browser, or with --no-browser (or over SSH) prints the page
 and reads the address your browser lands on. Tokens are stored in
 credentials.json and refreshed by gruntas; a call to a server that needs sign-in
 says so and names this command.",
+        #[cfg(all(feature = "harness", unix))]
+        "providers share" => "\
+Signs each Claude Code account in once more, with Claude's own sign-in for
+machines that have no browser, and keeps what it gives in gruntas's
+credentials file, so gruntas providers copy on another of your machines
+can fetch it. Needs a terminal: a browser opens for you to approve each
+account. With no account named, every one here that is not shared yet.",
+        #[cfg(all(feature = "harness", unix))]
+        "providers copy" => "\
+Asks the machine --from names for its Claude Code and Codex logins and
+installs the accounts this machine lacks or has not signed in. An account
+signed in here already is kept as it is. The logins travel sealed to this
+machine alone: no browser device, teammate or removed machine, and not
+gruntas's servers, can read them. Only a machine on your own list of
+machines can be asked.",
         #[cfg(feature = "harness")]
         "providers" => "Below gruntas connect: API keys, logins, Claude Code and Codex accounts.",
         #[cfg(feature = "harness")]

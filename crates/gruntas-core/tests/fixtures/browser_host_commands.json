@@ -24,6 +24,7 @@
     {"type": "wake", "command": {"type": "wake", "mac": "aa:bb:cc:00:11:22", "subnet": "192.168.1.0/24"}, "remote": null},
     {"type": "direct", "command": {"type": "direct", "sentence": "fix the login test", "entrance": "chat"}, "remote": null},
     {"type": "outcome", "command": {"type": "outcome", "text": "✓ \"Fix the login test\" is done"}, "remote": null},
+    {"type": "logins", "command": {"type": "logins", "have": ["claude"]}, "remote": null},
     {"type": "someFutureCommand", "command": {"type": "someFutureCommand"}, "remote": null}
   ]
 }

@@ -11,8 +11,14 @@
 //! which this reader keeps as it found them. Every write — a login, a key
 //! stored or removed, a registry login — is one read-modify-write under
 //! one lock (`Store::modify`, `gruntas_api::creds::modify`).
+//!
+//! A login another of the person's machines may be handed, or handed this
+//! one, is its `logins` (the login copy spec, R-LOGIN-3): by account name,
+//! each marked made here or received, read and written through the same
+//! one path, and gone or re-keyed with its account (`remove`, `rename`).
 
 use crate::engine::EngineError;
+use gruntas_client::logins::Login;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -82,6 +88,41 @@ impl Stored {
     }
 }
 
+/// Whether this machine made a kept login (`gruntas providers share`) or
+/// was handed it by another of the person's machines (`gruntas providers
+/// copy`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LoginOrigin {
+    Made,
+    Received,
+}
+
+/// One account's login, as the credentials file's `logins` holds it. Its
+/// bytes are opaque and print as a placeholder (`gruntas_client::logins::Login`).
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeptLogin {
+    #[serde(with = "login_text")]
+    pub login: Login,
+    pub origin: LoginOrigin,
+}
+
+/// A login as the file's JSON holds it: text. The words of a failure never
+/// quote it.
+mod login_text {
+    use gruntas_client::logins::Login;
+    use serde::Deserialize as _;
+
+    pub fn serialize<S: serde::Serializer>(l: &Login, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(std::str::from_utf8(l.expose()).map_err(|_| serde::ser::Error::custom("a kept login is text"))?)
+    }
+
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Login, D::Error> {
+        Ok(Login::new(gruntas_client::Zeroizing::new(String::deserialize(d)?).as_bytes().to_vec()))
+    }
+}
+
 #[derive(Default, Serialize, Deserialize)]
 struct File {
     #[serde(default)]
@@ -91,6 +132,9 @@ struct File {
     /// Stored API keys, by instance.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     keys: BTreeMap<String, crate::keys::KeyRef>,
+    /// Logins handed between the person's machines, by account.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    logins: BTreeMap<String, KeptLogin>,
     /// Whatever a later gruntas writes that this one does not know, kept.
     #[serde(flatten)]
     other: serde_json::Map<String, Value>,
@@ -147,25 +191,54 @@ impl Store {
         self.modify(|f| (f.keys.insert(instance.into(), key.clone()), true)).map(drop)
     }
 
-    /// Forgets an instance's login and its stored key. Whether there was
-    /// either.
+    /// Forgets an instance's login, its stored key and its `logins` entry.
+    /// Whether there was any.
     pub fn remove(&self, instance: &str) -> Result<bool, EngineError> {
         self.modify(|f| {
-            let had = f.instances.remove(instance).is_some() | f.keys.remove(instance).is_some();
+            let had = f.instances.remove(instance).is_some() | f.keys.remove(instance).is_some() | f.logins.remove(instance).is_some();
             (had, had)
         })
     }
 
-    /// Moves an instance's login and stored key to its new name. Whatever
-    /// was left under the new name — no instance has it — goes, so nothing
-    /// of another's is ever the renamed one's. Whether there was a login or
-    /// a key to move.
+    /// Keeps `login` as `account`'s in `logins`, replacing the one it had.
+    /// A login that is not text is refused: the file holds text.
+    pub fn save_login(&self, account: &str, login: &Login, origin: LoginOrigin) -> Result<(), EngineError> {
+        let text = std::str::from_utf8(login.expose()).map_err(|_| fail(format!("the login for {account} is not text, so it is not kept")))?;
+        self.modify(|f| (f.logins.insert(account.into(), KeptLogin { login: Login::new(text.as_bytes().to_vec()), origin }), true)).map(drop)
+    }
+
+    /// `account`'s entry in `logins`.
+    pub fn login(&self, account: &str) -> Result<Option<KeptLogin>, EngineError> {
+        Ok(self.read()?.logins.remove(account))
+    }
+
+    /// Every entry in `logins`, by account.
+    pub fn logins(&self) -> Result<BTreeMap<String, KeptLogin>, EngineError> {
+        Ok(self.read()?.logins)
+    }
+
+    /// Forgets `account`'s entry in `logins` alone. Whether there was one.
+    pub fn remove_login(&self, account: &str) -> Result<bool, EngineError> {
+        self.modify(|f| {
+            let had = f.logins.remove(account).is_some();
+            (had, had)
+        })
+    }
+
+    /// Moves an instance's login, stored key and `logins` entry to its new
+    /// name. Whatever was left under the new name — no instance has it —
+    /// goes, so nothing of another's is ever the renamed one's. Whether
+    /// there was any of them to move.
     pub fn rename(&self, from: &str, to: &str) -> Result<bool, EngineError> {
         self.modify(|f| {
-            let stale = f.instances.remove(to).is_some() | f.keys.remove(to).is_some();
+            let stale = f.instances.remove(to).is_some() | f.keys.remove(to).is_some() | f.logins.remove(to).is_some();
             let login = f.instances.remove(from);
             let key = f.keys.remove(from);
-            let had = login.is_some() || key.is_some();
+            let kept = f.logins.remove(from);
+            let had = login.is_some() || key.is_some() || kept.is_some();
+            if let Some(k) = kept {
+                f.logins.insert(to.into(), k);
+            }
             if let Some(l) = login {
                 f.instances.insert(to.into(), l);
             }
@@ -359,5 +432,93 @@ mod tests {
         let shown = format!("{s:?}");
         assert!(!shown.contains("at-secret") && !shown.contains("rt-secret"), "{shown}");
         assert!(!s.fresh(1) && Stored { expires_at_ms: None, ..s.clone() }.fresh(1));
+    }
+
+    /// A scratch credentials file holding the registry's keys, a login, a
+    /// stored key and a section this gruntas does not know.
+    fn scratch(name: &str) -> (PathBuf, Store) {
+        let dir = std::env::temp_dir().join(format!("gruntas-logins-slot-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("credentials.json");
+        let before = serde_json::json!({
+            "default": "ws",
+            "workspaces": { "ws": { "token": "registry-placeholder" } },
+            "version": 1,
+            "instances": { "supergrok": { "issuer": "i", "clientId": "c", "tokenEndpoint": "t", "accessToken": "at-placeholder", "obtainedAtMs": 1 } },
+            "keys": { "openai:work": { "env": "OPENAI_API_KEY" } },
+            "laterGruntas": { "kept": [1, 2, 3] },
+        });
+        std::fs::write(&path, serde_json::to_string_pretty(&before).unwrap()).unwrap();
+        (dir, Store::new(path))
+    }
+
+    fn file(store: &Store) -> Value {
+        serde_json::from_slice(&std::fs::read(&store.path).unwrap()).unwrap()
+    }
+
+    /// The file without its `logins`.
+    fn rest(store: &Store) -> Value {
+        let mut v = file(store);
+        v.as_object_mut().unwrap().remove("logins");
+        v
+    }
+
+    const LOGIN: &str = "placeholder-login-0001";
+
+    #[test]
+    fn lc02_the_file_keeps_every_other_key_when_logins_is_written_or_an_entry_removed() {
+        let (dir, store) = scratch("keeps");
+        let before = file(&store);
+        store.save_login("claude:work", &Login::new(LOGIN.into()), LoginOrigin::Made).unwrap();
+        store.save_login("claude:trip", &Login::new("placeholder-login-0002".into()), LoginOrigin::Received).unwrap();
+        assert_eq!(rest(&store), before, "every other key is as it was");
+        assert_eq!(file(&store)["logins"], serde_json::json!({ "claude:trip": { "login": "placeholder-login-0002", "origin": "received" }, "claude:work": { "login": LOGIN, "origin": "made" } }));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&store.path).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        let kept = store.login("claude:work").unwrap().unwrap();
+        assert_eq!((kept.login.expose(), kept.origin), (LOGIN.as_bytes(), LoginOrigin::Made));
+        assert_eq!(store.logins().unwrap().into_keys().collect::<Vec<_>>(), ["claude:trip", "claude:work"]);
+        assert!(!format!("{kept:?}").contains(LOGIN), "a kept login never prints its bytes");
+
+        assert!(store.remove_login("claude:trip").unwrap());
+        assert!(!store.remove_login("claude:trip").unwrap(), "already gone");
+        assert_eq!(rest(&store), before);
+        assert!(store.remove_login("claude:work").unwrap());
+        assert_eq!(file(&store), before, "with the last entry gone, the file is as it was");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn lc02_removing_an_account_drops_its_logins_entry_and_renaming_re_keys_it() {
+        let (dir, store) = scratch("moves");
+        store.save_login("claude:work", &Login::new(LOGIN.into()), LoginOrigin::Received).unwrap();
+        store.save_login("claude:stale", &Login::new("placeholder-login-0003".into()), LoginOrigin::Made).unwrap();
+        // Whatever was left under the new name goes: it was another's.
+        assert!(store.rename("claude:work", "claude:stale").unwrap());
+        let logins = store.logins().unwrap();
+        assert_eq!(logins.keys().collect::<Vec<_>>(), ["claude:stale"]);
+        assert_eq!((logins["claude:stale"].login.expose(), logins["claude:stale"].origin), (LOGIN.as_bytes(), LoginOrigin::Received));
+        assert!(store.remove("claude:stale").unwrap(), "an account with only a logins entry had a login to forget");
+        assert!(store.logins().unwrap().is_empty());
+        assert_eq!(file(&store)["keys"], serde_json::json!({ "openai:work": { "env": "OPENAI_API_KEY" } }));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn lc02_a_login_that_is_not_text_is_refused_without_its_bytes_and_nothing_is_written() {
+        let (dir, store) = scratch("text");
+        let before = file(&store);
+        let e = store.save_login("claude:work", &Login::new(vec![0xff, 0xfe, b'x']), LoginOrigin::Made).unwrap_err();
+        assert!(e.message.contains("claude:work") && !e.message.contains('x'.to_string().repeat(2).as_str()), "{}", e.message);
+        assert_eq!(file(&store), before);
+        // A file whose logins this gruntas cannot read is named by place, never quoted.
+        std::fs::write(&store.path, format!("{{\"logins\": {{\"claude:work\": {{\"login\": 7, \"origin\": \"{LOGIN}\"}}}}}}")).unwrap();
+        let e = store.logins().unwrap_err();
+        assert!(!e.message.contains(LOGIN), "{}", e.message);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

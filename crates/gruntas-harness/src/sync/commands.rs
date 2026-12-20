@@ -688,6 +688,8 @@ fn finish(me: &Arc<Commands>, c: &Config, id: &str, from: DeviceId, answer: Host
         HostAnswer::Lowered { setting, value } => eprintln!("gruntas: device {from} lowered {} to {} on this machine", setting.name(), value.escape_debug()),
         HostAnswer::Woke { subnet } => eprintln!("gruntas: device {from} had this machine send a wake packet on {subnet}"),
         HostAnswer::Directed(d) => eprintln!("gruntas: device {from} directed work on this machine, {}", d.kind()),
+        // Named and never shown: the answer is the sealed logins.
+        HostAnswer::Logins { .. } => eprintln!("gruntas: device {from} was handed this machine's logins, sealed to it alone"),
         HostAnswer::Pong { .. } | HostAnswer::AddEnded { .. } | HostAnswer::Recorded | HostAnswer::Page(_) | HostAnswer::Changes(_) | HostAnswer::Lists(_) | HostAnswer::Repository(_) | HostAnswer::Ledger(_) | HostAnswer::Reply(_) | HostAnswer::Ring(_) | HostAnswer::Shown { .. } => {}
     }
     let a = c.announce.as_ref().and_then(|o| (o.keys)(false).ok());
@@ -808,6 +810,10 @@ fn run(me: &Arc<Commands>, c: &Config, host: &str, id: &str, from: &DeviceId, se
         HostCommand::ShowDecision { decision } => return tell(super::rings::show_answer(c.socket.parent().unwrap_or(Path::new("/")), &decision, jiff::Timestamp::now())),
         HostCommand::PlanStep(request) => return plan_step(c, o, host, id, from, request, tell),
         HostCommand::Lower { setting, value } => return tell(super::remote::lower(&c.sessions, host, setting, &value)),
+        // This machine's logins, for another of the person's machines
+        // (the login copy spec, R-LOGIN-6): known, and answered once LC04
+        // builds the holder.
+        HostCommand::Logins { .. } => return tell(crate::logins::copy::not_holding(host)),
         // A magic packet on this machine's own network (FL23).
         HostCommand::Wake { mac, subnet } => return tell(super::wake::answer(&*o.wire(), &mac, &subnet)),
         // Direction's one action (D1): dark until U11 installs it.

@@ -1627,6 +1627,9 @@ impl ProviderAuth<'_> {
             (Auth::ApiKey, _) => SignedOut::Key { var: r.api_key_env.clone() },
             _ => SignedOut::Keyless,
         };
+        // A login kept for it, shared from here or copied to here, goes
+        // with the sign-out (the login copy spec, R-LOGIN-3).
+        Store::new(self.credentials.clone()).remove_login(instance).map_err(|e| EngineError::new("credentials_unwritable", e.message))?;
         readiness::forget(instance);
         crate::keys::forget();
         let removed_definition = remove && defs.instances.contains_key(instance);

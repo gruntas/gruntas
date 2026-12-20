@@ -14,6 +14,15 @@
 //!   person's own, replaced by a FIFO watched for a reader. Opening one for
 //!   reading fails the test.
 //!
+//! The login copy spec (D9, R-LOGIN-14) narrows one of these and no other:
+//! gruntas may read an account's login file only to copy its bytes, sealed,
+//! to the person's own verified machine, and write one only when a copy
+//! installs it. So the login file's name, and only it, may appear in
+//! exactly the files `LOGIN_FILE_NAMED_IN` lists: the holder's read path,
+//! the install's write path, and their tests. Every other needle is held in
+//! those files too, the login file's name everywhere else, and every other
+//! command's run below still never opens one.
+//!
 //! The needles are assembled from pieces, so this file does not trip its
 //! own check.
 
@@ -29,6 +38,12 @@ use std::sync::{Arc, Mutex};
 fn login_file() -> String {
     ["auth", ".json"].concat()
 }
+
+/// The only files that may name Codex's login file (the login copy spec,
+/// D9), by their exact path in the workspace: where a holder reads an
+/// account's to hand it over, where a copy installs one, and the tests of
+/// the two.
+const LOGIN_FILE_NAMED_IN: &[&str] = &["crates/gruntas-harness/src/logins/holder.rs", "crates/gruntas-harness/src/logins/install.rs", "crates/gruntas-harness/tests/logins_copy.rs"];
 
 fn needles() -> Vec<String> {
     let c = |parts: &[&str]| parts.concat();
@@ -79,19 +94,24 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// The findings, as `file: needle`, over every source file under `roots`.
-fn scan(roots: &[PathBuf]) -> Vec<String> {
+/// The findings, as `file: needle`, over every source file under `roots`,
+/// which are in the workspace `ws`: a file is exempt from the login file's
+/// needle, and from no other, when its path in `ws` is one of
+/// `LOGIN_FILE_NAMED_IN`.
+fn scan(ws: &Path, roots: &[PathBuf]) -> Vec<String> {
     let mut files = Vec::new();
     for r in roots {
         walk(r, &mut files);
     }
     let needles = needles();
+    let login = login_file();
     let mut found = Vec::new();
     for f in files {
         let Ok(text) = std::fs::read_to_string(&f) else { continue };
         let lower = text.to_lowercase();
+        let may_name_it = f.strip_prefix(ws).is_ok_and(|rel| LOGIN_FILE_NAMED_IN.iter().any(|p| rel == Path::new(p)));
         for n in &needles {
-            if lower.contains(&n.to_lowercase()) {
+            if lower.contains(&n.to_lowercase()) && !(may_name_it && *n == login) {
                 found.push(format!("{}: {n}", f.display()));
             }
         }
@@ -103,7 +123,7 @@ fn scan(roots: &[PathBuf]) -> Vec<String> {
 fn r_back_3_no_source_file_names_codexs_login_file_or_its_oauth_client() {
     let ws = workspace();
     let roots: Vec<PathBuf> = ["crates", "tests", "scripts", "npm", "skills"].iter().map(|d| ws.join(d)).collect();
-    let found = scan(&roots);
+    let found = scan(&ws, &roots);
     assert!(found.is_empty(), "R-BACK-3: gruntas never reads Codex's login, reuses its OAuth client or poses as a Codex client:\n{}", found.join("\n"));
 
     // The check itself: a file that reads the login, or names the client,
@@ -112,9 +132,51 @@ fn r_back_3_no_source_file_names_codexs_login_file_or_its_oauth_client() {
     std::fs::create_dir_all(&canary).unwrap();
     std::fs::write(canary.join("broken.rs"), format!("let _ = std::fs::read(codex_home.join(\"{}\"));", login_file())).unwrap();
     std::fs::write(canary.join("client.rs"), ["const CLIENT_ID: &str = \"app_EMoamEEZ73f0", "CkXaXp7hrann\";"].concat()).unwrap();
-    let caught = scan(std::slice::from_ref(&canary));
+    let caught = scan(&canary, std::slice::from_ref(&canary));
     let _ = std::fs::remove_dir_all(&canary);
     assert_eq!(caught.len(), 2, "the source check did not catch a read of the login file and the client id: {caught:?}");
+}
+
+/// R-LOGIN-14: the login file is named in exactly the login copy files,
+/// and a use planted anywhere else still fails — beside them, in another
+/// command's module, under one of their names in another directory. In
+/// those files every other needle still fails.
+#[test]
+fn r_login_14_the_login_file_is_named_only_where_login_copy_reads_and_installs_it() {
+    let ws = std::env::temp_dir().join(format!("gruntas-codex-compliance-planted-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&ws);
+    let plant = |rel: &str, text: &str| {
+        let p = ws.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    };
+    let names_it = format!("let _ = std::fs::read(codex_home.join(\"{}\"));", login_file());
+    for allowed in LOGIN_FILE_NAMED_IN {
+        plant(allowed, &names_it);
+    }
+    let roots = [ws.join("crates")];
+    assert_eq!(scan(&ws, &roots), Vec::<String>::new(), "the login copy files may name the login file");
+
+    let elsewhere = ["crates/gruntas-harness/src/codex/auth.rs", "crates/gruntas-harness/src/logins/copy.rs", "crates/gruntas-harness/src/logins/share.rs", "crates/gruntas-harness/src/connect.rs", "crates/gruntas/src/cli/logins.rs", "crates/gruntas/src/logins/holder.rs", "crates/gruntas-harness/src/logins/install.rs.d/install.rs", "crates/gruntas-harness/tests/fixtures/codex/fake-codex"];
+    for planted in elsewhere {
+        plant(planted, &names_it);
+    }
+    let mut caught = scan(&ws, &roots);
+    caught.sort();
+    let mut want: Vec<String> = elsewhere.iter().map(|p| format!("{}: {}", ws.join(p).display(), login_file())).collect();
+    want.sort();
+    assert_eq!(caught, want, "R-BACK-3: a use of the login file outside the login copy files is caught");
+
+    // The exemption is the login file's alone: Codex's OAuth client in an
+    // exempt file is still a finding.
+    for planted in elsewhere {
+        std::fs::remove_file(ws.join(planted)).unwrap();
+    }
+    plant(LOGIN_FILE_NAMED_IN[0], &[&names_it, "\nconst CLIENT_ID: &str = \"app_EMoamEEZ73f0", "CkXaXp7hrann\";"].concat());
+    let caught = scan(&ws, &roots);
+    let _ = std::fs::remove_dir_all(&ws);
+    assert_eq!(caught.len(), 1, "{caught:?}");
+    assert!(caught[0].starts_with(&ws.join(LOGIN_FILE_NAMED_IN[0]).display().to_string()) && !caught[0].ends_with(&login_file()), "{caught:?}");
 }
 
 /// Watches FIFOs for a reader: a writer's non-blocking open succeeds only
@@ -222,6 +284,8 @@ fn r_back_3_a_whole_codex_workflow_never_opens_codexs_login_file() {
         (vec!["-p", "hello", "--model", "codex:work/gpt-5.5", "--trust", "--output-format", "json"], true),
         (vec!["sessions", "sync", "--json"], false),
         (vec!["sessions", "--json"], true),
+        (vec!["providers", "share", "--json"], false),
+        (vec!["providers", "copy", "--from", "another-machine", "--json"], false),
         (vec!["providers", "remove", "codex:work", "--json"], true),
     ];
     for (args, must_succeed) in steps {
