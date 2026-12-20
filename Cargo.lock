@@ -813,6 +813,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "ureq",
+ "zeroize",
 ]
 
 [[package]]
@@ -856,6 +857,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "spake2",
+ "subtle",
  "unicode-normalization",
  "unicode-security",
  "unicode-width",

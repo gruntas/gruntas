@@ -4,7 +4,8 @@
 //! (`gruntas_client::logins::open`) and installs what it lacks.
 //!
 //! LC04 builds both sides. Until then the target answers
-//! `CopyError::NotBuilt` and a holder refuses the command `not_yet`.
+//! `CopyError::NotBuilt` and a holder refuses the command
+//! `unknown_command`, as a holder older than login copy does.
 
 use super::{Copied, CopyError};
 use crate::connect::ProviderAuth;
@@ -41,7 +42,11 @@ pub fn not_built() -> String {
     super::not_built("gruntas providers copy", "LC04")
 }
 
-/// A holder's answer to a `logins` command until LC04 builds it.
-pub fn not_holding(host: &str) -> HostAnswer {
-    HostAnswer::refused(refusal::NOT_YET, format!("{host} does not hand its logins over yet (LC04)"))
+/// A holder's answer to a `logins` command until LC04 builds it: the
+/// refusal, code and words, of a holder older than login copy, which does
+/// not know the command (R-LOGIN-13). A release cut between this build and
+/// LC04 is such a holder, so a target tells the two apart by nothing and
+/// says of both that the machine needs updating (`CopyError::Outdated`).
+pub fn not_holding() -> HostAnswer {
+    HostAnswer::refused(refusal::UNKNOWN_COMMAND, "this machine does not know the command \"logins\". Upgrade gruntas on it")
 }

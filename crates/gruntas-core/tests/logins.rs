@@ -147,10 +147,120 @@ fn lc02_a_wrong_recipient_is_refused() {
     // Another device's key does not open the target's record.
     assert!(open(&vector(), ID, &other().0, &holder().0.id(), &chain).is_err());
     assert!(open(&vector(), ID, &holder().0, &holder().0.id(), &chain).is_err(), "not even the holder's own");
-    // A record sealed to two devices is refused by each, though each has a slot.
+    // A record sealed to two devices is refused by each, though each has a
+    // slot and the body is one `open` takes: the same body to the target
+    // alone opens, so the count of recipients is what refuses it.
     let h = holder();
-    let two = gruntas_core::e2e::seal_to_devices(LABEL_LOGINS_V1, LABEL_LOGINS_V1_KEY, &h.0.id(), &h.1, &[target().0.public(), other().0.public()], b"\x01\x00\x00\x00").unwrap();
-    assert!(open(&two, ID, &target().0, &h.0.id(), &chain).is_err());
+    let body = body_of(0, &[]);
+    assert_eq!(open(&signed(&body, &[target().0.public()]), ID, &target().0, &h.0.id(), &chain).unwrap(), Answer::default());
+    for to in [[target().0.public(), other().0.public()], [other().0.public(), target().0.public()]] {
+        let two = signed(&body, &to);
+        assert!(open(&two, ID, &target().0, &h.0.id(), &chain).is_err());
+        assert!(open(&two, ID, &other().0, &h.0.id(), &chain).is_err());
+    }
+}
+
+/// `body`, signed by the holder and sealed to `to` as `seal` does it,
+/// whatever it holds: what a holder that is the person's own machine, and
+/// no longer theirs to trust, can send.
+fn signed(body: &[u8], to: &[gruntas_core::e2e::DevicePublic]) -> Vec<u8> {
+    let h = holder();
+    gruntas_core::e2e::seal_to_devices(LABEL_LOGINS_V1, LABEL_LOGINS_V1_KEY, &h.0.id(), &h.1, to, body).unwrap()
+}
+
+/// A body for the command `ID` that says it has `count` entries, and has `entries`.
+fn body_of(count: u16, entries: &[u8]) -> Vec<u8> {
+    [&[1u8, ID.len() as u8][..], ID.as_bytes(), &count.to_be_bytes(), entries].concat()
+}
+
+/// A login entry's bytes, its length as `len` says it.
+fn login_entry(account: &[u8], kind: u8, len: u32, login: &[u8]) -> Vec<u8> {
+    [&[1u8, account.len() as u8][..], account, &[kind], &len.to_be_bytes(), login].concat()
+}
+
+/// A not-shared entry's bytes.
+fn named_entry(account: &[u8], reason: u8) -> Vec<u8> {
+    [&[2u8, account.len() as u8][..], account, &[reason]].concat()
+}
+
+fn opens(body: &[u8]) -> Result<Answer, gruntas_core::e2e::Error> {
+    open(&signed(body, &[target().0.public()]), ID, &target().0, &holder().0.id(), &chain_with_holder(DeviceKind::Device))
+}
+
+/// R-LOGIN-9: a record the holder signed for this machine and this command
+/// is still read strictly: a body that is not the layout to the byte is
+/// refused whole.
+#[test]
+fn lc02_a_signed_body_that_is_not_the_layout_is_refused() {
+    let work = login_entry(b"claude:work", 1, 3, b"abc");
+    let codex = named_entry(b"codex", 2);
+    let good = body_of(2, &[&work[..], &codex].concat());
+    assert_eq!(
+        opens(&good).unwrap().entries,
+        [Entry::Login { account: "claude:work".into(), kind: Kind::Claude, login: Login::new(b"abc".to_vec()) }, Entry::NotShared { account: "codex".into(), reason: Reason::NotFile }],
+        "the hand-built body is the layout"
+    );
+    // Cut anywhere, an entry among it: every shorter body is refused.
+    for n in 0..good.len() {
+        assert!(opens(&good[..n]).is_err(), "cut to {n} bytes");
+    }
+    let version = |v: u8| [&[v][..], &good[1..]].concat();
+    let cases: Vec<(&str, Vec<u8>)> = vec![
+        ("version 0", version(0)),
+        ("version 2", version(2)),
+        ("more entries counted than are there", body_of(3, &[&work[..], &codex].concat())),
+        ("fewer entries counted than are there", body_of(1, &[&work[..], &codex].concat())),
+        ("no entry counted, one there", body_of(0, &codex)),
+        ("one trailing byte", [&good[..], &[0]].concat()),
+        ("an unknown tag", body_of(1, &[&[3u8, 5][..], b"codex", &[1]].concat())),
+        ("tag 0", body_of(1, &[&[0u8, 5][..], b"codex", &[1]].concat())),
+        ("kind 0", body_of(1, &login_entry(b"claude", 0, 3, b"abc"))),
+        ("kind 3", body_of(1, &login_entry(b"claude", 3, 3, b"abc"))),
+        ("reason 0", body_of(1, &named_entry(b"codex", 0))),
+        ("reason 4", body_of(1, &named_entry(b"codex", 4))),
+        ("a login of no bytes", body_of(1, &login_entry(b"claude", 1, 0, b""))),
+        ("a login said to be longer than the body", body_of(1, &login_entry(b"claude", 1, 4, b"abc"))),
+        ("a login said to be 4 GiB", body_of(1, &login_entry(b"claude", 1, 0xFFFF_FFFF, b"abc"))),
+        ("a login shorter than its bytes", body_of(1, &login_entry(b"claude", 1, 2, b"abc"))),
+        ("an account named twice", body_of(2, &[named_entry(b"codex", 1), named_entry(b"codex", 2)].concat())),
+        ("an account named twice, once with a login", body_of(2, &[login_entry(b"codex", 2, 3, b"abc"), named_entry(b"codex", 2)].concat())),
+        ("accounts out of order", body_of(2, &[&codex[..], &work].concat())),
+        ("a name of no bytes", body_of(1, &named_entry(b"", 1))),
+        ("a name that is not UTF-8", body_of(1, &named_entry(&[b'c', 0xff, 0xfe], 1))),
+    ];
+    for (what, body) in cases {
+        assert!(opens(&body).is_err(), "{what}");
+    }
+    // Another command's id, signed and sealed as well as any.
+    let other_id = [&[1u8, ID.len() as u8][..], ID.replace("c0de", "c0df").as_bytes(), &[0, 0]].concat();
+    assert!(opens(&other_id).is_err());
+    assert!(opens(&[1, 0, 0, 0]).is_err(), "no command id");
+}
+
+/// The target makes an account's directory from its name, so a name
+/// `providers add` would refuse is refused here: from a holder
+/// whose signature is good, and by a holder before it seals.
+#[test]
+fn lc02_an_account_name_that_could_not_name_an_account_is_refused() {
+    let h = holder();
+    let names: [&[u8]; 12] = [b"codex:../../x", b"../x", b"a/b", b"a\\b", b"claude work", b"claude\twork", b"claude\nwork", b".", b"..", b"claude:\xe2\x80\xaework", b"claude\xc2\xa0work", b"/etc/x"];
+    for name in names {
+        let shown = String::from_utf8_lossy(name).escape_debug().to_string();
+        assert!(opens(&body_of(1, &login_entry(name, 2, 3, b"abc"))).is_err(), "a login for {shown}");
+        assert!(opens(&body_of(1, &named_entry(name, 1))).is_err(), "{shown} named");
+        let account = String::from_utf8(name.to_vec()).unwrap();
+        assert!(!gruntas_core::logins::account_fits(&account), "{shown}");
+        let asked = Answer { entries: vec![Entry::Login { account: account.clone(), kind: Kind::Codex, login: Login::new(b"abc".to_vec()) }] };
+        assert!(seal(&asked, ID, (h.0.id(), &h.1), &target().0.id(), &holders_chain(DeviceKind::Device)).is_err(), "sealing {shown}");
+        // Nor does a `logins` command carry one.
+        let Err(HostAnswer::Refused { code, .. }) = host_command::admit(serde_json::json!({ "type": "logins", "have": [account] }), &other().0.id(), None) else { panic!("{shown} was taken") };
+        assert_eq!(code, "bad_command");
+    }
+    // The names `providers add` makes are all taken.
+    for name in ["claude", "codex", "claude:work", "codex:team-2", "claude:elvinas.herder_2", "kimi", "claude:..x"] {
+        assert!(gruntas_core::logins::account_fits(name), "{name}");
+        assert!(opens(&body_of(1, &named_entry(name.as_bytes(), 1))).is_ok(), "{name}");
+    }
 }
 
 #[test]

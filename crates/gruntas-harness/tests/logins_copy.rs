@@ -11,7 +11,8 @@
 
 #![cfg(unix)]
 
-use gruntas_client::host_command::{refusal, HostAnswer};
+use gruntas_client::e2e::DeviceId;
+use gruntas_client::host_command::{admit, refusal, HostAnswer};
 use gruntas_harness::logins::copy::not_holding;
 
 /// The Claude token the holder shares.
@@ -19,13 +20,20 @@ const CLAUDE_LOGIN: &str = "placeholder-shared-login-0001";
 /// The bytes of the holder's Codex login.
 const CODEX_LOGIN: &str = "{\"placeholder\":\"codex-login-0001\"}";
 
-/// Until LC04 builds the holder, a `logins` command is known and refused
-/// `not_yet`, never run as something else.
+/// Until LC04 builds the holder, a `logins` command is refused as a holder
+/// older than login copy refuses it: `unknown_command`, in that holder's
+/// own words, with no ticket in them. A release cut before LC04 is then
+/// said to need updating, like any older holder (R-LOGIN-13).
 #[test]
-fn lc04_until_it_is_built_a_holder_refuses_not_yet() {
-    let HostAnswer::Refused { code, message } = not_holding("arch") else { panic!("not a refusal") };
-    assert_eq!(code, refusal::NOT_YET);
-    assert!(message.contains("arch") && message.contains("LC04"), "{message}");
+fn lc04_until_it_is_built_a_holder_refuses_as_an_older_one_does() {
+    let answer = not_holding();
+    assert!(answer.needs_updating(), "{answer:?}");
+    let HostAnswer::Refused { code, message } = answer else { panic!("not a refusal") };
+    assert_eq!(code, refusal::UNKNOWN_COMMAND);
+    // What a holder that has never heard of the command answers.
+    let from = DeviceId([7; 16]);
+    let Err(HostAnswer::Refused { code: older, message: said }) = admit(serde_json::json!({ "type": "a-command-from-later" }), &from, None) else { panic!("an unknown command was taken") };
+    assert_eq!((code.as_str(), message), (older.as_str(), said.replace("a-command-from-later", "logins")));
 }
 
 /// R-LOGIN-5, R-LOGIN-7, R-LOGIN-10, D8: copy creates an account the
@@ -74,11 +82,16 @@ fn lc04_logins_over_one_answer_are_fetched_by_a_second_copy() {
 }
 
 /// R-LOGIN-13: a holder older than login copy refuses `unknown_command`,
-/// said as needing an update.
+/// said as needing an update. So does a holder of a release between LC02
+/// and LC04, which knows the command and is not built to answer it
+/// (`not_holding`, above): the target maps `unknown_command` to
+/// `CopyError::Outdated` and nothing else to it, and never shows the
+/// holder's own words, so no such holder reads as anything but "needs
+/// updating". (`not_yet` is not a code a holder gives for `logins`.)
 #[test]
 #[ignore = "LC04: an older holder is said to need updating"]
 fn lc04_an_older_holder_needs_updating() {
-    todo!("LC04: a holder answering unknown_command; CopyError::Outdated");
+    todo!("LC04: a holder answering unknown_command, and one answering not_holding(); CopyError::Outdated for both");
 }
 
 /// R-LOGIN-11: no login byte reaches stdout, stderr, a log, an error, a

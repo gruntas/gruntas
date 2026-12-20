@@ -16,6 +16,10 @@
 //! one, is its `logins` (the login copy spec, R-LOGIN-3): by account name,
 //! each marked made here or received, read and written through the same
 //! one path, and gone or re-keyed with its account (`remove`, `rename`).
+//! In memory one is a `Login`, wiped when dropped, and the file's bytes are
+//! read into and serialised from buffers `gruntas_api::creds` wipes. What
+//! serde builds in between is not wiped (docs/security/crypto.md → Where a
+//! login rests).
 
 use crate::engine::EngineError;
 use gruntas_client::logins::Login;

@@ -14,6 +14,9 @@ sha2 = "0.11"
 # API, which a minor release may change.
 ureq = { version = "~3.4", default-features = false, features = ["rustls", "platform-verifier", "json"] }
 jiff = { version = "0.2", default-features = false, features = ["std"] }
+# Wiping the credentials file's bytes once read or written. Linked already
+# by the core.
+zeroize = "1"
 
 [target.'cfg(unix)'.dependencies]
 # getuid: a home owned by another user is refused. Already linked by the CLI.

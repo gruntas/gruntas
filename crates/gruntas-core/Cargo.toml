@@ -38,6 +38,9 @@ hpke = { version = "0.14", default-features = false, features = ["alloc", "x2551
 chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc", "zeroize"] }
 # Wiping every secret this crate holds when it is dropped. Linked already.
 zeroize = { version = "1", features = ["derive"] }
+# Comparing two logins in time that does not depend on their bytes. Linked
+# already: curve25519-dalek, ed25519-dalek and hpke use it.
+subtle = { version = "2", default-features = false }
 # The recovery phrase's checksum and the key and device ids. Linked already.
 # `zeroize` wipes a hasher's state on drop, so HKDF's pseudorandom key (held
 # in an HMAC-SHA-256 state) does not outlive the recovery kit's derivation;

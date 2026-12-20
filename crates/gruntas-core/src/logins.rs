@@ -100,9 +100,12 @@ impl std::fmt::Display for Login {
     }
 }
 
+/// Whether two logins are the same bytes, in time that does not depend on
+/// where they first differ.
 impl PartialEq for Login {
     fn eq(&self, other: &Login) -> bool {
-        self.0[..] == other.0[..]
+        use subtle::ConstantTimeEq as _;
+        self.0.ct_eq(&other.0).into()
     }
 }
 
@@ -171,6 +174,13 @@ impl Reason {
 }
 
 /// One account in an answer: its login, or why there is none.
+///
+/// An account's name is held to what `providers add` takes for one
+/// (`account_fits`), since the target makes a directory from it. Nothing
+/// here ties `kind` to the name, which is the holder's word for an account
+/// of its own: the installer holds a `Login`'s name to the one `providers
+/// add` would give an account of that kind before it writes anything, and
+/// names the account not installed otherwise.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Entry {
     Login { account: String, kind: Kind, login: Login },
@@ -202,9 +212,12 @@ fn refused() -> Error {
 
 /// Whether `s` is an account name an answer or a `logins` command carries:
 /// 1 to `MAX_ACCOUNT` bytes, with no control character and none a device
-/// list refuses in a name (it is shown on a person's screen).
+/// list refuses in a name (it is shown on a person's screen), and nothing
+/// `providers add` refuses in one: no `/`, no `\`, no white space,
+/// and not `.` or `..`. The target makes an account's directory from its
+/// name, so a name that could leave the accounts directory is no name.
 pub fn account_fits(s: &str) -> bool {
-    !s.is_empty() && s.len() <= MAX_ACCOUNT && !s.chars().any(|c| c.is_control() || refused_in_name(c))
+    !s.is_empty() && s.len() <= MAX_ACCOUNT && !matches!(s, "." | "..") && !s.chars().any(|c| c == '/' || c == '\\' || c.is_whitespace() || c.is_control() || refused_in_name(c))
 }
 
 fn id_fits(id: &str) -> bool {
@@ -317,7 +330,7 @@ pub fn seal(answer: &Answer, id: &str, me: (DeviceId, &SigningKey), asker: &Devi
             Entry::NotShared { .. } => true,
         };
         if !account_fits(e.account()) || !fits {
-            return Err(err("a logins answer has an account name that is empty, too long or cannot be shown, or an empty login"));
+            return Err(err("a logins answer has an account name that is empty, too long, cannot be shown or cannot name an account, or an empty login"));
         }
     }
     let room = MAX_SEALED - DEVICES_OVERHEAD - DEVICE_RECIPIENT - (2 + id.len() + 2);

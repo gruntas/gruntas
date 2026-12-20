@@ -22,9 +22,10 @@
 //! makes, opaquely, and hand it to Claude Code in Claude Code's own token
 //! variable. So that variable's name, and only it, may appear in exactly
 //! the files `TOKEN_VARIABLE_NAMED_IN` lists: the module that launches
-//! Claude Code with a shared token, the one that makes and stores it, and
-//! their tests. Every other needle is held in those files too, and the
-//! variable everywhere else.
+//! Claude Code with a shared token, and its test. Making a token and
+//! storing it need no name for the variable, so the modules that do them
+//! are held like any other. Every other needle is held in the listed files
+//! too, and the variable everywhere else.
 //!
 //! The needles are assembled from pieces, so this file does not trip its
 //! own check.
@@ -45,9 +46,26 @@ fn token_variable() -> String {
 
 /// The only files that may name Claude Code's token variable (the login
 /// copy spec, D9), by their exact path in the workspace: where Claude Code
-/// is launched with a shared token, where `gruntas providers share` makes
-/// and stores one, and the tests of the two.
-const TOKEN_VARIABLE_NAMED_IN: &[&str] = &["crates/gruntas-harness/src/claude/shared_login.rs", "crates/gruntas-harness/src/logins/share.rs", "crates/gruntas-harness/tests/logins_share.rs"];
+/// is launched with a shared token, and the test of it.
+///
+/// Not here, and not to be added: `gruntas providers share`
+/// (`logins/share.rs`), which runs Claude Code's own sign-in command and
+/// keeps what it prints, and the credentials file (`oauth.rs`), which keeps
+/// it by account. Neither needs the variable's name.
+///
+/// What that asks of LC03, so the list stays as it is:
+///
+/// - Every Claude Code launch either carries the token in the variable or
+///   clears it (R-LOGIN-4), and only `claude/shared_login.rs` can say
+///   which variable. So the launch, the auth commands and the readiness
+///   check (`claude/mod.rs`, `claude_auth.rs`, readiness) call a helper
+///   there that is handed the command and sets or clears it; none of them
+///   names it.
+/// - A fake `claude` that reads the variable names it too, and a fixture
+///   file is scanned like any source (the test below plants one under
+///   `tests/fixtures` and it is caught). So `tests/logins_share.rs` writes
+///   its fake binary out itself, at run time, from its own text.
+const TOKEN_VARIABLE_NAMED_IN: &[&str] = &["crates/gruntas-harness/src/claude/shared_login.rs", "crates/gruntas-harness/tests/logins_share.rs"];
 
 fn needles() -> Vec<String> {
     let c = |parts: &[&str]| parts.concat();
@@ -158,8 +176,9 @@ fn r_back_2_no_source_file_names_claudes_credentials_its_oauth_or_its_headers() 
 
 /// R-LOGIN-14: the token variable is named in exactly the login copy
 /// files, and a use planted anywhere else still fails — beside them, in
-/// another crate, under one of their names in another directory. In those
-/// files every other needle still fails.
+/// the module that makes a token, in another crate, under one of their
+/// names in another directory, in a fixture. In those files every other
+/// needle still fails.
 #[test]
 fn r_login_14_the_token_variable_is_named_only_where_login_copy_launches_and_stores_it() {
     let ws = std::env::temp_dir().join(format!("gruntas-compliance-planted-{}", std::process::id()));
@@ -181,7 +200,7 @@ fn r_login_14_the_token_variable_is_named_only_where_login_copy_launches_and_sto
     let roots = [ws.join("crates")];
     assert_eq!(scan(&ws, &roots), Vec::<String>::new(), "the login copy files may name the variable");
 
-    let elsewhere = ["crates/gruntas-harness/src/claude/mod.rs", "crates/gruntas-harness/src/logins/copy.rs", "crates/gruntas-harness/src/launch.rs", "crates/gruntas/src/cli/logins.rs", "crates/gruntas/src/claude/shared_login.rs", "crates/gruntas-harness/src/logins/share.rs.bak/share.rs", "crates/gruntas-harness/tests/fixtures/claude/fake-claude"];
+    let elsewhere = ["crates/gruntas-harness/src/claude/mod.rs", "crates/gruntas-harness/src/logins/share.rs", "crates/gruntas-harness/src/oauth.rs", "crates/gruntas-harness/src/logins/copy.rs", "crates/gruntas-harness/src/launch.rs", "crates/gruntas/src/cli/logins.rs", "crates/gruntas/src/claude/shared_login.rs", "crates/gruntas-harness/src/claude/shared_login.rs.bak/shared_login.rs", "crates/gruntas-harness/tests/fixtures/claude/fake-claude"];
     for planted in elsewhere {
         plant(planted, &names_it);
     }

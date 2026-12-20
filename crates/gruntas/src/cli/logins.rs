@@ -7,7 +7,9 @@
 //! from a result type of `gruntas_harness::logins`. The work is the
 //! harness's two entry points (`logins::share::share`,
 //! `logins::copy::copy`), which answer "not built yet" until their tickets
-//! fill them; neither needs a change here.
+//! fill them; neither needs a change here. Adding a machine (LC05) runs a
+//! copy through `copy_from`, and says it with `say_copied` and
+//! `copy_error`, so it needs none either.
 //!
 //! No line here ever holds a login: the result types carry account names,
 //! reasons and a readiness fix, never a login's bytes (R-LOGIN-11).
@@ -17,10 +19,13 @@ use super::Ctx;
 use crate::output::problem::Problem;
 use crate::output::Format;
 use gruntas_api::{fail, Error};
+use gruntas_client::device_chain::Chain;
+use gruntas_client::e2e::DeviceId;
 use gruntas_harness::connect::ProviderAuth;
 use gruntas_harness::logins::copy::{self as copying, Copy};
 use gruntas_harness::logins::share::{self as sharing, Share};
 use gruntas_harness::logins::{Copied, CopyError, NotCopied, ShareError, ShareStep, ShareStopped, Shared};
+use gruntas_harness::sync::machine_names::Named;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
@@ -81,7 +86,9 @@ fn engine(e: &gruntas_harness::engine::EngineError) -> Error {
 
 fn share_error(e: &ShareError) -> Error {
     match e {
-        ShareError::NoTerminal => fail("no_terminal", "gruntas providers share needs a terminal: Claude's sign-in opens a browser for you to approve."),
+        // A Problem, whose first line is shown as written: the command's
+        // name opens it, in lower case as it is typed.
+        ShareError::NoTerminal => Problem::new("no_terminal", "gruntas providers share needs a terminal: Claude's sign-in opens a browser for you to approve.").into(),
         ShareError::NotBuilt => fail("not_built", sharing::not_built()),
         ShareError::Other(e) => engine(e),
     }
@@ -144,7 +151,10 @@ fn copy_data(done: &Copied, holder: &str) -> Value {
     })
 }
 
-fn copy_error(e: &CopyError, holder: &str) -> Error {
+/// Why a copy from `holder` wrote nothing, as its one line. For the
+/// command here and for adding a machine (LC05), which says it after
+/// "Couldn't copy accounts from <machine>:" (`Error::fix`).
+pub(super) fn copy_error(e: &CopyError, holder: &str) -> Error {
     let holder = shown(holder);
     match e {
         CopyError::NotYours => fail("not_your_machine", format!("{holder} isn't one of your machines.")),
@@ -173,36 +183,86 @@ pub(super) fn share(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let provider = ProviderAuth { config: super::providers::config_path()?, credentials: super::providers::credentials_path()?, env: ctx.io.env };
     let asked = Share { accounts: args, provider: &provider, interactive: ctx.io.stdin_tty && ctx.io.err_tty };
     // Told on stderr as they happen, around the vendor's own sign-in.
-    let done = sharing::share(&asked, &mut |step| eprintln!("{}", step_line(step))).map_err(|e| share_error(&e))?;
+    let err = &mut *ctx.io.stderr;
+    let done = sharing::share(&asked, &mut |step| {
+        let _ = writeln!(err, "{}", step_line(step));
+    })
+    .map_err(|e| share_error(&e))?;
     // This machine's name on the person's list, when it is on one.
     let machine = keys(ctx).ok().and_then(|k| k.chain.devices().iter().find(|d| d.id() == k.device).map(|d| d.name.clone()));
     say(ctx, &share_lines(&done, machine.as_deref()), share_data(&done))
 }
 
+/// The machine `asked` names to copy from (R-LOGIN-5), resolved as every
+/// command resolves a machine: a handle, an alias, its name on the list,
+/// or the start of its id. Only the person's own machines answer to a name
+/// (D1): a browser device, the recovery device, a device removed from the
+/// list and a name nothing goes by are `NotYours`, and this machine, `me`,
+/// is `ThisMachine`. The outer error is a name two machines answer to.
+fn holder_of(chain: &Chain, named: &Named, me: &DeviceId, asked: &str) -> Result<Result<DeviceId, CopyError>, Error> {
+    Ok(match super::synced::find_device(chain, named, asked)?.map(|d| d.id()) {
+        None => Err(CopyError::NotYours),
+        Some(device) if device == *me => Err(CopyError::ThisMachine),
+        Some(device) => Ok(device),
+    })
+}
+
+/// A copy from one machine: the machine as it is shown, and what the copy
+/// ended in.
+pub(super) struct CopyRun {
+    pub holder: String,
+    pub outcome: Result<Copied, CopyError>,
+}
+
+/// Copies this machine's missing logins from `machine`, printing nothing:
+/// `copy` below and adding a machine (LC05) both run it, and each says the
+/// outcome in its own place (`say_copied`, `copy_error`). The outer error
+/// is this machine's own: not set up, its keys unreadable, a name two
+/// machines answer to.
+pub(super) fn copy_from(ctx: &mut Ctx, machine: &str) -> Result<CopyRun, Error> {
+    let k = keys(ctx)?;
+    let api = signed(ctx, &k, "gruntas providers copy")?;
+    let named = super::synced::named(ctx, &k, &api);
+    let name = |device: &DeviceId| named.shown(&device.to_string()).unwrap_or_else(|| super::agents::name_of(&k, &device.to_string()));
+    let device = match holder_of(&k.chain, &named, &k.device, machine)? {
+        Ok(device) => device,
+        Err(CopyError::ThisMachine) => return Ok(CopyRun { holder: name(&k.device), outcome: Err(CopyError::ThisMachine) }),
+        Err(e) => return Ok(CopyRun { holder: machine.to_string(), outcome: Err(e) }),
+    };
+    let holder = name(&device);
+    let key = super::sync::keystore(ctx)?.device().map_err(|e| fail("keys_unreadable", e))?.ok_or_else(|| crate::output::errors::not_set_up("This machine holds no sync keys yet"))?;
+    let provider = ProviderAuth { config: super::providers::config_path()?, credentials: super::providers::credentials_path()?, env: ctx.io.env };
+    let asker = gruntas_harness::sync::announce::Announcer { api: Arc::new(api), keys: k.user, chain: k.chain, device: k.device };
+    let outcome = copying::copy(&Copy { asker: &asker, key: &key, holder: device, holder_name: &holder, provider: &provider }).and_then(nothing_is_an_error);
+    Ok(CopyRun { holder, outcome })
+}
+
+/// A copy that names no account at all has a line of its own, never an
+/// empty summary.
+fn nothing_is_an_error(done: Copied) -> Result<Copied, CopyError> {
+    if done.copied.is_empty() && done.kept.is_empty() && done.not_copied.is_empty() {
+        return Err(CopyError::NothingToShare);
+    }
+    Ok(done)
+}
+
+/// A copy's summary, said: for `copy` and for adding a machine (LC05).
+pub(super) fn say_copied(ctx: &mut Ctx, done: &Copied, holder: &str) -> Result<(), Error> {
+    say(ctx, &copy_lines(done, holder), copy_data(done, holder))
+}
+
 /// `gruntas providers copy --from <machine>`.
 pub(super) fn copy(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     if !args.is_empty() {
-        return Err(fail("unexpected_argument", format!("gruntas providers copy takes --from <machine> and nothing else, and got {:?}", args.join(" "))));
+        return Err(Problem::new("unexpected_argument", format!("gruntas providers copy takes --from <machine> and nothing else, and got {:?}", args.join(" "))).fix("Like this", "gruntas providers copy --from <machine>").into());
     }
     let asked = ctx.f.from.trim().to_string();
     if asked.is_empty() {
         return Err(Problem::new("missing_argument", "Name the machine to copy from").why("gruntas machines lists yours").fix("Like this", "gruntas providers copy --from <machine>").into());
     }
-    let k = keys(ctx)?;
-    let api = signed(ctx, &k, "gruntas providers copy")?;
-    // Resolved as every command resolves a machine: a handle, an alias, its
-    // name on the list. Only the person's own machines are on it (D1).
-    let named = super::synced::named(ctx, &k, &api);
-    let Some(device) = super::synced::find_device(&k.chain, &named, &asked)?.map(|d| d.id()) else { return Err(copy_error(&CopyError::NotYours, &asked)) };
-    let holder = named.shown(&device.to_string()).unwrap_or_else(|| super::agents::name_of(&k, &device.to_string()));
-    if device == k.device {
-        return Err(copy_error(&CopyError::ThisMachine, &holder));
-    }
-    let key = super::sync::keystore(ctx)?.device().map_err(|e| fail("keys_unreadable", e))?.ok_or_else(|| crate::output::errors::not_set_up("This machine holds no sync keys yet"))?;
-    let provider = ProviderAuth { config: super::providers::config_path()?, credentials: super::providers::credentials_path()?, env: ctx.io.env };
-    let asker = gruntas_harness::sync::announce::Announcer { api: Arc::new(api), keys: k.user, chain: k.chain, device: k.device };
-    let done = copying::copy(&Copy { asker: &asker, key: &key, holder: device, holder_name: &holder, provider: &provider }).map_err(|e| copy_error(&e, &holder))?;
-    say(ctx, &copy_lines(&done, &holder), copy_data(&done, &holder))
+    let run = copy_from(ctx, &asked)?;
+    let done = run.outcome.map_err(|e| copy_error(&e, &run.holder))?;
+    say_copied(ctx, &done, &run.holder)
 }
 
 #[cfg(test)]
@@ -231,8 +291,11 @@ mod tests {
 
     #[test]
     fn lc02_share_says_each_error() {
+        // As a person reads it: the command's name as it is typed, never capitalised.
         let e = share_error(&ShareError::NoTerminal);
-        assert_eq!((e.code().as_str(), fix(e).as_str()), ("no_terminal", "gruntas providers share needs a terminal: Claude's sign-in opens a browser for you to approve."));
+        assert_eq!(e.code(), "no_terminal");
+        assert_eq!(crate::output::error(&e, Format::Human, false, false), "✗ gruntas providers share needs a terminal: Claude's sign-in opens a browser for you to approve.");
+        assert_eq!(crate::output::error_body(&e)["message"], "gruntas providers share needs a terminal: Claude's sign-in opens a browser for you to approve.");
         let e = share_error(&ShareError::NotBuilt);
         assert_eq!((e.code().as_str(), fix(e).as_str()), ("not_built", "gruntas providers share is not built yet (LC03)"));
         assert_eq!(fix(share_error(&ShareError::Other(EngineError::new("no_instance", "no account named claude:x")))), "no account named claude:x");
@@ -294,6 +357,53 @@ mod tests {
             (CopyError::NotBuilt, "not_built", "gruntas providers copy is not built yet (LC04)"),
         ] {
             assert_eq!(said(e), (code.to_string(), line.to_string()));
+        }
+    }
+
+    /// R-LOGIN-5, D1: `--from` takes one of the person's own machines and
+    /// no other device, and never this machine.
+    #[test]
+    fn lc02_copy_resolves_only_another_of_the_persons_own_machines() {
+        use gruntas_client::device_chain::{Change, Kind, Subject};
+        use gruntas_client::e2e::{DeviceKey, SigningKey};
+        let subject = |name: &str, kind: Kind| {
+            let (d, s) = (DeviceKey::generate(), SigningKey::generate());
+            (Subject { kind, name: name.into(), os: if kind == Kind::Device { "linux".into() } else { String::new() }, device: d.public(), signing: s.public() }, s)
+        };
+        let ((x86, signing), (kit, kit_key)) = (subject("x86", Kind::Device), subject("recovery", Kind::Recovery));
+        let (arch, browser, gone) = (subject("primevise-arch", Kind::Device).0, subject("Chrome on macOS", Kind::Browser).0, subject("old-mini", Kind::Device).0);
+        let (chain, start) = Chain::start(x86.clone(), &signing, Some((kit.clone(), &kit_key)), 1).unwrap();
+        let (chain, _) = chain.batch(&start.newest, vec![Change::Add(arch.clone()), Change::Add(browser.clone()), Change::Add(gone.clone())], x86.id(), &signing, 2).unwrap();
+        let (chain, _) = chain.batch(&start.newest, vec![Change::Remove(gone.clone())], x86.id(), &signing, 3).unwrap();
+        let me = x86.id();
+        let roster = gruntas_harness::sync::machine_names::roster_of(&chain, &me.to_string(), &Default::default(), None);
+        let named = Named::new(Default::default(), roster);
+        let found = |asked: &str| holder_of(&chain, &named, &me, asked).unwrap();
+        assert_eq!(found("primevise-arch"), Ok(arch.id()));
+        assert_eq!(found("PRIMEVISE-ARCH"), Ok(arch.id()), "in any case");
+        assert_eq!(found(&arch.id().to_string()[..8]), Ok(arch.id()), "by the start of its id");
+        assert_eq!(found("x86"), Err(CopyError::ThisMachine));
+        assert_eq!(found(&me.to_string()), Err(CopyError::ThisMachine));
+        for (what, device) in [("a browser device", &browser), ("the recovery device", &kit), ("a removed machine", &gone)] {
+            assert_eq!(found(&device.name), Err(CopyError::NotYours), "{what}, by name");
+            assert_eq!(found(&device.id().to_string()), Err(CopyError::NotYours), "{what}, by id");
+        }
+        assert_eq!(found("a-teammates-machine"), Err(CopyError::NotYours), "a name nothing goes by");
+        assert_eq!(found(""), Err(CopyError::NotYours));
+    }
+
+    /// A copy that names no account is the holder having nothing to share,
+    /// never a blank line.
+    #[test]
+    fn lc02_a_copy_that_names_no_account_says_the_holder_has_none() {
+        assert_eq!(nothing_is_an_error(Copied::default()), Err(CopyError::NothingToShare));
+        for done in [
+            Copied { copied: vec![CopiedAccount { account: "claude:a".into(), fix: None }], ..Copied::default() },
+            Copied { kept: vec!["claude".into()], ..Copied::default() },
+            Copied { not_copied: vec![("codex".into(), NotCopied::NotFile)], ..Copied::default() },
+        ] {
+            assert_eq!(nothing_is_an_error(done.clone()), Ok(done.clone()));
+            assert!(copy_lines(&done, "arch").iter().all(|l| !l.is_empty()) && !copy_lines(&done, "arch").is_empty());
         }
     }
 

@@ -811,9 +811,9 @@ fn run(me: &Arc<Commands>, c: &Config, host: &str, id: &str, from: &DeviceId, se
         HostCommand::PlanStep(request) => return plan_step(c, o, host, id, from, request, tell),
         HostCommand::Lower { setting, value } => return tell(super::remote::lower(&c.sessions, host, setting, &value)),
         // This machine's logins, for another of the person's machines
-        // (the login copy spec, R-LOGIN-6): known, and answered once LC04
-        // builds the holder.
-        HostCommand::Logins { .. } => return tell(crate::logins::copy::not_holding(host)),
+        // (the login copy spec, R-LOGIN-6): answered once LC04 builds the
+        // holder, and until then refused as an older holder refuses it.
+        HostCommand::Logins { .. } => return tell(crate::logins::copy::not_holding()),
         // A magic packet on this machine's own network (FL23).
         HostCommand::Wake { mac, subnet } => return tell(super::wake::answer(&*o.wire(), &mac, &subnet)),
         // Direction's one action (D1): dark until U11 installs it.

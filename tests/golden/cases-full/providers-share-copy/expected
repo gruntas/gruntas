@@ -41,7 +41,7 @@ exit: 0
 
 $ gruntas providers share --format human
 stderr:
-✗ Gruntas providers share needs a terminal: Claude's sign-in opens a browser for you to approve.
+✗ gruntas providers share needs a terminal: Claude's sign-in opens a browser for you to approve.
 exit: 1
 
 $ gruntas providers share claude:work --json
@@ -50,9 +50,9 @@ stderr:
   "ok": false,
   "error": {
     "error": "no_terminal",
-    "fix": "gruntas providers share needs a terminal: Claude's sign-in opens a browser for you to approve.",
+    "fix": "",
     "fix_command": null,
-    "message": "Gruntas providers share needs a terminal: Claude's sign-in opens a browser for you to approve.",
+    "message": "gruntas providers share needs a terminal: Claude's sign-in opens a browser for you to approve.",
     "question": null,
     "retryable": false
   }
@@ -83,9 +83,10 @@ stderr:
   "ok": false,
   "error": {
     "error": "unexpected_argument",
-    "fix": "gruntas providers copy takes --from <machine> and nothing else, and got \"extra\"",
+    "fix": "gruntas providers copy --from <machine>",
     "fix_command": null,
-    "message": "Gruntas providers copy takes --from <machine> and nothing else, and got \"extra\"",
+    "hint": "Like this",
+    "message": "gruntas providers copy takes --from <machine> and nothing else, and got \"extra\"",
     "question": null,
     "retryable": false
   }

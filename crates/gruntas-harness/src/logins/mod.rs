@@ -115,7 +115,10 @@ pub enum CopyError {
     ThisMachine,
     /// No answer within `copy::WAIT` (R-LOGIN-5).
     Silent,
-    /// A holder older than login copy (R-LOGIN-13).
+    /// A holder that refuses the command `unknown_command` (R-LOGIN-13):
+    /// one older than login copy, or one of a release between LC02 and
+    /// LC04, which knows the command and refuses it the same way
+    /// (`copy::not_holding`).
     Outdated,
     /// The answer did not open as the holder's, for this machine and this
     /// command (R-LOGIN-9).
