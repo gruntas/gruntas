@@ -8,3 +8,4 @@ $ gruntas sync join
 ! Not ready for work yet: its server isn't running
 → Start it:
     gruntas server install
+? Copy your accounts from laptop to this machine? [Y/n] no

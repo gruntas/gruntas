@@ -698,6 +698,7 @@ pub(super) fn add(ctx: &mut Ctx, typed: &str) -> Result<(), Error> {
     for line in super::ready::lines(done.ready.as_ref().unwrap_or(&checking), &name, Some(&again)) {
         say(ctx, &line);
     }
+    copy_over(ctx, &ssh, &bin, &name);
     if human {
         return Ok(());
     }
@@ -717,6 +718,46 @@ pub(super) fn add(ctx: &mut Ctx, typed: &str) -> Result<(), Error> {
         cant_fetch: done.ready.as_ref().map(|r| r.cant_fetch.clone()).unwrap_or_default(),
     };
     super::sessions::emit_data(ctx, serde_json::to_value(data).map_err(|e| fail("internal", e.to_string()))?, summary)
+}
+
+/// R-LOGIN-12: once B is added, the offer to copy this machine's accounts
+/// to it (`to`), asked here, where the person is; on a yes, or with no
+/// terminal, B runs `gruntas providers copy --from <this machine>` over the
+/// same connection. The enrolment's lines are all said before it, as they
+/// were. B's summary is said as B says it, on stdout (stderr with
+/// `--json`); a copy that fails leaves B added and says how to try again.
+fn copy_over(ctx: &mut Ctx, ssh: &Ssh, bin: &str, to: &str) {
+    let me = match super::synced::keys(ctx) {
+        Ok(k) => k.chain.devices().iter().find(|d| d.id() == k.device).map(|d| (k.device, d.name.clone())),
+        Err(_) => None,
+    };
+    let Some((device, name)) = me else {
+        return ctx.warn(&format!("Couldn't copy accounts to {to}: this machine's keys did not read."));
+    };
+    let name = super::sync::printable(&name);
+    if !super::copy_on_add::wanted(ctx, &name, Some(to)) {
+        return;
+    }
+    let script = format!("exec {} providers copy --from {} --format human", quote(bin), quote(&device.to_string()));
+    let why = match ssh.run(&script, None) {
+        Ok(out) if out.status.success() => {
+            let said = String::from_utf8_lossy(&out.stdout);
+            for line in said.lines().filter(|l| !l.trim().is_empty()) {
+                let line = super::sync::printable(line);
+                let _ = if ctx.format == Format::Human { writeln!(ctx.io.stdout, "{line}") } else { writeln!(ctx.io.stderr, "{line}") };
+            }
+            return;
+        }
+        // B's own line for it: its error's first line, else its last.
+        Ok(out) => {
+            let said = String::from_utf8_lossy(&out.stderr);
+            let mut lines = said.lines().map(str::trim).filter(|l| !l.is_empty());
+            let error = said.lines().find_map(|l| l.trim().strip_prefix("✗ "));
+            error.map(str::to_string).or_else(|| lines.next_back().map(str::to_string)).unwrap_or_else(|| format!("{} ended without saying why", super::sync::printable(to)))
+        }
+        Err(e) => format!("ssh could not be run here: {e}"),
+    };
+    super::copy_on_add::say_failed(ctx, &name, &why);
 }
 
 /// Whether this machine holds lock mode (D9), as it kept it: a kept file

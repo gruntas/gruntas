@@ -96,7 +96,7 @@ fn share_error(e: &ShareError) -> Error {
 
 /// A copy's summary, from `holder`: what was copied, what was kept, and
 /// each account no login came for, with why.
-fn copy_lines(done: &Copied, holder: &str) -> Vec<String> {
+pub(super) fn copy_lines(done: &Copied, holder: &str) -> Vec<String> {
     let holder = shown(holder);
     let names = |v: &mut dyn Iterator<Item = &str>| v.map(shown).collect::<Vec<_>>().join(", ");
     let mut lines = Vec::new();

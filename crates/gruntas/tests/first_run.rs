@@ -149,6 +149,10 @@ impl Sandbox {
             .env("GRUNTAS_TAILSCALE_SOCKET", self.root.join("no-tailscale.sock"))
             // Off a terminal, setup waits on a sign-in for a second, not 90.
             .env("GRUNTAS_TEST_SETUP_WAIT_SECS", "1")
+            // A machine added copies its accounts from the one that added it
+            // (the login copy spec, D7), which no test machine here answers:
+            // a second's wait, not a minute.
+            .env("GRUNTAS_TEST_COPY_WAIT", "1")
             .env("FAKE_CLAUDE_LOG", self.root.join("fake.log"))
             // The fake's login waits for a line on the terminal, as the
             // real one waits on a person.
@@ -746,6 +750,13 @@ fn types(t: &mut pty::Pty, keys: &[u8]) {
     t.write(keys);
 }
 
+/// A join at a terminal ends with the offer to copy the accounts of the
+/// machine that added it (the login copy spec, D7): no, here.
+fn declines_the_copy(t: &mut pty::Pty) {
+    says(t, "Copy your accounts from laptop to this machine? [Y/n]");
+    types(t, b"n\r");
+}
+
 fn ends(t: &mut pty::Pty) {
     let status = t.wait(WAIT).expect("gruntas ended");
     assert!(status.success(), "{status:?}: {:?}", t.text());
@@ -1013,6 +1024,7 @@ fn an_account_with_machines_goes_to_the_add_a_machine_flow() {
     types(&mut t, format!("{code}\r").as_bytes());
     says(&t, "Joined as 'first'");
     assert!(b.keystore().device_list().unwrap().is_some_and(|c| ["laptop", "first"].iter().all(|n| c.devices().iter().any(|d| d.name == *n))), "on the laptop's list, not one of its own");
+    declines_the_copy(&mut t);
     ends(&mut t);
     // Saved just after the line is shown: read once the run has ended.
     assert_eq!(b.state()["pending"], false, "nothing owed once joined");
@@ -2934,6 +2946,7 @@ fn way_b_wrong_code_new_code() {
     }
     types(&mut t, format!("{again}\r").as_bytes());
     says(&t, "Joined as 'first'");
+    declines_the_copy(&mut t);
     ends(&mut t);
     assert!(laptop.listed().iter().any(|n| n == "first"));
     assert_eq!(b.state()["pending"], false);
