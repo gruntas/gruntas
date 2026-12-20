@@ -844,9 +844,24 @@ fn safe_git(c: &Simple, cwd: &Path, branch: Option<&str>, leads_inside: &dyn Fn(
         "reflog" => matches!(positional.first(), None | Some(&"show")),
         "remote" => after.is_empty() && (positional.is_empty() || (matches!(positional.first(), Some(&"show" | &"get-url")) && positional.len() <= 2 && positional.get(1).is_none_or(|r| *r == "origin"))),
         // From origin only, its name never an option's value nor after
-        // `--`, no other remote (`--all`, `--multiple`) and no upstream set
-        // (config).
-        "fetch" | "pull" => rest.iter().all(|a| !matches!(a.as_str(), "--all" | "--multiple" | "--set-upstream")) && positional.iter().chain(&after).next().is_none_or(|r| *r == "origin"),
+        // `--`; only options known to write no config and move no other
+        // branch (`--filter` makes the clone partial in `.git/config`,
+        // `--set-upstream` sets one, `--depth` shallows it, `-f` forces);
+        // a refspec only into `refs/remotes/`, never forced (`+`).
+        "fetch" | "pull" => {
+            let pull = sub == "pull";
+            let allowed = |o: &str| match o.strip_prefix("--") {
+                Some(long) => {
+                    matches!(long, "quiet" | "verbose" | "prune" | "no-prune" | "tags" | "no-tags" | "progress" | "no-progress" | "dry-run")
+                        || (pull && matches!(long, "rebase" | "rebase=true" | "rebase=false" | "rebase=merges" | "no-rebase" | "ff" | "no-ff" | "ff-only" | "stat" | "no-stat" | "autostash" | "no-autostash" | "commit" | "no-commit"))
+                }
+                None => o.chars().skip(1).all(|l| matches!(l, 'q' | 'v' | 'p' | 't') || (pull && l == 'r')),
+            };
+            let refspec = |r: &&str| !r.starts_with('+') && r.split_once(':').is_none_or(|(_, to)| to.is_empty() || to.starts_with("refs/remotes/"));
+            options(rest, list).is_some_and(|o| o.iter().all(|o| allowed(o)))
+                && positional.iter().chain(&after).next().is_none_or(|r| *r == "origin")
+                && positional.iter().chain(&after).skip(1).all(refspec)
+        }
         // Untracked and ignored files, read past what git tracks.
         "grep" => !rest.iter().any(|a| a == "--no-index"),
         "rm" => !positional.iter().chain(&after).any(|p| Path::new(p).components().all(|c| c == std::path::Component::CurDir)),
