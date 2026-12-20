@@ -11,4 +11,6 @@
   `gruntas providers share` there, and its Codex accounts come across
   all the same. A copy that fails never undoes the add: the machine
   stays added, and the lines say to run `gruntas providers copy --from
-  <machine>` to try again.
+  <machine>` to try again (over ssh on the new machine, after `gruntas
+  machines add`). A machine with no logins to share says so, as no
+  failure.
