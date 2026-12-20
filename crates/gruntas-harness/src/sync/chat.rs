@@ -193,11 +193,21 @@ fn context_line(d: &Decision) -> Option<String> {
 /// options as buttons, the recommended one marked ★, when it is marked
 /// reversible, and one Face ID button when it is not. Bold is the relay's
 /// to draw (`**`), as Telegram's own formatting.
+///
+/// A held tool call (`questions::call_no`) is a permission prompt's card:
+/// Deny by a tap, Allow with Face ID (R-DIR-14).
 pub fn decision(d: &Decision) -> Spoken {
-    let buttons = if d.reversible { option_buttons(d) } else { vec![Btn::FaceId { text: "Approve with Face ID".into() }] };
+    let call = super::questions::call_no(d).is_some();
+    let buttons = match (d.reversible, call) {
+        (true, _) => option_buttons(d),
+        (false, true) => vec![Btn::Deny, Btn::FaceId { text: "Allow with Face ID".into() }],
+        (false, false) => vec![Btn::FaceId { text: "Approve with Face ID".into() }],
+    };
     let mut card = vec![format!("**{}**", lists::clean(&d.question).replace("**", ""))];
     card.extend(context_line(d).filter(|c| *c != lists::clean(&d.question)));
-    if !d.reversible {
+    if call {
+        card.push("Allow takes Face ID; Deny is a tap.".into());
+    } else if !d.reversible {
         card.push(format!("Can't be undone, so it takes Face ID. Options: {}.", label_of(d)));
     }
     Spoken { project: project_name(&d.project), kind: "Decision".into(), text: lines(&card), buttons, item: Some(ChatItem::Decision { decision: d.id.clone() }), answer: false }
@@ -311,7 +321,11 @@ pub fn handle(m: &Machine<'_>, update: &ChatUpdate, to: &dyn Ringer, now: Timest
     let choice = match choice {
         Some(c) => c,
         None if d.permission.is_some() => Choice::Option(permission::DENY.into()),
-        None => return say("That isn't a permission prompt.".into(), Vec::new(), project),
+        // A held call's Deny is its No (R-DIR-14).
+        None => match super::questions::call_no(d) {
+            Some(no) => no,
+            None => return say("That isn't a permission prompt.".into(), Vec::new(), project),
+        },
     };
     if let Err(refusal) = act.admit(super::remote::level(m.sessions), m.name, d.reversible) {
         let faceid = match refusal {

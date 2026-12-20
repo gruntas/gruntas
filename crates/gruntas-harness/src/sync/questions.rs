@@ -193,6 +193,17 @@ pub fn is_call(request: &str, q: &Question) -> bool {
     q.id == request
 }
 
+/// A held tool call's decision (`is_call`, opened not reversible): its No,
+/// the option that refuses the call. A No is answered by a tap, as a
+/// permission prompt's Deny is; only its Yes takes Face ID (R-DIR-14).
+/// None for any other decision.
+pub fn call_no(d: &lists::Decision) -> Option<Choice> {
+    if d.kind.as_deref() != Some(KIND) || d.reversible || d.options.len() != YES_NO.len() {
+        return None;
+    }
+    d.options.iter().find(|o| o.label == YES_NO[1]).map(|o| Choice::Option(o.id.clone()))
+}
+
 /// What `answers` to `request`'s questions tell its approval (D10, D13,
 /// D14), failing closed: a held tool call runs only on its Yes; its No, or
 /// any words typed instead, refuse it. An agent's own questions are
@@ -637,6 +648,18 @@ mod tests {
         hold.tick(&approve, t0()).unwrap();
         assert_eq!(Store::read(&dir, t0()).unwrap().decision(&id).unwrap().state, DecisionState::Open, "a tap does not answer a call");
         assert_eq!(approve.1.lock().unwrap().len(), before, "nothing allowed it");
+        // Review round 2 (R-DIR-14): its card is a permission prompt's,
+        // Deny by a tap and Allow with Face ID; and the Deny, pressed,
+        // refuses the call with no Face ID.
+        let card = chat::decision(Store::read(&dir, t0()).unwrap().decision(&id).unwrap());
+        assert!(matches!(card.buttons.as_slice(), [chat::Btn::Deny, chat::Btn::FaceId { .. }]), "{card:?}");
+        let deny = ChatUpdate { id: "0190f3c2-0000-7000-8000-0000000000ac".into(), at: t0().to_string(), input: ChatInput::Button { to: 7, reference: Press::Deny.reference(), item: ChatItem::Decision { decision: id.clone() } } };
+        assert_eq!(chat::handle(&m, &deny, &Nowhere, t0()), chat::Handled::Done);
+        hold.tick(&approve, t0()).unwrap();
+        assert_eq!(approve.1.lock().unwrap().last().copied(), Some(ApprovalDecision::Deny), "a tap's No refuses it");
+        assert_eq!(approve.1.lock().unwrap().len(), before + 1);
+        // An agent's own question has no Deny: a Deny pressed there is not taken.
+        assert!(call_no(Store::read(&dir, t0()).unwrap().decisions().iter().find(|d| d.reversible).unwrap()).is_none());
     }
 
     /// D14: answered by `gruntas decide` (the daemon's `decide`, as the CLI
