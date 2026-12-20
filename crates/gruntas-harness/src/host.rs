@@ -2720,6 +2720,14 @@ impl Writer<'_> {
     }
 }
 
+/// The binary that writes pi's carried extension: this daemon's own, never
+/// whatever `gruntas` the PATH finds (the extension is pi's gate). Not
+/// known, why not.
+#[cfg(unix)]
+fn extension_writer(own: std::io::Result<PathBuf>) -> Result<PathBuf, String> {
+    own.map_err(|e| format!("this gruntas's own binary is not known: {e}"))
+}
+
 /// pi's carried gruntas extension (the provider and the gate, U04), as
 /// this gruntas writes it (`gruntas pi extension --json`): written once in
 /// the daemon's life, again when it is gone.
@@ -2731,10 +2739,10 @@ async fn carried_pi_extension() -> Result<PathBuf, EngineError> {
     }
     // The daemon's own path, captured at its start: after a swap, the
     // binary it runs, not the one now on disk (R-AUP-11).
-    let gruntas = crate::daemon::own_exe().unwrap_or_else(|_| PathBuf::from("gruntas"));
+    let failed = |why: String| EngineError::new("pi_extension", format!("pi's gruntas extension could not be written ({why}): run gruntas pi extension"));
+    let gruntas = extension_writer(crate::daemon::own_exe()).map_err(failed)?;
     let mut cmd = tokio::process::Command::new(&gruntas);
     cmd.args(["pi", "extension", "--json"]).stdin(std::process::Stdio::null()).kill_on_drop(true);
-    let failed = |why: String| EngineError::new("pi_extension", format!("pi's gruntas extension could not be written ({why}): run gruntas pi extension"));
     let out = tokio::time::timeout(std::time::Duration::from_secs(120), cmd.output()).await.map_err(|_| failed("it took over 120 s".into()))?.map_err(|e| failed(e.to_string()))?;
     let said: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
     match said.pointer("/data/extension").and_then(serde_json::Value::as_str) {
@@ -2744,5 +2752,17 @@ async fn carried_pi_extension() -> Result<PathBuf, EngineError> {
             Ok(p)
         }
         _ => Err(failed(gruntas_client::lists::clean(String::from_utf8_lossy(&out.stderr).trim()))),
+    }
+}
+
+#[cfg(all(test, unix))]
+mod extension_tests {
+    /// Review round 1 (security m8): pi's gate extension is written by this
+    /// daemon's own binary, or not at all: never a `gruntas` the PATH finds.
+    #[test]
+    fn u11_pis_extension_is_written_by_this_daemons_own_binary_or_not_at_all() {
+        assert_eq!(super::extension_writer(Ok("/opt/gruntas/bin/gruntas".into())), Ok("/opt/gruntas/bin/gruntas".into()));
+        let e = super::extension_writer(Err(std::io::Error::other("gone"))).unwrap_err();
+        assert!(e.contains("own binary is not known"), "{e}");
     }
 }
