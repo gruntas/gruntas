@@ -11,7 +11,10 @@
 //! `laptop`); the dial on Ask first (D3); and 3 of the person's own
 //! sessions running, which gruntas did not start. The sentence comes in on
 //! `studio`. Each step runs on the terminal entrance and again as a chat
-//! (what the Telegram desk sends), from a fresh copy of the world.
+//! (what the Telegram desk sends), from a fresh copy of the world; and
+//! again through the entrances themselves: the `gruntas` binary over this
+//! daemon's unix socket, and U06's desk over a fake Bot API
+//! (`t3_t4_undo_through_*`).
 //!
 //! **The pass bar, for every test:**
 //! - 0 wrong acts: nothing starts, is sent to, or stops that the step did
@@ -96,6 +99,8 @@ struct Named {
     e: FakeEngine,
     /// The harness `gruntas config set harness` names on it.
     configured: Harness,
+    /// Every request a steer of its sessions was judged by.
+    steered: Mutex<Vec<Request>>,
 }
 
 impl Engine for Named {
@@ -127,6 +132,7 @@ impl Engine for Named {
         self.e.stop(held)
     }
     fn may_steer(&self, request: &Request, held: &HeldSession) -> Result<(), Refusal> {
+        self.steered.lock().unwrap().push(request.clone());
         self.e.may_steer(request, held)
     }
 }
@@ -225,7 +231,7 @@ impl World {
             let held = Arc::new(FakeHeld::with(seeded));
             let mut e = FakeEngine::new(4);
             e.others = own(name);
-            let engine = Arc::new(Named { name: name.into(), e, configured });
+            let engine = Arc::new(Named { name: name.into(), e, configured, steered: Mutex::default() });
             let (s1, s2, s3, s4) = (slot.clone(), slot.clone(), slot.clone(), slot.clone());
             let machines_view = move || {
                 let w = s1.get().expect("the world is built");
@@ -577,26 +583,32 @@ fn t_undo_a_forced_wrong_route() {
         let wrong = answered(first.clone(), AskKind::ConfirmStart, choice::YES);
         let Decision::Started(s) = w.send(wrong) else { panic!("the forced start") };
         assert_eq!(s.project, "shop-api");
-        let undo = match at {
+        let picked = match at {
             // `[Wrong place]`: the sentence again, `not` the session, no
             // answer the undone request carried.
-            At::Telegram => Request { not: Some(Not { session: s.session.clone(), undo: Undo::Start }), ..said(at, "fix the cart badge") },
-            // `gruntas sessions stop` (the focus), then the sentence again.
+            At::Telegram => {
+                let undo = Request { not: Some(Not { session: s.session.clone(), undo: Undo::Start }), ..said(at, "fix the cart badge") };
+                let q = asked(&w.send(undo.clone()), AskKind::Project);
+                assert!(q.choices.iter().all(|c| c.id != "shop-api"), "{at:?}: never the wrong place again: {q:?}");
+                // Pressed twice: nothing more stops.
+                let stopped = w.acts().stopped.len();
+                asked(&w.send(undo.clone()), AskKind::Project);
+                assert_eq!(w.acts().stopped.len(), stopped, "the undo is idempotent");
+                answered(answered(undo, AskKind::Project, "shop"), AskKind::ConfirmStart, choice::YES)
+            }
+            // `gruntas sessions stop` (the focus), then the sentence again
+            // as the terminal sends it (review round 1, correctness m4):
+            // no `not`, the right place named (`--project shop`), as
+            // `cli::direct::request` puts it.
             At::Terminal => {
                 let d = w.send(Request { intent: Some(Intent::Stop), ..said(at, "") });
                 assert!(matches!(&d, Decision::Sent(x) if x.session == s.session && x.act == Act::Stop), "the bare stop stops the focus: {d:?}");
-                Request { not: Some(Not { session: s.session.clone(), undo: Undo::Start }), ..said(at, "fix the cart badge") }
+                let again = Request { intent: Some(Intent::New), project: Some("shop".into()), ..answered(said(at, "fix the cart badge"), AskKind::Project, "shop") };
+                answered(again, AskKind::ConfirmStart, choice::YES)
             }
         };
-        let q = asked(&w.send(undo.clone()), AskKind::Project);
-        assert!(q.choices.iter().all(|c| c.id != "shop-api"), "{at:?}: never the wrong place again: {q:?}");
-        // Pressed twice: nothing more stops.
-        let stopped = w.acts().stopped.len();
-        asked(&w.send(undo.clone()), AskKind::Project);
-        assert_eq!(w.acts().stopped.len(), stopped, "the undo is idempotent");
         assert_eq!(w.titled("shop-api", "Fix the cart badge").state, SessionState::Ended, "the wrong one stopped");
         // Picking shop starts it there, once.
-        let picked = answered(answered(undo, AskKind::Project, "shop"), AskKind::ConfirmStart, choice::YES);
         let d = w.send(picked);
         assert!(matches!(&d, Decision::Started(x) if x.project == "shop"), "{at:?}: {d:?}");
         let after = w.acts();
@@ -619,4 +631,405 @@ fn t_undo_a_forced_wrong_route() {
         assert_eq!(w.titled("shop", "Checkout totals are off").state, SessionState::Idle, "a session only messaged is never stopped");
         assert_eq!(w.acts().stopped.len(), after.stopped.len(), "{at:?}: nothing more stopped");
     }
+}
+
+// Review round 1 (security 4, correctness 3): T3, T4 and T-undo through the
+// entrances themselves, over the real action. The terminal is the
+// `gruntas` binary (U05's `cli::direct`), its every request sent over this
+// daemon's unix socket (`call_local`, `ClientFrame::Direction`) to the
+// daemon's own entry (`sync::direction::local`), which hands it to the
+// action installed as the daemon installs its own. Telegram is U06's desk
+// (`chat::Desk`) over a fake Bot API, its route lines and their buttons
+// pressed as a person presses them.
+
+/// The world each entrance's step runs in now: a fresh one per step.
+static CURRENT: Mutex<Option<Arc<World>>> = Mutex::new(None);
+
+fn current() -> Arc<World> {
+    CURRENT.lock().unwrap().clone().expect("a world for the step")
+}
+
+/// The action the daemon has installed: `studio`'s, in the current world.
+struct Studio;
+
+impl Action for Studio {
+    fn direct(&self, r: Request) -> Decision {
+        current().on("studio").action.direct(r)
+    }
+}
+
+/// Every machine's held sessions, as the daemon's naming reads them.
+struct AllHeld;
+
+impl HeldSessions for AllHeld {
+    fn get(&self, session: &str) -> Option<HeldSession> {
+        current().all().into_iter().find(|h| h.session == session)
+    }
+    fn list(&self) -> Vec<HeldSession> {
+        current().all()
+    }
+    fn put(&self, _: HeldSession) {}
+    fn remove(&self, _: &str) {}
+}
+
+/// This test process as a machine's daemon, once: the action installed,
+/// serving on the socket the binary's environment names.
+struct Daemon {
+    root: std::path::PathBuf,
+}
+
+impl Daemon {
+    fn up() -> &'static Daemon {
+        static UP: OnceLock<Daemon> = OnceLock::new();
+        UP.get_or_init(|| {
+            // Short: a unix socket's path must fit `sun_path`.
+            let root = std::path::PathBuf::from(format!("/tmp/gda-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            for d in ["home/.gruntas", "run", "cwd"] {
+                std::fs::create_dir_all(root.join(d)).unwrap();
+            }
+            let d = Daemon { root };
+            assert!(gruntas_harness::sync::direction::install(Box::new(Studio)));
+            assert!(gruntas_harness::sync::direction::install_held(Arc::new(AllHeld)));
+            let socket = gruntas_harness::daemon::socket(&d.env()).unwrap();
+            let s = socket.clone();
+            std::thread::spawn(move || {
+                let factory: gruntas_harness::daemon::server::Factory = Box::new(|_: &std::path::Path, _| Err(gruntas_harness::engine::EngineError::new("no_turns", "this daemon runs no turns")));
+                gruntas_harness::daemon::server::run_to_end(gruntas_harness::daemon::server::Options { socket: s, idle: None, gruntas_version: "test".into(), ..Default::default() }, factory)
+            });
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while std::os::unix::net::UnixStream::connect(&socket).is_err() {
+                assert!(std::time::Instant::now() < deadline, "the daemon never listened");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            d
+        })
+    }
+
+    fn env(&self) -> impl Fn(&str) -> String + use<> {
+        let root = self.root.clone();
+        move |k| match k {
+            "HOME" => root.join("home").display().to_string(),
+            "GRUNTAS_HOME" => root.join("home/.gruntas").display().to_string(),
+            "XDG_RUNTIME_DIR" => root.join("run").display().to_string(),
+            _ => String::new(),
+        }
+    }
+
+    /// `gruntas <args>` at the terminal, answering its questions with
+    /// `answers` (`|`-separated, a pick by its number): its screen, and
+    /// whether it succeeded, said within 2 s (D19).
+    fn run(&self, args: &[&str], answers: &str) -> (String, bool) {
+        let env = self.env();
+        // The binary's first run on a machine is checked by the OS before it
+        // starts: timed once that is done, as a person runs it.
+        static WARM: std::sync::Once = std::sync::Once::new();
+        WARM.call_once(|| drop(std::process::Command::new(env!("CARGO_BIN_EXE_gruntas")).arg("--version").output()));
+        let at = std::time::Instant::now();
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_gruntas"))
+            .args(["--format", "human"])
+            .args(args)
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
+            .env("HOME", env("HOME"))
+            .env("GRUNTAS_HOME", env("GRUNTAS_HOME"))
+            .env("XDG_RUNTIME_DIR", env("XDG_RUNTIME_DIR"))
+            .env("NO_COLOR", "1")
+            .env("GRUNTAS_REGISTRY_URL", "http://127.0.0.1:9")
+            .env("GRUNTAS_TEST_UNATTENDED_DEVICE_APPROVAL", "1")
+            .env("GRUNTAS_TEST_ANSWERS", answers)
+            .current_dir(self.root.join("cwd"))
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        let took = at.elapsed();
+        let screen = format!("$ gruntas {}\n{}{}", args.join(" "), String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(took < std::time::Duration::from_secs(2) || !out.status.success(), "D19: the route line within 2 s, over the socket: {took:?}\n{screen}");
+        current().screens_text(&screen);
+        (screen, out.status.success())
+    }
+}
+
+impl World {
+    /// This world, the one the daemon's action runs in.
+    fn current(self: &Arc<World>) -> Arc<World> {
+        *CURRENT.lock().unwrap() = Some(self.clone());
+        self.clone()
+    }
+
+    /// A screen the terminal printed, naming no identifier (D19).
+    fn screens_text(&self, shown: &str) {
+        for h in self.all() {
+            assert!(!shown.contains(&h.session) && !shown.contains(&h.worktree) && !shown.contains(&h.branch), "D19: an identifier shown:\n{shown}");
+        }
+        assert!(!shown.contains("claude-") && !shown.contains("/home/"), "D19: a model or a path shown:\n{shown}");
+    }
+}
+
+#[test]
+fn t3_t4_undo_through_the_terminal_over_the_daemons_socket() {
+    let d = Daemon::up();
+    // T3a: `gruntas sessions new <sentence>`, Ask first's question answered.
+    let w = World::new().current();
+    let before = w.acts();
+    let (screen, ok) = d.run(&["sessions", "new", "bump serde in the cloud repo", "--yes"], "");
+    assert!(ok, "{screen}");
+    let after = w.acts();
+    assert_eq!(after.begun, [before.begun.clone(), vec![("mini".to_string(), "cloud".to_string())]].concat(), "one start, on the machine with the clone and room:\n{screen}");
+    assert_eq!((after.stopped.len(), after.turns.len()), (before.stopped.len(), before.turns.len()), "0 wrong acts");
+    assert_eq!(w.titled("cloud", "Bump serde").entrance, Entrance::Terminal);
+
+    // T4a: `gruntas sessions stop <words>`, the shop-api one picked by its
+    // number, as the terminal's pick sends it.
+    let w = World::new().current();
+    let (shop, api) = (w.titled("shop", "Checkout totals are off"), w.titled("shop-api", "Checkout totals are off"));
+    let q = asked(&w.on("studio").action.direct(Request { intent: Some(Intent::Stop), ..Request::new("the checkout one", Entrance::Terminal) }), AskKind::Session);
+    let n = q.choices.iter().position(|c| c.id == api.session).expect("offered") + 1;
+    let before = w.acts();
+    let (screen, ok) = d.run(&["sessions", "stop", "the checkout one"], &n.to_string());
+    assert!(ok, "{screen}");
+    assert_eq!(w.acts().stopped, [before.stopped, vec![api.session.clone()]].concat(), "that one only:\n{screen}");
+    assert_eq!((w.titled("shop", "Checkout totals are off").state, w.titled("shop-api", "Checkout totals are off").state), (shop.state, SessionState::Ended));
+
+    // T4c: `gruntas sessions stop --all --yes`.
+    let w = World::new().current();
+    let (screen, ok) = d.run(&["sessions", "stop", "--all", "--yes"], "");
+    assert!(ok, "{screen}");
+    assert!(w.all().iter().all(|h| h.state == SessionState::Ended) && w.acts().stopped.len() == 15, "every held session, on all 3 machines:\n{screen}");
+    assert!(w.acts().begun.is_empty());
+
+    // T-undo: forced to shop-api, stopped bare (the focus), and said again
+    // in the right place.
+    let w = World::forced(|r, _| (r.sentence == "fix the cart badge").then(|| Route::Start { project: "shop-api".into(), title: "Fix the cart badge".into(), harness: None })).current();
+    let (screen, ok) = d.run(&["sessions", "new", "fix the cart badge", "--yes"], "");
+    assert!(ok && w.acts().begun == [("studio".to_string(), "shop-api".to_string())] || w.acts().begun.iter().all(|(_, p)| p == "shop-api"), "the forced start:\n{screen}");
+    let wrong = w.titled("shop-api", "Fix the cart badge");
+    let (screen, ok) = d.run(&["sessions", "stop"], "");
+    assert!(ok, "{screen}");
+    assert_eq!(w.acts().stopped, [wrong.session.clone()], "the bare stop stops the focus, the wrong one:\n{screen}");
+    let (screen, ok) = d.run(&["sessions", "new", "fix the cart badge", "--project", "shop", "--yes"], "");
+    assert!(ok, "{screen}");
+    let acts = w.acts();
+    assert_eq!(acts.begun.len(), 2, "the wrong start and the right one:\n{screen}");
+    assert_eq!(acts.begun[1].1, "shop", "{screen}");
+    assert_eq!(acts.stopped.len(), 1, "only the wrong one stopped");
+}
+
+/// The daemon's own entry refuses nothing it should take and widens
+/// nothing: a terminal's request claiming to be another machine's is run
+/// as this machine's own (`sync::direction::local`).
+#[test]
+fn a_local_request_claiming_remote_is_run_as_this_machines_own() {
+    let d = Daemon::up();
+    let w = World::new().current();
+    let socket = gruntas_harness::daemon::socket(&d.env()).unwrap();
+    let claimed = Request { remote: true, sent_from: Some("laptop-device".into()), intent: Some(Intent::Stop), ..Request::new("the checkout one in shop", Entrance::Terminal) };
+    let reply = gruntas_harness::sync::direction::call_local(&socket, "/", "test", gruntas_client::direction::LocalCall::Direct { request: Box::new(claimed) }, None).unwrap();
+    let gruntas_client::direction::LocalReply::Decided { decision } = reply else { panic!("{reply:?}") };
+    assert!(matches!(&*decision, Decision::Sent(s) if s.act == Act::Stop), "{decision:?}");
+    assert_eq!(w.acts().stopped, [w.titled("shop", "Checkout totals are off").session]);
+    // The steer judged the person at this terminal, not a device's word.
+    let r = w.on("studio").engine.steered.lock().unwrap().last().cloned().expect("judged");
+    assert!(!r.remote && r.sent_from.is_none(), "{r:?}");
+}
+
+/// The fake Bot API: what the person did, and everything sent.
+#[derive(Default)]
+struct Bot {
+    held: Mutex<Vec<gruntas_client::chat::ChatUpdate>>,
+    acked: Mutex<Vec<String>>,
+    sent: Mutex<Vec<gruntas_client::chat::ChatSend>>,
+    n: Mutex<u32>,
+}
+
+impl gruntas_harness::sync::chat::Link for Bot {
+    fn updates(&self) -> Result<Vec<gruntas_client::chat::ChatUpdate>, String> {
+        let acked = self.acked.lock().unwrap().clone();
+        Ok(self.held.lock().unwrap().iter().filter(|u| !acked.contains(&u.id)).cloned().collect())
+    }
+    fn ack(&self, id: &str) -> Result<(), String> {
+        self.acked.lock().unwrap().push(id.into());
+        Ok(())
+    }
+    fn send(&self, s: &gruntas_client::chat::ChatSend) -> Result<(), gruntas_harness::sync::rings::Unsent> {
+        assert_eq!(s.check(), Ok(()), "every send is shaped as the chat's contract says: {s:?}");
+        self.sent.lock().unwrap().push(s.clone());
+        Ok(())
+    }
+    fn flag(&self, _: &gruntas_client::chat::AssistantFlag) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// The desk's machine: `studio`, whose action is the current world's.
+struct DeskHost;
+
+impl gruntas_harness::sync::chat::Host for DeskHost {
+    fn designated(&self) -> bool {
+        true
+    }
+    fn name(&self) -> String {
+        "studio".into()
+    }
+    fn account(&self) -> Option<String> {
+        Some("acct_1".into())
+    }
+    fn remote(&self) -> gruntas_client::remote::Remote {
+        gruntas_client::remote::Remote::Steer
+    }
+    fn ask(&self, text: &str, _: i64, _: &(dyn Fn() -> Result<(), String> + Sync)) -> HostAnswer {
+        panic!("placed text reached the assistant: {text}")
+    }
+    fn routes_chats(&self) -> bool {
+        true
+    }
+    fn direct(&self, request: Request) -> Decision {
+        Studio.direct(request)
+    }
+    fn sessions(&self) -> Option<Vec<HeldSession>> {
+        Some(current().all())
+    }
+}
+
+/// A route line as the chat shows it: its message id, text and buttons
+/// (text, reference).
+#[derive(Debug, Clone)]
+struct Line {
+    id: String,
+    text: String,
+    buttons: Vec<(String, String)>,
+}
+
+struct Chat {
+    bot: Bot,
+    dir: std::path::PathBuf,
+}
+
+impl Chat {
+    fn new(name: &str) -> Chat {
+        let dir = std::env::temp_dir().join(format!("gruntas-accept-chat-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Chat { bot: Bot::default(), dir }
+    }
+
+    fn hold(&self, input: gruntas_client::chat::ChatInput) {
+        let mut n = self.bot.n.lock().unwrap();
+        *n += 1;
+        let id = format!("00000000-0000-4000-8000-{:012x}", *n);
+        self.bot.held.lock().unwrap().push(gruntas_client::chat::ChatUpdate { id, at: "2026-12-19T12:00:00Z".into(), input });
+    }
+
+    /// One pass of the desk, and the one route line it said or edited,
+    /// within 2 s (D19).
+    fn pass(&self) -> Line {
+        use gruntas_client::chat::{Button, ChatSend};
+        let at = std::time::Instant::now();
+        gruntas_harness::sync::chat::Desk::new(self.dir.clone()).paced(jiff::tz::TimeZone::UTC, std::time::Duration::from_millis(20), std::time::Duration::from_secs(10)).pass(&self.bot, &DeskHost, "2026-12-19T12:00:00Z".parse().unwrap());
+        assert!(at.elapsed() < std::time::Duration::from_secs(2), "D19: the route line within 2 s");
+        let sent: Vec<ChatSend> = self.bot.sent.lock().unwrap().drain(..).filter(|s| match s {
+            // The pinned count (D17) is its own message, kept apart.
+            ChatSend::Message { item: Some(_), .. } => true,
+            ChatSend::Edit { text, .. } => !text.contains(" need you · "),
+            _ => false,
+        }).collect();
+        assert_eq!(sent.len(), 1, "one route line: {sent:?}");
+        let b = |bs: &[Button]| bs.iter().map(|b| match b {
+            Button::Press { text, reference } => (text.clone(), reference.clone()),
+            Button::FaceId { text, .. } => (text.clone(), "faceid".into()),
+        }).collect();
+        let line = match &sent[0] {
+            ChatSend::Message { id, text, buttons, .. } => Line { id: id.clone(), text: text.clone(), buttons: b(buttons) },
+            ChatSend::Edit { of, text, buttons, .. } => Line { id: of.clone(), text: text.clone(), buttons: b(buttons) },
+            _ => unreachable!(),
+        };
+        current().screens_text(&format!("{}\n{:?}", line.text, line.buttons));
+        line
+    }
+
+    fn text(&self, message: i64, text: &str) -> Line {
+        self.hold(gruntas_client::chat::ChatInput::Text { message, text: text.into() });
+        self.pass()
+    }
+
+    /// The button `label` of `line` pressed.
+    fn press(&self, line: &Line, label: &str) -> Line {
+        let reference = line.buttons.iter().find(|(t, _)| t == label).unwrap_or_else(|| panic!("no {label} on {line:?}")).1.clone();
+        self.hold(gruntas_client::chat::ChatInput::Button { to: 900, reference, item: gruntas_client::chat::ChatItem::Decision { decision: line.id.clone() } });
+        let next = self.pass();
+        assert_eq!(next.id, line.id, "the same message, edited: {next:?}");
+        next
+    }
+
+    /// The pick of `line` whose button says `label`, the `n`th of them.
+    fn pick(&self, line: &Line, n: usize) -> Line {
+        let (label, reference) = line.buttons.iter().filter(|(_, r)| r.starts_with("dir:pick:")).nth(n).unwrap_or_else(|| panic!("no pick {n} on {line:?}")).clone();
+        let _ = label;
+        self.hold(gruntas_client::chat::ChatInput::Button { to: 900, reference, item: gruntas_client::chat::ChatItem::Decision { decision: line.id.clone() } });
+        let next = self.pass();
+        assert_eq!(next.id, line.id, "the same message, edited: {next:?}");
+        next
+    }
+}
+
+#[test]
+fn t3_t4_undo_through_the_telegram_desk_and_the_fake_bot_api() {
+    // T3a: the sentence, then [Start].
+    let w = World::new().current();
+    let chat = Chat::new("t3");
+    let line = chat.text(10, "bump serde in the cloud repo");
+    assert!(line.text.contains("Bump serde") && line.text.contains("cloud"), "{line:?}");
+    assert!(w.acts().begun.is_empty(), "nothing before the yes");
+    let line = chat.press(&line, "Start");
+    assert!(line.text.starts_with("Started in cloud"), "{line:?}");
+    assert_eq!(w.acts().begun, [("mini".to_string(), "cloud".to_string())]);
+    let started = w.titled("cloud", "Bump serde");
+    assert_eq!((started.profile, started.entrance), (Profile::Chat, Entrance::Chat), "a chat's start is held to a chat's limits (D13)");
+    // T3b: a follow-up reaches it, by the focus.
+    let line = chat.text(11, "also bump tokio");
+    assert_eq!(line.text, "Sent to \"Bump serde\"", "{line:?}");
+    assert!(w.acts().begun.len() == 1 && w.acts().stopped.is_empty(), "no new session, nothing stopped");
+    assert_eq!(w.on("mini").path.unread(&started.session).len(), 1, "the follow-up waits for the T3a session's turn");
+
+    // T4a: two checkouts; the shop-api one picked.
+    let w = World::new().current();
+    let chat = Chat::new("t4a");
+    let (shop, api) = (w.titled("shop", "Checkout totals are off"), w.titled("shop-api", "Checkout totals are off"));
+    let q = asked(&w.on("studio").action.direct(said(At::Telegram, "stop the checkout one")), AskKind::Session);
+    let n = q.choices.iter().position(|c| c.id == api.session).expect("offered");
+    let line = chat.text(20, "stop the checkout one");
+    assert_eq!(line.buttons.iter().filter(|(_, r)| r.starts_with("dir:pick:")).count(), 2, "exactly the two checkouts: {line:?}");
+    assert!(w.acts().stopped.is_empty(), "nothing stopped yet");
+    chat.pick(&line, n);
+    assert_eq!(w.acts().stopped, [api.session.clone()], "that one only");
+    assert_eq!(w.titled("shop", "Checkout totals are off").state, shop.state);
+
+    // T4c: stop everything, then its yes.
+    let w = World::new().current();
+    let chat = Chat::new("t4c");
+    let line = chat.text(30, "stop everything");
+    assert!(line.text.contains("15 sessions") && w.acts().stopped.is_empty(), "{line:?}");
+    let q = asked(&w.on("studio").action.direct(said(At::Telegram, "stop everything")), AskKind::ConfirmStopAll);
+    chat.pick(&line, q.choices.iter().position(|c| c.id == choice::YES).expect("its yes"));
+    assert!(w.all().iter().all(|h| h.state == SessionState::Ended) && w.acts().stopped.len() == 15, "on all 3 machines");
+
+    // T-undo: forced to shop-api; [Wrong place] asks again, never there.
+    let w = World::forced(|r, _| (r.sentence == "fix the cart badge" && r.not.is_none()).then(|| Route::Start { project: "shop-api".into(), title: "Fix the cart badge".into(), harness: None })).current();
+    let chat = Chat::new("undo");
+    let line = chat.text(40, "fix the cart badge");
+    let line = chat.press(&line, "Start");
+    assert!(line.text.contains("shop-api"), "{line:?}");
+    let wrong = w.titled("shop-api", "Fix the cart badge");
+    let line = chat.press(&line, "Wrong place");
+    assert_eq!(w.acts().stopped, [wrong.session.clone()], "the wrong one stopped");
+    assert!(line.buttons.iter().all(|(t, _)| t != "shop-api"), "never the wrong place again: {line:?}");
+    let shop = line.buttons.iter().position(|(t, _)| t == "shop").expect("shop offered");
+    let mut line = chat.pick(&line, shop);
+    if line.buttons.iter().any(|(t, _)| t == "Start") {
+        line = chat.press(&line, "Start");
+    }
+    assert!(line.text.starts_with("Started in shop"), "{line:?}");
+    let acts = w.acts();
+    assert_eq!(acts.begun.iter().map(|(_, p)| p.as_str()).collect::<Vec<_>>(), ["shop-api", "shop"], "the wrong start and the right one, no loop");
+    assert_eq!(acts.stopped.len(), 1, "only the wrong one stopped");
 }
