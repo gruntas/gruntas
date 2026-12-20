@@ -218,10 +218,11 @@ impl Laptop {
     fn code(&self, not: Option<&str>) -> (String, String) {
         let deadline = Instant::now() + WAIT;
         loop {
-            if let Some(o) = self.introductions.offer() {
-                if o.stage == gruntas_client::protocol::OfferStage::Waiting && Some(o.pairing.as_str()) != not {
-                    return (o.pairing, o.code);
-                }
+            if let Some(o) = self.introductions.offer()
+                && o.stage == gruntas_client::protocol::OfferStage::Waiting
+                && Some(o.pairing.as_str()) != not
+            {
+                return (o.pairing, o.code);
             }
             assert!(Instant::now() < deadline, "the laptop showed no code");
             std::thread::sleep(Duration::from_millis(20));

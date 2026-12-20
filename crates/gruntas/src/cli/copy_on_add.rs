@@ -20,7 +20,10 @@ use gruntas_client::e2e::DeviceId;
 /// D7's question: from `from` to this machine, or to `to` when the accounts
 /// go to a machine other than the one asking (way A).
 fn question(from: &str, to: Option<&str>) -> String {
-    format!("Copy your accounts from {from} to {}?", to.unwrap_or("this machine"))
+    format!(
+        "Copy your accounts from {from} to {}?",
+        to.unwrap_or("this machine")
+    )
 }
 
 /// Whether to copy: at a terminal the person says, Enter alone a yes; with
@@ -29,7 +32,12 @@ pub(super) fn wanted(ctx: &mut Ctx, from: &str, to: Option<&str>) -> bool {
     if !super::input::terminal(ctx) {
         return true;
     }
-    super::input::confirm(ctx, &Question::yes_no("copy_accounts", question(from, to)).default("y"), None).unwrap_or(false)
+    super::input::confirm(
+        ctx,
+        &Question::yes_no("copy_accounts", question(from, to)).default("y"),
+        None,
+    )
+    .unwrap_or(false)
 }
 
 /// A copy from `holder` that failed for `why`, said so the add still stands
@@ -38,8 +46,15 @@ pub(super) fn wanted(ctx: &mut Ctx, from: &str, to: Option<&str>) -> bool {
 /// semicolon, and not a `→`, which is the screen's one next action).
 fn failed_lines(holder: &str, why: &str) -> Vec<String> {
     let holder = super::sync::printable(holder);
-    let why = super::sync::printable(why.trim()).trim_end_matches('.').to_string();
-    let mut lines = crate::output::ui::wrap(&format!("Couldn't copy accounts from {holder}: {why}."), 70, "", "  ");
+    let why = super::sync::printable(why.trim())
+        .trim_end_matches('.')
+        .to_string();
+    let mut lines = crate::output::ui::wrap(
+        &format!("Couldn't copy accounts from {holder}: {why}."),
+        70,
+        "",
+        "  ",
+    );
     lines.push("  The machine is added. To try again:".into());
     lines.push(format!("    gruntas providers copy --from {holder}"));
     lines
@@ -56,7 +71,16 @@ pub(super) fn say_failed(ctx: &mut Ctx, holder: &str, why: &str) {
 
 /// The name `device` has on this machine's verified list, or its id.
 fn name_of(ctx: &Ctx, device: &DeviceId) -> String {
-    super::synced::keys(ctx).ok().and_then(|k| k.chain.devices().iter().find(|d| d.id() == *device).map(|d| d.name.clone())).unwrap_or_else(|| device.to_string())
+    super::synced::keys(ctx)
+        .ok()
+        .and_then(|k| {
+            k.chain
+                .devices()
+                .iter()
+                .find(|d| d.id() == *device)
+                .map(|d| d.name.clone())
+        })
+        .unwrap_or_else(|| device.to_string())
 }
 
 /// The end of a code-pairing join: asks about `from`, the machine that
@@ -69,7 +93,10 @@ pub(super) fn after_join(ctx: &mut Ctx, from: &DeviceId) {
         return;
     }
     let why = match super::logins::copy_from(ctx, &from.to_string()) {
-        Ok(super::logins::CopyRun { holder, outcome: Ok(done) }) => {
+        Ok(super::logins::CopyRun {
+            holder,
+            outcome: Ok(done),
+        }) => {
             if ctx.format == Format::Human {
                 let _ = super::logins::say_copied(ctx, &done, &holder);
             } else {
@@ -79,7 +106,9 @@ pub(super) fn after_join(ctx: &mut Ctx, from: &DeviceId) {
             }
             return;
         }
-        Ok(super::logins::CopyRun { outcome: Err(e), .. }) => super::logins::copy_error_line(&e, &name).1,
+        Ok(super::logins::CopyRun {
+            outcome: Err(e), ..
+        }) => super::logins::copy_error_line(&e, &name).1,
         Err(e) => message(&e),
     };
     say_failed(ctx, &name, &why);
@@ -87,7 +116,9 @@ pub(super) fn after_join(ctx: &mut Ctx, from: &DeviceId) {
 
 /// An error's one line, as a person reads it.
 fn message(e: &Error) -> String {
-    crate::output::error_body(e)["message"].as_str().map_or_else(|| e.fix(), str::to_string)
+    crate::output::error_body(e)["message"]
+        .as_str()
+        .map_or_else(|| e.fix(), str::to_string)
 }
 
 #[cfg(test)]
@@ -99,9 +130,18 @@ mod tests {
     /// semicolon).
     #[test]
     fn lc05_adding_a_machine_says_the_screens_lines() {
-        assert_eq!(question("primevise-arch", None), "Copy your accounts from primevise-arch to this machine?");
-        assert_eq!(question("primevise-arch", Some("studio")), "Copy your accounts from primevise-arch to studio?");
-        let lines = failed_lines("primevise-arch", "primevise-arch didn't answer within a minute. Is it online? gruntas machines lists it.");
+        assert_eq!(
+            question("primevise-arch", None),
+            "Copy your accounts from primevise-arch to this machine?"
+        );
+        assert_eq!(
+            question("primevise-arch", Some("studio")),
+            "Copy your accounts from primevise-arch to studio?"
+        );
+        let lines = failed_lines(
+            "primevise-arch",
+            "primevise-arch didn't answer within a minute. Is it online? gruntas machines lists it.",
+        );
         assert_eq!(
             lines,
             [
@@ -112,8 +152,17 @@ mod tests {
             ]
         );
         // With the `! ` it is said under.
-        assert!(lines.iter().all(|l| l.chars().count() + 2 <= 72 && !l.contains(';')), "{lines:?}");
+        assert!(
+            lines
+                .iter()
+                .all(|l| l.chars().count() + 2 <= 72 && !l.contains(';')),
+            "{lines:?}"
+        );
         // Nothing from another machine moves the cursor.
-        assert!(failed_lines("ar\u{1b}[2Jch", "no\u{7}pe").iter().all(|l| !l.chars().any(char::is_control)));
+        assert!(
+            failed_lines("ar\u{1b}[2Jch", "no\u{7}pe")
+                .iter()
+                .all(|l| !l.chars().any(char::is_control))
+        );
     }
 }
