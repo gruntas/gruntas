@@ -806,8 +806,8 @@ impl Answers {
                 // where it runs: elsewhere than the worktree, it is that
                 // `cd` and the command, which the safe profile asks about.
                 let cwd = str_of(params, "cwd");
-                if self.gate.policy().started.is_some() && !cwd.is_empty() && !permissions::same_dir(Path::new(cwd), &self.cwd) {
-                    command = format!("cd {} && {command}", permissions::quote(cwd));
+                if self.gate.policy().started.is_some() && !cwd.is_empty() {
+                    command = permissions::judged_at(&self.cwd, Path::new(cwd), &command);
                 }
                 let verdict = self.permit(Ok(command_call(&command)), "shell", params, asking).await;
                 Ok(decide(t, verdict))
@@ -1920,6 +1920,8 @@ mod tests {
         let started = answers(true);
         assert_eq!(decision(&started, &cwd).await, "accept");
         assert_eq!(decision(&started, Path::new("/")).await, "decline", "`cd / && git status` is asked about, and nobody is there to answer");
+        std::fs::create_dir_all(cwd.join("sub")).unwrap();
+        assert_eq!(decision(&started, &cwd.join("sub")).await, "decline", "`cd ./sub && git status`: git after a cd is asked about");
         let today = answers(false);
         assert_eq!(decision(&today, Path::new("/")).await, decision(&today, &cwd).await);
         let _ = std::fs::remove_dir_all(&cwd);

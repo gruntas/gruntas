@@ -268,6 +268,30 @@ pub(crate) fn same_dir(a: &Path, b: &Path) -> bool {
     a == b || real(a) == real(b)
 }
 
+/// Whether `at` is the directory `cwd` or one below it, each resolved where
+/// it exists.
+pub(crate) fn within(cwd: &Path, at: &Path) -> bool {
+    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    same_dir(at, cwd) || real(at).starts_with(real(cwd))
+}
+
+/// Command line `cmd`, run by a shell that is in `at` rather than the
+/// session's directory `cwd`, as the evaluator judges it: that `cd` and
+/// the line. A directory inside `cwd` is spelled from it (`cd ./pkg &&
+/// npm test`), which the safe profile follows (and never into git); any
+/// other by its absolute path, which it does not follow.
+pub(crate) fn judged_at(cwd: &Path, at: &Path, cmd: &str) -> String {
+    if same_dir(at, cwd) {
+        return cmd.to_string();
+    }
+    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let to = match real(at).strip_prefix(real(cwd)) {
+        Ok(rel) if !rel.as_os_str().is_empty() => format!("./{}", rel.display()),
+        _ => at.display().to_string(),
+    };
+    format!("cd {} && {cmd}", quote(&to))
+}
+
 /// A word as the shell would need it written to read back as one word:
 /// `rm 'a b'` is remembered as that, never as `rm a b`, which removes two
 /// other files.

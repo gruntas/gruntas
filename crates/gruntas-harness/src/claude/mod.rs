@@ -40,7 +40,7 @@
 //! |---|---|---|
 //! | `initialize` | gruntas → claude | first, on every process, registering the paste guard as a `PreToolUse` hook on `Bash`, `EnterWorktree`, `Agent` and `Task` and asking for agents' own text (`forwardSubagentText`); its answer lists the `models`, which is how in-place model switching is detected |
 //! | `can_use_tool` | claude → gruntas | judged by gruntas's permission evaluator (`crate::permissions`), asking the person when a client is attached; `AskUserQuestion` is the person's to answer (`crate::ask`), its answers returned in `updatedInput`; one an agent asks (`agent_id`, else the call's `tool_use_id`) is asked as that agent's child session |
-//! | `hook_callback` | claude → gruntas | the paste guard (`crate::paste_guard`) and the tooling guard (`crate::tooling_guard`): a `gh` post carrying a bare gruntas card link, a worktree made by hand or a paste-site upload is denied, whatever the mode and the person's allow rules; in a started session, a Bash line whose shell is elsewhere than the session's directory (a `cd` Claude Code kept) is judged there, git asked about |
+//! | `hook_callback` | claude → gruntas | the paste guard (`crate::paste_guard`) and the tooling guard (`crate::tooling_guard`): a `gh` post carrying a bare gruntas card link, a worktree made by hand or a paste-site upload is denied, whatever the mode and the person's allow rules; in a started session, every Bash line is judged by gruntas's evaluator where Claude Code's shell is (a `cd` it kept), and asked about unless gruntas would allow it, so Claude Code's own read-only judgement runs nothing gruntas would ask about |
 //! | `mcp_message` | claude → gruntas | a JSON-RPC message for the `gruntas` MCP server, answered by `crate::bridge` |
 //! | `interrupt` | gruntas → claude | a `Command::Interrupt`; the turn ends at the next `result` and the process lives on |
 //! | `set_model` | gruntas → claude | a turn on another model of the same instance, when `initialize` listed models; otherwise a new process on `--resume` |
@@ -1088,7 +1088,7 @@ impl Answers {
         if let Access::Bash(cmd) = &call.access
             && let Some(at) = id.and_then(|id| self.shells.lock().unwrap_or_else(|e| e.into_inner()).get(id).cloned())
         {
-            call.access = Access::Bash(format!("cd {} && {cmd}", permissions::quote(&at.display().to_string())));
+            call.access = Access::Bash(permissions::judged_at(&self.cwd, &at, cmd));
         }
         match asking {
             Some((events, cancel)) => self.gate.check(&call, tool, input, events, cancel).await.map(drop),
@@ -1101,40 +1101,41 @@ impl Answers {
     }
 
     /// The paste and tooling guards' answer to a `PreToolUse` (`input`),
-    /// and, in a started session (Direction D4), where Claude Code's shell
-    /// runs a Bash line: elsewhere than the session's directory (`cd` is
-    /// kept from call to call), the place is remembered for `can_use_tool`
-    /// (`permit`), and a line that may run git is asked about, so neither
-    /// the profile nor an allow rule in settings covers it there.
+    /// and, in a started session (Direction D4), gruntas's own verdict on a
+    /// Bash line where Claude Code's shell runs it. Claude Code runs a line
+    /// its mode deems read-only without asking gruntas, and its rules see
+    /// no path inside a command line, so the hook asks about every line the
+    /// evaluator would not itself allow (`can_use_tool` then judges it, the
+    /// same verdict Codex and pi get), and refuses one it denies:
+    ///
+    /// - the line is judged where the hook says the shell is (`cd` is kept
+    ///   from call to call), as `cd ./<dir> && …` inside the worktree
+    ///   (`permissions::judged_at`); the place is remembered for
+    ///   `can_use_tool` (`permit`);
+    /// - a shell outside the session's worktree is asked about whatever the
+    ///   line: neither the profile nor a rule judged where it runs.
     fn shell_guard(&self, input: &Value) -> Value {
         let answer = crate::paste_guard::pre_tool_use(input, true);
         let decided = !answer.as_object().is_some_and(|o| o.is_empty());
-        // A Read or Edit deny or ask rule holds a file the line reaches:
-        // Claude Code runs its read-only git (`git show HEAD:.env`) without
-        // asking gruntas, and its own rule sees no path there, so the hook
-        // asks and `can_use_tool` judges the line.
-        if !decided
-            && input.get("tool_name").and_then(Value::as_str) == Some("Bash")
-            && self.gate.policy().started.is_some()
-            && let Some(cmd) = input.pointer("/tool_input/command").and_then(Value::as_str)
-            && permissions::profile::names_held(self.gate.policy(), cmd)
-        {
-            if let Some(at) = self.elsewhere(input)
-                && let Some(id) = input.get("tool_use_id").and_then(Value::as_str)
-            {
-                self.shells.lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string(), at);
-            }
-            return crate::paste_guard::ask("it may reach a file a Read or Edit deny or ask rule holds, which Claude Code's own rules do not see in a command line");
+        if decided || input.get("tool_name").and_then(Value::as_str) != Some("Bash") || self.gate.policy().started.is_none() {
+            return answer;
         }
-        let Some(at) = self.elsewhere(input) else { return answer };
-        if let Some(id) = input.get("tool_use_id").and_then(Value::as_str) {
+        let Some(cmd) = input.pointer("/tool_input/command").and_then(Value::as_str) else { return answer };
+        let at = self.elsewhere(input);
+        if let Some(at) = &at
+            && let Some(id) = input.get("tool_use_id").and_then(Value::as_str)
+        {
             self.shells.lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string(), at.clone());
         }
-        let cmd = input.pointer("/tool_input/command").and_then(Value::as_str).unwrap_or_default();
-        if !decided && permissions::rules::may_run_git(cmd) {
-            return crate::paste_guard::ask(&format!("it runs git in {}, not in the session's directory {}, so gruntas did not judge which repository it reaches", at.display(), self.cwd.display()));
+        if let Some(at) = at.as_ref().filter(|at| !permissions::within(&self.cwd, at)) {
+            return crate::paste_guard::ask(&format!("Claude Code's shell is in {}, outside the session's worktree {}, so gruntas did not judge what it reaches", at.display(), self.cwd.display()));
         }
-        answer
+        let line = at.as_ref().map_or_else(|| cmd.to_string(), |at| permissions::judged_at(&self.cwd, at, cmd));
+        match self.gate.verdict(&Call { tool: "Bash".into(), access: Access::Bash(line), subject: None }) {
+            Verdict::Allow(_) => answer,
+            Verdict::Deny(m) => crate::paste_guard::deny(&m),
+            Verdict::Ask { reason, .. } => crate::paste_guard::ask(&reason),
+        }
     }
 
     /// Where a Bash call's `PreToolUse` (`input`) says Claude Code's shell
@@ -2371,7 +2372,7 @@ mod tests {
         for cmd in ["git status", "git push origin HEAD:gruntas/x", "/usr/bin/git status", "g''it status", "env git log", "npm test && git status"] {
             assert_eq!(run(&ask, cmd, &d.join("sub")).await, ("ask".to_string(), "deny".to_string()), "{cmd}");
         }
-        assert_eq!(run(&ask, "npm test", &d.join("sub")).await.0, "", "not git: the hook says nothing");
+        assert_eq!(run(&ask, "npm test", &d.join("sub")).await, ("ask".to_string(), "deny".to_string()), "`sub` has no test script: judged there, asked");
         // Back at the session's directory, git runs again; spelled another
         // way, it is the same directory.
         assert_eq!(run(&ask, "git status", &d).await, allowed());
@@ -2395,6 +2396,26 @@ mod tests {
         }
         for cmd in ["git status", "git log --oneline -5"] {
             assert_eq!(run(&ask, cmd, &d).await, allowed(), "{cmd}");
+        }
+        // Round F5: every line is judged where the hook says the shell is,
+        // and one gruntas would ask about is asked, as in Codex: a held file
+        // read after a `cd` Claude Code kept, a search of a whole directory,
+        // a shell outside the worktree.
+        std::fs::create_dir_all(d.join("config")).unwrap();
+        std::fs::write(d.join("config/secrets.yml"), "k: v\n").unwrap();
+        std::fs::write(d.join("sub/package.json"), r#"{"scripts":{"test":"node --test"}}"#).unwrap();
+        let mut held = permissions::Policy::load(&permissions::Config::default(), &d).unwrap();
+        held.loaded.rules.push((permissions::Kind::Deny, permissions::rules::parse("Read(config/secrets.yml)", "test", &d).unwrap()));
+        let pin = held.pin();
+        let held = held.started(gruntas_client::direction::Profile::Safe, Some("gruntas/x"), &pin);
+        let ask = Answers { gate: Gate::new(held, PermissionMode::Default, Default::default(), None, None, "s", "t"), shells: Arc::default(), approved: Arc::default(), ..ask };
+        assert_eq!(run(&ask, "cd config", &d).await, allowed());
+        for (cmd, at) in [("cat secrets.yml", d.join("config")), ("head -n 3 secrets.yml", d.join("config")), ("grep -r k", d.clone()), ("grep -R k .", d.clone()), ("rg k", d.clone()), ("npm test", PathBuf::from("/")), ("ls", std::env::temp_dir())] {
+            assert_eq!(run(&ask, cmd, &at).await, ("ask".to_string(), "deny".to_string()), "{cmd} in {}", at.display());
+        }
+        assert_eq!(run(&ask, "cat config/secrets.yml", &d).await, ("ask".to_string(), "deny".to_string()));
+        for (cmd, at) in [("npm test", d.join("sub")), ("npm test", d.clone()), ("git status", d.clone())] {
+            assert_eq!(run(&ask, cmd, &at).await, allowed(), "{cmd} in {}", at.display());
         }
         let _ = std::fs::remove_dir_all(&d);
     }
