@@ -379,7 +379,7 @@ fn bash_allows(p: &Policy, units: &[Simple], branch: Option<&str>) -> bool {
                 && c.reads.iter().all(|r| fixed(r, dir, false))
                 && c.writes_to.iter().all(|w| fixed(w, dir, true) && !edit_ruled(dir, &w.0))
                 && c.input.iter().all(|(_, dynamic)| !dynamic)
-                && (safe_git(c, dir, branch, &|t| leads_inside(dir, t, false)) || manifest_command(c, dir) || filter(c))
+                && (safe_git(c, dir, &p.cwd, branch, &|t| leads_inside(dir, t, false)) || manifest_command(c, dir) || filter(c))
         };
         if !dirs.iter().all(|d| ok(d)) {
             return false;
@@ -755,7 +755,7 @@ fn plain(c: &Simple) -> Option<&[String]> {
 /// A file a git option reads (`commit -F`, `merge -F`, `tag -F`, `grep -f`)
 /// must also lead inside the worktree (`leads_inside`), not only be spelled
 /// so, read from where `-C` moves git.
-fn safe_git(c: &Simple, cwd: &Path, branch: Option<&str>, leads_inside: &dyn Fn(&str) -> bool) -> bool {
+fn safe_git(c: &Simple, cwd: &Path, session: &Path, branch: Option<&str>, leads_inside: &dyn Fn(&str) -> bool) -> bool {
     let Some(words) = plain(c) else { return false };
     if words[0] != "git" || rules::uncoverable(words, cwd) {
         return false;
@@ -775,6 +775,17 @@ fn safe_git(c: &Simple, cwd: &Path, branch: Option<&str>, leads_inside: &dyn Fn(
     if words.iter().any(|w| w.starts_with("--recurse-submodules") || w.to_ascii_lowercase().contains("submodule.recurse")) {
         return false;
     }
+    // Read where git runs: in the directory `-C` moves it to.
+    let Some((moved, _)) = rules::git_globals(&words[1..]) else { return false };
+    let at = cwd.join(&moved);
+    let root = worktree_root(session);
+    // git runs in the repository whose `.git` is nearest going up from
+    // where it runs (a `cd`'s directory, `-C`'s): a submodule's or a nested
+    // clone's has its own remotes, config and hooks, and a push there is not
+    // the session's branch to its own `origin`. Only the worktree's own.
+    if worktree_root(&at) != root {
+        return false;
+    }
     if sub == "push" {
         return own_push(rest, branch);
     }
@@ -786,10 +797,6 @@ fn safe_git(c: &Simple, cwd: &Path, branch: Option<&str>, leads_inside: &dyn Fn(
         "grep" => Some(('f', "")),
         _ => None,
     };
-    // Read where git runs: in the directory `-C` moves it to.
-    let Some((moved, _)) = rules::git_globals(&words[1..]) else { return false };
-    let at = cwd.join(&moved);
-    let root = worktree_root(cwd);
     let files: Vec<&str> = reader.map(|(letter, long)| read_files(rest, list, letter, long).into_iter().map(|(_, f)| f).filter(|f| *f != "-").collect()).unwrap_or_default();
     if !files.iter().all(|f| moved.join(f).to_str().is_some_and(leads_inside)) {
         return false;

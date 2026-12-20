@@ -1096,6 +1096,52 @@ fn r_dir_5_pis_searches_ask_where_a_read_rule_exists() {
     }
 }
 
+/// Round F15: git runs in the repository whose `.git` is nearest going up
+/// from where it runs. In a nested clone or a submodule checkout that is
+/// another repository, with its own remotes, config and hooks: wherever a
+/// covered `cd` or `-C` puts git there, it is asked about. A plain
+/// subdirectory of the worktree is the worktree's own repository.
+#[test]
+fn r_dir_5_git_in_a_nested_repository_asks() {
+    let d = worktree("nested");
+    std::fs::create_dir_all(d.join("nested/.git")).unwrap();
+    std::fs::create_dir_all(d.join("nested/lib")).unwrap();
+    std::fs::create_dir_all(d.join("sub")).unwrap();
+    std::fs::write(d.join("sub/.git"), "gitdir: ../.git/modules/sub\n").unwrap();
+    let rows = [
+        ("git -C nested push origin <own>", '?'),
+        ("git -C nested status", '?'),
+        ("git -C nested commit -m x", '?'),
+        ("git -C nested reset --hard HEAD~1", '?'),
+        ("git -C nested fetch origin", '?'),
+        ("git -C nested checkout main", '?'),
+        ("git -C nested/lib status", '?'),
+        ("git -C nested -C lib status", '?'),
+        ("cd nested && git push origin <own>", '?'),
+        ("cd nested && git status", '?'),
+        ("cd nested/lib && git log --oneline -3", '?'),
+        ("git -C sub push origin <own>", '?'),
+        ("git -C sub status", '?'),
+        ("cd sub && git checkout main", '?'),
+        ("git --git-dir=nested/.git status", '?'),
+        ("git --work-tree=nested status", '?'),
+        // The worktree's own repository, from a plain subdirectory.
+        ("git -C pkg status", 'Y'),
+        ("git -C src status", 'Y'),
+        // A line that `cd`s is not covered for its git anyway (as before).
+        ("cd pkg && git status", '?'),
+        ("git status", 'Y'),
+        ("git push origin <own>", 'Y'),
+    ];
+    for profile in [Profile::Safe, Profile::Chat] {
+        let g = gate(start(loaded(&d), profile, Some(BRANCH)), PermissionMode::Default);
+        for (cmd, want) in rows {
+            let cmd = cmd.replace("<own>", BRANCH);
+            assert_eq!(bash(&g, &cmd), want, "{profile:?} {cmd:?}");
+        }
+    }
+}
+
 /// Round F15: pi opens a `file:` URL through node's `fileURLToPath`, which
 /// takes a host, decodes `%` escapes and reads `\\` as `/`: whatever the URL
 /// spells, it is asked about, under Safe and Chat, deny rules or none.
