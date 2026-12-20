@@ -1600,3 +1600,36 @@ fn r_dir_5_every_path_git_is_given_leads_inside_the_worktree() {
     let _ = std::fs::remove_dir_all(&clean);
     let _ = std::fs::remove_dir_all(&out);
 }
+
+/// Round F12: a link that leads to a directory inside the worktree is
+/// looked through: a second link there may lead out (`src/x -> ../other`,
+/// `other/y -> outside`), and git reads through both.
+#[test]
+fn r_dir_5_a_chain_of_links_is_followed_to_its_end() {
+    let d = worktree("git-chain");
+    let out = std::env::temp_dir().join(format!("gruntas-profile-git-chain-out-{}", std::process::id()));
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::write(out.join("id"), "CHAINSECRET\n").unwrap();
+    std::fs::create_dir_all(d.join("other")).unwrap();
+    for (link, to) in [(d.join("src/x"), PathBuf::from("../other")), (d.join("other/y"), out.clone())] {
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(&to, &link).unwrap();
+    }
+    let g = gate(start(loaded(&d), Profile::Safe, Some(BRANCH)), PermissionMode::Default);
+    for (cmd, want) in [
+        ("git grep -n . src", '?'),
+        ("git grep -n . -- src", '?'),
+        ("git grep -n . src/x", '?'),
+        ("git grep -n .", '?'),
+        ("git blame src/x/y/id", '?'),
+        ("git commit -m x src", '?'),
+        ("git commit -m x src/x/y/id", '?'),
+        ("git grep -n . other", '?'),
+        ("git status", 'Y'),
+        ("git diff -- src", 'Y'),
+    ] {
+        assert_eq!(bash(&g, cmd), want, "{cmd}");
+    }
+    let _ = std::fs::remove_dir_all(&d);
+    let _ = std::fs::remove_dir_all(&out);
+}

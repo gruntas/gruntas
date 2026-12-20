@@ -906,12 +906,19 @@ fn lands_inside(root: &Path, at: &Path, path: &str) -> bool {
 
 /// Whether any link under `dir` (its `.git` aside) leads out of the
 /// worktree (`root`, canonical) or into its fences, or cannot be followed;
-/// also when `dir` holds more than can be looked through.
+/// also when `dir` holds more than can be looked through. Each link is
+/// resolved to its final target, through every link after it; one that
+/// leads to a directory inside is looked through as well, since what is
+/// under it is under `dir` to git (`src/x -> ../other`, `other/y -> out`).
 fn links_out(root: &Path, dir: &Path) -> bool {
     const MOST: usize = 200_000;
     let mut todo = vec![dir.to_path_buf()];
+    let mut visited: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
     let mut seen = 0;
     while let Some(d) = todo.pop() {
+        if !visited.insert(d.canonicalize().unwrap_or_else(|_| d.clone())) {
+            continue;
+        }
         let Ok(entries) = std::fs::read_dir(&d) else { return true };
         for e in entries {
             let Ok(e) = e else { return true };
@@ -922,8 +929,12 @@ fn links_out(root: &Path, dir: &Path) -> bool {
             let Ok(kind) = e.file_type() else { return true };
             let path = e.path();
             if kind.is_symlink() {
-                if !path.canonicalize().is_ok_and(|c| within(root, &c)) {
+                let Ok(target) = path.canonicalize() else { return true };
+                if !within(root, &target) {
                     return true;
+                }
+                if target.is_dir() {
+                    todo.push(target);
                 }
             } else if kind.is_dir() && e.file_name() != ".git" {
                 todo.push(path);
