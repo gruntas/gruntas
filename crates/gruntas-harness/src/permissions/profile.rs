@@ -363,7 +363,8 @@ fn bash_allows(p: &Policy, units: &[Simple], branch: Option<&str>) -> bool {
     // head < l2`, `git pull && git commit -F msg`, a link a fetched commit
     // brings). Such a line, with any file it names to read or write, or a
     // `cd`, is not covered.
-    if units.iter().any(|c| is_git(c) && !inert_git(c)) && units.iter().any(|c| names_file(c, &p.cwd)) {
+    let changing: Vec<usize> = (0..units.len()).filter(|&k| is_git(&units[k]) && !inert_git(&units[k])).collect();
+    if changing.iter().any(|&k| units.iter().enumerate().any(|(j, c)| j != k && names_file(c, &p.cwd))) {
         return false;
     }
     for c in units {
@@ -426,6 +427,8 @@ fn names_file(c: &Simple, cwd: &Path) -> bool {
     }
     let Some((sub, rest)) = c.words.get(1..).and_then(rules::git_subcommand) else { return true };
     let reader = match sub {
+        // Its paths are the files it moves or removes.
+        "mv" | "rm" => return true,
         "commit" | "merge" | "tag" => ('F', "--file"),
         "grep" => ('f', ""),
         _ => return false,
@@ -796,9 +799,38 @@ fn safe_git(c: &Simple, cwd: &Path, branch: Option<&str>, leads_inside: &dyn Fn(
         "fetch" | "pull" => rest.iter().all(|a| !matches!(a.as_str(), "--all" | "--multiple" | "--set-upstream")) && positional.iter().chain(&after).next().is_none_or(|r| *r == "origin"),
         // Untracked and ignored files, read past what git tracks.
         "grep" => !rest.iter().any(|a| a == "--no-index"),
-        "rm" => !positional.iter().chain(&after).any(|p| Path::new(p).components().all(|c| c == std::path::Component::CurDir)),
+        // Each path through real directories only, inside the worktree:
+        // git moves or removes through a link (`git mv -f two l/existing`
+        // with `l` leading out, or into `.git`), and `-f` skips git's own
+        // check of one.
+        "rm" => !positional.iter().chain(&after).any(|p| Path::new(p).components().all(|c| c == std::path::Component::CurDir)) && positional.iter().chain(&after).all(|p| unlinked(&cwd.join(&moved), p)),
+        "mv" => !short('f') && !rest.iter().any(|a| a == "--force") && positional.iter().chain(&after).all(|p| unlinked(&cwd.join(&moved), p)),
         _ => true,
     }
+}
+
+/// Whether `path`, from `at`, leads through no symbolic link: each part of
+/// it that is there is a real directory (the last a real file or
+/// directory), and what is not there yet holds no link either. `path` is a
+/// fixed relative path (`inside` keeps out `..`, absolute paths and the
+/// fences); a line that could make a part of it first is held by
+/// `bash_allows` (git that changes the worktree beside a path it names).
+fn unlinked(at: &Path, path: &str) -> bool {
+    let parts: Vec<_> = Path::new(path).components().filter(|c| *c != std::path::Component::CurDir).collect();
+    let mut here = at.to_path_buf();
+    for (k, part) in parts.iter().enumerate() {
+        if !matches!(part, std::path::Component::Normal(_)) {
+            return false;
+        }
+        here.push(part);
+        match std::fs::symlink_metadata(&here) {
+            Ok(m) if m.file_type().is_symlink() => return false,
+            Ok(m) if k + 1 < parts.len() && !m.is_dir() => return false,
+            Ok(_) => {}
+            Err(_) => return true,
+        }
+    }
+    true
 }
 
 /// `rest`'s positional arguments before `--` and after it, when every

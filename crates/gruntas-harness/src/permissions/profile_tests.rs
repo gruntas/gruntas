@@ -1440,3 +1440,50 @@ fn r_dir_5_a_redirection_after_git_that_changes_the_worktree_asks() {
     }
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// Round F10: git mv and git rm run only through real directories inside
+/// the worktree: never through a link (`l` leading out, `g` into `.git`),
+/// and never forced, which skips git's own check of one.
+#[test]
+fn r_dir_5_git_mv_and_rm_never_go_through_a_link() {
+    let d = worktree("git-mv-link");
+    let out = std::env::temp_dir().join(format!("gruntas-profile-git-mv-out-{}", std::process::id()));
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::write(out.join("existing"), "x").unwrap();
+    for (name, to) in [("l", out.clone()), ("g", d.join(".git"))] {
+        let _ = std::fs::remove_file(d.join(name));
+        std::os::unix::fs::symlink(&to, d.join(name)).unwrap();
+    }
+    std::fs::write(d.join("two"), "x").unwrap();
+    std::fs::write(d.join("src/a.rs"), "x").unwrap();
+    let g = gate(start(loaded(&d), Profile::Safe, Some(BRANCH)), PermissionMode::Default);
+    let own = |s: &str| s.replace("<own>", BRANCH);
+    for (cmd, want) in [
+        ("git mv -f two l/existing", '?'),
+        ("git mv --force payload l/existing", '?'),
+        ("git mv -kf two l/existing", '?'),
+        ("git mv -f two g/config", '?'),
+        ("git mv -f two g/hooks/pre-commit", '?'),
+        ("git mv two l/planted", '?'),
+        ("git mv two g/config", '?'),
+        ("git mv l elsewhere", '?'),
+        ("git checkout evil && git mv -f two l/existing", '?'),
+        ("git checkout evil && git mv two three", '?'),
+        ("git mv -f two l/existing && git push origin <own>", '?'),
+        ("git mv -f two three", '?'),
+        ("git rm l/existing", '?'),
+        ("git rm g/config", '?'),
+        ("git rm -- l/existing", '?'),
+        // Through real directories, inside: as before.
+        ("git mv two three", 'Y'),
+        ("git mv src/a.rs src/b.rs", 'Y'),
+        ("git mv -k two src/two", 'Y'),
+        ("git rm two", 'Y'),
+        ("git rm --cached src/a.rs", 'Y'),
+        ("git mv two three && git commit -m x && git push origin <own>", 'Y'),
+    ] {
+        assert_eq!(bash(&g, &own(cmd)), want, "{cmd}");
+    }
+    let _ = std::fs::remove_dir_all(&d);
+    let _ = std::fs::remove_dir_all(&out);
+}
