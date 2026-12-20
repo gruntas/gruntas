@@ -206,7 +206,10 @@ impl Laptop {
                             answered += 1;
                         }
                     }
-                    std::thread::sleep(Duration::from_millis(100));
+                    // Under the stand-in registry's 120 check-ins a minute:
+                    // faster, it refuses them and the laptop waits out a
+                    // minute's retry before it hears the copy request.
+                    std::thread::sleep(Duration::from_millis(600));
                 }
                 answered
             })
