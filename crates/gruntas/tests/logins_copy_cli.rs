@@ -196,6 +196,7 @@ fn lc04_copy_from_prints_the_screens_lines_and_never_a_login() {
     assert_eq!(
         first_out,
         "Copied from arch: claude:herder, codex:work\n\
+         Kept (already signed in here): claude, codex\n\
          Not copied: claude:trip1 isn't shared yet; run gruntas providers share on arch\n\
          Not copied: codex:store keeps its login in the system credential store on arch\n"
     );
@@ -205,7 +206,7 @@ fn lc04_copy_from_prints_the_screens_lines_and_never_a_login() {
     let data: serde_json::Value = serde_json::from_str(&second_out).unwrap();
     let data = data.get("data").unwrap_or(&data);
     assert_eq!(data["copied"], serde_json::json!([{ "account": "claude:herder", "fix": null }]), "the Claude account refreshed; codex:work signed in now, left out");
-    assert_eq!(data["kept"], serde_json::json!([]));
+    assert_eq!(data["kept"], serde_json::json!(["claude", "codex", "codex:work"]), "signed in here: kept");
     assert_eq!(data["not_copied"].as_array().unwrap().len(), 2);
 
     // On disk: the logins where they rest, and nowhere else.

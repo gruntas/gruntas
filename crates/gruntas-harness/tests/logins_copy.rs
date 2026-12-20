@@ -358,9 +358,9 @@ fn lc04_copy_creates_fills_refreshes_and_skips() {
     println!("first copy: {done:#?}");
     assert_eq!(names(&done.copied), copied(&["claude:herder", "claude:primevise", "codex:work"]));
     // The vendor signed `claude`, `codex` and claude:signed in here: the
-    // holder was told to leave them out, and so they are not said to be kept
-    // (nothing says the holder has them).
-    assert!(done.kept.is_empty(), "{:?}", done.kept);
+    // holder was told to leave them out, and the summary names them kept
+    // (the Screens' "Kept (already signed in here)").
+    assert_eq!(done.kept, copied(&["claude", "claude:signed", "codex"]));
     let refused = |why: &str| NotCopied::NotInstalled(why.into());
     assert_eq!(
         done.not_copied,
@@ -405,18 +405,18 @@ fn lc04_copy_creates_fills_refreshes_and_skips() {
     println!("second copy: {again:#?}");
     assert_eq!(names(&again.copied), copied(&["claude:herder", "claude:primevise"]));
     // codex:work reads as signed in now, so it was left out of the request
-    // too: neither refreshed nor said to be kept.
-    assert!(again.kept.is_empty(), "{:?}", again.kept);
+    // too: not refreshed, and kept as signed in here.
+    assert_eq!(again.kept, copied(&["claude", "claude:signed", "codex", "codex:work"]));
     assert_eq!(t.kept()["claude:herder"], (CLAUDE_LOGIN_AGAIN.to_string(), Received));
     assert_eq!(w.holder.kept()["claude:herder"], (CLAUDE_LOGIN_AGAIN.to_string(), Made), "the holder's own is as it was");
 
     // A holder that sends what it was told to leave out: the accounts it
-    // sent that the vendor signed in here are kept, and named as kept.
+    // sent that the vendor signed in here are kept as they are.
     let everything = w.serve_as(1, as_is, true);
     let third = w.copy(None).unwrap();
     everything.join().unwrap();
     println!("third copy: {third:#?}");
-    assert_eq!(third.kept, copied(&["claude:signed", "codex:work"]));
+    assert_eq!(third.kept, copied(&["claude", "claude:signed", "codex", "codex:work"]));
     assert_eq!(std::fs::read(&signed_login).unwrap(), b"", "the vendor's own login is as it was");
     assert_eq!(std::fs::read_to_string(accounts.join("codex-work").join(LOGIN_FILE)).unwrap(), CODEX_LOGIN);
 }

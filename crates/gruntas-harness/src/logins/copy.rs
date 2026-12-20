@@ -89,6 +89,9 @@ pub fn copy(asked: &Copy<'_>) -> Result<Copied, CopyError> {
     let id = crate::sync::fleet::command_id();
     let a = asked.asker;
     let announced = crate::sync::god::Announced { api: &a.api, keys: &a.keys, chain: &a.chain, device: &a.device };
+    // The Screens' "Kept (already signed in here)": the accounts signed in
+    // here by the vendor's own CLI, which the holder is told to leave out.
+    let signed_in: Vec<String> = here.iter().filter(|(_, h)| matches!(h, Here::SignedIn)).map(|(n, _)| n.clone()).collect();
     let answer = crate::sync::god::ask_as(&announced, &asked.holder, asked.holder_name, &HostCommand::Logins { have }, &id, wait(p)).map_err(|(code, why)| match code.as_str() {
         "host_silent" => CopyError::Silent,
         "host_outdated" => CopyError::Outdated,
@@ -103,7 +106,7 @@ pub fn copy(asked: &Copy<'_>) -> Result<Copied, CopyError> {
     };
     let sealed = unhex(&sealed).ok_or(CopyError::BadAnswer)?;
     let opened = logins::open(&sealed, &id, asked.key, &asked.holder, &a.chain).map_err(|_| CopyError::BadAnswer)?;
-    let mut done = Copied::default();
+    let mut done = Copied { kept: signed_in, ..Copied::default() };
     let mut kinds = BTreeMap::new();
     for entry in opened.entries {
         match entry {
@@ -113,12 +116,9 @@ pub fn copy(asked: &Copy<'_>) -> Result<Copied, CopyError> {
                     None => Ok(Install::Create),
                     Some(Here::Fill { account: a, signed_out }) if a.kind == kind => Ok(Install::Fill { home: a.home.clone(), signed_out: *signed_out }),
                     Some(Here::Fill { .. }) => Err(format!("it is not a {} account here", kind.name())),
-                    // A holder that did not leave it out: kept all the same,
-                    // and named as kept, since the holder has it too.
-                    Some(Here::SignedIn) => {
-                        done.kept.push(account);
-                        continue;
-                    }
+                    // A holder that did not leave it out: kept all the same
+                    // (already named in kept).
+                    Some(Here::SignedIn) => continue,
                     // Left out of this request, sent all the same: as it is.
                     Some(Here::Received) => continue,
                     Some(Here::Untouched(why)) => Err(why.clone()),
