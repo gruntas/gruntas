@@ -4,8 +4,12 @@
 //! get (R-DIR-5).
 //!
 //! pi's own tools take a `path` it resolves as `resolve` does here: a
-//! leading `@` dropped, `~` the home, a `file://` URL its path, anything
-//! relative from the working directory. A search's glob that climbs out
+//! leading `@` dropped, `~` the home, anything relative from the working
+//! directory. A `file:` URL is `Other`, so asked about: pi hands it to
+//! node's `fileURLToPath`, which takes a host, decodes `%` escapes (`%2e%2e`
+//! is `..`), reads `\` as `/` and drops `?…` and `#…`, so it opens a file
+//! other than the one the URL spells, and no allow rule or grant covers
+//! it (`judge`). A search's glob that climbs out
 //! (`..`) or is absolute is judged by where it reaches too. Any other tool
 //! (an extension's, an MCP server's) is `Other`: asked about unless a rule
 //! says otherwise.
@@ -35,6 +39,18 @@ pub fn judge(gate: &Gate, ask: &CallAsk) -> Verdict {
         return if out["permissionDecision"] == "ask" { Verdict::Ask { reason, remember: Vec::new() } } else { Verdict::Deny(reason) };
     }
     let call = call_of(&ask.tool, &ask.input, &p.cwd, p.home.as_deref());
+    // A built-in tool's call gruntas cannot place (a `file:` URL, an input
+    // of a shape it doesn't know) is `Other`: no path rule, deny or fence
+    // can meet it, but a bare `Read`, `Edit` or `Write` allow rule or grant
+    // would. So no allow covers it, and nothing is offered to remember: a
+    // deny stands, anything else is asked, every time.
+    if matches!(call.access, Access::Other) && matches!(ask.tool.as_str(), "bash" | "read" | "write" | "edit" | "grep" | "find" | "ls") {
+        return match gate.verdict(&call) {
+            Verdict::Deny(reason) => Verdict::Deny(reason),
+            Verdict::Ask { reason, .. } => Verdict::Ask { reason, remember: Vec::new() },
+            Verdict::Allow(_) => Verdict::Ask { reason: format!("pi's {} was given a path gruntas cannot place (a file: URL opens a file other than the one it spells); give the plain path instead", ask.tool), remember: Vec::new() },
+        };
+    }
     // pi's searches read a whole directory, and nothing but this gate holds
     // them to a Read rule (Claude Code applies its own inside its Grep):
     // where any Read deny or ask rule exists, they are asked about, after
@@ -57,6 +73,7 @@ pub fn call_of(tool: &str, input: &Value, cwd: &Path, home: Option<&Path>) -> Ca
     let path = field("path").map(|p| resolve(p, cwd, home));
     let access = match tool {
         "bash" | "read" | "write" | "edit" | "grep" | "find" | "ls" if !input.is_object() || ["path", "command", "pattern", "glob"].iter().any(|k| odd(k)) => Access::Other,
+        "read" | "write" | "edit" | "grep" | "find" | "ls" if ["path", "pattern", "glob"].iter().any(|k| field(k).is_some_and(url)) => Access::Other,
         "bash" => field("command").map_or(Access::Other, |c| Access::Bash(c.to_string())),
         "read" => path.map_or(Access::Other, |p| Access::Read(vec![p])),
         "write" | "edit" => path.map_or(Access::Other, |p| Access::Edit(vec![p])),
@@ -80,16 +97,29 @@ pub fn call_of(tool: &str, input: &Value, cwd: &Path, home: Option<&Path>) -> Ca
     Call { tool: tool.into(), access, subject: None }
 }
 
-/// A path as pi's tools resolve it.
-fn resolve(p: &str, cwd: &Path, home: Option<&Path>) -> PathBuf {
+/// `p` with pi's own normalisation: its odd spaces made plain, a leading
+/// `@` dropped.
+fn normalised(p: &str) -> String {
     let p: String = p.chars().map(|c| if matches!(c, '\u{00A0}' | '\u{2000}'..='\u{200A}' | '\u{202F}' | '\u{205F}' | '\u{3000}') { ' ' } else { c }).collect();
-    let p = p.strip_prefix('@').unwrap_or(&p);
+    p.strip_prefix('@').map(str::to_string).unwrap_or(p)
+}
+
+/// Whether pi reads `p` as a `file:` URL (in any case, with any spaces
+/// before it): where it leads is node's to say, not the text's.
+fn url(p: &str) -> bool {
+    normalised(p).trim_start().get(..5).is_some_and(|s| s.eq_ignore_ascii_case("file:"))
+}
+
+/// A path as pi's tools resolve it. (A `file:` URL never gets here.)
+fn resolve(p: &str, cwd: &Path, home: Option<&Path>) -> PathBuf {
+    let p = normalised(p);
+    let p = p.as_str();
     let p = match (p, home) {
         ("~", Some(h)) => h.to_path_buf(),
         (p, Some(h)) if p.starts_with("~/") => h.join(&p[2..]),
         // pi expands `~` to a home gruntas doesn't know: somewhere outside.
         (p, None) if p == "~" || p.starts_with("~/") => PathBuf::from("/"),
-        (p, _) => PathBuf::from(p.strip_prefix("file://").unwrap_or(p)),
+        (p, _) => PathBuf::from(p),
     };
     let joined = if p.is_absolute() { p } else { cwd.join(p) };
     // Lexically, as node's `path.resolve` does.

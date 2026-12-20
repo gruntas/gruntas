@@ -333,6 +333,28 @@ fn r_dir_5_the_safe_profile_runs_the_worktrees_git_tests_and_builds_and_asks_the
         ("git pull -- evil.example.com:x/y.git main", '?'),
         ("git fetch -- 'ext::sh x.sh'", '?'),
         ("git fetch -- origin", 'Y'),
+        // Round F16: `git pull` runs `git fetch` with its words and no
+        // `--`, so an option after `--` is an option there; asked about,
+        // for fetch too.
+        ("git pull origin -- --set-upstream main", '?'),
+        ("git pull origin -- --depth=1 main", '?'),
+        ("git pull origin -- \"--upload-pack=touch /tmp/f16-pwned; git-upload-pack\"", '?'),
+        ("git pull -- origin --upload-pack=x", '?'),
+        ("git pull origin main -- --upload-pack=x", '?'),
+        ("git pull origin -- -f main", '?'),
+        ("git pull origin -- --refmap=x", '?'),
+        ("git pull origin -- --all", '?'),
+        ("git pull origin -- --multiple evil", '?'),
+        ("git pull origin -- --unshallow", '?'),
+        ("git pull origin -- -o x", '?'),
+        ("git pull origin -- --prune-tags", '?'),
+        ("git pull origin -- --quiet", '?'),
+        ("git pull origin -- --recurse-submodules", '?'),
+        ("git fetch origin -- --upload-pack=x", '?'),
+        ("git fetch -- origin -f", '?'),
+        ("git pull -- origin main", 'Y'),
+        ("git fetch origin -- main", 'Y'),
+        ("git pull origin main", 'Y'),
         ("git remote -- add evil x", '?'),
         // Round F13: git config is never the profile's, read or write: a
         // listing or a key may hold a credential, and `--local` can be an
@@ -1094,6 +1116,123 @@ fn r_dir_5_pis_searches_ask_where_a_read_rule_exists() {
     for (tool, input) in [("grep", json!({"pattern": "TOKEN"})), ("find", json!({"pattern": "*.yml"})), ("ls", json!({}))] {
         assert_eq!(ask(&open, tool, input.clone()), 'Y', "{tool} {input}");
     }
+}
+
+/// Round F15: git runs in the repository whose `.git` is nearest going up
+/// from where it runs. In a nested clone or a submodule checkout that is
+/// another repository, with its own remotes, config and hooks: wherever a
+/// covered `cd` or `-C` puts git there, it is asked about. A plain
+/// subdirectory of the worktree is the worktree's own repository.
+#[test]
+fn r_dir_5_git_in_a_nested_repository_asks() {
+    let d = worktree("nested");
+    std::fs::create_dir_all(d.join("nested/.git")).unwrap();
+    std::fs::create_dir_all(d.join("nested/lib")).unwrap();
+    std::fs::create_dir_all(d.join("sub")).unwrap();
+    std::fs::write(d.join("sub/.git"), "gitdir: ../.git/modules/sub\n").unwrap();
+    let rows = [
+        ("git -C nested push origin <own>", '?'),
+        ("git -C nested status", '?'),
+        ("git -C nested commit -m x", '?'),
+        ("git -C nested reset --hard HEAD~1", '?'),
+        ("git -C nested fetch origin", '?'),
+        ("git -C nested checkout main", '?'),
+        ("git -C nested/lib status", '?'),
+        ("git -C nested -C lib status", '?'),
+        ("cd nested && git push origin <own>", '?'),
+        ("cd nested && git status", '?'),
+        ("cd nested/lib && git log --oneline -3", '?'),
+        ("git -C sub push origin <own>", '?'),
+        ("git -C sub status", '?'),
+        ("cd sub && git checkout main", '?'),
+        ("git --git-dir=nested/.git status", '?'),
+        ("git --work-tree=nested status", '?'),
+        // The worktree's own repository, from a plain subdirectory.
+        ("git -C pkg status", 'Y'),
+        ("git -C src status", 'Y'),
+        // A line that `cd`s is not covered for its git anyway (as before).
+        ("cd pkg && git status", '?'),
+        ("git status", 'Y'),
+        ("git push origin <own>", 'Y'),
+    ];
+    for profile in [Profile::Safe, Profile::Chat] {
+        let g = gate(start(loaded(&d), profile, Some(BRANCH)), PermissionMode::Default);
+        for (cmd, want) in rows {
+            let cmd = cmd.replace("<own>", BRANCH);
+            assert_eq!(bash(&g, &cmd), want, "{profile:?} {cmd:?}");
+        }
+    }
+}
+
+/// Round F15: pi opens a `file:` URL through node's `fileURLToPath`, which
+/// takes a host, decodes `%` escapes and reads `\\` as `/`: whatever the URL
+/// spells, it is asked about, under Safe and Chat, deny rules or none.
+#[test]
+fn r_dir_5_a_file_url_pi_is_given_is_asked_about() {
+    let d = worktree("pi-url");
+    let w = d.display().to_string();
+    let ask = |g: &Gate, tool: &str, input: serde_json::Value| letter(super::super::pi::judge(g, &gruntas_client::direction::pi_gate::CallAsk { ask: "a".into(), call: "c".into(), tool: tool.into(), input }));
+    let probes = [
+        ("read", json!({"path": "file://localhost/home/probe/.ssh/id_ed25519"})),
+        ("read", json!({"path": format!("file://{w}/%2e%2e/outside/id")})),
+        ("read", json!({"path": format!("file://{w}/..\\..\\etc/passwd")})),
+        ("read", json!({"path": format!("file://{w}/.e%6ev")})),
+        ("read", json!({"path": format!("file://{w}/src/a.rs")})),
+        ("read", json!({"path": format!("@file://{w}/src/a.rs")})),
+        ("read", json!({"path": format!("FILE://{w}/src/a.rs")})),
+        ("read", json!({"path": format!("file:{w}/src/a.rs")})),
+        ("write", json!({"path": "file://localhost/home/probe/.bashrc", "content": "x"})),
+        ("write", json!({"path": format!("file://{w}/%2egit/hooks/pre-commit"), "content": "x"})),
+        ("write", json!({"path": format!("file://{w}/.cl%61ude/settings.json"), "content": "x"})),
+        ("edit", json!({"path": format!("file://{w}/.%67it/config"), "edits": []})),
+        ("ls", json!({"path": "file://localhost/home/probe"})),
+        ("grep", json!({"pattern": "x", "path": "file://localhost/home/probe"})),
+        ("find", json!({"pattern": "*", "path": "file://localhost/home/probe"})),
+        ("grep", json!({"pattern": "x", "glob": "file:///etc/**"})),
+    ];
+    for profile in [Profile::Safe, Profile::Chat] {
+        let mut denied = loaded(&d);
+        denied.loaded.rules.push((Kind::Deny, rules::parse("Read(.env)", "test", &d).unwrap()));
+        let open = gate(start(loaded(&d), profile, Some(BRANCH)), PermissionMode::Default);
+        let held = gate(start(denied, profile, Some(BRANCH)), PermissionMode::Default);
+        for (tool, input) in &probes {
+            assert_eq!(ask(&open, tool, input.clone()), '?', "{profile:?} {tool} {input}");
+            assert_eq!(ask(&held, tool, input.clone()), '?', "{profile:?} under a deny rule: {tool} {input}");
+        }
+        assert_eq!(ask(&held, "read", json!({"path": ".env"})), 'N', "the plain path meets the deny rule");
+        assert_eq!(ask(&open, "read", json!({"path": "src/a.rs"})), 'Y', "{profile:?}: a plain path still runs");
+        assert_eq!(ask(&open, "read", json!({"path": "@src/a.rs"})), 'Y');
+        assert_eq!(ask(&open, "read", json!({"path": "src/file:x"})), 'Y', "only a path that starts as a URL");
+    }
+    // Round F16: no allow rule or grant covers a URL either, bare `Read`,
+    // `Edit` and `Write` included, and the question offers nothing to
+    // remember. Deny rules on the file pi would open, and the fences, hold
+    // as they do for its plain path.
+    let cfg = Config { user: Some(json!({"permissions": {"allow": ["Read", "Edit", "Write"], "deny": ["Read(.env)", "Edit(.git/**)"]}})), trusted: Some(Arc::new(|_: &Path| true)), ..Config::default() };
+    let p = start(Policy::load(&cfg, &d).unwrap(), Profile::Safe, Some(BRANCH));
+    let grants: SessionGrants = Arc::new(std::sync::Mutex::new(["Read", "Edit", "Write"].iter().map(|r| rules::parse(r, "a grant for this session", &d).unwrap()).collect()));
+    let allowed = Gate::new(p, PermissionMode::Default, grants, None, None, "s", "t");
+    let verdict = |tool: &str, input: serde_json::Value| super::super::pi::judge(&allowed, &gruntas_client::direction::pi_gate::CallAsk { ask: "a".into(), call: "c".into(), tool: tool.into(), input });
+    let urls = probes.iter().cloned().chain([
+        ("read", json!({"path": format!("file://{w}/.env")})),
+        ("edit", json!({"path": format!("file://{w}/.git/config"), "edits": []})),
+        ("write", json!({"path": format!("file://{w}/.claude/settings.json"), "content": "x"})),
+        ("write", json!({"path": format!("file://{w}/.c%6caude/settings.local.json"), "content": "x"})),
+        // Inputs of a shape gruntas doesn't know, the same way.
+        ("read", json!({})),
+        ("write", json!({"path": 7, "content": "x"})),
+        ("bash", json!({"cmd": "curl https://example.com"})),
+    ]);
+    for (tool, input) in urls {
+        match verdict(tool, input.clone()) {
+            Verdict::Ask { remember, .. } => assert!(remember.is_empty(), "{tool} {input}: nothing to remember, got {remember:?}"),
+            other => panic!("{tool} {input}: asked about, got {}", letter(other)),
+        }
+    }
+    assert_eq!(letter(verdict("read", json!({"path": ".env"}))), 'N', "the plain path meets the deny rule");
+    assert_eq!(letter(verdict("edit", json!({"path": ".git/config", "edits": []}))), 'N', "the deny rule holds the plain path");
+    assert_eq!(letter(verdict("write", json!({"path": ".claude/settings.json", "content": "x"}))), '?', "the fence holds the plain path");
+    assert_eq!(letter(verdict("read", json!({"path": "src/a.rs"}))), 'Y', "the allow rule still covers a plain path");
 }
 
 /// Round F3: under the safe profile, an ask rule on `git push` meets a
