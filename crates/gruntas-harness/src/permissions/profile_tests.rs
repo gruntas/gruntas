@@ -434,6 +434,28 @@ fn r_dir_5_the_safe_profile_runs_the_worktrees_git_tests_and_builds_and_asks_the
     let ruled = gate(start(ruled, Profile::Safe, Some(BRANCH)), PermissionMode::Default);
     assert_eq!(bash(&ruled, "git status > notes.txt"), '?');
     assert_eq!(bash(&ruled, "git status > other.txt"), 'Y');
+    // Whole-unit A: any path the line names that a Read or Edit deny or
+    // ask rule holds keeps the profile from covering it.
+    let mut held = loaded(&d);
+    for (k, r) in [(Kind::Deny, "Read(./.env)"), (Kind::Deny, "Edit(config/prod.yml)"), (Kind::Ask, "Read(secrets/**)")] {
+        held.loaded.rules.push((k, rules::parse(r, "test", &d).unwrap()));
+    }
+    let held = gate(start(held, Profile::Safe, Some(BRANCH)), PermissionMode::Default);
+    for cmd in [
+        "git add -f .env && git diff --cached -- .env",
+        "git commit --allow-empty -F .env",
+        "git commit --allow-empty -F.env",
+        "git commit --allow-empty --file=.env",
+        "npm test < .env",
+        "git checkout HEAD -- config/prod.yml",
+        "git rm config/prod.yml",
+        "git add secrets/key",
+    ] {
+        assert_eq!(bash(&held, cmd), '?', "{cmd:?}");
+    }
+    for cmd in ["git status", "npm test", "git add src/a.rs"] {
+        assert_eq!(bash(&held, cmd), 'Y', "{cmd:?}");
+    }
     // A redirected write is judged by where it leads: a link in the
     // worktree (one a checkout made) leading out of it is asked.
     #[cfg(unix)]

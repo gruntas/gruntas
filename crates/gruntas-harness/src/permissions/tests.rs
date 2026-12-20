@@ -882,3 +882,19 @@ fn r_perm_1_a_fifo_claude_settings_does_not_hang_the_trust_probe() {
     let _ = std::fs::remove_dir_all(&d);
     assert!(e.contains("over 4 MiB"), "{e}");
 }
+
+/// Whole-unit A: an allow rule does not cover a line naming a path a Read
+/// or Edit deny or ask rule holds, nor one with a `cd` where such a rule
+/// exists.
+#[test]
+fn r_perm_1_an_allow_rule_does_not_cover_a_path_a_read_or_edit_rule_holds() {
+    let d = repo("allow-held");
+    let p = policy(&d, &[(Kind::Allow, "Bash(git:*)"), (Kind::Allow, "Bash(npm test)"), (Kind::Allow, "Bash(cd:*)"), (Kind::Deny, "Read(./.env)"), (Kind::Ask, "Edit(config/prod.yml)")]);
+    for cmd in ["git add -f .env", "git commit --allow-empty -F .env", "npm test < .env", "git rm config/prod.yml", "cd src && npm test"] {
+        assert_eq!(letter(&gate(&p, PermissionMode::Default).verdict(&bash(cmd))), '?', "{cmd:?}");
+    }
+    for cmd in ["git status", "npm test", "git add src/a.rs"] {
+        assert_eq!(letter(&gate(&p, PermissionMode::Default).verdict(&bash(cmd))), 'Y', "{cmd:?}");
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}

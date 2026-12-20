@@ -267,10 +267,13 @@ pub(super) fn allows(p: &Policy, call: &Call, outside: bool) -> bool {
 fn bash_allows(p: &Policy, units: &[Simple], branch: Option<&str>) -> bool {
     let leads_inside = |dir: &Path, t: &str, edit: bool| p.scope(super::Opens::default()).reach(&dir.join(t), edit) == super::scope::Reach::Inside;
     let fixed = |(t, dynamic): &(String, bool), dir: &Path, edit: bool| !dynamic && (t == "/dev/null" || (path_inside(t) && leads_inside(dir, t, edit)));
-    let edit_ruled = |dir: &Path, t: &str| {
-        let call = Call { tool: "Write".into(), access: Access::Edit(vec![dir.join(t)]), subject: None };
-        p.loaded.rules.iter().any(|(k, r)| matches!(k, Kind::Deny | Kind::Ask) && rules::matches(r, &call, &p.places(), false))
-    };
+    let edit_ruled = |dir: &Path, t: &str| path_ruled(p, "Write", dir, t);
+    // Any path the line names — a word, an option's glued value, a file it
+    // reads or writes through a redirection — that a Read or Edit deny or
+    // ask rule holds: the profile does not cover the line, whatever the
+    // program does with it (`git add -f .env`, `git commit -F .env`,
+    // `npm test < .env`, `git checkout HEAD -- denied.yml`).
+    let names_ruled = |c: &Simple, dir: &Path| named_paths(c).iter().any(|t| path_ruled(p, "Read", dir, t) || path_ruled(p, "Write", dir, t));
     let mut dirs = vec![p.cwd.clone()];
     for c in units {
         if let Some(to) = cd_into(c) {
@@ -282,7 +285,8 @@ fn bash_allows(p: &Policy, units: &[Simple], branch: Option<&str>) -> bool {
             continue;
         }
         let ok = |dir: &Path| {
-            c.reads.iter().all(|r| fixed(r, dir, false))
+            !names_ruled(c, dir)
+                && c.reads.iter().all(|r| fixed(r, dir, false))
                 && c.writes_to.iter().all(|w| fixed(w, dir, true) && !edit_ruled(dir, &w.0))
                 && c.input.iter().all(|(_, dynamic)| !dynamic)
                 && (safe_git(c, dir, branch, &|t| leads_inside(dir, t, false)) || manifest_command(c, dir) || filter(c))
@@ -292,6 +296,45 @@ fn bash_allows(p: &Policy, units: &[Simple], branch: Option<&str>) -> bool {
         }
     }
     true
+}
+
+/// Whether a Read (`tool` "Read") or Edit ("Write") deny or ask rule holds
+/// the path `t`, from `dir`.
+fn path_ruled(p: &Policy, tool: &str, dir: &Path, t: &str) -> bool {
+    let access = if tool == "Read" { Access::Read(vec![dir.join(t)]) } else { Access::Edit(vec![dir.join(t)]) };
+    let call = Call { tool: tool.into(), access, subject: None };
+    p.loaded.rules.iter().any(|(k, r)| matches!(k, Kind::Deny | Kind::Ask) && rules::matches(r, &call, &p.places(), false))
+}
+
+/// Whether a Read or Edit deny or ask rule holds a path line `cmd` names,
+/// so no allow rule covers it either. A line with a `cd`, where such rules
+/// exist, is held too: its paths are not followed to where they lead.
+pub(super) fn names_held(p: &Policy, cmd: &str) -> bool {
+    let Some(units) = rules::writing_units(cmd, &p.cwd) else { return false };
+    let any_rule = p.loaded.rules.iter().any(|(k, r)| matches!(k, Kind::Deny | Kind::Ask) && matches!(r.tool.as_str(), "Read" | "Write" | "Edit" | "MultiEdit" | "NotebookEdit" | "NotebookRead" | "Grep" | "Glob" | "LS"));
+    if any_rule && units.iter().any(|c| c.words.first().is_some_and(|w| matches!(rules::basename(w), "cd" | "pushd" | "popd"))) {
+        return true;
+    }
+    units.iter().any(|c| named_paths(c).iter().any(|t| path_ruled(p, "Read", &p.cwd, t) || path_ruled(p, "Write", &p.cwd, t)))
+}
+
+/// Every path `c` may name: each word after the program, the value glued
+/// to an option (`--file=x`, `-Fx`), and the files it reads and writes
+/// through redirections.
+fn named_paths(c: &Simple) -> Vec<String> {
+    let mut out = Vec::new();
+    for w in c.words.iter().skip(1) {
+        out.push(w.clone());
+        if let Some((_, v)) = w.split_once('=') {
+            out.push(v.to_string());
+        }
+        if w.len() > 2 && w.starts_with('-') && !w.starts_with("--") {
+            out.push(w[2..].to_string());
+        }
+    }
+    out.extend(c.reads.iter().chain(&c.writes_to).map(|(t, _)| t.clone()));
+    out.retain(|t| !t.is_empty());
+    out
 }
 
 /// The directory `c` moves into, when it is `cd` with one fixed argument
