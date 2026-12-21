@@ -72,6 +72,10 @@ pub fn spawn(argv: &[String]) -> Option<Process> {
     let (program, args) = argv.split_first()?;
     let mut cmd = Command::new(program);
     cmd.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    // Not tied to the spawning thread: the idle inhibitor is taken by
+    // whichever thread holds first, which may end while others still hold
+    // it. Each inhibitor ends with the daemon through its own
+    // `tail --pid=<daemon>` (`caffeinate -w` on macOS) instead.
     guard(&mut cmd, false);
     cmd.spawn().ok().map(Process)
 }

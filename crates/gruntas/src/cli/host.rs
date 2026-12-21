@@ -378,6 +378,9 @@ fn take_up(ctx: &Ctx) -> Option<gruntas_harness::sync::announce::TakeUp> {
         }
         // Its error as JSON whatever the config says: the daemon reads the fix.
         let args: &[&str] = if from_log { &["sync", "take", session, "--from-log", "--format", "json"] } else { &["sync", "take", session, "--format", "json"] };
+        // Detached, and so not ended with the daemon: the take is the
+        // person's session now, which a daemon's restart or crash must not
+        // cut short.
         let child = daemon::spawn_detached_in(&exe, args, cwd, &log)?;
         Ok((child, log))
     }))

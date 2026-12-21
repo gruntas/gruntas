@@ -304,7 +304,8 @@ fn launch(exe: &Path, dir: &Path, started: &str, start: &Start, home: &Path, env
 /// `argv` started in a session of its own, its output appended to `log`,
 /// without a service manager's `INVOCATION_ID` inherited from whoever ran
 /// the daemon: a detached daemon it starts would take itself for a service
-/// (`mode_here`).
+/// (`mode_here`). It outlives the daemon by design: it watches the trial
+/// across the daemon's restart onto the new release.
 fn spawn(argv: &[String], log: &Path) -> Result<std::process::Child, String> {
     let (program, args) = argv.split_first().ok_or("nothing to run")?;
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
