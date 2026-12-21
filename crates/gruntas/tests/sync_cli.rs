@@ -2169,12 +2169,14 @@ fn fl25_gruntas_run_runs_a_command_on_the_machine_with_room_and_brings_back_its_
 /// Slice 10 (R-ALLOC-9): A stops announcing mid-task, its daemon gone; B's
 /// collect fails within OFFLINE_AFTER, the grace a lost machine has to come
 /// back (FL11) and a margin, naming A and where the work is. Pinned to A, it
-/// is never run again elsewhere.
+/// is never run again elsewhere. Both are `LOST_SECS` here instead of a
+/// minute and two (`GRUNTAS_TEST_LOST_SECS`), above a host's refresh.
 #[test]
 fn alloc_10_a_target_that_drops_mid_task_fails_naming_it() {
+    const LOST_SECS: u64 = 20;
     let w = World::new("dropped");
     let (a, b, serve) = allocating(&w);
-    let mut mcp = Mcp::start(&b);
+    let mut mcp = Mcp::start_in(&b, &[("GRUNTAS_TEST_LOST_SECS", &LOST_SECS.to_string())]);
     let (said, err, started) = mcp.call("gruntas_delegate", serde_json::json!({"task": TEN_MINUTE_TASK, "host": "a"}));
     assert!(!err, "{said}");
     let id = started["task_id"].as_str().unwrap().to_string();
@@ -2194,7 +2196,7 @@ fn alloc_10_a_target_that_drops_mid_task_fails_naming_it() {
     let dropped = Instant::now();
     let (said, err, _) = mcp.call("gruntas_collect", serde_json::json!({"task_id": id}));
     assert!(err && said.contains("a went offline mid-task; its work is in a worktree there."), "{said}");
-    assert!(dropped.elapsed() < Duration::from_secs(240), "within the offline limit, the grace and a margin: {:?}", dropped.elapsed());
+    assert!(dropped.elapsed() < Duration::from_secs(2 * LOST_SECS + 40), "within the offline limit, the grace and a margin: {:?}", dropped.elapsed());
 }
 
 /// A machine with no sync for `gruntas server`'s own commands: its command

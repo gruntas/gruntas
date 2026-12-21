@@ -68,6 +68,13 @@ use std::time::Duration;
 /// (`triggers::COLLECT_EVERY`, `BATCH`), this is only how finely they fall.
 pub const TICK: Duration = Duration::from_secs(10);
 
+/// `TICK`, or a quarter of a test's shorter collection (`triggers::Pace`),
+/// so its times fall as finely as D2's do.
+fn tick() -> Duration {
+    let every = super::triggers::Pace::from_env().collect_every.unsigned_abs();
+    TICK.min(every / 4).max(Duration::from_secs(1))
+}
+
 /// How soon after its run started a follow-up may come due, and how late.
 pub const FOLLOW_UP_SOONEST: jiff::SignedDuration = jiff::SignedDuration::from_mins(5);
 pub const FOLLOW_UP_LATEST: jiff::SignedDuration = jiff::SignedDuration::from_hours(30 * 24);
@@ -1044,7 +1051,7 @@ fn serve(c: &super::auto::Config, stop: &std::sync::Arc<std::sync::atomic::Atomi
         // A tick first: the publisher's first refresh decides whether this
         // host announces itself at all (a removed device ends it, and this
         // with it, before anything is asked).
-        let until = std::time::Instant::now() + TICK;
+        let until = std::time::Instant::now() + tick();
         while !stop.load(Ordering::SeqCst) && std::time::Instant::now() < until {
             std::thread::sleep(Duration::from_millis(250));
         }

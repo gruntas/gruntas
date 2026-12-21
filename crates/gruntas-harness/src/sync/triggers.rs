@@ -63,6 +63,36 @@ pub const BATCH: SignedDuration = SignedDuration::from_secs(60);
 /// How long after the collection before it a batch starts at the latest,
 /// however much keeps joining: a collection's wait and a batch's.
 pub const BATCH_MOST: SignedDuration = SignedDuration::from_mins(3);
+/// The schedule's times: D2's, or shorter ones a debug build's test chose.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pace {
+    pub collect_every: SignedDuration,
+    pub batch: SignedDuration,
+    pub batch_most: SignedDuration,
+}
+
+impl Default for Pace {
+    fn default() -> Pace {
+        Pace { collect_every: COLLECT_EVERY, batch: BATCH, batch_most: BATCH_MOST }
+    }
+}
+
+impl Pace {
+    /// D2's times, unless a debug build's test set `GRUNTAS_TEST_COLLECT_SECS`:
+    /// every machine asked that often, a batch quiet for half of it and
+    /// started by one and a half of it at the latest, D2's proportions. It
+    /// shortens the schedule, never lengthens it, and a release build reads
+    /// nothing.
+    pub fn from_env() -> Pace {
+        Pace::tested(std::env::var("GRUNTAS_TEST_COLLECT_SECS").ok().as_deref())
+    }
+
+    fn tested(secs: Option<&str>) -> Pace {
+        let secs = secs.and_then(|s| s.parse::<i64>().ok()).filter(|s| cfg!(debug_assertions) && *s > 0 && *s < COLLECT_EVERY.as_secs());
+        secs.map_or_else(Pace::default, |s| Pace { collect_every: SignedDuration::from_secs(s), batch: SignedDuration::from_millis(s * 500), batch_most: SignedDuration::from_millis(s * 1500) })
+    }
+}
+
 /// The most answers one machine gives one collection: a guard against a
 /// host whose answers never end.
 const PAGES: usize = 64;
@@ -188,13 +218,14 @@ pub struct Triggers {
     /// starts a run: what the daemon counts for the status line and
     /// watches decisions close by. Not kept across a restart.
     seen: Vec<Collected>,
+    pace: Pace,
 }
 
 impl Triggers {
     /// The schedule kept in `dir`, telling the time in `tz` (the system's).
     pub fn load(dir: &Path, tz: TimeZone) -> Triggers {
         let state = std::fs::read(dir.join(FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        Triggers { dir: dir.to_path_buf(), tz, state, presence: false, seen: Vec::new() }
+        Triggers { dir: dir.to_path_buf(), tz, state, presence: false, seen: Vec::new(), pace: Pace::from_env() }
     }
 
     /// A machine came or went: every machine is asked at the next tick.
@@ -220,12 +251,12 @@ impl Triggers {
     /// notebook that did not read is no tick. Written when something moved.
     pub fn tick(&mut self, now: Timestamp, brief: &str, follow_ups: &[FollowUp], machines: &dyn Machines, starter: &mut dyn Starter) {
         let closing = self.closing(now);
-        let due = self.presence || closing || time(&self.state.collected_at).is_none_or(|c| now >= c + COLLECT_EVERY || now < c);
+        let due = self.presence || closing || time(&self.state.collected_at).is_none_or(|c| now >= c + self.pace.collect_every || now < c);
         let mut moved = due;
         if due {
             self.presence = false;
             let joined = self.collect(now, machines);
-            let most = time(&self.state.batch_at).is_none_or(|b| now >= b + BATCH_MOST || now < b);
+            let most = time(&self.state.batch_at).is_none_or(|b| now >= b + self.pace.batch_most || now < b);
             if closing && (!joined || most) {
                 self.state.batch_at = None;
                 self.state.joined_at = None;
@@ -262,7 +293,7 @@ impl Triggers {
     /// `BATCH_MOST`, or opened in what is now the future.
     fn closing(&self, now: Timestamp) -> bool {
         let (Some(opened), Some(joined)) = (time(&self.state.batch_at), time(&self.state.joined_at)) else { return false };
-        now >= joined + BATCH || now >= opened + BATCH_MOST || now < opened
+        now >= joined + self.pace.batch || now >= opened + self.pace.batch_most || now < opened
     }
 
     /// Every machine asked since its last answer handled: whether a change
@@ -396,4 +427,18 @@ fn read(machines: &dyn Machines, machine: &str, since: &str) -> Option<(String, 
         }
     }
     answered.then_some((since, changes, ended))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tests_pace_shortens_d2s_and_keeps_its_proportions() {
+        assert_eq!(Pace::tested(None), Pace { collect_every: COLLECT_EVERY, batch: BATCH, batch_most: BATCH_MOST });
+        assert_eq!(Pace::tested(Some("8")), Pace { collect_every: SignedDuration::from_secs(8), batch: SignedDuration::from_secs(4), batch_most: SignedDuration::from_secs(12) });
+        for longer in ["120", "600", "0", "-3", "soon"] {
+            assert_eq!(Pace::tested(Some(longer)), Pace::default(), "{longer}");
+        }
+    }
 }

@@ -49,10 +49,14 @@ const PROJECT: &str = "github.com/acme/app";
 const KEY: &str = "integration/the-assistant";
 const KIND: &str = "merge-order";
 const WAIT: Duration = Duration::from_secs(60);
+/// D2's collection, in seconds, for both daemons (`GRUNTAS_TEST_COLLECT_SECS`):
+/// a change is collected within 8 s and batched for 4, the desk looking
+/// every 2 s, instead of 2 minutes, 1 and 10 s.
+const COLLECT_SECS: &str = "8";
 /// How long a run on the desk may take to have done its work: a change is
-/// collected within 2 minutes and batched for 1 (D2), every machine asked
-/// again as the batch closes, the desk looks every 10 s, then the run.
-const RUN_WAIT: Duration = Duration::from_secs(300);
+/// collected and batched (`COLLECT_SECS`), every machine asked again as
+/// the batch closes, then the run; ten times what that takes.
+const RUN_WAIT: Duration = Duration::from_secs(120);
 
 /// A machine: its home, its runtime directory (short, for the socket) and
 /// its `gruntas host serve` once started.
@@ -158,6 +162,9 @@ impl World {
             ("GRUNTAS_NO_UPDATE_CHECK".into(), "1".into()),
             ("GRUNTAS_HOST_IDLE".into(), "0".into()),
             ("GRUNTAS_TEST_POWER".into(), "ac".into()),
+            // D2's schedule at 8 s instead of 2 minutes, its proportions
+            // kept (`triggers::Pace`): what is waited on is the same.
+            ("GRUNTAS_TEST_COLLECT_SECS".into(), COLLECT_SECS.into()),
             ("GRUNTAS_API_URL".into(), self.api.clone()),
             ("GRUNTAS_TOKEN".into(), device_list::key(TOKEN, NAMES[i])),
             ("GRUNTAS_RELAY_URL".into(), "ws://127.0.0.1:9".into()),
