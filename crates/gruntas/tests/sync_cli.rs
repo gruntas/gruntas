@@ -1172,6 +1172,99 @@ fn serving(w: &World) -> (Machine, Machine, Running) {
     (a, b, serve)
 }
 
+/// Every process below `pid`, by walking /proc: its children, theirs, and
+/// so on, each with its command line.
+#[cfg(target_os = "linux")]
+fn descendants(pid: u32) -> Vec<(u32, String)> {
+    let ppid = |p: u32| std::fs::read_to_string(format!("/proc/{p}/stat")).ok()?.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse::<u32>().ok();
+    let all: Vec<(u32, u32)> = std::fs::read_dir("/proc").unwrap().flatten().filter_map(|e| e.file_name().to_str()?.parse().ok()).filter_map(|p| Some((p, ppid(p)?))).collect();
+    let mut below = vec![pid];
+    let mut i = 0;
+    while i < below.len() {
+        let parent = below[i];
+        below.extend(all.iter().filter(|(_, pp)| *pp == parent).map(|(p, _)| *p));
+        i += 1;
+    }
+    below.into_iter().skip(1).map(|p| (p, std::fs::read(format!("/proc/{p}/cmdline")).map(|c| String::from_utf8_lossy(&c).replace('\0', " ").trim().to_string()).unwrap_or_default())).collect()
+}
+
+/// Whether `pid` runs: gone, or a zombie its new parent has yet to reap,
+/// is not running.
+#[cfg(target_os = "linux")]
+fn alive(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).ok().and_then(|s| s.rsplit_once(')').map(|(_, r)| !r.trim_start().starts_with('Z'))).unwrap_or(false)
+}
+
+/// A daemon killed outright (SIGKILL: no clean stop) leaves none of its
+/// children running: the sleep watcher's `gdbus monitor` and the sleep
+/// inhibitor (`systemd-inhibit … tail --pid=<daemon>`) end with it. One
+/// interrupted test run once left hundreds of `gdbus monitor`s behind,
+/// re-parented to init. Stand-ins for `gdbus` and `systemd-inhibit` first
+/// on A's PATH record themselves, so neither a system bus nor logind is
+/// needed.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_daemon_killed_outright_leaves_none_of_its_children_running() {
+    let w = World::new("killed");
+    let mut a = w.machine("a");
+    a.env.retain(|(k, _)| k != "GRUNTAS_HOST_IDLE");
+    a.env.push(("GRUNTAS_HOST_IDLE".into(), "0".into()));
+    let (bin, seen) = (a.home.join("bin"), a.home.join("seen"));
+    std::fs::create_dir_all(&seen).unwrap();
+    let stand_in = |name: &str, body: &str| {
+        use std::os::unix::fs::PermissionsExt;
+        let path = bin.join(name);
+        std::fs::write(&path, format!("#!/bin/bash\necho $$ > {}/{name}.$$\n{body}\n", seen.display())).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    // The bus prints nothing and never ends; the inhibitor runs what it
+    // holds the inhibitor for (`tail --pid=<daemon>`) until it ends.
+    stand_in("gdbus", "exec -a gruntas-stand-in-gdbus sleep 300");
+    stand_in("systemd-inhibit", "while [[ $1 == --* ]]; do shift; done\n\"$@\"");
+    let mut serve = Running::spawn(a.command(&["host", "serve"]));
+    let daemon = serve.child.id();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let started = |name: &str| std::fs::read_dir(&seen).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with(&format!("{name}.")));
+    while !(started("gdbus") && started("systemd-inhibit")) {
+        assert!(Instant::now() < deadline, "the daemon never started its sleep watcher: {:?}\n{}", serve.child.try_wait(), std::fs::read_to_string(a.home.join(".gruntas/host.log")).unwrap_or_default());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // The inhibitor's `tail` too, below its stand-in.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let children = loop {
+        let children = descendants(daemon);
+        if children.iter().any(|(_, c)| c.starts_with("tail --pid=")) || Instant::now() > deadline {
+            break children;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    // Whatever fails below, nothing this daemon started is left running.
+    struct Reap(Vec<u32>);
+    impl Drop for Reap {
+        fn drop(&mut self) {
+            for p in self.0.iter().filter(|p| alive(**p)) {
+                // SAFETY: a signal to a process this test's daemon started.
+                unsafe { libc::kill(*p as libc::pid_t, libc::SIGKILL) };
+            }
+        }
+    }
+    let _reap = Reap(children.iter().map(|(p, _)| *p).collect());
+    let has = |part: &str| children.iter().any(|(_, c)| c.contains(part));
+    assert!(has("gruntas-stand-in-gdbus") && has("systemd-inhibit") && has(&format!("tail --pid={daemon}")), "the daemon's children: {children:?}");
+
+    // Killed outright, and reaped: a zombie daemon is a pid `tail --pid`
+    // still sees.
+    serve.child.kill().unwrap();
+    serve.child.wait().unwrap();
+    // `tail --pid` looks once a second.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while children.iter().any(|(p, _)| alive(*p)) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let left: Vec<_> = children.iter().filter(|(p, _)| alive(*p)).cloned().collect();
+    assert!(left.is_empty(), "still running after the daemon was killed: {left:?}");
+}
+
 /// A's row in B's `gruntas machines --json`, once it passes `want`.
 fn a_as_b_sees_it(b: &Machine, a: &Machine, want: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
     let deadline = Instant::now() + Duration::from_secs(20);
