@@ -1593,6 +1593,24 @@ impl Default for Timing {
     }
 }
 
+impl Timing {
+    /// The defaults, unless a debug build's test set `GRUNTAS_TEST_LOST_SECS`:
+    /// a machine is offline that many seconds past its last announcement,
+    /// and lost that many after, instead of `OFFLINE_AFTER` and
+    /// `LOST_GRACE`. It shortens them, never lengthens them, and a release
+    /// build reads nothing. Keep it above a few of a host's refreshes
+    /// (`announce::EVERY`), or a machine that is there reads as gone.
+    pub fn from_env() -> Timing {
+        Timing::tested(std::env::var("GRUNTAS_TEST_LOST_SECS").ok().as_deref())
+    }
+
+    fn tested(secs: Option<&str>) -> Timing {
+        let d = Timing::default();
+        let Some(secs) = secs.and_then(|s| s.parse::<u64>().ok()).filter(|s| cfg!(debug_assertions) && *s > 0).map(Duration::from_secs) else { return d };
+        Timing { offline_after: secs.min(d.offline_after), grace: secs.min(d.grace), ..d }
+    }
+}
+
 /// A child run in a local worktree (`Here::Worktree`): what it said and
 /// spent, and the worktree its changes are in, which the `Placer` lands.
 #[derive(Debug)]
@@ -1852,7 +1870,7 @@ impl Placer {
     /// pools and model resolution (`fleet::Registry::new`); `signing` is
     /// this device's key, which a job's session record is signed with.
     pub fn new(announcer: Announcer, signing: gruntas_client::e2e::SigningKey) -> Arc<Placer> {
-        Placer::with(Box::new(super::fleet::Registry::new(announcer).with_signing(signing)), Timing::default())
+        Placer::with(Box::new(super::fleet::Registry::new(announcer).with_signing(signing)), Timing::from_env())
     }
 
     pub fn with(fleet: Box<dyn Fleet>, timing: Timing) -> Arc<Placer> {
@@ -4398,6 +4416,10 @@ mod tests {
         assert!(!why.contains("c is cooling"), "one loss is no cooldown: {why}");
         p.cancel(&h);
         assert_eq!((LOST_GRACE, COOLDOWN, Timing::default().grace, Timing::default().cooldown), (Duration::from_secs(120), Duration::from_secs(600), Duration::from_secs(120), Duration::from_secs(600)));
+        let tested = Timing::tested(Some("20"));
+        assert_eq!((tested.offline_after, tested.grace, tested.poll), (Duration::from_secs(20), Duration::from_secs(20), Timing::default().poll), "a test's seam shortens the loss, and only it");
+        assert_eq!(Timing::tested(Some("600")).grace, LOST_GRACE, "never lengthens it");
+        assert_eq!((Timing::tested(Some("0")).offline_after, Timing::tested(Some("x")).offline_after, Timing::tested(None).offline_after), (OFFLINE_AFTER, OFFLINE_AFTER, OFFLINE_AFTER));
     }
 
     /// `name` announcing `features`.

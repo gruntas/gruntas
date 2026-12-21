@@ -34,13 +34,12 @@ filter = "binary(relay_conformance)"
 priority = 100
 
 # The assistant across two machines (AS17) waits on its designated daemon's
-# runs as the person would: a change is collected every 2 minutes and
-# batched for 1, twice, about 9 minutes in all. Started first, beside the
+# runs as the person would, on D2's schedule shortened to 8 s
+# (GRUNTAS_TEST_COLLECT_SECS): about 40 seconds. Started first, beside the
 # rest; `quick` leaves it out.
 [[profile.default.overrides]]
 filter = "binary(assistant_two_machines)"
 priority = 90
-slow-timeout = { period = "60s", terminate-after = 15 }
 
 # The chat end to end (TC08) runs two daemons for about 45 seconds: started early.
 [[profile.default.overrides]]

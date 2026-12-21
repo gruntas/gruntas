@@ -912,7 +912,7 @@ fn made(f: &super::flags::Flags, local: bool) -> Option<Arc<gruntas_harness::syn
     if local {
         fleet = fleet.with_local(super::delegate::run_local()).with_resolver(super::delegate::resolver(registry, f.clone()));
     }
-    Some(Placer::with(Box::new(fleet), Timing::default()))
+    Some(Placer::with(Box::new(fleet), Timing::from_env()))
 }
 
 /// Interrupts the turn `session` is running, as a viewer does.

@@ -444,12 +444,16 @@ mod tests {
         let s = shop.clone();
         let p = policy(&home, held.clone(), move |project| (project == "shop").then(|| s.clone()));
         let ask = |project: &str| PolicyAsk { turn: Turn::Start, project: project.into(), entrance: Entrance::Chat, started_by: StartedBy::Chat, harness: Harness::Claude, session: None, origin: None, from_here: true };
+        // A machine with no sandbox (a CI runner's macOS, where
+        // sandbox-exec can't nest) says so first, opted in or not: opting
+        // in can't fix it (`policy`'s order).
+        let fix = if sandboxed() { failure::OPT_IN_COMMAND.to_string() } else { policy::no_sandbox().fix.command };
         let PolicyAnswer::Refuse(r) = p.may(&ask("shop")) else { panic!("not opted in") };
-        assert_eq!(r.fix.command, failure::OPT_IN_COMMAND);
+        assert_eq!(r.fix.command, fix);
         ChatOptIns::new(&home).opt_in(&shop, at()).unwrap();
         let want = if sandboxed() { PolicyAnswer::Allow(Profile::Chat) } else { PolicyAnswer::Refuse(policy::no_sandbox()) };
         assert_eq!(p.may(&ask("shop")), want);
-        assert!(matches!(p.may(&ask("cloud")), PolicyAnswer::Refuse(r) if r.fix.command == failure::OPT_IN_COMMAND), "no clone here, no opt-in");
+        assert!(matches!(p.may(&ask("cloud")), PolicyAnswer::Refuse(r) if r.fix.command == fix), "no clone here, no opt-in");
         let _ = std::fs::remove_dir_all(&b);
     }
 }

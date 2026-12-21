@@ -2617,55 +2617,73 @@ fn b10_way_a_answers_json_in_its_schema() {
 }
 
 /// R-ONB-27: way A broken at each step, then run again, completes; a break
-/// before B is listed takes back what was pushed.
+/// before B is listed takes back what was pushed. A test a step, so the
+/// four run side by side.
 #[test]
-fn way_a_rerun_idempotent() {
-    for drop in ["hello", "confirm_code", "signed_in", "joined"] {
-        let (_r, api) = registry(Default::default());
-        let b = Sandbox::new(&format!("way-a-rerun-{drop}"));
-        listed_first(&b, &api);
-        let mut broken = way_a(&b, &api, &["machines", "add", "studio"]);
-        broken.env("GRUNTAS_TEST_ENROL_DROP", drop);
-        let out = broken.output().unwrap();
-        assert!(!out.status.success(), "{drop}: {}", said(&out));
-        if drop == "hello" {
-            assert!(
-                said(&out).contains("studio could not be added, and gruntas was removed from it"),
-                "{drop}: {}",
-                said(&out)
-            );
-            assert!(
-                !b.home2.join(".local/bin/gruntas").exists(),
-                "{drop}: the push was taken back"
-            );
-        } else {
-            assert!(
-                said(&out).contains("studio is on your machines, but its setup did not finish") && said(&out).contains("\"fix_command\": \"gruntas machines add studio\""),
-                "{drop}: {}",
-                said(&out)
-            );
-        }
-        let again = add_over_ssh(&b, &api, "studio").output().unwrap();
+fn way_a_rerun_idempotent_after_hello() {
+    way_a_rerun_idempotent("hello");
+}
+
+#[test]
+fn way_a_rerun_idempotent_after_confirm_code() {
+    way_a_rerun_idempotent("confirm_code");
+}
+
+#[test]
+fn way_a_rerun_idempotent_after_signed_in() {
+    way_a_rerun_idempotent("signed_in");
+}
+
+#[test]
+fn way_a_rerun_idempotent_after_joined() {
+    way_a_rerun_idempotent("joined");
+}
+
+fn way_a_rerun_idempotent(drop: &str) {
+    let (_r, api) = registry(Default::default());
+    let b = Sandbox::new(&format!("way-a-rerun-{drop}"));
+    listed_first(&b, &api);
+    let mut broken = way_a(&b, &api, &["machines", "add", "studio"]);
+    broken.env("GRUNTAS_TEST_ENROL_DROP", drop);
+    let out = broken.output().unwrap();
+    assert!(!out.status.success(), "{drop}: {}", said(&out));
+    if drop == "hello" {
         assert!(
-            again.status.success(),
-            "{drop}, run again: {}",
-            said(&again)
-        );
-        studio_ready(&b, &api);
-        // And once more, with nothing left to do.
-        let third = add_over_ssh(&b, &api, "studio").output().unwrap();
-        assert!(
-            third.status.success(),
-            "{drop}, a third time: {}",
-            said(&third)
+            said(&out).contains("studio could not be added, and gruntas was removed from it"),
+            "{drop}: {}",
+            said(&out)
         );
         assert!(
-            said(&third).contains("is on your machines already"),
-            "{}",
-            said(&third)
+            !b.home2.join(".local/bin/gruntas").exists(),
+            "{drop}: the push was taken back"
         );
-        studio_ready(&b, &api);
+    } else {
+        assert!(
+            said(&out).contains("studio is on your machines, but its setup did not finish") && said(&out).contains("\"fix_command\": \"gruntas machines add studio\""),
+            "{drop}: {}",
+            said(&out)
+        );
     }
+    let again = add_over_ssh(&b, &api, "studio").output().unwrap();
+    assert!(
+        again.status.success(),
+        "{drop}, run again: {}",
+        said(&again)
+    );
+    studio_ready(&b, &api);
+    // And once more, with nothing left to do.
+    let third = add_over_ssh(&b, &api, "studio").output().unwrap();
+    assert!(
+        third.status.success(),
+        "{drop}, a third time: {}",
+        said(&third)
+    );
+    assert!(
+        said(&third).contains("is on your machines already"),
+        "{}",
+        said(&third)
+    );
+    studio_ready(&b, &api);
 }
 
 /// R-ONB-24: a native Windows host is refused before anything is installed.
