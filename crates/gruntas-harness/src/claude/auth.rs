@@ -27,13 +27,14 @@ impl Status {
             (false, _, _) => "not signed in".into(),
             (true, "claude.ai", "") => "signed in with a Claude subscription".into(),
             (true, "claude.ai", s) => format!("signed in with a Claude {s} subscription"),
+            (true, "oauth_token", _) => "signed in with a shared token".into(),
             (true, m, _) if !m.is_empty() => format!("signed in ({m})"),
             _ => "signed in".into(),
         }
     }
 }
 
-fn command(b: &Backend, args: &[&str]) -> Command {
+pub(crate) fn command(b: &Backend, args: &[&str]) -> Command {
     let mut c = Command::new(b.path.as_deref().unwrap_or(std::path::Path::new(&b.binary)));
     c.args(args);
     let (remove, set) = crate::claude::environment(b);

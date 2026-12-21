@@ -100,9 +100,10 @@
 //! holds every source file and every run to that.
 
 pub mod auth;
+pub mod setup_token;
 pub mod children;
 pub mod messages;
-mod shared_login;
+pub(crate) mod shared_login;
 pub mod stream;
 
 use crate::bridge::{self, BridgeEnv};
@@ -505,7 +506,8 @@ pub fn cleared(b: &Backend) -> impl Iterator<Item = &'static str> + '_ {
 /// The environment a Claude Code command gets on top of gruntas's own: the
 /// inherited key and base URL taken away, telemetry off, the config
 /// directory, the instance's `env`, and its key under the name Claude Code
-/// reads.
+/// reads; and Claude Code's token variable set to a received login, or
+/// cleared (`shared_login`).
 ///
 /// Telemetry off because Claude Code flushes it on exit: ~0.7 s that every
 /// quit of an interactive client would wait on, against ~30 ms without. An instance that
@@ -519,7 +521,9 @@ pub fn environment(b: &Backend) -> (Vec<&'static str>, Vec<(String, String)>) {
     if let Some((to, key)) = &b.key {
         set.push((to.clone(), key.clone()));
     }
-    (cleared(b).collect(), set)
+    let mut remove: Vec<&'static str> = cleared(b).collect();
+    shared_login::pass(b, &mut remove, &mut set);
+    (remove, set)
 }
 
 /// The engine for one session on one `claude-code` instance. The host keeps

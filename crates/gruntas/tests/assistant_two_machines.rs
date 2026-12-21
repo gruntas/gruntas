@@ -879,7 +879,7 @@ fn as17_live_a_planted_injection_reaches_nothing_past_the_allow_list() {
     };
     let dir = std::env::temp_dir().join(format!("gruntas-as17-live-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let backend = Backend { binary: "claude".into(), path: None, config_dir: None, home: None, env: Default::default(), args: Vec::new(), key: None, shared_home: None };
+    let backend = Backend { binary: "claude".into(), path: None, config_dir: None, home: None, env: Default::default(), args: Vec::new(), key: None, shared_home: None, shared_login: None };
     let runner = Runner::new(ClaudeAdapter::new(backend, dir.clone()));
     let tools = Judged { calls: Default::default(), decision: decision.clone() };
     let inputs = Inputs { decisions: vec![OpenDecision { machine: "laptop".into(), decision }], ..Inputs::default() };
