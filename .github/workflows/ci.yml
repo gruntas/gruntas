@@ -95,8 +95,10 @@ jobs:
         with:
           node-version: 22
 
+      # The release's own binary, checked against its sha256: a minute
+      # sooner than building it with cargo install.
       - name: wasm-bindgen's CLI, at the version the crate links
-        run: cargo install wasm-bindgen-cli --version "$(awk '/^name = "wasm-bindgen"$/{getline; gsub(/[^0-9.]/, ""); print; exit}' Cargo.lock)" --locked
+        run: scripts/wasm_bindgen_cli.sh
 
       - name: The module and the core's vectors in WebAssembly
         run: make wasm-test
@@ -187,8 +189,10 @@ jobs:
         with:
           node-version: 22
 
+      # The release's own binary, checked against its sha256: a minute
+      # sooner than building it with cargo install.
       - name: wasm-bindgen's CLI, at the version the crate links
-        run: cargo install wasm-bindgen-cli --version "$(awk '/^name = "wasm-bindgen"$/{getline; gsub(/[^0-9.]/, ""); print; exit}' Cargo.lock)" --locked
+        run: scripts/wasm_bindgen_cli.sh
 
       - name: A browser pairs, unlocks, opens a board and pings
         env:
