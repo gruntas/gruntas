@@ -1733,7 +1733,7 @@ mod tests {
         assert_eq!((tools[0]["type"].as_str(), tools[0]["name"].as_str(), tools[0]["tools"][0]["name"].as_str()), (Some("namespace"), Some("gruntas"), Some("session_info")));
         // The environment: the native openai instance's key never reaches a
         // ChatGPT account, unless the instance names it.
-        let mut b = Backend { binary: "codex".into(), path: None, config_dir: Some("/data/codex-team".into()), home: None, env: Default::default(), args: vec![], key: None, shared_home: None };
+        let mut b = Backend { binary: "codex".into(), path: None, config_dir: Some("/data/codex-team".into()), home: None, env: Default::default(), args: vec![], key: None, shared_home: None, shared_login: None };
         assert_eq!(cleared(&b).collect::<Vec<_>>(), NOT_INHERITED);
         b.key = Some(("OPENAI_API_KEY".into(), "sk-router".into()));
         b.env.insert("OPENAI_BASE_URL".into(), "https://router.example/v1".into());

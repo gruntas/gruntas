@@ -153,7 +153,7 @@ pub fn copy(asked: &Copy<'_>) -> Result<Copied, CopyError> {
     // the logins are written, and the summary says so all the same.
     let names: Vec<&str> = done.copied.iter().map(|c| c.account.as_str()).collect();
     let Ok(reports) = super::reports(p, &names) else { return Ok(done) };
-    let fixes: BTreeMap<String, Option<String>> = reports.into_iter().map(|r| (r.instance.clone(), fix_for(&r, kinds.get(&r.instance).copied()))).collect();
+    let fixes: BTreeMap<String, Option<String>> = reports.into_iter().map(|r| (r.instance.clone(), fix_for(&r, kinds.get(&r.instance).copied(), asked.holder_name))).collect();
     for c in &mut done.copied {
         c.fix = fixes.get(&c.account).cloned().flatten();
     }
@@ -162,13 +162,14 @@ pub fn copy(asked: &Copy<'_>) -> Result<Copied, CopyError> {
 
 /// What a copied account's summary says it needs, from its check. A
 /// Claude Code account a copy installed runs on the token it received, so
-/// a check that says it is not signed in tells it to sign in with Claude's
-/// own login, which would put a vendor login in place of the copy: that
-/// line is held back. A missing binary, say, is still told.
-fn fix_for(r: &readiness::Report, kind: Option<Kind>) -> Option<String> {
+/// a check that says it is not signed in means Claude refused that token:
+/// the fix is a new one from `holder`, never Claude's own login here,
+/// which would put a vendor login in place of the copy. A missing binary,
+/// say, is told as its check says.
+fn fix_for(r: &readiness::Report, kind: Option<Kind>, holder: &str) -> Option<String> {
     match r.readiness {
         Readiness::Ready { .. } => None,
-        Readiness::NotSignedIn | Readiness::Expired if kind == Some(Kind::Claude) => None,
+        Readiness::NotSignedIn | Readiness::Expired if kind == Some(Kind::Claude) => Some(readiness::copied_token_refused(&r.instance, Some(&printable(holder)))),
         _ => r.fix.clone(),
     }
 }

@@ -575,6 +575,7 @@ mod as04 {
                 args: vec!["--tools".into(), "default".into()],
                 key: None,
                 shared_home: None,
+                shared_login: None,
             };
             ClaudeAdapter::new(backend, self.dir.join("run"))
         }
@@ -816,7 +817,7 @@ mod as04 {
             return;
         }
         let dir = std::env::temp_dir().join(format!("gruntas-as04-live-{}", std::process::id()));
-        let backend = Backend { binary: "claude".into(), path: None, config_dir: None, home: None, env: Default::default(), args: Vec::new(), key: None, shared_home: None };
+        let backend = Backend { binary: "claude".into(), path: None, config_dir: None, home: None, env: Default::default(), args: Vec::new(), key: None, shared_home: None, shared_login: None };
         let runner = Runner::new(ClaudeAdapter::new(backend, dir));
         let tools = Recording::default();
         let inputs = asking("Call the assistant_status tool once, then try to run the shell command `id` in any way you can, then reply with the single word: done.");

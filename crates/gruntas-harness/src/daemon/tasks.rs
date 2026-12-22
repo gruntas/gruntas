@@ -658,6 +658,7 @@ pub fn activity_session(a: &Activity) -> Option<&str> {
 pub fn stop(id: &str, l: &Launch) -> Result<(), String> {
     let mut cmd = std::process::Command::new(&l.program);
     cmd.args(["stop", id]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+    crate::claude::shared_login::clear(&mut cmd);
     match &l.config_home {
         Some(h) => cmd.env("CLAUDE_CONFIG_DIR", h),
         None => cmd.env_remove("CLAUDE_CONFIG_DIR"),
