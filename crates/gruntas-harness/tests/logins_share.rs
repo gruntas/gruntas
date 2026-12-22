@@ -29,8 +29,12 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// The token the fake `claude` prints.
-const TOKEN: &str = "placeholder-shared-login-0001";
+/// The token the fake `claude` prints: as long as one Claude Code prints.
+const TOKEN: &str = "placeholder-shared-login-0001-abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+/// Where the fake wraps it.
+const WRAP: usize = 46;
+/// What share puts the terminal back with after each sign-in.
+const RESET: &str = "\x1b[0m\x1b[?2004l\x1b[?1004l\x1b[<u\x1b[>4;0m\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?25h";
 /// Claude Code's own token variable.
 const VARIABLE: &str = "CLAUDE_CODE_OAUTH_TOKEN";
 
@@ -39,19 +43,26 @@ const VARIABLE: &str = "CLAUDE_CODE_OAUTH_TOKEN";
 static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// A fake `claude`. `setup-token` behaves as its config directory's
-/// `share` file says: nothing there, and it prints a sign-in URL, then the
-/// token under its heading, wrapped over two lines as Claude Code wraps it
-/// on a narrow terminal, then the words after it; `fail` exits 3,
-/// `interrupt` is stopped by a Ctrl-C, `no-token` prints the heading and
-/// nothing under it. It writes where it ran to `setup-token-cwd`.
-/// `auth status` reports signed in when the token variable is set, or when
+/// `share` file says: nothing there, and it prints a sign-in URL with
+/// bracketed paste turned on, then the token under its heading, wrapped
+/// over two lines as Claude Code wraps it on a narrow terminal, then the
+/// words after it and bracketed paste turned off; `apart` prints the
+/// heading and the token in reads of their own, `together` the URL, the
+/// heading and the token in one write; `fail` exits 3, `interrupt` is
+/// stopped by a Ctrl-C, `stubborn` ignores Ctrl-C and hang-ups and never
+/// ends, `no-token` prints the heading and nothing under it, `short` a
+/// token too short to be one whole, `reworded` the token under a heading
+/// gruntas does not know. It writes where it ran to `setup-token-cwd`, and
+/// its environment to `env-setup`.
+/// `auth status` reports not signed in when the config directory holds a
+/// `refuse` file, signed in when the token variable is set, or when
 /// the config directory holds the recorded fake's `fake-login` (Claude
 /// Code's own login, never a credential). Anything else is a session,
 /// handed to the recorded fake, signed in when the variable is set. Each run on an account's
 /// own config directory writes its environment there first (`env-auth`,
 /// `env-run`).
 fn fake_claude(root: &Path) -> String {
-    let (head, tail) = TOKEN.split_at(17);
+    let (head, tail) = TOKEN.split_at(WRAP);
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude/fake-claude");
     format!(
         r#"#!/bin/sh
@@ -59,18 +70,31 @@ dir="${{CLAUDE_CONFIG_DIR:-}}"
 case "$dir" in '{root}'/*) ;; *) dir= ;; esac
 if [ "$1" = setup-token ]; then
   [ -n "$dir" ] && pwd > "$dir/setup-token-cwd"
+  [ -n "$dir" ] && env > "$dir/env-setup"
   how=$( [ -n "$dir" ] && cat "$dir/share" 2>/dev/null )
-  printf '\033[?25lBrowser didn'"'"'t open? Use the url below to sign in (c to copy)\r\n\033]8;;https://example.invalid/sign-in\007https://example.invalid/sign-in\033]8;;\007\r\n\r\n'
+  url='\033[?25l\033[?2004hBrowser didn'"'"'t open? Use the url below to sign in (c to copy)\r\n\033]8;;https://example.invalid/sign-in\007https://example.invalid/sign-in\033]8;;\007\r\n\r\n'
+  heading='\033[32mYour OAuth token (valid for 1 year):\033[39m\r\n\r\n'
+  token='\033[33m{head}\033[39m\r\n\033[33m{tail}\033[39m\r\n\r\nStore this token securely. You won'"'"'t be able to see it again.\r\n\033[?2004l\033[?25h'
+  case "$how" in
+    together) printf "$url$heading$token"; exit 0 ;;
+    apart) printf "$url$heading"; sleep 0.3; printf "$token"; exit 0 ;;
+  esac
+  printf "$url"
   case "$how" in
     fail) printf 'OAuth error: the sign-in failed\r\n'; exit 3 ;;
     interrupt) kill -INT $$; sleep 5; exit 0 ;;
+    stubborn) trap '' INT HUP; sleep 30; exit 0 ;;
     no-token) printf '\033[1mYour OAuth token (valid for 1 year):\033[22m\r\n\r\nStore this token securely.\r\n'; exit 0 ;;
+    short) printf "$heading"'placeholder-short-0002\r\n\r\nStore this token securely.\r\n'; exit 0 ;;
+    reworded) printf 'Your token:\r\n\r\n{TOKEN}\r\n'; exit 0 ;;
   esac
-  printf '\033[32mYour OAuth token (valid for 1 year):\033[39m\r\n\r\n\033[33m{head}\033[39m\r\n\033[33m{tail}\033[39m\r\n\r\nStore this token securely. You won'"'"'t be able to see it again.\r\n\033[?25h'
+  printf "$heading"
+  printf "$token"
   exit 0
 fi
 if [ "$1 $2" = "auth status" ]; then
   [ -n "$dir" ] && env > "$dir/env-auth"
+  if [ -n "$dir" ] && [ -f "$dir/refuse" ]; then echo '{{"loggedIn":false,"authMethod":"none"}}'; exit 1; fi
   if [ -n "${{{VARIABLE}:-}}" ]; then echo '{{"loggedIn":true,"authMethod":"oauth_token"}}'; exit 0; fi
   if [ -n "$dir" ] && [ -f "$dir/fake-login" ]; then echo '{{"loggedIn":true,"authMethod":"claude.ai"}}'; exit 0; fi
   echo '{{"loggedIn":false,"authMethod":"none"}}'; exit 1
@@ -189,8 +213,34 @@ fn stderr_of<T>(f: impl FnOnce() -> T) -> (T, String) {
 
 /// Each piece of the token as the fake prints it, and the whole.
 fn token_pieces() -> [&'static str; 3] {
-    let (head, tail) = TOKEN.split_at(17);
+    let (head, tail) = TOKEN.split_at(WRAP);
     [TOKEN, head, tail]
+}
+
+/// `f` run with the process's stdin a pipe that `keys` are written to a
+/// second after it starts: what the person types.
+fn typing<T>(keys: &'static [u8], f: impl FnOnce() -> T) -> T {
+    let mut fds = [-1; 2];
+    // SAFETY: pipe fills two descriptors; stdin is duplicated, replaced and
+    // restored around `f`.
+    unsafe { assert_eq!(libc::pipe(fds.as_mut_ptr()), 0) };
+    let saved = unsafe { libc::dup(0) };
+    unsafe { libc::dup2(fds[0], 0) };
+    let w = fds[1];
+    let typist = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        // SAFETY: the pipe's write end, open until `f` is done.
+        unsafe { libc::write(w, keys.as_ptr().cast(), keys.len()) };
+    });
+    let got = f();
+    typist.join().unwrap();
+    unsafe {
+        libc::dup2(saved, 0);
+        libc::close(saved);
+        libc::close(fds[0]);
+        libc::close(fds[1]);
+    }
+    got
 }
 
 /// R-LOGIN-1: off a terminal, share fails at once, having changed nothing.
@@ -218,7 +268,7 @@ fn lc03_share_makes_and_keeps_a_token_for_each_claude_account() {
     w.keep("claude:c", "placeholder-old-login-0000", LoginOrigin::Made);
     let (got, steps, shown) = w.share(&[]);
     // The default account `claude` too: it runs the fake on PATH.
-    assert_eq!(got, Ok(Shared { shareable: vec!["claude".into(), "claude:a".into(), "claude:b".into()], not_shared: vec![] }), "{shown}");
+    assert_eq!(got, Ok(Shared { shareable: vec!["claude".into(), "claude:a".into(), "claude:b".into()], ..Shared::default() }), "{shown}");
     assert_eq!(steps, ["signing in claude", "shareable claude", "signing in claude:a", "shareable claude:a", "signing in claude:b", "shareable claude:b"]);
     for a in ["claude", "claude:a", "claude:b"] {
         assert_eq!(w.kept(a), Some((TOKEN.to_string(), LoginOrigin::Made)), "{a}");
@@ -227,13 +277,31 @@ fn lc03_share_makes_and_keeps_a_token_for_each_claude_account() {
     let neutral = w.root.join("gruntas").join(gruntas_api::home::READINESS);
     assert_eq!(std::fs::read_to_string(w.dir("claude:a").join("setup-token-cwd")).unwrap().trim(), neutral.display().to_string(), "run with the account's config directory, in gruntas's own directory");
     assert!(shown.contains("https://example.invalid/sign-in") && shown.contains("c to copy"), "the sign-in URL and key are relayed: {shown:?}");
+    // Bracketed paste, turned on before the heading and off after it, is
+    // put back after each sign-in by the reset.
+    assert!(shown.contains("\x1b[?2004h"), "{shown:?}");
+    assert_eq!(shown.matches(RESET).count(), 3, "{shown:?}");
+    assert!(shown.ends_with(&format!("{RESET}\n")), "{shown:?}");
+
+    // With none named and every account shareable, nothing is asked.
+    let (got, steps, _) = w.share(&[]);
+    assert_eq!(got, Ok(Shared { already_shareable: true, ..Shared::default() }));
+    assert!(steps.is_empty());
 
     // Named: a new token replaces the one it had; nothing else is asked.
-    w.keep("claude:c", "placeholder-old-login-0000", LoginOrigin::Received);
     let (got, steps, _) = w.share(&["claude:c"]);
-    assert_eq!(got, Ok(Shared { shareable: vec!["claude:c".into()], not_shared: vec![] }));
+    assert_eq!(got, Ok(Shared { shareable: vec!["claude:c".into()], ..Shared::default() }));
     assert_eq!(steps, ["signing in claude:c", "shareable claude:c"]);
     assert_eq!(w.kept("claude:c"), Some((TOKEN.to_string(), LoginOrigin::Made)));
+
+    // An account on a token another machine handed it keeps running on a
+    // token: the new one, still received. Claude's sign-in ran without
+    // the old one.
+    w.keep("claude:c", "placeholder-old-login-0000", LoginOrigin::Received);
+    let (got, _, _) = w.share(&["claude:c"]);
+    assert_eq!(got, Ok(Shared { shareable: vec!["claude:c".into()], ..Shared::default() }));
+    assert_eq!(w.kept("claude:c"), Some((TOKEN.to_string(), LoginOrigin::Received)));
+    assert_eq!(variable_in(&w.dir("claude:c").join("env-setup")), None, "the sign-in never sees a token");
 
     // A name that is no Claude Code account here fails before anything runs.
     let (got, steps, _) = w.share(&["claude:c", "codex"]);
@@ -252,7 +320,7 @@ fn lc03_a_failed_or_cancelled_sign_in_keeps_what_the_account_had() {
     std::fs::write(w.dir("claude:no-token").join("share"), "no-token").unwrap();
     w.keep("claude:fails", "placeholder-old-login-0000", LoginOrigin::Made);
     let (got, steps, shown) = w.share(&["claude:fails", "claude:interrupted", "claude:no-token"]);
-    let want = Shared { shareable: vec![], not_shared: vec![("claude:fails".into(), ShareStopped::Failed), ("claude:interrupted".into(), ShareStopped::Cancelled), ("claude:no-token".into(), ShareStopped::Failed)] };
+    let want = Shared { not_shared: vec![("claude:fails".into(), ShareStopped::Failed), ("claude:interrupted".into(), ShareStopped::Cancelled), ("claude:no-token".into(), ShareStopped::Failed)], ..Shared::default() };
     assert_eq!(got, Ok(want), "{shown}");
     assert_eq!(steps, ["signing in claude:fails", "signing in claude:interrupted", "signing in claude:no-token"]);
     assert_eq!(w.kept("claude:fails"), Some(("placeholder-old-login-0000".into(), LoginOrigin::Made)), "a failed sign-in keeps what it had");
@@ -290,8 +358,10 @@ fn variable_in(dump: &Path) -> Option<String> {
 /// clears that variable, so one exported in a shell never applies.
 #[test]
 fn lc03_a_received_login_is_launched_with_the_token_and_every_other_launch_clears_it() {
-    let w = World::new("launch", &["claude:received", "claude:made", "claude:none"]);
+    let w = World::new("launch", &["claude:received", "claude:made", "claude:none", "claude:refused"]);
     w.keep("claude:received", TOKEN, LoginOrigin::Received);
+    w.keep("claude:refused", TOKEN, LoginOrigin::Received);
+    std::fs::write(w.dir("claude:refused").join("refuse"), "").unwrap();
     w.keep("claude:made", "placeholder-made-login-0002", LoginOrigin::Made);
     // The account that made its token, and the one with none, run on
     // Claude Code's own login.
@@ -344,6 +414,13 @@ fn lc03_a_received_login_is_launched_with_the_token_and_every_other_launch_clear
     });
     unsafe { std::env::remove_var(VARIABLE) };
 
+    // A received token Claude refuses: a new one comes from the machine it
+    // came from, never from Claude's own login here.
+    let registry = Registry::resolve(&provider.definitions().unwrap(), &env);
+    let refused = readiness::check_all(&[registry.get("claude:refused").unwrap()], &w.credentials(), &probe);
+    assert!(matches!(refused[0].readiness, Readiness::NotSignedIn), "{:?}", refused[0]);
+    assert_eq!(refused[0].fix.as_deref(), Some("its copied token was refused: run gruntas providers share claude:refused on the machine it came from, then gruntas providers copy --from that machine"));
+
     for dump in ["env-auth", "env-run"] {
         assert_eq!(variable_in(&w.dir("claude:received").join(dump)).as_deref(), Some(TOKEN), "{dump}: a received login is passed");
         assert_eq!(variable_in(&w.dir("claude:made").join(dump)), None, "{dump}: a login made here is only served");
@@ -375,4 +452,89 @@ fn lc03_the_token_is_never_shown_or_logged() {
             assert!(!text.contains(piece), "{what} holds the token: {text:?}");
         }
     }
+}
+
+/// What share relays is cut where the heading starts, however Claude Code's
+/// writes are split: the URL in the same write as the heading is shown, the
+/// token is not, and a token that comes in a read after its heading is still
+/// taken.
+#[test]
+fn lc03_the_screen_is_shown_up_to_the_heading_however_it_is_read() {
+    let w = World::new("reads", &["claude:together", "claude:apart"]);
+    std::fs::write(w.dir("claude:together").join("share"), "together").unwrap();
+    std::fs::write(w.dir("claude:apart").join("share"), "apart").unwrap();
+    for a in ["claude:together", "claude:apart"] {
+        let (got, _, shown) = w.share(&[a]);
+        assert_eq!(got, Ok(Shared { shareable: vec![a.into()], ..Shared::default() }), "{a}: {shown:?}");
+        assert_eq!(w.kept(a), Some((TOKEN.to_string(), LoginOrigin::Made)), "{a}");
+        assert!(shown.contains("https://example.invalid/sign-in"), "{a}: the URL is relayed: {shown:?}");
+        assert!(!shown.contains("OAuth"), "{a}: the heading is not: {shown:?}");
+        for piece in token_pieces() {
+            assert!(!shown.contains(piece), "{a}: the token is not: {shown:?}");
+        }
+        assert!(shown.ends_with(&format!("{RESET}\n")), "{a}: {shown:?}");
+    }
+}
+
+/// R-LOGIN-2: a token too short to be whole is never kept, a Claude Code
+/// whose screen has no heading gruntas knows is never a success, and an
+/// account whose Claude Code is not here is named so, with no sign-in said
+/// to open.
+#[test]
+fn lc03_a_token_not_taken_whole_or_not_recognised_is_never_kept() {
+    let w = World::new("unsure", &["claude:short", "claude:reworded"]);
+    std::fs::write(w.dir("claude:short").join("share"), "short").unwrap();
+    std::fs::write(w.dir("claude:reworded").join("share"), "reworded").unwrap();
+    let mut config: serde_json::Value = serde_json::from_slice(&std::fs::read(w.root.join("gruntas/config.json")).unwrap()).unwrap();
+    config["instances"]["claude:missing"] = json!({ "kind": "claude-code", "binary": w.root.join("bin/no-such-claude"), "configDir": w.dir("claude:missing") });
+    std::fs::write(w.root.join("gruntas/config.json"), serde_json::to_vec(&config).unwrap()).unwrap();
+    let (got, steps, shown) = w.share(&["claude:short", "claude:reworded", "claude:missing"]);
+    let want = Shared { not_shared: vec![("claude:short".into(), ShareStopped::Failed), ("claude:reworded".into(), ShareStopped::MayBeShown), ("claude:missing".into(), ShareStopped::NotInstalled)], ..Shared::default() };
+    assert_eq!(got, Ok(want), "{shown:?}");
+    assert_eq!(steps, ["signing in claude:short", "signing in claude:reworded"]);
+    assert_eq!((w.kept("claude:short"), w.kept("claude:reworded"), w.kept("claude:missing")), (None, None, None));
+}
+
+/// A Claude Code that ignores Ctrl-C does not hold the person: a second
+/// Ctrl-C hangs up its session, then kills it.
+#[test]
+fn lc03_a_second_ctrl_c_ends_a_claude_code_that_ignores_the_first() {
+    let w = World::new("stubborn", &["claude:stubborn"]);
+    std::fs::write(w.dir("claude:stubborn").join("share"), "stubborn").unwrap();
+    let started = std::time::Instant::now();
+    let (got, _, shown) = typing(b"\x03\x03", || w.share(&["claude:stubborn"]));
+    assert_eq!(got, Ok(Shared { not_shared: vec![("claude:stubborn".into(), ShareStopped::Cancelled)], ..Shared::default() }), "{shown:?}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(15), "ended at once, not when it chose to: {:?}", started.elapsed());
+    assert!(shown.ends_with(&format!("{RESET}\n")), "{shown:?}");
+}
+
+/// R-LOGIN-4: the designated assistant's runs on an account whose token was
+/// received carry it, as every other launch of that account does.
+#[test]
+fn lc03_the_assistant_runs_a_received_account_on_its_token() {
+    use gruntas_harness::assistant::{Adapter, Run, RunKind, Tools};
+    use gruntas_harness::engine::BoxFuture;
+    struct NoTools;
+    impl Tools for NoTools {
+        fn call<'a>(&'a self, _: &'a str, _: &'a serde_json::Value) -> BoxFuture<'a, Result<serde_json::Value, String>> {
+            Box::pin(async { Ok(json!({})) })
+        }
+    }
+    let w = World::new("assistant", &[]);
+    w.keep("claude:received", TOKEN, LoginOrigin::Received);
+    let dir = w.dir("claude:received");
+    std::fs::create_dir_all(&dir).unwrap();
+    // A Claude Code that writes its environment down, then runs as the
+    // assistant's fake does.
+    let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude/fake-claude-assistant");
+    let bin = w.root.join("bin/claude-assistant");
+    std::fs::write(&bin, format!("#!/bin/sh\nenv > \"$CLAUDE_CONFIG_DIR/env-assistant\"\nexec '{}' \"$@\"\n", fake.display())).unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let config = json!({ "instances": { "claude:received": { "kind": "claude-code", "binary": bin, "configDir": dir, "env": { "FAKE_ASSISTANT_SCRIPT": "say done" } } } });
+    std::fs::write(w.root.join("gruntas/config.json"), serde_json::to_vec(&config).unwrap()).unwrap();
+    let designation: gruntas_client::assistant::Designation = serde_json::from_value(json!({ "device": "00", "account": "claude:received", "epoch": 1, "reach": [], "leaseStart": "2026-01-01T00:00:00Z", "brief": "" })).unwrap();
+    let adapter = gruntas_harness::sync::designated::account_adapter(&w.root.join("gruntas"), &w.root.join("daemon"), &designation).unwrap_or_else(|e| panic!("{e:?}"));
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let _ = rt.block_on(adapter.run(&Run { kind: RunKind::Triage, model: None, prompt: "go".into() }, &NoTools));
+    assert_eq!(variable_in(&dir.join("env-assistant")).as_deref(), Some(TOKEN), "a received login is passed to the assistant's runs");
 }

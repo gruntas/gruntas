@@ -88,6 +88,11 @@ pub enum ShareStep<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShareStopped {
     Cancelled,
+    /// Claude Code is not installed for the account: its sign-in never ran.
+    NotInstalled,
+    /// Claude Code ended as done with no token heading on its screen, all
+    /// of which was shown: a token it printed may have been too.
+    MayBeShown,
     Failed,
 }
 
@@ -98,6 +103,9 @@ pub struct Shared {
     pub shareable: Vec<String>,
     /// The accounts it left as they were, each with why.
     pub not_shared: Vec<(String, ShareStopped)>,
+    /// With no account named, every Claude Code account here already had
+    /// a token, so none was asked.
+    pub already_shareable: bool,
 }
 
 /// Why `share` did nothing.
@@ -105,8 +113,6 @@ pub struct Shared {
 pub enum ShareError {
     /// Nobody is at a terminal to approve Claude's sign-in (R-LOGIN-1).
     NoTerminal,
-    /// The entry point is not built yet: LC03 builds it.
-    NotBuilt,
     /// Anything else, in its own words.
     Other(EngineError),
 }

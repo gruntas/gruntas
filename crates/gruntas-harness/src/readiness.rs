@@ -505,6 +505,10 @@ fn fix(inst: &Resolved, r: &Readiness) -> Option<String> {
         Readiness::KeyNotSet { var } if inst.backend.is_some() => format!("set {var}"),
         Readiness::KeyNotSet { var } => format!("set {var}, or store a key: {}", connect::connect_command(&inst.name, inst.kind)),
         Readiness::NotSignedIn | Readiness::Expired if matches!(inst.auth, Auth::OAuth { .. }) => format!("sign in: {}", connect::connect_command(&inst.name, inst.kind)),
+        // A Claude Code account on a token another machine handed it, which
+        // Claude refused: a new one comes from that machine, never from
+        // Claude's own login here (D3).
+        Readiness::NotSignedIn | Readiness::Expired if inst.backend.as_ref().is_some_and(|b| b.shared_login.is_some()) => copied_token_refused(&inst.name, None),
         Readiness::NotSignedIn | Readiness::Expired => {
             let own = if codex { "Codex's" } else { "Claude's" };
             format!("sign in with {own} own login: {}", connect::connect_command(&inst.name, inst.kind))
@@ -513,6 +517,16 @@ fn fix(inst: &Resolved, r: &Readiness) -> Option<String> {
         Readiness::NotInstalled => format!("install Claude Code (https://claude.com/claude-code), or name the binary: {} --binary <path>", connect::connect_command(&inst.name, inst.kind)),
         Readiness::Unknown { .. } => "see the reason, then check again: gruntas providers list --check".into(),
     })
+}
+
+/// The fix for a Claude Code account whose copied token Claude refused:
+/// share it again on the machine it came from, `holder` when it is known,
+/// and copy it again.
+pub(crate) fn copied_token_refused(account: &str, holder: Option<&str>) -> String {
+    match holder {
+        Some(h) => format!("its copied token was refused: run gruntas providers share {account} on {h}, then gruntas providers copy --from {h}"),
+        None => format!("its copied token was refused: run gruntas providers share {account} on the machine it came from, then gruntas providers copy --from that machine"),
+    }
 }
 
 /// The command routing suggests for an instance — `connect::connect_command`,

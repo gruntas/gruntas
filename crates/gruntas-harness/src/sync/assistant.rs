@@ -249,7 +249,9 @@ fn request_adapter(home: &Path, dir: &Path, d: &gruntas_client::assistant::Desig
     let env = |k: &str| std::env::var(k).unwrap_or_default();
     let raw = std::fs::read(home.join(gruntas_api::home::CONFIG)).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).unwrap_or_default();
     // The parser's own words may quote a value, a key in an env say: never sent.
-    let Ok(cfg) = crate::instances::from_config_json(&raw) else { return Err(refused("this machine's accounts in config.json could not be read. Run gruntas providers list there to see why".into())) };
+    let Ok(mut cfg) = crate::instances::from_config_json(&raw) else { return Err(refused("this machine's accounts in config.json could not be read. Run gruntas providers list there to see why".into())) };
+    // Stored keys and received logins, as every launch reads them.
+    cfg.keys_from = Some(home.join(gruntas_api::home::CREDENTIALS));
     let instances = crate::instances::Registry::resolve(&cfg, &env);
     let Ok(resolved) = instances.get(account) else { return Err(refused(format!("this machine has no account {:?} for the assistant's runs. Run gruntas providers list there to see them", account.escape_debug().to_string()))) };
     let harness = crate::assistant::Harness::designated(d.harness.as_deref(), resolved.kind).map_err(|why| refused(format!("{:?}: {}", account.escape_debug().to_string(), gruntas_client::lists::clean(&why))))?;

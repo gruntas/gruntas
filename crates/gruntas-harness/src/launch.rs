@@ -148,8 +148,9 @@ pub struct Request<'a> {
     pub args: Vec<String>,
 }
 
-/// One launch, as data.
-#[derive(Debug, Clone, PartialEq)]
+/// One launch, as data. Its debug form names the variables it sets and
+/// none of their values: a stored key or a received login is one.
+#[derive(Clone, PartialEq)]
 pub struct Plan {
     pub harness: Harness,
     pub mode: Mode,
@@ -168,6 +169,22 @@ pub struct Plan {
     pub settings: Option<Value>,
     /// Whether the sandbox parts are in.
     pub sandboxed: bool,
+}
+
+impl std::fmt::Debug for Plan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Plan")
+            .field("harness", &self.harness)
+            .field("mode", &self.mode)
+            .field("program", &self.program)
+            .field("config_home", &self.config_home)
+            .field("env_remove", &self.env_remove)
+            .field("env_set", &self.env_set.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>())
+            .field("args", &self.args)
+            .field("settings", &self.settings)
+            .field("sandboxed", &self.sandboxed)
+            .finish()
+    }
 }
 
 /// The plan for `req`. An unattended Claude session's task is its prompt,

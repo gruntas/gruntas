@@ -1080,7 +1080,9 @@ fn serve(c: &super::auto::Config, stop: &std::sync::Arc<std::sync::atomic::Atomi
 pub fn account_adapter(home: &Path, dir: &Path, d: &Designation) -> Result<Box<dyn Adapter>, RunError> {
     let env = |k: &str| std::env::var(k).unwrap_or_default();
     let raw = std::fs::read(home.join(gruntas_api::home::CONFIG)).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).unwrap_or_default();
-    let cfg = crate::instances::from_config_json(&raw).map_err(|why| RunError::Failed(format!("this machine's accounts could not be read: {why}")))?;
+    let mut cfg = crate::instances::from_config_json(&raw).map_err(|why| RunError::Failed(format!("this machine's accounts could not be read: {why}")))?;
+    // Stored keys and received logins, as every launch reads them.
+    cfg.keys_from = Some(home.join(gruntas_api::home::CREDENTIALS));
     let instances = crate::instances::Registry::resolve(&cfg, &env);
     let account = instances.get(&d.account).map_err(|_| RunError::Refused(format!("this machine has no account {:?} for the assistant's runs. See them with gruntas providers list", clean(&d.account))))?;
     // The harness the designation names (pi, on a Claude Code account), else the account's own.

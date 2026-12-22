@@ -40,22 +40,34 @@ pub fn share(asked: &Share<'_>, on: &mut dyn FnMut(ShareStep<'_>)) -> Result<Sha
     let chosen = chosen(asked, &store).map_err(ShareError::Other)?;
     let mut done = Shared::default();
     if chosen.is_empty() {
+        // With none named, every Claude Code account here had a token.
+        done.already_shareable = asked.accounts.is_empty() && super::accounts(p).map_err(ShareError::Other)?.iter().any(|a| a.kind == Kind::Claude);
         return Ok(done);
     }
     let reg = Registry::resolve(&p.definitions().map_err(ShareError::Other)?, p.env);
     let dir = crate::readiness::neutral_dir(&p.home().map_err(ShareError::Other)?).map_err(|e| ShareError::Other(EngineError::new("data_dir_unwritable", e)))?;
     for a in chosen {
+        // A binary that is not here is not looked for on gruntas's own PATH,
+        // and no browser is said to open.
+        let Some(backend) = reg.instances.get(&a.name).and_then(|r| r.backend.as_ref()).filter(|_| a.installed) else {
+            done.not_shared.push((a.name, ShareStopped::NotInstalled));
+            continue;
+        };
         on(ShareStep::SigningIn { account: &a.name });
-        // A binary that is not here is not looked for on gruntas's own PATH.
-        let backend = reg.instances.get(&a.name).and_then(|r| r.backend.as_ref()).filter(|_| a.installed);
-        match backend.map_or(Err(Stopped::Failed), |b| setup_token::run(b, &dir)) {
+        match setup_token::run(backend, &dir) {
             Ok(login) => {
-                store.save_login(&a.name, &login, LoginOrigin::Made).map_err(ShareError::Other)?;
+                // An account that runs on a token another machine handed it
+                // has no Claude login of its own here: it runs on the new
+                // token as it did on the old one.
+                let origin = match store.login(&a.name).map_err(ShareError::Other)? {
+                    Some(k) if k.origin == LoginOrigin::Received => LoginOrigin::Received,
+                    _ => LoginOrigin::Made,
+                };
+                store.save_login(&a.name, &login, origin).map_err(ShareError::Other)?;
                 on(ShareStep::Shareable { account: &a.name });
                 done.shareable.push(a.name);
             }
-            Err(Stopped::Cancelled) => done.not_shared.push((a.name, ShareStopped::Cancelled)),
-            Err(Stopped::Failed) => done.not_shared.push((a.name, ShareStopped::Failed)),
+            Err(why) => done.not_shared.push((a.name, stopped(why))),
         }
     }
     Ok(done)
@@ -83,7 +95,12 @@ fn chosen(asked: &Share<'_>, store: &Store) -> Result<Vec<Account>, EngineError>
     Ok(out)
 }
 
-/// What `ShareError::NotBuilt` says.
-pub fn not_built() -> String {
-    super::not_built("gruntas providers share", "LC03")
+/// Why the sign-in gave no token, as the summary names it.
+fn stopped(why: Stopped) -> ShareStopped {
+    match why {
+        Stopped::Cancelled => ShareStopped::Cancelled,
+        Stopped::NotInstalled => ShareStopped::NotInstalled,
+        Stopped::MayBeShown => ShareStopped::MayBeShown,
+        Stopped::Failed => ShareStopped::Failed,
+    }
 }

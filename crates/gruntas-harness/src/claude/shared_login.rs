@@ -41,9 +41,19 @@ pub(crate) fn attach(instances: &mut BTreeMap<String, Resolved>, credentials: &P
     }
 }
 
+/// The variable cleared for a Claude Code process started with no
+/// account's environment (`claude stop`, `claude plugin …`): one exported
+/// in a shell never reaches it.
+pub(crate) fn clear(c: &mut std::process::Command) {
+    c.env_remove(VARIABLE);
+}
+
 /// The variable for one Claude Code process: set to the account's received
 /// login, or cleared, whatever gruntas's environment or the account's own
-/// `env` held.
+/// `env` held. The login is set as a plain `String`, as a stored API key is
+/// (`Backend.key`): the `Command` it is handed to keeps its own copy of the
+/// environment, which nothing wipes. Nothing prints either: `launch::Plan`'s
+/// debug form names the variables it sets and none of their values.
 pub(crate) fn pass(b: &Backend, remove: &mut Vec<&'static str>, set: &mut Vec<(String, String)>) {
     set.retain(|(k, _)| k != VARIABLE);
     match b.shared_login.as_ref().and_then(|l| std::str::from_utf8(l.expose()).ok()) {
