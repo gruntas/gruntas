@@ -174,8 +174,8 @@ enum Gap {
 }
 
 /// Whether what the person was shown may have held a token: `SHORTEST`
-/// token characters in a row, most of them letters or digits (a rule drawn
-/// in dashes is none), a wrapped line joined to the next, outside a URL. A
+/// token characters in a row, with the letters and digits a token has (a
+/// rule drawn in dashes has none), a wrapped line joined to the next, outside a URL. A
 /// URL goes on over a line's end only from a line that filled the
 /// terminal: the line after a shorter one may be the token. Read as it is
 /// shown, keeping none of it.
@@ -220,32 +220,27 @@ impl Shown {
                 Seen::Control(b'B') => self.line(),
                 Seen::Control(b'E' | b'H' | b'f') => {
                     self.line();
-                    self.to(0);
+                    self.column = 0;
                 }
                 Seen::Char(c) if c.is_ascii_whitespace() || c.is_ascii_control() => {
-                    self.to(if c == b'\r' { 0 } else { self.column + 1 });
+                    self.column = if c == b'\r' { 0 } else { self.column + 1 };
                     self.space();
                 }
                 Seen::Control(c @ (b'A' | b'C' | b'D' | b'F' | b'G')) => {
                     let by = self.number.max(1);
-                    self.to(match c {
+                    self.column = match c {
                         b'C' => self.column.saturating_add(by),
                         b'D' => self.column.saturating_sub(by),
                         b'G' => by - 1,
                         b'F' => 0,
                         _ => self.column,
-                    });
+                    };
                     self.space();
                 }
                 Seen::Char(c) => self.char(c),
                 Seen::Control(_) | Seen::Nothing => {}
             }
         }
-    }
-
-    fn to(&mut self, column: usize) {
-        self.column = column;
-        self.reach = self.reach.max(column);
     }
 
     fn line(&mut self) {
@@ -268,12 +263,13 @@ impl Shown {
         self.gap = Gap::None;
         // A character's later bytes in UTF-8 take no column.
         if c & 0xc0 != 0x80 {
-            self.to(self.column + 1);
+            self.column += 1;
+            self.reach = self.reach.max(self.column);
         }
         self.url |= self.last == *b":/" && c == b'/';
         self.last = [self.last[1], c];
         (self.run, self.letters) = if token_byte(c) { (self.run + 1, self.letters + usize::from(c.is_ascii_alphanumeric())) } else { (0, 0) };
-        self.long |= !self.url && self.run >= SHORTEST && self.letters * 2 >= self.run;
+        self.long |= !self.url && self.run >= SHORTEST && self.letters * 2 >= SHORTEST;
     }
 }
 
@@ -536,8 +532,9 @@ mod paste {
 
     #[cfg(unix)]
     mod person {
-        use super::super::imp::{interrupted, raise, read, Held, GIVE_UP};
+        use super::super::imp::{interrupted, raise, read, Held, GIVE_UP, RESET};
         use std::cell::Cell;
+        use std::io::Write;
         use std::process::{Command, ExitStatus};
         use std::time::{Duration, Instant};
 
@@ -573,12 +570,17 @@ mod paste {
                 let (mut told, mut killed) = (None, false);
                 loop {
                     if let Some(status) = child.try_wait()? {
+                        if killed {
+                            // It could not put back what its screen set.
+                            let _ = writeln!(std::io::stderr(), "{RESET}");
+                        }
                         return Ok(status);
                     }
                     if self.taken(&[libc::SIGTERM, libc::SIGHUP])
                         && let Some(sig) = self.ended_by.get()
                     {
-                        // SAFETY: the child is not waited for yet, so its pid is still its own.
+                        // SAFETY: kill takes any pid and signal. The child was running a moment
+                        // ago and is not waited for (only with SIGCHLD ignored could its pid be free).
                         unsafe { libc::kill(pid, sig) };
                         told.get_or_insert_with(Instant::now);
                     }
@@ -858,7 +860,7 @@ mod imp {
     /// and styles, bracketed paste, focus reports, the kitty keyboard and
     /// modifyOtherKeys, mouse reports, a synchronized update left open, and
     /// the cursor shown.
-    const RESET: &str = "\x1b[?2026l\x1b[0m\x1b[?2004l\x1b[?1004l\x1b[<u\x1b[>4;0m\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?25h";
+    pub(super) const RESET: &str = "\x1b[?2026l\x1b[0m\x1b[?2004l\x1b[?1004l\x1b[<u\x1b[>4;0m\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?25h";
 
     /// The person's terminal in raw mode, put back as it was when dropped:
     /// on every way out, a panic's included.
@@ -1240,7 +1242,7 @@ mod imp {
 
         /// Relays until Claude Code has exited and what it wrote is read.
         fn run(&mut self, child: &mut Child, held: Option<&Held>) {
-            let _raw = Raw::enter(libc::STDIN_FILENO);
+            let _raw = if self.stdin_open { Raw::enter(libc::STDIN_FILENO) } else { None };
             let mut buf = Zeroizing::new([0u8; READ]);
             loop {
                 let had_ended = self.ended;
@@ -1353,20 +1355,47 @@ mod imp {
         }
     }
 
+    /// A relay past the heading, so none of it is shown, that leaves the
+    /// test's own terminal alone, of a Claude Code that exits at once.
+    #[cfg(test)]
+    fn past_the_heading(screen: RawFd) -> (Relay, Child) {
+        let child = Command::new("/bin/sh").args(["-c", "exit 0"]).spawn().unwrap();
+        let mut r = Relay::new(child.id() as i32, screen, 80);
+        r.heading = true;
+        r.stdin_open = false;
+        (r, child)
+    }
+
     /// A process Claude Code leaves writing on its screen, which is never
     /// read out, holds the run open for `CLOSING` and no longer.
     #[cfg(test)]
     #[test]
     fn lc03_a_screen_written_on_after_the_exit_is_read_for_a_while_only() {
-        let never_read_out = std::fs::File::open("/dev/zero").unwrap();
-        let mut child = Command::new("/bin/sh").args(["-c", "exit 0"]).spawn().unwrap();
-        let mut r = Relay::new(child.id() as i32, never_read_out.as_raw_fd(), 80);
-        // Past the heading: none of it is shown.
-        r.heading = true;
+        // Far more than is read in that time, and always there to read
+        // (macOS's poll knows nothing of /dev/zero).
+        let path = std::env::temp_dir().join(format!("gruntas-setup-token-screen-{}", std::process::id()));
+        let screen = std::fs::File::options().read(true).write(true).create(true).truncate(true).open(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        screen.set_len(1 << 40).unwrap();
+        let (mut r, mut child) = past_the_heading(screen.as_raw_fd());
         let started = Instant::now();
         r.run(&mut child, None);
         assert!(r.ended && r.master_open && started.elapsed() >= CLOSING);
         assert!(child.wait().unwrap().success());
+    }
+
+    /// What Claude Code wrote before it exited is read to its end, with its
+    /// screen still held open.
+    #[cfg(test)]
+    #[test]
+    fn lc03_what_was_written_before_the_exit_is_all_read() {
+        let (screen, mut claude) = std::io::pipe().unwrap();
+        let wrote = [b'a'; 3 * READ + 7];
+        claude.write_all(&wrote).unwrap();
+        let (mut r, mut child) = past_the_heading(screen.as_raw_fd());
+        child.wait().unwrap();
+        r.run(&mut child, None);
+        assert!(r.master_open && *r.screen == wrote);
     }
 }
 
@@ -1497,6 +1526,12 @@ mod tests {
         assert!(long(format!("{}\r\n{head}\r\n{tail}\r\n", &url[..79]).as_bytes()), "right after a URL, wrapped");
         assert!(!long(format!("{}\r\nPaste\r\n", "-".repeat(80)).as_bytes()), "a rule");
         assert!(!long("_".repeat(200).as_bytes()), "another");
+        for rule in [80, 200] {
+            assert!(long(format!("{}\r\n{token}\r\n", "-".repeat(rule)).as_bytes()), "right under a rule");
+        }
+        for edge in [" ".repeat(20), "\x1b[20C".into()] {
+            assert!(long(format!("{}{edge}\r\n{token}\r\n", &url[..60]).as_bytes()), "after a URL and blank space to the edge");
+        }
         assert!(!long(format!("\x1b]8;;https://example.invalid/{token}\x07here\x1b]8;;\x07").as_bytes()), "a link's address is not shown");
         assert!(!long("Browser\x1b[1Cdidnt\x1b[1Copen\x1b[1C".repeat(20).as_bytes()), "words apart by cursor moves");
     }
@@ -1586,6 +1621,7 @@ mod tests {
                 assert_eq!(t.ended().signal(), Some(sig), "{ignores:?}: {:?}", t.shown());
                 assert_eq!(t.echo_and_lines(), (true, true));
                 assert!(!t.shown().contains(prompt), "{:?}", t.shown());
+                assert_eq!(t.shown().contains(super::imp::RESET), !ignores.is_empty(), "its screen's modes put back once killed: {:?}", t.shown());
             }
         }
 
