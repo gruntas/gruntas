@@ -4,7 +4,7 @@
 //! in this process as its daemon does (`holder::answer`, after
 //! `host_command::open_command`), with fake `claude` and `codex` binaries on
 //! each machine's PATH. The logins are placeholders that match no vendor
-//! prefix.
+//! prefix. Beside it, `gruntas providers share`'s exit code and JSON.
 
 #![cfg(all(feature = "harness", unix))]
 
@@ -25,6 +25,8 @@ use std::time::Duration;
 #[path = "common/device_list.rs"]
 mod device_list;
 use device_list::People;
+#[path = "../../gruntas-harness/tests/common/terminal.rs"]
+mod terminal;
 
 const TOKEN: &str = "krowk_sk_logins_copy_cli_000000000000000";
 /// The Claude token the holder shares.
@@ -125,6 +127,38 @@ fn serve(n: usize, a: Announcer, home: PathBuf) -> std::thread::JoinHandle<()> {
     })
 }
 
+/// `gruntas providers share` when no account became shareable: exit 1, and
+/// `--json` still says why of each account.
+#[test]
+fn lc03_a_share_that_shares_nothing_exits_1_and_says_why_of_each_account() {
+    let root = std::env::temp_dir().join(format!("gruntas-logins-share-cli-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let home = root.join("home");
+    std::fs::create_dir_all(home.join("bin")).unwrap();
+    let bin = home.join("bin/claude");
+    std::fs::write(&bin, "#!/bin/sh\necho 'the sign-in failed'\nexit 3\n").unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_gruntas"));
+    cmd.args(["providers", "share", "--json"])
+        .env_clear()
+        .env("PATH", format!("{}:/usr/bin:/bin", home.join("bin").display()))
+        .env("HOME", &home)
+        .env("GRUNTAS_NO_UPDATE_CHECK", "1")
+        .env("GRUNTAS_API_URL", "http://127.0.0.1:9")
+        .current_dir(&home);
+    let mut t = terminal::Terminal::run(cmd);
+    let status = t.ended();
+    let shown = t.shown();
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(status.code(), Some(1), "{shown:?}");
+    let json = &shown[shown.find("{\"").or_else(|| shown.find("{\r\n")).unwrap_or_else(|| panic!("{shown:?}"))..];
+    let said: serde_json::Value = serde_json::from_str(json).unwrap_or_else(|e| panic!("{e}: {shown:?}"));
+    assert_eq!((&said["ok"], &said["error"]["error"]), (&serde_json::json!(false), &serde_json::json!("not_shared")));
+    assert_eq!(said["error"]["not_shared"], serde_json::json!([{ "account": "claude", "reason": "failed" }]));
+    assert_eq!((&said["error"]["shareable"], &said["error"]["already_shareable"]), (&serde_json::json!([]), &serde_json::json!(false)));
+    assert!(said["error"]["message"].as_str().unwrap().starts_with("0 Claude accounts shareable."), "{shown:?}");
+}
+
 /// Every file under `dir` but the two a login rests in.
 fn files(dir: &Path, out: &mut Vec<(PathBuf, Vec<u8>)>) {
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
@@ -191,11 +225,13 @@ fn lc04_copy_from_prints_the_screens_lines_and_never_a_login() {
     println!("first:\n{first_out}{first_err}");
     assert_eq!(first.status.code(), Some(0), "{first_err}");
     // `claude` and `codex` are signed in here by their vendors, so the
-    // holder left them out; the Claude account copied runs on its token, so
-    // no line tells it to sign in.
+    // holder left them out. The Claude account copied runs on its token,
+    // which this machine's fake Claude Code refuses: its line says to share
+    // it again on arch, never to sign in with Claude's own login here.
     assert_eq!(
         first_out,
         "Copied from arch: claude:herder, codex:work\n\
+         claude:herder isn't ready here yet: its copied token was refused: run gruntas providers share claude:herder on arch, then gruntas providers copy --from arch\n\
          Kept (already signed in here): claude, codex\n\
          Not copied: claude:trip1 isn't shared yet; run gruntas providers share on arch\n\
          Not copied: codex:store keeps its login in the system credential store on arch\n"
@@ -205,7 +241,7 @@ fn lc04_copy_from_prints_the_screens_lines_and_never_a_login() {
     assert_eq!(second.status.code(), Some(0), "{second_err}");
     let data: serde_json::Value = serde_json::from_str(&second_out).unwrap();
     let data = data.get("data").unwrap_or(&data);
-    assert_eq!(data["copied"], serde_json::json!([{ "account": "claude:herder", "fix": null }]), "the Claude account refreshed; codex:work signed in now, left out");
+    assert_eq!(data["copied"], serde_json::json!([{ "account": "claude:herder", "fix": "its copied token was refused: run gruntas providers share claude:herder on arch, then gruntas providers copy --from arch" }]), "the Claude account refreshed, its token refused by the fake; codex:work signed in now, left out");
     assert_eq!(data["kept"], serde_json::json!(["claude", "codex", "codex:work"]), "signed in here: kept");
     assert_eq!(data["not_copied"].as_array().unwrap().len(), 2);
 

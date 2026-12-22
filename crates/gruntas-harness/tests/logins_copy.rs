@@ -373,10 +373,15 @@ fn lc04_copy_creates_fills_refreshes_and_skips() {
         ]
     );
     assert_eq!(done.copied.iter().find(|c| c.account == "codex:work").unwrap().fix, None, "ready at once");
-    // A copied Claude account runs on its received token once a gruntas
-    // that launches it is here: no line tells it to sign in with Claude's
-    // own login, which would put a vendor login in place of the copy.
-    assert_eq!(done.copied.iter().find(|c| c.account == "claude:herder").unwrap().fix, None);
+    // A copied Claude account runs on its received token. This machine's
+    // fake Claude Code takes no token, so its check says it is not signed
+    // in: Claude refused the token, and the line says to share it again on
+    // the holder, never to sign in with Claude's own login here, which
+    // would put a vendor login in place of the copy.
+    assert_eq!(
+        done.copied.iter().find(|c| c.account == "claude:herder").unwrap().fix.as_deref(),
+        Some("its copied token was refused: run gruntas providers share claude:herder on arch, then gruntas providers copy --from arch")
+    );
 
     // On disk: the Claude logins received, the new accounts made as
     // providers add makes them, the Codex login 0600 in its own home.

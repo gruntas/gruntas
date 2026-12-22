@@ -299,6 +299,8 @@ pub fn run(here: &Here, bin: &Path, name: &str, args: &[String], timeout: Durati
     let home = (here.env)("HOME");
     let mut c = Command::new(bin);
     c.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    // An exported token never reaches a plugin command.
+    crate::claude::shared_login::clear(&mut c);
     if let Some((var, dir)) = here.on {
         c.env(var, dir);
     }

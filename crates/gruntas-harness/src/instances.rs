@@ -509,6 +509,11 @@ pub struct Backend {
     /// and no edit may reach: for a Codex account, the person's own Codex
     /// home, whose configuration the account's home links in.
     pub shared_home: Option<PathBuf>,
+    /// A Claude Code account's login another of the person's machines
+    /// handed this one (its `logins` entry received): Claude Code is given
+    /// it, and every other account is launched without one
+    /// (`claude::shared_login`). Opaque, printed as a placeholder.
+    pub shared_login: Option<std::sync::Arc<gruntas_client::logins::Login>>,
 }
 
 // Hand-written so a key never reaches a log line through `{:?}`.
@@ -521,6 +526,7 @@ impl std::fmt::Debug for Backend {
             .field("env", &self.env.keys().collect::<Vec<_>>())
             .field("args", &self.args)
             .field("key", &self.key.as_ref().map(|(to, v)| (to, if v.is_empty() { "<unset>" } else { "<set>" })))
+            .field("shared_login", &self.shared_login)
             .finish()
     }
 }
@@ -641,6 +647,7 @@ impl Registry {
         }
         if let Some(credentials) = &cfg.keys_from {
             crate::keys::apply(&mut instances, credentials, env);
+            crate::claude::shared_login::attach(&mut instances, credentials);
         }
         Registry {
             instances,
@@ -1091,6 +1098,7 @@ fn resolve_one(name: &str, kind: &InstanceKind, env: &dyn Fn(&str) -> String) ->
                     args: args.clone(),
                     key: key_env.map(|_| (to.to_string(), key)),
                     shared_home: None,
+                    shared_login: None,
                 }),
                 ..template("anthropic", "Claude Code", WireApi::ClaudeCode, CLAUDE_CODE, *effort)
             }
@@ -1128,6 +1136,7 @@ fn resolve_one(name: &str, kind: &InstanceKind, env: &dyn Fn(&str) -> String) ->
                     args: args.clone(),
                     key: key_env.map(|k| (k, key)),
                     shared_home,
+                    shared_login: None,
                 }),
                 ..template("openai", "Codex", WireApi::CodexAppServer, CODEX_APP_SERVER, *effort)
             }

@@ -6,10 +6,8 @@
 //! machine `--from` names, and every line either prints, each rendered
 //! from a result type of `gruntas_harness::logins`. The work is the
 //! harness's two entry points (`logins::share::share`,
-//! `logins::copy::copy`), which answer "not built yet" until their tickets
-//! fill them; neither needs a change here. Adding a machine (LC05) runs a
-//! copy through `copy_from`, and says it with `say_copied` and
-//! `copy_error`, so it needs none either.
+//! `logins::copy::copy`). Adding a machine (LC05) runs a copy through
+//! `copy_from`, and says it with `say_copied` and `copy_error`.
 //!
 //! No line here ever holds a login: the result types carry account names,
 //! reasons and a readiness fix, never a login's bytes (R-LOGIN-11).
@@ -45,6 +43,8 @@ fn step_line(step: ShareStep<'_>) -> String {
 fn stopped_words(why: ShareStopped) -> &'static str {
     match why {
         ShareStopped::Cancelled => "the sign-in was cancelled",
+        ShareStopped::NotInstalled => "Claude Code isn't installed here",
+        ShareStopped::MayBeShown => "Claude Code's screen had no token heading gruntas knows, so all of it was shown; if a token was on it, revoke that token in your Claude account",
         ShareStopped::Failed => "the sign-in failed",
     }
 }
@@ -52,6 +52,8 @@ fn stopped_words(why: ShareStopped) -> &'static str {
 fn stopped_code(why: ShareStopped) -> &'static str {
     match why {
         ShareStopped::Cancelled => "cancelled",
+        ShareStopped::NotInstalled => "not_installed",
+        ShareStopped::MayBeShown => "token_may_be_shown",
         ShareStopped::Failed => "failed",
     }
 }
@@ -60,6 +62,10 @@ fn stopped_code(why: ShareStopped) -> &'static str {
 /// as they were, and, when any is, the command another machine runs.
 /// `machine` is this machine's name.
 fn share_lines(done: &Shared, machine: Option<&str>) -> Vec<String> {
+    let hint = || format!("On another machine: gruntas providers copy --from {}", machine.map_or_else(|| "<this machine>".to_string(), shown));
+    if done.already_shareable {
+        return vec!["Every Claude account here is already shareable.".to_string(), hint()];
+    }
     let n = done.shareable.len();
     let mut first = format!("{n} Claude account{} shareable.", if n == 1 { "" } else { "s" });
     if !done.not_shared.is_empty() {
@@ -68,7 +74,7 @@ fn share_lines(done: &Shared, machine: Option<&str>) -> Vec<String> {
     }
     let mut lines = vec![first];
     if n > 0 {
-        lines.push(format!("On another machine: gruntas providers copy --from {}", machine.map_or_else(|| "<this machine>".to_string(), shown)));
+        lines.push(hint());
     }
     lines
 }
@@ -76,6 +82,7 @@ fn share_lines(done: &Shared, machine: Option<&str>) -> Vec<String> {
 fn share_data(done: &Shared) -> Value {
     json!({
         "shareable": done.shareable,
+        "already_shareable": done.already_shareable,
         "not_shared": done.not_shared.iter().map(|(a, why)| json!({ "account": a, "reason": stopped_code(*why) })).collect::<Vec<_>>(),
     })
 }
@@ -91,7 +98,6 @@ fn share_error(e: &ShareError) -> Error {
         // A next step for an agent that ran it: the person runs it, at a
         // terminal, never a command a script runs here.
         ShareError::NoTerminal => Problem::new("no_terminal", "gruntas providers share needs a terminal: Claude's sign-in opens a browser for you to approve.").fix_elsewhere("Run it at a terminal", "gruntas providers share").into(),
-        ShareError::NotBuilt => fail("not_built", sharing::not_built()),
         ShareError::Other(e) => engine(e),
     }
 }
@@ -202,7 +208,27 @@ pub(super) fn share(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     .map_err(|e| share_error(&e))?;
     // This machine's name on the person's list, when it is on one.
     let machine = keys(ctx).ok().and_then(|k| k.chain.devices().iter().find(|d| d.id() == k.device).map(|d| d.name.clone()));
-    say(ctx, &share_lines(&done, machine.as_deref()), share_data(&done))
+    let lines = share_lines(&done, machine.as_deref());
+    if let Some(e) = none_shared(&done, &lines) {
+        return Err(e);
+    }
+    say(ctx, &lines, share_data(&done))
+}
+
+/// Nothing made shareable, and something stopped: a failure, exit 1, that
+/// carries what a success's data would, for a parser to say why of each
+/// account.
+fn none_shared(done: &Shared, lines: &[String]) -> Option<Error> {
+    if !done.shareable.is_empty() || done.not_shared.is_empty() {
+        return None;
+    }
+    let mut e = Problem::new("not_shared", lines.join("\n"));
+    if let Value::Object(data) = share_data(done) {
+        for (key, value) in data {
+            e = e.data(&key, value);
+        }
+    }
+    Some(e.into())
 }
 
 /// The machine `asked` names to copy from (R-LOGIN-5), resolved as every
@@ -297,12 +323,19 @@ mod tests {
     fn lc02_share_prints_the_screens_lines() {
         assert_eq!(step_line(ShareStep::SigningIn { account: "claude:elvinas-herder" }), "claude:elvinas-herder: a browser opens for Claude's sign-in. Approve it in the Claude account this one uses.");
         assert_eq!(step_line(ShareStep::Shareable { account: "claude:elvinas-herder" }), "claude:elvinas-herder is shareable with your other machines.");
-        let done = Shared { shareable: vec!["claude:elvinas-herder".into(), "claude:elvinas-herder-2".into(), "claude:primevise".into()], not_shared: vec![("claude:trip1".into(), ShareStopped::Cancelled)] };
+        let done = Shared { shareable: vec!["claude:elvinas-herder".into(), "claude:elvinas-herder-2".into(), "claude:primevise".into()], not_shared: vec![("claude:trip1".into(), ShareStopped::Cancelled)], ..Shared::default() };
         assert_eq!(share_lines(&done, Some("primevise-arch")), ["3 Claude accounts shareable. Not shared: claude:trip1 (the sign-in was cancelled).", "On another machine: gruntas providers copy --from primevise-arch"]);
-        let one = Shared { shareable: vec!["claude:work".into()], not_shared: vec![] };
+        let one = Shared { shareable: vec!["claude:work".into()], ..Shared::default() };
         assert_eq!(share_lines(&one, Some("arch")), ["1 Claude account shareable.", "On another machine: gruntas providers copy --from arch"]);
-        let none = Shared { shareable: vec![], not_shared: vec![("claude:a".into(), ShareStopped::Failed), ("claude:b".into(), ShareStopped::Cancelled)] };
-        assert_eq!(share_lines(&none, Some("arch")), ["0 Claude accounts shareable. Not shared: claude:a (the sign-in failed), claude:b (the sign-in was cancelled)."]);
+        let none = Shared { not_shared: vec![("claude:a".into(), ShareStopped::Failed), ("claude:b".into(), ShareStopped::Cancelled), ("claude:c".into(), ShareStopped::NotInstalled)], ..Shared::default() };
+        assert_eq!(share_lines(&none, Some("arch")), ["0 Claude accounts shareable. Not shared: claude:a (the sign-in failed), claude:b (the sign-in was cancelled), claude:c (Claude Code isn't installed here)."]);
+        let already = Shared { already_shareable: true, ..Shared::default() };
+        assert_eq!(share_lines(&already, Some("arch")), ["Every Claude account here is already shareable.", "On another machine: gruntas providers copy --from arch"]);
+        let shown = Shared { not_shared: vec![("claude:a".into(), ShareStopped::MayBeShown)], ..Shared::default() };
+        assert_eq!(share_data(&shown)["not_shared"], json!([{ "account": "claude:a", "reason": "token_may_be_shown" }]));
+        for l in share_lines(&shown, None).iter().chain(&share_lines(&none, None)) {
+            assert!(!l.contains('\u{2014}') && !l.contains('`'), "R-CLI-13: {l}");
+        }
         assert_eq!(share_data(&done)["not_shared"], json!([{ "account": "claude:trip1", "reason": "cancelled" }]));
     }
 
@@ -320,8 +353,6 @@ mod tests {
         // An agent is told the next step, and never handed it to run here.
         assert_eq!(fix(e.clone()), "gruntas providers share needs a terminal: Claude's sign-in opens a browser for you to approve. Run it at a terminal: gruntas providers share");
         assert_eq!(body["fix_command"], serde_json::Value::Null);
-        let e = share_error(&ShareError::NotBuilt);
-        assert_eq!((e.code().as_str(), fix(e).as_str()), ("not_built", "gruntas providers share is not built yet (LC03)"));
         assert_eq!(fix(share_error(&ShareError::Other(EngineError::new("no_instance", "no account named claude:x")))), "no account named claude:x");
     }
 

@@ -100,9 +100,10 @@
 //! holds every source file and every run to that.
 
 pub mod auth;
+pub mod setup_token;
 pub mod children;
 pub mod messages;
-mod shared_login;
+pub(crate) mod shared_login;
 pub mod stream;
 
 use crate::bridge::{self, BridgeEnv};
@@ -505,7 +506,8 @@ pub fn cleared(b: &Backend) -> impl Iterator<Item = &'static str> + '_ {
 /// The environment a Claude Code command gets on top of gruntas's own: the
 /// inherited key and base URL taken away, telemetry off, the config
 /// directory, the instance's `env`, and its key under the name Claude Code
-/// reads.
+/// reads; and Claude Code's token variable set to a received login, or
+/// cleared (`shared_login`).
 ///
 /// Telemetry off because Claude Code flushes it on exit: ~0.7 s that every
 /// quit of an interactive client would wait on, against ~30 ms without. An instance that
@@ -519,7 +521,9 @@ pub fn environment(b: &Backend) -> (Vec<&'static str>, Vec<(String, String)>) {
     if let Some((to, key)) = &b.key {
         set.push((to.clone(), key.clone()));
     }
-    (cleared(b).collect(), set)
+    let mut remove: Vec<&'static str> = cleared(b).collect();
+    shared_login::pass(b, &mut remove, &mut set);
+    (remove, set)
 }
 
 /// The engine for one session on one `claude-code` instance. The host keeps
@@ -1698,7 +1702,7 @@ impl Proc {
         if result.subtype == "success" && !result.is_error {
             return Ok(TurnEnd::Completed);
         }
-        Err(failed(&result, t.limit.as_ref(), instance))
+        Err(failed(&result, t.limit.as_ref(), instance, b.shared_login.is_some()))
     }
 
     /// Claude Code went before the turn's `result`: what it said is
@@ -2218,8 +2222,10 @@ fn receipted(msg: &Value, receipt: &mut Option<String>, grace: &mut Option<(toki
     grace.take().map(|(_, o)| o)
 }
 
-/// Why a turn Claude Code ended without success failed.
-fn failed(result: &stream::Outcome, limit: Option<&crate::protocol::LimitStatus>, instance: &str) -> EngineError {
+/// Why a turn Claude Code ended without success failed. `received`: the
+/// account runs on a token another machine handed it, so signing in again
+/// is done there, never with Claude's own login here (D3).
+fn failed(result: &stream::Outcome, limit: Option<&crate::protocol::LimitStatus>, instance: &str, received: bool) -> EngineError {
     let said = if !result.text.trim().is_empty() { result.text.trim().to_string() } else if !result.errors.is_empty() { result.errors.join("; ") } else { result.subtype.clone() };
     let lower = said.to_lowercase();
     // The account's plan limit, or the API's rate limit: what a switch to
@@ -2235,8 +2241,12 @@ fn failed(result: &stream::Outcome, limit: Option<&crate::protocol::LimitStatus>
         return EngineError::new("rate_limited", format!("Claude Code on {instance} is limited{until} ({said}){CONTINUE_HINT}")).with_status(result.api_status.unwrap_or(429)).with_resets(resets);
     }
     if lower.contains("/login") || lower.contains("not logged in") || lower.contains("invalid api key") || result.api_status == Some(401) {
-        let add = crate::connect::connect_command(instance, "claude-code");
-        return EngineError::new("not_authenticated", format!("Claude Code is not signed in for the {instance} account ({said}). Sign in with {add}, which runs Claude's own login")).with_status(401);
+        let fix = if received {
+            format!("Claude Code is not signed in for the {instance} account ({said}): {}", crate::readiness::copied_token_refused(instance, None))
+        } else {
+            format!("Claude Code is not signed in for the {instance} account ({said}). Sign in with {}, which runs Claude's own login", crate::connect::connect_command(instance, "claude-code"))
+        };
+        return EngineError::new("not_authenticated", fix).with_status(401);
     }
     EngineError::new("backend_failed", format!("Claude Code could not finish the turn: {said}")).with_status(result.api_status.unwrap_or(0))
 }
