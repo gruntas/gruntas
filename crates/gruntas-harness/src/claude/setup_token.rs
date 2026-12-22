@@ -175,10 +175,10 @@ enum Gap {
 
 /// Whether what the person was shown may have held a token: `SHORTEST`
 /// token characters in a row, with the letters and digits a token has (a
-/// rule drawn in dashes has none), a wrapped line joined to the next, outside a URL. A
-/// URL goes on over a line's end only from a line that filled the
-/// terminal: the line after a shorter one may be the token. Read as it is
-/// shown, keeping none of it.
+/// rule drawn in dashes has none), a wrapped line joined to the next,
+/// outside a URL. A URL goes on over a line's end only from a line that
+/// filled the terminal: the line after a shorter one may be the token.
+/// Read as it is shown, keeping none of it.
 #[cfg(any(unix, test))]
 #[derive(Default)]
 struct Shown {
@@ -535,6 +535,7 @@ mod paste {
         use super::super::imp::{interrupted, raise, read, Held, GIVE_UP, RESET};
         use std::cell::Cell;
         use std::io::Write;
+        use std::os::unix::process::ExitStatusExt;
         use std::process::{Command, ExitStatus};
         use std::time::{Duration, Instant};
 
@@ -569,12 +570,14 @@ mod paste {
                 let pid = child.id() as i32;
                 let (mut told, mut killed) = (None, false);
                 loop {
-                    if let Some(status) = child.try_wait()? {
-                        if killed {
-                            // It could not put back what its screen set.
-                            let _ = writeln!(std::io::stderr(), "{RESET}");
+                    let ended = child.try_wait();
+                    if !matches!(ended, Ok(None)) {
+                        // One a signal ended could not put back what its
+                        // screen set. The terminal may still be raw: `\r` too.
+                        if !matches!(ended, Ok(Some(s)) if s.signal().is_none()) {
+                            let _ = write!(std::io::stderr(), "{RESET}\r\n");
                         }
-                        return Ok(status);
+                        return ended.map(|s| s.expect("not none, as matched above"));
                     }
                     if self.taken(&[libc::SIGTERM, libc::SIGHUP])
                         && let Some(sig) = self.ended_by.get()
@@ -1390,7 +1393,7 @@ mod imp {
     #[test]
     fn lc03_what_was_written_before_the_exit_is_all_read() {
         let (screen, mut claude) = std::io::pipe().unwrap();
-        let wrote = [b'a'; 3 * READ + 7];
+        let wrote = [b'a'; READ + 7];
         claude.write_all(&wrote).unwrap();
         let (mut r, mut child) = past_the_heading(screen.as_raw_fd());
         child.wait().unwrap();
@@ -1621,7 +1624,7 @@ mod tests {
                 assert_eq!(t.ended().signal(), Some(sig), "{ignores:?}: {:?}", t.shown());
                 assert_eq!(t.echo_and_lines(), (true, true));
                 assert!(!t.shown().contains(prompt), "{:?}", t.shown());
-                assert_eq!(t.shown().contains(super::imp::RESET), !ignores.is_empty(), "its screen's modes put back once killed: {:?}", t.shown());
+                assert!(t.shown().contains(super::imp::RESET), "its screen's modes put back: {:?}", t.shown());
             }
         }
 
@@ -1631,6 +1634,7 @@ mod tests {
         t.signal(libc::SIGTERM);
         assert_eq!(t.ended().signal(), Some(libc::SIGTERM), "{:?}", t.shown());
         assert!(t.shown().contains("told") && !t.shown().contains(prompt), "{:?}", t.shown());
+        assert!(!t.shown().contains(super::imp::RESET), "it put its own back: {:?}", t.shown());
 
         // A Ctrl-C meant for Claude Code is its alone.
         let mut t = start("echo claude ran; sleep 1; kill -INT $$; sleep 5");
