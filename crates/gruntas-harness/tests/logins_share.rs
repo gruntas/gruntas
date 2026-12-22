@@ -639,8 +639,10 @@ fn lc03_a_sigterm_restores_the_terminal_and_ends_gruntas() {
     assert!(t.shown().contains(RESET) && !t.shown().contains("gruntas went on"), "{:?}", t.shown());
 }
 
-/// Started with SIGCHLD ignored, gruntas never learns how Claude Code
-/// exited: that is an exit all the same, and a failure.
+/// Started with SIGCHLD ignored, gruntas may never learn how Claude Code
+/// exited: that is an exit all the same, and never a success. Linux drops
+/// the status, so the run failed; macOS can still hand it over, and then an
+/// exit of 0 with no token seen is one that may have shown it.
 #[test]
 fn lc03_an_exit_status_that_cannot_be_had_ends_the_run() {
     use std::os::unix::process::CommandExt;
@@ -663,7 +665,9 @@ fn lc03_an_exit_status_that_cannot_be_had_ends_the_run() {
     };
     let mut t = Terminal::run(cmd);
     assert!(t.ended().success(), "{:?}", t.shown());
-    assert!(t.shown().contains("opening a browser") && t.shown().contains(r#"not_shared: [("claude:quick", Failed)]"#), "{:?}", t.shown());
+    let stopped = |why: &str| t.shown().contains(&format!(r#"shareable: [], not_shared: [("claude:quick", {why})]"#));
+    assert!(t.shown().contains("opening a browser"), "{:?}", t.shown());
+    assert!(stopped("Failed") || (!cfg!(target_os = "linux") && stopped("MayBeShown")), "{:?}", t.shown());
     assert_eq!(t.echo_and_lines(), (true, true));
 }
 
