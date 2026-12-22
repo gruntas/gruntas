@@ -6,10 +6,8 @@
 //! machine `--from` names, and every line either prints, each rendered
 //! from a result type of `gruntas_harness::logins`. The work is the
 //! harness's two entry points (`logins::share::share`,
-//! `logins::copy::copy`), which answer "not built yet" until their tickets
-//! fill them; neither needs a change here. Adding a machine (LC05) runs a
-//! copy through `copy_from`, and says it with `say_copied` and
-//! `copy_error`, so it needs none either.
+//! `logins::copy::copy`). Adding a machine (LC05) runs a copy through
+//! `copy_from`, and says it with `say_copied` and `copy_error`.
 //!
 //! No line here ever holds a login: the result types carry account names,
 //! reasons and a readiness fix, never a login's bytes (R-LOGIN-11).
@@ -211,11 +209,26 @@ pub(super) fn share(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     // This machine's name on the person's list, when it is on one.
     let machine = keys(ctx).ok().and_then(|k| k.chain.devices().iter().find(|d| d.id() == k.device).map(|d| d.name.clone()));
     let lines = share_lines(&done, machine.as_deref());
-    // Nothing made shareable, and something stopped: a failure, exit 1.
-    if done.shareable.is_empty() && !done.not_shared.is_empty() {
-        return Err(Problem::new("not_shared", lines.join("\n")).into());
+    if let Some(e) = none_shared(&done, &lines) {
+        return Err(e);
     }
     say(ctx, &lines, share_data(&done))
+}
+
+/// Nothing made shareable, and something stopped: a failure, exit 1, that
+/// carries what a success's data would, for a parser to say why of each
+/// account.
+fn none_shared(done: &Shared, lines: &[String]) -> Option<Error> {
+    if !done.shareable.is_empty() || done.not_shared.is_empty() {
+        return None;
+    }
+    let mut e = Problem::new("not_shared", lines.join("\n"));
+    if let Value::Object(data) = share_data(done) {
+        for (key, value) in data {
+            e = e.data(&key, value);
+        }
+    }
+    Some(e.into())
 }
 
 /// The machine `asked` names to copy from (R-LOGIN-5), resolved as every

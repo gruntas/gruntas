@@ -3,8 +3,9 @@
   token (or each one you name, which gets a new one), it says which
   account is signing in, then runs Claude's own `claude setup-token`
   with that account's config directory: one browser approval each. The
-  sign-in URL and its prompts reach your terminal; on macOS and Linux
-  the token never does. On Windows Claude shows it, and you paste it
+  sign-in URL and its prompts reach your terminal. On macOS and Linux
+  the token is kept off it, except when no pseudo-terminal can be
+  opened: then, as on Windows, Claude shows the token and you paste it
   at a prompt that doesn't echo. gruntas keeps it in its credentials
   file, and an account whose sign-in fails or is cancelled keeps what
   it had and is named in the summary; when none became shareable the

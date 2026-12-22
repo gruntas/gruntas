@@ -22,26 +22,32 @@
 //! that exits as done with no such heading on its screen showed everything
 //! it printed, the token too if it printed one: that run is
 //! `Stopped::MayBeShown`, never a success (docs/security/threat-model.md).
+//! So is one that was cancelled or failed after showing something as long
+//! as a token (`Shown`).
 //!
 //! The person can always get out: a second Ctrl-C, or a first that Claude
 //! Code has not ended within `GIVE_UP`, hangs up its whole session and then
-//! kills it. SIGINT, SIGTERM and SIGHUP sent to gruntas are held for the
+//! kills it. A Ctrl-C is counted however the terminal sends it (`Keys`):
+//! Claude Code may have turned an extended keyboard protocol on. SIGINT, SIGTERM and SIGHUP sent to gruntas are held for the
 //! run: SIGINT is passed in as a Ctrl-C, and SIGTERM or SIGHUP end Claude
 //! Code, restore the terminal and then end gruntas as they would have. A
 //! change of the terminal's size is passed in.
 //!
 //! With no pseudo-terminal (off Unix, or one that cannot be opened),
 //! Claude Code runs on the person's own terminal, where the token is shown,
-//! and the token is pasted at a prompt that does not echo it.
+//! and the token is pasted at a prompt that does not echo it. A signal that
+//! ends gruntas there ends it once the echo is back.
 
 use crate::instances::Backend;
 use gruntas_client::logins::Login;
+#[cfg(any(unix, test))]
 use gruntas_client::Zeroizing;
 use std::path::Path;
 
 /// The heading Claude Code prints the token under, as compared: with no
 /// whitespace, which the pseudo-terminal's output drops anyway (Claude
 /// Code positions its text with cursor moves).
+#[cfg(any(unix, test))]
 const HEADING: &[u8] = b"YourOAuthtoken";
 
 /// The fewest characters a token Claude Code prints has: what is shorter
@@ -55,8 +61,9 @@ pub enum Stopped {
     Cancelled,
     /// Claude Code is not where the account says it is.
     NotInstalled,
-    /// Claude Code exited as done with no token heading on its screen: all
-    /// of it was shown, a token it printed included.
+    /// Claude Code's screen had no token heading, so all of it was shown,
+    /// and a token may have been on it: it exited as done, or something as
+    /// long as a token was shown before it was cancelled or failed.
     MayBeShown,
     /// It failed, or printed no token gruntas could take.
     Failed,
@@ -83,57 +90,201 @@ fn sane(token: &[u8]) -> bool {
     token.len() >= SHORTEST && token.iter().copied().all(token_byte)
 }
 
-/// Where the escape that starts at `screen[i]` (just after its `ESC`)
-/// ends: control sequences (`[ … final`), operating system commands and
-/// strings (`] … BEL` or `ESC \`), the ones with intermediates (`( B`, a
-/// charset), and the two-byte ones.
-fn escape_end(screen: &[u8], mut i: usize) -> usize {
-    match screen.get(i).copied() {
-        Some(b'[') => {
-            i += 1;
-            while i < screen.len() && !(0x40..=0x7e).contains(&screen[i]) {
-                i += 1;
-            }
-            i + 1
-        }
-        Some(b']' | b'P' | b'_' | b'^' | b'X') => {
-            i += 1;
-            while i < screen.len() {
-                if screen[i] == 0x07 {
-                    return i + 1;
-                }
-                if screen[i] == 0x1b && screen.get(i + 1) == Some(&b'\\') {
-                    return i + 2;
-                }
-                i += 1;
-            }
-            i
-        }
-        Some(_) => {
-            while i < screen.len() && (0x20..=0x2f).contains(&screen[i]) {
-                i += 1;
-            }
-            i + 1
-        }
-        None => i,
+/// Where a screen, read a byte at a time, is in a terminal escape.
+#[cfg(any(unix, test))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Escape {
+    /// In none: the screen's text.
+    #[default]
+    Out,
+    /// Just after an `ESC`.
+    Start,
+    /// After an intermediate byte (`ESC (`, a charset's).
+    Between,
+    /// In a control sequence (`ESC [ … final`).
+    Control,
+    /// In an operating system command or another string (`ESC ] … BEL` or
+    /// `ESC \`).
+    Text,
+    /// In one, after an `ESC` that ends it, whatever comes next.
+    TextEnd,
+}
+
+/// What a byte of the screen is.
+#[cfg(any(unix, test))]
+enum Seen {
+    /// The screen's text.
+    Char(u8),
+    /// The last byte of a control sequence, which names it.
+    Control(u8),
+    /// Part of an escape.
+    Nothing,
+}
+
+#[cfg(any(unix, test))]
+impl Escape {
+    /// Takes the screen's next byte. A string no terminator ends is ended
+    /// as a terminal ends it, by CAN, SUB or an `ESC` that starts something
+    /// else, so it never hides the heading after it. A letter right after
+    /// such an `ESC` is given as text, for it may be the heading's first.
+    fn next(&mut self, c: u8) -> Seen {
+        let (now, seen) = match (*self, c) {
+            (Escape::Text, 0x1b) => (Escape::TextEnd, Seen::Nothing),
+            (_, 0x1b) => (Escape::Start, Seen::Nothing),
+            (Escape::Out, _) => (Escape::Out, Seen::Char(c)),
+            (_, 0x18 | 0x1a) | (Escape::Text, 0x07) | (Escape::TextEnd, b'\\') => (Escape::Out, Seen::Nothing),
+            (Escape::Text, _) => (Escape::Text, Seen::Nothing),
+            (Escape::Control, 0x40..=0x7e) => (Escape::Out, Seen::Control(c)),
+            (Escape::Control, _) => (Escape::Control, Seen::Nothing),
+            (_, 0x20..=0x2f) => (Escape::Between, Seen::Nothing),
+            (Escape::Start | Escape::TextEnd, b'[') => (Escape::Control, Seen::Nothing),
+            (Escape::Start | Escape::TextEnd, b']' | b'P' | b'_' | b'^' | b'X') => (Escape::Text, Seen::Nothing),
+            (Escape::TextEnd, _) => (Escape::Out, Seen::Char(c)),
+            (Escape::Start | Escape::Between, _) => (Escape::Out, Seen::Nothing),
+        };
+        *self = now;
+        seen
     }
 }
 
 /// Each byte of the screen's text, with where it is on the screen, every
-/// terminal escape left out (`escape_end`).
+/// terminal escape left out.
+#[cfg(any(unix, test))]
 fn scan(screen: &[u8], mut keep: impl FnMut(usize, u8)) {
-    let mut i = 0;
-    while i < screen.len() {
-        if screen[i] == 0x1b {
-            i = escape_end(screen, i + 1);
-            continue;
+    let mut escape = Escape::default();
+    for (i, &c) in screen.iter().enumerate() {
+        if let Seen::Char(c) = escape.next(c) {
+            keep(i, c);
         }
-        keep(i, screen[i]);
-        i += 1;
+    }
+}
+
+/// What parts a character of the screen from the one before it.
+#[cfg(any(unix, test))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Gap {
+    #[default]
+    None,
+    /// Space on the line, or a line drawn over.
+    Space,
+    /// One line's end: a long word may be wrapped over it.
+    Line,
+    /// An empty line.
+    Blank,
+}
+
+/// Whether what the person was shown may have held a token: `SHORTEST`
+/// token characters in a row, a wrapped line joined to the next, outside a
+/// URL. Read as it is shown, keeping none of it.
+#[cfg(any(unix, test))]
+#[derive(Default)]
+struct Shown {
+    escape: Escape,
+    gap: Gap,
+    /// The two characters before, which a URL's `://` is known by.
+    last: [u8; 2],
+    /// The word is a URL from here on.
+    url: bool,
+    /// The token characters in a row so far.
+    run: usize,
+    /// One was as long as a token.
+    long: bool,
+}
+
+#[cfg(any(unix, test))]
+impl Shown {
+    fn add(&mut self, shown: &[u8]) {
+        for &c in shown {
+            match self.escape.next(c) {
+                // The next line, by a cursor move too.
+                Seen::Char(b'\n') | Seen::Control(b'B' | b'E' | b'H' | b'f') => self.gap = if matches!(self.gap, Gap::Line | Gap::Blank) { Gap::Blank } else { Gap::Line },
+                Seen::Char(c) if c.is_ascii_whitespace() || c.is_ascii_control() => self.space(),
+                Seen::Control(b'A' | b'C' | b'D' | b'F' | b'G') => self.space(),
+                Seen::Char(c) => self.char(c),
+                Seen::Control(_) | Seen::Nothing => {}
+            }
+        }
+    }
+
+    fn space(&mut self) {
+        if self.gap == Gap::None {
+            self.gap = Gap::Space;
+        }
+    }
+
+    fn char(&mut self, c: u8) {
+        if matches!(self.gap, Gap::Space | Gap::Blank) {
+            (self.run, self.url, self.last) = (0, false, [0; 2]);
+        }
+        self.gap = Gap::None;
+        self.url |= self.last == *b":/" && c == b'/';
+        self.last = [self.last[1], c];
+        self.run = if token_byte(c) { self.run + 1 } else { 0 };
+        self.long |= !self.url && self.run >= SHORTEST;
+    }
+}
+
+/// The person's keystrokes, read for each Ctrl-C however the terminal
+/// sends it: the byte 0x03, or, with the kitty keyboard protocol or
+/// modifyOtherKeys on, a sequence of its own (`ESC [ 99 ; 5 u`,
+/// `ESC [ 27 ; 5 ; 99 ~`), which can come split across reads.
+#[cfg(any(unix, test))]
+#[derive(Default)]
+struct Keys {
+    /// The control sequence so far, from its `ESC`. Empty in none.
+    sequence: Vec<u8>,
+}
+
+#[cfg(any(unix, test))]
+impl Keys {
+    /// The most of a sequence kept: a Ctrl-C's is far shorter.
+    const LONGEST: usize = 64;
+
+    /// How many times `keys` presses Ctrl-C.
+    fn interrupts(&mut self, keys: &[u8]) -> usize {
+        let mut times = 0;
+        for &k in keys {
+            match (self.sequence.len(), k) {
+                (_, 0x03) => {
+                    times += 1;
+                    self.sequence.clear();
+                }
+                (_, 0x1b) => {
+                    self.sequence.clear();
+                    self.sequence.push(k);
+                }
+                (0, _) => {}
+                (1, b'[') => self.sequence.push(k),
+                (2..Self::LONGEST, 0x30..=0x3f) => self.sequence.push(k),
+                (n, _) => {
+                    times += usize::from(n > 1 && Self::ctrl_c(&self.sequence[2..], k));
+                    self.sequence.clear();
+                }
+            }
+        }
+        times
+    }
+
+    /// Whether a control sequence is a Ctrl-C pressed or repeated, not
+    /// released. Other modifiers with it (a lock's too) leave it one, as
+    /// they leave the byte.
+    fn ctrl_c(parameters: &[u8], last: u8) -> bool {
+        let parameters = std::str::from_utf8(parameters).unwrap_or_default();
+        let field = |at: usize, sub: usize| parameters.split(';').nth(at)?.split(':').nth(sub)?.parse::<u32>().ok();
+        let c = |key: Option<u32>| matches!(key, Some(67 | 99));
+        let key = match last {
+            // The key, or the one in its place on a layout with no `c`.
+            b'u' => c(field(0, 0)) || c(field(0, 2)),
+            b'~' => field(0, 0) == Some(27) && c(field(2, 0)),
+            _ => false,
+        };
+        let control = field(1, 0).is_some_and(|m| m.saturating_sub(1) & 4 != 0);
+        key && control && field(1, 1) != Some(3)
     }
 }
 
 /// The screen's text, escapes taken out.
+#[cfg(any(unix, test))]
 fn strip(screen: &[u8]) -> Zeroizing<Vec<u8>> {
     let mut out = Zeroizing::new(Vec::with_capacity(screen.len()));
     scan(screen, |_, c| out.push(c));
@@ -142,6 +293,7 @@ fn strip(screen: &[u8]) -> Zeroizing<Vec<u8>> {
 
 /// Where on `screen` the token's heading starts: the offset of its first
 /// byte, escapes and whitespace passed over. None before it is all there.
+#[cfg(any(unix, test))]
 fn heading_at(screen: &[u8]) -> Option<usize> {
     let mut squeezed = Zeroizing::new(Vec::with_capacity(screen.len()));
     let mut at = Vec::with_capacity(screen.len());
@@ -155,6 +307,7 @@ fn heading_at(screen: &[u8]) -> Option<usize> {
 }
 
 /// Whether the line holds the heading, its whitespace passed over.
+#[cfg(any(unix, test))]
 fn holds_heading(line: &[u8]) -> bool {
     (0..line.len()).any(|start| {
         let mut want = HEADING.iter().peekable();
@@ -176,6 +329,7 @@ fn holds_heading(line: &[u8]) -> bool {
 /// made entirely of token characters, joined, from the first to the first
 /// line that is not one. Blank lines between the heading and the token are
 /// passed over. One that does not look whole is none.
+#[cfg(any(unix, test))]
 fn capture(screen: &[u8]) -> Option<Login> {
     let text = strip(screen);
     let lines: Vec<&[u8]> = text.split(|c| *c == b'\n').map(<[u8]>::trim_ascii).collect();
@@ -200,7 +354,7 @@ mod paste {
     use super::{sane, Stopped};
     use gruntas_client::logins::Login;
     use gruntas_client::Zeroizing;
-    use std::io::{BufRead, Write};
+    use std::io::Write;
     use std::process::Command;
 
     /// What Windows gives a process a Ctrl-C ended.
@@ -224,14 +378,18 @@ mod paste {
         }
     }
 
-    pub(super) fn run(mut cmd: Command) -> Result<Login, Stopped> {
-        let status = {
-            // A Ctrl-C on the terminal reaches gruntas too: held, so it
-            // stops Claude Code alone.
-            #[cfg(unix)]
-            let _held = super::imp::Held::install();
-            cmd.status()
-        };
+    pub(super) fn run(cmd: Command) -> Result<Login, Stopped> {
+        let person = Person::here();
+        let got = asked(cmd, &person);
+        person.end();
+        got
+    }
+
+    fn asked(mut cmd: Command, person: &Person) -> Result<Login, Stopped> {
+        let status = cmd.status();
+        if person.told_to_end() {
+            return Err(Stopped::Cancelled);
+        }
         let status = match status {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(Stopped::NotInstalled),
             Err(_) => return Err(Stopped::Failed),
@@ -246,100 +404,329 @@ mod paste {
         let mut err = std::io::stderr();
         // What is pasted must not be shown: with no way to hide it, it is
         // not asked for.
-        let Some(_quiet) = echo::off() else {
+        let Some(_quiet) = Quiet::on() else {
             let _ = writeln!(err, "This terminal can't hide what is pasted into it, so the token isn't asked for here.");
             return Err(Stopped::Failed);
         };
         let _ = writeln!(err, "Paste the token Claude printed above, then press Enter on an empty line. What you paste is not shown.");
         let _ = err.flush();
-        let token = read_token();
+        let token = read_token(person);
         let _ = writeln!(err);
         match token {
-            Some(t) if sane(t.as_bytes()) => Ok(Login::new(t.as_bytes().to_vec())),
+            Some(mut t) if sane(&t) => Ok(Login::new(std::mem::take(&mut *t))),
             _ => Err(Stopped::Failed),
         }
     }
 
+    /// The most pasted that is kept, held from the start so it never moves
+    /// (and leaves no copy behind where it was).
+    const MOST: usize = 4096;
+
     /// The lines pasted, joined, up to an empty one: a token copied from a
-    /// wrapped screen comes as more than one.
-    fn read_token() -> Option<Zeroizing<String>> {
-        let mut token = Zeroizing::new(String::with_capacity(4096));
-        let mut line = Zeroizing::new(String::with_capacity(4096));
-        let mut stdin = std::io::stdin().lock();
+    /// wrapped screen comes as more than one. Empty lines before the first
+    /// are passed over.
+    pub(super) struct Pasted {
+        token: Zeroizing<Vec<u8>>,
+        line: Zeroizing<Vec<u8>>,
+    }
+
+    impl Pasted {
+        pub(super) fn new() -> Pasted {
+            Pasted { token: Zeroizing::new(Vec::with_capacity(MOST)), line: Zeroizing::new(Vec::with_capacity(MOST)) }
+        }
+
+        /// Whether that was all of it.
+        pub(super) fn add(&mut self, read: &[u8]) -> bool {
+            for &c in read {
+                if c == b'\n' {
+                    if self.line.trim_ascii().is_empty() && !self.token.is_empty() {
+                        return true;
+                    }
+                    self.end_line();
+                } else if self.token.len() + self.line.len() < MOST {
+                    self.line.push(c);
+                } else {
+                    // Far longer than a token: none.
+                    self.token.clear();
+                    self.line.clear();
+                    return true;
+                }
+            }
+            false
+        }
+
+        fn end_line(&mut self) {
+            self.token.extend_from_slice(self.line.trim_ascii());
+            self.line.clear();
+        }
+
+        /// What was pasted, a last line with no Enter after it too.
+        pub(super) fn all(mut self) -> Zeroizing<Vec<u8>> {
+            self.end_line();
+            self.token
+        }
+    }
+
+    /// The token pasted, read past the standard library's own buffer, which
+    /// would keep it. None when gruntas was told to end, or nothing can be read.
+    fn read_token(person: &Person) -> Option<Zeroizing<Vec<u8>>> {
+        let mut pasted = Pasted::new();
+        let mut buf = Zeroizing::new([0u8; 1024]);
         loop {
-            line.clear();
-            match stdin.read_line(&mut line) {
-                Ok(0) => return Some(token),
-                Ok(_) if line.trim().is_empty() => return Some(token),
-                Ok(_) => token.push_str(line.trim()),
-                Err(_) => return None,
+            match person.read(&mut buf[..])? {
+                0 => return Some(pasted.all()),
+                n if pasted.add(&buf[..n]) => return Some(pasted.all()),
+                _ => {}
             }
         }
     }
 
     #[cfg(unix)]
-    mod echo {
-        /// The terminal's echo, put back when dropped.
-        pub struct Off(libc::termios);
+    mod person {
+        use super::super::imp::{interrupted, raise, read, Held};
+        use std::cell::Cell;
 
-        pub fn off() -> Option<Off> {
+        fn settings() -> Option<libc::termios> {
             // SAFETY: a termios is plain data, filled by tcgetattr.
             let mut was: libc::termios = unsafe { std::mem::zeroed() };
             // SAFETY: stdin is a descriptor; tcgetattr fails on one that is no terminal.
-            if unsafe { libc::tcgetattr(libc::STDIN_FILENO, &mut was) } != 0 {
-                return None;
-            }
-            let mut quiet = was;
-            quiet.c_lflag &= !(libc::ECHO | libc::ECHONL);
-            // SAFETY: stdin is a terminal, `quiet` a valid termios.
-            (unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &quiet) } == 0).then_some(Off(was))
+            (unsafe { libc::tcgetattr(libc::STDIN_FILENO, &mut was) } == 0).then_some(was)
         }
 
-        impl Drop for Off {
+        /// The person at the terminal, from Claude Code's start to the end
+        /// of the prompt, the signals that would end gruntas held: a Ctrl-C
+        /// while Claude Code runs stops it alone, and one at the prompt ends
+        /// gruntas only once the terminal is as it was.
+        pub struct Person {
+            held: Option<Held>,
+            was: Option<libc::termios>,
+            ended_by: Cell<Option<libc::c_int>>,
+        }
+
+        impl Person {
+            pub fn here() -> Person {
+                Person { held: Held::install(), was: settings(), ended_by: Cell::new(None) }
+            }
+
+            /// Claude Code is done: the terminal put back as it was before
+            /// it, and whether gruntas was sent a SIGTERM or SIGHUP
+            /// meanwhile. A Ctrl-C was Claude Code's.
+            pub fn told_to_end(&self) -> bool {
+                if let Some(was) = &self.was {
+                    // SAFETY: the terminal's own settings, read in `here`.
+                    unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, was) };
+                }
+                self.taken(&[libc::SIGTERM, libc::SIGHUP])
+            }
+
+            fn taken(&self, ending: &[libc::c_int]) -> bool {
+                let sig = self.held.as_ref().and_then(|h| h.take().into_iter().rfind(|s| ending.contains(s)));
+                if sig.is_some() {
+                    self.ended_by.set(sig);
+                }
+                sig.is_some()
+            }
+
+            /// Reads what is typed: 0 at its end, none on an error or a
+            /// signal that ends gruntas.
+            pub fn read(&self, buf: &mut [u8]) -> Option<usize> {
+                loop {
+                    let mut fds = [
+                        libc::pollfd { fd: libc::STDIN_FILENO, events: libc::POLLIN, revents: 0 },
+                        libc::pollfd { fd: self.held.as_ref().map_or(-1, Held::fd), events: libc::POLLIN, revents: 0 },
+                    ];
+                    // SAFETY: two pollfds, as the count says.
+                    let n = unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) };
+                    if n < 0 && !interrupted() {
+                        return None;
+                    }
+                    if self.taken(&[libc::SIGINT, libc::SIGTERM, libc::SIGHUP]) {
+                        return None;
+                    }
+                    if n > 0 && fds[0].revents != 0 {
+                        match read(libc::STDIN_FILENO, buf) {
+                            n if n >= 0 => return Some(n as usize),
+                            _ if interrupted() => {}
+                            _ => return None,
+                        }
+                    }
+                }
+            }
+
+            /// Ends gruntas by the signal it was sent, if it was, with the
+            /// signals' own actions back.
+            pub fn end(self) {
+                let since = self.held.and_then(Held::end);
+                if let Some(sig) = self.ended_by.get().or(since) {
+                    raise(sig);
+                }
+            }
+        }
+
+        /// The terminal's echo off. Put back when dropped, with what was
+        /// typed and not read thrown away: it may be part of a token.
+        pub struct Quiet(libc::termios);
+
+        impl Quiet {
+            pub fn on() -> Option<Quiet> {
+                let was = settings()?;
+                let mut quiet = was;
+                quiet.c_lflag &= !(libc::ECHO | libc::ECHONL);
+                // SAFETY: stdin is a terminal, `quiet` a valid termios.
+                (unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &quiet) } == 0).then_some(Quiet(was))
+            }
+        }
+
+        impl Drop for Quiet {
             fn drop(&mut self) {
-                // SAFETY: the terminal's own settings, read in `off`.
-                unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &self.0) };
+                // SAFETY: the terminal's own settings, read in `on`.
+                unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSAFLUSH, &self.0) };
             }
         }
     }
 
     #[cfg(windows)]
-    mod echo {
+    mod person {
+        use core::ffi::c_void;
+        use gruntas_client::Zeroizing;
+        use std::sync::atomic::{AtomicU32, Ordering};
+
         const STD_INPUT_HANDLE: u32 = -10i32 as u32;
+        const ENABLE_PROCESSED_INPUT: u32 = 0x1;
+        const ENABLE_LINE_INPUT: u32 = 0x2;
         const ENABLE_ECHO_INPUT: u32 = 0x4;
+        /// Ctrl-Z, a console's end of input at a line's start.
+        const END: u16 = 0x1a;
+        type Handler = extern "system" fn(u32) -> i32;
         #[link(name = "kernel32")]
         unsafe extern "system" {
-            fn GetStdHandle(which: u32) -> *mut core::ffi::c_void;
-            fn GetConsoleMode(console: *mut core::ffi::c_void, mode: *mut u32) -> i32;
-            fn SetConsoleMode(console: *mut core::ffi::c_void, mode: u32) -> i32;
+            fn GetStdHandle(which: u32) -> *mut c_void;
+            fn GetConsoleMode(console: *mut c_void, mode: *mut u32) -> i32;
+            fn SetConsoleMode(console: *mut c_void, mode: u32) -> i32;
+            fn FlushConsoleInputBuffer(console: *mut c_void) -> i32;
+            fn SetConsoleCtrlHandler(handler: Option<Handler>, add: i32) -> i32;
+            fn ReadConsoleW(console: *mut c_void, buf: *mut c_void, most: u32, read: *mut u32, control: *const c_void) -> i32;
         }
 
-        /// The console's echo, put back when dropped.
-        pub struct Off(*mut core::ffi::c_void, u32);
+        /// The person at the console, which a Ctrl-C ends gruntas on.
+        pub struct Person;
 
-        pub fn off() -> Option<Off> {
-            let mut mode = 0;
-            // SAFETY: the process's own stdin handle, and a mode written by the call.
+        impl Person {
+            pub fn here() -> Person {
+                Person
+            }
+
+            pub fn told_to_end(&self) -> bool {
+                false
+            }
+
+            /// Reads what is typed: 0 at its end, none on an error. What is
+            /// not ASCII is in no token, and read as `?`.
+            pub fn read(&self, buf: &mut [u8]) -> Option<usize> {
+                let mut wide = Zeroizing::new([0u16; 512]);
+                let most = wide.len().min(buf.len());
+                let mut n = 0;
+                // SAFETY: the process's own console, and a buffer writable for `most`.
+                if unsafe { ReadConsoleW(GetStdHandle(STD_INPUT_HANDLE), wide.as_mut_ptr().cast(), most as u32, &mut n, core::ptr::null()) } == 0 {
+                    return None;
+                }
+                let read = &wide[..(n as usize).min(most)];
+                if read.first() == Some(&END) {
+                    return Some(0);
+                }
+                for (to, c) in buf.iter_mut().zip(read) {
+                    *to = u8::try_from(*c).ok().filter(u8::is_ascii).unwrap_or(b'?');
+                }
+                Some(read.len())
+            }
+
+            pub fn end(self) {}
+        }
+
+        /// The console's mode before the echo went off.
+        static WAS: AtomicU32 = AtomicU32::new(0);
+
+        /// The console as it was, what was typed and not read thrown away:
+        /// it may be part of a token.
+        fn put_back() {
+            // SAFETY: the process's own stdin handle, and the mode it had.
             unsafe {
                 let h = GetStdHandle(STD_INPUT_HANDLE);
-                (GetConsoleMode(h, &mut mode) != 0 && SetConsoleMode(h, mode & !ENABLE_ECHO_INPUT) != 0).then_some(Off(h, mode))
+                FlushConsoleInputBuffer(h);
+                SetConsoleMode(h, WAS.load(Ordering::SeqCst));
             }
         }
 
-        impl Drop for Off {
+        /// A Ctrl-C, or the console closing: the echo is put back, and
+        /// gruntas then ends as it would have.
+        extern "system" fn going(_: u32) -> i32 {
+            put_back();
+            0
+        }
+
+        /// The console's echo off, put back when dropped and when a Ctrl-C
+        /// ends gruntas.
+        pub struct Quiet;
+
+        impl Quiet {
+            pub fn on() -> Option<Quiet> {
+                let mut mode = 0;
+                // SAFETY: the process's own stdin handle, a mode written by
+                // the call, and a handler that lives as long as the process.
+                unsafe {
+                    let h = GetStdHandle(STD_INPUT_HANDLE);
+                    if GetConsoleMode(h, &mut mode) == 0 {
+                        return None;
+                    }
+                    WAS.store(mode, Ordering::SeqCst);
+                    SetConsoleCtrlHandler(Some(going), 1);
+                    let quiet = Quiet;
+                    let hidden = (mode & !ENABLE_ECHO_INPUT) | ENABLE_LINE_INPUT | ENABLE_PROCESSED_INPUT;
+                    (SetConsoleMode(h, hidden) != 0).then_some(quiet)
+                }
+            }
+        }
+
+        impl Drop for Quiet {
             fn drop(&mut self) {
-                // SAFETY: the mode the console had, on the handle it was read from.
-                unsafe { SetConsoleMode(self.0, self.1) };
+                put_back();
+                // SAFETY: the handler added in `on`.
+                unsafe { SetConsoleCtrlHandler(Some(going), 0) };
             }
         }
     }
 
     #[cfg(not(any(unix, windows)))]
-    mod echo {
-        pub fn off() -> Option<()> {
-            None
+    mod person {
+        /// Nobody: there is no terminal to ask at.
+        pub struct Person;
+
+        impl Person {
+            pub fn here() -> Person {
+                Person
+            }
+
+            pub fn told_to_end(&self) -> bool {
+                false
+            }
+
+            pub fn read(&self, _: &mut [u8]) -> Option<usize> {
+                None
+            }
+
+            pub fn end(self) {}
+        }
+
+        pub struct Quiet;
+
+        impl Quiet {
+            pub fn on() -> Option<Quiet> {
+                None
+            }
         }
     }
+
+    use person::{Person, Quiet};
 }
 
 #[cfg(not(unix))]
@@ -349,7 +736,7 @@ mod imp {
 
 #[cfg(unix)]
 mod imp {
-    use super::{capture, heading_at, Stopped};
+    use super::{capture, heading_at, Keys, Shown, Stopped};
     use gruntas_client::logins::Login;
     use gruntas_client::Zeroizing;
     use std::io::Write;
@@ -374,13 +761,15 @@ mod imp {
     const GIVE_UP: Duration = Duration::from_secs(3);
     /// How long a hung-up session has before it is killed.
     const KILL_AFTER: Duration = Duration::from_secs(1);
-    /// How long Claude Code has to exit once its screen has closed.
+    /// How long Claude Code has to exit once its screen has closed, and how
+    /// long what it left running can keep the screen open once it has exited.
     const CLOSING: Duration = Duration::from_secs(2);
     /// What puts the person's terminal back as Claude Code's screen may
     /// have left it, its own "off" never relayed after the heading: colours
     /// and styles, bracketed paste, focus reports, the kitty keyboard and
-    /// modifyOtherKeys, mouse reports, and the cursor shown.
-    const RESET: &str = "\x1b[0m\x1b[?2004l\x1b[?1004l\x1b[<u\x1b[>4;0m\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?25h";
+    /// modifyOtherKeys, mouse reports, a synchronized update left open, and
+    /// the cursor shown.
+    const RESET: &str = "\x1b[?2026l\x1b[0m\x1b[?2004l\x1b[?1004l\x1b[<u\x1b[>4;0m\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?25h";
 
     /// The person's terminal in raw mode, put back as it was when dropped:
     /// on every way out, a panic's included.
@@ -484,12 +873,12 @@ mod imp {
             Some(Held { read, _write: write, was, _one: one })
         }
 
-        fn fd(&self) -> RawFd {
+        pub(super) fn fd(&self) -> RawFd {
             self.read.as_raw_fd()
         }
 
         /// The signals told since last asked.
-        fn take(&self) -> Vec<libc::c_int> {
+        pub(super) fn take(&self) -> Vec<libc::c_int> {
             let mut buf = [0u8; 64];
             let mut out = Vec::new();
             loop {
@@ -502,12 +891,32 @@ mod imp {
         }
     }
 
+    impl Held {
+        fn restore(&mut self) {
+            for (sig, old) in self.was.drain(..) {
+                // SAFETY: the action the signal had, read in `install`.
+                unsafe { libc::sigaction(sig, &old, std::ptr::null_mut()) };
+            }
+        }
+
+        /// The signals put back as they were, and the SIGTERM or SIGHUP
+        /// held that nobody took. Looked for once they are back, so one
+        /// sent at any time is either here or acted on gruntas.
+        pub(super) fn end(mut self) -> Option<libc::c_int> {
+            self.restore();
+            self.take().into_iter().rfind(|s| matches!(*s, libc::SIGTERM | libc::SIGHUP))
+        }
+    }
+
+    /// Ends gruntas by a signal that was held, its own action back in place.
+    pub(super) fn raise(sig: libc::c_int) {
+        // SAFETY: raise takes any signal.
+        unsafe { libc::raise(sig) };
+    }
+
     impl Drop for Held {
         fn drop(&mut self) {
-            for (sig, old) in &self.was {
-                // SAFETY: the action the signal had, read in `install`.
-                unsafe { libc::sigaction(*sig, old, std::ptr::null_mut()) };
-            }
+            self.restore();
             TOLD.store(-1, Ordering::SeqCst);
         }
     }
@@ -526,12 +935,12 @@ mod imp {
         libc::winsize { ws_row: 24, ws_col: 80, ws_xpixel: 0, ws_ypixel: 0 }
     }
 
-    fn read(fd: RawFd, buf: &mut [u8]) -> isize {
+    pub(super) fn read(fd: RawFd, buf: &mut [u8]) -> isize {
         // SAFETY: `buf` is writable for its length.
         unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) }
     }
 
-    fn interrupted() -> bool {
+    pub(super) fn interrupted() -> bool {
         std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
     }
 
@@ -599,6 +1008,9 @@ mod imp {
         heading: bool,
         /// Whether anything of the screen was shown.
         relayed: bool,
+        /// Whether what was shown may have held a token.
+        shown: Shown,
+        keys: Keys,
         interrupts: usize,
         first_interrupt: Option<Instant>,
         /// SIGTERM or SIGHUP, when gruntas was sent one.
@@ -609,6 +1021,7 @@ mod imp {
         master_open: bool,
         closed_at: Option<Instant>,
         ended: bool,
+        ended_at: Option<Instant>,
     }
 
     impl Relay {
@@ -641,7 +1054,8 @@ mod imp {
             match read_some(libc::STDIN_FILENO, buf) {
                 Got::Bytes(n) => {
                     let keys = &buf[..n];
-                    self.interrupt(keys.iter().filter(|k| **k == INTERRUPT).count());
+                    let times = self.keys.interrupts(keys);
+                    self.interrupt(times);
                     write_all(self.master, keys);
                 }
                 Got::End => self.stdin_open = false,
@@ -679,6 +1093,7 @@ mod imp {
             if !show.is_empty() {
                 let mut err = std::io::stderr();
                 let _ = err.write_all(show).and_then(|()| err.flush());
+                self.shown.add(show);
                 self.relayed = true;
             }
             if !self.heading && self.screen.len() > 2 * BEFORE_HEADING {
@@ -714,6 +1129,7 @@ mod imp {
             let _raw = Raw::enter(libc::STDIN_FILENO);
             let mut buf = Zeroizing::new([0u8; READ]);
             loop {
+                let had_ended = self.ended;
                 let mut fds = [
                     libc::pollfd { fd: if self.master_open { self.master } else { -1 }, events: libc::POLLIN, revents: 0 },
                     libc::pollfd { fd: if self.stdin_open { libc::STDIN_FILENO } else { -1 }, events: libc::POLLIN, revents: 0 },
@@ -735,12 +1151,18 @@ mod imp {
                 }
                 let got = ready(&fds[0]) && self.output(&mut buf[..]);
                 if !self.ended {
-                    self.ended = matches!(child.try_wait(), Ok(Some(_)));
+                    // An error is an exit too: there is no such child any
+                    // more (SIGCHLD ignored where gruntas was started, and
+                    // so its status dropped), and its pid may be another's.
+                    self.ended = !matches!(child.try_wait(), Ok(None));
+                    self.ended_at = self.ended.then(Instant::now);
                 }
-                // Once Claude Code has exited (a process it left may hold
-                // the terminal open), what it wrote is all read and the run
-                // is over; once its screen has closed, so is the relay.
-                if self.ended && (!self.master_open || !got) {
+                // Once its screen has closed, or Claude Code had exited
+                // before this pass found nothing more of it to read, the run
+                // is over. A process it left may hold the screen open and
+                // write on: it is read for `CLOSING` at most.
+                let read_out = had_ended && n >= 0 && !got;
+                if self.ended && (!self.master_open || read_out || self.ended_at.is_some_and(|t| t.elapsed() >= CLOSING)) {
                     return;
                 }
                 self.way_out();
@@ -750,10 +1172,11 @@ mod imp {
 
     pub(super) fn run(mut cmd: Command) -> Result<Login, Stopped> {
         let (mut master, mut slave): (RawFd, RawFd) = (-1, -1);
-        let ws = size();
+        // Mutable, and so are the null settings: macOS's openpty takes both so.
+        let mut ws = size();
         // SAFETY: openpty fills the two descriptors; no name is asked for,
         // and the terminal settings are the defaults.
-        if unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null(), &ws) } != 0 {
+        if unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null_mut(), &raw mut ws) } != 0 {
             return super::paste::run(cmd);
         }
         // SAFETY: openpty gave both, and nothing else owns them.
@@ -793,6 +1216,8 @@ mod imp {
             screen: Zeroizing::new(Vec::with_capacity(SCREEN)),
             heading: false,
             relayed: false,
+            shown: Shown::default(),
+            keys: Keys::default(),
             interrupts: 0,
             first_interrupt: None,
             ended_by: None,
@@ -802,6 +1227,7 @@ mod imp {
             master_open: true,
             closed_at: None,
             ended: false,
+            ended_at: None,
         };
         r.run(&mut child, held.as_ref());
         let status = finish(&mut child);
@@ -811,23 +1237,30 @@ mod imp {
             // Ctrl-C stopped it.
             let _ = writeln!(std::io::stderr(), "{RESET}");
         }
-        if let Some(sig) = r.ended_by {
-            // Told to end: as gruntas would have, now the terminal is back.
-            drop(held);
-            // SAFETY: raise takes any signal; its own action is back in place.
-            unsafe { libc::raise(sig) };
+        // Told to end, during the run or since: as gruntas would have, now
+        // the terminal is back.
+        let since = held.and_then(Held::end);
+        if let Some(sig) = r.ended_by.or(since) {
+            raise(sig);
             return Err(Stopped::Cancelled);
         }
-        let status = status.map_err(|_| Stopped::Failed)?;
-        let cancelled = r.interrupts > 0 || status.signal() == Some(libc::SIGINT) || status.code() == Some(130);
+        // None when it could not be had: never a success.
+        let status = status.ok();
+        let done = status.is_some_and(|s| s.success());
+        let cancelled = r.interrupts > 0 || status.is_some_and(|s| s.signal() == Some(libc::SIGINT) || s.code() == Some(130));
         match capture(&r.screen) {
-            Some(login) if status.success() => Ok(login),
+            Some(login) if done => Ok(login),
+            _ if !r.heading && r.shown.long => Err(Stopped::MayBeShown),
             _ if cancelled => Err(Stopped::Cancelled),
-            _ if status.success() && !r.heading => Err(Stopped::MayBeShown),
+            _ if done && !r.heading => Err(Stopped::MayBeShown),
             _ => Err(Stopped::Failed),
         }
     }
 }
+
+#[cfg(all(unix, test))]
+#[path = "../../tests/common/terminal.rs"]
+mod terminal;
 
 #[cfg(test)]
 mod tests {
@@ -885,5 +1318,142 @@ mod tests {
     #[test]
     fn lc03_strip_takes_out_three_byte_escapes() {
         assert_eq!(&*strip(b"a\x1b(Bb\x1b)0c\x1b#8d\x1b%Ge\x1b7f\x1b[1;2Hg"), b"abcdefg");
+    }
+
+    /// A string nothing ends does not hide the heading: CAN, SUB and an
+    /// `ESC` that starts something else end it, as they do on a terminal.
+    #[test]
+    fn lc03_an_unterminated_string_never_hides_the_heading() {
+        for end in ["\x18", "\x1a", "\x1b[1m", "\x1b", "\x1b]0;title\x07", "\x1b\\", "\x07"] {
+            for start in ["\x1b]0;a title", "\x1bPq", "\x1b_x"] {
+                let s = format!("{start}{end}Your OAuth token (valid for 1 year):\r\n\r\n{}\r\n", String::from_utf8_lossy(TOKEN));
+                assert!(heading_at(s.as_bytes()).is_some(), "{s:?}");
+                assert_eq!(capture(s.as_bytes()).unwrap().expose(), TOKEN, "{s:?}");
+            }
+        }
+        // An `ESC` that comes last waits for the byte after it.
+        assert_eq!(&*strip(b"a\x1b]0;title\x1b"), b"a");
+        assert_eq!(&*strip(b"a\x1b]0;title\x1b\\b"), b"ab");
+        assert_eq!(&*strip(b"a\x1b]0;title\x1b[1mb"), b"ab");
+    }
+
+    #[test]
+    fn lc03_a_ctrl_c_is_counted_however_the_terminal_sends_it() {
+        let count = |keys: &[u8]| Keys::default().interrupts(keys);
+        for once in ["\x03", "\x1b[99;5u", "\x1b[99;5:1u", "\x1b[99;5:2u", "\x1b[99;69u", "\x1b[99;133:1u", "\x1b[99:67;6u", "\x1b[1089::99;5u", "\x1b[27;5;99~"] {
+            assert_eq!(count(once.as_bytes()), 1, "{once:?}");
+            assert_eq!(count(once.repeat(2).as_bytes()), 2, "{once:?}");
+            // Split across reads, wherever it is.
+            let mut keys = Keys::default();
+            assert_eq!(once.as_bytes().iter().map(|k| keys.interrupts(&[*k])).sum::<usize>(), 1, "{once:?}");
+            for at in 0..once.len() {
+                let mut keys = Keys::default();
+                assert_eq!(keys.interrupts(&once.as_bytes()[..at]) + keys.interrupts(&once.as_bytes()[at..]), 1, "{once:?} at {at}");
+            }
+        }
+        // Its release, a plain c, Alt-C, another key, what only looks like one.
+        for none in ["\x1b[99;5:3u", "\x1b[99u", "\x1b[99;1u", "\x1b[99;3u", "\x1b[98;5u", "\x1b[27;5;98~", "\x1b[27;1;99~", "\x1b[99;5~", "99;5u", "\x1b[A", "c"] {
+            assert_eq!(count(none.as_bytes()), 0, "{none:?}");
+        }
+        assert_eq!(count(format!("\x1b[{}\x1b[99;5u", "9".repeat(500)).as_bytes()), 1, "a sequence that never ends holds nothing back");
+    }
+
+    #[test]
+    fn lc03_what_was_shown_is_known_to_be_as_long_as_a_token() {
+        let long = |shown: &[u8]| {
+            let mut whole = Shown::default();
+            whole.add(shown);
+            let mut split = Shown::default();
+            shown.iter().for_each(|c| split.add(&[*c]));
+            assert_eq!(whole.long, split.long, "however it is read");
+            whole.long
+        };
+        let token = String::from_utf8_lossy(TOKEN);
+        let (head, tail) = token.split_at(46);
+        assert!(long(format!("Token: {token}\r\n").as_bytes()));
+        assert!(long(format!("\x1b[33m{head}\x1b[39m\r\n\x1b[33m{tail}\x1b[39m\r\n").as_bytes()), "wrapped");
+        assert!(long(format!("https://example.invalid/a\r\n\r\n  {head}  \r\n  {tail}\r\n").as_bytes()), "after a URL, indented");
+        assert!(long(&screen()));
+        assert!(!long(format!("{head}\r\n\r\n{tail}\r\n").as_bytes()), "two short ones");
+        assert!(!long(format!("open:https://example.invalid/{token}?state={head}\r\n{tail}{tail}\r\n").as_bytes()), "a URL, wrapped");
+        assert!(!long(format!("\x1b]8;;https://example.invalid/{token}\x07here\x1b]8;;\x07").as_bytes()), "a link's address is not shown");
+        assert!(!long("Browser\x1b[1Cdidnt\x1b[1Copen\x1b[1C".repeat(20).as_bytes()), "words apart by cursor moves");
+    }
+
+    #[test]
+    fn lc03_a_pasted_token_is_its_lines_joined_up_to_an_empty_one() {
+        let (head, tail) = TOKEN.split_at(46);
+        let mut p = paste::Pasted::new();
+        assert!(!p.add(b"\n  \r\n\n"), "empty lines first end nothing");
+        assert!(!p.add(&[head, b"  \r\n ", tail].concat()));
+        assert!(p.add(b"\n\nmore\n"));
+        assert_eq!(&*p.all(), TOKEN);
+        let mut p = paste::Pasted::new();
+        assert!(!p.add(TOKEN));
+        assert_eq!(&*p.all(), TOKEN, "a last line with no Enter");
+        let mut p = paste::Pasted::new();
+        assert!(p.add(&[b'a'; 10_000]));
+        assert!(!sane(&p.all()), "far too long to be one");
+    }
+
+    /// The paste path at a terminal: what is pasted is neither shown nor
+    /// left to be read by what runs next, and a signal, while Claude Code
+    /// runs or at the prompt, ends gruntas with the echo back.
+    #[cfg(unix)]
+    #[test]
+    fn lc03_a_token_pasted_at_a_terminal_leaves_nothing_behind() {
+        use std::os::unix::process::ExitStatusExt;
+        use super::terminal::Terminal;
+        const HOW: &str = "GRUNTAS_LC03_PASTE";
+        if let Ok(claude) = std::env::var(HOW) {
+            let mut cmd = std::process::Command::new("/bin/sh");
+            cmd.args(["-c", &claude]);
+            let got = paste::run(cmd);
+            let whole = got.as_ref().is_ok_and(|l| l.expose() == TOKEN);
+            let mut left = libc::pollfd { fd: 0, events: libc::POLLIN, revents: 0 };
+            // SAFETY: one pollfd, as the count says.
+            let left = unsafe { libc::poll(&mut left, 1, 200) };
+            println!("whole={whole} stopped={:?} left={left}.", got.err());
+            std::process::exit(0);
+        }
+        let start = |claude: &str| Terminal::run(Terminal::this_test("claude::setup_token::tests::lc03_a_token_pasted_at_a_terminal_leaves_nothing_behind", &[(HOW, claude)]));
+        let prompt = "What you paste is not shown.";
+        let (head, tail) = TOKEN.split_at(46);
+
+        let mut t = start("echo claude ran");
+        t.wait_for(prompt);
+        assert_eq!(t.echo_and_lines(), (false, true));
+        t.type_keys(&[b"\n\n", head, b"\n", tail, b"\n\nspilled\nand more"].concat());
+        assert!(t.ended().success());
+        let shown = t.shown();
+        assert!(shown.contains("whole=true stopped=None left=0."), "{shown:?}");
+        for piece in [head, tail, b"spilled"] {
+            assert!(!shown.contains(&*String::from_utf8_lossy(piece)), "{shown:?}");
+        }
+        assert_eq!(t.echo_and_lines(), (true, true));
+
+        for sig in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+            let mut t = start("echo claude ran");
+            t.wait_for(prompt);
+            t.type_keys(&[head, b"\n"].concat());
+            t.signal(sig);
+            assert_eq!(t.ended().signal(), Some(sig), "at the prompt: {:?}", t.shown());
+            assert_eq!(t.echo_and_lines(), (true, true));
+        }
+
+        // While Claude Code runs, which leaves the terminal raw.
+        let mut t = start("stty raw -echo; echo claude ran; sleep 1");
+        t.wait_for("claude ran");
+        t.signal(libc::SIGTERM);
+        assert_eq!(t.ended().signal(), Some(libc::SIGTERM), "{:?}", t.shown());
+        assert_eq!(t.echo_and_lines(), (true, true));
+        assert!(!t.shown().contains(prompt), "{:?}", t.shown());
+
+        // A Ctrl-C meant for Claude Code is its alone.
+        let mut t = start("echo claude ran; sleep 1; kill -INT $$; sleep 5");
+        t.wait_for("claude ran");
+        t.signal(libc::SIGINT);
+        assert!(t.ended().success());
+        assert!(t.shown().contains("stopped=Some(Cancelled)"), "{:?}", t.shown());
     }
 }

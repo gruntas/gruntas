@@ -29,12 +29,16 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+#[path = "common/terminal.rs"]
+mod terminal;
+use terminal::Terminal;
+
 /// The token the fake `claude` prints: as long as one Claude Code prints.
 const TOKEN: &str = "placeholder-shared-login-0001-abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 /// Where the fake wraps it.
 const WRAP: usize = 46;
 /// What share puts the terminal back with after each sign-in.
-const RESET: &str = "\x1b[0m\x1b[?2004l\x1b[?1004l\x1b[<u\x1b[>4;0m\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?25h";
+const RESET: &str = "\x1b[?2026l\x1b[0m\x1b[?2004l\x1b[?1004l\x1b[<u\x1b[>4;0m\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?25h";
 /// Claude Code's own token variable.
 const VARIABLE: &str = "CLAUDE_CODE_OAUTH_TOKEN";
 
@@ -50,9 +54,11 @@ static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// heading and the token in reads of their own, `together` the URL, the
 /// heading and the token in one write; `fail` exits 3, `interrupt` is
 /// stopped by a Ctrl-C, `stubborn` ignores Ctrl-C and hang-ups and never
-/// ends, `no-token` prints the heading and nothing under it, `short` a
+/// ends, `leaves` exits 0 at the first key typed, `waits` runs until it is
+/// ended, `no-token` prints the heading and nothing under it, `short` a
 /// token too short to be one whole, `reworded` the token under a heading
-/// gruntas does not know. It writes where it ran to `setup-token-cwd`, and
+/// gruntas does not know, `reworded-fail` the same, wrapped, and exits 3.
+/// It writes where it ran to `setup-token-cwd`, and
 /// its environment to `env-setup`.
 /// `auth status` reports not signed in when the config directory holds a
 /// `refuse` file, signed in when the token variable is set, or when
@@ -79,14 +85,21 @@ if [ "$1" = setup-token ]; then
     together) printf "$url$heading$token"; exit 0 ;;
     apart) printf "$url$heading"; sleep 0.3; printf "$token"; exit 0 ;;
   esac
+  # Before the URL, which the test types at.
+  case "$how" in
+    stubborn) trap '' INT HUP ;;
+    leaves) stty raw -echo ;;
+  esac
   printf "$url"
   case "$how" in
     fail) printf 'OAuth error: the sign-in failed\r\n'; exit 3 ;;
     interrupt) kill -INT $$; sleep 5; exit 0 ;;
-    stubborn) trap '' INT HUP; sleep 30; exit 0 ;;
+    stubborn|waits) sleep 30; exit 0 ;;
+    leaves) head -c 1 >/dev/null; exit 0 ;;
     no-token) printf '\033[1mYour OAuth token (valid for 1 year):\033[22m\r\n\r\nStore this token securely.\r\n'; exit 0 ;;
     short) printf "$heading"'placeholder-short-0002\r\n\r\nStore this token securely.\r\n'; exit 0 ;;
     reworded) printf 'Your token:\r\n\r\n{TOKEN}\r\n'; exit 0 ;;
+    reworded-fail) printf 'Your token:\r\n\r\n{head}\r\n{tail}\r\n'; exit 3 ;;
   esac
   printf "$heading"
   printf "$token"
@@ -137,6 +150,16 @@ impl World {
         World { root, _serial: serial }
     }
 
+    /// The machine another process made at `root`, which removes it.
+    fn at(root: &str) -> std::mem::ManuallyDrop<World> {
+        std::mem::ManuallyDrop::new(World { root: root.into(), _serial: SERIAL.lock().unwrap_or_else(|e| e.into_inner()) })
+    }
+
+    /// What the account's fake `setup-token` does.
+    fn behaves(&self, account: &str, how: &str) {
+        std::fs::write(self.dir(account).join("share"), how).unwrap();
+    }
+
     fn env(&self) -> impl Fn(&str) -> String + '_ {
         move |k| match k {
             "PATH" => self.root.join("bin").display().to_string(),
@@ -170,19 +193,23 @@ impl World {
     /// `share` at a terminal for `accounts`, with each step told as the CLI
     /// tells it, and what it showed on the terminal (stderr).
     fn share(&self, accounts: &[&str]) -> (Result<Shared, ShareError>, Vec<String>, String) {
+        let ((got, steps), shown) = stderr_of(|| self.share_here(accounts));
+        (got, steps, shown)
+    }
+
+    /// `share` on the process's own terminal.
+    fn share_here(&self, accounts: &[&str]) -> (Result<Shared, ShareError>, Vec<String>) {
         let env = self.env();
         let provider = ProviderAuth { config: self.root.join("gruntas/config.json"), credentials: self.credentials(), env: &env };
         let accounts: Vec<String> = accounts.iter().map(|a| a.to_string()).collect();
         let mut steps = Vec::new();
-        let (got, shown) = stderr_of(|| {
-            share(&Share { accounts: &accounts, provider: &provider, interactive: true }, &mut |s| {
-                steps.push(match s {
-                    ShareStep::SigningIn { account } => format!("signing in {account}"),
-                    ShareStep::Shareable { account } => format!("shareable {account}"),
-                })
+        let got = share(&Share { accounts: &accounts, provider: &provider, interactive: true }, &mut |s| {
+            steps.push(match s {
+                ShareStep::SigningIn { account } => format!("signing in {account}"),
+                ShareStep::Shareable { account } => format!("shareable {account}"),
             })
         });
-        (got, steps, shown)
+        (got, steps)
     }
 }
 
@@ -192,10 +219,15 @@ impl Drop for World {
     }
 }
 
+/// Where `stderr_of` keeps what is written, as it is.
+fn stderr_file() -> PathBuf {
+    std::env::temp_dir().join(format!("gruntas-logins-share-stderr-{}", std::process::id()))
+}
+
 /// What `f` wrote to the process's stderr, the terminal share relays
 /// Claude Code's screen to, while it ran.
 fn stderr_of<T>(f: impl FnOnce() -> T) -> (T, String) {
-    let path = std::env::temp_dir().join(format!("gruntas-logins-share-stderr-{}", std::process::id()));
+    let path = stderr_file();
     let file = std::fs::File::create(&path).unwrap();
     // SAFETY: duplicating and restoring the process's own stderr, around `f`.
     let saved = unsafe { libc::dup(2) };
@@ -217,8 +249,8 @@ fn token_pieces() -> [&'static str; 3] {
     [TOKEN, head, tail]
 }
 
-/// `f` run with the process's stdin a pipe that `keys` are written to a
-/// second after it starts: what the person types.
+/// `f`, a share, run with the process's stdin a pipe that `keys` are
+/// written to once the sign-in URL is shown: what the person types.
 fn typing<T>(keys: &'static [u8], f: impl FnOnce() -> T) -> T {
     let mut fds = [-1; 2];
     // SAFETY: pipe fills two descriptors; stdin is duplicated, replaced and
@@ -228,7 +260,11 @@ fn typing<T>(keys: &'static [u8], f: impl FnOnce() -> T) -> T {
     unsafe { libc::dup2(fds[0], 0) };
     let w = fds[1];
     let typist = std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_secs(1));
+        let started = std::time::Instant::now();
+        while !std::fs::read_to_string(stderr_file()).unwrap_or_default().contains("https://example.invalid/sign-in") {
+            assert!(started.elapsed() < std::time::Duration::from_secs(20), "the URL is never shown");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         // SAFETY: the pipe's write end, open until `f` is done.
         unsafe { libc::write(w, keys.as_ptr().cast(), keys.len()) };
     });
@@ -346,6 +382,68 @@ fn prompt(model: &str) -> Command {
     }
 }
 
+/// How a turn ended, and its error as `(code, status, message)`.
+type Ended = (TurnStatus, Option<(String, Option<u16>, String)>);
+
+/// One turn of a session on each account.
+fn turns(w: &World, registry: Registry, accounts: &[&str]) -> Vec<Ended> {
+    let host = Host::new(HostConfig {
+        sessions_dir: w.root.join("gruntas/sessions"),
+        cwd: w.root.join("repo"),
+        registry,
+        gruntas_version: "test".into(),
+        pricer: Arc::new(|_, _, _| None),
+        catalog: Arc::new(|_, _| None),
+        credentials: w.credentials(),
+        trust: gruntas_harness::trust::allow_all(),
+        publisher: None,
+        permissions: gruntas_harness::permissions::Config { home: Some(w.root.join("home")), ..Default::default() },
+        agents: gruntas_harness::agents::AgentsConfig::none(),
+        session: Default::default(),
+    });
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        let mut ended = Vec::new();
+        for a in accounts {
+            let (tx, mut rx) = tokio::sync::mpsc::channel(4096);
+            let drain = async { while rx.recv().await.is_some() {} };
+            let (r, ()) = tokio::join!(host.execute(prompt(&format!("{a}/sonnet")), tx), drain);
+            let r = r.unwrap().unwrap();
+            ended.push((r.status, r.error.map(|e| (e.code, e.http_status, e.message))));
+        }
+        host.shutdown().await;
+        ended
+    })
+}
+
+/// A session on a received token that Claude refuses says to share the
+/// account again where the token came from, never to sign in here.
+#[test]
+fn lc03_a_received_token_refused_during_a_session_says_where_to_share_it_again() {
+    let w = World::new("refused-turn", &["claude:received", "claude:own"]);
+    w.keep("claude:received", TOKEN, LoginOrigin::Received);
+    std::fs::write(w.dir("claude:own").join("fake-login"), "").unwrap();
+    let scenario = w.root.join("refused.jsonl");
+    std::fs::write(&scenario, "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":true,\"api_error_status\":401,\"result\":\"API Error: 401\",\"session_id\":\"{{SESSION}}\"}\n").unwrap();
+    let path = w.root.join("gruntas/config.json");
+    let mut config: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    for a in ["claude:received", "claude:own"] {
+        config["instances"][a]["env"] = json!({ "FAKE_CLAUDE_SCENARIO": scenario });
+    }
+    std::fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
+    let env = w.env();
+    let provider = ProviderAuth { config: path, credentials: w.credentials(), env: &env };
+    let registry = Registry::resolve(&provider.definitions().unwrap(), &env);
+    let ended = turns(&w, registry, &["claude:received", "claude:own"]);
+    let error = |at: usize| ended[at].1.clone().unwrap_or_else(|| panic!("{ended:?}"));
+    let (code, status, message) = error(0);
+    assert_eq!((code.as_str(), status), ("not_authenticated", Some(401)));
+    assert!(message.contains("its copied token was refused: run gruntas providers share claude:received on the machine it came from") && !message.contains("Claude's own login"), "{message}");
+    let (code, status, message) = error(1);
+    assert_eq!((code.as_str(), status), ("not_authenticated", Some(401)));
+    assert!(message.contains("Claude's own login") && !message.contains("copied token"), "{message}");
+}
+
 /// The token variable's value in an environment dump: none when unset.
 fn variable_in(dump: &Path) -> Option<String> {
     let text = std::fs::read_to_string(dump).unwrap_or_else(|e| panic!("{}: {e}", dump.display()));
@@ -386,32 +484,9 @@ fn lc03_a_received_login_is_launched_with_the_token_and_every_other_launch_clear
     }
 
     // A session on each.
-    let sessions = w.root.join("gruntas/sessions");
-    let host = Host::new(HostConfig {
-        sessions_dir: sessions,
-        cwd: w.root.join("repo"),
-        registry,
-        gruntas_version: "test".into(),
-        pricer: Arc::new(|_, _, _| None),
-        catalog: Arc::new(|_, _| None),
-        credentials: w.credentials(),
-        trust: gruntas_harness::trust::allow_all(),
-        publisher: None,
-        permissions: gruntas_harness::permissions::Config { home: Some(w.root.join("home")), ..Default::default() },
-        agents: gruntas_harness::agents::AgentsConfig::none(),
-        session: Default::default(),
-    });
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-    rt.block_on(async {
-        for a in accounts {
-            let (tx, mut rx) = tokio::sync::mpsc::channel(4096);
-            let drain = async { while rx.recv().await.is_some() {} };
-            let (r, ()) = tokio::join!(host.execute(prompt(&format!("{a}/sonnet")), tx), drain);
-            let r = r.unwrap().unwrap();
-            assert_eq!(r.status, TurnStatus::Completed, "{a}: {:?}", r.error);
-        }
-        host.shutdown().await;
-    });
+    for (a, (status, error)) in accounts.iter().zip(turns(&w, registry, &accounts)) {
+        assert_eq!(status, TurnStatus::Completed, "{a}: {error:?}");
+    }
     unsafe { std::env::remove_var(VARIABLE) };
 
     // A received token Claude refuses: a new one comes from the machine it
@@ -477,35 +552,119 @@ fn lc03_the_screen_is_shown_up_to_the_heading_however_it_is_read() {
 }
 
 /// R-LOGIN-2: a token too short to be whole is never kept, a Claude Code
-/// whose screen has no heading gruntas knows is never a success, and an
+/// whose screen has no heading gruntas knows is never a success (and, when
+/// it failed after showing what may be a token, says so), and an
 /// account whose Claude Code is not here is named so, with no sign-in said
 /// to open.
 #[test]
 fn lc03_a_token_not_taken_whole_or_not_recognised_is_never_kept() {
-    let w = World::new("unsure", &["claude:short", "claude:reworded"]);
+    let w = World::new("unsure", &["claude:short", "claude:reworded", "claude:reworded-fail"]);
     std::fs::write(w.dir("claude:short").join("share"), "short").unwrap();
     std::fs::write(w.dir("claude:reworded").join("share"), "reworded").unwrap();
+    w.behaves("claude:reworded-fail", "reworded-fail");
     let mut config: serde_json::Value = serde_json::from_slice(&std::fs::read(w.root.join("gruntas/config.json")).unwrap()).unwrap();
     config["instances"]["claude:missing"] = json!({ "kind": "claude-code", "binary": w.root.join("bin/no-such-claude"), "configDir": w.dir("claude:missing") });
     std::fs::write(w.root.join("gruntas/config.json"), serde_json::to_vec(&config).unwrap()).unwrap();
-    let (got, steps, shown) = w.share(&["claude:short", "claude:reworded", "claude:missing"]);
-    let want = Shared { not_shared: vec![("claude:short".into(), ShareStopped::Failed), ("claude:reworded".into(), ShareStopped::MayBeShown), ("claude:missing".into(), ShareStopped::NotInstalled)], ..Shared::default() };
+    let (got, steps, shown) = w.share(&["claude:short", "claude:reworded", "claude:reworded-fail", "claude:missing"]);
+    let want = Shared { not_shared: vec![("claude:short".into(), ShareStopped::Failed), ("claude:reworded".into(), ShareStopped::MayBeShown), ("claude:reworded-fail".into(), ShareStopped::MayBeShown), ("claude:missing".into(), ShareStopped::NotInstalled)], ..Shared::default() };
     assert_eq!(got, Ok(want), "{shown:?}");
-    assert_eq!(steps, ["signing in claude:short", "signing in claude:reworded"]);
+    assert_eq!(steps, ["signing in claude:short", "signing in claude:reworded", "signing in claude:reworded-fail"]);
     assert_eq!((w.kept("claude:short"), w.kept("claude:reworded"), w.kept("claude:missing")), (None, None, None));
 }
 
 /// A Claude Code that ignores Ctrl-C does not hold the person: a second
-/// Ctrl-C hangs up its session, then kills it.
+/// Ctrl-C hangs up its session, then kills it. However the terminal sends
+/// it: Claude Code may have turned the kitty keyboard protocol or
+/// modifyOtherKeys on.
 #[test]
 fn lc03_a_second_ctrl_c_ends_a_claude_code_that_ignores_the_first() {
     let w = World::new("stubborn", &["claude:stubborn"]);
-    std::fs::write(w.dir("claude:stubborn").join("share"), "stubborn").unwrap();
+    w.behaves("claude:stubborn", "stubborn");
+    for keys in [b"\x03\x03".as_slice(), b"\x1b[99;5u\x1b[99;5u", b"\x1b[99;5:1u\x1b[99;5:3u\x1b[99;5:1u", b"\x1b[27;5;99~\x1b[27;5;99~"] {
+        let started = std::time::Instant::now();
+        let (got, _, shown) = typing(keys, || w.share(&["claude:stubborn"]));
+        assert_eq!(got, Ok(Shared { not_shared: vec![("claude:stubborn".into(), ShareStopped::Cancelled)], ..Shared::default() }), "{keys:?}: {shown:?}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(15), "ended at once, not when it chose to: {:?}", started.elapsed());
+        assert!(shown.ends_with(&format!("{RESET}\n")), "{shown:?}");
+    }
+}
+
+/// One Ctrl-C Claude Code does nothing about ends it too, 3 seconds later.
+#[test]
+fn lc03_a_ctrl_c_claude_code_ignores_ends_it_after_three_seconds() {
+    let w = World::new("ignored", &["claude:stubborn"]);
+    w.behaves("claude:stubborn", "stubborn");
     let started = std::time::Instant::now();
-    let (got, _, shown) = typing(b"\x03\x03", || w.share(&["claude:stubborn"]));
+    // Pressed and released: one Ctrl-C.
+    let (got, _, shown) = typing(b"\x1b[99;5:1u\x1b[99;5:3u", || w.share(&["claude:stubborn"]));
     assert_eq!(got, Ok(Shared { not_shared: vec![("claude:stubborn".into(), ShareStopped::Cancelled)], ..Shared::default() }), "{shown:?}");
-    assert!(started.elapsed() < std::time::Duration::from_secs(15), "ended at once, not when it chose to: {:?}", started.elapsed());
+    assert!((3..15).contains(&started.elapsed().as_secs()), "{:?}", started.elapsed());
     assert!(shown.ends_with(&format!("{RESET}\n")), "{shown:?}");
+}
+
+/// A Claude Code that exits as done on a Ctrl-C was cancelled: it is not
+/// one that may have shown a token.
+#[test]
+fn lc03_a_claude_code_that_exits_cleanly_on_ctrl_c_was_cancelled() {
+    let w = World::new("leaves", &["claude:leaves"]);
+    w.behaves("claude:leaves", "leaves");
+    for keys in [b"\x03".as_slice(), b"\x1b[99;5u", b"\x1b[99;5:1u", b"\x1b[27;5;99~"] {
+        let (got, _, shown) = typing(keys, || w.share(&["claude:leaves"]));
+        assert_eq!(got, Ok(Shared { not_shared: vec![("claude:leaves".into(), ShareStopped::Cancelled)], ..Shared::default() }), "{keys:?}: {shown:?}");
+    }
+}
+
+/// Where a test's second process finds the machine the first made.
+const ROOT: &str = "GRUNTAS_LC03_ROOT";
+
+/// A SIGTERM ends Claude Code, puts the terminal back and then ends
+/// gruntas as it would have.
+#[test]
+fn lc03_a_sigterm_restores_the_terminal_and_ends_gruntas() {
+    use std::os::unix::process::ExitStatusExt;
+    if let Ok(root) = std::env::var(ROOT) {
+        let _ = World::at(&root).share_here(&["claude:waits"]);
+        println!("gruntas went on");
+        std::process::exit(0);
+    }
+    let w = World::new("sigterm", &["claude:waits"]);
+    w.behaves("claude:waits", "waits");
+    let root = w.root.display().to_string();
+    let mut t = Terminal::run(Terminal::this_test("lc03_a_sigterm_restores_the_terminal_and_ends_gruntas", &[(ROOT, &root)]));
+    t.wait_for("https://example.invalid/sign-in");
+    assert_eq!(t.echo_and_lines(), (false, false), "raw while Claude Code runs");
+    t.signal(libc::SIGTERM);
+    assert_eq!(t.ended().signal(), Some(libc::SIGTERM), "{:?}", t.shown());
+    assert_eq!(t.echo_and_lines(), (true, true));
+    assert!(t.shown().contains(RESET) && !t.shown().contains("gruntas went on"), "{:?}", t.shown());
+}
+
+/// Started with SIGCHLD ignored, gruntas never learns how Claude Code
+/// exited: that is an exit all the same, and a failure.
+#[test]
+fn lc03_an_exit_status_that_cannot_be_had_ends_the_run() {
+    use std::os::unix::process::CommandExt;
+    if let Ok(root) = std::env::var(ROOT) {
+        let got = World::at(&root).share_here(&["claude:quick"]);
+        println!("got {got:?}");
+        std::process::exit(0);
+    }
+    let w = World::new("sigchld", &["claude:quick"]);
+    // Builtins alone: a shell that inherits SIGCHLD ignored may lose its own children's exits.
+    std::fs::write(w.root.join("bin/claude"), "#!/bin/sh\nprintf 'opening a browser\\r\\n'\nexit 0\n").unwrap();
+    let root = w.root.display().to_string();
+    let mut cmd = Terminal::this_test("lc03_an_exit_status_that_cannot_be_had_ends_the_run", &[(ROOT, &root)]);
+    // SAFETY: signal is async-signal-safe, and an ignored signal stays ignored over exec.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::signal(libc::SIGCHLD, libc::SIG_IGN);
+            Ok(())
+        })
+    };
+    let mut t = Terminal::run(cmd);
+    assert!(t.ended().success(), "{:?}", t.shown());
+    assert!(t.shown().contains("opening a browser") && t.shown().contains(r#"not_shared: [("claude:quick", Failed)]"#), "{:?}", t.shown());
+    assert_eq!(t.echo_and_lines(), (true, true));
 }
 
 /// R-LOGIN-4: the designated assistant's runs on an account whose token was

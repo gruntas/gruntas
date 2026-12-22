@@ -629,6 +629,46 @@ mod tests {
         assert_eq!(machines(super::owned(vec![("desk".into(), page(false)), ("laptop".into(), page(true))])), one("laptop"), "the holder's machine, not the first");
         assert_eq!(machines(super::owned(vec![("desk".into(), page(false)), ("laptop".into(), page(false))])), one("desk"), "no holder anywhere: the first");
     }
+
+    /// R-LOGIN-4: a request's run on an account whose token another machine
+    /// handed this one carries it, as the scheduled runs do.
+    #[cfg(unix)]
+    #[test]
+    fn lc03_a_requests_run_on_a_received_account_carries_its_token() {
+        use crate::assistant::{Run, RunKind, Tools};
+        use std::os::unix::fs::PermissionsExt;
+        const TOKEN: &str = "placeholder-shared-login-request-0001";
+        struct NoTools;
+        impl Tools for NoTools {
+            fn call<'a>(&'a self, _: &'a str, _: &'a serde_json::Value) -> crate::engine::BoxFuture<'a, Result<serde_json::Value, String>> {
+                Box::pin(async { Ok(serde_json::json!({})) })
+            }
+        }
+        let root = std::env::temp_dir().join(format!("gruntas-lc03-request-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (home, dir) = (root.join("gruntas"), root.join("claude"));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        // A Claude Code that writes its environment down, then runs as the
+        // assistant's fake does.
+        let fake = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude/fake-claude-assistant");
+        let bin = root.join("claude-assistant");
+        std::fs::write(&bin, format!("#!/bin/sh\nenv > \"$CLAUDE_CONFIG_DIR/env-assistant\"\nexec '{}' \"$@\"\n", fake.display())).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let config = serde_json::json!({ "instances": { "claude:received": { "kind": "claude-code", "binary": bin, "configDir": dir, "env": { "FAKE_ASSISTANT_SCRIPT": "say done" } } } });
+        std::fs::write(home.join(gruntas_api::home::CONFIG), serde_json::to_vec(&config).unwrap()).unwrap();
+        let store = crate::oauth::Store::new(home.join(gruntas_api::home::CREDENTIALS));
+        store.save_login("claude:received", &gruntas_client::logins::Login::new(TOKEN.as_bytes().to_vec()), crate::oauth::LoginOrigin::Received).unwrap();
+        let designation = serde_json::from_value(serde_json::json!({ "device": "00", "account": "claude:received", "epoch": 1, "reach": [], "leaseStart": "2026-01-01T00:00:00Z", "brief": "" })).unwrap();
+        let Ok(adapter) = super::request_adapter(&home, &root.join("daemon"), &designation) else { panic!("the account is refused") };
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let _ = rt.block_on(adapter.run(&Run { kind: RunKind::Triage, model: None, prompt: "go".into() }, &NoTools));
+        let env = std::fs::read_to_string(dir.join("env-assistant")).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        // Which variable carries it is `claude/shared_login.rs`'s alone to say.
+        assert_eq!(env.lines().filter(|l| l.ends_with(&format!("={TOKEN}"))).count(), 1, "the run carries the token once");
+    }
+
     use gruntas_client::e2e::{DeviceKey, SigningKey};
 
     fn one(name: &str) -> (Chain, gruntas_client::e2e::DeviceId) {
