@@ -191,11 +191,13 @@ fn lc04_copy_from_prints_the_screens_lines_and_never_a_login() {
     println!("first:\n{first_out}{first_err}");
     assert_eq!(first.status.code(), Some(0), "{first_err}");
     // `claude` and `codex` are signed in here by their vendors, so the
-    // holder left them out; the Claude account copied runs on its token, so
-    // no line tells it to sign in.
+    // holder left them out. The Claude account copied runs on its token,
+    // which this machine's fake Claude Code refuses: its line says to share
+    // it again on arch, never to sign in with Claude's own login here.
     assert_eq!(
         first_out,
         "Copied from arch: claude:herder, codex:work\n\
+         claude:herder isn't ready here yet: its copied token was refused: run gruntas providers share claude:herder on arch, then gruntas providers copy --from arch\n\
          Kept (already signed in here): claude, codex\n\
          Not copied: claude:trip1 isn't shared yet; run gruntas providers share on arch\n\
          Not copied: codex:store keeps its login in the system credential store on arch\n"
@@ -205,7 +207,7 @@ fn lc04_copy_from_prints_the_screens_lines_and_never_a_login() {
     assert_eq!(second.status.code(), Some(0), "{second_err}");
     let data: serde_json::Value = serde_json::from_str(&second_out).unwrap();
     let data = data.get("data").unwrap_or(&data);
-    assert_eq!(data["copied"], serde_json::json!([{ "account": "claude:herder", "fix": null }]), "the Claude account refreshed; codex:work signed in now, left out");
+    assert_eq!(data["copied"], serde_json::json!([{ "account": "claude:herder", "fix": "its copied token was refused: run gruntas providers share claude:herder on arch, then gruntas providers copy --from arch" }]), "the Claude account refreshed, its token refused by the fake; codex:work signed in now, left out");
     assert_eq!(data["kept"], serde_json::json!(["claude", "codex", "codex:work"]), "signed in here: kept");
     assert_eq!(data["not_copied"].as_array().unwrap().len(), 2);
 
