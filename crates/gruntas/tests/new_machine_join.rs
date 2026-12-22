@@ -191,7 +191,7 @@ fn os_name() -> &'static str {
     if cfg!(target_os = "macos") { "macOS" } else { "Linux" }
 }
 
-/// B's home: the fake `claude`, signed in, with the gruntas plugin current
+/// B's home: the fake `claude`, signed in, `codex` and `pi`, with the gruntas plugin current
 /// (so setup at a terminal asks nothing), the server declined (no service
 /// manager of this machine's is touched), and a browser opener that only
 /// notes the page.
@@ -207,8 +207,11 @@ impl Home {
             std::fs::create_dir_all(root.join(d)).unwrap();
         }
         std::fs::write(root.join("home/.gruntas/config.json"), "{\"server\": {\"declined\": true}}\n").unwrap();
-        let claude = root.join("bin/claude");
-        std::os::unix::fs::symlink(Path::new(env!("CARGO_MANIFEST_DIR")).join("../gruntas-harness/tests/fixtures/claude/fake-claude"), &claude).unwrap();
+        // Every harness, so setup never runs this machine's own: a real
+        // `codex` or `pi` goes to the network for the plugin.
+        for (fake, to) in [("../gruntas-harness/tests/fixtures/claude/fake-claude", "claude"), ("../gruntas-harness/tests/fixtures/codex/fake-codex", "codex"), ("tests/fixtures/setup/fake-pi", "pi")] {
+            std::os::unix::fs::symlink(Path::new(env!("CARGO_MANIFEST_DIR")).join(fake), root.join("bin").join(to)).unwrap();
+        }
         std::fs::create_dir_all(root.join("home/.claude")).unwrap();
         std::fs::write(root.join("home/.claude/fake-login"), "").unwrap();
         plugins::install_current(&root.join("home"));

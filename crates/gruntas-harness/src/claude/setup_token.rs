@@ -174,8 +174,11 @@ enum Gap {
 }
 
 /// Whether what the person was shown may have held a token: `SHORTEST`
-/// token characters in a row, a wrapped line joined to the next, outside a
-/// URL. Read as it is shown, keeping none of it.
+/// token characters in a row, with the letters and digits a token has (a
+/// rule drawn in dashes has none), a wrapped line joined to the next,
+/// outside a URL. A URL goes on over a line's end only from a line that
+/// filled the terminal: the line after a shorter one may be the token.
+/// Read as it is shown, keeping none of it.
 #[cfg(any(unix, test))]
 #[derive(Default)]
 struct Shown {
@@ -187,6 +190,18 @@ struct Shown {
     url: bool,
     /// The token characters in a row so far.
     run: usize,
+    /// Of them, the letters and digits.
+    letters: usize,
+    /// How wide the terminal is, in columns.
+    width: usize,
+    /// The column the next character is drawn at.
+    column: usize,
+    /// The furthest the line was drawn to.
+    reach: usize,
+    /// Whether the line before was drawn to the terminal's edge.
+    filled: bool,
+    /// The number a control sequence gives, so far.
+    number: usize,
     /// One was as long as a token.
     long: bool,
 }
@@ -195,15 +210,44 @@ struct Shown {
 impl Shown {
     fn add(&mut self, shown: &[u8]) {
         for &c in shown {
-            match self.escape.next(c) {
+            let seen = self.escape.next(c);
+            if self.escape == Escape::Control {
+                self.number = if c.is_ascii_digit() { self.number.saturating_mul(10).saturating_add(usize::from(c - b'0')) } else { 0 };
+            }
+            match seen {
+                Seen::Char(b'\n') => self.line(),
                 // The next line, by a cursor move too.
-                Seen::Char(b'\n') | Seen::Control(b'B' | b'E' | b'H' | b'f') => self.gap = if matches!(self.gap, Gap::Line | Gap::Blank) { Gap::Blank } else { Gap::Line },
-                Seen::Char(c) if c.is_ascii_whitespace() || c.is_ascii_control() => self.space(),
-                Seen::Control(b'A' | b'C' | b'D' | b'F' | b'G') => self.space(),
+                Seen::Control(b'B') => self.line(),
+                Seen::Control(b'E' | b'H' | b'f') => {
+                    self.line();
+                    self.column = 0;
+                }
+                Seen::Char(c) if c.is_ascii_whitespace() || c.is_ascii_control() => {
+                    self.column = if c == b'\r' { 0 } else { self.column + 1 };
+                    self.space();
+                }
+                Seen::Control(c @ (b'A' | b'C' | b'D' | b'F' | b'G')) => {
+                    let by = self.number.max(1);
+                    self.column = match c {
+                        b'C' => self.column.saturating_add(by),
+                        b'D' => self.column.saturating_sub(by),
+                        b'G' => by - 1,
+                        b'F' => 0,
+                        _ => self.column,
+                    };
+                    self.space();
+                }
                 Seen::Char(c) => self.char(c),
                 Seen::Control(_) | Seen::Nothing => {}
             }
         }
+    }
+
+    fn line(&mut self) {
+        self.gap = if matches!(self.gap, Gap::Line | Gap::Blank) { Gap::Blank } else { Gap::Line };
+        // The terminal itself may have wrapped it, over more than one row.
+        self.filled = self.width > 0 && self.reach > 0 && self.reach.is_multiple_of(self.width);
+        self.reach = 0;
     }
 
     fn space(&mut self) {
@@ -213,14 +257,19 @@ impl Shown {
     }
 
     fn char(&mut self, c: u8) {
-        if matches!(self.gap, Gap::Space | Gap::Blank) {
-            (self.run, self.url, self.last) = (0, false, [0; 2]);
+        if matches!(self.gap, Gap::Space | Gap::Blank) || (self.gap == Gap::Line && self.url && !self.filled) {
+            (self.run, self.letters, self.url, self.last) = (0, 0, false, [0; 2]);
         }
         self.gap = Gap::None;
+        // A character's later bytes in UTF-8 take no column.
+        if c & 0xc0 != 0x80 {
+            self.column += 1;
+            self.reach = self.reach.max(self.column);
+        }
         self.url |= self.last == *b":/" && c == b'/';
         self.last = [self.last[1], c];
-        self.run = if token_byte(c) { self.run + 1 } else { 0 };
-        self.long |= !self.url && self.run >= SHORTEST;
+        (self.run, self.letters) = if token_byte(c) { (self.run + 1, self.letters + usize::from(c.is_ascii_alphanumeric())) } else { (0, 0) };
+        self.long |= !self.url && self.run >= SHORTEST && self.letters * 2 >= SHORTEST;
     }
 }
 
@@ -386,7 +435,7 @@ mod paste {
     }
 
     fn asked(mut cmd: Command, person: &Person) -> Result<Login, Stopped> {
-        let status = cmd.status();
+        let status = person.runs(&mut cmd);
         if person.told_to_end() {
             return Err(Stopped::Cancelled);
         }
@@ -483,8 +532,12 @@ mod paste {
 
     #[cfg(unix)]
     mod person {
-        use super::super::imp::{interrupted, raise, read, Held};
+        use super::super::imp::{interrupted, raise, read, Held, GIVE_UP, RESET};
         use std::cell::Cell;
+        use std::io::Write;
+        use std::os::unix::process::ExitStatusExt;
+        use std::process::{Command, ExitStatus};
+        use std::time::{Duration, Instant};
 
         fn settings() -> Option<libc::termios> {
             // SAFETY: a termios is plain data, filled by tcgetattr.
@@ -508,6 +561,39 @@ mod paste {
                 Person { held: Held::install(), was: settings(), ended_by: Cell::new(None) }
             }
 
+            /// Runs Claude Code to its exit. A SIGTERM or SIGHUP sent to
+            /// gruntas meanwhile is passed on to it, and it is killed when
+            /// it has not ended within `GIVE_UP`. Claude Code alone: it is
+            /// in gruntas's own process group here.
+            pub fn runs(&self, cmd: &mut Command) -> std::io::Result<ExitStatus> {
+                let mut child = cmd.spawn()?;
+                let pid = child.id() as i32;
+                let (mut told, mut killed) = (None, false);
+                loop {
+                    let ended = child.try_wait();
+                    if !matches!(ended, Ok(None)) {
+                        // One a signal ended could not put back what its
+                        // screen set. The terminal may still be raw: `\r` too.
+                        if !matches!(ended, Ok(Some(s)) if s.signal().is_none()) {
+                            let _ = write!(std::io::stderr(), "{RESET}\r\n");
+                        }
+                        return ended.map(|s| s.expect("not none, as matched above"));
+                    }
+                    if self.taken(&[libc::SIGTERM, libc::SIGHUP])
+                        && let Some(sig) = self.ended_by.get()
+                    {
+                        // SAFETY: kill takes any pid and signal. The child was running a moment
+                        // ago and is not waited for (only with SIGCHLD ignored could its pid be free).
+                        unsafe { libc::kill(pid, sig) };
+                        told.get_or_insert_with(Instant::now);
+                    }
+                    if !killed && told.is_some_and(|t| t.elapsed() >= GIVE_UP) {
+                        killed = child.kill().is_ok();
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+
             /// Claude Code is done: the terminal put back as it was before
             /// it, and whether gruntas was sent a SIGTERM or SIGHUP
             /// meanwhile. A Ctrl-C was Claude Code's.
@@ -516,7 +602,7 @@ mod paste {
                     // SAFETY: the terminal's own settings, read in `here`.
                     unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, was) };
                 }
-                self.taken(&[libc::SIGTERM, libc::SIGHUP])
+                self.taken(&[libc::SIGTERM, libc::SIGHUP]) || self.ended_by.get().is_some()
             }
 
             fn taken(&self, ending: &[libc::c_int]) -> bool {
@@ -616,6 +702,10 @@ mod paste {
                 Person
             }
 
+            pub fn runs(&self, cmd: &mut std::process::Command) -> std::io::Result<std::process::ExitStatus> {
+                cmd.status()
+            }
+
             pub fn told_to_end(&self) -> bool {
                 false
             }
@@ -706,6 +796,10 @@ mod paste {
                 Person
             }
 
+            pub fn runs(&self, cmd: &mut std::process::Command) -> std::io::Result<std::process::ExitStatus> {
+                cmd.status()
+            }
+
             pub fn told_to_end(&self) -> bool {
                 false
             }
@@ -758,7 +852,7 @@ mod imp {
     /// Ctrl-C, as raw mode passes it on.
     const INTERRUPT: u8 = 0x03;
     /// How long a Ctrl-C has to end Claude Code before its session is hung up.
-    const GIVE_UP: Duration = Duration::from_secs(3);
+    pub(super) const GIVE_UP: Duration = Duration::from_secs(3);
     /// How long a hung-up session has before it is killed.
     const KILL_AFTER: Duration = Duration::from_secs(1);
     /// How long Claude Code has to exit once its screen has closed, and how
@@ -769,7 +863,7 @@ mod imp {
     /// and styles, bracketed paste, focus reports, the kitty keyboard and
     /// modifyOtherKeys, mouse reports, a synchronized update left open, and
     /// the cursor shown.
-    const RESET: &str = "\x1b[?2026l\x1b[0m\x1b[?2004l\x1b[?1004l\x1b[<u\x1b[>4;0m\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?25h";
+    pub(super) const RESET: &str = "\x1b[?2026l\x1b[0m\x1b[?2004l\x1b[?1004l\x1b[<u\x1b[>4;0m\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?25h";
 
     /// The person's terminal in raw mode, put back as it was when dropped:
     /// on every way out, a panic's included.
@@ -1025,6 +1119,30 @@ mod imp {
     }
 
     impl Relay {
+        /// The relay of the Claude Code `pid`, on the pseudo-terminal
+        /// `master`, `width` columns wide.
+        fn new(pid: i32, master: RawFd, width: usize) -> Relay {
+            Relay {
+                pid,
+                master,
+                screen: Zeroizing::new(Vec::with_capacity(SCREEN)),
+                heading: false,
+                relayed: false,
+                shown: Shown { width, ..Shown::default() },
+                keys: Keys::default(),
+                interrupts: 0,
+                first_interrupt: None,
+                ended_by: None,
+                hung_up: None,
+                killed: false,
+                stdin_open: true,
+                master_open: true,
+                closed_at: None,
+                ended: false,
+                ended_at: None,
+            }
+        }
+
         fn interrupt(&mut self, times: usize) {
             if times > 0 {
                 self.interrupts += times;
@@ -1039,6 +1157,7 @@ mod imp {
                         let ws = size();
                         // SAFETY: TIOCSWINSZ reads a winsize, on the pseudo-terminal this owns.
                         unsafe { libc::ioctl(self.master, libc::TIOCSWINSZ, &ws) };
+                        self.shown.width = ws.ws_col.into();
                     }
                     // As the person's Ctrl-C.
                     libc::SIGINT => {
@@ -1126,7 +1245,7 @@ mod imp {
 
         /// Relays until Claude Code has exited and what it wrote is read.
         fn run(&mut self, child: &mut Child, held: Option<&Held>) {
-            let _raw = Raw::enter(libc::STDIN_FILENO);
+            let _raw = if self.stdin_open { Raw::enter(libc::STDIN_FILENO) } else { None };
             let mut buf = Zeroizing::new([0u8; READ]);
             loop {
                 let had_ended = self.ended;
@@ -1210,25 +1329,7 @@ mod imp {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(Stopped::NotInstalled),
             Err(_) => return Err(Stopped::Failed),
         };
-        let mut r = Relay {
-            pid: child.id() as i32,
-            master: master.as_raw_fd(),
-            screen: Zeroizing::new(Vec::with_capacity(SCREEN)),
-            heading: false,
-            relayed: false,
-            shown: Shown::default(),
-            keys: Keys::default(),
-            interrupts: 0,
-            first_interrupt: None,
-            ended_by: None,
-            hung_up: None,
-            killed: false,
-            stdin_open: true,
-            master_open: true,
-            closed_at: None,
-            ended: false,
-            ended_at: None,
-        };
+        let mut r = Relay::new(child.id() as i32, master.as_raw_fd(), ws.ws_col.into());
         r.run(&mut child, held.as_ref());
         let status = finish(&mut child);
         if r.heading || r.relayed {
@@ -1255,6 +1356,49 @@ mod imp {
             _ if done && !r.heading => Err(Stopped::MayBeShown),
             _ => Err(Stopped::Failed),
         }
+    }
+
+    /// A relay past the heading, so none of it is shown, that leaves the
+    /// test's own terminal alone, of a Claude Code that exits at once.
+    #[cfg(test)]
+    fn past_the_heading(screen: RawFd) -> (Relay, Child) {
+        let child = Command::new("/bin/sh").args(["-c", "exit 0"]).spawn().unwrap();
+        let mut r = Relay::new(child.id() as i32, screen, 80);
+        r.heading = true;
+        r.stdin_open = false;
+        (r, child)
+    }
+
+    /// A process Claude Code leaves writing on its screen, which is never
+    /// read out, holds the run open for `CLOSING` and no longer.
+    #[cfg(test)]
+    #[test]
+    fn lc03_a_screen_written_on_after_the_exit_is_read_for_a_while_only() {
+        // Far more than is read in that time, and always there to read
+        // (macOS's poll knows nothing of /dev/zero).
+        let path = std::env::temp_dir().join(format!("gruntas-setup-token-screen-{}", std::process::id()));
+        let screen = std::fs::File::options().read(true).write(true).create(true).truncate(true).open(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        screen.set_len(1 << 40).unwrap();
+        let (mut r, mut child) = past_the_heading(screen.as_raw_fd());
+        let started = Instant::now();
+        r.run(&mut child, None);
+        assert!(r.ended && r.master_open && started.elapsed() >= CLOSING);
+        assert!(child.wait().unwrap().success());
+    }
+
+    /// What Claude Code wrote before it exited is read to its end, with its
+    /// screen still held open.
+    #[cfg(test)]
+    #[test]
+    fn lc03_what_was_written_before_the_exit_is_all_read() {
+        let (screen, mut claude) = std::io::pipe().unwrap();
+        let wrote = [b'a'; READ + 7];
+        claude.write_all(&wrote).unwrap();
+        let (mut r, mut child) = past_the_heading(screen.as_raw_fd());
+        child.wait().unwrap();
+        r.run(&mut child, None);
+        assert!(r.master_open && *r.screen == wrote);
     }
 }
 
@@ -1361,9 +1505,9 @@ mod tests {
     #[test]
     fn lc03_what_was_shown_is_known_to_be_as_long_as_a_token() {
         let long = |shown: &[u8]| {
-            let mut whole = Shown::default();
+            let mut whole = Shown { width: 80, ..Shown::default() };
             whole.add(shown);
-            let mut split = Shown::default();
+            let mut split = Shown { width: 80, ..Shown::default() };
             shown.iter().for_each(|c| split.add(&[*c]));
             assert_eq!(whole.long, split.long, "however it is read");
             whole.long
@@ -1375,7 +1519,22 @@ mod tests {
         assert!(long(format!("https://example.invalid/a\r\n\r\n  {head}  \r\n  {tail}\r\n").as_bytes()), "after a URL, indented");
         assert!(long(&screen()));
         assert!(!long(format!("{head}\r\n\r\n{tail}\r\n").as_bytes()), "two short ones");
-        assert!(!long(format!("open:https://example.invalid/{token}?state={head}\r\n{tail}{tail}\r\n").as_bytes()), "a URL, wrapped");
+        // A URL drawn to the terminal's edge goes on on the next line; the
+        // line after a shorter one may be the token.
+        let url = format!("open:https://example.invalid/{}", "a/".repeat(80));
+        assert!(!long(format!("{}\r\n{token}\r\n", &url[..80]).as_bytes()), "a URL, wrapped");
+        assert!(!long(format!("{}\r\n{token}\r\n", &url[..160]).as_bytes()), "and by the terminal before");
+        assert!(!long(format!("\x1b[10C{}\r\n{token}\r\n", &url[..70]).as_bytes()), "and indented");
+        assert!(long(format!("{}\r\n{token}\r\n", &url[..79]).as_bytes()), "right after a URL");
+        assert!(long(format!("{}\r\n{head}\r\n{tail}\r\n", &url[..79]).as_bytes()), "right after a URL, wrapped");
+        assert!(!long(format!("{}\r\nPaste\r\n", "-".repeat(80)).as_bytes()), "a rule");
+        assert!(!long("_".repeat(200).as_bytes()), "another");
+        for rule in [80, 200] {
+            assert!(long(format!("{}\r\n{token}\r\n", "-".repeat(rule)).as_bytes()), "right under a rule");
+        }
+        for edge in [" ".repeat(20), "\x1b[20C".into()] {
+            assert!(long(format!("{}{edge}\r\n{token}\r\n", &url[..60]).as_bytes()), "after a URL and blank space to the edge");
+        }
         assert!(!long(format!("\x1b]8;;https://example.invalid/{token}\x07here\x1b]8;;\x07").as_bytes()), "a link's address is not shown");
         assert!(!long("Browser\x1b[1Cdidnt\x1b[1Copen\x1b[1C".repeat(20).as_bytes()), "words apart by cursor moves");
     }
@@ -1394,6 +1553,19 @@ mod tests {
         let mut p = paste::Pasted::new();
         assert!(p.add(&[b'a'; 10_000]));
         assert!(!sane(&p.all()), "far too long to be one");
+    }
+
+    /// A SIGTERM or SIGHUP that nobody took while the run was held is given
+    /// at its end, not lost; a Ctrl-C was Claude Code's.
+    #[cfg(unix)]
+    #[test]
+    fn lc03_a_signal_at_the_very_end_of_a_run_is_not_lost() {
+        use super::imp::{raise, Held};
+        for (sig, given) in [(libc::SIGTERM, Some(libc::SIGTERM)), (libc::SIGHUP, Some(libc::SIGHUP)), (libc::SIGINT, None)] {
+            let held = Held::install().unwrap();
+            raise(sig);
+            assert_eq!(held.end(), given);
+        }
     }
 
     /// The paste path at a terminal: what is pasted is neither shown nor
@@ -1442,12 +1614,27 @@ mod tests {
         }
 
         // While Claude Code runs, which leaves the terminal raw.
-        let mut t = start("stty raw -echo; echo claude ran; sleep 1");
+        // It is ended too, far sooner than it would have, even one that
+        // ignores it.
+        for ignores in ["", "trap '' TERM HUP; "] {
+            for sig in [libc::SIGTERM, libc::SIGHUP] {
+                let mut t = start(&format!("{ignores}stty raw -echo; echo claude ran; exec sleep 30"));
+                t.wait_for("claude ran");
+                t.signal(sig);
+                assert_eq!(t.ended().signal(), Some(sig), "{ignores:?}: {:?}", t.shown());
+                assert_eq!(t.echo_and_lines(), (true, true));
+                assert!(!t.shown().contains(prompt), "{:?}", t.shown());
+                assert!(t.shown().contains(super::imp::RESET), "its screen's modes put back: {:?}", t.shown());
+            }
+        }
+
+        // It is told by the same signal, and may end as it likes.
+        let mut t = start("trap 'echo told; exit 0' TERM; echo claude ran; while :; do sleep 0.1; done");
         t.wait_for("claude ran");
         t.signal(libc::SIGTERM);
         assert_eq!(t.ended().signal(), Some(libc::SIGTERM), "{:?}", t.shown());
-        assert_eq!(t.echo_and_lines(), (true, true));
-        assert!(!t.shown().contains(prompt), "{:?}", t.shown());
+        assert!(t.shown().contains("told") && !t.shown().contains(prompt), "{:?}", t.shown());
+        assert!(!t.shown().contains(super::imp::RESET), "it put its own back: {:?}", t.shown());
 
         // A Ctrl-C meant for Claude Code is its alone.
         let mut t = start("echo claude ran; sleep 1; kill -INT $$; sleep 5");
