@@ -15,9 +15,9 @@
 //! and the origin's blinded tag; then writes the project's record to its
 //! own store, sealed under the project key. A second share of an origin
 //! is refused by the list itself, and before that here with the alias it
-//! is shared as. On Free a second shared project is refused here, by the
-//! registry's word on the plan and the projects shared, before anything
-//! is signed (D26). On a member's device `share` files a request, sealed
+//! is shared as. On Free, which is for one person, a share is refused
+//! here, by the registry's word on the plan, before anything is signed
+//! (D26). On a member's device `share` files a request, sealed
 //! to the admins' devices, which an admin approves in one step
 //! (`approve`).
 //!
@@ -70,10 +70,10 @@ fn api(e: gruntas_api::Error) -> Refused {
     refused("registry", super::announce::words(&e))
 }
 
-/// The line a share past Free's one shared project is refused with (D26):
+/// The line a share on Free, which is for one person, is refused with (D26):
 /// the registry's word on the plan, checked before anything is signed.
 pub fn upgrade_line(workspace: &str) -> String {
-    format!("{workspace} is on Free, which shares one project. Share more on Pro: gruntas billing")
+    format!("{workspace} is on Free, which is for one person. Share projects with your team on Pro: gruntas billing")
 }
 
 /// The line a second share of one origin is refused with (D23).
@@ -460,7 +460,7 @@ fn alias_of(me: &Me, w: &Workspace, p: &Project, origin: &str) -> String {
 /// share, making the workspace key first if there is none, and writes the
 /// project's record to its store; on a member's, files a request to the
 /// admins. Refused when the origin is shared already (`already shared as
-/// <alias>`), or on Free when a project is (the upgrade line).
+/// <alias>`), or on Free (the upgrade line).
 pub fn share(me: &Me, device_key: &DeviceKey, ws: &str, workspace_name: &str, t: &Target, now: u64) -> Result<Shared, Refused> {
     let t = &t.canonical()?;
     let list = people::pinned(me, ws)?;
@@ -495,11 +495,9 @@ pub fn share(me: &Me, device_key: &DeviceKey, ws: &str, workspace_name: &str, t:
 }
 
 /// Refused with the upgrade line when the registry says the workspace is on
-/// Free and shares a project already (D26): its word, checked before
-/// anything is signed or filed.
+/// Free (D26): its word, checked before anything is signed or filed.
 fn free_allows(me: &Me, ws: &str, workspace_name: &str) -> Result<(), Refused> {
-    let said = me.api.shared_projects(ws).map_err(api)?;
-    if said.plan == "free" && !said.projects.is_empty() {
+    if me.api.shared_projects(ws).map_err(api)?.plan == "free" {
         return Err(refused("upgrade", upgrade_line(workspace_name)));
     }
     Ok(())

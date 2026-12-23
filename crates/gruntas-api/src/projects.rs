@@ -9,7 +9,7 @@
 //!   "business", "projects": [{"id", "restricted"}]}`: the readable
 //!   project record the registry keeps beside the opaque entries, read
 //!   from the list's share, restrict and open entries, for its plan gates
-//!   (D26). A share entry past Free's one shared project is `402
+//!   (D26). A share entry on Free, which is for one person, is `402
 //!   shared_projects_need_pro`, a restrict entry below Business `402
 //!   restricted_projects_need_business`. The registry's word, and only
 //!   ever narrowing: a client checks it before signing a share.
@@ -47,7 +47,7 @@ use crate::sync::hex_bytes;
 use serde::Deserialize;
 use serde_json::json;
 
-/// The registry's refusal of a share past Free's one shared project.
+/// The registry's refusal of a share on Free, which is for one person.
 pub const NEED_PRO: &str = "shared_projects_need_pro";
 /// The registry's refusal of a restriction below Business.
 pub const NEED_BUSINESS: &str = "restricted_projects_need_business";
