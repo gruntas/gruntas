@@ -177,8 +177,9 @@ pub(super) fn add(ctx: &Ctx, bins: &[&str]) -> Vec<Outcome> {
 /// What a Codex line says once its plugin was installed or updated and its
 /// hooks were approved (R-T3-17), or why not, with `/hooks` as the way;
 /// nothing for another harness. A plugin not known to be `ours`, added
-/// from a marketplace already there in place of the one asked for, has
-/// its hooks left to the person.
+/// from a marketplace already there in place of the one asked for, or
+/// updated on a source build from whichever marketplace is named
+/// `gruntas`, has its hooks left to the person.
 fn approved(budget: &Budget, here: &Here, bin: &Path, h: &Harness, ours: bool) -> String {
     if h.bin != "codex" {
         return String::new();
@@ -477,7 +478,10 @@ fn offer_asking(ctx: &mut Ctx, origin: &Origin, rows: &[Row], latest: Option<&st
         let result = match h.found(env) {
             None => Err(format!("{} is not on the PATH", h.bin)),
             Some(bin) if *act == Act::Install => run_add(&budget, &here, &bin, h, &commands, origin.home.is_some()),
-            Some(bin) => budget.run_all(&here, &bin, h.bin, &commands).map(|()| true).map_err(|(_, e)| e),
+            // Only an update from gruntas's own local copy is known to be
+            // ours: a source build's `marketplace upgrade gruntas` succeeds
+            // for any marketplace of that name.
+            Some(bin) => budget.run_all(&here, &bin, h.bin, &commands).map(|()| origin.home.is_some()).map_err(|(_, e)| e),
         };
         let said = match (&result, h.found(env)) {
             (Ok(ours), Some(bin)) => approved(&budget, &here, &bin, h, *ours),
@@ -818,6 +822,20 @@ fi
             assert!(log.contains("plugin add gruntas@gruntas") && !log.contains("write "), "{why}: {log}");
             let _ = std::fs::remove_dir_all(&dir);
         }
+        // A source build's update: `marketplace upgrade gruntas` succeeds for
+        // any marketplace of that name, so the plugin it updated is not known
+        // to be gruntas's, and its hooks are left to the person.
+        let dir = scratch("remote-update");
+        fake_agents(&dir, "2026.1.1");
+        offered(&dir, &REMOTE, &THREE[2..], None, Some(true));
+        std::fs::remove_file(dir.join("agents.log")).unwrap();
+        fake_agents(&dir, "2026.2.0");
+        let (lines, _, log) = offered(&dir, &REMOTE, &THREE[2..], Some("2026.2.0"), Some(true));
+        let d = dir.display();
+        assert_eq!(lines[0], format!("Codex         {d}/codex-own: plugin updated · hooks not approved: type /hooks in Codex"));
+        assert!(lines[1].contains("type /hooks") && lines.len() == 2, "{lines:?}");
+        assert!(log.contains("plugin marketplace upgrade gruntas") && !log.contains("app-server") && !log.contains("write "), "{log}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
@@ -868,9 +886,9 @@ fi
         assert_eq!(asked, ["Install or update the gruntas plugin in 3 agent homes?"]);
         assert!(lines[..2].iter().all(|l| l.ends_with("plugin updated")), "{lines:?}");
         assert!(log.contains("claude-own plugin marketplace update gruntas") && log.contains("claude-own plugin update gruntas@gruntas"), "{log}");
-        // R-T3-17: `gruntas upgrade` approves Codex's updated hooks too.
-        assert_eq!(lines[2..], [format!("Codex         {}/codex-own: plugin updated · hooks approved", dir.display())]);
-        assert!(log.contains(r#""value":{"a":{"trusted_hash":"sha256:a"},"b":{"trusted_hash":"sha256:b"}}"#), "{log}");
+        // Its hooks are left to `/hooks` on a source build (see
+        // a_codex_that_cannot_approve_the_hooks_says_so_with_hooks_as_the_way).
+        assert!(lines[2].contains("codex-own: plugin updated"), "{lines:?}");
         let (lines, asked, _) = offered(&dir, &REMOTE, &THREE[..2], Some("2026.2.0"), Some(true));
         assert!(asked.is_empty() && lines.iter().all(|l| l.ends_with("already current")), "{lines:?}");
         // A plugin the agent already moved past the release is left as it is.
