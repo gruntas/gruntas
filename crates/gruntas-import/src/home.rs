@@ -13,11 +13,7 @@ pub const DEFAULT_MAX_BYTES: u64 = 64 << 20;
 /// $HOME, cleaned; "" when unset.
 pub fn home_dir(env: Env) -> String {
     let home = env("HOME");
-    if home.is_empty() {
-        home
-    } else {
-        clean(Path::new(&home)).display().to_string()
-    }
+    if home.is_empty() { home } else { clean(Path::new(&home)).display().to_string() }
 }
 
 /// Lexical cleaning, as Go's filepath.Clean: `.` dropped, `..` folded.
@@ -32,11 +28,7 @@ fn clean(p: &Path) -> PathBuf {
             other => out.push(other),
         }
     }
-    if out.as_os_str().is_empty() {
-        PathBuf::from(".")
-    } else {
-        out
-    }
+    if out.as_os_str().is_empty() { PathBuf::from(".") } else { out }
 }
 
 fn under(dir: &Path, path: &Path) -> bool {
@@ -47,37 +39,20 @@ fn under(dir: &Path, path: &Path) -> bool {
 pub fn home_path(env: Env, rel: &str) -> Result<PathBuf, ImportError> {
     let home = home_dir(env);
     if home.is_empty() {
-        return Err(ImportError::NoHome(
-            "no home directory in environment".into(),
-        ));
+        return Err(ImportError::NoHome("no home directory in environment".into()));
     }
     let home = PathBuf::from(home);
     if !home.is_absolute() {
-        return Err(ImportError::NoHome(format!(
-            "no home directory in environment: home {:?} is not absolute",
-            home.display().to_string()
-        )));
+        return Err(ImportError::NoHome(format!("no home directory in environment: home {:?} is not absolute", home.display().to_string())));
     }
     if home.parent().is_none() {
-        return Err(ImportError::NoHome(format!(
-            "no home directory in environment: home {:?} is a filesystem root",
-            home.display().to_string()
-        )));
+        return Err(ImportError::NoHome(format!("no home directory in environment: home {:?} is a filesystem root", home.display().to_string())));
     }
-    let path = clean(&if Path::new(rel).is_absolute() {
-        PathBuf::from(rel)
-    } else {
-        home.join(rel)
-    });
+    let path = clean(&if Path::new(rel).is_absolute() { PathBuf::from(rel) } else { home.join(rel) });
     if !under(&home, &path) {
-        return Err(ImportError::OutsideHome(format!(
-            "path is outside the home directory: {}",
-            path.display()
-        )));
+        return Err(ImportError::OutsideHome(format!("path is outside the home directory: {}", path.display())));
     }
-    let real_home = home
-        .canonicalize()
-        .map_err(|e| ImportError::Other(format!("resolve home: {e}")))?;
+    let real_home = home.canonicalize().map_err(|e| ImportError::Other(format!("resolve home: {e}")))?;
     let real = resolve_existing(&path)?;
     if !under(&real_home, &real) {
         return Err(ImportError::EscapingSymlink(format!(
@@ -105,50 +80,28 @@ fn resolve_existing(path: &Path) -> Result<PathBuf, ImportError> {
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 if cur.symlink_metadata().is_ok() {
-                    return Err(ImportError::EscapingSymlink(format!(
-                        "symlink does not resolve inside the home directory: {} does not resolve",
-                        cur.display()
-                    )));
+                    return Err(ImportError::EscapingSymlink(format!("symlink does not resolve inside the home directory: {} does not resolve", cur.display())));
                 }
                 let Some(parent) = cur.parent().map(Path::to_path_buf) else {
-                    return Err(ImportError::Other(format!(
-                        "resolve {}: file does not exist",
-                        path.display()
-                    )));
+                    return Err(ImportError::Other(format!("resolve {}: file does not exist", path.display())));
                 };
                 if let Some(name) = cur.file_name() {
                     missing.push(name.to_os_string());
                 }
                 if parent == cur {
-                    return Err(ImportError::Other(format!(
-                        "resolve {}: file does not exist",
-                        path.display()
-                    )));
+                    return Err(ImportError::Other(format!("resolve {}: file does not exist", path.display())));
                 }
                 cur = parent;
             }
-            Err(e) => {
-                return Err(ImportError::Other(format!(
-                    "resolve {}: {e}",
-                    cur.display()
-                )));
-            }
+            Err(e) => return Err(ImportError::Other(format!("resolve {}: {e}", cur.display()))),
         }
     }
 }
 
 /// Opens a regular file inside home without following a final symlink, and
 /// refuses one over `max_bytes` (0 is the default cap).
-pub fn open_home(
-    env: Env,
-    rel: &str,
-    max_bytes: u64,
-) -> Result<(std::fs::File, PathBuf), ImportError> {
-    let max = if max_bytes == 0 {
-        DEFAULT_MAX_BYTES
-    } else {
-        max_bytes
-    };
+pub fn open_home(env: Env, rel: &str, max_bytes: u64) -> Result<(std::fs::File, PathBuf), ImportError> {
+    let max = if max_bytes == 0 { DEFAULT_MAX_BYTES } else { max_bytes };
     let path = home_path(env, rel)?;
     let mut o = std::fs::OpenOptions::new();
     o.read(true);
@@ -156,10 +109,7 @@ pub fn open_home(
     std::os::unix::fs::OpenOptionsExt::custom_flags(&mut o, libc_flags());
     let file = o.open(&path).map_err(|e| {
         if e.raw_os_error() == Some(ELOOP) {
-            ImportError::EscapingSymlink(format!(
-                "{}: symlink does not resolve inside the home directory",
-                path.display()
-            ))
+            ImportError::EscapingSymlink(format!("{}: symlink does not resolve inside the home directory", path.display()))
         } else if e.raw_os_error() == Some(ENXIO) {
             ImportError::NotRegularFile(format!("{}: not a regular file", path.display()))
         } else {
@@ -168,36 +118,22 @@ pub fn open_home(
     })?;
     let meta = file.metadata()?;
     if !meta.is_file() {
-        return Err(ImportError::NotRegularFile(format!(
-            "{}: not a regular file",
-            path.display()
-        )));
+        return Err(ImportError::NotRegularFile(format!("{}: not a regular file", path.display())));
     }
     if meta.len() > max {
-        return Err(ImportError::TooLarge(format!(
-            "{}: file is larger than the read limit ({} > {max} bytes)",
-            path.display(),
-            meta.len()
-        )));
+        return Err(ImportError::TooLarge(format!("{}: file is larger than the read limit ({} > {max} bytes)", path.display(), meta.len())));
     }
     Ok((file, path))
 }
 
 /// A whole file inside home, capped.
 pub fn read_home(env: Env, rel: &str, max_bytes: u64) -> Result<Vec<u8>, ImportError> {
-    let max = if max_bytes == 0 {
-        DEFAULT_MAX_BYTES
-    } else {
-        max_bytes
-    };
+    let max = if max_bytes == 0 { DEFAULT_MAX_BYTES } else { max_bytes };
     let (file, path) = open_home(env, rel, max)?;
     let mut data = Vec::new();
     file.take(max + 1).read_to_end(&mut data)?;
     if data.len() as u64 > max {
-        return Err(ImportError::TooLarge(format!(
-            "{}: file is larger than the read limit (over {max} bytes)",
-            path.display()
-        )));
+        return Err(ImportError::TooLarge(format!("{}: file is larger than the read limit (over {max} bytes)", path.display())));
     }
     Ok(data)
 }
@@ -231,34 +167,15 @@ mod tests {
         std::fs::write(dir.join("home/.claude/a.jsonl"), "{}\n").unwrap();
         std::fs::write(dir.join("secret"), "x").unwrap();
         #[cfg(unix)]
-        std::os::unix::fs::symlink(dir.join("secret"), dir.join("home/.claude/evil.jsonl"))
-            .unwrap();
+        std::os::unix::fs::symlink(dir.join("secret"), dir.join("home/.claude/evil.jsonl")).unwrap();
         let home = dir.join("home").display().to_string();
-        let env = move |k: &str| {
-            if k == "HOME" {
-                home.clone()
-            } else {
-                String::new()
-            }
-        };
+        let env = move |k: &str| if k == "HOME" { home.clone() } else { String::new() };
         assert!(open_home(&env, ".claude/a.jsonl", 0).is_ok());
-        assert!(matches!(
-            home_path(&env, "../secret"),
-            Err(ImportError::OutsideHome(_))
-        ));
+        assert!(matches!(home_path(&env, "../secret"), Err(ImportError::OutsideHome(_))));
         #[cfg(unix)]
-        assert!(matches!(
-            open_home(&env, ".claude/evil.jsonl", 0),
-            Err(ImportError::EscapingSymlink(_))
-        ));
-        assert!(matches!(
-            open_home(&env, ".claude/a.jsonl", 1),
-            Err(ImportError::TooLarge(_))
-        ));
-        assert!(matches!(
-            home_path(&|_: &str| String::new(), "x"),
-            Err(ImportError::NoHome(_))
-        ));
+        assert!(matches!(open_home(&env, ".claude/evil.jsonl", 0), Err(ImportError::EscapingSymlink(_))));
+        assert!(matches!(open_home(&env, ".claude/a.jsonl", 1), Err(ImportError::TooLarge(_))));
+        assert!(matches!(home_path(&|_: &str| String::new(), "x"), Err(ImportError::NoHome(_))));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

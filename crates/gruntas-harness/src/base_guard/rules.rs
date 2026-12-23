@@ -3,6 +3,8 @@
 
 #![allow(dead_code, clippy::all)]
 
+
+
 /// One simple command: its words with quoting taken off, which of them
 /// the shell would still expand (`dynamic`), and whether it writes a file
 /// through a redirection.
@@ -43,11 +45,7 @@ pub fn split(cmd: &str) -> Parsed {
 }
 
 fn pairs(c: &Simple) -> Vec<(String, bool)> {
-    c.words
-        .iter()
-        .cloned()
-        .zip(c.dynamic.iter().copied().chain(std::iter::repeat(false)))
-        .collect()
+    c.words.iter().cloned().zip(c.dynamic.iter().copied().chain(std::iter::repeat(false))).collect()
 }
 
 /// Every form `c` runs as, the ones a deny rule is matched against
@@ -113,15 +111,7 @@ fn ansi_c(chars: &[char], mut i: usize) -> Option<(String, usize)> {
                         s.push(char::from_u32(v)?);
                     }
                     'x' | 'u' | 'U' => {
-                        let (v, n) = hex(
-                            chars,
-                            i,
-                            match e {
-                                'x' => 2,
-                                'u' => 4,
-                                _ => 8,
-                            },
-                        );
+                        let (v, n) = hex(chars, i, match e { 'x' => 2, 'u' => 4, _ => 8 });
                         if n == 0 {
                             return None;
                         }
@@ -191,14 +181,9 @@ fn lex(cmd: &str, out: &mut Parsed, depth: usize) {
                 w.started = true;
                 i = double_quoted(&chars, i + 1, &mut w, out, depth);
             }
-            '$' if chars.get(i + 1) == Some(&'(') => {
-                i = substitution(&chars, i, "$(…)", &mut w, out, depth)
-            }
+            '$' if chars.get(i + 1) == Some(&'(') => i = substitution(&chars, i, "$(…)", &mut w, out, depth),
             '`' => {
-                let end = chars[i + 1..]
-                    .iter()
-                    .position(|x| *x == '`')
-                    .map(|e| i + 1 + e);
+                let end = chars[i + 1..].iter().position(|x| *x == '`').map(|e| i + 1 + e);
                 let inner: String = chars[i + 1..end.unwrap_or(chars.len())].iter().collect();
                 if end.is_none() {
                     out.opaque = true;
@@ -210,9 +195,7 @@ fn lex(cmd: &str, out: &mut Parsed, depth: usize) {
                 w.dynamic = true;
                 i = end.map_or(chars.len(), |e| e + 1);
             }
-            '<' | '>' if chars.get(i + 1) == Some(&'(') => {
-                i = substitution(&chars, i, "<(…)", &mut w, out, depth)
-            }
+            '<' | '>' if chars.get(i + 1) == Some(&'(') => i = substitution(&chars, i, "<(…)", &mut w, out, depth),
             '>' | '<' => i = redirection(&chars, i, &mut w, &mut cur, &mut redirect),
             '&' if chars.get(i + 1) == Some(&'>') => {
                 end_word(&mut w, &mut cur, &mut redirect);
@@ -257,13 +240,7 @@ fn lex(cmd: &str, out: &mut Parsed, depth: usize) {
 /// writing, anything else is one of its words.
 fn end_word(w: &mut Word, cur: &mut Simple, redirect: &mut Option<bool>) {
     // `[` and `[[` alone are the test command, not a glob.
-    if w.text == "["
-        || w.text == "[["
-        || w.text == "]"
-        || w.text == "]]"
-        || w.text == "{"
-        || w.text == "}"
-    {
+    if w.text == "[" || w.text == "[[" || w.text == "]" || w.text == "]]" || w.text == "{" || w.text == "}" {
         w.dynamic = false;
     }
     if w.started {
@@ -292,11 +269,7 @@ fn end_command(cur: &mut Simple, out: &mut Parsed) {
 /// Shell grammar words are not commands: `if rm x; then …` runs `rm x`.
 fn strip_keywords(out: &mut Parsed) {
     for c in &mut out.commands {
-        while c
-            .words
-            .first()
-            .is_some_and(|w| KEYWORDS.contains(&w.as_str()))
-        {
+        while c.words.first().is_some_and(|w| KEYWORDS.contains(&w.as_str())) {
             c.words.remove(0);
             c.dynamic.remove(0);
         }
@@ -322,13 +295,7 @@ fn single_quoted(chars: &[char], i: usize, w: &mut Word, out: &mut Parsed) -> us
 
 /// A `"…"` string from just after its opening quote; the index after the
 /// closing one. The substitutions inside are lexed as commands of their own.
-fn double_quoted(
-    chars: &[char],
-    mut i: usize,
-    w: &mut Word,
-    out: &mut Parsed,
-    depth: usize,
-) -> usize {
+fn double_quoted(chars: &[char], mut i: usize, w: &mut Word, out: &mut Parsed, depth: usize) -> usize {
     let mut closed = false;
     while i < chars.len() {
         match chars[i] {
@@ -349,10 +316,7 @@ fn double_quoted(
                 i = next;
             }
             '`' => {
-                let end = chars[i + 1..]
-                    .iter()
-                    .position(|x| *x == '`')
-                    .map(|e| i + 1 + e);
+                let end = chars[i + 1..].iter().position(|x| *x == '`').map(|e| i + 1 + e);
                 let inner: String = chars[i + 1..end.unwrap_or(chars.len())].iter().collect();
                 lex(&inner, out, depth + 1);
                 // A command substitution, shown as the shell writes it: `…`.
@@ -379,14 +343,7 @@ fn double_quoted(
 
 /// An unquoted `$(…)` or `<(…)`/`>(…)` at `i`, lexed as a command of its
 /// own and standing in the word as `marker`; the index after it.
-fn substitution(
-    chars: &[char],
-    i: usize,
-    marker: &str,
-    w: &mut Word,
-    out: &mut Parsed,
-    depth: usize,
-) -> usize {
+fn substitution(chars: &[char], i: usize, marker: &str, w: &mut Word, out: &mut Parsed, depth: usize) -> usize {
     let (inner, next) = balanced(chars, i + 2);
     lex(&inner, out, depth + 1);
     w.text.push_str(marker);
@@ -397,13 +354,7 @@ fn substitution(
 
 /// A redirection operator at `i`; the index after it. Unless it names a
 /// descriptor (`>&2`), the next word is its target.
-fn redirection(
-    chars: &[char],
-    mut i: usize,
-    w: &mut Word,
-    cur: &mut Simple,
-    redirect: &mut Option<bool>,
-) -> usize {
+fn redirection(chars: &[char], mut i: usize, w: &mut Word, cur: &mut Simple, redirect: &mut Option<bool>) -> usize {
     let c = chars[i];
     // A file descriptor written straight before it (`2>`) is part
     // of the redirection, not a word.
@@ -422,10 +373,7 @@ fn redirection(
     if chars.get(i) == Some(&'&') {
         // `>&2`: a descriptor, not a file.
         i += 1;
-        let fd_end = chars[i..]
-            .iter()
-            .position(|x| !x.is_ascii_digit() && *x != '-')
-            .map_or(chars.len(), |e| i + e);
+        let fd_end = chars[i..].iter().position(|x| !x.is_ascii_digit() && *x != '-').map_or(chars.len(), |e| i + e);
         if fd_end > i {
             return fd_end;
         }
@@ -434,10 +382,7 @@ fn redirection(
     i
 }
 
-const KEYWORDS: &[&str] = &[
-    "if", "then", "else", "elif", "fi", "do", "done", "while", "until", "!", "{", "}", "case",
-    "esac", "in",
-];
+const KEYWORDS: &[&str] = &["if", "then", "else", "elif", "fi", "do", "done", "while", "until", "!", "{", "}", "case", "esac", "in"];
 
 /// The text up to the `)` that closes one opened just before `from`, and
 /// the index after it; quotes inside are respected.
@@ -472,10 +417,7 @@ fn balanced(chars: &[char], from: usize) -> (String, usize) {
 /// Programs that run another program named by their arguments, with the
 /// options of theirs that take a value.
 const WRAPPERS: &[(&str, &[&str])] = &[
-    (
-        "sudo",
-        &["-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T", "-U"],
-    ),
+    ("sudo", &["-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T", "-U"]),
     ("doas", &["-u", "-C"]),
     ("command", &[]),
     ("builtin", &[]),
@@ -485,27 +427,7 @@ const WRAPPERS: &[(&str, &[&str])] = &[
     ("ionice", &["-c", "-n", "-p"]),
     ("time", &["-f", "-o"]),
     ("env", &["-u", "-C", "-S"]),
-    (
-        "xargs",
-        &[
-            "-I",
-            "-i",
-            "-n",
-            "-P",
-            "-L",
-            "-l",
-            "-d",
-            "-E",
-            "-e",
-            "-s",
-            "-a",
-            "--max-args",
-            "--max-procs",
-            "--delimiter",
-            "--replace",
-            "--arg-file",
-        ],
-    ),
+    ("xargs", &["-I", "-i", "-n", "-P", "-L", "-l", "-d", "-E", "-e", "-s", "-a", "--max-args", "--max-procs", "--delimiter", "--replace", "--arg-file"]),
     ("timeout", &["-s", "-k", "--signal", "--kill-after"]),
     ("stdbuf", &["-i", "-o", "-e"]),
     ("unbuffer", &[]),
@@ -541,18 +463,10 @@ fn deny_forms(words: &[(String, bool)], out: &mut Vec<Vec<String>>, depth: usize
     let mut w: Vec<(String, bool)> = words.to_vec();
     loop {
         // `FOO=bar cmd`
-        while w.first().is_some_and(|(x, _)| {
-            x.contains('=')
-                && !x.starts_with('=')
-                && x.split('=')
-                    .next()
-                    .is_some_and(|n| n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
-        }) {
+        while w.first().is_some_and(|(x, _)| x.contains('=') && !x.starts_with('=') && x.split('=').next().is_some_and(|n| n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))) {
             w.remove(0);
         }
-        let Some((first, dynamic)) = w.first().cloned() else {
-            return unknown;
-        };
+        let Some((first, dynamic)) = w.first().cloned() else { return unknown };
         if dynamic {
             return true;
         }
@@ -560,9 +474,7 @@ fn deny_forms(words: &[(String, bool)], out: &mut Vec<Vec<String>>, depth: usize
         if prog != first {
             w[0].0 = prog.clone();
         }
-        let Some((_, takes)) = WRAPPERS.iter().find(|(n, _)| *n == prog) else {
-            break;
-        };
+        let Some((_, takes)) = WRAPPERS.iter().find(|(n, _)| *n == prog) else { break };
         w.remove(0);
         // Its options, and a value after each that takes one.
         while let Some((o, _)) = w.first().cloned() {
@@ -582,16 +494,10 @@ fn deny_forms(words: &[(String, bool)], out: &mut Vec<Vec<String>>, depth: usize
             }
         }
         // `timeout 5 cmd`: its duration.
-        if prog == "timeout"
-            && w.first()
-                .is_some_and(|(d, _)| d.chars().next().is_some_and(|c| c.is_ascii_digit()))
-        {
+        if prog == "timeout" && w.first().is_some_and(|(d, _)| d.chars().next().is_some_and(|c| c.is_ascii_digit())) {
             w.remove(0);
         }
-        if prog == "nice"
-            && w.first()
-                .is_some_and(|(d, _)| d.starts_with('-') || d.parse::<i32>().is_ok())
-        {
+        if prog == "nice" && w.first().is_some_and(|(d, _)| d.starts_with('-') || d.parse::<i32>().is_ok()) {
             w.remove(0);
         }
         if w.is_empty() {
@@ -603,10 +509,7 @@ fn deny_forms(words: &[(String, bool)], out: &mut Vec<Vec<String>>, depth: usize
     let prog = w[0].0.clone();
     // `bash -c 'rm x'`, `eval 'rm x'`: the string is a command line.
     let nested: Option<(String, bool)> = if SHELLS.contains(&prog.as_str()) {
-        w.iter()
-            .position(|(a, _)| a.starts_with('-') && !a.starts_with("--") && a.contains('c'))
-            .and_then(|i| w.get(i + 1))
-            .cloned()
+        w.iter().position(|(a, _)| a.starts_with('-') && !a.starts_with("--") && a.contains('c')).and_then(|i| w.get(i + 1)).cloned()
     } else if prog == "eval" {
         Some((texts(&w[1..]).join(" "), w[1..].iter().any(|(_, d)| *d)))
     } else {
@@ -624,10 +527,7 @@ fn deny_forms(words: &[(String, bool)], out: &mut Vec<Vec<String>>, depth: usize
         let mut i = 0;
         while i < w.len() {
             if matches!(w[i].0.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir") {
-                let end = w[i + 1..]
-                    .iter()
-                    .position(|(a, _)| a == ";" || a == "+")
-                    .map_or(w.len(), |e| i + 1 + e);
+                let end = w[i + 1..].iter().position(|(a, _)| a == ";" || a == "+").map_or(w.len(), |e| i + 1 + e);
                 unknown |= deny_forms(&w[i + 1..end], out, depth + 1);
                 i = end;
             }
@@ -639,3 +539,4 @@ fn deny_forms(words: &[(String, bool)], out: &mut Vec<Vec<String>>, depth: usize
     }
     unknown
 }
+

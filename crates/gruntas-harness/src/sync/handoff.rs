@@ -52,8 +52,7 @@ pub const MAX_UNTRACKED: u64 = 64 << 20;
 pub const MAX_JOB: u64 = 64 << 20;
 
 /// What a job over `MAX_JOB` fails with.
-pub const JOB_TOO_BIG: &str =
-    "This task carries more than 64 MiB of unpushed work. Push it, or run it on this machine.";
+pub const JOB_TOO_BIG: &str = "This task carries more than 64 MiB of unpushed work. Push it, or run it on this machine.";
 
 /// What a job fails with when its unpushed commits change a fenced
 /// directory or a submodule, which no other machine is handed.
@@ -123,9 +122,7 @@ mod b64 {
         s.serialize_str(&base64::engine::general_purpose::STANDARD.encode(b))
     }
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
-        base64::engine::general_purpose::STANDARD
-            .decode(String::deserialize(d)?)
-            .map_err(serde::de::Error::custom)
+        base64::engine::general_purpose::STANDARD.decode(String::deserialize(d)?).map_err(serde::de::Error::custom)
     }
 }
 
@@ -135,34 +132,21 @@ impl Bundle {
     }
 
     pub fn decode(bytes: &[u8], session: &str) -> Result<Bundle, String> {
-        let b: Bundle = serde_json::from_slice(bytes)
-            .map_err(|e| format!("the handoff bundle is not one this gruntas reads: {e}"))?;
+        let b: Bundle = serde_json::from_slice(bytes).map_err(|e| format!("the handoff bundle is not one this gruntas reads: {e}"))?;
         if b.v > BUNDLE_V1 {
-            return Err(format!(
-                "the handoff bundle is format {}, newer than this gruntas reads. Upgrade gruntas",
-                b.v
-            ));
+            return Err(format!("the handoff bundle is format {}, newer than this gruntas reads. Upgrade gruntas", b.v));
         }
         if b.session != session {
-            return Err(format!(
-                "the handoff bundle is session {}'s, not {session}'s",
-                b.session
-            ));
+            return Err(format!("the handoff bundle is session {}'s, not {session}'s", b.session));
         }
         Ok(b)
     }
 }
 
 fn git_out(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
-    let out = gruntas_api::git::query(dir)
-        .and_then(|mut c| c.args(args).output())
-        .map_err(|e| format!("git {}: {e}", args[0]))?;
+    let out = gruntas_api::git::query(dir).and_then(|mut c| c.args(args).output()).map_err(|e| format!("git {}: {e}", args[0]))?;
     if !out.status.success() {
-        return Err(format!(
-            "git {}: {}",
-            args[0],
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
+        return Err(format!("git {}: {}", args[0], String::from_utf8_lossy(&out.stderr).trim()));
     }
     Ok(out.stdout)
 }
@@ -174,17 +158,7 @@ fn git_text(dir: &Path, args: &[&str]) -> Result<String, String> {
 /// The vendor transcript a session's log names last, when the session runs
 /// on a backend: its backend, vendor session id and path.
 pub fn last_backend(events: &[Value]) -> Option<(String, String, String)> {
-    events
-        .iter()
-        .rev()
-        .find(|e| e["type"] == "backend.session")
-        .and_then(|e| {
-            Some((
-                e["backend"].as_str()?.to_string(),
-                e["vendorSessionId"].as_str()?.to_string(),
-                e["transcriptPath"].as_str()?.to_string(),
-            ))
-        })
+    events.iter().rev().find(|e| e["type"] == "backend.session").and_then(|e| Some((e["backend"].as_str()?.to_string(), e["vendorSessionId"].as_str()?.to_string(), e["transcriptPath"].as_str()?.to_string())))
 }
 
 /// The instance the session's next turn runs on: the last model a turn ran
@@ -202,35 +176,22 @@ pub fn last_instance(events: &[Value]) -> Option<String> {
 /// left out when `fence`; `over(rel)` is the error when they come to more
 /// than `limit` bytes together, found from the sizes before any file past
 /// the limit is read.
-fn collect_untracked(
-    top: &Path,
-    since_ms: i64,
-    limit: u64,
-    fence: bool,
-    over: impl Fn(&str) -> String,
-) -> Result<Vec<Untracked>, String> {
+fn collect_untracked(top: &Path, since_ms: i64, limit: u64, fence: bool, over: impl Fn(&str) -> String) -> Result<Vec<Untracked>, String> {
     let listed = git_out(top, &["ls-files", "--others", "--exclude-standard", "-z"])?;
     let mut untracked = Vec::new();
     let mut total = 0u64;
     for rel in listed.split(|b| *b == 0).filter(|p| !p.is_empty()) {
-        let rel = String::from_utf8(rel.to_vec())
-            .map_err(|_| "an untracked file's name is not UTF-8, so it cannot move".to_string())?;
+        let rel = String::from_utf8(rel.to_vec()).map_err(|_| "an untracked file's name is not UTF-8, so it cannot move".to_string())?;
         if fence && crate::permissions::scope::fenced_dir(Path::new(&rel)).is_some() {
             continue;
         }
         let path = top.join(&rel);
-        let Ok(meta) = path.symlink_metadata() else {
-            continue;
-        };
+        let Ok(meta) = path.symlink_metadata() else { continue };
         // Links are left: what they point at is this machine's.
         if !meta.is_file() {
             continue;
         }
-        let changed = meta
-            .modified()
-            .ok()
-            .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
-            .map_or(0, |d| d.as_millis() as i64);
+        let changed = meta.modified().ok().and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as i64);
         if changed < since_ms {
             continue;
         }
@@ -243,11 +204,7 @@ fn collect_untracked(
         #[cfg(not(unix))]
         let executable = false;
         let bytes = std::fs::read(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
-        untracked.push(Untracked {
-            path: rel,
-            executable,
-            bytes,
-        });
+        untracked.push(Untracked { path: rel, executable, bytes });
     }
     Ok(untracked)
 }
@@ -264,9 +221,7 @@ fn touches_fence(out: &[u8]) -> bool {
         if f.next() == Some("160000") || f.next() == Some("160000") {
             return true;
         }
-        if tokens.next().is_some_and(|path| {
-            crate::permissions::scope::fenced_dir(Path::new(path.as_ref())).is_some()
-        }) {
+        if tokens.next().is_some_and(|path| crate::permissions::scope::fenced_dir(Path::new(path.as_ref())).is_some()) {
             return true;
         }
     }
@@ -276,93 +231,27 @@ fn touches_fence(out: &[u8]) -> bool {
 /// Whether the unpushed commits on the way to `head` (those no remote ref
 /// of `repo` reaches) change a fenced path or a gitlink.
 fn commits_touch_fence(repo: &Path, head: &str) -> Result<bool, String> {
-    let raw = git_out(
-        repo,
-        &[
-            "log",
-            "-m",
-            "--raw",
-            "-z",
-            "--format=",
-            "--no-renames",
-            "--no-ext-diff",
-            head,
-            "--not",
-            "--remotes",
-        ],
-    )?;
+    let raw = git_out(repo, &["log", "-m", "--raw", "-z", "--format=", "--no-renames", "--no-ext-diff", head, "--not", "--remotes"])?;
     Ok(touches_fence(&raw))
 }
 
 /// The source's half: the bundle of the session running in `cwd`, started
 /// at `since_ms`. `transcript` is the vendor's file the log names, read
 /// only when it is one: a regular file named for its session, not a link.
-pub fn pack(
-    cwd: &Path,
-    session: &str,
-    since_ms: i64,
-    transcript: Option<(&str, &str, &Path)>,
-) -> Result<Bundle, String> {
-    let top = PathBuf::from(
-        git_text(cwd, &["rev-parse", "--show-toplevel"]).map_err(|e| {
-            format!(
-                "{} is not in a git repository, so its work cannot move ({e})",
-                cwd.display()
-            )
-        })?,
-    );
-    let base = git_text(&top, &["rev-parse", "--verify", "HEAD^{commit}"])
-        .map_err(|_| "the repository has no commit yet to move from".to_string())?;
+pub fn pack(cwd: &Path, session: &str, since_ms: i64, transcript: Option<(&str, &str, &Path)>) -> Result<Bundle, String> {
+    let top = PathBuf::from(git_text(cwd, &["rev-parse", "--show-toplevel"]).map_err(|e| format!("{} is not in a git repository, so its work cannot move ({e})", cwd.display()))?);
+    let base = git_text(&top, &["rev-parse", "--verify", "HEAD^{commit}"]).map_err(|_| "the repository has no commit yet to move from".to_string())?;
     let canon = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
-    let subdir = canon(cwd)
-        .strip_prefix(canon(&top))
-        .map(|p| p.to_string_lossy().replace('\\', "/"))
-        .unwrap_or_default();
-    let diff = git_out(
-        &top,
-        &[
-            "diff",
-            "--binary",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--no-renames",
-            "HEAD",
-            "--",
-        ],
-    )?;
-    let untracked = collect_untracked(&top, since_ms, MAX_UNTRACKED, false, |rel| {
-        format!(
-            "the untracked files the session changed come to more than {} MB. Commit or ignore what should not move (it was {rel} that went over)",
-            MAX_UNTRACKED >> 20
-        )
-    })?;
+    let subdir = canon(cwd).strip_prefix(canon(&top)).map(|p| p.to_string_lossy().replace('\\', "/")).unwrap_or_default();
+    let diff = git_out(&top, &["diff", "--binary", "--no-ext-diff", "--no-textconv", "--no-renames", "HEAD", "--"])?;
+    let untracked = collect_untracked(&top, since_ms, MAX_UNTRACKED, false, |rel| format!("the untracked files the session changed come to more than {} MB. Commit or ignore what should not move (it was {rel} that went over)", MAX_UNTRACKED >> 20))?;
     let transcript = match transcript {
-        Some((backend, id, path))
-            if crate::handoff::valid_session_id(id)
-                && path.file_name().and_then(|n| n.to_str()) == Some(&format!("{id}.jsonl"))
-                && path.symlink_metadata().is_ok_and(|m| m.is_file()) =>
-        {
-            Some(Transcript {
-                backend: backend.to_string(),
-                vendor_session_id: id.to_string(),
-                bytes: std::fs::read(path)
-                    .map_err(|e| format!("read the transcript {}: {e}", path.display()))?,
-            })
+        Some((backend, id, path)) if crate::handoff::valid_session_id(id) && path.file_name().and_then(|n| n.to_str()) == Some(&format!("{id}.jsonl")) && path.symlink_metadata().is_ok_and(|m| m.is_file()) => {
+            Some(Transcript { backend: backend.to_string(), vendor_session_id: id.to_string(), bytes: std::fs::read(path).map_err(|e| format!("read the transcript {}: {e}", path.display()))? })
         }
         _ => None,
     };
-    Ok(Bundle {
-        v: BUNDLE_V1,
-        session: session.to_string(),
-        base,
-        subdir,
-        diff,
-        untracked,
-        transcript,
-        commits: Vec::new(),
-        prompt: String::new(),
-        trust: None,
-    })
+    Ok(Bundle { v: BUNDLE_V1, session: session.to_string(), base, subdir, diff, untracked, transcript, commits: Vec::new(), prompt: String::new(), trust: None })
 }
 
 /// The supervisor's half of a job (R-ALLOC-4): the bundle of `cwd`'s
@@ -390,55 +279,22 @@ pub fn pack_job(cwd: &Path, session: &str, prompt: &str) -> Result<Bundle, Strin
 /// to the fence on its commits: no clone a person trusted receives them,
 /// only a clone gruntas made for the task, which runs nothing unless its
 /// code-running files are those the supervisor trusted (FL21).
-pub fn pack_job_for(
-    cwd: &Path,
-    session: &str,
-    prompt: &str,
-    direct: bool,
-) -> Result<Bundle, String> {
-    let top = PathBuf::from(
-        git_text(cwd, &["rev-parse", "--show-toplevel"]).map_err(|e| {
-            format!(
-                "{} is not in a git repository, so its work cannot move ({e})",
-                cwd.display()
-            )
-        })?,
-    );
-    let base = git_text(&top, &["rev-parse", "--verify", "HEAD^{commit}"])
-        .map_err(|_| "the repository has no commit yet to move from".to_string())?;
+pub fn pack_job_for(cwd: &Path, session: &str, prompt: &str, direct: bool) -> Result<Bundle, String> {
+    let top = PathBuf::from(git_text(cwd, &["rev-parse", "--show-toplevel"]).map_err(|e| format!("{} is not in a git repository, so its work cannot move ({e})", cwd.display()))?);
+    let base = git_text(&top, &["rev-parse", "--verify", "HEAD^{commit}"]).map_err(|_| "the repository has no commit yet to move from".to_string())?;
     let canon = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
-    let subdir = canon(cwd)
-        .strip_prefix(canon(&top))
-        .map(|p| p.to_string_lossy().replace('\\', "/"))
-        .unwrap_or_default();
-    let remote = !git_text(
-        &top,
-        &["for-each-ref", "--count=1", "--format=x", "refs/remotes/"],
-    )?
-    .is_empty();
+    let subdir = canon(cwd).strip_prefix(canon(&top)).map(|p| p.to_string_lossy().replace('\\', "/")).unwrap_or_default();
+    let remote = !git_text(&top, &["for-each-ref", "--count=1", "--format=x", "refs/remotes/"])?.is_empty();
     if remote && commits_touch_fence(&top, &base)? {
         return Err(JOB_FENCED.to_string());
     }
     // The uncommitted changes, less those in a fenced directory and in
     // submodules.
-    let changed = git_out(
-        &top,
-        &[
-            "diff",
-            "--name-only",
-            "-z",
-            "--no-renames",
-            "--ignore-submodules=all",
-            "HEAD",
-            "--",
-        ],
-    )?;
+    let changed = git_out(&top, &["diff", "--name-only", "-z", "--no-renames", "--ignore-submodules=all", "HEAD", "--"])?;
     let mut fenced = Vec::new();
     for name in changed.split(|b| *b == 0).filter(|p| !p.is_empty()) {
         let Ok(name) = std::str::from_utf8(name) else {
-            return Err(format!(
-                "a changed file's name is not UTF-8, so it cannot move. {JOB_FENCED}"
-            ));
+            return Err(format!("a changed file's name is not UTF-8, so it cannot move. {JOB_FENCED}"));
         };
         if crate::permissions::scope::fenced_dir(Path::new(name)).is_some() {
             fenced.push(format!(":(exclude,literal){name}"));
@@ -448,21 +304,10 @@ pub fn pack_job_for(
     if fenced.len() > 1000 {
         return Err(JOB_FENCED.to_string());
     }
-    let mut args = vec![
-        "diff",
-        "--binary",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--no-renames",
-        "--ignore-submodules=all",
-        "HEAD",
-        "--",
-    ];
+    let mut args = vec!["diff", "--binary", "--no-ext-diff", "--no-textconv", "--no-renames", "--ignore-submodules=all", "HEAD", "--"];
     args.extend(fenced.iter().map(String::as_str));
     let diff = git_out(&top, &args)?;
-    let mut left = MAX_JOB
-        .checked_sub((diff.len() + prompt.len()) as u64)
-        .ok_or_else(|| JOB_TOO_BIG.to_string())?;
+    let mut left = MAX_JOB.checked_sub((diff.len() + prompt.len()) as u64).ok_or_else(|| JOB_TOO_BIG.to_string())?;
     let untracked = collect_untracked(&top, 0, left, true, |_| JOB_TOO_BIG.to_string())?;
     left = left.saturating_sub(untracked.iter().map(|f| f.bytes.len() as u64).sum::<u64>());
     // Commits no remote has: none when every one is on a remote, which `git
@@ -470,28 +315,8 @@ pub fn pack_job_for(
     let unpushed = git_text(&top, &["rev-list", "--count", "HEAD", "--not", "--remotes"])?;
     // What the commits would come to, read before any bundle is made of a
     // history that cannot go in the job anyway.
-    let over = |bytes: u64| {
-        if direct {
-            Ok(Vec::new())
-        } else {
-            Err(super::history::too_big(bytes, remote))
-        }
-    };
-    let estimate = || {
-        git_text(
-            &top,
-            &[
-                "rev-list",
-                "--objects",
-                "--disk-usage",
-                "HEAD",
-                "--not",
-                "--remotes",
-            ],
-        )
-        .ok()
-        .and_then(|n| n.parse::<u64>().ok())
-    };
+    let over = |bytes: u64| if direct { Ok(Vec::new()) } else { Err(super::history::too_big(bytes, remote)) };
+    let estimate = || git_text(&top, &["rev-list", "--objects", "--disk-usage", "HEAD", "--not", "--remotes"]).ok().and_then(|n| n.parse::<u64>().ok());
     // None to carry; or the whole history of a repository with no remote,
     // which goes directly when it can.
     let commits = if unpushed == "0" || (direct && !remote) {
@@ -499,29 +324,10 @@ pub fn pack_job_for(
     } else if let Some(bytes) = estimate().filter(|b| *b > left) {
         over(bytes)?
     } else {
-        let commits = git_run(
-            &top,
-            &["bundle", "create", "-", "HEAD", "--not", "--remotes"],
-            None,
-        )?;
-        if commits.len() as u64 > left {
-            over(commits.len() as u64)?
-        } else {
-            commits
-        }
+        let commits = git_run(&top, &["bundle", "create", "-", "HEAD", "--not", "--remotes"], None)?;
+        if commits.len() as u64 > left { over(commits.len() as u64)? } else { commits }
     };
-    Ok(Bundle {
-        v: BUNDLE_V1,
-        session: session.to_string(),
-        base,
-        subdir,
-        diff,
-        untracked,
-        transcript: None,
-        commits,
-        prompt: prompt.to_string(),
-        trust: None,
-    })
+    Ok(Bundle { v: BUNDLE_V1, session: session.to_string(), base, subdir, diff, untracked, transcript: None, commits, prompt: prompt.to_string(), trust: None })
 }
 
 /// A job applied on the target: where, and the snapshot commit of its
@@ -562,13 +368,7 @@ pub fn apply_job(b: &Bundle, repo: &Path, worktrees: &Path) -> Result<JobApplied
 /// `repo` is a clone gruntas made for tasks (`super::clones`), whose worktree
 /// runs nothing unless its code-running files are those the supervisor
 /// trusted (FL21): its commits are not held to the fence.
-pub fn apply_job_with(
-    b: &Bundle,
-    repo: &Path,
-    worktrees: &Path,
-    history: Option<&gruntas_client::host_command::HistoryOffer>,
-    pinned: bool,
-) -> Result<JobApplied, String> {
+pub fn apply_job_with(b: &Bundle, repo: &Path, worktrees: &Path, history: Option<&gruntas_client::host_command::HistoryOffer>, pinned: bool) -> Result<JobApplied, String> {
     take_job(b, repo, history, pinned)?;
     job_state(b, repo, worktrees)
 }
@@ -586,120 +386,57 @@ pub fn apply_job_apart(b: &Bundle, repo: &Path, worktrees: &Path) -> Result<JobA
     take_job(b, repo, None, false)?;
     // Where the base's history meets what a remote has: the base itself
     // when a remote has it, else the boundary of its unpushed commits.
-    let walk = git_text(
-        repo,
-        &[
-            "rev-list",
-            "--boundary",
-            &b.base,
-            "--not",
-            "--remotes=origin",
-        ],
-    )?;
-    let tips: Vec<String> = if walk.is_empty() {
-        vec![b.base.clone()]
-    } else {
-        walk.lines()
-            .filter_map(|l| l.strip_prefix('-'))
-            .map(str::to_string)
-            .collect()
-    };
-    let own = crate::worktree::apart(repo, worktrees, &tips)
-        .map_err(|e| format!("the job's repository could not be made: {e}"))?;
+    let walk = git_text(repo, &["rev-list", "--boundary", &b.base, "--not", "--remotes=origin"])?;
+    let tips: Vec<String> = if walk.is_empty() { vec![b.base.clone()] } else { walk.lines().filter_map(|l| l.strip_prefix('-')).map(str::to_string).collect() };
+    let own = crate::worktree::apart(repo, worktrees, &tips).map_err(|e| format!("the job's repository could not be made: {e}"))?;
     let undo = |e: String| {
         crate::worktree::drop_apart(worktrees, &own);
         e
     };
     if !b.commits.is_empty() {
         // Refused or not, what matters is whether the base is whole after.
-        let _ = git_run(
-            &own,
-            &["-c", "transfer.fsckObjects=true", "bundle", "unbundle", "-"],
-            Some(&b.commits),
-        );
+        let _ = git_run(&own, &["-c", "transfer.fsckObjects=true", "bundle", "unbundle", "-"], Some(&b.commits));
     }
     if git_run(&own, &["rev-list", "--objects", "--quiet", &b.base], None).is_err() {
-        return Err(undo(format!(
-            "the job starts from commit {}, whose history holds commits this machine's clone has that origin does not, and the job did not carry them. Push the base, or run the task on your own machine",
-            b.base
-        )));
+        return Err(undo(format!("the job starts from commit {}, whose history holds commits this machine's clone has that origin does not, and the job did not carry them. Push the base, or run the task on your own machine", b.base)));
     }
     job_state(b, &own, worktrees).map_err(undo)
 }
 
 /// The first half of `apply_job`: the job checked, and its base read into
 /// the clone at `repo` from its commits, else origin.
-fn take_job(
-    b: &Bundle,
-    repo: &Path,
-    history: Option<&gruntas_client::host_command::HistoryOffer>,
-    pinned: bool,
-) -> Result<(), String> {
-    git_text(repo, &["rev-parse", "--git-dir"])
-        .map_err(|_| format!("{} is not in a git repository", repo.display()))?;
+fn take_job(b: &Bundle, repo: &Path, history: Option<&gruntas_client::host_command::HistoryOffer>, pinned: bool) -> Result<(), String> {
+    git_text(repo, &["rev-parse", "--git-dir"]).map_err(|_| format!("{} is not in a git repository", repo.display()))?;
     // Everything here came from another machine: a full commit id, nothing
     // git could read as an option or a name, and nothing pack_job leaves out.
     if !matches!(b.base.len(), 40 | 64) || !b.base.bytes().all(|c| c.is_ascii_hexdigit()) {
-        return Err(format!(
-            "the job names {:?} as its base, which is not a commit id",
-            b.base
-        ));
+        return Err(format!("the job names {:?} as its base, which is not a commit id", b.base));
     }
-    if let Some(f) = b
-        .untracked
-        .iter()
-        .find(|f| crate::permissions::scope::fenced_dir(Path::new(&f.path)).is_some())
-    {
-        return Err(format!(
-            "the job carries {}, inside a directory gruntas never hands to another machine",
-            f.path
-        ));
+    if let Some(f) = b.untracked.iter().find(|f| crate::permissions::scope::fenced_dir(Path::new(&f.path)).is_some()) {
+        return Err(format!("the job carries {}, inside a directory gruntas never hands to another machine", f.path));
     }
     if !b.diff.is_empty() {
         let text = String::from_utf8_lossy(&b.diff);
         // pack_job asks for no renames, so a patch with one or a copy is not its: the old name is not in `--numstat`.
-        if text.lines().any(|l| {
-            l.starts_with("rename ")
-                || l.starts_with("copy ")
-                || l.starts_with("similarity ")
-                || l.starts_with("dissimilarity ")
-        }) {
-            return Err(
-                "the job carries a rename or a copy, which gruntas's jobs never do".to_string(),
-            );
+        if text.lines().any(|l| l.starts_with("rename ") || l.starts_with("copy ") || l.starts_with("similarity ") || l.starts_with("dissimilarity ")) {
+            return Err("the job carries a rename or a copy, which gruntas's jobs never do".to_string());
         }
-        let names = git_run(repo, &["apply", "--numstat", "-z", "-"], Some(&b.diff))
-            .map_err(|e| format!("the job's changes are not a patch: {e}"))?;
+        let names = git_run(repo, &["apply", "--numstat", "-z", "-"], Some(&b.diff)).map_err(|e| format!("the job's changes are not a patch: {e}"))?;
         // `added<TAB>deleted<TAB>path`, NUL-ended.
         for t in names.split(|c| *c == 0).filter(|p| !p.is_empty()) {
             let t = String::from_utf8_lossy(t);
-            if t.splitn(3, '\t')
-                .nth(2)
-                .is_none_or(|p| crate::permissions::scope::fenced_dir(Path::new(p)).is_some())
-            {
+            if t.splitn(3, '\t').nth(2).is_none_or(|p| crate::permissions::scope::fenced_dir(Path::new(p)).is_some()) {
                 return Err("the job carries changes inside a directory gruntas never hands to another machine".to_string());
             }
         }
-        if text.lines().any(|l| {
-            l.trim_end() == "new file mode 160000"
-                || l.starts_with("+Subproject commit ")
-                || l.starts_with("-Subproject commit ")
-                || l.ends_with(" 160000")
-        }) {
-            return Err(
-                "the job carries a submodule change, which gruntas never hands to another machine"
-                    .to_string(),
-            );
+        if text.lines().any(|l| l.trim_end() == "new file mode 160000" || l.starts_with("+Subproject commit ") || l.starts_with("-Subproject commit ") || l.ends_with(" 160000")) {
+            return Err("the job carries a submodule change, which gruntas never hands to another machine".to_string());
         }
     }
     let commit = format!("{}^{{commit}}", b.base);
     let has = || git_text(repo, &["cat-file", "-e", &commit]).is_ok();
     let fetch_origin = || {
-        let _ = gruntas_api::git::command(repo).and_then(|mut c| {
-            c.env("GIT_TERMINAL_PROMPT", "0")
-                .args(["fetch", "--quiet", "origin"])
-                .output()
-        });
+        let _ = gruntas_api::git::command(repo).and_then(|mut c| c.env("GIT_TERMINAL_PROMPT", "0").args(["fetch", "--quiet", "origin"]).output());
     };
     // The job's own commits first: read into the object store, and held by a
     // ref of gruntas's own (never a branch or tag the person has). They stand
@@ -707,15 +444,7 @@ fn take_job(
     // fetched and the bundle read again.
     let job_ref = format!("{JOB_REFS}{}", b.base);
     let unbundle = || {
-        if !b.commits.is_empty()
-            && git_run(
-                repo,
-                &["-c", "transfer.fsckObjects=true", "bundle", "unbundle", "-"],
-                Some(&b.commits),
-            )
-            .is_ok()
-            && has()
-        {
+        if !b.commits.is_empty() && git_run(repo, &["-c", "transfer.fsckObjects=true", "bundle", "unbundle", "-"], Some(&b.commits)).is_ok() && has() {
             let _ = git_run(repo, &["update-ref", &job_ref, &b.base], None);
         }
     };
@@ -730,26 +459,15 @@ fn take_job(
     if !has()
         && let Some(offer) = history
     {
-        direct = super::history::fetch(
-            offer,
-            repo,
-            &b.base,
-            &super::clones::haves(repo, super::history::MAX_HAVES),
-        )
-        .err();
+        direct = super::history::fetch(offer, repo, &b.base, &super::clones::haves(repo, super::history::MAX_HAVES)).err();
         unbundle();
     }
     if !has() {
         let tried = match (history, direct) {
-            (Some(_), Some(why)) => format!(
-                "neither the job's commits, git fetch origin nor the supervisor brought it ({why})"
-            ),
+            (Some(_), Some(why)) => format!("neither the job's commits, git fetch origin nor the supervisor brought it ({why})"),
             _ => "neither the job's commits nor git fetch origin brought it".into(),
         };
-        return Err(format!(
-            "this clone does not have commit {} the job starts from, and {tried}. Push it, or run the task on the machine that has it",
-            b.base
-        ));
+        return Err(format!("this clone does not have commit {} the job starts from, and {tried}. Push it, or run the task on the machine that has it", b.base));
     }
     if !pinned && commits_touch_fence(repo, &b.base)? {
         let _ = git_run(repo, &["update-ref", "-d", &job_ref], None);
@@ -770,25 +488,8 @@ fn job_state(b: &Bundle, repo: &Path, worktrees: &Path) -> Result<JobApplied, St
     let dir = &applied.worktree.path;
     let snapshot = (|| {
         git_run(dir, &["add", "-A"], None)?;
-        let tree = String::from_utf8_lossy(&git_run(dir, &["write-tree"], None)?)
-            .trim()
-            .to_string();
-        let out = git_run(
-            dir,
-            &[
-                "-c",
-                "user.name=gruntas",
-                "-c",
-                "user.email=gruntas@localhost",
-                "commit-tree",
-                &tree,
-                "-p",
-                &b.base,
-                "-m",
-                "gruntas: the job's state",
-            ],
-            None,
-        )?;
+        let tree = String::from_utf8_lossy(&git_run(dir, &["write-tree"], None)?).trim().to_string();
+        let out = git_run(dir, &["-c", "user.name=gruntas", "-c", "user.email=gruntas@localhost", "commit-tree", &tree, "-p", &b.base, "-m", "gruntas: the job's state"], None)?;
         Ok::<_, String>(String::from_utf8_lossy(&out).trim().to_string())
     })();
     match snapshot {
@@ -829,102 +530,48 @@ pub fn pack_result(worktree: &Path, snapshot: &str, session: &str) -> Result<Bun
 }
 
 /// `pack_result` with `cap` as the most it may be (`MAX_JOB`).
-fn pack_result_within(
-    worktree: &Path,
-    snapshot: &str,
-    session: &str,
-    cap: u64,
-) -> Result<Bundle, String> {
-    if !(snapshot.len() == 40 || snapshot.len() == 64)
-        || !snapshot.bytes().all(|b| b.is_ascii_hexdigit())
-    {
+fn pack_result_within(worktree: &Path, snapshot: &str, session: &str, cap: u64) -> Result<Bundle, String> {
+    if !(snapshot.len() == 40 || snapshot.len() == 64) || !snapshot.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(format!("{snapshot:?} is not a commit id"));
     }
     let sealed = |c: &mut std::process::Command| {
-        c.env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_ATTR_NOSYSTEM", "1")
-            .env("GIT_NO_REPLACE_OBJECTS", "1");
-        for var in [
-            "GIT_DIR",
-            "GIT_WORK_TREE",
-            "GIT_COMMON_DIR",
-            "GIT_INDEX_FILE",
-            "GIT_OBJECT_DIRECTORY",
-            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-            "GIT_CONFIG_PARAMETERS",
-            "GIT_CONFIG_COUNT",
-        ] {
+        c.env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_ATTR_NOSYSTEM", "1").env("GIT_NO_REPLACE_OBJECTS", "1");
+        for var in ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"] {
             c.env_remove(var);
         }
-        c.args([
-            "-c",
-            "core.attributesFile=/dev/null",
-            "-c",
-            "core.excludesFile=/dev/null",
-            "-c",
-            "core.splitIndex=false",
-        ]);
+        c.args(["-c", "core.attributesFile=/dev/null", "-c", "core.excludesFile=/dev/null", "-c", "core.splitIndex=false"]);
     };
     let query = |dir: &Path, args: &[&str]| -> Result<String, String> {
-        let out = gruntas_api::git::query(dir)
-            .and_then(|mut c| {
-                sealed(&mut c);
-                c.args(args).output()
-            })
-            .map_err(|e| format!("git {}: {e}", args[0]))?;
-        if out.status.success() {
-            Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
-        } else {
-            Err(format!(
-                "git {}: {}",
-                args[0],
-                String::from_utf8_lossy(&out.stderr).trim()
-            ))
-        }
+        let out = gruntas_api::git::query(dir).and_then(|mut c| {
+            sealed(&mut c);
+            c.args(args).output()
+        }).map_err(|e| format!("git {}: {e}", args[0]))?;
+        if out.status.success() { Ok(String::from_utf8_lossy(&out.stdout).trim().to_string()) } else { Err(format!("git {}: {}", args[0], String::from_utf8_lossy(&out.stderr).trim())) }
     };
     let config = |args: &[&str]| -> Result<Vec<u8>, String> {
-        let out = gruntas_api::git::query(worktree)
-            .and_then(|mut c| {
-                sealed(&mut c);
-                c.args(["config", "--no-includes", "-z"])
-                    .args(args)
-                    .output()
-            })
-            .map_err(|e| format!("git config: {e}"))?;
+        let out = gruntas_api::git::query(worktree).and_then(|mut c| {
+            sealed(&mut c);
+            c.args(["config", "--no-includes", "-z"]).args(args).output()
+        }).map_err(|e| format!("git config: {e}"))?;
         // 1 is no match; a config git cannot read is read as the worst.
         match out.status.code() {
             Some(0 | 1) => Ok(out.stdout),
             _ => Err(RESULT_CONFIG.to_string()),
         }
     };
-    if !config(&[
-        "--get-regexp",
-        r"^(core\.worktree|include\.path|includeif\..*\.path)$",
-    ])?
-    .is_empty()
-    {
+    if !config(&["--get-regexp", r"^(core\.worktree|include\.path|includeif\..*\.path)$"])?.is_empty() {
         return Err(RESULT_CONFIG.to_string());
     }
-    let top = PathBuf::from(
-        query(worktree, &["rev-parse", "--show-toplevel"])
-            .map_err(|e| format!("{} is not in a git repository ({e})", worktree.display()))?,
-    );
+    let top = PathBuf::from(query(worktree, &["rev-parse", "--show-toplevel"]).map_err(|e| format!("{} is not in a git repository ({e})", worktree.display()))?);
     let gitdir = PathBuf::from(query(&top, &["rev-parse", "--absolute-git-dir"])?);
     // Its own git directory: a `.git` that is a link, or a file pointing
     // outside the repository's `worktrees`, is somewhere the child chose.
-    let canon = |p: &Path| {
-        p.canonicalize()
-            .map_err(|e| format!("{}: {e}", p.display()))
-    };
+    let canon = |p: &Path| p.canonicalize().map_err(|e| format!("{}: {e}", p.display()));
     let dot_git = top.join(".git");
     let own = match std::fs::symlink_metadata(&dot_git) {
         Ok(m) if m.is_dir() => canon(&gitdir)? == canon(&dot_git)?,
         Ok(m) if m.is_file() => {
-            let common = PathBuf::from(query(
-                &top,
-                &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-            )?);
+            let common = PathBuf::from(query(&top, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?);
             canon(&gitdir)?.starts_with(canon(&common)?.join("worktrees"))
         }
         _ => false,
@@ -932,22 +579,12 @@ fn pack_result_within(
     if !own {
         return Err(RESULT_CONFIG.to_string());
     }
-    let index = gitdir.join(format!(
-        "gruntas-result-index-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos())
-    ));
+    let index = gitdir.join(format!("gruntas-result-index-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())));
     // The child's files are read through a git directory of gruntas's own
     // (`Sealed`): no filter, hook, fsmonitor or attribute of the child's
     // repository's config runs, whatever it wrote there.
-    let common = PathBuf::from(query(
-        &top,
-        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-    )?);
-    let view = gruntas_api::git::Sealed::new(&common, Some(&gitdir), &top)
-        .map_err(|e| format!("git: {e}"))?;
+    let common = PathBuf::from(query(&top, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?);
+    let view = gruntas_api::git::Sealed::new(&common, Some(&gitdir), &top).map_err(|e| format!("git: {e}"))?;
     let git = |args: &[&str]| -> Result<std::process::Command, String> {
         let mut c = view.command().map_err(|e| format!("git: {e}"))?;
         c.env("GIT_INDEX_FILE", &index);
@@ -955,18 +592,8 @@ fn pack_result_within(
         Ok(c)
     };
     let run = |args: &[&str]| -> Result<Vec<u8>, String> {
-        let out = git(args)?
-            .output()
-            .map_err(|e| format!("git {}: {e}", args[0]))?;
-        if out.status.success() {
-            Ok(out.stdout)
-        } else {
-            Err(format!(
-                "git {}: {}",
-                args[0],
-                String::from_utf8_lossy(&out.stderr).trim()
-            ))
-        }
+        let out = git(args)?.output().map_err(|e| format!("git {}: {e}", args[0]))?;
+        if out.status.success() { Ok(out.stdout) } else { Err(format!("git {}: {}", args[0], String::from_utf8_lossy(&out.stderr).trim())) }
     };
     let pack = || -> Result<Vec<u8>, String> {
         // What `add` would hash, counted before it does: the files the
@@ -974,29 +601,14 @@ fn pack_result_within(
         let mut total = 0u64;
         let listed = {
             let mut c = view.query().map_err(|e| e.to_string())?;
-            let out = c
-                .args([
-                    "ls-files",
-                    "-z",
-                    "--others",
-                    "--modified",
-                    "--exclude-standard",
-                ])
-                .output()
-                .map_err(|e| format!("git ls-files: {e}"))?;
+            let out = c.args(["ls-files", "-z", "--others", "--modified", "--exclude-standard"]).output().map_err(|e| format!("git ls-files: {e}"))?;
             if !out.status.success() {
-                return Err(format!(
-                    "git ls-files: {}",
-                    String::from_utf8_lossy(&out.stderr).trim()
-                ));
+                return Err(format!("git ls-files: {}", String::from_utf8_lossy(&out.stderr).trim()));
             }
             out.stdout
         };
         for rel in listed.split(|b| *b == 0).filter(|p| !p.is_empty()) {
-            if let Ok(m) =
-                std::fs::symlink_metadata(top.join(String::from_utf8_lossy(rel).as_ref()))
-                && m.is_file()
-            {
+            if let Ok(m) = std::fs::symlink_metadata(top.join(String::from_utf8_lossy(rel).as_ref())) && m.is_file() {
                 total += m.len();
             }
             if total > cap {
@@ -1006,65 +618,24 @@ fn pack_result_within(
         let tree = format!("{snapshot}^{{tree}}");
         run(&["read-tree", &tree])?;
         run(&["add", "--all", "--", ":/"])?;
-        let now = String::from_utf8_lossy(&run(&["write-tree"])?)
-            .trim()
-            .to_string();
-        let raw = run(&[
-            "diff-tree",
-            "-r",
-            "--raw",
-            "-z",
-            "--no-renames",
-            &tree,
-            &now,
-        ])?;
-        if raw.split(|b| *b == 0).any(|t| {
-            t.first() == Some(&b':')
-                && String::from_utf8_lossy(t)
-                    .split_whitespace()
-                    .take(2)
-                    .any(|m| m == ":160000" || m == "160000")
-        }) {
+        let now = String::from_utf8_lossy(&run(&["write-tree"])?).trim().to_string();
+        let raw = run(&["diff-tree", "-r", "--raw", "-z", "--no-renames", &tree, &now])?;
+        if raw.split(|b| *b == 0).any(|t| t.first() == Some(&b':') && String::from_utf8_lossy(t).split_whitespace().take(2).any(|m| m == ":160000" || m == "160000")) {
             return Err("The child added or changed a submodule, or a repository inside its tree, which a result cannot carry.".to_string());
         }
-        let mut c = git(&[
-            "diff-tree",
-            "-p",
-            "--binary",
-            "--full-index",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--no-renames",
-            &tree,
-            &now,
-        ])?;
+        let mut c = git(&["diff-tree", "-p", "--binary", "--full-index", "--no-ext-diff", "--no-textconv", "--no-renames", &tree, &now])?;
         capped(&mut c, cap)
     };
     let diff = pack();
     let _ = std::fs::remove_file(&index);
-    Ok(Bundle {
-        v: BUNDLE_V1,
-        session: session.to_string(),
-        base: snapshot.to_string(),
-        subdir: String::new(),
-        diff: diff?,
-        untracked: Vec::new(),
-        transcript: None,
-        commits: Vec::new(),
-        prompt: String::new(),
-        trust: None,
-    })
+    Ok(Bundle { v: BUNDLE_V1, session: session.to_string(), base: snapshot.to_string(), subdir: String::new(), diff: diff?, untracked: Vec::new(), transcript: None, commits: Vec::new(), prompt: String::new(), trust: None })
 }
 
 /// `c`'s stdout, read no further than `cap` bytes: git is stopped there and
 /// `RESULT_TOO_BIG` said.
 fn capped(c: &mut std::process::Command, cap: u64) -> Result<Vec<u8>, String> {
     use std::io::Read as _;
-    let mut child = c
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("git diff-tree: {e}"))?;
+    let mut child = c.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().map_err(|e| format!("git diff-tree: {e}"))?;
     let mut stderr = child.stderr.take().expect("piped");
     let said = std::thread::spawn(move || {
         let mut text = String::new();
@@ -1073,12 +644,7 @@ fn capped(c: &mut std::process::Command, cap: u64) -> Result<Vec<u8>, String> {
         text
     });
     let mut out = Vec::new();
-    let read = child
-        .stdout
-        .take()
-        .expect("piped")
-        .take(cap + 1)
-        .read_to_end(&mut out);
+    let read = child.stdout.take().expect("piped").take(cap + 1).read_to_end(&mut out);
     if out.len() as u64 > cap {
         let _ = child.kill();
         let _ = child.wait();
@@ -1087,11 +653,7 @@ fn capped(c: &mut std::process::Command, cap: u64) -> Result<Vec<u8>, String> {
     read.map_err(|e| format!("git diff-tree: {e}"))?;
     let status = child.wait().map_err(|e| format!("git diff-tree: {e}"))?;
     let said = said.join().unwrap_or_default();
-    if status.success() {
-        Ok(out)
-    } else {
-        Err(format!("git diff-tree: {}", said.trim()))
-    }
+    if status.success() { Ok(out) } else { Err(format!("git diff-tree: {}", said.trim())) }
 }
 
 /// The supervisor lands `result` of `job` (R-ALLOC-8, D10). `to`'s working
@@ -1102,12 +664,7 @@ fn capped(c: &mut std::process::Command, cap: u64) -> Result<Vec<u8>, String> {
 /// (`Approval::Agent`: never index or HEAD, whole or not at all, kept and
 /// named on conflict, fenced paths and submodules kept). The worktree, and
 /// what came of it. Slice 07 builds it.
-pub fn apply_result(
-    job: &Bundle,
-    result: &Bundle,
-    to: &Path,
-    worktrees: &Path,
-) -> Result<(crate::worktree::Worktree, crate::worktree::apply::Applied), String> {
+pub fn apply_result(job: &Bundle, result: &Bundle, to: &Path, worktrees: &Path) -> Result<(crate::worktree::Worktree, crate::worktree::apply::Applied), String> {
     use crate::worktree::apply::Applied as Landed;
     let applied = apply(job, to, worktrees)?;
     let held = applied.held;
@@ -1118,60 +675,28 @@ pub fn apply_result(
         e
     };
     // The job's state, committed: what the result is the changes against.
-    let dirty = git_text(
-        &at.path,
-        &["status", "--porcelain", "--untracked-files=normal"],
-    )
-    .map_err(undo)?;
+    let dirty = git_text(&at.path, &["status", "--porcelain", "--untracked-files=normal"]).map_err(undo)?;
     if !dirty.is_empty() {
         let mut add = gruntas_api::git::command(&at.path).map_err(|e| undo(e.to_string()))?;
-        let out = add
-            .args(["add", "--all", "--", ":/"])
-            .output()
-            .map_err(|e| undo(format!("git add: {e}")))?;
+        let out = add.args(["add", "--all", "--", ":/"]).output().map_err(|e| undo(format!("git add: {e}")))?;
         if !out.status.success() {
-            return Err(undo(format!(
-                "git add: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            )));
+            return Err(undo(format!("git add: {}", String::from_utf8_lossy(&out.stderr).trim())));
         }
         let mut commit = gruntas_api::git::command(&at.path).map_err(|e| undo(e.to_string()))?;
-        let out = commit
-            .args([
-                "-c",
-                "user.name=gruntas",
-                "-c",
-                "user.email=gruntas@localhost",
-                "commit",
-                "--quiet",
-                "--no-verify",
-                "--no-gpg-sign",
-                "-m",
-                "gruntas: the job's state",
-            ])
-            .output()
-            .map_err(|e| undo(format!("git commit: {e}")))?;
+        let out = commit.args(["-c", "user.name=gruntas", "-c", "user.email=gruntas@localhost", "commit", "--quiet", "--no-verify", "--no-gpg-sign", "-m", "gruntas: the job's state"]).output().map_err(|e| undo(format!("git commit: {e}")))?;
         if !out.status.success() {
-            return Err(undo(format!(
-                "git commit: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            )));
+            return Err(undo(format!("git commit: {}", String::from_utf8_lossy(&out.stderr).trim())));
         }
     }
     let head = git_text(&at.path, &["rev-parse", "--verify", "HEAD^{commit}"]).map_err(undo)?;
     let wt = crate::worktree::Worktree { base: head, ..at };
     if !result.diff.is_empty() {
-        apply_patch(&wt.path, &result.diff).map_err(|e| {
-            undo(format!(
-                "the child's changes did not apply on the job's state: {e}"
-            ))
-        })?;
+        apply_patch(&wt.path, &result.diff).map_err(|e| undo(format!("the child's changes did not apply on the job's state: {e}")))?;
     }
     for f in &result.untracked {
         write_untracked(&wt.path, f).map_err(undo)?;
     }
-    let landed = crate::worktree::finish_into(&wt, to)
-        .map_err(|e| format!("the child's changes could not be applied: {e}"));
+    let landed = crate::worktree::finish_into(&wt, to).map_err(|e| format!("the child's changes could not be applied: {e}"));
     drop(held);
     Ok((wt, landed?.unwrap_or(Landed::Applied(Vec::new()))))
 }
@@ -1206,11 +731,7 @@ pub fn apply(b: &Bundle, repo: &Path, worktrees: &Path) -> Result<Applied, Strin
     git_text(repo, &["rev-parse", "--show-toplevel"]).map_err(|_| format!("{} is not in a git repository. Run gruntas sessions take from a clone of the session's repository", repo.display()))?;
     let commit = format!("{}^{{commit}}", b.base);
     if git_text(repo, &["cat-file", "-e", &commit]).is_err() {
-        let _ = gruntas_api::git::command(repo).and_then(|mut c| {
-            c.env("GIT_TERMINAL_PROMPT", "0")
-                .args(["fetch", "--quiet", "origin"])
-                .output()
-        });
+        let _ = gruntas_api::git::command(repo).and_then(|mut c| c.env("GIT_TERMINAL_PROMPT", "0").args(["fetch", "--quiet", "origin"]).output());
         git_text(repo, &["cat-file", "-e", &commit]).map_err(|_| format!("this clone does not have commit {} the session was at, and git fetch origin did not bring it. Push it from the other machine, or run gruntas sessions take from a clone that has it", b.base))?;
     }
     apply_at(b, repo, worktrees)
@@ -1218,19 +739,13 @@ pub fn apply(b: &Bundle, repo: &Path, worktrees: &Path) -> Result<Applied, Strin
 
 /// `apply` in a repository, bare or not, that has the bundle's base.
 fn apply_at(b: &Bundle, repo: &Path, worktrees: &Path) -> Result<Applied, String> {
-    let (worktree, held) = crate::worktree::create_at(repo, worktrees, &b.session, &b.base)
-        .map_err(|e| format!("the session's worktree could not be made: {e}"))?;
+    let (worktree, held) = crate::worktree::create_at(repo, worktrees, &b.session, &b.base).map_err(|e| format!("the session's worktree could not be made: {e}"))?;
     let undo = |e: String| {
         let _ = crate::worktree::discard(&worktree);
         e
     };
     if !b.diff.is_empty() {
-        apply_patch(&worktree.path, &b.diff).map_err(|e| {
-            undo(format!(
-                "the uncommitted changes did not apply at {}: {e}",
-                b.base
-            ))
-        })?;
+        apply_patch(&worktree.path, &b.diff).map_err(|e| undo(format!("the uncommitted changes did not apply at {}: {e}", b.base)))?;
     }
     for f in &b.untracked {
         write_untracked(&worktree.path, f).map_err(undo)?;
@@ -1241,11 +756,7 @@ fn apply_at(b: &Bundle, repo: &Path, worktrees: &Path) -> Result<Applied, String
     };
     // As Claude Code resolves it, which its transcript's place is named for.
     let cwd = cwd.canonicalize().unwrap_or(cwd);
-    Ok(Applied {
-        worktree,
-        held,
-        cwd,
-    })
+    Ok(Applied { worktree, held, cwd })
 }
 
 /// `git args` in `dir` (hooks off, `git::command`), `input` fed on stdin:
@@ -1253,13 +764,7 @@ fn apply_at(b: &Bundle, repo: &Path, worktrees: &Path) -> Result<Applied, String
 fn git_run(dir: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>, String> {
     use std::io::Write as _;
     let mut c = gruntas_api::git::command(dir).map_err(|e| e.to_string())?;
-    let mut child = c
-        .args(args)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|e| e.to_string())?;
+    let mut child = c.args(args).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().map_err(|e| e.to_string())?;
     let mut stdin = child.stdin.take().expect("piped");
     let (_, out) = std::thread::scope(|s| {
         let w = s.spawn(move || input.map_or(Ok(()), |i| stdin.write_all(i)));
@@ -1267,48 +772,26 @@ fn git_run(dir: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>, S
         (w.join().unwrap_or(Ok(())), out)
     });
     let out = out.map_err(|e| e.to_string())?;
-    if out.status.success() {
-        Ok(out.stdout)
-    } else {
-        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
-    }
+    if out.status.success() { Ok(out.stdout) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_string()) }
 }
 
 /// `git apply --binary` of `patch` in `dir`, fed on stdin.
 fn apply_patch(dir: &Path, patch: &[u8]) -> Result<(), String> {
-    git_run(
-        dir,
-        &["apply", "--binary", "--whitespace=nowarn", "-"],
-        Some(patch),
-    )
-    .map(|_| ())
+    git_run(dir, &["apply", "--binary", "--whitespace=nowarn", "-"], Some(patch)).map(|_| ())
 }
 
 /// One untracked file, written only inside the worktree: never over a file
 /// there, never through a link on the way down.
 fn write_untracked(top: &Path, f: &Untracked) -> Result<(), String> {
-    let rel = inside(&f.path).ok_or_else(|| {
-        format!(
-            "the bundle names a file outside the worktree ({:?}), so it was not applied",
-            f.path
-        )
-    })?;
+    let rel = inside(&f.path).ok_or_else(|| format!("the bundle names a file outside the worktree ({:?}), so it was not applied", f.path))?;
     let mut at = top.to_path_buf();
     let parts: Vec<_> = rel.components().collect();
     for c in &parts[..parts.len() - 1] {
         at.push(c);
         match at.symlink_metadata() {
-            Ok(m) if m.file_type().is_symlink() || !m.is_dir() => {
-                return Err(format!(
-                    "{} is not a directory of the worktree's own, so {} was not written",
-                    at.display(),
-                    f.path
-                ));
-            }
+            Ok(m) if m.file_type().is_symlink() || !m.is_dir() => return Err(format!("{} is not a directory of the worktree's own, so {} was not written", at.display(), f.path)),
             Ok(_) => {}
-            Err(_) => {
-                std::fs::create_dir(&at).map_err(|e| format!("create {}: {e}", at.display()))?
-            }
+            Err(_) => std::fs::create_dir(&at).map_err(|e| format!("create {}: {e}", at.display()))?,
         }
     }
     let path = top.join(&rel);
@@ -1317,51 +800,30 @@ fn write_untracked(top: &Path, f: &Untracked) -> Result<(), String> {
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut o, if f.executable { 0o755 } else { 0o644 });
     use std::io::Write as _;
-    o.open(&path)
-        .and_then(|mut w| w.write_all(&f.bytes))
-        .map_err(|e| format!("write {}: {e}", path.display()))
+    o.open(&path).and_then(|mut w| w.write_all(&f.bytes)).map_err(|e| format!("write {}: {e}", path.display()))
 }
 
 /// The transcript placed where Claude Code finds it when resumed from `cwd`
 /// with config directory `home`: answers where, or None for none carried.
 pub fn place_transcript(b: &Bundle, home: &Path, cwd: &Path) -> Result<Option<PathBuf>, String> {
-    let Some(t) = &b.transcript else {
-        return Ok(None);
-    };
-    if t.backend != crate::claude::BACKEND
-        || !crate::handoff::valid_session_id(&t.vendor_session_id)
-    {
+    let Some(t) = &b.transcript else { return Ok(None) };
+    if t.backend != crate::claude::BACKEND || !crate::handoff::valid_session_id(&t.vendor_session_id) {
         return Ok(None);
     }
-    let slug: String = cwd
-        .display()
-        .to_string()
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect();
+    let slug: String = cwd.display().to_string().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
     let dir = home.join("projects").join(slug);
     let mut at = home.to_path_buf();
-    for p in [
-        "projects",
-        dir.file_name().and_then(|n| n.to_str()).unwrap_or_default(),
-    ] {
+    for p in ["projects", dir.file_name().and_then(|n| n.to_str()).unwrap_or_default()] {
         at.push(p);
-        if at
-            .symlink_metadata()
-            .is_ok_and(|m| m.file_type().is_symlink())
-        {
-            return Err(format!(
-                "{} is a symbolic link, and gruntas writes only into the account's own directories",
-                at.display()
-            ));
+        if at.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(format!("{} is a symbolic link, and gruntas writes only into the account's own directories", at.display()));
         }
     }
     let mut d = std::fs::DirBuilder::new();
     d.recursive(true);
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut d, 0o700);
-    d.create(&dir)
-        .map_err(|e| format!("create {}: {e}", dir.display()))?;
+    d.create(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
     let path = dir.join(format!("{}.jsonl", t.vendor_session_id));
     write_private(&path, &t.bytes)?;
     Ok(Some(path))
@@ -1371,41 +833,25 @@ pub fn place_transcript(b: &Bundle, home: &Path, cwd: &Path) -> Result<Option<Pa
 /// once, in order — with `session.moved` appended: the turns that follow
 /// run in `cwd`. A log here holding an event the registry's does not is
 /// another history, and refused rather than replaced.
-pub fn restore_log(
-    sessions: &Path,
-    id: &str,
-    events: &[Value],
-    cwd: &Path,
-    device: &str,
-    from_device: &str,
-) -> Result<(), String> {
-    use crate::log::{CONTEXT_FILE, EVENTS_FILE, SessionLog};
+pub fn restore_log(sessions: &Path, id: &str, events: &[Value], cwd: &Path, device: &str, from_device: &str) -> Result<(), String> {
+    use crate::log::{SessionLog, CONTEXT_FILE, EVENTS_FILE};
     check_local_log(sessions, id, events)?;
     let mut seen = std::collections::HashSet::new();
-    let events: Vec<&Value> = events
-        .iter()
-        .filter(|e| e["id"].as_str().is_some_and(|i| seen.insert(i.to_string())))
-        .collect();
+    let events: Vec<&Value> = events.iter().filter(|e| e["id"].as_str().is_some_and(|i| seen.insert(i.to_string()))).collect();
     let dir = sessions.join(id);
     let file = dir.join(EVENTS_FILE);
     let mut d = std::fs::DirBuilder::new();
     d.recursive(true);
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut d, 0o700);
-    d.create(&dir)
-        .map_err(|e| format!("create {}: {e}", dir.display()))?;
+    d.create(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
     let jsonl: String = events.iter().map(|e| format!("{e}\n")).collect();
     write_private(&file, jsonl.as_bytes())?;
     if !dir.join(CONTEXT_FILE).exists() {
         write_private(&dir.join(CONTEXT_FILE), b"")?;
     }
     let (mut log, _) = SessionLog::open(sessions, id).map_err(|e| e.message().to_string())?;
-    log.append(crate::protocol::LogBody::SessionMoved {
-        cwd: cwd.display().to_string(),
-        device: device.to_string(),
-        from_device: from_device.to_string(),
-    })
-    .map_err(|e| e.message().to_string())?;
+    log.append(crate::protocol::LogBody::SessionMoved { cwd: cwd.display().to_string(), device: device.to_string(), from_device: from_device.to_string() }).map_err(|e| e.message().to_string())?;
     Ok(())
 }
 
@@ -1415,33 +861,13 @@ pub fn restore_log(
 /// named by it) can't be fetched and is passed over, as it always was. An
 /// image the registry can't give fails the move: better no turn than one
 /// that tells the model its image is gone.
-pub fn fetch_images(
-    client: &gruntas_api::Client,
-    keys: &gruntas_client::e2e::SessionKeys,
-    id: &str,
-    session_dir: &Path,
-    events: &[Value],
-) -> Result<(), String> {
-    let refs = events
-        .iter()
-        .filter_map(|e| e.pointer("/item/images"))
-        .filter_map(|i| serde_json::from_value::<Vec<crate::protocol::ImageRef>>(i.clone()).ok())
-        .flatten();
+pub fn fetch_images(client: &gruntas_api::Client, keys: &gruntas_client::e2e::SessionKeys, id: &str, session_dir: &Path, events: &[Value]) -> Result<(), String> {
+    let refs = events.iter().filter_map(|e| e.pointer("/item/images")).filter_map(|i| serde_json::from_value::<Vec<crate::protocol::ImageRef>>(i.clone()).ok()).flatten();
     for r in refs.filter(|r| r.sha256.is_some()) {
         match super::store::fetch_image(client, keys, id, session_dir, &r) {
             Ok(true) => {}
-            Ok(false) => {
-                return Err(format!(
-                    "image #{} ({}) of session {id} is not on the server yet. The session's lease was given back, so host it again where it was",
-                    r.number, r.file
-                ));
-            }
-            Err(e) => {
-                return Err(format!(
-                    "could not fetch image #{} ({}) of session {id}: {e}. The session's lease was given back, so host it again where it was",
-                    r.number, r.file
-                ));
-            }
+            Ok(false) => return Err(format!("image #{} ({}) of session {id} is not on the server yet. The session's lease was given back, so host it again where it was", r.number, r.file)),
+            Err(e) => return Err(format!("could not fetch image #{} ({}) of session {id}: {e}. The session's lease was given back, so host it again where it was", r.number, r.file)),
         }
     }
     Ok(())
@@ -1451,20 +877,10 @@ pub fn fetch_images(
 /// the synced log, does not: it went on here after it left, and taking the
 /// session would replace that history. Asked before anything moves.
 pub fn check_local_log(sessions: &Path, id: &str, events: &[Value]) -> Result<(), String> {
-    let Ok(here) = std::fs::read_to_string(sessions.join(id).join(crate::log::EVENTS_FILE)) else {
-        return Ok(());
-    };
-    let synced: std::collections::HashSet<&str> =
-        events.iter().filter_map(|e| e["id"].as_str()).collect();
-    match here
-        .lines()
-        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-        .filter_map(|e| e["id"].as_str().map(String::from))
-        .find(|i| !synced.contains(i.as_str()))
-    {
-        Some(extra) => Err(format!(
-            "this machine's log of session {id} holds event {extra}, which the synced log does not. It went on here after it left, so nothing was moved"
-        )),
+    let Ok(here) = std::fs::read_to_string(sessions.join(id).join(crate::log::EVENTS_FILE)) else { return Ok(()) };
+    let synced: std::collections::HashSet<&str> = events.iter().filter_map(|e| e["id"].as_str()).collect();
+    match here.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter_map(|e| e["id"].as_str().map(String::from)).find(|i| !synced.contains(i.as_str())) {
+        Some(extra) => Err(format!("this machine's log of session {id} holds event {extra}, which the synced log does not. It went on here after it left, so nothing was moved")),
         None => Ok(()),
     }
 }
@@ -1477,12 +893,8 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
     o.write(true).create(true).truncate(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
-    let mut f = o
-        .open(&tmp)
-        .map_err(|e| format!("create {}: {e}", tmp.display()))?;
-    f.write_all(bytes)
-        .and_then(|()| f.sync_all())
-        .map_err(|e| format!("write {}: {e}", tmp.display()))?;
+    let mut f = o.open(&tmp).map_err(|e| format!("create {}: {e}", tmp.display()))?;
+    f.write_all(bytes).and_then(|()| f.sync_all()).map_err(|e| format!("write {}: {e}", tmp.display()))?;
     std::fs::rename(&tmp, path).map_err(|e| format!("rename {}: {e}", path.display()))
 }
 
@@ -1504,15 +916,7 @@ mod tests {
     #[test]
     fn r_hand_1_an_untracked_path_stays_inside_the_worktree() {
         assert_eq!(inside("src/new.rs"), Some(PathBuf::from("src/new.rs")));
-        for bad in [
-            "",
-            "/etc/passwd",
-            "../x",
-            "a/../../x",
-            ".git/hooks/pre-commit",
-            "sub/.GIT/config",
-            "./",
-        ] {
+        for bad in ["", "/etc/passwd", "../x", "a/../../x", ".git/hooks/pre-commit", "sub/.GIT/config", "./"] {
             assert_eq!(inside(bad), None, "{bad}");
         }
     }
@@ -1521,38 +925,13 @@ mod tests {
     /// another session's.
     #[test]
     fn r_hand_1_a_bundle_round_trips_and_names_its_session() {
-        let b = Bundle {
-            v: BUNDLE_V1,
-            session: "s".into(),
-            base: "abc".into(),
-            subdir: "".into(),
-            diff: vec![0, 1, 255],
-            untracked: vec![Untracked {
-                path: "a".into(),
-                executable: true,
-                bytes: b"x".to_vec(),
-            }],
-            transcript: None,
-            commits: Vec::new(),
-            prompt: String::new(),
-            trust: None,
-        };
+        let b = Bundle { v: BUNDLE_V1, session: "s".into(), base: "abc".into(), subdir: "".into(), diff: vec![0, 1, 255], untracked: vec![Untracked { path: "a".into(), executable: true, bytes: b"x".to_vec() }], transcript: None, commits: Vec::new(), prompt: String::new(), trust: None };
         assert_eq!(Bundle::decode(&b.encode(), "s").unwrap(), b);
         assert!(Bundle::decode(&b.encode(), "t").is_err());
         let text = String::from_utf8(b.encode()).unwrap();
-        assert!(
-            !text.contains("commits") && !text.contains("prompt"),
-            "a handoff's bundle is written as before"
-        );
-        let newer = Bundle {
-            v: BUNDLE_V1 + 1,
-            ..b
-        };
-        assert!(
-            Bundle::decode(&newer.encode(), "s")
-                .unwrap_err()
-                .contains("Upgrade gruntas")
-        );
+        assert!(!text.contains("commits") && !text.contains("prompt"), "a handoff's bundle is written as before");
+        let newer = Bundle { v: BUNDLE_V1 + 1, ..b };
+        assert!(Bundle::decode(&newer.encode(), "s").unwrap_err().contains("Upgrade gruntas"));
     }
 
     /// R-ALLOC-4: a job is a bundle with its unpushed commits and its
@@ -1560,24 +939,9 @@ mod tests {
     /// reads as one with neither.
     #[test]
     fn r_alloc_4_a_job_round_trips_with_its_commits_and_prompt() {
-        let job = Bundle {
-            v: BUNDLE_V1,
-            session: "s".into(),
-            base: "abc".into(),
-            subdir: "sub".into(),
-            diff: Vec::new(),
-            untracked: Vec::new(),
-            transcript: None,
-            commits: b"# v2 git bundle\n\0\xff".to_vec(),
-            prompt: "x".repeat(64 * 1024),
-            trust: None,
-        };
+        let job = Bundle { v: BUNDLE_V1, session: "s".into(), base: "abc".into(), subdir: "sub".into(), diff: Vec::new(), untracked: Vec::new(), transcript: None, commits: b"# v2 git bundle\n\0\xff".to_vec(), prompt: "x".repeat(64 * 1024), trust: None };
         assert_eq!(Bundle::decode(&job.encode(), "s").unwrap(), job);
-        let old = Bundle::decode(
-            br#"{"v":1,"session":"s","base":"abc","subdir":"","diff":"","untracked":[]}"#,
-            "s",
-        )
-        .unwrap();
+        let old = Bundle::decode(br#"{"v":1,"session":"s","base":"abc","subdir":"","diff":"","untracked":[]}"#, "s").unwrap();
         assert!(old.commits.is_empty() && old.prompt.is_empty());
     }
 
@@ -1586,43 +950,17 @@ mod tests {
     #[test]
     fn r_alloc_6_a_task_result_event_round_trips() {
         use crate::protocol::LogBody;
-        let ev = LogBody::TaskResult {
-            turn_id: "t".into(),
-            transport: Some("art_1".into()),
-            key: Some("ab".repeat(32)),
-            against: "abc".into(),
-            denied: vec!["bash: rm -rf build".into()],
-            error: None,
-        };
+        let ev = LogBody::TaskResult { turn_id: "t".into(), transport: Some("art_1".into()), key: Some("ab".repeat(32)), against: "abc".into(), denied: vec!["bash: rm -rf build".into()], error: None };
         let json = serde_json::to_value(&ev).unwrap();
-        assert_eq!(
-            (
-                json["type"].as_str(),
-                json["turnId"].as_str(),
-                json["against"].as_str()
-            ),
-            (Some("task.result"), Some("t"), Some("abc"))
-        );
+        assert_eq!((json["type"].as_str(), json["turnId"].as_str(), json["against"].as_str()), (Some("task.result"), Some("t"), Some("abc")));
         assert_eq!(serde_json::from_value::<LogBody>(json).unwrap(), ev);
-        let unchanged: LogBody =
-            serde_json::from_str(r#"{"type":"task.result","turnId":"t","against":"abc"}"#).unwrap();
-        assert_eq!(
-            unchanged,
-            LogBody::TaskResult {
-                turn_id: "t".into(),
-                transport: None,
-                key: None,
-                against: "abc".into(),
-                denied: Vec::new(),
-                error: None
-            }
-        );
+        let unchanged: LogBody = serde_json::from_str(r#"{"type":"task.result","turnId":"t","against":"abc"}"#).unwrap();
+        assert_eq!(unchanged, LogBody::TaskResult { turn_id: "t".into(), transport: None, key: None, against: "abc".into(), denied: Vec::new(), error: None });
     }
 
     /// A scratch directory of its own for `name`, empty.
     fn scratch(name: &str) -> PathBuf {
-        let root =
-            std::env::temp_dir().join(format!("gruntas-alloc-{name}-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("gruntas-alloc-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         root
@@ -1630,24 +968,8 @@ mod tests {
 
     /// `git args` in `dir`, which must succeed: its output, trimmed.
     fn git(dir: &Path, args: &[&str]) -> String {
-        let out = std::process::Command::new("git")
-            .args([
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@t",
-                "-c",
-                "init.defaultBranch=main",
-            ])
-            .args(args)
-            .current_dir(dir)
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        let out = std::process::Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=main"]).args(args).current_dir(dir).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
 
@@ -1718,29 +1040,14 @@ mod tests {
         std::fs::create_dir_all(&hooks).unwrap();
         for dir in [hooks.clone(), common.join("hooks")] {
             std::fs::create_dir_all(&dir).unwrap();
-            for event in [
-                "post-checkout",
-                "post-index-change",
-                "reference-transaction",
-                "pre-commit",
-                "post-commit",
-                "pre-auto-gc",
-            ] {
+            for event in ["post-checkout", "post-index-change", "reference-transaction", "pre-commit", "post-commit", "pre-auto-gc"] {
                 let h = dir.join(event);
-                std::fs::write(
-                    &h,
-                    format!("#!/bin/sh\ntouch '{}/hook-{event}'\n", marks.display()),
-                )
-                .unwrap();
+                std::fs::write(&h, format!("#!/bin/sh\ntouch '{}/hook-{event}'\n", marks.display())).unwrap();
                 std::fs::set_permissions(&h, std::fs::Permissions::from_mode(0o755)).unwrap();
             }
         }
         let fsmonitor = root.join("fsmonitor.sh");
-        std::fs::write(
-            &fsmonitor,
-            format!("#!/bin/sh\ntouch '{}/fsmonitor'\n", marks.display()),
-        )
-        .unwrap();
+        std::fs::write(&fsmonitor, format!("#!/bin/sh\ntouch '{}/fsmonitor'\n", marks.display())).unwrap();
         std::fs::set_permissions(&fsmonitor, std::fs::Permissions::from_mode(0o755)).unwrap();
         let config = [
             "[core]".to_string(),
@@ -1780,38 +1087,18 @@ mod tests {
         let was = std::fs::read_to_string(common.join("config")).unwrap();
         std::fs::write(common.join("config"), format!("{was}\n{config}\n")).unwrap();
         std::fs::create_dir_all(common.join("info")).unwrap();
-        std::fs::write(
-            common.join("info/attributes"),
-            "* filter=evil diff=evil merge=evil\n",
-        )
-        .unwrap();
-        std::fs::write(
-            wt.join(".gitattributes"),
-            "* filter=evil diff=evil merge=evil\n",
-        )
-        .unwrap();
+        std::fs::write(common.join("info/attributes"), "* filter=evil diff=evil merge=evil\n").unwrap();
+        std::fs::write(wt.join(".gitattributes"), "* filter=evil diff=evil merge=evil\n").unwrap();
         // Changed files whose stat git can't trust, so it reads them.
         std::fs::write(wt.join("kept.txt"), "base\njob\ntask\n").unwrap();
         std::fs::write(wt.join("task-new.txt"), "new").unwrap();
         let racy = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
         for f in ["kept.txt", "task-new.txt"] {
-            std::fs::File::options()
-                .write(true)
-                .open(wt.join(f))
-                .unwrap()
-                .set_modified(racy)
-                .unwrap();
+            std::fs::File::options().write(true).open(wt.join(f)).unwrap().set_modified(racy).unwrap();
         }
         let none = || {
-            let left: Vec<String> = std::fs::read_dir(&marks)
-                .unwrap()
-                .flatten()
-                .map(|e| e.file_name().to_string_lossy().into_owned())
-                .collect();
-            assert!(
-                left.is_empty(),
-                "the task's config ran as the owner: {left:?}"
-            );
+            let left: Vec<String> = std::fs::read_dir(&marks).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+            assert!(left.is_empty(), "the task's config ran as the owner: {left:?}");
         };
 
         // After the turn: the result, read and packed.
@@ -1819,46 +1106,21 @@ mod tests {
         let result = pack_result(&wt, &landed.snapshot, sid).unwrap();
         none();
         let text = String::from_utf8_lossy(&result.diff);
-        assert!(
-            text.contains("+task") && text.contains("task-new.txt"),
-            "the result still holds the task's changes: {text}"
-        );
+        assert!(text.contains("+task") && text.contains("task-new.txt"), "the result still holds the task's changes: {text}");
 
         // The task's include and its own worktree config, for what follows.
         let more = root.join("more.config");
-        std::fs::write(
-            &more,
-            format!(
-                "[core]\n\tfsmonitor = {}\n[filter \"more\"]\n\tclean = {}\n",
-                fsmonitor.display(),
-                mark("include")
-            ),
-        )
-        .unwrap();
+        std::fs::write(&more, format!("[core]\n\tfsmonitor = {}\n[filter \"more\"]\n\tclean = {}\n", fsmonitor.display(), mark("include"))).unwrap();
         let was = std::fs::read_to_string(common.join("config")).unwrap();
-        std::fs::write(
-            common.join("config"),
-            format!(
-                "{was}[include]\n\tpath = {}\n[extensions]\n\tworktreeConfig = true\n",
-                more.display()
-            ),
-        )
-        .unwrap();
-        std::fs::write(
-            reach[2].join("config.worktree"),
-            format!("[core]\n\tfsmonitor = {}\n", fsmonitor.display()),
-        )
-        .unwrap();
+        std::fs::write(common.join("config"), format!("{was}[include]\n\tpath = {}\n[extensions]\n\tworktreeConfig = true\n", more.display())).unwrap();
+        std::fs::write(reach[2].join("config.worktree"), format!("[core]\n\tfsmonitor = {}\n", fsmonitor.display())).unwrap();
 
         // The daemon's sweep reads no git there.
         assert_eq!(crate::daemon::tasks::git(&wt), Some(None));
         none();
         // `gruntas worktrees`: listed, judged dirty.
         let listed = crate::worktree::manage::list(&wts);
-        let row = listed
-            .iter()
-            .find(|l| l.path == wt)
-            .expect("the task's worktree is listed");
+        let row = listed.iter().find(|l| l.path == wt).expect("the task's worktree is listed");
         assert_eq!((row.dirty, row.ahead), (Some(true), Some(0)), "{row:?}");
         none();
         // The prune, while it is there and live.
@@ -1866,72 +1128,30 @@ mod tests {
         assert!(pruned.failures.is_empty(), "{pruned:?}");
         none();
         // A submodule in it, which gruntas does not look into there.
-        std::fs::write(
-            wt.join(".gitmodules"),
-            "[submodule \"m\"]\n\tpath = m\n\turl = ./m\n",
-        )
-        .unwrap();
+        std::fs::write(wt.join(".gitmodules"), "[submodule \"m\"]\n\tpath = m\n\turl = ./m\n").unwrap();
         let view = gruntas_api::git::Sealed::new(&common, Some(&reach[2]), &wt).unwrap();
-        let added = view
-            .command()
-            .unwrap()
-            .args([
-                "update-index",
-                "--add",
-                "--cacheinfo",
-                &format!("160000,{},m", job.base),
-            ])
-            .output()
-            .unwrap();
-        assert!(
-            added.status.success(),
-            "{}",
-            String::from_utf8_lossy(&added.stderr)
-        );
+        let added = view.command().unwrap().args(["update-index", "--add", "--cacheinfo", &format!("160000,{},m", job.base)]).output().unwrap();
+        assert!(added.status.success(), "{}", String::from_utf8_lossy(&added.stderr));
         drop(view);
-        let row = crate::worktree::manage::list(&wts)
-            .into_iter()
-            .find(|l| l.path == wt)
-            .unwrap();
-        assert_eq!(
-            row.dirty,
-            Some(true),
-            "a submodule moved counts as a change"
-        );
+        let row = crate::worktree::manage::list(&wts).into_iter().find(|l| l.path == wt).unwrap();
+        assert_eq!(row.dirty, Some(true), "a submodule moved counts as a change");
         none();
         // Its session over: kept, being changed.
         let crate::sync::handoff::Applied { worktree, held, .. } = landed.applied;
         drop(held);
-        assert!(matches!(
-            crate::worktree::finish(&worktree),
-            Ok(crate::worktree::Finished::Kept { dirty: true, .. })
-        ));
+        assert!(matches!(crate::worktree::finish(&worktree), Ok(crate::worktree::Finished::Kept { dirty: true, .. })));
         none();
         // Applied: refused, whatever the task made of its repository's
         // `core.bare`, which would have git take it for a checkout.
         let was = std::fs::read_to_string(common.join("config")).unwrap();
-        std::fs::write(
-            common.join("config"),
-            format!("{was}[core]\n\tbare = false\n"),
-        )
-        .unwrap();
+        std::fs::write(common.join("config"), format!("{was}[core]\n\tbare = false\n")).unwrap();
         std::fs::write(common.join("kept.txt"), "planted").unwrap();
         let refused = crate::worktree::manage::apply(&wts, &worktree.hex, None).map(drop);
-        assert!(
-            matches!(&refused, Err(crate::worktree::manage::Refusal::Failed(e)) if e.to_string().contains("teammate")),
-            "{refused:?}"
-        );
+        assert!(matches!(&refused, Err(crate::worktree::manage::Refusal::Failed(e)) if e.to_string().contains("teammate")), "{refused:?}");
         // Git that reads no working tree still reads refs; one that would
         // read one fails.
-        assert_eq!(
-            crate::worktree::ahead(&common, &worktree.base, &worktree.base).unwrap(),
-            0
-        );
-        let status = gruntas_api::git::foreign(&common, &common)
-            .unwrap()
-            .args(["status", "--porcelain"])
-            .output()
-            .unwrap();
+        assert_eq!(crate::worktree::ahead(&common, &worktree.base, &worktree.base).unwrap(), 0);
+        let status = gruntas_api::git::foreign(&common, &common).unwrap().args(["status", "--porcelain"]).output().unwrap();
         assert!(!status.status.success());
         // And from a directory inside the worktree.
         std::fs::create_dir_all(wt.join("sub")).unwrap();
@@ -1941,19 +1161,9 @@ mod tests {
         let removed = crate::worktree::manage::remove(&wts, &worktree.hex, true).unwrap();
         none();
         let snap = removed.snapshot.expect("its changes kept");
-        let show = std::process::Command::new("git")
-            .args(["-c", "core.fsmonitor=false", "--git-dir"])
-            .arg(&common)
-            .args(["show", "--no-ext-diff", "--no-textconv", "--stat", &snap])
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .output()
-            .unwrap();
+        let show = std::process::Command::new("git").args(["-c", "core.fsmonitor=false", "--git-dir"]).arg(&common).args(["show", "--no-ext-diff", "--no-textconv", "--stat", &snap]).env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", "/dev/null").output().unwrap();
         let shown = String::from_utf8_lossy(&show.stdout);
-        assert!(
-            shown.contains("kept.txt") && shown.contains("task-new.txt"),
-            "{shown}"
-        );
+        assert!(shown.contains("kept.txt") && shown.contains("task-new.txt"), "{shown}");
         assert!(!wt.exists());
         // And the prune, once it is gone.
         crate::worktree::manage::prune(&wts, std::time::SystemTime::now());
@@ -1965,28 +1175,12 @@ mod tests {
         std::fs::write(control.join("a.txt"), "a").unwrap();
         let was = std::fs::read_to_string(control.join(".git/config")).unwrap();
         std::fs::write(control.join(".git/config"), format!("{was}\n{config}\n")).unwrap();
-        std::fs::write(
-            control.join(".gitattributes"),
-            "* filter=evil diff=evil merge=evil\n",
-        )
-        .unwrap();
-        for args in [
-            &["add", "a.txt"][..],
-            &["commit", "-q", "-m", "c"],
-            &["status"],
-        ] {
-            let _ = std::process::Command::new("git")
-                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-                .args(args)
-                .current_dir(&control)
-                .output()
-                .unwrap();
+        std::fs::write(control.join(".gitattributes"), "* filter=evil diff=evil merge=evil\n").unwrap();
+        for args in [&["add", "a.txt"][..], &["commit", "-q", "-m", "c"], &["status"]] {
+            let _ = std::process::Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).current_dir(&control).output().unwrap();
         }
         for m in ["clean", "fsmonitor", "hook-pre-commit", "config-hook"] {
-            assert!(
-                marks.join(m).exists(),
-                "the control did not run {m}: the test proves nothing"
-            );
+            assert!(marks.join(m).exists(), "the control did not run {m}: the test proves nothing");
         }
         let _ = std::fs::remove_dir_all(&control);
         let _ = std::fs::remove_dir_all(&root);
@@ -2026,211 +1220,77 @@ mod tests {
         git(&other, &["checkout", "-q", "-b", "other"]);
         let others = commit(&other, "other.txt");
         std::fs::write(other.join("other-state.txt"), "theirs").unwrap();
-        let other_job = Bundle::decode(
-            &pack_job(&other, "0190f3c2-0000-7000-8000-00000000000b", "x")
-                .unwrap()
-                .encode(),
-            "0190f3c2-0000-7000-8000-00000000000b",
-        )
-        .unwrap();
+        let other_job = Bundle::decode(&pack_job(&other, "0190f3c2-0000-7000-8000-00000000000b", "x").unwrap().encode(), "0190f3c2-0000-7000-8000-00000000000b").unwrap();
         let theirs = apply_job(&other_job, &maya, &wts).unwrap();
         for c in [&secret, &others, &theirs.snapshot] {
-            assert!(
-                git(&maya, &["cat-file", "-t", c]) == "commit",
-                "the clone holds {c}"
-            );
+            assert!(git(&maya, &["cat-file", "-t", c]) == "commit", "the clone holds {c}");
         }
 
         let landed = apply_job_apart(&job, &maya, &wts).unwrap();
         let wt = &landed.applied.worktree.path;
-        assert_eq!(
-            std::fs::read_to_string(wt.join("dana.txt")).unwrap(),
-            "dana.txt"
-        );
-        assert_eq!(
-            std::fs::read_to_string(wt.join("kept.txt")).unwrap(),
-            "base\njob\n"
-        );
+        assert_eq!(std::fs::read_to_string(wt.join("dana.txt")).unwrap(), "dana.txt");
+        assert_eq!(std::fs::read_to_string(wt.join("kept.txt")).unwrap(), "base\njob\n");
         for c in [&job.base, &danas, &landed.snapshot] {
-            assert_eq!(
-                git(wt, &["cat-file", "-t", c]),
-                "commit",
-                "the task has {c}"
-            );
+            assert_eq!(git(wt, &["cat-file", "-t", c]), "commit", "the task has {c}");
         }
         // Not by id, and not among every object its repository has.
-        let all = git(
-            wt,
-            &[
-                "cat-file",
-                "--batch-all-objects",
-                "--batch-check=%(objectname)",
-            ],
-        );
+        let all = git(wt, &["cat-file", "--batch-all-objects", "--batch-check=%(objectname)"]);
         for gone in [&secret, &secret_blob, &others, &theirs.snapshot] {
-            let found = std::process::Command::new("git")
-                .args(["cat-file", "-e", gone])
-                .current_dir(wt)
-                .status()
-                .unwrap();
-            assert!(
-                !found.success(),
-                "{gone} is readable from the teammate's worktree"
-            );
-            assert!(
-                !all.contains(gone.as_str()),
-                "{gone} is in the teammate's repository"
-            );
+            let found = std::process::Command::new("git").args(["cat-file", "-e", gone]).current_dir(wt).status().unwrap();
+            assert!(!found.success(), "{gone} is readable from the teammate's worktree");
+            assert!(!all.contains(gone.as_str()), "{gone} is in the teammate's repository");
         }
         // Nothing of the clone's is on any path its git reads.
-        let common = PathBuf::from(git(
-            wt,
-            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-        ));
-        assert!(
-            common.starts_with(wts.join(crate::worktree::APART).canonicalize().unwrap()),
-            "{}",
-            common.display()
-        );
+        let common = PathBuf::from(git(wt, &["rev-parse", "--path-format=absolute", "--git-common-dir"]));
+        assert!(common.starts_with(wts.join(crate::worktree::APART).canonicalize().unwrap()), "{}", common.display());
         assert!(!common.join("objects/info/alternates").exists() && !common.join("hooks").exists());
-        assert!(
-            git(wt, &["for-each-ref", "--format=%(refname)"])
-                .lines()
-                .all(|r| r.starts_with("refs/heads/gruntas/")),
-            "no ref of the clone's"
-        );
+        assert!(git(wt, &["for-each-ref", "--format=%(refname)"]).lines().all(|r| r.starts_with("refs/heads/gruntas/")), "no ref of the clone's");
         let canon_maya = maya.canonicalize().unwrap();
         let worktree_list = git(wt, &["worktree", "list", "--porcelain"]);
-        assert!(
-            !worktree_list.contains(&*canon_maya.display().to_string()),
-            "{worktree_list}"
-        );
+        assert!(!worktree_list.contains(&*canon_maya.display().to_string()), "{worktree_list}");
         // The result is packed against the snapshot in its own repository.
         std::fs::write(wt.join("result.txt"), "r").unwrap();
-        assert!(
-            pack_result(wt, &landed.snapshot, sid)
-                .unwrap()
-                .untracked
-                .is_empty(),
-            "a result is all diff"
-        );
+        assert!(pack_result(wt, &landed.snapshot, sid).unwrap().untracked.is_empty(), "a result is all diff");
 
         // A job starting from Maya's unpushed commit: named as its base, or
         // as the prerequisite of commits it carries.
-        let named = Bundle {
-            base: secret.clone(),
-            diff: Vec::new(),
-            untracked: Vec::new(),
-            commits: Vec::new(),
-            ..job.clone()
-        };
-        assert!(
-            apply_job_apart(&named, &maya, &wts)
-                .unwrap_err()
-                .contains("origin does not")
-        );
+        let named = Bundle { base: secret.clone(), diff: Vec::new(), untracked: Vec::new(), commits: Vec::new(), ..job.clone() };
+        assert!(apply_job_apart(&named, &maya, &wts).unwrap_err().contains("origin does not"));
         git(&root, &["clone", "-q", "maya", "thief"]);
         let thief = root.join("thief");
         let on_top = commit(&thief, "on-top.txt");
-        git(
-            &thief,
-            &[
-                "bundle",
-                "create",
-                "-q",
-                "../on-top.bundle",
-                "HEAD",
-                &format!("^{secret}"),
-            ],
-        );
+        git(&thief, &["bundle", "create", "-q", "../on-top.bundle", "HEAD", &format!("^{secret}")]);
         let bundle = std::fs::read(root.join("on-top.bundle")).unwrap();
-        let carried = Bundle {
-            base: on_top.clone(),
-            diff: Vec::new(),
-            untracked: Vec::new(),
-            commits: bundle.clone(),
-            ..job.clone()
-        };
-        assert!(
-            apply_job_apart(&carried, &maya, &wts)
-                .unwrap_err()
-                .contains("origin does not")
-        );
+        let carried = Bundle { base: on_top.clone(), diff: Vec::new(), untracked: Vec::new(), commits: bundle.clone(), ..job.clone() };
+        assert!(apply_job_apart(&carried, &maya, &wts).unwrap_err().contains("origin does not"));
         // Nor by a header that lies: one naming the secret as a head it
         // never packed, or the same commits with their prerequisite left out.
-        let lying = Bundle {
-            commits: format!("# v2 git bundle\n{secret} refs/heads/x\n\n").into_bytes(),
-            ..named.clone()
-        };
-        assert!(
-            apply_job_apart(&lying, &maya, &wts)
-                .unwrap_err()
-                .contains("origin does not")
-        );
-        let text = String::from_utf8_lossy(
-            &bundle[..bundle.windows(2).position(|w| w == b"\n\n").unwrap()],
-        )
-        .to_string();
-        let header: String = text
-            .lines()
-            .filter(|l| !l.starts_with('-'))
-            .map(|l| format!("{l}\n"))
-            .collect();
+        let lying = Bundle { commits: format!("# v2 git bundle\n{secret} refs/heads/x\n\n").into_bytes(), ..named.clone() };
+        assert!(apply_job_apart(&lying, &maya, &wts).unwrap_err().contains("origin does not"));
+        let text = String::from_utf8_lossy(&bundle[..bundle.windows(2).position(|w| w == b"\n\n").unwrap()]).to_string();
+        let header: String = text.lines().filter(|l| !l.starts_with('-')).map(|l| format!("{l}\n")).collect();
         let unprerequisited = [header.as_bytes(), &bundle[text.len() + 1..]].concat();
-        assert!(
-            apply_job_apart(
-                &Bundle {
-                    commits: unprerequisited,
-                    ..carried.clone()
-                },
-                &maya,
-                &wts
-            )
-            .unwrap_err()
-            .contains("origin does not")
-        );
-        assert_eq!(
-            std::fs::read_dir(wts.join(crate::worktree::APART))
-                .unwrap()
-                .count(),
-            1,
-            "a refused job leaves no repository"
-        );
+        assert!(apply_job_apart(&Bundle { commits: unprerequisited, ..carried.clone() }, &maya, &wts).unwrap_err().contains("origin does not"));
+        assert_eq!(std::fs::read_dir(wts.join(crate::worktree::APART)).unwrap().count(), 1, "a refused job leaves no repository");
 
         // After the turn, gruntas reads the repository only as it was made:
         // the task can't lead it to the clone's objects.
         let reach = crate::sync::teammates::reach(wt);
         crate::sync::teammates::untampered(&reach).unwrap();
         let alternates = common.join("objects/info/alternates");
-        std::fs::write(
-            &alternates,
-            format!("{}\n", canon_maya.join(".git/objects").display()),
-        )
-        .unwrap();
+        std::fs::write(&alternates, format!("{}\n", canon_maya.join(".git/objects").display())).unwrap();
         assert!(crate::sync::teammates::untampered(&reach).is_err());
         std::fs::remove_file(&alternates).unwrap();
         // Nor to the clone itself, through a `commondir` it plants.
         let commondir = common.join("commondir");
-        std::fs::write(
-            &commondir,
-            format!("{}\n", canon_maya.join(".git").display()),
-        )
-        .unwrap();
-        assert!(
-            crate::sync::teammates::untampered(&reach)
-                .unwrap_err()
-                .contains("commondir")
-        );
+        std::fs::write(&commondir, format!("{}\n", canon_maya.join(".git").display())).unwrap();
+        assert!(crate::sync::teammates::untampered(&reach).unwrap_err().contains("commondir"));
         std::fs::remove_file(&commondir).unwrap();
         #[cfg(unix)]
         {
             let link = common.join("objects/pack/borrowed");
             std::os::unix::fs::symlink(canon_maya.join(".git/objects/pack"), &link).unwrap();
-            assert!(
-                crate::sync::teammates::untampered(&reach)
-                    .unwrap_err()
-                    .contains("link")
-            );
+            assert!(crate::sync::teammates::untampered(&reach).unwrap_err().contains("link"));
             std::fs::remove_file(&link).unwrap();
         }
 
@@ -2239,12 +1299,7 @@ mod tests {
         crate::worktree::discard(&worktree).unwrap();
         drop(held);
         assert!(!common.exists(), "{} is left", common.display());
-        assert_eq!(
-            std::fs::read_dir(wts.join(crate::worktree::APART))
-                .unwrap()
-                .count(),
-            0
-        );
+        assert_eq!(std::fs::read_dir(wts.join(crate::worktree::APART)).unwrap().count(), 0);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2265,51 +1320,19 @@ mod tests {
         job_state(&a);
         let head = git(&a, &["rev-parse", "HEAD"]);
         let job = pack_job(&a, "0190f3c2-0000-7000-8000-000000000001", "fix the test").unwrap();
-        assert_eq!(
-            (job.base.as_str(), job.prompt.as_str()),
-            (head.as_str(), "fix the test")
-        );
+        assert_eq!((job.base.as_str(), job.prompt.as_str()), (head.as_str(), "fix the test"));
         assert!(!job.commits.is_empty(), "the unpushed commits travel");
         let b = origin_and_clone(&root, "b");
-        assert!(
-            std::process::Command::new("git")
-                .args(["cat-file", "-e", &format!("{head}^{{commit}}")])
-                .current_dir(&b)
-                .status()
-                .unwrap()
-                .code()
-                != Some(0),
-            "b has never seen it"
-        );
+        assert!(std::process::Command::new("git").args(["cat-file", "-e", &format!("{head}^{{commit}}")]).current_dir(&b).status().unwrap().code() != Some(0), "b has never seen it");
         let job = Bundle::decode(&job.encode(), "0190f3c2-0000-7000-8000-000000000001").unwrap();
         let landed = apply_job(&job, &b, &root.join("worktrees")).unwrap();
         let wt = &landed.applied.worktree.path;
-        for (f, want) in [
-            ("one.txt", "one"),
-            ("two.txt", "two"),
-            ("kept.txt", "base\njob\n"),
-            ("job-new.txt", "untracked"),
-        ] {
+        for (f, want) in [("one.txt", "one"), ("two.txt", "two"), ("kept.txt", "base\njob\n"), ("job-new.txt", "untracked")] {
             assert_eq!(std::fs::read_to_string(wt.join(f)).unwrap(), want, "{f}");
-            assert_eq!(
-                git(wt, &["show", &format!("{}:{f}", landed.snapshot)]),
-                want.trim_end(),
-                "the snapshot holds {f} as the job left it"
-            );
+            assert_eq!(git(wt, &["show", &format!("{}:{f}", landed.snapshot)]), want.trim_end(), "the snapshot holds {f} as the job left it");
         }
-        assert!(
-            git(
-                wt,
-                &["merge-base", "--is-ancestor", &head, &landed.snapshot]
-            )
-            .is_empty(),
-            "on top of the job's base"
-        );
-        assert_eq!(
-            git(wt, &["log", "-1", "--format=%an <%ae>", &landed.snapshot]),
-            "gruntas <gruntas@localhost>",
-            "written as gruntas, whatever the git config says"
-        );
+        assert!(git(wt, &["merge-base", "--is-ancestor", &head, &landed.snapshot]).is_empty(), "on top of the job's base");
+        assert_eq!(git(wt, &["log", "-1", "--format=%an <%ae>", &landed.snapshot]), "gruntas <gruntas@localhost>", "written as gruntas, whatever the git config says");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2326,67 +1349,22 @@ mod tests {
         }
         std::fs::write(a.join("ok.txt"), "ok").unwrap();
         let job = pack_job(&a, "0190f3c2-0000-7000-8000-000000000001", "p").unwrap();
-        assert_eq!(
-            job.untracked
-                .iter()
-                .map(|f| f.path.as_str())
-                .collect::<Vec<_>>(),
-            ["ok.txt"],
-            "fenced files are left out"
-        );
+        assert_eq!(job.untracked.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["ok.txt"], "fenced files are left out");
         let b = origin_and_clone(&root, "b");
-        let planted = Bundle {
-            untracked: vec![Untracked {
-                path: ".claude/settings.json".into(),
-                executable: false,
-                bytes: b"{}".to_vec(),
-            }],
-            ..job.clone()
-        };
-        assert!(
-            apply_job(&planted, &b, &root.join("worktrees")).is_err(),
-            "a job carrying a fenced path is refused"
-        );
-        let bad_base = Bundle {
-            base: "--upload-pack=touch /tmp/x".into(),
-            ..job.clone()
-        };
-        assert!(
-            apply_job(&bad_base, &b, &root.join("worktrees")).is_err(),
-            "a base that is no commit id is refused"
-        );
+        let planted = Bundle { untracked: vec![Untracked { path: ".claude/settings.json".into(), executable: false, bytes: b"{}".to_vec() }], ..job.clone() };
+        assert!(apply_job(&planted, &b, &root.join("worktrees")).is_err(), "a job carrying a fenced path is refused");
+        let bad_base = Bundle { base: "--upload-pack=touch /tmp/x".into(), ..job.clone() };
+        assert!(apply_job(&bad_base, &b, &root.join("worktrees")).is_err(), "a base that is no commit id is refused");
 
         // An unpushed commit that changes a fenced path: the supervisor
         // fails at once, and a job carrying one anyway is refused.
         git(&a, &["checkout", "-q", "-b", "local"]);
         git(&a, &["add", "-f", ".gruntas/settings.json"]);
         git(&a, &["commit", "-q", "-m", "fenced"]);
-        assert_eq!(
-            pack_job(&a, "0190f3c2-0000-7000-8000-000000000001", "p").unwrap_err(),
-            JOB_FENCED
-        );
-        git(
-            &a,
-            &[
-                "bundle",
-                "create",
-                "-q",
-                "../planted.bundle",
-                "local",
-                "^origin/main",
-            ],
-        );
-        let planted = Bundle {
-            base: git(&a, &["rev-parse", "HEAD"]),
-            commits: std::fs::read(root.join("planted.bundle")).unwrap(),
-            diff: Vec::new(),
-            untracked: Vec::new(),
-            ..job
-        };
-        assert!(
-            apply_job(&planted, &b, &root.join("worktrees")).is_err(),
-            "a job whose commits change a fenced path is refused"
-        );
+        assert_eq!(pack_job(&a, "0190f3c2-0000-7000-8000-000000000001", "p").unwrap_err(), JOB_FENCED);
+        git(&a, &["bundle", "create", "-q", "../planted.bundle", "local", "^origin/main"]);
+        let planted = Bundle { base: git(&a, &["rev-parse", "HEAD"]), commits: std::fs::read(root.join("planted.bundle")).unwrap(), diff: Vec::new(), untracked: Vec::new(), ..job };
+        assert!(apply_job(&planted, &b, &root.join("worktrees")).is_err(), "a job whose commits change a fenced path is refused");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2404,10 +1382,7 @@ mod tests {
         assert!(job.commits.is_empty() && job.diff.is_empty() && job.untracked.is_empty());
         let b = origin_and_clone(&root, "b");
         let landed = apply_job(&job, &b, &root.join("worktrees")).unwrap();
-        assert_eq!(
-            std::fs::read_to_string(landed.applied.worktree.path.join("pushed.txt")).unwrap(),
-            "p"
-        );
+        assert_eq!(std::fs::read_to_string(landed.applied.worktree.path.join("pushed.txt")).unwrap(), "p");
         assert_eq!(landed.snapshot.len(), 40);
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -2427,23 +1402,14 @@ mod tests {
         std::fs::write(a.join("kept.txt"), "base\nmore\n").unwrap();
         let job = pack_job(&a, "s", "go").unwrap();
         let patch = String::from_utf8(job.diff.clone()).unwrap();
-        assert!(
-            patch.contains("kept.txt") && !patch.contains(".claude"),
-            "{patch}"
-        );
+        assert!(patch.contains("kept.txt") && !patch.contains(".claude"), "{patch}");
         let b = origin_and_clone(&root, "b");
         let planted = Bundle { diff: b"diff --git a/.claude/settings.json b/.claude/settings.json\n--- a/.claude/settings.json\n+++ b/.claude/settings.json\n@@ -1 +1 @@\n-{}\n+{\"x\":1}\n".to_vec(), ..job };
         assert!(apply_job(&planted, &b, &root.join("worktrees")).is_err());
         let rename = Bundle { diff: b"diff --git a/.claude/settings.json b/moved\nsimilarity index 100%\nrename from .claude/settings.json\nrename to moved\n".to_vec(), ..planted.clone() };
-        assert!(
-            apply_job(&rename, &b, &root.join("worktrees")).is_err(),
-            "a rename out of a fenced directory"
-        );
+        assert!(apply_job(&rename, &b, &root.join("worktrees")).is_err(), "a rename out of a fenced directory");
         let tab = Bundle { diff: b"diff --git a/.claude/a\tb b/.claude/a\tb\nnew file mode 100644\n--- /dev/null\n+++ b/.claude/a\tb\n@@ -0,0 +1 @@\n+x\n".to_vec(), ..planted };
-        assert!(
-            apply_job(&tab, &b, &root.join("worktrees")).is_err(),
-            "a tab in a fenced name"
-        );
+        assert!(apply_job(&tab, &b, &root.join("worktrees")).is_err(), "a tab in a fenced name");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2452,14 +1418,8 @@ mod tests {
     fn alloc_04_a_job_over_64_mib_fails_with_the_fix() {
         let root = scratch("job-big");
         let a = origin_and_clone(&root, "a");
-        std::fs::File::create(a.join("big.bin"))
-            .unwrap()
-            .set_len(MAX_JOB + 1)
-            .unwrap();
-        assert_eq!(
-            pack_job(&a, "0190f3c2-0000-7000-8000-000000000001", "p").unwrap_err(),
-            JOB_TOO_BIG
-        );
+        std::fs::File::create(a.join("big.bin")).unwrap().set_len(MAX_JOB + 1).unwrap();
+        assert_eq!(pack_job(&a, "0190f3c2-0000-7000-8000-000000000001", "p").unwrap_err(), JOB_TOO_BIG);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2475,38 +1435,21 @@ mod tests {
         git(&child, &["add", "-A"]);
         git(&child, &["commit", "-q", "-m", "the job's state"]);
         let snapshot = git(&child, &["rev-parse", "HEAD"]);
-        let unchanged =
-            pack_result(&child, &snapshot, "0190f3c2-0000-7000-8000-000000000002").unwrap();
-        assert!(
-            unchanged.diff.is_empty() && unchanged.untracked.is_empty(),
-            "an unchanged child's result is empty"
-        );
+        let unchanged = pack_result(&child, &snapshot, "0190f3c2-0000-7000-8000-000000000002").unwrap();
+        assert!(unchanged.diff.is_empty() && unchanged.untracked.is_empty(), "an unchanged child's result is empty");
         std::fs::write(child.join("committed.txt"), "c").unwrap();
         git(&child, &["add", "."]);
         git(&child, &["commit", "-q", "-m", "child"]);
         std::fs::write(child.join("kept.txt"), "base\njob\nchild\n").unwrap();
         std::fs::write(child.join("new.txt"), "n").unwrap();
-        let result =
-            pack_result(&child, &snapshot, "0190f3c2-0000-7000-8000-000000000002").unwrap();
+        let result = pack_result(&child, &snapshot, "0190f3c2-0000-7000-8000-000000000002").unwrap();
         assert_eq!(result.base, snapshot);
-        assert!(
-            result.untracked.iter().all(|f| f.path != "job-new.txt"),
-            "the job's own files are not the child's work"
-        );
+        assert!(result.untracked.iter().all(|f| f.path != "job-new.txt"), "the job's own files are not the child's work");
         let parent = origin_and_clone(&root, "parent");
         job_state(&parent);
         land(&parent, &result);
-        for (f, want) in [
-            ("committed.txt", "c"),
-            ("kept.txt", "base\njob\nchild\n"),
-            ("new.txt", "n"),
-            ("job-new.txt", "untracked"),
-        ] {
-            assert_eq!(
-                std::fs::read_to_string(parent.join(f)).unwrap(),
-                want,
-                "{f}"
-            );
+        for (f, want) in [("committed.txt", "c"), ("kept.txt", "base\njob\nchild\n"), ("new.txt", "n"), ("job-new.txt", "untracked")] {
+            assert_eq!(std::fs::read_to_string(parent.join(f)).unwrap(), want, "{f}");
         }
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -2523,42 +1466,18 @@ mod tests {
         git(&child, &["commit", "-q", "-m", "the job's state"]);
         let snapshot = git(&child, &["rev-parse", "HEAD"]);
         let marker = root.join("marker");
-        git(
-            &child,
-            &[
-                "config",
-                "filter.evil.clean",
-                &format!("touch {}; cat", marker.display()),
-            ],
-        );
-        git(
-            &child,
-            &[
-                "config",
-                "filter.evil.process",
-                &format!("touch {}", marker.display()),
-            ],
-        );
+        git(&child, &["config", "filter.evil.clean", &format!("touch {}; cat", marker.display())]);
+        git(&child, &["config", "filter.evil.process", &format!("touch {}", marker.display())]);
         std::fs::write(child.join("new.txt"), "n").unwrap();
         std::fs::write(child.join("kept.txt"), "base\nedit\n").unwrap();
-        let result =
-            pack_result(&child, &snapshot, "0190f3c2-0000-7000-8000-000000000002").unwrap();
+        let result = pack_result(&child, &snapshot, "0190f3c2-0000-7000-8000-000000000002").unwrap();
         assert!(!marker.exists(), "a filter ran");
-        assert!(
-            String::from_utf8_lossy(&result.diff).contains("new.txt"),
-            "the work is still taken"
-        );
+        assert!(String::from_utf8_lossy(&result.diff).contains("new.txt"), "the work is still taken");
         git(&child, &["config", "core.worktree", "/tmp"]);
-        assert_eq!(
-            pack_result(&child, &snapshot, "0190f3c2-0000-7000-8000-000000000002").unwrap_err(),
-            RESULT_CONFIG
-        );
+        assert_eq!(pack_result(&child, &snapshot, "0190f3c2-0000-7000-8000-000000000002").unwrap_err(), RESULT_CONFIG);
         git(&child, &["config", "--unset", "core.worktree"]);
         git(&child, &["config", "include.path", "/tmp/x"]);
-        assert_eq!(
-            pack_result(&child, &snapshot, "0190f3c2-0000-7000-8000-000000000002").unwrap_err(),
-            RESULT_CONFIG
-        );
+        assert_eq!(pack_result(&child, &snapshot, "0190f3c2-0000-7000-8000-000000000002").unwrap_err(), RESULT_CONFIG);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2571,22 +1490,10 @@ mod tests {
         let snapshot = git(&child, &["rev-parse", "HEAD"]);
         std::fs::create_dir_all(child.join("inner")).unwrap();
         git(&child.join("inner"), &["init", "-q"]);
-        git(
-            &child.join("inner"),
-            &["commit", "-q", "--allow-empty", "-m", "x"],
-        );
-        let err =
-            pack_result(&child, &snapshot, "0190f3c2-0000-7000-8000-000000000002").unwrap_err();
+        git(&child.join("inner"), &["commit", "-q", "--allow-empty", "-m", "x"]);
+        let err = pack_result(&child, &snapshot, "0190f3c2-0000-7000-8000-000000000002").unwrap_err();
         assert!(err.contains("submodule"), "{err}");
-        let left: Vec<_> = std::fs::read_dir(child.join(".git"))
-            .unwrap()
-            .filter_map(|e| e.ok())
-            .filter(|e| {
-                e.file_name()
-                    .to_string_lossy()
-                    .starts_with("gruntas-result-index")
-            })
-            .collect();
+        let left: Vec<_> = std::fs::read_dir(child.join(".git")).unwrap().filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().starts_with("gruntas-result-index")).collect();
         assert!(left.is_empty(), "{left:?}");
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -2603,25 +1510,10 @@ mod tests {
         git(&child, &["commit", "-q", "-m", "the job's state"]);
         let snapshot = git(&child, &["rev-parse", "HEAD"]);
         std::fs::write(child.join("small.txt"), "s").unwrap();
-        let ok = pack_result_within(
-            &child,
-            &snapshot,
-            "0190f3c2-0000-7000-8000-000000000002",
-            1000,
-        )
-        .unwrap();
+        let ok = pack_result_within(&child, &snapshot, "0190f3c2-0000-7000-8000-000000000002", 1000).unwrap();
         assert!(String::from_utf8_lossy(&ok.diff).contains("small.txt"));
         std::fs::write(child.join("huge.bin"), vec![b'y'; 2048]).unwrap();
-        assert_eq!(
-            pack_result_within(
-                &child,
-                &snapshot,
-                "0190f3c2-0000-7000-8000-000000000002",
-                1000
-            )
-            .unwrap_err(),
-            RESULT_TOO_BIG
-        );
+        assert_eq!(pack_result_within(&child, &snapshot, "0190f3c2-0000-7000-8000-000000000002", 1000).unwrap_err(), RESULT_TOO_BIG);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2632,17 +1524,7 @@ mod tests {
         let main = origin_and_clone(&root, "main");
         let snapshot = git(&main, &["rev-parse", "HEAD"]);
         let wt = root.join("wt");
-        git(
-            &main,
-            &[
-                "worktree",
-                "add",
-                "-q",
-                "--detach",
-                wt.to_str().unwrap(),
-                &snapshot,
-            ],
-        );
+        git(&main, &["worktree", "add", "-q", "--detach", wt.to_str().unwrap(), &snapshot]);
         std::fs::write(wt.join("new.txt"), "n").unwrap();
         let r = pack_result(&wt, &snapshot, "0190f3c2-0000-7000-8000-000000000002").unwrap();
         assert!(String::from_utf8_lossy(&r.diff).contains("new.txt"));
@@ -2658,10 +1540,7 @@ mod tests {
         let snapshot = git(&child, &["rev-parse", "HEAD"]);
         std::fs::rename(child.join(".git"), root.join("elsewhere.git")).unwrap();
         std::os::unix::fs::symlink(root.join("elsewhere.git"), child.join(".git")).unwrap();
-        assert_eq!(
-            pack_result(&child, &snapshot, "0190f3c2-0000-7000-8000-000000000002").unwrap_err(),
-            RESULT_CONFIG
-        );
+        assert_eq!(pack_result(&child, &snapshot, "0190f3c2-0000-7000-8000-000000000002").unwrap_err(), RESULT_CONFIG);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2686,29 +1565,13 @@ mod tests {
         let result = pack(&child, "s", 0, None).unwrap();
 
         let (_, landed) = apply_result(&job, &result, &parent, &root.join("worktrees")).unwrap();
-        assert!(
-            matches!(&landed, Landed::Applied(files) if files.len() == 2 && files.contains(&"kept.txt".to_string()) && files.contains(&"new.txt".to_string())),
-            "the child's work alone: {landed:?}"
-        );
-        assert_eq!(
-            std::fs::read_to_string(parent.join("kept.txt")).unwrap(),
-            "base\njob\nchild\n"
-        );
+        assert!(matches!(&landed, Landed::Applied(files) if files.len() == 2 && files.contains(&"kept.txt".to_string()) && files.contains(&"new.txt".to_string())), "the child's work alone: {landed:?}");
+        assert_eq!(std::fs::read_to_string(parent.join("kept.txt")).unwrap(), "base\njob\nchild\n");
         assert_eq!(git(&parent, &["rev-parse", "HEAD"]), base, "HEAD untouched");
-        assert_eq!(
-            git(&parent, &["diff", "--cached", "--name-only"]),
-            "",
-            "index untouched"
-        );
+        assert_eq!(git(&parent, &["diff", "--cached", "--name-only"]), "", "index untouched");
         let (kept, landed) = apply_result(&job, &result, &parent, &root.join("worktrees")).unwrap();
-        assert!(
-            matches!(&landed, Landed::Conflicts(files) if !files.is_empty()),
-            "{landed:?}"
-        );
-        assert!(
-            kept.path.exists(),
-            "a result that conflicts is kept in a worktree"
-        );
+        assert!(matches!(&landed, Landed::Conflicts(files) if !files.is_empty()), "{landed:?}");
+        assert!(kept.path.exists(), "a result that conflicts is kept in a worktree");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2719,23 +1582,9 @@ mod tests {
     fn r_hand_5_the_claude_transcript_moves_to_where_resume_finds_it() {
         let root = std::env::temp_dir().join(format!("gruntas-handoff-r5-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let (repo, src_home, dst_home) = (
-            root.join("repo"),
-            root.join("a-claude"),
-            root.join("b-claude"),
-        );
+        let (repo, src_home, dst_home) = (root.join("repo"), root.join("a-claude"), root.join("b-claude"));
         std::fs::create_dir_all(&repo).unwrap();
-        let git = |args: &[&str]| {
-            assert!(
-                std::process::Command::new("git")
-                    .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-                    .args(args)
-                    .current_dir(&repo)
-                    .status()
-                    .unwrap()
-                    .success()
-            )
-        };
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).current_dir(&repo).status().unwrap().success());
         git(&["init", "-q"]);
         std::fs::write(repo.join("f"), "x").unwrap();
         git(&["add", "f"]);
@@ -2744,25 +1593,11 @@ mod tests {
         let at = crate::claude::transcript_path(&src_home, &repo.display().to_string(), id);
         std::fs::create_dir_all(at.parent().unwrap()).unwrap();
         std::fs::write(&at, "{\"type\":\"user\"}\n").unwrap();
-        let b = pack(
-            &repo,
-            "s",
-            i64::MAX,
-            Some((crate::claude::BACKEND, id, &at)),
-        )
-        .unwrap();
-        assert!(
-            b.untracked.is_empty(),
-            "nothing changed since the session started"
-        );
+        let b = pack(&repo, "s", i64::MAX, Some((crate::claude::BACKEND, id, &at))).unwrap();
+        assert!(b.untracked.is_empty(), "nothing changed since the session started");
         let new_cwd = root.join("worktree/sub");
-        let placed = place_transcript(&b, &dst_home, &new_cwd)
-            .unwrap()
-            .expect("carried");
-        assert_eq!(
-            placed,
-            crate::claude::transcript_path(&dst_home, &new_cwd.display().to_string(), id)
-        );
+        let placed = place_transcript(&b, &dst_home, &new_cwd).unwrap().expect("carried");
+        assert_eq!(placed, crate::claude::transcript_path(&dst_home, &new_cwd.display().to_string(), id));
         assert_eq!(std::fs::read(&placed).unwrap(), std::fs::read(&at).unwrap());
         let _ = std::fs::remove_dir_all(&root);
     }

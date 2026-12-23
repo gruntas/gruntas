@@ -95,17 +95,12 @@ fn email_of(person: &str) -> String {
 fn name_of(email: &str) -> String {
     let local = email.split('@').next().unwrap_or(email);
     let mut c = local.chars();
-    c.next()
-        .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
-        .unwrap_or_default()
+    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
 }
 
 /// The person here whose email it is, if any.
 fn person_with(s: &crate::sync::SyncStore, email: &str) -> Option<String> {
-    s.people
-        .keys()
-        .find(|p| p.len() >= 12 && email_of(p) == email)
-        .cloned()
+    s.people.keys().find(|p| p.len() >= 12 && email_of(p) == email).cloned()
 }
 
 /// The caller's role in `ws`: `owner` for the person whose key derives it.
@@ -116,14 +111,7 @@ pub(crate) fn role(s: &mut crate::sync::SyncStore, req: &Req, ws: &str) -> Optio
     let w = s.workspaces.entry(ws.to_owned()).or_default();
     if crate::store::workspace_for(&token) == ws {
         if !w.members.iter().any(|m| m.role == "owner") {
-            w.members.insert(
-                0,
-                Member {
-                    email: email_of(&person),
-                    user: Some(person.clone()),
-                    role: "owner",
-                },
-            );
+            w.members.insert(0, Member { email: email_of(&person), user: Some(person.clone()), role: "owner" });
         }
         return Some("owner");
     }
@@ -143,12 +131,7 @@ fn member_json(m: &Member) -> Json {
 }
 
 fn admin_only() -> Resp {
-    error(
-        403,
-        "not_an_admin",
-        "only the workspace's owner or an admin invites",
-        None,
-    )
+    error(403, "not_an_admin", "only the workspace's owner or an admin invites", None)
 }
 
 fn body(req: &mut Req) -> Result<Value, Resp> {
@@ -172,18 +155,9 @@ pub fn members(app: &App, req: &Req, ws: &str) -> Resp {
     let people: Vec<String> = s.sync.people.keys().cloned().collect();
     let w = s.sync.workspaces.entry(ws.to_owned()).or_default();
     for m in w.members.iter_mut().filter(|m| m.user.is_none()) {
-        m.user = people
-            .iter()
-            .find(|p| p.len() >= 12 && email_of(p) == m.email)
-            .cloned();
+        m.user = people.iter().find(|p| p.len() >= 12 && email_of(p) == m.email).cloned();
     }
-    Resp::json(
-        200,
-        &Json::map([(
-            "members",
-            Json::Arr(w.members.iter().map(member_json).collect()),
-        )]),
-    )
+    Resp::json(200, &Json::map([("members", Json::Arr(w.members.iter().map(member_json).collect()))]))
 }
 
 /// POST /v1/workspaces/:ws/invitations.
@@ -202,21 +176,14 @@ pub fn invite(app: &App, req: &mut Req, ws: &str) -> Resp {
         let at = match w.members.iter().position(|m| m.email == email) {
             Some(i) => i,
             None => {
-                w.members.push(Member {
-                    email,
-                    user: None,
-                    role: "member",
-                });
+                w.members.push(Member { email, user: None, role: "member" });
                 w.members.len() - 1
             }
         };
         if w.members[at].user.is_none() {
             w.members[at].user = user;
         }
-        Ok(Resp::json(
-            201,
-            &Json::map([("member", member_json(&w.members[at]))]),
-        ))
+        Ok(Resp::json(201, &Json::map([("member", member_json(&w.members[at]))])))
     };
     run().unwrap_or_else(|r| r)
 }
@@ -225,11 +192,7 @@ pub fn invite(app: &App, req: &mut Req, ws: &str) -> Resp {
 pub fn device_list(app: &App, req: &Req, ws: &str, user: &str) -> Resp {
     let known = {
         let mut s = app.lock();
-        role(&mut s.sync, req, ws).is_some()
-            && s.sync
-                .workspaces
-                .get(ws)
-                .is_some_and(|w| w.members.iter().any(|m| m.user.as_deref() == Some(user)))
+        role(&mut s.sync, req, ws).is_some() && s.sync.workspaces.get(ws).is_some_and(|w| w.members.iter().any(|m| m.user.as_deref() == Some(user)))
     };
     if !known {
         return not_found();
@@ -249,41 +212,15 @@ pub fn open(app: &App, req: &mut Req, ws: &str, device: &str) -> Resp {
         }
         let token = crate::auth::token(req).unwrap_or_default();
         let inviter = crate::store::person_for(&token);
-        let member = s.sync.workspaces.get(ws).is_some_and(|w| {
-            w.members
-                .iter()
-                .any(|m| m.user.as_deref() == Some(invitee.as_str()))
-        });
+        let member = s.sync.workspaces.get(ws).is_some_and(|w| w.members.iter().any(|m| m.user.as_deref() == Some(invitee.as_str())));
         if !member || invitee == inviter {
-            return Err(error(
-                404,
-                "no_such_member",
-                "invite them first: they are not a member of this workspace",
-                None,
-            ));
+            return Err(error(404, "no_such_member", "invite them first: they are not a member of this workspace", None));
         }
-        s.sync
-            .invites
-            .retain(|_, i| i.pairing.expires_at + pairings::GRACE > now);
-        if s.sync
-            .invites
-            .values()
-            .any(|i| i.workspace == ws && i.pairing.person == invitee && i.pairing.live_at(now))
-        {
-            return Err(error(
-                409,
-                "pairing_open",
-                "a code for them is already open — it lapses in 10 minutes",
-                None,
-            ));
+        s.sync.invites.retain(|_, i| i.pairing.expires_at + pairings::GRACE > now);
+        if s.sync.invites.values().any(|i| i.workspace == ws && i.pairing.person == invitee && i.pairing.live_at(now)) {
+            return Err(error(409, "pairing_open", "a code for them is already open — it lapses in 10 minutes", None));
         }
-        let name = s
-            .sync
-            .people
-            .get(&inviter)
-            .and_then(|p| p.device(device))
-            .map(|d| d.name.clone())
-            .unwrap_or_default();
+        let name = s.sync.people.get(&inviter).and_then(|p| p.device(device)).map(|d| d.name.clone()).unwrap_or_default();
         let p = Pairing {
             slug: generate_slug("inv"),
             person: invitee,
@@ -304,22 +241,10 @@ pub fn open(app: &App, req: &mut Req, ws: &str, device: &str) -> Resp {
             order: 0,
         };
         let resp = Resp::json(201, &pairings::serialize(&p));
-        for r in s
-            .sync
-            .join_requests
-            .iter_mut()
-            .filter(|r| r.workspace == ws && r.person == p.person)
-        {
+        for r in s.sync.join_requests.iter_mut().filter(|r| r.workspace == ws && r.person == p.person) {
             r.answered = true;
         }
-        s.sync.invites.insert(
-            p.slug.clone(),
-            Invite {
-                pairing: p,
-                workspace: ws.to_owned(),
-                inviter,
-            },
-        );
+        s.sync.invites.insert(p.slug.clone(), Invite { pairing: p, workspace: ws.to_owned(), inviter });
         Ok(resp)
     };
     run().unwrap_or_else(|r| r)
@@ -338,12 +263,7 @@ fn membership<'a>(s: &'a crate::sync::SyncStore, ws: &str, person: &str) -> Opti
 /// `/v1/workspace_invitations`: GET only, signed by a device.
 pub fn invitations_route(a: &App, req: &mut Req, m: &str) -> Resp {
     if m != "GET" {
-        return error(
-            404,
-            "no_such_endpoint",
-            "No such endpoint. Check the path and the method — GET / lists the versions this API serves.",
-            None,
-        );
+        return error(404, "no_such_endpoint", "No such endpoint. Check the path and the method — GET / lists the versions this API serves.", None);
     }
     crate::sync::signed(a, req, |a, req, _| invitations(a, req))
 }
@@ -362,9 +282,7 @@ pub fn invitations(app: &App, req: &Req) -> Resp {
         .workspaces
         .iter()
         .filter(|(ws, _)| {
-            **ws != own
-                && membership(&s.sync, ws, &person)
-                    .is_some_and(|m| matches!(m.role, "member" | "admin"))
+            **ws != own && membership(&s.sync, ws, &person).is_some_and(|m| matches!(m.role, "member" | "admin"))
         })
         .map(|(ws, w)| {
             let admin = w
@@ -411,24 +329,11 @@ pub fn request_join(app: &App, req: &Req, ws: &str) -> Resp {
     let person = crate::store::person_for(&crate::auth::token(req).unwrap_or_default());
     // An answered request is over: a person asking again (a mistyped code,
     // a lapsed one) gets a new one, which the admins' machines take up anew.
-    s.sync
-        .join_requests
-        .retain(|r| r.expires_at > now && !(r.answered && r.workspace == ws && r.person == person));
-    if let Some(r) = s
-        .sync
-        .join_requests
-        .iter()
-        .find(|r| r.workspace == ws && r.person == person)
-    {
+    s.sync.join_requests.retain(|r| r.expires_at > now && !(r.answered && r.workspace == ws && r.person == person));
+    if let Some(r) = s.sync.join_requests.iter().find(|r| r.workspace == ws && r.person == person) {
         return Resp::json(200, &Json::map([("request", request_json(r))]));
     }
-    let r = JoinRequest {
-        id: generate_slug("jrq"),
-        workspace: ws.to_owned(),
-        person,
-        expires_at: now + pairings::LIFETIME,
-        answered: false,
-    };
+    let r = JoinRequest { id: generate_slug("jrq"), workspace: ws.to_owned(), person, expires_at: now + pairings::LIFETIME, answered: false };
     let resp = Resp::json(201, &Json::map([("request", request_json(&r))]));
     s.sync.join_requests.push(r);
     resp
@@ -442,13 +347,7 @@ pub fn waiting_joins(s: &crate::sync::SyncStore, person: &str, now: jiff::Timest
         .join_requests
         .iter()
         .filter(|r| r.expires_at > now && !r.answered)
-        .filter(|r| {
-            s.workspaces.get(&r.workspace).is_some_and(|w| {
-                w.members.iter().any(|m| {
-                    m.user.as_deref() == Some(person) && matches!(m.role, "owner" | "admin")
-                })
-            })
-        })
+        .filter(|r| s.workspaces.get(&r.workspace).is_some_and(|w| w.members.iter().any(|m| m.user.as_deref() == Some(person) && matches!(m.role, "owner" | "admin"))))
         .map(|r| {
             let email = email_of(&r.person);
             Json::map([
@@ -471,15 +370,8 @@ pub fn route(a: &App, req: &mut Req, m: &str, rest: &[&str]) -> Resp {
         ("GET", []) => crate::sync::signed(a, req, |a, req, _| waiting(a, req)),
         ("GET", [id]) => crate::sync::signed(a, req, |a, _, by| show(a, id, by)),
         ("DELETE", [id]) => crate::sync::signed(a, req, |a, _, by| destroy(a, id, by)),
-        ("PUT", [id, step]) => {
-            crate::sync::signed(a, req, |a, req, by| self::step(a, req, id, step, by))
-        }
-        _ => error(
-            404,
-            "no_such_endpoint",
-            "No such endpoint. Check the path and the method — GET / lists the versions this API serves.",
-            None,
-        ),
+        ("PUT", [id, step]) => crate::sync::signed(a, req, |a, req, by| self::step(a, req, id, step, by)),
+        _ => error(404, "no_such_endpoint", "No such endpoint. Check the path and the method — GET / lists the versions this API serves.", None),
     }
 }
 
@@ -492,25 +384,14 @@ pub fn waiting(app: &App, req: &Req) -> Resp {
         .sync
         .invites
         .values()
-        .filter(|i| {
-            i.pairing.person == person
-                && i.pairing.state == State::Open
-                && i.pairing.joiner_message.is_none()
-                && i.pairing.expires_at > now
-        })
+        .filter(|i| i.pairing.person == person && i.pairing.state == State::Open && i.pairing.joiner_message.is_none() && i.pairing.expires_at > now)
         .map(|i| {
             Json::map([
                 ("id", Json::str(&i.pairing.slug)),
                 ("workspace", Json::str(&i.workspace)),
                 ("workspace_name", Json::str("Local workspace")),
                 ("inviter", Json::str(&i.inviter)),
-                (
-                    "initiator_device",
-                    Json::map([
-                        ("id", Json::str(&i.pairing.initiator)),
-                        ("name", Json::str(&i.pairing.initiator_name)),
-                    ]),
-                ),
+                ("initiator_device", Json::map([("id", Json::str(&i.pairing.initiator)), ("name", Json::str(&i.pairing.initiator_name))])),
                 ("expires_at", Json::str(rfc3339_nano(i.pairing.expires_at))),
             ])
         })
@@ -524,15 +405,8 @@ fn party(i: &Invite, device: &str) -> bool {
     i.pairing.initiator == device || i.pairing.joiner_key.as_deref() == Some(device)
 }
 
-fn find<'a>(
-    s: &'a mut crate::sync::SyncStore,
-    id: &str,
-    device: &str,
-) -> Result<&'a mut Invite, Resp> {
-    s.invites
-        .get_mut(id)
-        .filter(|i| party(i, device))
-        .ok_or_else(not_found)
+fn find<'a>(s: &'a mut crate::sync::SyncStore, id: &str, device: &str) -> Result<&'a mut Invite, Resp> {
+    s.invites.get_mut(id).filter(|i| party(i, device)).ok_or_else(not_found)
 }
 
 /// GET /v1/invite_pairings/:id, signed by a party.
@@ -560,11 +434,7 @@ pub fn destroy(app: &App, id: &str, device: &str) -> Resp {
     };
     let ended = i.pairing.gone(now) || i.pairing.state == State::Done;
     i.pairing.state = State::Dead;
-    if ended {
-        pairings::gone(id)
-    } else {
-        Resp::empty(204)
-    }
+    if ended { pairings::gone(id) } else { Resp::empty(204) }
 }
 
 /// PUT /v1/invite_pairings/:id/:step, signed by `device`: in turn and from
@@ -574,11 +444,7 @@ pub fn step(app: &App, req: &mut Req, id: &str, step: &str, device: &str) -> Res
         let (field, max, initiator) = match step {
             "join" => ("joiner_message", 128, false),
             "answer" => ("initiator_message", pairings::MAX_MESSAGE_BYTES, true),
-            "confirmation" => (
-                "joiner_confirmation",
-                pairings::MAX_CONFIRMATION_BYTES,
-                false,
-            ),
+            "confirmation" => ("joiner_confirmation", pairings::MAX_CONFIRMATION_BYTES, false),
             "reply" => ("sealed_reply", pairings::MAX_REPLY_BYTES, true),
             "acknowledgement" => ("joiner_ack", pairings::MAX_ACK_BYTES, false),
             _ => return Err(not_found()),
@@ -595,11 +461,7 @@ pub fn step(app: &App, req: &mut Req, id: &str, step: &str, device: &str) -> Res
         if !joining && !party(i, device) {
             return Err(not_found());
         }
-        let from_side = if initiator {
-            i.pairing.initiator == device
-        } else {
-            joining || i.pairing.joiner_key.as_deref() == Some(device)
-        };
+        let from_side = if initiator { i.pairing.initiator == device } else { joining || i.pairing.joiner_key.as_deref() == Some(device) };
         pairings::advance(&mut i.pairing, now, from_side, field, bytes, device)
     };
     run().unwrap_or_else(|r| r)

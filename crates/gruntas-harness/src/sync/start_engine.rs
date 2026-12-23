@@ -41,9 +41,7 @@
 
 use super::start::{Begun, Engine, Events, Plan};
 use crate::daemon::client::{Client, ConnectError};
-use crate::protocol::{
-    Attendance, Command, LiveEvent, LogBody, ModelRef, PermissionMode, Rollover, StreamLine,
-};
+use crate::protocol::{Attendance, Command, LiveEvent, LogBody, ModelRef, PermissionMode, Rollover, StreamLine};
 use gruntas_client::direction::failure::{self, Fix, Refusal};
 use gruntas_client::direction::hooks::{HeldSession, HeldSessions};
 use gruntas_client::direction::{Entrance, Harness, Origin, Request, SessionState};
@@ -66,10 +64,7 @@ pub fn parse_harness(word: &str) -> Result<Harness, String> {
         "claude" | "claude-code" => Ok(Harness::Claude),
         "codex" => Ok(Harness::Codex),
         "pi" => Ok(Harness::Pi),
-        other => Err(format!(
-            "{other:?} is not a harness. Use one of {}",
-            HARNESS_WORDS.join(", ")
-        )),
+        other => Err(format!("{other:?} is not a harness. Use one of {}", HARNESS_WORDS.join(", "))),
     }
 }
 
@@ -85,39 +80,21 @@ pub fn harness_word(harness: Harness) -> &'static str {
 /// The harness the global config beside `sessions` names; the default when
 /// it names none or one that does not read.
 pub fn configured_harness(sessions: &Path) -> Harness {
-    let Some(file) = sessions
-        .parent()
-        .map(|home| home.join(gruntas_api::home::CONFIG))
-    else {
-        return DEFAULT_HARNESS;
-    };
-    let raw: Option<serde_json::Value> = std::fs::read(file)
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok());
-    raw.and_then(|v| {
-        v.get(HARNESS_KEY)
-            .and_then(|h| h.as_str())
-            .and_then(|h| parse_harness(h).ok())
-    })
-    .unwrap_or(DEFAULT_HARNESS)
+    let Some(file) = sessions.parent().map(|home| home.join(gruntas_api::home::CONFIG)) else { return DEFAULT_HARNESS };
+    let raw: Option<serde_json::Value> = std::fs::read(file).ok().and_then(|b| serde_json::from_slice(&b).ok());
+    raw.and_then(|v| v.get(HARNESS_KEY).and_then(|h| h.as_str()).and_then(|h| parse_harness(h).ok())).unwrap_or(DEFAULT_HARNESS)
 }
 
 /// The harness a start runs on: the one asked for, else the configured one.
 pub fn harness_for(asked: Option<Harness>, configured: Harness) -> Harness {
-    asked
-        .filter(|h| *h != Harness::Unknown)
-        .unwrap_or(configured)
+    asked.filter(|h| *h != Harness::Unknown).unwrap_or(configured)
 }
 
 /// The account `harness`'s session runs on here: this machine's own, with
 /// the most usage left (`placement::own_account`), on its newest model; or
 /// the catalog's refusal (D18): not signed in, or every account out of
 /// usage.
-pub fn account_here(
-    instances: &[AnnouncedInstance],
-    harness: Harness,
-    now_ms: i64,
-) -> Result<ModelRef, Refusal> {
+pub fn account_here(instances: &[AnnouncedInstance], harness: Harness, now_ms: i64) -> Result<ModelRef, Refusal> {
     let kind = match harness {
         Harness::Claude => crate::launch::Harness::Claude.kind(),
         Harness::Codex => crate::launch::Harness::Codex.kind(),
@@ -127,13 +104,8 @@ pub fn account_here(
         Harness::Unknown => return Err(failure::not_signed_in(harness)),
     };
     match super::placement::own_account(instances, kind, now_ms) {
-        super::placement::Account::Ready(i) => Ok(ModelRef {
-            instance: i.name.clone(),
-            model: i.models[0].clone(),
-        }),
-        super::placement::Account::Limited(until) => Err(failure::out_of_usage(
-            until.map(crate::host::clock).as_deref(),
-        )),
+        super::placement::Account::Ready(i) => Ok(ModelRef { instance: i.name.clone(), model: i.models[0].clone() }),
+        super::placement::Account::Limited(until) => Err(failure::out_of_usage(until.map(crate::host::clock).as_deref())),
         super::placement::Account::Missing(_) => Err(failure::not_signed_in(harness)),
     }
 }
@@ -141,22 +113,13 @@ pub fn account_here(
 /// The refusal of a model neither Claude Code nor Codex runs: no account
 /// signed in anywhere would run it, so not the catalog's sign-in line.
 pub fn unknown_model(model: &str) -> Refusal {
-    Refusal {
-        code: "unknown_model".into(),
-        line: format!("{model} runs on neither Claude Code nor Codex"),
-        fix: Fix {
-            label: "Start it on a Claude or GPT model".into(),
-            command: "gruntas sessions new".into(),
-        },
-    }
+    Refusal { code: "unknown_model".into(), line: format!("{model} runs on neither Claude Code nor Codex"), fix: Fix { label: "Start it on a Claude or GPT model".into(), command: "gruntas sessions new".into() } }
 }
 
 /// The harness that runs `model` (D4: Claude Code a Claude model, Codex a
 /// GPT); none for a model neither runs.
 pub fn harness_of_model(model: &str) -> Option<Harness> {
-    [Harness::Claude, Harness::Codex]
-        .into_iter()
-        .find(|h| crate::instances::runs(&launch_kind(*h), model))
+    [Harness::Claude, Harness::Codex].into_iter().find(|h| crate::instances::runs(&launch_kind(*h), model))
 }
 
 fn launch_kind(h: Harness) -> String {
@@ -173,34 +136,18 @@ fn launch_kind(h: Harness) -> String {
 /// the most usage left. Never refused merely for want of the sender's
 /// account, and never moved to another model: with no account here that
 /// runs it, the catalog's line (not signed in, or out of usage).
-pub fn account_for(
-    instances: &[AnnouncedInstance],
-    asked: &ModelRef,
-    now_ms: i64,
-) -> Result<ModelRef, Refusal> {
-    let Some(harness) = harness_of_model(&asked.model) else {
-        return Err(unknown_model(&asked.model));
-    };
+pub fn account_for(instances: &[AnnouncedInstance], asked: &ModelRef, now_ms: i64) -> Result<ModelRef, Refusal> {
+    let Some(harness) = harness_of_model(&asked.model) else { return Err(unknown_model(&asked.model)) };
     let kind = launch_kind(harness);
-    let runs: Vec<AnnouncedInstance> = instances
-        .iter()
-        .filter(|i| i.kind == kind)
-        .cloned()
-        .collect();
+    let runs: Vec<AnnouncedInstance> = instances.iter().filter(|i| i.kind == kind).cloned().collect();
     if let Some(i) = runs.iter().find(|i| i.name == asked.instance)
-        && super::placement::own_account(std::slice::from_ref(i), &kind, now_ms)
-            == super::placement::Account::Ready(i)
+        && super::placement::own_account(std::slice::from_ref(i), &kind, now_ms) == super::placement::Account::Ready(i)
     {
         return Ok(asked.clone());
     }
     match super::placement::own_account(&runs, &kind, now_ms) {
-        super::placement::Account::Ready(i) => Ok(ModelRef {
-            instance: i.name.clone(),
-            model: asked.model.clone(),
-        }),
-        super::placement::Account::Limited(until) => Err(failure::out_of_usage(
-            until.map(crate::host::clock).as_deref(),
-        )),
+        super::placement::Account::Ready(i) => Ok(ModelRef { instance: i.name.clone(), model: asked.model.clone() }),
+        super::placement::Account::Limited(until) => Err(failure::out_of_usage(until.map(crate::host::clock).as_deref())),
         super::placement::Account::Missing(_) => Err(failure::not_signed_in(harness)),
     }
 }
@@ -221,11 +168,7 @@ pub fn instances_now(o: &super::announce::Options, home: Option<&Path>) -> Vec<A
 /// The mode every turn of a started session runs in: the machine's own for
 /// the clone, made `default` when it asks nobody.
 pub fn started_mode(host_mode: PermissionMode) -> PermissionMode {
-    if host_mode.asks_nothing() {
-        PermissionMode::Default
-    } else {
-        host_mode
-    }
+    if host_mode.asks_nothing() { PermissionMode::Default } else { host_mode }
 }
 
 /// The rollover a started session's turn carries: on, as it was started.
@@ -235,65 +178,22 @@ pub fn rollover_of(held_rollover: bool) -> Option<Rollover> {
 
 /// The prompt that starts a session (D2): rollover on, on `model`, in
 /// `mode`, unattended; inside the OS sandbox when `fenced` (D13).
-pub fn first_prompt(
-    text: &str,
-    model: ModelRef,
-    mode: PermissionMode,
-    fenced: bool,
-    origin: Option<Box<crate::protocol::Origin>>,
-) -> Command {
-    Command::Prompt {
-        session_id: None,
-        text: text.to_string(),
-        images: Vec::new(),
-        model: Some(model),
-        permission_mode: mode,
-        toolset: None,
-        effort: None,
-        rollover: Some(Rollover::Auto),
-        budget: None,
-        attendance: Some(Attendance::Unattended),
-        fenced,
-        origin,
-    }
+pub fn first_prompt(text: &str, model: ModelRef, mode: PermissionMode, fenced: bool, origin: Option<Box<crate::protocol::Origin>>) -> Command {
+    Command::Prompt { session_id: None, text: text.to_string(), images: Vec::new(), model: Some(model), permission_mode: mode, toolset: None, effort: None, rollover: Some(Rollover::Auto), budget: None, attendance: Some(Attendance::Unattended), fenced, origin }
 }
 
 /// The prompt that begins `plan`'s session: its sentence, inside the OS
 /// sandbox when it is held to a chat's limits (`Plan::confined`, D13),
 /// carrying `parent` as its origin.
-pub fn plan_prompt(
-    plan: &Plan,
-    model: ModelRef,
-    mode: PermissionMode,
-    parent: Option<Box<crate::protocol::Origin>>,
-) -> Command {
+pub fn plan_prompt(plan: &Plan, model: ModelRef, mode: PermissionMode, parent: Option<Box<crate::protocol::Origin>>) -> Command {
     first_prompt(&plan.sentence, model, mode, plan.confined(), parent)
 }
 
 /// The prompt that continues the idle `held` session with `text` (D9): its
 /// own rollover and mode, its account the session's own; that turn inside
 /// the OS sandbox when `fenced` (a chat-held turn, D13).
-pub fn next_prompt(
-    held: &HeldSession,
-    text: &str,
-    mode: PermissionMode,
-    fenced: bool,
-    origin: Option<Box<crate::protocol::Origin>>,
-) -> Command {
-    Command::Prompt {
-        session_id: Some(held.session.clone()),
-        text: text.to_string(),
-        images: Vec::new(),
-        model: None,
-        permission_mode: mode,
-        toolset: None,
-        effort: None,
-        rollover: rollover_of(held.rollover),
-        budget: None,
-        attendance: None,
-        fenced,
-        origin,
-    }
+pub fn next_prompt(held: &HeldSession, text: &str, mode: PermissionMode, fenced: bool, origin: Option<Box<crate::protocol::Origin>>) -> Command {
+    Command::Prompt { session_id: Some(held.session.clone()), text: text.to_string(), images: Vec::new(), model: None, permission_mode: mode, toolset: None, effort: None, rollover: rollover_of(held.rollover), budget: None, attendance: None, fenced, origin }
 }
 
 /// The origin the `steer` setting judges `request` by (R-SEC-4).
@@ -315,39 +215,16 @@ pub fn next_prompt(
 ///   for it.
 pub fn steering_origin(request: &Request, machine: &str) -> crate::protocol::Origin {
     use crate::protocol::{Origin as O, OriginKind};
-    let device = if request.remote {
-        request.sent_from.clone()
-    } else {
-        Some(machine.to_string())
-    };
-    let person = |via: Option<String>| O {
-        role: None,
-        kind: OriginKind::Person,
-        session_id: None,
-        device: device.clone(),
-        attendance: None,
-        via,
-    };
-    let agent = |session: Option<String>| O {
-        role: None,
-        kind: OriginKind::Agent,
-        session_id: session,
-        device: device.clone(),
-        attendance: None,
-        via: None,
-    };
+    let device = if request.remote { request.sent_from.clone() } else { Some(machine.to_string()) };
+    let person = |via: Option<String>| O { role: None, kind: OriginKind::Person, session_id: None, device: device.clone(), attendance: None, via };
+    let agent = |session: Option<String>| O { role: None, kind: OriginKind::Agent, session_id: session, device: device.clone(), attendance: None, via: None };
     if request.remote && request.sent_from.is_none() {
         return agent(None);
     }
     match (&request.origin, request.entrance.or_narrowest()) {
         (Some(Origin::Session { session }), _) => {
-            let attendance = request
-                .attendance
-                .or(request.remote.then_some(Attendance::Unattended));
-            O {
-                attendance,
-                ..agent(Some(session.clone()))
-            }
+            let attendance = request.attendance.or(request.remote.then_some(Attendance::Unattended));
+            O { attendance, ..agent(Some(session.clone())) }
         }
         (Some(Origin::Chat { chat, .. }), _) => person(Some(chat.clone())),
         (None, Entrance::Terminal) => person(None),
@@ -359,31 +236,12 @@ pub fn steering_origin(request: &Request, machine: &str) -> crate::protocol::Ori
 /// A held question as the hold takes it: each of an approval's questions,
 /// or the call itself, its id the approval's request id (`approve` names
 /// it), with a question's own id after a `/`.
-pub fn questions_of(
-    r: &crate::protocol::ApprovalRequest,
-) -> Vec<gruntas_client::protocol::Question> {
+pub fn questions_of(r: &crate::protocol::ApprovalRequest) -> Vec<gruntas_client::protocol::Question> {
     if r.questions.is_empty() {
-        let question = if r.reason.is_empty() {
-            r.summary.clone()
-        } else {
-            format!("{} ({})", r.summary, r.reason)
-        };
-        return vec![gruntas_client::protocol::Question {
-            id: r.request_id.clone(),
-            header: r.tool.clone(),
-            question,
-            options: Vec::new(),
-            multi_select: false,
-            secret: false,
-        }];
+        let question = if r.reason.is_empty() { r.summary.clone() } else { format!("{} ({})", r.summary, r.reason) };
+        return vec![gruntas_client::protocol::Question { id: r.request_id.clone(), header: r.tool.clone(), question, options: Vec::new(), multi_select: false, secret: false }];
     }
-    r.questions
-        .iter()
-        .map(|q| gruntas_client::protocol::Question {
-            id: format!("{}/{}", r.request_id, q.id),
-            ..q.clone()
-        })
-        .collect()
+    r.questions.iter().map(|q| gruntas_client::protocol::Question { id: format!("{}/{}", r.request_id, q.id), ..q.clone() }).collect()
 }
 
 /// The trusted clone of a project here, or the refusal.
@@ -442,27 +300,16 @@ fn real(p: &Path) -> PathBuf {
 /// The pin no settings match (`Policy::started` finds the settings
 /// moved): what a session with none kept is held to.
 pub fn unpinned() -> crate::permissions::profile::Pin {
-    crate::permissions::profile::Pin(
-        vec![("(not pinned)".into(), Some("unpinned".into()))],
-        Vec::new(),
-    )
+    crate::permissions::profile::Pin(vec![("(not pinned)".into(), Some("unpinned".into()))], Vec::new())
 }
 
 fn pins_in(dir: &Path) -> Result<Pins, String> {
     let file = dir.join(PINS);
     let fix = "Fix or delete it (its sessions then hold none of their repositories' allow rules)";
     match std::fs::read(&file) {
-        Ok(b) => serde_json::from_slice(&b).map_err(|e| {
-            format!(
-                "the started sessions' settings, kept in {}, do not read ({e}). {fix}",
-                file.display()
-            )
-        }),
+        Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("the started sessions' settings, kept in {}, do not read ({e}). {fix}", file.display())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Pins::new()),
-        Err(e) => Err(format!(
-            "the started sessions' settings, kept in {}, cannot be read ({e}). {fix}",
-            file.display()
-        )),
+        Err(e) => Err(format!("the started sessions' settings, kept in {}, cannot be read ({e}). {fix}", file.display())),
     }
 }
 
@@ -470,16 +317,11 @@ fn pins_in(dir: &Path) -> Result<Pins, String> {
 /// `worktree`, in the daemon's directory `dir`, once: a later one never
 /// replaces it. Kept on disk, so a restart keeps it (D4). One kept for a
 /// worktree that is gone is dropped: no turn runs there again.
-pub fn pin_started(
-    dir: &Path,
-    worktree: &Path,
-    pin: crate::permissions::profile::Pin,
-) -> Result<(), String> {
+pub fn pin_started(dir: &Path, worktree: &Path, pin: crate::permissions::profile::Pin) -> Result<(), String> {
     let _lock = super::questions::locked(dir, PINS_LOCK).map_err(|e| e.to_string())?;
     let mut pins = pins_in(dir)?;
     pins.retain(|at, _| Path::new(at).is_dir());
-    pins.entry(real(worktree).display().to_string())
-        .or_insert(pin);
+    pins.entry(real(worktree).display().to_string()).or_insert(pin);
     let bytes = serde_json::to_vec(&pins).map_err(|e| e.to_string())?;
     crate::daemon::registry::write_private(dir, PINS, &bytes).map_err(|e| e.to_string())
 }
@@ -489,24 +331,15 @@ pub fn pin_started(
 /// (`held_store::MAX_HELD`). A pins file that does not read is left as it
 /// is, never written over.
 pub fn unpin_started(dir: &Path, worktree: &Path) {
-    let Ok(_lock) = super::questions::locked(dir, PINS_LOCK) else {
-        return;
-    };
+    let Ok(_lock) = super::questions::locked(dir, PINS_LOCK) else { return };
     let Ok(mut pins) = pins_in(dir) else { return };
     let before = pins.len();
     pins.remove(&real(worktree).display().to_string());
     pins.remove(&worktree.display().to_string());
     if pins.len() != before
-        && let Err(e) = serde_json::to_vec(&pins)
-            .map_err(|e| e.to_string())
-            .and_then(|b| {
-                crate::daemon::registry::write_private(dir, PINS, &b).map_err(|e| e.to_string())
-            })
+        && let Err(e) = serde_json::to_vec(&pins).map_err(|e| e.to_string()).and_then(|b| crate::daemon::registry::write_private(dir, PINS, &b).map_err(|e| e.to_string()))
     {
-        eprintln!(
-            "gruntas: a started session's settings could not be let go from {}: {e}",
-            dir.join(PINS).display()
-        );
+        eprintln!("gruntas: a started session's settings could not be let go from {}: {e}", dir.join(PINS).display());
     }
 }
 
@@ -530,11 +363,7 @@ pub fn started_in(cwd: &Path, at: Option<&HeldAt>) -> Result<Option<StartedHere>
     if worktrees.is_none_or(|w| real(cwd).starts_with(real(w)))
         && let Some(aside) = dir.as_deref().and_then(super::held_store::unread_aside)
     {
-        return Err(format!(
-            "The sessions this machine started could not be read, and were kept aside at {}, so a turn here may be one of theirs. Once it reads, put it back as {} and restart gruntas in the background; or delete it",
-            aside.display(),
-            super::held_store::FILE
-        ));
+        return Err(format!("The sessions this machine started could not be read, and were kept aside at {}, so a turn here may be one of theirs. Once it reads, put it back as {} and restart gruntas in the background; or delete it", aside.display(), super::held_store::FILE));
     }
     let held = match super::direction::here() {
         Some(h) => h.list(),
@@ -562,10 +391,7 @@ pub struct HeldAt {
 impl HeldAt {
     /// The daemon's, in this process's environment (`held_dir`).
     pub fn here() -> Option<HeldAt> {
-        Some(HeldAt {
-            dir: held_dir()?,
-            worktrees: gruntas_api::home::worktrees_root(&gruntas_api::home::process_env),
-        })
+        Some(HeldAt { dir: held_dir()?, worktrees: gruntas_api::home::worktrees_root(&gruntas_api::home::process_env) })
     }
 }
 
@@ -581,23 +407,10 @@ fn held_dir() -> Option<PathBuf> {
 /// `dir` (`pin_started`); `unpinned` when none is kept there.
 pub fn started_among(held: &[HeldSession], cwd: &Path, dir: Option<&Path>) -> Option<StartedHere> {
     let at = real(cwd);
-    let h = held
-        .iter()
-        .filter(|h| !h.worktree.is_empty() && real(Path::new(&h.worktree)) == at)
-        .max_by_key(|h| h.started_ms)?;
+    let h = held.iter().filter(|h| !h.worktree.is_empty() && real(Path::new(&h.worktree)) == at).max_by_key(|h| h.started_ms)?;
     let kept = dir.and_then(|d| pins_in(d).map_err(|e| eprintln!("gruntas: the started sessions' pins are not known ({e}): none of their repositories' allow rules is believed")).ok());
-    let pin = kept
-        .and_then(|mut p| p.remove(&at.display().to_string()))
-        .unwrap_or_else(unpinned);
-    Some(StartedHere {
-        session: h.session.clone(),
-        profile: h.profile,
-        started_by: h.started_by,
-        harness: h.harness,
-        branch: h.branch.clone(),
-        pin,
-        chat_turn: h.chat_turn,
-    })
+    let pin = kept.and_then(|mut p| p.remove(&at.display().to_string())).unwrap_or_else(unpinned);
+    Some(StartedHere { session: h.session.clone(), profile: h.profile, started_by: h.started_by, harness: h.harness, branch: h.branch.clone(), pin, chat_turn: h.chat_turn })
 }
 
 /// A directory's repository settings as they are now (`Policy::pin`), or why not.
@@ -651,11 +464,7 @@ pub struct DaemonEngine {
 
 impl DaemonEngine {
     pub fn new(m: Machine, held: Arc<dyn HeldSessions>) -> DaemonEngine {
-        DaemonEngine {
-            m,
-            held,
-            live: Mutex::new(HashMap::new()),
-        }
+        DaemonEngine { m, held, live: Mutex::new(HashMap::new()) }
     }
 
     /// The origin a start's first prompt carries: the session that asked
@@ -669,42 +478,18 @@ impl DaemonEngine {
         if plan.remote {
             return None;
         }
-        let Some(Origin::Session { session }) = &plan.origin else {
-            return None;
-        };
-        let known = self
-            .held
-            .get(session)
-            .is_some_and(|h| h.machine == self.m.name)
-            || crate::steer::start_of(&self.m.sessions, session).is_some();
-        known.then(|| {
-            Box::new(crate::protocol::Origin {
-                role: None,
-                kind: crate::protocol::OriginKind::Agent,
-                session_id: Some(session.clone()),
-                device: None,
-                attendance: None,
-                via: None,
-            })
-        })
+        let Some(Origin::Session { session }) = &plan.origin else { return None };
+        let known = self.held.get(session).is_some_and(|h| h.machine == self.m.name) || crate::steer::start_of(&self.m.sessions, session).is_some();
+        known.then(|| Box::new(crate::protocol::Origin { role: None, kind: crate::protocol::OriginKind::Agent, session_id: Some(session.clone()), device: None, attendance: None, via: None }))
     }
 
     fn mode(&self, dir: &Path) -> Result<PermissionMode, Refusal> {
-        (self.m.mode_for)(dir)
-            .map(started_mode)
-            .map_err(|(code, line)| host_refusal(&code, &line))
+        (self.m.mode_for)(dir).map(started_mode).map_err(|(code, line)| host_refusal(&code, &line))
     }
 }
 
 fn host_refusal(code: &str, line: &str) -> Refusal {
-    Refusal {
-        code: code.to_string(),
-        line: line.to_string(),
-        fix: Fix {
-            label: "See what runs there".into(),
-            command: "gruntas status".into(),
-        },
-    }
+    Refusal { code: code.to_string(), line: line.to_string(), fix: Fix { label: "See what runs there".into(), command: "gruntas status".into() } }
 }
 
 fn engine_refusal(e: crate::engine::EngineError) -> Refusal {
@@ -712,33 +497,18 @@ fn engine_refusal(e: crate::engine::EngineError) -> Refusal {
 }
 
 fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64)
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
 }
 
 /// Runs `cmd` on a client of the daemon connected in `cwd` that answers
 /// approvals, on a thread of its own, for the whole turn: its session id is
 /// sent back once the turn has started (or why it did not), each approval
 /// handed to `events` as a question, and the turn's end told to `events`.
-fn run_turn(
-    socket: PathBuf,
-    cwd: PathBuf,
-    version: String,
-    switch: Option<ModelRef>,
-    cmd: Command,
-    events: Events,
-) -> Result<String, Refusal> {
+fn run_turn(socket: PathBuf, cwd: PathBuf, version: String, switch: Option<ModelRef>, cmd: Command, events: Events) -> Result<String, Refusal> {
     let (tx, rx) = std::sync::mpsc::channel::<Result<String, Refusal>>();
     std::thread::spawn(move || {
-        let Ok(rt) = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-        else {
-            let _ = tx.send(Err(host_refusal(
-                "host_failed",
-                "This machine has no async runtime for the session",
-            )));
+        let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
+            let _ = tx.send(Err(host_refusal("host_failed", "This machine has no async runtime for the session")));
             return;
         };
         rt.block_on(async move {
@@ -780,12 +550,7 @@ fn run_turn(
             }
         });
     });
-    rx.recv().unwrap_or_else(|_| {
-        Err(host_refusal(
-            "host_failed",
-            "The session's turn did not start",
-        ))
-    })
+    rx.recv().unwrap_or_else(|_| Err(host_refusal("host_failed", "The session's turn did not start")))
 }
 
 /// What an approval on a turn's stream tells `events`: each question it
@@ -798,11 +563,7 @@ fn approval(ev: &LiveEvent, events: &Events) {
                 events.asked(&r.session_id, &r.request_id, q);
             }
         }
-        LiveEvent::ApprovalResolved {
-            session_id,
-            request_id,
-            ..
-        } => events.answered(session_id, request_id),
+        LiveEvent::ApprovalResolved { session_id, request_id, .. } => events.answered(session_id, request_id),
         _ => {}
     }
 }
@@ -813,23 +574,12 @@ impl Engine for DaemonEngine {
     }
 
     fn has_room(&self, placed: usize) -> bool {
-        super::placement::room_in(
-            &(self.m.capacity)(),
-            u32::try_from(placed).unwrap_or(u32::MAX),
-        )
+        super::placement::room_in(&(self.m.capacity)(), u32::try_from(placed).unwrap_or(u32::MAX))
     }
 
     fn others_running(&self) -> u32 {
-        let held = self
-            .held
-            .list()
-            .iter()
-            .filter(|h| matches!(h.state, SessionState::Running | SessionState::Waiting))
-            .count();
-        (self.m.capacity)()
-            .agent_slots
-            .in_use
-            .saturating_sub(u32::try_from(held).unwrap_or(u32::MAX))
+        let held = self.held.list().iter().filter(|h| matches!(h.state, SessionState::Running | SessionState::Waiting)).count();
+        (self.m.capacity)().agent_slots.in_use.saturating_sub(u32::try_from(held).unwrap_or(u32::MAX))
     }
 
     fn harness(&self, asked: Option<Harness>) -> Harness {
@@ -839,14 +589,7 @@ impl Engine for DaemonEngine {
     fn can_run(&self, harness: Harness) -> Result<(), Refusal> {
         if harness == Harness::Pi {
             // pi's engine (U07) starts the pi on the PATH: none, no start.
-            (self.m.pi)().map_err(|e| Refusal {
-                code: e.code,
-                line: e.message,
-                fix: Fix {
-                    label: "Install pi, then send it again".into(),
-                    command: "gruntas pi extension".into(),
-                },
-            })?;
+            (self.m.pi)().map_err(|e| Refusal { code: e.code, line: e.message, fix: Fix { label: "Install pi, then send it again".into(), command: "gruntas pi extension".into() } })?;
         }
         account_here(&(self.m.instances)(), harness, now_ms()).map(drop)
     }
@@ -863,14 +606,7 @@ impl Engine for DaemonEngine {
         let clone = (self.m.clone_of)(&plan.project)?;
         let model = account_here(&(self.m.instances)(), plan.harness, now_ms())?;
         let mode = self.mode(&clone)?;
-        let (wt, live) =
-            crate::worktree::create_from_default(&clone, &self.m.worktrees, &plan.held_as)
-                .map_err(|e| {
-                    host_refusal(
-                        "worktree_failed",
-                        &format!("No worktree for {}: {e}", plan.project),
-                    )
-                })?;
+        let (wt, live) = crate::worktree::create_from_default(&clone, &self.m.worktrees, &plan.held_as).map_err(|e| host_refusal("worktree_failed", &format!("No worktree for {}: {e}", plan.project)))?;
         let discard = |live: crate::worktree::manage::Held, trusted: bool| {
             drop(live);
             if trusted {
@@ -883,28 +619,15 @@ impl Engine for DaemonEngine {
         };
         if let Err(e) = (self.m.trust)(&wt.path) {
             discard(live, false);
-            return Err(host_refusal(
-                "trust_failed",
-                &format!(
-                    "The worktree for {} could not be trusted: {e}",
-                    plan.project
-                ),
-            ));
+            return Err(host_refusal("trust_failed", &format!("The worktree for {} could not be trusted: {e}", plan.project)));
         }
         // Its repository settings as they are before anything of it runs:
         // what its profile holds every turn to (D4).
         // Kept beside its held record, so a restart keeps it.
-        let pinned = (self.m.pin_for)(&wt.path)
-            .map_err(|e| format!("The settings of {} do not read: {e}", plan.project))
-            .and_then(|pin| {
-                let dir = self
-                    .m
-                    .socket
-                    .parent()
-                    .ok_or("this daemon has no directory to keep them in")?;
-                pin_started(dir, &wt.path, pin)
-                    .map_err(|e| format!("The settings of {} could not be kept: {e}", plan.project))
-            });
+        let pinned = (self.m.pin_for)(&wt.path).map_err(|e| format!("The settings of {} do not read: {e}", plan.project)).and_then(|pin| {
+            let dir = self.m.socket.parent().ok_or("this daemon has no directory to keep them in")?;
+            pin_started(dir, &wt.path, pin).map_err(|e| format!("The settings of {} could not be kept: {e}", plan.project))
+        });
         if let Err(e) = pinned {
             discard(live, true);
             return Err(host_refusal("bad_settings", &e));
@@ -915,14 +638,7 @@ impl Engine for DaemonEngine {
             discard(live, true);
             return Err(super::start::no_session());
         }
-        let started = run_turn(
-            self.m.socket.clone(),
-            wt.path.clone(),
-            self.m.version.clone(),
-            Some(model.clone()),
-            plan_prompt(plan, model, mode, self.parent_of(plan)),
-            events,
-        );
+        let started = run_turn(self.m.socket.clone(), wt.path.clone(), self.m.version.clone(), Some(model.clone()), plan_prompt(plan, model, mode, self.parent_of(plan)), events);
         let session = match started {
             Ok(s) => s,
             Err(r) => {
@@ -930,72 +646,25 @@ impl Engine for DaemonEngine {
                 return Err(r);
             }
         };
-        self.live
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(session.clone(), (live, mode));
-        Ok(Begun {
-            session,
-            worktree: wt.path.display().to_string(),
-            branch: wt.branch(),
-        })
+        self.live.lock().unwrap_or_else(|e| e.into_inner()).insert(session.clone(), (live, mode));
+        Ok(Begun { session, worktree: wt.path.display().to_string(), branch: wt.branch() })
     }
 
-    fn deliver(
-        &self,
-        held: &HeldSession,
-        text: &str,
-        confined: bool,
-        events: Events,
-    ) -> Result<(), Refusal> {
+    fn deliver(&self, held: &HeldSession, text: &str, confined: bool, events: Events) -> Result<(), Refusal> {
         if confined && !self.sandbox() {
             return Err(super::start::no_sandbox());
         }
         // The mode it began in; one held from before a restart, `default`.
-        let mode = self
-            .live
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&held.session)
-            .map_or(PermissionMode::Default, |(_, m)| *m);
-        run_turn(
-            self.m.socket.clone(),
-            PathBuf::from(&held.worktree),
-            self.m.version.clone(),
-            None,
-            next_prompt(held, text, mode, confined, None),
-            events,
-        )
-        .map(drop)
+        let mode = self.live.lock().unwrap_or_else(|e| e.into_inner()).get(&held.session).map_or(PermissionMode::Default, |(_, m)| *m);
+        run_turn(self.m.socket.clone(), PathBuf::from(&held.worktree), self.m.version.clone(), None, next_prompt(held, text, mode, confined, None), events).map(drop)
     }
 
     fn stop(&self, held: &HeldSession) -> Result<(), Refusal> {
-        let (socket, version, session) = (
-            self.m.socket.clone(),
-            self.m.version.clone(),
-            held.session.clone(),
-        );
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|_| {
-                host_refusal(
-                    "host_failed",
-                    "This machine has no async runtime to stop the session",
-                )
-            })?;
+        let (socket, version, session) = (self.m.socket.clone(), self.m.version.clone(), held.session.clone());
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|_| host_refusal("host_failed", "This machine has no async runtime to stop the session"))?;
         let stopped = rt.block_on(async {
             match Client::connect_as(&socket, Path::new("/"), &version, false, true).await {
-                Ok(d) => match d
-                    .execute(
-                        Command::Interrupt {
-                            session_id: session,
-                            origin: None,
-                        },
-                        tokio::sync::mpsc::channel(1).0,
-                    )
-                    .await
-                {
+                Ok(d) => match d.execute(Command::Interrupt { session_id: session, origin: None }, tokio::sync::mpsc::channel(1).0).await {
                     // No turn running is stopped already; one about to
                     // start is stopped once it has (`start::stop_if_ended`).
                     Err(e) if e.code != "no_running_turn" => Err(engine_refusal(e)),
@@ -1008,30 +677,14 @@ impl Engine for DaemonEngine {
         });
         // Its worktree and branch are kept (D11); only the live hold goes.
         if stopped.is_ok() {
-            self.live
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&held.session);
+            self.live.lock().unwrap_or_else(|e| e.into_inner()).remove(&held.session);
         }
         stopped
     }
 
     fn may_steer(&self, request: &Request, held: &HeldSession) -> Result<(), Refusal> {
         let origin = steering_origin(request, &self.m.name);
-        crate::steer::allow(
-            crate::steer::read(&self.m.sessions),
-            Some(&origin),
-            &held.session,
-            &self.m.sessions,
-        )
-        .map_err(|why| Refusal {
-            code: "steer_refused".into(),
-            line: why,
-            fix: Fix {
-                label: "At a terminal there, let it with".into(),
-                command: "gruntas config set steer any".into(),
-            },
-        })
+        crate::steer::allow(crate::steer::read(&self.m.sessions), Some(&origin), &held.session, &self.m.sessions).map_err(|why| Refusal { code: "steer_refused".into(), line: why, fix: Fix { label: "At a terminal there, let it with".into(), command: "gruntas config set steer any".into() } })
     }
 }
 
@@ -1044,32 +697,8 @@ mod tests {
     use gruntas_client::protocol::LimitState;
 
     fn instance(name: &str, kind: &str, used: Option<f64>, limited: bool) -> AnnouncedInstance {
-        let windows = used
-            .map(|u| {
-                vec![AnnouncedWindow {
-                    window: "five_hour".into(),
-                    status: if limited {
-                        LimitState::Limited
-                    } else {
-                        LimitState::Allowed
-                    },
-                    used_percent: Some(u),
-                    resets_at_ms: Some(now_ms() + 3_600_000),
-                    seen_at_ms: now_ms(),
-                }]
-            })
-            .unwrap_or_default();
-        AnnouncedInstance {
-            name: name.into(),
-            kind: kind.into(),
-            ready: true,
-            state: "ready".into(),
-            fix: None,
-            models: vec!["sonnet-5-5".into()],
-            limit: None,
-            login: None,
-            windows,
-        }
+        let windows = used.map(|u| vec![AnnouncedWindow { window: "five_hour".into(), status: if limited { LimitState::Limited } else { LimitState::Allowed }, used_percent: Some(u), resets_at_ms: Some(now_ms() + 3_600_000), seen_at_ms: now_ms() }]).unwrap_or_default();
+        AnnouncedInstance { name: name.into(), kind: kind.into(), ready: true, state: "ready".into(), fix: None, models: vec!["sonnet-5-5".into()], limit: None, login: None, windows }
     }
 
     /// D8 and the live finding: this machine's own ready account with the
@@ -1084,71 +713,23 @@ mod tests {
             instance("claude:spare", claude, Some(5.0), true),
             instance("codex", "codex-app-server", Some(0.0), false),
         ];
-        assert_eq!(
-            account_here(&here, Harness::Claude, now_ms()).unwrap(),
-            ModelRef {
-                instance: "claude:work".into(),
-                model: "sonnet-5-5".into()
-            }
-        );
-        assert_eq!(
-            account_here(&here, Harness::Codex, now_ms())
-                .unwrap()
-                .instance,
-            "codex"
-        );
+        assert_eq!(account_here(&here, Harness::Claude, now_ms()).unwrap(), ModelRef { instance: "claude:work".into(), model: "sonnet-5-5".into() });
+        assert_eq!(account_here(&here, Harness::Codex, now_ms()).unwrap().instance, "codex");
         // Usage unknown ranks after one known to have room.
-        let unknown = vec![
-            instance("claude:new", claude, None, false),
-            instance("claude", claude, Some(60.0), false),
-        ];
-        assert_eq!(
-            account_here(&unknown, Harness::Claude, now_ms())
-                .unwrap()
-                .instance,
-            "claude"
-        );
+        let unknown = vec![instance("claude:new", claude, None, false), instance("claude", claude, Some(60.0), false)];
+        assert_eq!(account_here(&unknown, Harness::Claude, now_ms()).unwrap().instance, "claude");
         let spent = vec![instance("claude", claude, Some(100.0), true)];
-        assert_eq!(
-            account_here(&spent, Harness::Claude, now_ms())
-                .unwrap_err()
-                .failure(),
-            Some(Failure::OutOfUsage)
-        );
-        assert_eq!(
-            account_here(&[], Harness::Codex, now_ms())
-                .unwrap_err()
-                .failure(),
-            Some(Failure::NotSignedIn)
-        );
+        assert_eq!(account_here(&spent, Harness::Claude, now_ms()).unwrap_err().failure(), Some(Failure::OutOfUsage));
+        assert_eq!(account_here(&[], Harness::Codex, now_ms()).unwrap_err().failure(), Some(Failure::NotSignedIn));
         // A start from another device naming the sender's default account,
         // which this machine lacks, runs on this machine's own; one naming
         // an account at its limit here does not run there.
-        let sender = ModelRef {
-            instance: "claude:laptop".into(),
-            model: "sonnet-5-5".into(),
-        };
-        assert_eq!(
-            account_for(&here, &sender, now_ms()).unwrap().instance,
-            "claude:work"
-        );
-        let at_limit = ModelRef {
-            instance: "claude:spare".into(),
-            model: "sonnet-5-5".into(),
-        };
-        assert_eq!(
-            account_for(&here, &at_limit, now_ms()).unwrap().instance,
-            "claude:work"
-        );
-        let fine = ModelRef {
-            instance: "claude".into(),
-            model: "sonnet-5-5".into(),
-        };
-        assert_eq!(
-            account_for(&here, &fine, now_ms()).unwrap(),
-            fine,
-            "one ready here with room is kept"
-        );
+        let sender = ModelRef { instance: "claude:laptop".into(), model: "sonnet-5-5".into() };
+        assert_eq!(account_for(&here, &sender, now_ms()).unwrap().instance, "claude:work");
+        let at_limit = ModelRef { instance: "claude:spare".into(), model: "sonnet-5-5".into() };
+        assert_eq!(account_for(&here, &at_limit, now_ms()).unwrap().instance, "claude:work");
+        let fine = ModelRef { instance: "claude".into(), model: "sonnet-5-5".into() };
+        assert_eq!(account_for(&here, &fine, now_ms()).unwrap(), fine, "one ready here with room is kept");
     }
 
     /// Review round 1: the account a start moves to keeps the model asked,
@@ -1159,64 +740,23 @@ mod tests {
     fn d8_the_fallback_account_keeps_the_model_asked_or_says_why_not() {
         let mut work = instance("claude:work", "claude-code", Some(30.0), false);
         work.models = vec!["sonnet-5-5".into(), "opus-5-5".into()];
-        let here = vec![
-            work,
-            instance("codex-main", "codex-app-server", Some(0.0), false),
-        ];
-        let opus = ModelRef {
-            instance: "claude:laptop".into(),
-            model: "opus-5-5".into(),
-        };
-        assert_eq!(
-            account_for(&here, &opus, now_ms()).unwrap(),
-            ModelRef {
-                instance: "claude:work".into(),
-                model: "opus-5-5".into()
-            }
-        );
+        let here = vec![work, instance("codex-main", "codex-app-server", Some(0.0), false)];
+        let opus = ModelRef { instance: "claude:laptop".into(), model: "opus-5-5".into() };
+        assert_eq!(account_for(&here, &opus, now_ms()).unwrap(), ModelRef { instance: "claude:work".into(), model: "opus-5-5".into() });
         // A Claude model on an account named like Codex's: still Claude's.
-        let named_codex = ModelRef {
-            instance: "codex-laptop".into(),
-            model: "opus-5-5".into(),
-        };
-        assert_eq!(
-            account_for(&here, &named_codex, now_ms()).unwrap().instance,
-            "claude:work"
-        );
+        let named_codex = ModelRef { instance: "codex-laptop".into(), model: "opus-5-5".into() };
+        assert_eq!(account_for(&here, &named_codex, now_ms()).unwrap().instance, "claude:work");
         // A GPT goes to Codex, on the GPT asked.
-        let gpt = ModelRef {
-            instance: "codex:laptop".into(),
-            model: "gpt-5.5".into(),
-        };
-        assert_eq!(
-            account_for(&here, &gpt, now_ms()).unwrap(),
-            ModelRef {
-                instance: "codex-main".into(),
-                model: "gpt-5.5".into()
-            }
-        );
+        let gpt = ModelRef { instance: "codex:laptop".into(), model: "gpt-5.5".into() };
+        assert_eq!(account_for(&here, &gpt, now_ms()).unwrap(), ModelRef { instance: "codex-main".into(), model: "gpt-5.5".into() });
         // No Codex account here: refused with the catalog's line.
         let claude_only = vec![instance("claude", "claude-code", Some(10.0), false)];
-        assert_eq!(
-            account_for(&claude_only, &gpt, now_ms())
-                .unwrap_err()
-                .failure(),
-            Some(Failure::NotSignedIn)
-        );
+        assert_eq!(account_for(&claude_only, &gpt, now_ms()).unwrap_err().failure(), Some(Failure::NotSignedIn));
         // A Codex account at its limit is out of usage, never a Claude one.
-        let spent = vec![
-            instance("claude", "claude-code", Some(10.0), false),
-            instance("codex", "codex-app-server", Some(100.0), true),
-        ];
-        assert_eq!(
-            account_for(&spent, &gpt, now_ms()).unwrap_err().failure(),
-            Some(Failure::OutOfUsage)
-        );
+        let spent = vec![instance("claude", "claude-code", Some(10.0), false), instance("codex", "codex-app-server", Some(100.0), true)];
+        assert_eq!(account_for(&spent, &gpt, now_ms()).unwrap_err().failure(), Some(Failure::OutOfUsage));
         // A model neither harness runs.
-        let grok = ModelRef {
-            instance: "claude".into(),
-            model: "grok-4".into(),
-        };
+        let grok = ModelRef { instance: "claude".into(), model: "grok-4".into() };
         assert!(account_for(&claude_only, &grok, now_ms()).is_err());
     }
 
@@ -1236,13 +776,7 @@ mod tests {
         std::fs::create_dir_all(&home).unwrap();
         std::fs::create_dir_all(&worktree).unwrap();
         let user = root.join("user").display().to_string();
-        let env = |k: &str| {
-            if k == "HOME" {
-                user.clone()
-            } else {
-                String::new()
-            }
-        };
+        let env = |k: &str| if k == "HOME" { user.clone() } else { String::new() };
         let fence = crate::launch::Fence::of(crate::launch::hidden(&home, &env));
         let claude = crate::launch::claude_fence(&fence);
         let codex = crate::launch::codex_fence(&fence, &worktree, true).join(" ");
@@ -1251,42 +785,15 @@ mod tests {
             std::fs::write(&path, "{}").unwrap();
             assert!(!fence.writes(&path), "{name}: within the fence");
             for tool in ["Edit", "Write", "MultiEdit", "NotebookEdit"] {
-                let answer = crate::claude::fence_guard(
-                    &fence,
-                    &worktree,
-                    &serde_json::json!({"tool_name": tool, "tool_input": {"file_path": path.display().to_string(), "notebook_path": path.display().to_string()}}),
-                );
-                assert_eq!(
-                    answer["hookSpecificOutput"]["permissionDecision"], "deny",
-                    "{name} by {tool}: {answer}"
-                );
+                let answer = crate::claude::fence_guard(&fence, &worktree, &serde_json::json!({"tool_name": tool, "tool_input": {"file_path": path.display().to_string(), "notebook_path": path.display().to_string()}}));
+                assert_eq!(answer["hookSpecificOutput"]["permissionDecision"], "deny", "{name} by {tool}: {answer}");
             }
-            assert_eq!(
-                std::fs::read_to_string(&path).unwrap(),
-                "{}",
-                "{name}: changed"
-            );
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}", "{name}: changed");
         }
-        assert!(
-            fence.writes(&worktree.join("src.rs")),
-            "its own worktree is its to write"
-        );
+        assert!(fence.writes(&worktree.join("src.rs")), "its own worktree is its to write");
         let hidden = home.display().to_string();
-        assert!(
-            claude["sandbox"]["filesystem"]["denyRead"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|p| p == hidden.as_str()),
-            "{claude}"
-        );
-        assert_eq!(
-            (
-                claude["sandbox"]["failIfUnavailable"].as_bool(),
-                claude["sandbox"]["allowUnsandboxedCommands"].as_bool()
-            ),
-            (Some(true), Some(false))
-        );
+        assert!(claude["sandbox"]["filesystem"]["denyRead"].as_array().unwrap().iter().any(|p| p == hidden.as_str()), "{claude}");
+        assert_eq!((claude["sandbox"]["failIfUnavailable"].as_bool(), claude["sandbox"]["allowUnsandboxedCommands"].as_bool()), (Some(true), Some(false)));
         assert!(codex.contains(&format!("{hidden}\"=\"none\"")), "{codex}");
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -1294,30 +801,11 @@ mod tests {
     /// D13: a chat-held start or turn is fenced; any other is not.
     #[test]
     fn d13_a_chat_held_start_or_turn_is_fenced() {
-        let model = ModelRef {
-            instance: "claude".into(),
-            model: "sonnet-5-5".into(),
-        };
+        let model = ModelRef { instance: "claude".into(), model: "sonnet-5-5".into() };
         for fence in [true, false] {
-            let Command::Prompt { fenced, .. } = first_prompt(
-                "fix it",
-                model.clone(),
-                PermissionMode::Default,
-                fence,
-                None,
-            ) else {
-                panic!()
-            };
+            let Command::Prompt { fenced, .. } = first_prompt("fix it", model.clone(), PermissionMode::Default, fence, None) else { panic!() };
             assert_eq!(fenced, fence);
-            let Command::Prompt { fenced, .. } = next_prompt(
-                &fake::held_session(),
-                "and this",
-                PermissionMode::Default,
-                fence,
-                None,
-            ) else {
-                panic!()
-            };
+            let Command::Prompt { fenced, .. } = next_prompt(&fake::held_session(), "and this", PermissionMode::Default, fence, None) else { panic!() };
             assert_eq!(fenced, fence);
         }
     }
@@ -1326,31 +814,16 @@ mod tests {
     /// Claude Code.
     #[test]
     fn d8_the_harness_is_the_sentences_else_the_configs() {
-        let home =
-            std::env::temp_dir().join(format!("gruntas-harness-config-{}", std::process::id()));
+        let home = std::env::temp_dir().join(format!("gruntas-harness-config-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         let sessions = home.join("sessions");
         std::fs::create_dir_all(&sessions).unwrap();
         assert_eq!(configured_harness(&sessions), Harness::Claude);
-        std::fs::write(
-            home.join(gruntas_api::home::CONFIG),
-            r#"{"harness":"codex"}"#,
-        )
-        .unwrap();
+        std::fs::write(home.join(gruntas_api::home::CONFIG), r#"{"harness":"codex"}"#).unwrap();
         assert_eq!(configured_harness(&sessions), Harness::Codex);
-        assert_eq!(
-            harness_for(None, configured_harness(&sessions)),
-            Harness::Codex
-        );
-        assert_eq!(
-            harness_for(Some(Harness::Pi), configured_harness(&sessions)),
-            Harness::Pi
-        );
-        std::fs::write(
-            home.join(gruntas_api::home::CONFIG),
-            r#"{"harness":"emacs"}"#,
-        )
-        .unwrap();
+        assert_eq!(harness_for(None, configured_harness(&sessions)), Harness::Codex);
+        assert_eq!(harness_for(Some(Harness::Pi), configured_harness(&sessions)), Harness::Pi);
+        std::fs::write(home.join(gruntas_api::home::CONFIG), r#"{"harness":"emacs"}"#).unwrap();
         assert_eq!(configured_harness(&sessions), Harness::Claude);
         assert!(parse_harness("emacs").is_err());
         for w in HARNESS_WORDS {
@@ -1364,69 +837,13 @@ mod tests {
     /// the `default` the old steer forced on every one.
     #[test]
     fn d9_every_turn_keeps_rollover_on_and_the_started_mode() {
-        let model = ModelRef {
-            instance: "claude:work".into(),
-            model: "sonnet-5-5".into(),
-        };
-        let Command::Prompt {
-            rollover,
-            permission_mode,
-            attendance,
-            model: Some(m),
-            ..
-        } = first_prompt(
-            "fix it",
-            model.clone(),
-            started_mode(PermissionMode::AcceptEdits),
-            false,
-            None,
-        )
-        else {
-            panic!()
-        };
-        assert_eq!(
-            (rollover, permission_mode, attendance, m),
-            (
-                Some(Rollover::Auto),
-                PermissionMode::AcceptEdits,
-                Some(Attendance::Unattended),
-                model
-            )
-        );
-        let held = HeldSession {
-            rollover: true,
-            ..fake::held_session()
-        };
-        let Command::Prompt {
-            rollover,
-            permission_mode,
-            session_id,
-            model,
-            ..
-        } = next_prompt(
-            &held,
-            "now the docs",
-            started_mode(PermissionMode::AcceptEdits),
-            false,
-            None,
-        )
-        else {
-            panic!()
-        };
-        assert_eq!(
-            (rollover, permission_mode, session_id.as_deref(), model),
-            (
-                Some(Rollover::Auto),
-                PermissionMode::AcceptEdits,
-                Some(fake::SESSION),
-                None
-            )
-        );
-        assert_eq!(
-            started_mode(PermissionMode::BypassPermissions),
-            PermissionMode::Default,
-            "a start never asks nobody"
-        );
+        let model = ModelRef { instance: "claude:work".into(), model: "sonnet-5-5".into() };
+        let Command::Prompt { rollover, permission_mode, attendance, model: Some(m), .. } = first_prompt("fix it", model.clone(), started_mode(PermissionMode::AcceptEdits), false, None) else { panic!() };
+        assert_eq!((rollover, permission_mode, attendance, m), (Some(Rollover::Auto), PermissionMode::AcceptEdits, Some(Attendance::Unattended), model));
+        let held = HeldSession { rollover: true, ..fake::held_session() };
+        let Command::Prompt { rollover, permission_mode, session_id, model, .. } = next_prompt(&held, "now the docs", started_mode(PermissionMode::AcceptEdits), false, None) else { panic!() };
+        assert_eq!((rollover, permission_mode, session_id.as_deref(), model), (Some(Rollover::Auto), PermissionMode::AcceptEdits, Some(fake::SESSION), None));
+        assert_eq!(started_mode(PermissionMode::BypassPermissions), PermissionMode::Default, "a start never asks nobody");
     }
 
     /// A request of this machine's own: its terminal and chats are the
@@ -1437,16 +854,8 @@ mod tests {
         use crate::protocol::OriginKind;
         let local = Request::new("stop", Entrance::Terminal);
         assert_eq!(steering_origin(&local, "studio").kind, OriginKind::Person);
-        let inside = Request {
-            origin: Some(Origin::Session {
-                session: fake::OTHER.into(),
-            }),
-            ..local
-        };
-        assert_eq!(
-            steering_origin(&inside, "studio").session_id.as_deref(),
-            Some(fake::OTHER)
-        );
+        let inside = Request { origin: Some(Origin::Session { session: fake::OTHER.into() }), ..local };
+        assert_eq!(steering_origin(&inside, "studio").session_id.as_deref(), Some(fake::OTHER));
         let mcp = Request::new("stop", Entrance::Mcp);
         assert_eq!(steering_origin(&mcp, "studio").kind, OriginKind::Agent);
     }
@@ -1467,8 +876,7 @@ mod tests {
     fn r_sec_4_a_remote_request_is_judged_as_todays_message_from_its_device() {
         use crate::protocol::{Attendance, Origin as O, OriginKind};
         const SENDER: &str = "laptop-device";
-        let home =
-            std::env::temp_dir().join(format!("gruntas-steer-remote-{}", std::process::id()));
+        let home = std::env::temp_dir().join(format!("gruntas-steer-remote-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         let sessions = home.join("sessions");
         std::fs::create_dir_all(&sessions).unwrap();
@@ -1478,110 +886,36 @@ mod tests {
         const PARENT: &str = "0190f3c2-0000-7000-8000-00000000aaaa";
         const LONER: &str = "0190f3c2-0000-7000-8000-00000000bbbb";
         const THERE: &str = fake::OTHER;
-        let record = |id: &str, started_by: Option<&str>, attendance: Option<Attendance>| {
-            drop(
-                crate::log::SessionLog::create_as(
-                    &sessions,
-                    id.to_string(),
-                    Path::new("/w"),
-                    "test",
-                    None,
-                    None,
-                    attendance,
-                    started_by,
-                    false,
-                )
-                .unwrap(),
-            )
-        };
+        let record = |id: &str, started_by: Option<&str>, attendance: Option<Attendance>| drop(crate::log::SessionLog::create_as(&sessions, id.to_string(), Path::new("/w"), "test", None, None, attendance, started_by, false).unwrap());
         record(fake::SESSION, Some(PARENT), None);
         record(LONER, None, Some(Attendance::Unattended));
         // Today's message from SENDER, as each sender builds it: a session's
         // with the attendance its registration records.
-        let person = |via: Option<&str>| O {
-            role: None,
-            kind: OriginKind::Person,
-            session_id: None,
-            device: Some(SENDER.into()),
-            attendance: None,
-            via: via.map(String::from),
-        };
-        let agent = |session: Option<&str>, attendance: Option<Attendance>| O {
-            role: None,
-            kind: OriginKind::Agent,
-            session_id: session.map(String::from),
-            device: Some(SENDER.into()),
-            attendance,
-            via: None,
-        };
-        let remote = |entrance: Entrance, origin: Option<Origin>| Request {
-            remote: true,
-            sent_from: Some(SENDER.into()),
-            origin,
-            ..Request::new("stop", entrance)
-        };
-        let stated = |entrance: Entrance, session: &str, attendance: Attendance| Request {
-            attendance: Some(attendance),
-            ..remote(
-                entrance,
-                Some(Origin::Session {
-                    session: session.into(),
-                }),
-            )
-        };
-        let chat = Some(Origin::Chat {
-            chat: "telegram".into(),
-            message: 7,
-        });
+        let person = |via: Option<&str>| O { role: None, kind: OriginKind::Person, session_id: None, device: Some(SENDER.into()), attendance: None, via: via.map(String::from) };
+        let agent = |session: Option<&str>, attendance: Option<Attendance>| O { role: None, kind: OriginKind::Agent, session_id: session.map(String::from), device: Some(SENDER.into()), attendance, via: None };
+        let remote = |entrance: Entrance, origin: Option<Origin>| Request { remote: true, sent_from: Some(SENDER.into()), origin, ..Request::new("stop", entrance) };
+        let stated = |entrance: Entrance, session: &str, attendance: Attendance| Request { attendance: Some(attendance), ..remote(entrance, Some(Origin::Session { session: session.into() })) };
+        let chat = Some(Origin::Chat { chat: "telegram".into(), message: 7 });
         let session = |s: &str| Some(Origin::Session { session: s.into() });
         let (attended, unattended) = (Some(Attendance::Attended), Some(Attendance::Unattended));
         let cases = [
             (remote(Entrance::Terminal, None), person(None)),
             (remote(Entrance::Chat, None), person(Some("chat"))),
             (remote(Entrance::Assistant, None), person(Some("chat"))),
-            (
-                remote(Entrance::Chat, chat.clone()),
-                person(Some("telegram")),
-            ),
+            (remote(Entrance::Chat, chat.clone()), person(Some("telegram"))),
             (remote(Entrance::Terminal, chat), person(Some("telegram"))),
             (remote(Entrance::Mcp, None), agent(None, None)),
             // Forwarded with none stated: a held session's, unattended.
-            (
-                remote(Entrance::Mcp, session(PARENT)),
-                agent(Some(PARENT), unattended),
-            ),
-            (
-                remote(Entrance::Mcp, session(LONER)),
-                agent(Some(LONER), unattended),
-            ),
-            (
-                remote(Entrance::Mcp, session(THERE)),
-                agent(Some(THERE), unattended),
-            ),
-            (
-                remote(Entrance::Terminal, session(THERE)),
-                agent(Some(THERE), unattended),
-            ),
-            (
-                stated(Entrance::Mcp, THERE, Attendance::Unattended),
-                agent(Some(THERE), unattended),
-            ),
-            (
-                stated(Entrance::Terminal, THERE, Attendance::Unattended),
-                agent(Some(THERE), unattended),
-            ),
-            (
-                stated(Entrance::Mcp, THERE, Attendance::Attended),
-                agent(Some(THERE), attended),
-            ),
+            (remote(Entrance::Mcp, session(PARENT)), agent(Some(PARENT), unattended)),
+            (remote(Entrance::Mcp, session(LONER)), agent(Some(LONER), unattended)),
+            (remote(Entrance::Mcp, session(THERE)), agent(Some(THERE), unattended)),
+            (remote(Entrance::Terminal, session(THERE)), agent(Some(THERE), unattended)),
+            (stated(Entrance::Mcp, THERE, Attendance::Unattended), agent(Some(THERE), unattended)),
+            (stated(Entrance::Terminal, THERE, Attendance::Unattended), agent(Some(THERE), unattended)),
+            (stated(Entrance::Mcp, THERE, Attendance::Attended), agent(Some(THERE), attended)),
         ];
-        for setting in [
-            crate::steer::Setting::Children,
-            crate::steer::Setting::Attended,
-            crate::steer::Setting::Any,
-        ] {
-            let allowed =
-                |o: &O| crate::steer::allow(setting, Some(o), fake::SESSION, &sessions).is_ok();
+        for setting in [crate::steer::Setting::Children, crate::steer::Setting::Attended, crate::steer::Setting::Any] {
+            let allowed = |o: &O| crate::steer::allow(setting, Some(o), fake::SESSION, &sessions).is_ok();
             for (request, today) in &cases {
                 let o = steering_origin(request, "studio");
                 assert_eq!(o, *today, "{request:?}");
@@ -1589,21 +923,10 @@ mod tests {
                 // An unattended session that is not the parent reaches no
                 // further than the same device's request through the same
                 // entrance without it, MCP included.
-                let unattended_stranger = matches!(&request.origin, Some(Origin::Session { session }) if session != PARENT)
-                    && o.attendance == unattended;
+                let unattended_stranger = matches!(&request.origin, Some(Origin::Session { session }) if session != PARENT) && o.attendance == unattended;
                 if unattended_stranger {
-                    let bare = steering_origin(
-                        &Request {
-                            origin: None,
-                            attendance: None,
-                            ..request.clone()
-                        },
-                        "studio",
-                    );
-                    assert!(
-                        !allowed(&o) || allowed(&bare),
-                        "{setting:?}: the claim widened {request:?}"
-                    );
+                    let bare = steering_origin(&Request { origin: None, attendance: None, ..request.clone() }, "studio");
+                    assert!(!allowed(&o) || allowed(&bare), "{setting:?}: the claim widened {request:?}");
                 }
             }
         }
@@ -1613,86 +936,26 @@ mod tests {
         // does not; an attended session there passes, as its message does.
         let default = crate::steer::read(&sessions);
         assert_eq!(default, crate::steer::Setting::Attended);
-        let judge_in = |setting, r: &Request| {
-            crate::steer::allow(
-                setting,
-                Some(&steering_origin(r, "studio")),
-                fake::SESSION,
-                &sessions,
-            )
-            .is_ok()
-        };
+        let judge_in = |setting, r: &Request| crate::steer::allow(setting, Some(&steering_origin(r, "studio")), fake::SESSION, &sessions).is_ok();
         let judge = |r: &Request| judge_in(default, r);
-        assert!(
-            judge(&remote(Entrance::Terminal, None))
-                && judge(&remote(
-                    Entrance::Chat,
-                    Some(Origin::Chat {
-                        chat: "telegram".into(),
-                        message: 7
-                    })
-                ))
-        );
-        assert!(
-            !judge(&remote(Entrance::Mcp, None)),
-            "an agent of no session"
-        );
-        assert!(
-            !judge(&remote(Entrance::Mcp, session(LONER))),
-            "an unattended session here that did not start it"
-        );
-        for setting in [
-            crate::steer::Setting::Attended,
-            crate::steer::Setting::Children,
-        ] {
-            assert!(
-                !judge_in(setting, &remote(Entrance::Mcp, session(THERE))),
-                "{setting:?}: a held session there, no log here, not the parent"
-            );
-            assert!(
-                !judge_in(
-                    setting,
-                    &stated(Entrance::Mcp, THERE, Attendance::Unattended)
-                ),
-                "{setting:?}: an unattended session there"
-            );
+        assert!(judge(&remote(Entrance::Terminal, None)) && judge(&remote(Entrance::Chat, Some(Origin::Chat { chat: "telegram".into(), message: 7 }))));
+        assert!(!judge(&remote(Entrance::Mcp, None)), "an agent of no session");
+        assert!(!judge(&remote(Entrance::Mcp, session(LONER))), "an unattended session here that did not start it");
+        for setting in [crate::steer::Setting::Attended, crate::steer::Setting::Children] {
+            assert!(!judge_in(setting, &remote(Entrance::Mcp, session(THERE))), "{setting:?}: a held session there, no log here, not the parent");
+            assert!(!judge_in(setting, &stated(Entrance::Mcp, THERE, Attendance::Unattended)), "{setting:?}: an unattended session there");
         }
-        assert!(
-            judge(&stated(Entrance::Mcp, THERE, Attendance::Attended)),
-            "an attended session there"
-        );
-        assert!(
-            !judge_in(
-                crate::steer::Setting::Children,
-                &stated(Entrance::Mcp, THERE, Attendance::Attended)
-            ),
-            "children: not its parent"
-        );
+        assert!(judge(&stated(Entrance::Mcp, THERE, Attendance::Attended)), "an attended session there");
+        assert!(!judge_in(crate::steer::Setting::Children, &stated(Entrance::Mcp, THERE, Attendance::Attended)), "children: not its parent");
         assert!(judge(&remote(Entrance::Mcp, session(PARENT))), "its parent");
         // This machine's own request from a session states what its entrance
         // read, and is judged by the log here besides, as today.
-        let local = |attendance| Request {
-            origin: session(THERE),
-            attendance,
-            ..Request::new("stop", Entrance::Mcp)
-        };
+        let local = |attendance| Request { origin: session(THERE), attendance, ..Request::new("stop", Entrance::Mcp) };
         assert_eq!(steering_origin(&local(None), "studio").attendance, None);
-        assert_eq!(
-            steering_origin(&local(unattended), "studio").attendance,
-            unattended
-        );
+        assert_eq!(steering_origin(&local(unattended), "studio").attendance, unattended);
         // Marked remote with no signer: nothing vouches for it.
-        let unsigned = Request {
-            sent_from: None,
-            ..remote(Entrance::Terminal, None)
-        };
-        assert_eq!(
-            (
-                steering_origin(&unsigned, "studio").kind,
-                steering_origin(&unsigned, "studio").session_id
-            ),
-            (OriginKind::Agent, None)
-        );
+        let unsigned = Request { sent_from: None, ..remote(Entrance::Terminal, None) };
+        assert_eq!((steering_origin(&unsigned, "studio").kind, steering_origin(&unsigned, "studio").session_id), (OriginKind::Agent, None));
         assert!(!judge(&unsigned));
         let _ = std::fs::remove_dir_all(&home);
     }
@@ -1711,12 +974,7 @@ mod tests {
             trust: Box::new(|_| panic!("trusted past the sandbox check")),
             untrust: Box::new(|_| {}),
             mode_for: Box::new(|_| Ok(PermissionMode::Default)),
-            pi: Box::new(|| {
-                Err(crate::engine::EngineError::new(
-                    "pi_missing",
-                    "no pi in this test",
-                ))
-            }),
+            pi: Box::new(|| Err(crate::engine::EngineError::new("pi_missing", "no pi in this test"))),
             pin_for: Box::new(|_| Ok(Default::default())),
         }
     }
@@ -1729,92 +987,24 @@ mod tests {
     /// is held here.
     #[test]
     fn d13_the_daemon_engine_fences_a_chat_start_or_refuses_it() {
-        let held = Arc::new(fake::FakeHeld::with(vec![HeldSession {
-            session: fake::OTHER.into(),
-            machine: "studio".into(),
-            ..fake::held_session()
-        }]));
+        let held = Arc::new(fake::FakeHeld::with(vec![HeldSession { session: fake::OTHER.into(), machine: "studio".into(), ..fake::held_session() }]));
         let engine = DaemonEngine::new(machine_without_sandbox(), held);
-        let plan =
-            |profile: gruntas_client::direction::hooks::Profile, origin: Option<&str>| Plan {
-                held_as: "h".into(),
-                project: "shop".into(),
-                title: "Fix it".into(),
-                sentence: "fix it".into(),
-                harness: Harness::Claude,
-                profile,
-                rollover: true,
-                entrance: Entrance::Chat,
-                origin: origin.map(|s| Origin::Session { session: s.into() }),
-                started_by: gruntas_client::direction::hooks::StartedBy::Chat,
-                remote: false,
-            };
+        let plan = |profile: gruntas_client::direction::hooks::Profile, origin: Option<&str>| Plan { held_as: "h".into(), project: "shop".into(), title: "Fix it".into(), sentence: "fix it".into(), harness: Harness::Claude, profile, rollover: true, entrance: Entrance::Chat, origin: origin.map(|s| Origin::Session { session: s.into() }), started_by: gruntas_client::direction::hooks::StartedBy::Chat, remote: false };
         let chat = plan(gruntas_client::direction::hooks::Profile::Chat, None);
         let events = super::super::start::fakes::events_for_test();
-        assert_eq!(
-            engine.begin(&chat, events.clone()).unwrap_err().code,
-            super::super::start::NO_SANDBOX
-        );
-        assert_eq!(
-            engine
-                .deliver(&fake::held_session(), "and this", true, events)
-                .unwrap_err()
-                .code,
-            super::super::start::NO_SANDBOX
-        );
-        let model = ModelRef {
-            instance: "claude".into(),
-            model: "sonnet-5-5".into(),
-        };
-        for (profile, fenced_want) in [
-            (gruntas_client::direction::hooks::Profile::Chat, true),
-            (gruntas_client::direction::hooks::Profile::Safe, false),
-        ] {
-            let Command::Prompt { fenced, .. } = plan_prompt(
-                &plan(profile, None),
-                model.clone(),
-                PermissionMode::Default,
-                None,
-            ) else {
-                panic!()
-            };
+        assert_eq!(engine.begin(&chat, events.clone()).unwrap_err().code, super::super::start::NO_SANDBOX);
+        assert_eq!(engine.deliver(&fake::held_session(), "and this", true, events).unwrap_err().code, super::super::start::NO_SANDBOX);
+        let model = ModelRef { instance: "claude".into(), model: "sonnet-5-5".into() };
+        for (profile, fenced_want) in [(gruntas_client::direction::hooks::Profile::Chat, true), (gruntas_client::direction::hooks::Profile::Safe, false)] {
+            let Command::Prompt { fenced, .. } = plan_prompt(&plan(profile, None), model.clone(), PermissionMode::Default, None) else { panic!() };
             assert_eq!(fenced, fenced_want, "{profile:?}");
         }
-        let parent = engine.parent_of(&plan(
-            gruntas_client::direction::hooks::Profile::Safe,
-            Some(fake::OTHER),
-        ));
-        assert_eq!(
-            parent.map(|o| (o.kind, o.session_id)),
-            Some((
-                crate::protocol::OriginKind::Agent,
-                Some(fake::OTHER.to_string())
-            )),
-            "held here: its parent"
-        );
-        assert!(
-            engine
-                .parent_of(&plan(
-                    gruntas_client::direction::hooks::Profile::Safe,
-                    Some(fake::SESSION)
-                ))
-                .is_none(),
-            "held nowhere here: no parent on its word"
-        );
+        let parent = engine.parent_of(&plan(gruntas_client::direction::hooks::Profile::Safe, Some(fake::OTHER)));
+        assert_eq!(parent.map(|o| (o.kind, o.session_id)), Some((crate::protocol::OriginKind::Agent, Some(fake::OTHER.to_string()))), "held here: its parent");
+        assert!(engine.parent_of(&plan(gruntas_client::direction::hooks::Profile::Safe, Some(fake::SESSION))).is_none(), "held nowhere here: no parent on its word");
         // Review round 3 (security m4): another machine's request names no
         // parent here, even one held here.
-        assert!(
-            engine
-                .parent_of(&Plan {
-                    remote: true,
-                    ..plan(
-                        gruntas_client::direction::hooks::Profile::Safe,
-                        Some(fake::OTHER)
-                    )
-                })
-                .is_none(),
-            "a remote word names no parent here"
-        );
+        assert!(engine.parent_of(&Plan { remote: true, ..plan(gruntas_client::direction::hooks::Profile::Safe, Some(fake::OTHER)) }).is_none(), "a remote word names no parent here");
         // Review round 3 (correctness m3): the person's own session here,
         // held by nobody but with a log here, is the parent of what it
         // starts from this machine.
@@ -1822,44 +1012,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
         let sessions = home.join("sessions");
         std::fs::create_dir_all(&sessions).unwrap();
-        drop(
-            crate::log::SessionLog::create_as(
-                &sessions,
-                fake::SESSION.to_string(),
-                Path::new("/w"),
-                "test",
-                None,
-                None,
-                Some(Attendance::Attended),
-                None,
-                false,
-            )
-            .unwrap(),
-        );
-        let engine = DaemonEngine::new(
-            Machine {
-                sessions,
-                ..machine_without_sandbox()
-            },
-            Arc::new(fake::FakeHeld::with(Vec::new())),
-        );
-        let own = plan(
-            gruntas_client::direction::hooks::Profile::Safe,
-            Some(fake::SESSION),
-        );
-        assert_eq!(
-            engine.parent_of(&own).and_then(|o| o.session_id),
-            Some(fake::SESSION.to_string()),
-            "a session with a log here"
-        );
-        assert!(
-            engine
-                .parent_of(&Plan {
-                    remote: true,
-                    ..own
-                })
-                .is_none()
-        );
+        drop(crate::log::SessionLog::create_as(&sessions, fake::SESSION.to_string(), Path::new("/w"), "test", None, None, Some(Attendance::Attended), None, false).unwrap());
+        let engine = DaemonEngine::new(Machine { sessions, ..machine_without_sandbox() }, Arc::new(fake::FakeHeld::with(Vec::new())));
+        let own = plan(gruntas_client::direction::hooks::Profile::Safe, Some(fake::SESSION));
+        assert_eq!(engine.parent_of(&own).and_then(|o| o.session_id), Some(fake::SESSION.to_string()), "a session with a log here");
+        assert!(engine.parent_of(&Plan { remote: true, ..own }).is_none());
         let _ = std::fs::remove_dir_all(&home);
     }
 
@@ -1882,90 +1039,34 @@ mod tests {
         for d in [&wt, &other, &dir] {
             std::fs::create_dir_all(d).unwrap();
         }
-        let h = HeldSession {
-            worktree: wt.display().to_string(),
-            branch: "gruntas/fix".into(),
-            harness: Harness::Pi,
-            profile: gruntas_client::direction::hooks::Profile::Chat,
-            ..fake::held_session()
-        };
+        let h = HeldSession { worktree: wt.display().to_string(), branch: "gruntas/fix".into(), harness: Harness::Pi, profile: gruntas_client::direction::hooks::Profile::Chat, ..fake::held_session() };
         let held = vec![h];
         let s = started_among(&held, &wt, Some(&dir)).unwrap();
-        assert_eq!(
-            (s.session.as_str(), s.harness, s.profile, s.branch.as_str()),
-            (
-                fake::SESSION,
-                Harness::Pi,
-                gruntas_client::direction::hooks::Profile::Chat,
-                "gruntas/fix"
-            )
-        );
+        assert_eq!((s.session.as_str(), s.harness, s.profile, s.branch.as_str()), (fake::SESSION, Harness::Pi, gruntas_client::direction::hooks::Profile::Chat, "gruntas/fix"));
         assert_eq!(s.pin, unpinned(), "none kept");
         assert_eq!(started_among(&held, &wt, None).unwrap().pin, unpinned());
-        let rule = HeldRule {
-            deny: true,
-            text: "Bash(rm *)".into(),
-            source: ".claude/settings.json".into(),
-            root: wt.clone(),
-        };
-        let pinned = Pin(
-            vec![(".claude/settings.json".into(), Some("abc".into()))],
-            vec![rule],
-        );
+        let rule = HeldRule { deny: true, text: "Bash(rm *)".into(), source: ".claude/settings.json".into(), root: wt.clone() };
+        let pinned = Pin(vec![(".claude/settings.json".into(), Some("abc".into()))], vec![rule]);
         pin_started(&dir, &wt, pinned.clone()).unwrap();
         pin_started(&dir, &wt, Pin::default()).unwrap();
-        assert_eq!(
-            started_among(&held, &wt.join("."), Some(&dir)).unwrap().pin,
-            pinned,
-            "the first pin stays, read back from disk as after a restart"
-        );
+        assert_eq!(started_among(&held, &wt.join("."), Some(&dir)).unwrap().pin, pinned, "the first pin stays, read back from disk as after a restart");
         assert!(started_among(&held, &other, Some(&dir)).is_none());
         // A pins file that does not read: unpinned, never a pin it made up.
         std::fs::write(dir.join(PINS), b"not json").unwrap();
-        assert_eq!(
-            started_among(&held, &wt, Some(&dir)).unwrap().pin,
-            unpinned()
-        );
-        assert!(
-            pin_started(&dir, &other, Pin::default()).is_err(),
-            "nor written over"
-        );
+        assert_eq!(started_among(&held, &wt, Some(&dir)).unwrap().pin, unpinned());
+        assert!(pin_started(&dir, &other, Pin::default()).is_err(), "nor written over");
         // Unpinned, under the allow profile: the repository's allow rules
         // dropped, its deny rules as its files hold them now.
         let repo = root.join("repo");
         std::fs::create_dir_all(repo.join(".git")).unwrap();
         std::fs::create_dir_all(repo.join(".claude")).unwrap();
-        std::fs::write(
-            repo.join(".claude/settings.json"),
-            r#"{"permissions":{"allow":["Bash(touch *)"],"deny":["Bash(rm *)"]}}"#,
-        )
-        .unwrap();
-        let cfg = crate::permissions::Config {
-            trusted: Some(Arc::new(|_: &Path| true)),
-            ..Default::default()
-        };
+        std::fs::write(repo.join(".claude/settings.json"), r#"{"permissions":{"allow":["Bash(touch *)"],"deny":["Bash(rm *)"]}}"#).unwrap();
+        let cfg = crate::permissions::Config { trusted: Some(Arc::new(|_: &Path| true)), ..Default::default() };
         let p = crate::permissions::Policy::load(&cfg, &repo).unwrap();
-        assert!(
-            p.loaded
-                .rules
-                .iter()
-                .any(|(k, r)| *k == crate::permissions::rules::Kind::Allow
-                    && r.text == "Bash(touch *)"),
-            "trusted, unstarted: allowed"
-        );
-        let p = p.started(
-            gruntas_client::direction::hooks::Profile::SafeAllow,
-            None,
-            &unpinned(),
-        );
+        assert!(p.loaded.rules.iter().any(|(k, r)| *k == crate::permissions::rules::Kind::Allow && r.text == "Bash(touch *)"), "trusted, unstarted: allowed");
+        let p = p.started(gruntas_client::direction::hooks::Profile::SafeAllow, None, &unpinned());
         assert!(p.started.as_ref().unwrap().moved);
-        assert!(
-            !p.loaded
-                .rules
-                .iter()
-                .any(|(k, _)| *k == crate::permissions::rules::Kind::Allow),
-            "no allow rule of the repository's"
-        );
+        assert!(!p.loaded.rules.iter().any(|(k, _)| *k == crate::permissions::rules::Kind::Allow), "no allow rule of the repository's");
         assert!(p.loaded.rules.iter().any(|(k, r)| *k == crate::permissions::rules::Kind::Deny && r.text == "Bash(rm *)"), "its deny rule holds");
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -1979,53 +1080,23 @@ mod tests {
     fn u11_a_held_record_set_aside_unread_refuses_the_turns_in_the_worktrees() {
         let root = std::env::temp_dir().join(format!("gruntas-held-aside-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let (worktrees, other, dir) = (
-            root.join("worktrees"),
-            root.join("elsewhere"),
-            root.join("daemon"),
-        );
+        let (worktrees, other, dir) = (root.join("worktrees"), root.join("elsewhere"), root.join("daemon"));
         let wt = worktrees.join("shop/abc");
         for d in [&wt, &other, &dir] {
             std::fs::create_dir_all(d).unwrap();
         }
-        let at = HeldAt {
-            dir: dir.clone(),
-            worktrees: Some(worktrees.clone()),
-        };
-        assert!(
-            started_in(&wt, Some(&at)).unwrap().is_none(),
-            "no record: none started"
-        );
-        std::fs::write(
-            dir.join(super::super::held_store::FILE),
-            b"{\"not\": \"a list\"}",
-        )
-        .unwrap();
+        let at = HeldAt { dir: dir.clone(), worktrees: Some(worktrees.clone()) };
+        assert!(started_in(&wt, Some(&at)).unwrap().is_none(), "no record: none started");
+        std::fs::write(dir.join(super::super::held_store::FILE), b"{\"not\": \"a list\"}").unwrap();
         let store = super::super::held_store::HeldStore::open(&dir);
         assert!(store.list().is_empty(), "the store started over");
         let aside = super::super::held_store::unread_aside(&dir).expect("kept aside");
         let e = started_in(&wt, Some(&at)).unwrap_err();
         assert!(e.contains(&aside.display().to_string()), "{e}");
-        assert!(
-            started_in(&other, Some(&at)).unwrap().is_none(),
-            "outside the worktrees: runs"
-        );
-        assert!(
-            started_in(
-                &other,
-                Some(&HeldAt {
-                    worktrees: None,
-                    ..at.clone()
-                })
-            )
-            .is_err(),
-            "no root known: refused anywhere"
-        );
+        assert!(started_in(&other, Some(&at)).unwrap().is_none(), "outside the worktrees: runs");
+        assert!(started_in(&other, Some(&HeldAt { worktrees: None, ..at.clone() })).is_err(), "no root known: refused anywhere");
         std::fs::remove_file(&aside).unwrap();
-        assert!(
-            started_in(&wt, Some(&at)).unwrap().is_none(),
-            "the file gone: the turn runs"
-        );
+        assert!(started_in(&wt, Some(&at)).unwrap().is_none(), "the file gone: the turn runs");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2038,66 +1109,33 @@ mod tests {
         use crate::permissions::profile::Pin;
         let root = std::env::temp_dir().join(format!("gruntas-pins-pruned-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let (a, b, c, dir) = (
-            root.join("a"),
-            root.join("b"),
-            root.join("c"),
-            root.join("daemon"),
-        );
+        let (a, b, c, dir) = (root.join("a"), root.join("b"), root.join("c"), root.join("daemon"));
         for d in [&a, &b, &c, &dir] {
             std::fs::create_dir_all(d).unwrap();
         }
-        let pin = Pin(
-            vec![(".claude/settings.json".into(), Some("abc".into()))],
-            Vec::new(),
-        );
-        let kept = |at: &Path| {
-            pins_in(&dir)
-                .unwrap()
-                .contains_key(&real(at).display().to_string())
-        };
+        let pin = Pin(vec![(".claude/settings.json".into(), Some("abc".into()))], Vec::new());
+        let kept = |at: &Path| pins_in(&dir).unwrap().contains_key(&real(at).display().to_string());
         pin_started(&dir, &a, pin.clone()).unwrap();
         pin_started(&dir, &b, pin.clone()).unwrap();
         unpin_started(&dir, &a);
-        assert!(
-            !kept(&a) && kept(&b),
-            "a discarded start's pin goes, no other"
-        );
+        assert!(!kept(&a) && kept(&b), "a discarded start's pin goes, no other");
         std::fs::remove_dir_all(&b).unwrap();
         pin_started(&dir, &c, pin.clone()).unwrap();
         assert!(!kept(&b) && kept(&c), "a worktree gone: its pin goes");
         // Let go past the most kept: its pin goes with it.
         let store = super::super::held_store::HeldStore::open(&dir);
-        store.put(HeldSession {
-            session: "old".into(),
-            worktree: c.display().to_string(),
-            state: SessionState::Ended,
-            ..fake::held_session()
-        });
+        store.put(HeldSession { session: "old".into(), worktree: c.display().to_string(), state: SessionState::Ended, ..fake::held_session() });
         for i in 0..super::super::held_store::MAX_HELD - 1 {
-            store.put(HeldSession {
-                session: format!("s{i}"),
-                worktree: String::new(),
-                state: SessionState::Ended,
-                ..fake::held_session()
-            });
+            store.put(HeldSession { session: format!("s{i}"), worktree: String::new(), state: SessionState::Ended, ..fake::held_session() });
         }
         assert!(kept(&c), "still held");
-        store.put(HeldSession {
-            session: "new".into(),
-            worktree: String::new(),
-            state: SessionState::Ended,
-            ..fake::held_session()
-        });
+        store.put(HeldSession { session: "new".into(), worktree: String::new(), state: SessionState::Ended, ..fake::held_session() });
         assert!(store.get("old").is_none());
         assert!(!kept(&c), "let go with its record");
         // One that does not read names itself, and is never written over.
         std::fs::write(dir.join(PINS), b"not json").unwrap();
         let e = pin_started(&dir, &a, pin).unwrap_err();
-        assert!(
-            e.contains(&dir.join(PINS).display().to_string()) && e.contains("delete"),
-            "{e}"
-        );
+        assert!(e.contains(&dir.join(PINS).display().to_string()) && e.contains("delete"), "{e}");
         unpin_started(&dir, &a);
         assert_eq!(std::fs::read(dir.join(PINS)).unwrap(), b"not json");
         let _ = std::fs::remove_dir_all(&root);
@@ -2111,30 +1149,12 @@ mod tests {
         use gruntas_client::direction::hooks::Profile;
         let root = std::env::temp_dir().join(format!("gruntas-chat-turn-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
-        let h = HeldSession {
-            worktree: root.display().to_string(),
-            profile: Profile::SafeAllow,
-            ..fake::held_session()
-        };
+        let h = HeldSession { worktree: root.display().to_string(), profile: Profile::SafeAllow, ..fake::held_session() };
         let s = started_among(std::slice::from_ref(&h), &root, None).unwrap();
-        assert_eq!(
-            s.clone().for_turn(false).profile,
-            Profile::SafeAllow,
-            "its own turn"
-        );
+        assert_eq!(s.clone().for_turn(false).profile, Profile::SafeAllow, "its own turn");
         assert_eq!(s.for_turn(true).profile, Profile::Chat, "a fenced turn");
-        let marked = HeldSession {
-            chat_turn: true,
-            ..h
-        };
-        assert_eq!(
-            started_among(&[marked], &root, None)
-                .unwrap()
-                .for_turn(false)
-                .profile,
-            Profile::Chat,
-            "a turn its record says a chat holds"
-        );
+        let marked = HeldSession { chat_turn: true, ..h };
+        assert_eq!(started_among(&[marked], &root, None).unwrap().for_turn(false).profile, Profile::Chat, "a turn its record says a chat holds");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2143,72 +1163,24 @@ mod tests {
     #[test]
     fn u07_u11_pi_starts_where_pi_and_an_account_are() {
         let held: Arc<dyn HeldSessions> = Arc::new(fake::FakeHeld::with(Vec::new()));
-        let with_pi = DaemonEngine::new(
-            Machine {
-                pi: Box::new(|| Ok(PathBuf::from("/usr/local/bin/pi"))),
-                ..machine_without_sandbox()
-            },
-            held.clone(),
-        );
+        let with_pi = DaemonEngine::new(Machine { pi: Box::new(|| Ok(PathBuf::from("/usr/local/bin/pi"))), ..machine_without_sandbox() }, held.clone());
         assert!(with_pi.can_run(Harness::Pi).is_ok());
-        assert_eq!(
-            account_here(
-                &[instance("claude", "claude-code", Some(10.0), false)],
-                Harness::Pi,
-                now_ms()
-            )
-            .unwrap()
-            .instance,
-            "claude"
-        );
+        assert_eq!(account_here(&[instance("claude", "claude-code", Some(10.0), false)], Harness::Pi, now_ms()).unwrap().instance, "claude");
         let no_pi = DaemonEngine::new(machine_without_sandbox(), held.clone());
         assert_eq!(no_pi.can_run(Harness::Pi).unwrap_err().code, "pi_missing");
-        let no_account = DaemonEngine::new(
-            Machine {
-                pi: Box::new(|| Ok(PathBuf::from("/usr/local/bin/pi"))),
-                instances: Box::new(Vec::new),
-                ..machine_without_sandbox()
-            },
-            held,
-        );
-        assert_eq!(
-            no_account.can_run(Harness::Pi).unwrap_err().failure(),
-            Some(Failure::NotSignedIn)
-        );
+        let no_account = DaemonEngine::new(Machine { pi: Box::new(|| Ok(PathBuf::from("/usr/local/bin/pi"))), instances: Box::new(Vec::new), ..machine_without_sandbox() }, held);
+        assert_eq!(no_account.can_run(Harness::Pi).unwrap_err().failure(), Some(Failure::NotSignedIn));
     }
 
     /// A tool call and an agent's questions reach the hold, named so
     /// `approve` can answer them.
     #[test]
     fn d14_an_approval_reaches_the_hold_as_questions() {
-        let r = crate::protocol::ApprovalRequest {
-            session_id: fake::SESSION.into(),
-            turn_id: "t".into(),
-            request_id: "r1".into(),
-            tool: "Bash".into(),
-            input: serde_json::Value::Null,
-            summary: "Bash rm -rf build".into(),
-            reason: "not in the safe profile".into(),
-            remember: Vec::new(),
-            questions: Vec::new(),
-        };
+        let r = crate::protocol::ApprovalRequest { session_id: fake::SESSION.into(), turn_id: "t".into(), request_id: "r1".into(), tool: "Bash".into(), input: serde_json::Value::Null, summary: "Bash rm -rf build".into(), reason: "not in the safe profile".into(), remember: Vec::new(), questions: Vec::new() };
         let q = questions_of(&r);
-        assert_eq!(
-            (q.len(), q[0].id.as_str(), q[0].question.as_str()),
-            (1, "r1", "Bash rm -rf build (not in the safe profile)")
-        );
-        let ask = gruntas_client::protocol::Question {
-            id: "db".into(),
-            header: "Database".into(),
-            question: "Which one?".into(),
-            options: Vec::new(),
-            multi_select: false,
-            secret: false,
-        };
-        let q = questions_of(&crate::protocol::ApprovalRequest {
-            questions: vec![ask],
-            ..r
-        });
+        assert_eq!((q.len(), q[0].id.as_str(), q[0].question.as_str()), (1, "r1", "Bash rm -rf build (not in the safe profile)"));
+        let ask = gruntas_client::protocol::Question { id: "db".into(), header: "Database".into(), question: "Which one?".into(), options: Vec::new(), multi_select: false, secret: false };
+        let q = questions_of(&crate::protocol::ApprovalRequest { questions: vec![ask], ..r });
         assert_eq!(q[0].id, "r1/db");
     }
 
@@ -2224,13 +1196,7 @@ mod tests {
         use super::super::start::{Placement, StartPath};
         struct Nobody;
         impl Answerer for Nobody {
-            fn answer(
-                &self,
-                _: &str,
-                _: &str,
-                _: crate::protocol::ApprovalDecision,
-                _: Vec<gruntas_client::protocol::QuestionAnswer>,
-            ) -> bool {
+            fn answer(&self, _: &str, _: &str, _: crate::protocol::ApprovalDecision, _: Vec<gruntas_client::protocol::QuestionAnswer>) -> bool {
                 panic!("nobody answered it here")
             }
         }
@@ -2239,83 +1205,23 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let t0: jiff::Timestamp = "2026-12-19T09:00:00Z".parse().unwrap();
         let held: Arc<fake::FakeHeld> = Arc::new(fake::FakeHeld::with(vec![fake::held_session()]));
-        let hold = Arc::new(Hold::with_clock(
-            dir.clone(),
-            held.clone(),
-            Box::new(move || t0),
-        ));
-        let path = StartPath::new(
-            Arc::new(fake::FakePolicy::allow(
-                gruntas_client::direction::hooks::Profile::Safe,
-            )),
-            hold.clone(),
-            held,
-            Arc::new(FakeEngine::new(1)),
-            Arc::new(FakePlace::new(Placement::Here)),
-        );
+        let hold = Arc::new(Hold::with_clock(dir.clone(), held.clone(), Box::new(move || t0)));
+        let path = StartPath::new(Arc::new(fake::FakePolicy::allow(gruntas_client::direction::hooks::Profile::Safe)), hold.clone(), held, Arc::new(FakeEngine::new(1)), Arc::new(FakePlace::new(Placement::Here)));
         let events = path.events("Fix the login test");
-        let r = crate::protocol::ApprovalRequest {
-            session_id: fake::SESSION.into(),
-            turn_id: "t".into(),
-            request_id: "r1".into(),
-            tool: "Bash".into(),
-            input: serde_json::Value::Null,
-            summary: "Bash rm -rf build".into(),
-            reason: String::new(),
-            remember: Vec::new(),
-            questions: Vec::new(),
-        };
+        let r = crate::protocol::ApprovalRequest { session_id: fake::SESSION.into(), turn_id: "t".into(), request_id: "r1".into(), tool: "Bash".into(), input: serde_json::Value::Null, summary: "Bash rm -rf build".into(), reason: String::new(), remember: Vec::new(), questions: Vec::new() };
         approval(&LiveEvent::ApprovalRequested(r), &events);
-        assert_eq!(
-            questions::waiting(&dir, t0).len(),
-            1,
-            "held, by its request"
-        );
+        assert_eq!(questions::waiting(&dir, t0).len(), 1, "held, by its request");
         let store = crate::daemon::lists::Store::read(&dir, t0).unwrap();
         let id = store.decisions()[0].id.clone();
-        assert_eq!(
-            super::super::rings::rung_for(&dir, &id).len(),
-            1,
-            "rung as it is held"
-        );
+        assert_eq!(super::super::rings::rung_for(&dir, &id).len(), 1, "rung as it is held");
         // Another approval's answer leaves it waiting.
-        approval(
-            &LiveEvent::ApprovalResolved {
-                session_id: fake::SESSION.into(),
-                turn_id: "t".into(),
-                request_id: "r0".into(),
-                decision: crate::protocol::ApprovalDecision::Allow,
-            },
-            &events,
-        );
+        approval(&LiveEvent::ApprovalResolved { session_id: fake::SESSION.into(), turn_id: "t".into(), request_id: "r0".into(), decision: crate::protocol::ApprovalDecision::Allow }, &events);
         assert_eq!(questions::waiting(&dir, t0).len(), 1);
-        approval(
-            &LiveEvent::ApprovalResolved {
-                session_id: fake::SESSION.into(),
-                turn_id: "t".into(),
-                request_id: "r1".into(),
-                decision: crate::protocol::ApprovalDecision::Allow,
-            },
-            &events,
-        );
-        assert!(
-            questions::waiting(&dir, t0).is_empty(),
-            "answered at the terminal, it waits no more"
-        );
-        assert_eq!(
-            crate::daemon::lists::Store::read(&dir, t0)
-                .unwrap()
-                .decision(&id)
-                .unwrap()
-                .state,
-            gruntas_client::lists::DecisionState::Withdrawn
-        );
+        approval(&LiveEvent::ApprovalResolved { session_id: fake::SESSION.into(), turn_id: "t".into(), request_id: "r1".into(), decision: crate::protocol::ApprovalDecision::Allow }, &events);
+        assert!(questions::waiting(&dir, t0).is_empty(), "answered at the terminal, it waits no more");
+        assert_eq!(crate::daemon::lists::Store::read(&dir, t0).unwrap().decision(&id).unwrap().state, gruntas_client::lists::DecisionState::Withdrawn);
         hold.tick(&Nobody, t0 + questions::REMIND_AFTER).unwrap();
-        assert_eq!(
-            super::super::rings::rung_for(&dir, &id).len(),
-            1,
-            "no reminder at 30 minutes"
-        );
+        assert_eq!(super::super::rings::rung_for(&dir, &id).len(), 1, "no reminder at 30 minutes");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2327,40 +1233,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let git = |dir: &Path, args: &[&str]| {
-            let out = std::process::Command::new("git")
-                .current_dir(dir)
-                .args([
-                    "-c",
-                    "user.name=t",
-                    "-c",
-                    "user.email=t@t",
-                    "-c",
-                    "commit.gpgsign=false",
-                    "-c",
-                    "init.defaultBranch=main",
-                ])
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(
-                out.status.success(),
-                "git {args:?}: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
+            let out = std::process::Command::new("git").current_dir(dir).args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main"]).args(args).output().unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
             String::from_utf8_lossy(&out.stdout).trim().to_string()
         };
         let origin = root.join("origin.git");
         git(&root, &["init", "--bare", "-q", origin.to_str().unwrap()]);
         let clone = root.join("clone");
-        git(
-            &root,
-            &[
-                "clone",
-                "-q",
-                origin.to_str().unwrap(),
-                clone.to_str().unwrap(),
-            ],
-        );
+        git(&root, &["clone", "-q", origin.to_str().unwrap(), clone.to_str().unwrap()]);
         git(&clone, &["commit", "-q", "--allow-empty", "-m", "first"]);
         git(&clone, &["push", "-q", "origin", "HEAD:main"]);
         git(&clone, &["fetch", "-q", "origin"]);
@@ -2368,54 +1248,22 @@ mod tests {
         // The clone is on a branch of its own, ahead of main.
         git(&clone, &["checkout", "-q", "-b", "feature"]);
         git(&clone, &["commit", "-q", "--allow-empty", "-m", "wip"]);
-        let (wt, _live) =
-            crate::worktree::create_from_default(&clone, &root.join("worktrees"), fake::SESSION)
-                .unwrap();
-        assert_eq!(
-            git(&wt.path, &["rev-parse", "HEAD"]),
-            main,
-            "from the default branch, not the clone's checkout"
-        );
-        assert_eq!(
-            git(&wt.path, &["rev-parse", "--abbrev-ref", "HEAD"]),
-            wt.branch()
-        );
+        let (wt, _live) = crate::worktree::create_from_default(&clone, &root.join("worktrees"), fake::SESSION).unwrap();
+        assert_eq!(git(&wt.path, &["rev-parse", "HEAD"]), main, "from the default branch, not the clone's checkout");
+        assert_eq!(git(&wt.path, &["rev-parse", "--abbrev-ref", "HEAD"]), wt.branch());
         assert!(wt.branch().starts_with("gruntas/") && wt.path != clone);
-        let (other, _l) =
-            crate::worktree::create_from_default(&clone, &root.join("worktrees"), fake::OTHER)
-                .unwrap();
+        let (other, _l) = crate::worktree::create_from_default(&clone, &root.join("worktrees"), fake::OTHER).unwrap();
         assert_ne!(other.branch(), wt.branch(), "each its own branch");
         // `main` moved on at origin since the clone last fetched: the next
         // start branches from it as it is now (review round 1).
         let pusher = root.join("pusher");
-        git(
-            &root,
-            &[
-                "clone",
-                "-q",
-                origin.to_str().unwrap(),
-                pusher.to_str().unwrap(),
-            ],
-        );
+        git(&root, &["clone", "-q", origin.to_str().unwrap(), pusher.to_str().unwrap()]);
         git(&pusher, &["commit", "-q", "--allow-empty", "-m", "newer"]);
         git(&pusher, &["push", "-q", "origin", "HEAD:main"]);
         let newer = git(&pusher, &["rev-parse", "HEAD"]);
-        assert_eq!(
-            git(&clone, &["rev-parse", "origin/main"]),
-            main,
-            "the clone has not fetched"
-        );
-        let (fresh, _f) = crate::worktree::create_from_default(
-            &clone,
-            &root.join("worktrees"),
-            &gruntas_store::new_id(),
-        )
-        .unwrap();
-        assert_eq!(
-            git(&fresh.path, &["rev-parse", "HEAD"]),
-            newer,
-            "from origin's main as it is now"
-        );
+        assert_eq!(git(&clone, &["rev-parse", "origin/main"]), main, "the clone has not fetched");
+        let (fresh, _f) = crate::worktree::create_from_default(&clone, &root.join("worktrees"), &gruntas_store::new_id()).unwrap();
+        assert_eq!(git(&fresh.path, &["rev-parse", "HEAD"]), newer, "from origin's main as it is now");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

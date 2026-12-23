@@ -82,14 +82,7 @@ impl Ledger {
     /// None written is empty.
     pub fn read(dir: &Path) -> std::io::Result<Ledger> {
         let (start, entries) = load(&dir.join(FILE))?;
-        Ok(Ledger {
-            dir: dir.to_path_buf(),
-            held: Mutex::new(Held {
-                start,
-                entries,
-                failed: None,
-            }),
-        })
+        Ok(Ledger { dir: dir.to_path_buf(), held: Mutex::new(Held { start, entries, failed: None }) })
     }
 
     /// The ledger the designated daemon writes, its entries older than
@@ -123,36 +116,20 @@ impl Ledger {
         };
         {
             let mut h = ledger.held.lock().unwrap_or_else(|p| p.into_inner());
-            let ours =
-                h.start.prev.as_deref() == Some(head) || h.entries.iter().any(|e| e.hash() == head);
+            let ours = h.start.prev.as_deref() == Some(head) || h.entries.iter().any(|e| e.hash() == head);
             if !ours {
                 if dir.join(FILE).exists() {
                     std::fs::rename(dir.join(FILE), &aside)?;
                 }
-                *h = Held {
-                    start: Start {
-                        seq: 0,
-                        prev: Some(head.to_string()),
-                        pruned: None,
-                    },
-                    ..Held::default()
-                };
+                *h = Held { start: Start { seq: 0, prev: Some(head.to_string()), pruned: None }, ..Held::default() };
             }
             ledger.prune(&mut h, now)?;
             ledger.save(&h)?;
         }
-        let expired = std::time::SystemTime::from(now)
-            - std::time::Duration::from_secs(KEPT.as_secs().unsigned_abs());
+        let expired = std::time::SystemTime::from(now) - std::time::Duration::from_secs(KEPT.as_secs().unsigned_abs());
         for f in std::fs::read_dir(dir)?.flatten() {
-            let old = f
-                .file_name()
-                .to_str()
-                .is_some_and(|n| n.starts_with(&format!("{FILE}.")) && n.ends_with(".old"));
-            if old
-                && f.metadata()
-                    .and_then(|m| m.modified())
-                    .is_ok_and(|m| m < expired)
-            {
+            let old = f.file_name().to_str().is_some_and(|n| n.starts_with(&format!("{FILE}.")) && n.ends_with(".old"));
+            if old && f.metadata().and_then(|m| m.modified()).is_ok_and(|m| m < expired) {
                 let _ = std::fs::remove_file(f.path());
             }
         }
@@ -162,31 +139,17 @@ impl Ledger {
     /// The latest entry's hash: what the notebook keeps as its head.
     pub fn head(&self) -> Option<String> {
         let h = self.held.lock().unwrap_or_else(|p| p.into_inner());
-        h.entries
-            .last()
-            .map(LedgerEntry::hash)
-            .or_else(|| h.start.prev.clone())
+        h.entries.last().map(LedgerEntry::hash).or_else(|| h.start.prev.clone())
     }
 
     /// Every entry, oldest first.
     pub fn entries(&self) -> Vec<LedgerEntry> {
-        self.held
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .entries
-            .clone()
+        self.held.lock().unwrap_or_else(|p| p.into_inner()).entries.clone()
     }
 
     /// One call of `tool` the run `run` made with `arguments`, ended as
     /// `outcome` (`ok`, or why not), appended at `at`.
-    pub fn record(
-        &self,
-        run: &str,
-        tool: &str,
-        arguments: &Value,
-        outcome: &str,
-        at: Timestamp,
-    ) -> std::io::Result<LedgerEntry> {
+    pub fn record(&self, run: &str, tool: &str, arguments: &Value, outcome: &str, at: Timestamp) -> std::io::Result<LedgerEntry> {
         let mut h = self.held.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(why) = &h.failed {
             return Err(std::io::Error::other(why.clone()));
@@ -199,22 +162,11 @@ impl Ledger {
             Some(e) => (e.seq + 1, Some(e.hash())),
             None => (h.start.seq, h.start.prev.clone()),
         };
-        let entry = LedgerEntry {
-            seq,
-            at: at.to_string(),
-            run: clean(run),
-            tool: clean(tool),
-            summary: summary(arguments),
-            outcome: clean(outcome),
-            why: why(arguments),
-            prev,
-        };
+        let entry = LedgerEntry { seq, at: at.to_string(), run: clean(run), tool: clean(tool), summary: summary(arguments), outcome: clean(outcome), why: why(arguments), prev };
         let appended = (|| {
             let mut line = serde_json::to_vec(&entry).map_err(std::io::Error::other)?;
             line.push(b'\n');
-            let mut f = std::fs::OpenOptions::new()
-                .append(true)
-                .open(self.dir.join(FILE))?;
+            let mut f = std::fs::OpenOptions::new().append(true).open(self.dir.join(FILE))?;
             f.write_all(&line)?;
             f.sync_data()
         })();
@@ -234,23 +186,9 @@ impl Ledger {
     pub fn check(&self, head: Option<&str>, now: Timestamp) -> Result<(), String> {
         let h = self.held.lock().unwrap_or_else(|p| p.into_inner());
         match &h.start.pruned {
-            None if h.start.seq != 0 => {
-                return Err(format!(
-                    "the ledger starts at entry {} with none pruned before it",
-                    h.start.seq
-                ));
-            }
-            Some(p)
-                if Some(p.hash()) != h.start.prev
-                    || p.seq + 1 != h.start.seq
-                    || p.at
-                        .parse::<Timestamp>()
-                        .map_or(true, |at| at >= now - KEPT) =>
-            {
-                return Err(format!(
-                    "the ledger starts at entry {} after an entry that is not the last one pruned",
-                    h.start.seq
-                ));
+            None if h.start.seq != 0 => return Err(format!("the ledger starts at entry {} with none pruned before it", h.start.seq)),
+            Some(p) if Some(p.hash()) != h.start.prev || p.seq + 1 != h.start.seq || p.at.parse::<Timestamp>().map_or(true, |at| at >= now - KEPT) => {
+                return Err(format!("the ledger starts at entry {} after an entry that is not the last one pruned", h.start.seq));
             }
             _ => {}
         }
@@ -258,11 +196,7 @@ impl Ledger {
         let mut found = head.is_none() || head == h.start.prev.as_deref();
         for e in &h.entries {
             if e.seq != seq || e.prev != prev {
-                return Err(format!(
-                    "the ledger's chain breaks at entry {}: it does not follow entry {}",
-                    e.seq,
-                    seq.wrapping_sub(1)
-                ));
+                return Err(format!("the ledger's chain breaks at entry {}: it does not follow entry {}", e.seq, seq.wrapping_sub(1)));
             }
             let hash = e.hash();
             found |= head == Some(hash.as_str());
@@ -281,19 +215,11 @@ impl Ledger {
     pub fn page(&self, cursor: Option<&str>, now: Timestamp) -> Result<LedgerPage, String> {
         let before = match cursor {
             None => u64::MAX,
-            Some(c) => c
-                .parse::<u64>()
-                .map_err(|_| format!("{:?} is not a page of the ledger", clean(c)))?,
+            Some(c) => c.parse::<u64>().map_err(|_| format!("{:?} is not a page of the ledger", clean(c)))?,
         };
         let h = self.held.lock().unwrap_or_else(|p| p.into_inner());
         let cutoff = now - KEPT;
-        let mut older = h
-            .entries
-            .iter()
-            .rev()
-            .filter(|e| e.seq < before)
-            .filter(|e| e.at.parse::<Timestamp>().is_ok_and(|at| at >= cutoff))
-            .peekable();
+        let mut older = h.entries.iter().rev().filter(|e| e.seq < before).filter(|e| e.at.parse::<Timestamp>().is_ok_and(|at| at >= cutoff)).peekable();
         let (mut entries, mut bytes) = (Vec::new(), 0);
         while let Some(e) = older.peek() {
             let size = serde_json::to_vec(e).map_or(usize::MAX, |v| v.len() + 1);
@@ -304,10 +230,7 @@ impl Ledger {
             entries.push((*e).clone());
             older.next();
         }
-        let next = older
-            .peek()
-            .and(entries.last())
-            .map(|e: &LedgerEntry| e.seq.to_string());
+        let next = older.peek().and(entries.last()).map(|e: &LedgerEntry| e.seq.to_string());
         Ok(LedgerPage { entries, next })
     }
 
@@ -315,20 +238,12 @@ impl Ledger {
     /// the last one dropped.
     fn prune(&self, h: &mut Held, now: Timestamp) -> std::io::Result<()> {
         let cutoff = now - KEPT;
-        let old = h
-            .entries
-            .iter()
-            .take_while(|e| e.at.parse::<Timestamp>().is_ok_and(|at| at < cutoff))
-            .count();
+        let old = h.entries.iter().take_while(|e| e.at.parse::<Timestamp>().is_ok_and(|at| at < cutoff)).count();
         if old == 0 {
             return Ok(());
         }
         let last = h.entries[old - 1].clone();
-        h.start = Start {
-            seq: last.seq + 1,
-            prev: Some(last.hash()),
-            pruned: Some(last),
-        };
+        h.start = Start { seq: last.seq + 1, prev: Some(last.hash()), pruned: Some(last) };
         h.entries.drain(..old);
         self.save(h)
     }
@@ -350,27 +265,17 @@ impl Ledger {
 fn load(file: &Path) -> std::io::Result<(Start, Vec<LedgerEntry>)> {
     let text = match std::fs::read_to_string(file) {
         Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Ok((Start::default(), Vec::new()));
-        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((Start::default(), Vec::new())),
         Err(e) => return Err(e),
     };
     let complete = text.rfind('\n').map_or("", |end| &text[..end]);
     let mut lines = complete.lines();
-    let bad = |n: usize, e: serde_json::Error| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!("{} line {n} does not read: {e}", file.display()),
-        )
-    };
+    let bad = |n: usize, e: serde_json::Error| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{} line {n} does not read: {e}", file.display()));
     let start = match lines.next() {
         Some(l) => serde_json::from_str(l).map_err(|e| bad(1, e))?,
         None => Start::default(),
     };
-    let entries = lines
-        .enumerate()
-        .map(|(i, l)| serde_json::from_str(l).map_err(|e| bad(i + 2, e)))
-        .collect::<Result<_, _>>()?;
+    let entries = lines.enumerate().map(|(i, l)| serde_json::from_str(l).map_err(|e| bad(i + 2, e))).collect::<Result<_, _>>()?;
     Ok((start, entries))
 }
 
@@ -409,35 +314,16 @@ pub struct Ledgered<'a> {
 }
 
 impl Tools for Ledgered<'_> {
-    fn call<'a>(
-        &'a self,
-        name: &'a str,
-        arguments: &'a Value,
-    ) -> BoxFuture<'a, Result<Value, String>> {
+    fn call<'a>(&'a self, name: &'a str, arguments: &'a Value) -> BoxFuture<'a, Result<Value, String>> {
         Box::pin(async move {
-            if let Some(why) = self
-                .ledger
-                .held
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .failed
-                .clone()
-            {
+            if let Some(why) = self.ledger.held.lock().unwrap_or_else(|p| p.into_inner()).failed.clone() {
                 return Err(why);
             }
-            let mut call = Call {
-                ledgered: self,
-                name,
-                arguments,
-                ended: false,
-            };
+            let mut call = Call { ledgered: self, name, arguments, ended: false };
             let answered = self.tools.call(name, arguments).await;
             call.ended = true;
             let outcome = if answered.is_ok() { "ok" } else { "refused" };
-            match self
-                .ledger
-                .record(&self.run, name, arguments, outcome, Timestamp::now())
-            {
+            match self.ledger.record(&self.run, name, arguments, outcome, Timestamp::now()) {
                 Ok(_) => answered,
                 Err(e) => Err(format!("the ledger could not be written: {e}")),
             }
@@ -457,13 +343,7 @@ struct Call<'a> {
 impl Drop for Call<'_> {
     fn drop(&mut self) {
         if !self.ended {
-            let _ = self.ledgered.ledger.record(
-                &self.ledgered.run,
-                self.name,
-                self.arguments,
-                "stopped",
-                Timestamp::now(),
-            );
+            let _ = self.ledgered.ledger.record(&self.ledgered.run, self.name, self.arguments, "stopped", Timestamp::now());
         }
     }
 }
@@ -475,10 +355,7 @@ pub fn answer(dir: &Path, query: &LedgerQuery) -> HostAnswer {
             Ok(page) => HostAnswer::Ledger(Box::new(page)),
             Err(why) => HostAnswer::refused("bad_command", why),
         },
-        Err(e) => HostAnswer::refused(
-            "host_failed",
-            format!("this machine's ledger could not be read: {e}"),
-        ),
+        Err(e) => HostAnswer::refused("host_failed", format!("this machine's ledger could not be read: {e}")),
     }
 }
 
@@ -488,14 +365,7 @@ pub fn answer(dir: &Path, query: &LedgerQuery) -> HostAnswer {
 pub fn framed(page: &LedgerPage) -> String {
     let mut out = String::new();
     for e in &page.entries {
-        out.push_str(&format!(
-            "#{} {} run {} {} → {}\n",
-            e.seq,
-            clean(&e.at),
-            clean(&e.run),
-            clean(&e.tool),
-            clean(&e.outcome)
-        ));
+        out.push_str(&format!("#{} {} run {} {} → {}\n", e.seq, clean(&e.at), clean(&e.run), clean(&e.tool), clean(&e.outcome)));
         let mut text = format!("asked: {}", clean(&e.summary));
         if let Some(w) = &e.why {
             text.push_str(&format!("\nwhy: {}", clean(w)));
@@ -530,165 +400,65 @@ mod tests {
         assert_eq!(why(&args).unwrap(), "w".repeat(MAX_WHY));
         assert_eq!(why(&json!({"why": "  "})), None);
         assert_eq!(summary(&args), r#"{"decision":"d-1"}"#);
-        assert_eq!(
-            summary(&json!({"text": "x".repeat(500)})).chars().count(),
-            MAX_SUMMARY
-        );
+        assert_eq!(summary(&json!({"text": "x".repeat(500)})).chars().count(), MAX_SUMMARY);
     }
 
     #[test]
     fn entries_past_30_days_are_pruned_and_the_chain_starts_at_the_last_dropped() {
         let d = dir("prune");
         let l = Ledger::open(&d, t("2026-10-25T00:00:00Z")).unwrap();
-        let old = l
-            .record(
-                "r1",
-                "assistant_status",
-                &json!({}),
-                "ok",
-                t("2026-10-25T00:00:00Z"),
-            )
-            .unwrap();
-        l.record(
-            "r2",
-            "assistant_status",
-            &json!({}),
-            "ok",
-            t("2026-11-05T00:00:00Z"),
-        )
-        .unwrap();
-        l.record(
-            "r3",
-            "assistant_status",
-            &json!({}),
-            "ok",
-            t("2026-11-20T00:00:00Z"),
-        )
-        .unwrap();
+        let old = l.record("r1", "assistant_status", &json!({}), "ok", t("2026-10-25T00:00:00Z")).unwrap();
+        l.record("r2", "assistant_status", &json!({}), "ok", t("2026-11-05T00:00:00Z")).unwrap();
+        l.record("r3", "assistant_status", &json!({}), "ok", t("2026-11-20T00:00:00Z")).unwrap();
         let now = t("2026-11-29T00:00:00Z");
         // Not yet pruned, an expired entry is not served.
         let seqs = |p: LedgerPage| p.entries.iter().map(|e| e.seq).collect::<Vec<_>>();
-        assert_eq!(
-            seqs(Ledger::read(&d).unwrap().page(None, now).unwrap()),
-            [2, 1]
-        );
+        assert_eq!(seqs(Ledger::read(&d).unwrap().page(None, now).unwrap()), [2, 1]);
         let l = Ledger::open(&d, now).unwrap();
         let kept = l.entries();
         assert_eq!(kept.iter().map(|e| e.seq).collect::<Vec<_>>(), [1, 2]);
         assert_eq!(kept[0].prev, Some(old.hash()));
         let head = l.head();
         l.check(head.as_deref(), now).unwrap();
-        Ledger::read(&d)
-            .unwrap()
-            .check(head.as_deref(), now)
-            .unwrap();
+        Ledger::read(&d).unwrap().check(head.as_deref(), now).unwrap();
 
         // The oldest kept entry dropped as if pruned, citing its hash: no
         // prune, since it is not 30 days old.
         let text = std::fs::read_to_string(d.join(FILE)).unwrap();
         let lines: Vec<&str> = text.lines().collect();
-        let start = Start {
-            seq: 2,
-            prev: Some(kept[0].hash()),
-            pruned: Some(kept[0].clone()),
-        };
-        std::fs::write(
-            d.join(FILE),
-            format!("{}\n{}\n", serde_json::to_string(&start).unwrap(), lines[2]),
-        )
-        .unwrap();
-        assert!(
-            Ledger::read(&d)
-                .unwrap()
-                .check(head.as_deref(), now)
-                .unwrap_err()
-                .contains("not the last one pruned")
-        );
-        let start = Start {
-            seq: 2,
-            prev: Some(kept[0].hash()),
-            pruned: None,
-        };
-        std::fs::write(
-            d.join(FILE),
-            format!("{}\n{}\n", serde_json::to_string(&start).unwrap(), lines[2]),
-        )
-        .unwrap();
-        assert!(
-            Ledger::read(&d)
-                .unwrap()
-                .check(head.as_deref(), now)
-                .is_err()
-        );
+        let start = Start { seq: 2, prev: Some(kept[0].hash()), pruned: Some(kept[0].clone()) };
+        std::fs::write(d.join(FILE), format!("{}\n{}\n", serde_json::to_string(&start).unwrap(), lines[2])).unwrap();
+        assert!(Ledger::read(&d).unwrap().check(head.as_deref(), now).unwrap_err().contains("not the last one pruned"));
+        let start = Start { seq: 2, prev: Some(kept[0].hash()), pruned: None };
+        std::fs::write(d.join(FILE), format!("{}\n{}\n", serde_json::to_string(&start).unwrap(), lines[2])).unwrap();
+        assert!(Ledger::read(&d).unwrap().check(head.as_deref(), now).is_err());
     }
 
     #[test]
     fn a_ledger_adopting_another_machines_head_sets_its_own_aside() {
         let d = dir("adopt");
         let l = Ledger::open(&d, t("2026-11-29T00:00:00Z")).unwrap();
-        l.record(
-            "r1",
-            "assistant_status",
-            &json!({}),
-            "ok",
-            t("2026-11-29T00:00:00Z"),
-        )
-        .unwrap();
+        l.record("r1", "assistant_status", &json!({}), "ok", t("2026-11-29T00:00:00Z")).unwrap();
         let ours = l.head().unwrap();
         // Its own head: kept.
-        assert_eq!(
-            Ledger::adopt(&d, &ours, t("2026-11-29T01:00:00Z"))
-                .unwrap()
-                .entries()
-                .len(),
-            1
-        );
+        assert_eq!(Ledger::adopt(&d, &ours, t("2026-11-29T01:00:00Z")).unwrap().entries().len(), 1);
         // A head it doesn't hold is no move by itself: opened, it fails
         // the check rather than starting over.
-        assert!(
-            Ledger::open(&d, t("2026-11-29T01:00:00Z"))
-                .unwrap()
-                .check(Some("feed"), t("2026-11-29T01:00:00Z"))
-                .is_err()
-        );
+        assert!(Ledger::open(&d, t("2026-11-29T01:00:00Z")).unwrap().check(Some("feed"), t("2026-11-29T01:00:00Z")).is_err());
         // Another machine's, adopted: a new chain citing it.
         let l = Ledger::adopt(&d, "feed", t("2026-11-29T02:00:00Z")).unwrap();
         assert!(l.entries().is_empty());
-        let e = l
-            .record(
-                "r2",
-                "assistant_status",
-                &json!({}),
-                "ok",
-                t("2026-11-29T02:00:00Z"),
-            )
-            .unwrap();
+        let e = l.record("r2", "assistant_status", &json!({}), "ok", t("2026-11-29T02:00:00Z")).unwrap();
         assert_eq!((e.seq, e.prev.as_deref()), (0, Some("feed")));
-        assert!(
-            std::fs::read_dir(&d).unwrap().any(|f| f
-                .unwrap()
-                .file_name()
-                .to_string_lossy()
-                .ends_with(".old"))
-        );
+        assert!(std::fs::read_dir(&d).unwrap().any(|f| f.unwrap().file_name().to_string_lossy().ends_with(".old")));
     }
 
     #[test]
     fn a_cut_short_last_line_is_left_out() {
         let d = dir("cut");
         let l = Ledger::open(&d, t("2026-11-29T00:00:00Z")).unwrap();
-        l.record(
-            "r1",
-            "assistant_status",
-            &json!({}),
-            "ok",
-            t("2026-11-29T00:00:00Z"),
-        )
-        .unwrap();
-        let mut f = std::fs::OpenOptions::new()
-            .append(true)
-            .open(d.join(FILE))
-            .unwrap();
+        l.record("r1", "assistant_status", &json!({}), "ok", t("2026-11-29T00:00:00Z")).unwrap();
+        let mut f = std::fs::OpenOptions::new().append(true).open(d.join(FILE)).unwrap();
         f.write_all(b"{\"seq\":1,").unwrap();
         assert_eq!(Ledger::read(&d).unwrap().entries().len(), 1);
     }
@@ -697,11 +467,7 @@ mod tests {
     struct Hangs;
 
     impl Tools for Hangs {
-        fn call<'a>(
-            &'a self,
-            _name: &'a str,
-            _arguments: &'a Value,
-        ) -> BoxFuture<'a, Result<Value, String>> {
+        fn call<'a>(&'a self, _name: &'a str, _arguments: &'a Value) -> BoxFuture<'a, Result<Value, String>> {
             Box::pin(std::future::pending())
         }
     }
@@ -710,24 +476,10 @@ mod tests {
     async fn a_call_stopped_before_it_ended_is_recorded_as_stopped() {
         let d = dir("stopped");
         let l = Ledger::open(&d, Timestamp::now()).unwrap();
-        let ledgered = Ledgered {
-            ledger: &l,
-            run: "run-1".into(),
-            tools: &Hangs,
-        };
+        let ledgered = Ledgered { ledger: &l, run: "run-1".into(), tools: &Hangs };
         let args = json!({"decision": "d-1"});
-        assert!(
-            tokio::time::timeout(
-                std::time::Duration::from_millis(10),
-                ledgered.call("assistant_answer", &args)
-            )
-            .await
-            .is_err()
-        );
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(10), ledgered.call("assistant_answer", &args)).await.is_err());
         let e = l.entries();
-        assert_eq!(
-            (e.len(), e[0].tool.as_str(), e[0].outcome.as_str()),
-            (1, "assistant_answer", "stopped")
-        );
+        assert_eq!((e.len(), e[0].tool.as_str(), e[0].outcome.as_str()), (1, "assistant_answer", "stopped"));
     }
 }

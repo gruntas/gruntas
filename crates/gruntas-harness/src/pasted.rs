@@ -32,6 +32,7 @@ impl Image {
     }
 }
 
+
 /// The most a file is read as.
 const LOAD_CAP: u64 = 64 << 20;
 
@@ -39,11 +40,7 @@ const LOAD_CAP: u64 = 64 << 20;
 /// file that is missing or no image refuses them all, naming the file.
 pub fn load(paths: &[PathBuf]) -> Result<Vec<Image>, String> {
     if paths.len() > crate::images::MAX_IMAGES {
-        return Err(format!(
-            "{} images; a prompt takes at most {}",
-            paths.len(),
-            crate::images::MAX_IMAGES
-        ));
+        return Err(format!("{} images; a prompt takes at most {}", paths.len(), crate::images::MAX_IMAGES));
     }
     paths
         .iter()
@@ -54,8 +51,7 @@ pub fn load(paths: &[PathBuf]) -> Result<Vec<Image>, String> {
             }
             // Never more than a camera's raw file: what is read is held whole.
             let mut bytes = Vec::new();
-            let read =
-                std::fs::File::open(p).and_then(|f| f.take(LOAD_CAP + 1).read_to_end(&mut bytes));
+            let read = std::fs::File::open(p).and_then(|f| f.take(LOAD_CAP + 1).read_to_end(&mut bytes));
             read.map_err(|e| format!("{} could not be read: {e}", p.display()))?;
             if bytes.len() as u64 > LOAD_CAP {
                 return Err(format!("{} is over {} MB", p.display(), LOAD_CAP >> 20));
@@ -71,16 +67,9 @@ pub fn inputs(images: &[Image]) -> (Vec<crate::protocol::ImageInput>, String) {
     let list = images
         .iter()
         .enumerate()
-        .map(|(k, i)| crate::protocol::ImageInput {
-            number: k as u32 + 1,
-            media_type: i.media_type.to_string(),
-            data: i.base64(),
-            sha256: Some(crate::images::sha256(&i.bytes)),
-        })
+        .map(|(k, i)| crate::protocol::ImageInput { number: k as u32 + 1, media_type: i.media_type.to_string(), data: i.base64(), sha256: Some(crate::images::sha256(&i.bytes)) })
         .collect::<Vec<_>>();
-    let names = (1..=images.len())
-        .map(|n| format!("[Image #{n}] "))
-        .collect();
+    let names = (1..=images.len()).map(|n| format!("[Image #{n}] ")).collect();
     (list, names)
 }
 
@@ -102,60 +91,31 @@ pub fn normalise(bytes: &[u8]) -> Result<Image, String> {
         && width.max(height) <= MAX_SIDE
         && bytes.len() <= MAX_BYTES
     {
-        return Ok(Image {
-            media_type,
-            bytes: bytes.into(),
-            width,
-            height,
-        });
+        return Ok(Image { media_type, bytes: bytes.into(), width, height });
     }
-    let img = image::load_from_memory_with_format(bytes, format)
-        .map_err(|e| format!("the image could not be read: {e}"))?;
-    let img = if width.max(height) > MAX_SIDE {
-        img.resize(MAX_SIDE, MAX_SIDE, image::imageops::FilterType::Triangle)
-    } else {
-        img
-    };
+    let img = image::load_from_memory_with_format(bytes, format).map_err(|e| format!("the image could not be read: {e}"))?;
+    let img = if width.max(height) > MAX_SIDE { img.resize(MAX_SIDE, MAX_SIDE, image::imageops::FilterType::Triangle) } else { img };
     // PNG first, so a screenshot's text stays sharp; JPEG, at falling
     // quality, for what is too big as one (a photo).
     let png = encode(&img, F::Png, 0)?;
     if png.len() <= MAX_BYTES {
-        return Ok(Image {
-            media_type: "image/png",
-            bytes: png.into(),
-            width: img.width(),
-            height: img.height(),
-        });
+        return Ok(Image { media_type: "image/png", bytes: png.into(), width: img.width(), height: img.height() });
     }
     for quality in [85, 70, 55, 40] {
         let jpeg = encode(&img, F::Jpeg, quality)?;
         if jpeg.len() <= MAX_BYTES {
-            return Ok(Image {
-                media_type: "image/jpeg",
-                bytes: jpeg.into(),
-                width: img.width(),
-                height: img.height(),
-            });
+            return Ok(Image { media_type: "image/jpeg", bytes: jpeg.into(), width: img.width(), height: img.height() });
         }
     }
-    Err(format!(
-        "the image is too big to send, even made smaller (over {} MB)",
-        crate::images::max_mb()
-    ))
+    Err(format!("the image is too big to send, even made smaller (over {} MB)", crate::images::max_mb()))
 }
 
-fn encode(
-    img: &image::DynamicImage,
-    format: image::ImageFormat,
-    quality: u8,
-) -> Result<Vec<u8>, String> {
+fn encode(img: &image::DynamicImage, format: image::ImageFormat, quality: u8) -> Result<Vec<u8>, String> {
     let mut out = std::io::Cursor::new(Vec::new());
     let failed = |e: image::ImageError| format!("the image could not be made smaller: {e}");
     if format == image::ImageFormat::Jpeg {
         let rgb = img.to_rgb8();
-        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality)
-            .encode_image(&rgb)
-            .map_err(failed)?;
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality).encode_image(&rgb).map_err(failed)?;
     } else if img.color().has_alpha() {
         img.to_rgba8().write_to(&mut out, format).map_err(failed)?;
     } else {
@@ -197,13 +157,8 @@ pub fn tokens(text: &str) -> Option<Vec<String>> {
         if chars.peek().is_none() {
             return Some(out);
         }
-        let rest: String = chars
-            .clone()
-            .skip_while(|c| *c == '"' || *c == '\'')
-            .take(3)
-            .collect();
-        let windows = rest.starts_with("\\\\")
-            || (rest.len() == 3 && rest.as_bytes()[0].is_ascii_alphabetic() && &rest[1..] == ":\\");
+        let rest: String = chars.clone().skip_while(|c| *c == '"' || *c == '\'').take(3).collect();
+        let windows = rest.starts_with("\\\\") || (rest.len() == 3 && rest.as_bytes()[0].is_ascii_alphabetic() && &rest[1..] == ":\\");
         let mut word = String::new();
         let mut quote: Option<char> = None;
         while let Some(&c) = chars.peek() {
@@ -211,9 +166,7 @@ pub fn tokens(text: &str) -> Option<Vec<String>> {
                 (Some(q), c) if c == q => quote = None,
                 // In double quotes a backslash escapes only a quote or
                 // itself, so `"C:\Users"` keeps its backslashes.
-                (Some('"'), '\\')
-                    if !windows && chars.clone().nth(1).is_some_and(|n| n == '"' || n == '\\') =>
-                {
+                (Some('"'), '\\') if !windows && chars.clone().nth(1).is_some_and(|n| n == '"' || n == '\\') => {
                     chars.next();
                     word.push(*chars.peek()?);
                 }
@@ -240,11 +193,7 @@ pub fn tokens(text: &str) -> Option<Vec<String>> {
 pub fn to_path(token: &str) -> Option<PathBuf> {
     if let Some(rest) = token.strip_prefix("file://") {
         let path = rest.strip_prefix("localhost").unwrap_or(rest);
-        return if path.starts_with('/') {
-            percent_decoded(path).map(PathBuf::from)
-        } else {
-            None
-        };
+        return if path.starts_with('/') { percent_decoded(path).map(PathBuf::from) } else { None };
     }
     if let Some(rest) = token.strip_prefix("~/") {
         return std::env::var_os("HOME").map(|h| PathBuf::from(h).join(rest));
@@ -254,16 +203,9 @@ pub fn to_path(token: &str) -> Option<PathBuf> {
         if cfg!(windows) {
             return Some(PathBuf::from(token));
         }
-        return wsl().then(|| {
-            PathBuf::from(format!(
-                "/mnt/{}/{}",
-                (b[0] as char).to_ascii_lowercase(),
-                token[3..].replace('\\', "/")
-            ))
-        });
+        return wsl().then(|| PathBuf::from(format!("/mnt/{}/{}", (b[0] as char).to_ascii_lowercase(), token[3..].replace('\\', "/"))));
     }
-    (token.starts_with('/') || (cfg!(windows) && token.starts_with("\\\\")))
-        .then(|| PathBuf::from(token))
+    (token.starts_with('/') || (cfg!(windows) && token.starts_with("\\\\"))).then(|| PathBuf::from(token))
 }
 
 fn percent_decoded(s: &str) -> Option<String> {
@@ -287,26 +229,10 @@ fn looks_like_image(p: &Path) -> bool {
         return false;
     }
     let mut head = [0u8; 16];
-    let n = std::fs::File::open(p)
-        .and_then(|mut f| f.read(&mut head))
-        .unwrap_or(0);
-    n > 0
-        && image::guess_format(&head[..n]).is_ok_and(|f| {
-            matches!(
-                f,
-                image::ImageFormat::Png
-                    | image::ImageFormat::Jpeg
-                    | image::ImageFormat::Gif
-                    | image::ImageFormat::WebP
-                    | image::ImageFormat::Bmp
-                    | image::ImageFormat::Tiff
-            )
-        })
+    let n = std::fs::File::open(p).and_then(|mut f| f.read(&mut head)).unwrap_or(0);
+    n > 0 && image::guess_format(&head[..n]).is_ok_and(|f| matches!(f, image::ImageFormat::Png | image::ImageFormat::Jpeg | image::ImageFormat::Gif | image::ImageFormat::WebP | image::ImageFormat::Bmp | image::ImageFormat::Tiff))
 }
 
 pub fn wsl() -> bool {
-    cfg!(target_os = "linux")
-        && (std::env::var_os("WSL_DISTRO_NAME").is_some()
-            || std::fs::read_to_string("/proc/version")
-                .is_ok_and(|v| v.to_lowercase().contains("microsoft")))
+    cfg!(target_os = "linux") && (std::env::var_os("WSL_DISTRO_NAME").is_some() || std::fs::read_to_string("/proc/version").is_ok_and(|v| v.to_lowercase().contains("microsoft")))
 }

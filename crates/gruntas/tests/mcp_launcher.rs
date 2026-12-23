@@ -8,11 +8,7 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const MANIFESTS: [&str; 3] = [
-    ".claude-plugin/plugin.json",
-    ".codex-plugin/plugin.json",
-    "gemini-extension.json",
-];
+const MANIFESTS: [&str; 3] = [".claude-plugin/plugin.json", ".codex-plugin/plugin.json", "gemini-extension.json"];
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -38,20 +34,13 @@ fn every_manifest_starts_the_server_through_the_same_launcher() {
     let scripts: Vec<String> = MANIFESTS.iter().map(|m| script(&server(m))).collect();
     assert!(scripts.windows(2).all(|w| w[0] == w[1]), "{scripts:?}");
     assert!(scripts[0].contains("exec gruntas-mcp"), "{}", scripts[0]);
-    assert!(
-        scripts[0].contains("exec npx -y @gruntas/mcp"),
-        "{}",
-        scripts[0]
-    );
+    assert!(scripts[0].contains("exec npx -y @gruntas/mcp"), "{}", scripts[0]);
 }
 
 #[test]
 fn the_codex_manifest_keeps_its_environment_variables() {
     let entry = server(".codex-plugin/plugin.json");
-    assert_eq!(
-        entry["env_vars"],
-        serde_json::json!(["XDG_RUNTIME_DIR", "GRUNTAS_HOME"])
-    );
+    assert_eq!(entry["env_vars"], serde_json::json!(["XDG_RUNTIME_DIR", "GRUNTAS_HOME"]));
 }
 
 /// With `gruntas-mcp` on the PATH and nothing else (no node, no npx), the
@@ -74,11 +63,7 @@ fn the_launcher_runs_gruntas_mcp_when_it_is_on_the_path() {
         .output()
         .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "stub");
 }
 
@@ -101,13 +86,6 @@ fn the_launcher_falls_back_to_npx_without_gruntas_mcp() {
         .output()
         .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert_eq!(
-        String::from_utf8_lossy(&out.stdout).trim(),
-        "npx -y @gruntas/mcp"
-    );
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "npx -y @gruntas/mcp");
 }

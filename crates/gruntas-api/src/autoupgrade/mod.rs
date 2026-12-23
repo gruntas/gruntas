@@ -107,11 +107,7 @@ impl Mode {
             "on" => Ok(Mode::On),
             "asap" => Ok(Mode::Asap),
             "off" => Ok(Mode::Off),
-            other => Err(format!(
-                "{:?} is not an autoUpgrade setting. Use {}",
-                other.escape_debug().to_string(),
-                Mode::NAMES.join(", ")
-            )),
+            other => Err(format!("{:?} is not an autoUpgrade setting. Use {}", other.escape_debug().to_string(), Mode::NAMES.join(", "))),
         }
     }
 }
@@ -127,10 +123,7 @@ pub struct Window {
 
 impl Default for Window {
     fn default() -> Window {
-        Window {
-            start: 3 * 60,
-            end: 6 * 60,
-        }
+        Window { start: 3 * 60, end: 6 * 60 }
     }
 }
 
@@ -138,18 +131,11 @@ impl Window {
     /// `HH:MM-HH:MM`, 24-hour, each part two digits; the two ends differ.
     pub fn parse(s: &str) -> Result<Window, String> {
         let s = s.trim();
-        let bad = || {
-            format!(
-                "{:?} is not a window. Write it HH:MM-HH:MM in this machine's local time, e.g. 03:00-06:00 (it may cross midnight: 23:00-02:00)",
-                s.escape_debug().to_string()
-            )
-        };
+        let bad = || format!("{:?} is not a window. Write it HH:MM-HH:MM in this machine's local time, e.g. 03:00-06:00 (it may cross midnight: 23:00-02:00)", s.escape_debug().to_string());
         let (a, b) = s.split_once('-').ok_or_else(bad)?;
         let (start, end) = (minutes(a).ok_or_else(bad)?, minutes(b).ok_or_else(bad)?);
         if start == end {
-            return Err(format!(
-                "{s:?} starts and ends at the same time. Give the window a length, e.g. 03:00-06:00"
-            ));
+            return Err(format!("{s:?} starts and ends at the same time. Give the window a length, e.g. 03:00-06:00"));
         }
         Ok(Window { start, end })
     }
@@ -162,25 +148,14 @@ impl Window {
 
 impl std::fmt::Display for Window {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "{:02}:{:02}-{:02}:{:02}",
-            self.start / 60,
-            self.start % 60,
-            self.end / 60,
-            self.end % 60
-        )
+        write!(f, "{:02}:{:02}-{:02}:{:02}", self.start / 60, self.start % 60, self.end / 60, self.end % 60)
     }
 }
 
 /// `HH:MM` as minutes after midnight.
 fn minutes(s: &str) -> Option<u16> {
     let (h, m) = s.split_once(':')?;
-    let two = |p: &str| {
-        (p.len() == 2 && p.bytes().all(|b| b.is_ascii_digit()))
-            .then(|| p.parse::<u16>().ok())
-            .flatten()
-    };
+    let two = |p: &str| (p.len() == 2 && p.bytes().all(|b| b.is_ascii_digit())).then(|| p.parse::<u16>().ok()).flatten();
     let (h, m) = (two(h)?, two(m)?);
     (h < 24 && m < 60).then_some(h * 60 + m)
 }
@@ -200,11 +175,7 @@ impl Settings {
     /// an error as off.
     pub fn read(config: &Value) -> Result<Settings, String> {
         let get = |key: &str| config.get(key).filter(|v| !v.is_null());
-        let text = |key: &str, v: &Value| {
-            v.as_str()
-                .map(str::to_string)
-                .ok_or_else(|| format!("{key} is not a string"))
-        };
+        let text = |key: &str, v: &Value| v.as_str().map(str::to_string).ok_or_else(|| format!("{key} is not a string"));
         let mode = match get(MODE_KEY) {
             None => Mode::default(),
             Some(v) => Mode::parse(&text(MODE_KEY, v)?)?,
@@ -236,47 +207,18 @@ mod tests {
         assert_eq!(Window::parse("03:00-06:00"), Ok(Window::default()));
         let w = Window::parse("23:30-02:15").unwrap();
         assert!(w.crosses_midnight() && w.to_string() == "23:30-02:15");
-        for bad in [
-            "3:00-06:00",
-            "03:00",
-            "24:00-01:00",
-            "03:60-04:00",
-            "03:00-03:00",
-            "03:00-06:00x",
-            "",
-            "ab:cd-01:00",
-        ] {
+        for bad in ["3:00-06:00", "03:00", "24:00-01:00", "03:60-04:00", "03:00-03:00", "03:00-06:00x", "", "ab:cd-01:00"] {
             assert!(Window::parse(bad).is_err(), "{bad:?} was taken");
         }
     }
 
     #[test]
     fn r_aup_3_the_settings_default_to_on_and_three_to_six() {
-        assert_eq!(
-            Settings::read(&json!({})),
-            Ok(Settings {
-                mode: Mode::On,
-                window: Window {
-                    start: 180,
-                    end: 360
-                }
-            })
-        );
-        assert_eq!(
-            Settings::read(&json!({"autoUpgrade": null})).unwrap().mode,
-            Mode::On
-        );
-        let s = Settings::read(&json!({"autoUpgrade": "asap", "autoUpgradeWindow": "22:00-01:00"}))
-            .unwrap();
-        assert_eq!(
-            (s.mode, s.window.to_string().as_str()),
-            (Mode::Asap, "22:00-01:00")
-        );
-        assert!(
-            Settings::read(&json!({"autoUpgrade": true}))
-                .unwrap_err()
-                .contains("autoUpgrade")
-        );
+        assert_eq!(Settings::read(&json!({})), Ok(Settings { mode: Mode::On, window: Window { start: 180, end: 360 } }));
+        assert_eq!(Settings::read(&json!({"autoUpgrade": null})).unwrap().mode, Mode::On);
+        let s = Settings::read(&json!({"autoUpgrade": "asap", "autoUpgradeWindow": "22:00-01:00"})).unwrap();
+        assert_eq!((s.mode, s.window.to_string().as_str()), (Mode::Asap, "22:00-01:00"));
+        assert!(Settings::read(&json!({"autoUpgrade": true})).unwrap_err().contains("autoUpgrade"));
         assert!(Settings::read(&json!({"autoUpgradeWindow": "night"})).is_err());
     }
 }

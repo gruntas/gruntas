@@ -51,26 +51,15 @@ pub struct Statistics {
 }
 
 fn read_body(req: &mut Req) -> Result<Vec<u8>, Resp> {
-    req.read_body(1 << 20)
-        .map_err(|_| error(400, "bad_request", "the body could not be read", None))
+    req.read_body(1 << 20).map_err(|_| error(400, "bad_request", "the body could not be read", None))
 }
 
 fn no_status_board() -> Resp {
-    error(
-        404,
-        "no_status_board",
-        "that device has published no status board",
-        None,
-    )
+    error(404, "no_status_board", "that device has published no status board", None)
 }
 
 fn no_statistics() -> Resp {
-    error(
-        404,
-        "no_statistics",
-        "nothing was sent under that statistics id",
-        None,
-    )
+    error(404, "no_statistics", "nothing was sent under that statistics id", None)
 }
 
 /// PUT /v1/key/device/status_board: the sealed board of the device the key
@@ -84,53 +73,22 @@ pub fn put_board(app: &App, req: &mut Req) -> Resp {
         let bound = key_device(&s.sync, &who)?;
         let device = signed_device(&mut s.sync, req, &who, &body)?;
         if device != bound {
-            return Err(error(
-                403,
-                "device_mismatch",
-                &format!(
-                    "this key speaks for device {bound} but the request is signed by device {device}"
-                ),
-                None,
-            ));
+            return Err(error(403, "device_mismatch", &format!("this key speaks for device {bound} but the request is signed by device {device}"), None));
         }
         burst(&mut s.sync, &caller(req), "status_boards", now)?;
         let v = crate::json::parse(&body).ok_or_else(crate::errors::bad_request)?;
-        let given = v
-            .get("status_board")
-            .map(|m| m.value.clone())
-            .filter(|v| matches!(v, Value::Obj(_)))
-            .unwrap_or(Value::Null);
+        let given = v.get("status_board").map(|m| m.value.clone()).filter(|v| matches!(v, Value::Obj(_))).unwrap_or(Value::Null);
         let sealed = match given.fields().get_value("sealed") {
             Some(Value::Str(h)) => {
                 if h.len() > 2 * BOARD_SEALED_BYTES {
-                    return Err(error(
-                        413,
-                        "status_board_too_large",
-                        &format!("a status board is at most {BOARD_SEALED_BYTES} bytes sealed"),
-                        None,
-                    ));
+                    return Err(error(413, "status_board_too_large", &format!("a status board is at most {BOARD_SEALED_BYTES} bytes sealed"), None));
                 }
                 blob("sealed", h, None, None)?
             }
             _ => return Err(invalid("sealed", "must be hex")),
         };
-        s.sync.status_boards.insert(
-            device.clone(),
-            Board {
-                sealed,
-                updated_at: now,
-            },
-        );
-        Ok(Resp::json(
-            200,
-            &Json::map([(
-                "status_board",
-                Json::map([
-                    ("device", Json::str(&device)),
-                    ("updated_at", Json::str(rfc3339_nano(now))),
-                ]),
-            )]),
-        ))
+        s.sync.status_boards.insert(device.clone(), Board { sealed, updated_at: now });
+        Ok(Resp::json(200, &Json::map([("status_board", Json::map([("device", Json::str(&device)), ("updated_at", Json::str(rfc3339_nano(now)))]))])))
     };
     run().unwrap_or_else(|r| r)
 }
@@ -145,21 +103,9 @@ pub fn show_board(app: &App, req: &Req, id: &str) -> Resp {
         let who = caller_of(&s.sync, req)?;
         crate::sync::active_in(&s.sync, req)?;
         let person = s.sync.people.get(&who.person).cloned().unwrap_or_default();
-        let device = person
-            .devices
-            .iter()
-            .find(|d| d.active() && d.id.eq_ignore_ascii_case(id))
-            .ok_or_else(no_status_board)?;
-        let b = s
-            .sync
-            .status_boards
-            .get(&device.id)
-            .ok_or_else(no_status_board)?;
-        let record = Json::map([
-            ("device", Json::str(&device.id)),
-            ("sealed", Json::str(hex(&b.sealed))),
-            ("updated_at", Json::str(rfc3339_nano(b.updated_at))),
-        ]);
+        let device = person.devices.iter().find(|d| d.active() && d.id.eq_ignore_ascii_case(id)).ok_or_else(no_status_board)?;
+        let b = s.sync.status_boards.get(&device.id).ok_or_else(no_status_board)?;
+        let record = Json::map([("device", Json::str(&device.id)), ("sealed", Json::str(hex(&b.sealed))), ("updated_at", Json::str(rfc3339_nano(b.updated_at)))]);
         Ok(Resp::json(200, &Json::map([("status_board", record)])))
     };
     run().unwrap_or_else(|r| r)
@@ -183,19 +129,13 @@ fn tally(field: &str, v: Option<&Value>, allowed: &[&str]) -> Result<Vec<(String
     let mut out: Vec<(String, u64)> = Vec::new();
     for m in members {
         if !allowed.contains(&m.key.as_str()) || out.iter().any(|(k, _)| *k == m.key) {
-            return Err(invalid(
-                field,
-                &format!("{} is not a name it counts", m.key.escape_debug()),
-            ));
+            return Err(invalid(field, &format!("{} is not a name it counts", m.key.escape_debug())));
         }
         let n = match &m.value {
             Value::Num(n) => n.parse::<u64>().ok().filter(|n| *n <= MOST_COUNTED),
             _ => None,
         };
-        out.push((
-            m.key.clone(),
-            n.ok_or_else(|| invalid(field, "must count in whole numbers"))?,
-        ));
+        out.push((m.key.clone(), n.ok_or_else(|| invalid(field, "must count in whole numbers"))?));
     }
     out.sort();
     Ok(out)
@@ -217,14 +157,8 @@ pub fn put_statistics(app: &App, req: &mut Req, id: &str) -> Resp {
         let Some(Value::Obj(given)) = v.get("statistics").map(|m| &m.value) else {
             return Err(invalid("statistics", "must be an object"));
         };
-        if let Some(m) = given
-            .iter()
-            .find(|m| !["health", "states", "health_counts"].contains(&m.key.as_str()))
-        {
-            return Err(invalid(
-                "statistics",
-                &format!("{} is not a field it takes", m.key.escape_debug()),
-            ));
+        if let Some(m) = given.iter().find(|m| !["health", "states", "health_counts"].contains(&m.key.as_str())) {
+            return Err(invalid("statistics", &format!("{} is not a field it takes", m.key.escape_debug())));
         }
         let f = |k: &str| given.iter().find(|m| m.key == k).map(|m| &m.value);
         let health = match f("health") {
@@ -233,35 +167,14 @@ pub fn put_statistics(app: &App, req: &mut Req, id: &str) -> Resp {
         };
         let states = tally("states", f("states"), &TASK_STATES)?;
         let health_counts = tally("health_counts", f("health_counts"), &HEALTH)?;
-        s.sync.statistics.insert(
-            (who.person.clone(), id.to_owned()),
-            Statistics {
-                health,
-                states,
-                health_counts,
-                updated_at: now,
-            },
-        );
-        Ok(Resp::json(
-            200,
-            &Json::map([(
-                "statistics",
-                Json::map([
-                    ("id", Json::str(id)),
-                    ("updated_at", Json::str(rfc3339_nano(now))),
-                ]),
-            )]),
-        ))
+        s.sync.statistics.insert((who.person.clone(), id.to_owned()), Statistics { health, states, health_counts, updated_at: now });
+        Ok(Resp::json(200, &Json::map([("statistics", Json::map([("id", Json::str(id)), ("updated_at", Json::str(rfc3339_nano(now)))]))])))
     };
     run().unwrap_or_else(|r| r)
 }
 
 fn counts_json(c: &[(String, u64)]) -> Json {
-    Json::map_of(
-        c.iter()
-            .map(|(k, n)| (k.clone(), Json::Int(*n as i64)))
-            .collect(),
-    )
+    Json::map_of(c.iter().map(|(k, n)| (k.clone(), Json::Int(*n as i64))).collect())
 }
 
 fn statistics_json(id: &str, st: &Statistics) -> Json {
@@ -281,15 +194,8 @@ pub fn show_statistics(app: &App, req: &Req, id: &str) -> Resp {
         let s = app.lock();
         let who = caller_of(&s.sync, req)?;
         key_device(&s.sync, &who)?;
-        let st = s
-            .sync
-            .statistics
-            .get(&(who.person.clone(), id.to_owned()))
-            .ok_or_else(no_statistics)?;
-        Ok(Resp::json(
-            200,
-            &Json::map([("statistics", statistics_json(id, st))]),
-        ))
+        let st = s.sync.statistics.get(&(who.person.clone(), id.to_owned())).ok_or_else(no_statistics)?;
+        Ok(Resp::json(200, &Json::map([("statistics", statistics_json(id, st))])))
     };
     run().unwrap_or_else(|r| r)
 }
@@ -301,27 +207,9 @@ pub fn seen(app: &App) -> Resp {
     let s = app.lock();
     let mut boards: Vec<(&String, &Board)> = s.sync.status_boards.iter().collect();
     boards.sort_by_key(|(d, _)| (*d).clone());
-    let boards = boards
-        .into_iter()
-        .map(|(d, b)| {
-            Json::map([
-                ("device", Json::str(d)),
-                ("sealed", Json::str(hex(&b.sealed))),
-                ("updated_at", Json::str(rfc3339_nano(b.updated_at))),
-            ])
-        })
-        .collect();
+    let boards = boards.into_iter().map(|(d, b)| Json::map([("device", Json::str(d)), ("sealed", Json::str(hex(&b.sealed))), ("updated_at", Json::str(rfc3339_nano(b.updated_at)))])).collect();
     let mut stats: Vec<(&(String, String), &Statistics)> = s.sync.statistics.iter().collect();
     stats.sort_by_key(|(k, _)| (*k).clone());
-    let stats = stats
-        .into_iter()
-        .map(|((_, id), st)| statistics_json(id, st))
-        .collect();
-    Resp::json(
-        200,
-        &Json::map([
-            ("status_boards", Json::Arr(boards)),
-            ("statistics", Json::Arr(stats)),
-        ]),
-    )
+    let stats = stats.into_iter().map(|((_, id), st)| statistics_json(id, st)).collect();
+    Resp::json(200, &Json::map([("status_boards", Json::Arr(boards)), ("statistics", Json::Arr(stats))]))
 }

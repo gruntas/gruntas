@@ -24,28 +24,14 @@ impl Terminal {
         let (mut master, mut slave) = (-1, -1);
         // SAFETY: openpty fills two descriptors, which nothing else owns.
         let (master, slave) = unsafe {
-            assert_eq!(
-                libc::openpty(
-                    &mut master,
-                    &mut slave,
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut()
-                ),
-                0
-            );
+            assert_eq!(libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()), 0);
             for fd in [master, slave] {
                 assert_eq!(libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC), 0);
             }
             (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave))
         };
         let end = || Stdio::from(slave.try_clone().unwrap());
-        let child = cmd
-            .stdin(end())
-            .stdout(end())
-            .stderr(end())
-            .spawn()
-            .unwrap();
+        let child = cmd.stdin(end()).stdout(end()).stderr(end()).spawn().unwrap();
         let shown = Arc::new(Mutex::new(Vec::new()));
         let (from, to) = (master.try_clone().unwrap(), shown.clone());
         std::thread::spawn(move || {
@@ -59,19 +45,13 @@ impl Terminal {
                 to.lock().unwrap().extend_from_slice(&buf[..n as usize]);
             }
         });
-        Terminal {
-            master,
-            _slave: slave,
-            child,
-            shown,
-        }
+        Terminal { master, _slave: slave, child, shown }
     }
 
     /// This test binary again, at the one test `name`, with `env` set.
     pub fn this_test(name: &str, env: &[(&str, &str)]) -> Command {
         let mut cmd = Command::new(std::env::current_exe().unwrap());
-        cmd.args([name, "--exact", "--nocapture"])
-            .envs(env.iter().copied());
+        cmd.args([name, "--exact", "--nocapture"]).envs(env.iter().copied());
         cmd
     }
 
@@ -83,11 +63,7 @@ impl Terminal {
     pub fn wait_for(&self, text: &str) {
         let started = Instant::now();
         while !self.shown().contains(text) {
-            assert!(
-                started.elapsed() < Duration::from_secs(20),
-                "{text:?} never came: {:?}",
-                self.shown()
-            );
+            assert!(started.elapsed() < Duration::from_secs(20), "{text:?} never came: {:?}", self.shown());
             std::thread::sleep(Duration::from_millis(10));
         }
     }
@@ -108,10 +84,7 @@ impl Terminal {
         // SAFETY: a termios is plain data, filled by tcgetattr.
         let mut t: libc::termios = unsafe { std::mem::zeroed() };
         // SAFETY: the slave end is open for as long as `self`.
-        assert_eq!(
-            unsafe { libc::tcgetattr(self._slave.as_raw_fd(), &mut t) },
-            0
-        );
+        assert_eq!(unsafe { libc::tcgetattr(self._slave.as_raw_fd(), &mut t) }, 0);
         (t.c_lflag & libc::ECHO != 0, t.c_lflag & libc::ICANON != 0)
     }
 

@@ -81,10 +81,7 @@ pub struct History {
 /// heavy list `list` matches it (`cargo test`); none for a command it does
 /// not match.
 pub fn command_kind(origin: &str, command: &str, list: &[String]) -> Option<String> {
-    let family = list
-        .iter()
-        .filter(|e| crate::builds::listed(command, std::slice::from_ref(e)))
-        .max_by_key(|e| e.split_whitespace().count())?;
+    let family = list.iter().filter(|e| crate::builds::listed(command, std::slice::from_ref(e))).max_by_key(|e| e.split_whitespace().count())?;
     Some(format!("{origin} {family}"))
 }
 
@@ -96,11 +93,7 @@ pub fn task_kind(origin: &str) -> String {
 /// The learned size of a kind with `runs` (see the module's docs); none
 /// with no qualifying run.
 pub fn learned(runs: &[Run]) -> Option<u64> {
-    let mut peaks: Vec<u64> = runs
-        .iter()
-        .filter(|r| r.qualifies())
-        .map(|r| r.peak)
-        .collect();
+    let mut peaks: Vec<u64> = runs.iter().filter(|r| r.qualifies()).map(|r| r.peak).collect();
     peaks = peaks.split_off(peaks.len().saturating_sub(LAST));
     if peaks.is_empty() {
         return None;
@@ -115,19 +108,12 @@ pub fn learned(runs: &[Run]) -> Option<u64> {
 
 /// The history in `home`; empty where there is none or it does not read.
 pub fn read(home: &Path) -> History {
-    std::fs::read(home.join(FILE))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+    std::fs::read(home.join(FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
 /// Each kind's learned size, from the history in `home`.
 pub fn sizes(home: &Path) -> BTreeMap<String, u64> {
-    read(home)
-        .kinds
-        .iter()
-        .filter_map(|(k, runs)| learned(runs).map(|s| (k.clone(), s)))
-        .collect()
+    read(home).kinds.iter().filter_map(|(k, runs)| learned(runs).map(|s| (k.clone(), s))).collect()
 }
 
 /// The learned size of `kind` in `home`'s history.
@@ -145,8 +131,7 @@ pub fn record(home: &Path, kind: &str, run: Run) -> Result<(), String> {
     let over = runs.len().saturating_sub(KEEP);
     runs.drain(..over);
     let raw = serde_json::to_vec(&h).map_err(|e| e.to_string())?;
-    crate::usage::replace(&home.join(FILE), &raw)
-        .map_err(|e| format!("write {}: {e}", home.join(FILE).display()))
+    crate::usage::replace(&home.join(FILE), &raw).map_err(|e| format!("write {}: {e}", home.join(FILE).display()))
 }
 
 /// The directory a running heavy command or task leaves its size in.
@@ -163,14 +148,8 @@ impl Running {
     /// cannot be written.
     pub fn book(home: &Path, bytes: u64) -> Running {
         let dir = running_dir(home);
-        let path = dir.join(format!(
-            "{}-{}",
-            std::process::id(),
-            gruntas_store::new_id()
-        ));
-        let ok = std::fs::create_dir_all(&dir)
-            .and_then(|()| std::fs::write(&path, bytes.to_string()))
-            .is_ok();
+        let path = dir.join(format!("{}-{}", std::process::id(), gruntas_store::new_id()));
+        let ok = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, bytes.to_string())).is_ok();
         Running(ok.then_some(path))
     }
 }
@@ -186,24 +165,13 @@ impl Drop for Running {
 /// The sizes booked by what runs here now: each record whose process still
 /// runs, as `alive` says of its pid; the others are swept.
 pub fn booked(home: &Path, alive: &dyn Fn(u32) -> bool) -> u64 {
-    let Ok(entries) = std::fs::read_dir(running_dir(home)) else {
-        return 0;
-    };
+    let Ok(entries) = std::fs::read_dir(running_dir(home)) else { return 0 };
     let mut total = 0u64;
     for e in entries.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
-        let pid = name
-            .split_once('-')
-            .and_then(|(p, _)| p.parse::<u32>().ok());
+        let pid = name.split_once('-').and_then(|(p, _)| p.parse::<u32>().ok());
         match pid {
-            Some(pid) if alive(pid) => {
-                total = total.saturating_add(
-                    std::fs::read_to_string(e.path())
-                        .ok()
-                        .and_then(|s| s.trim().parse().ok())
-                        .unwrap_or(0),
-                )
-            }
+            Some(pid) if alive(pid) => total = total.saturating_add(std::fs::read_to_string(e.path()).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0)),
             _ => {
                 let _ = std::fs::remove_file(e.path());
             }
@@ -221,66 +189,33 @@ pub fn sample(pid: u32) -> Option<(u64, Option<Duration>)> {
     #[cfg(target_os = "linux")]
     {
         let cgroup = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()?;
-        let path = cgroup
-            .lines()
-            .find_map(|l| l.strip_prefix("0::"))?
-            .trim()
-            .to_string();
+        let path = cgroup.lines().find_map(|l| l.strip_prefix("0::"))?.trim().to_string();
         if path.contains("gruntas-setup-") {
             let dir = Path::new("/sys/fs/cgroup").join(path.trim_start_matches('/'));
             let read = |f: &str| std::fs::read_to_string(dir.join(f)).ok();
-            let peak = read("memory.peak")
-                .or_else(|| read("memory.current"))
-                .and_then(|s| s.trim().parse().ok())?;
-            let cpu = read("cpu.stat")
-                .and_then(|s| {
-                    s.lines()
-                        .find_map(|l| l.strip_prefix("usage_usec ")?.trim().parse::<u64>().ok())
-                })
-                .map(Duration::from_micros);
+            let peak = read("memory.peak").or_else(|| read("memory.current")).and_then(|s| s.trim().parse().ok())?;
+            let cpu = read("cpu.stat").and_then(|s| s.lines().find_map(|l| l.strip_prefix("usage_usec ")?.trim().parse::<u64>().ok())).map(Duration::from_micros);
             return Some((peak, cpu));
         }
         // SAFETY: sysconf touches no memory.
         let page = u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap_or(4096);
         let mut rss = 0u64;
         for e in std::fs::read_dir("/proc").ok()?.flatten() {
-            let Some(stat) = e
-                .file_name()
-                .to_str()
-                .filter(|n| n.bytes().all(|b| b.is_ascii_digit()))
-                .and_then(|n| std::fs::read_to_string(format!("/proc/{n}/stat")).ok())
-            else {
-                continue;
-            };
+            let Some(stat) = e.file_name().to_str().filter(|n| n.bytes().all(|b| b.is_ascii_digit())).and_then(|n| std::fs::read_to_string(format!("/proc/{n}/stat")).ok()) else { continue };
             // After the command's name, which may hold spaces: state, ppid,
             // pgrp, session …, rss is the 22nd field from there.
-            let Some((_, rest)) = stat.rsplit_once(')') else {
-                continue;
-            };
+            let Some((_, rest)) = stat.rsplit_once(')') else { continue };
             let f: Vec<&str> = rest.split_whitespace().collect();
             if f.get(3).and_then(|s| s.parse::<u32>().ok()) == Some(pid) {
-                rss = rss.saturating_add(
-                    f.get(21)
-                        .and_then(|s| s.parse::<u64>().ok())
-                        .unwrap_or(0)
-                        .saturating_mul(page),
-                );
+                rss = rss.saturating_add(f.get(21).and_then(|s| s.parse::<u64>().ok()).unwrap_or(0).saturating_mul(page));
             }
         }
         Some((rss, None))
     }
     #[cfg(target_os = "macos")]
     {
-        let out = std::process::Command::new("ps")
-            .args(["-A", "-o", "pgid=", "-o", "rss="])
-            .stdin(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .output()
-            .ok()?;
-        Some((
-            rss_of_group(&String::from_utf8_lossy(&out.stdout), pid),
-            None,
-        ))
+        let out = std::process::Command::new("ps").args(["-A", "-o", "pgid=", "-o", "rss="]).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok()?;
+        Some((rss_of_group(&String::from_utf8_lossy(&out.stdout), pid), None))
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
@@ -295,10 +230,7 @@ pub fn rss_of_group(ps: &str, pgid: u32) -> u64 {
     ps.lines()
         .filter_map(|l| {
             let mut w = l.split_whitespace();
-            Some((
-                w.next()?.parse::<u32>().ok()?,
-                w.next()?.parse::<u64>().ok()?,
-            ))
+            Some((w.next()?.parse::<u32>().ok()?, w.next()?.parse::<u64>().ok()?))
         })
         .filter(|(g, _)| *g == pgid)
         .map(|(_, kb)| kb.saturating_mul(1024))
@@ -313,14 +245,7 @@ mod tests {
     const M: u64 = 1 << 20;
 
     fn run(peak: u64, status: i32, secs: u64) -> Run {
-        Run {
-            peak,
-            cores: 0.0,
-            duration_ms: secs * 1000,
-            status,
-            capped: false,
-            at_ms: 0,
-        }
+        Run { peak, cores: 0.0, duration_ms: secs * 1000, status, capped: false, at_ms: 0 }
     }
 
     /// FL16: the learned size, as the rule has it: the larger of the 95th
@@ -331,53 +256,15 @@ mod tests {
     fn fl16_the_learned_size_follows_the_rule() {
         let table: &[(&str, Vec<Run>, Option<u64>)] = &[
             ("none", vec![], None),
-            (
-                "only failures",
-                vec![run(8 * G, 1, 60), run(9 * G, 2, 5)],
-                None,
-            ),
+            ("only failures", vec![run(8 * G, 1, 60), run(9 * G, 2, 5)], None),
             ("small is the floor", vec![run(100 * M, 0, 30)], Some(G)),
-            (
-                "a quarter more, up to 512M",
-                vec![run(3 * G, 0, 30)],
-                Some(4 * G),
-            ),
+            ("a quarter more, up to 512M", vec![run(3 * G, 0, 30)], Some(4 * G)),
             ("rounded up", vec![run(2 * G + 100 * M, 0, 30)], Some(3 * G)),
-            (
-                "the most",
-                vec![run(2 * G, 0, 30), run(6 * G, 0, 30), run(G, 0, 30)],
-                Some(15 * G / 2),
-            ),
+            ("the most", vec![run(2 * G, 0, 30), run(6 * G, 0, 30), run(G, 0, 30)], Some(15 * G / 2)),
             ("a quick pass counts", vec![run(4 * G, 0, 2)], Some(5 * G)),
-            (
-                "a failure does not",
-                vec![run(2 * G, 0, 30), run(20 * G, 1, 30)],
-                Some(5 * G / 2),
-            ),
-            (
-                "a capped run does",
-                vec![
-                    run(2 * G, 0, 30),
-                    Run {
-                        capped: true,
-                        status: -1,
-                        ..run(8 * G, -1, 30)
-                    },
-                ],
-                Some(10 * G),
-            ),
-            (
-                "a quick capped one does not",
-                vec![
-                    run(2 * G, 0, 30),
-                    Run {
-                        capped: true,
-                        status: -1,
-                        ..run(8 * G, -1, 3)
-                    },
-                ],
-                Some(5 * G / 2),
-            ),
+            ("a failure does not", vec![run(2 * G, 0, 30), run(20 * G, 1, 30)], Some(5 * G / 2)),
+            ("a capped run does", vec![run(2 * G, 0, 30), Run { capped: true, status: -1, ..run(8 * G, -1, 30) }], Some(10 * G)),
+            ("a quick capped one does not", vec![run(2 * G, 0, 30), Run { capped: true, status: -1, ..run(8 * G, -1, 3) }], Some(5 * G / 2)),
         ];
         for (what, runs, want) in table {
             assert_eq!(learned(runs), *want, "{what}");
@@ -393,19 +280,8 @@ mod tests {
     #[test]
     fn fl16_a_kind_is_the_origin_and_the_family() {
         let list = crate::builds::BuildsConfig::default().heavy_list();
-        assert_eq!(
-            command_kind(
-                "github.com/acme/app",
-                "RUSTFLAGS=-D cargo test --workspace",
-                &list
-            )
-            .as_deref(),
-            Some("github.com/acme/app cargo test")
-        );
-        assert_eq!(
-            command_kind("github.com/acme/app", "npm run build", &list).as_deref(),
-            Some("github.com/acme/app npm run build")
-        );
+        assert_eq!(command_kind("github.com/acme/app", "RUSTFLAGS=-D cargo test --workspace", &list).as_deref(), Some("github.com/acme/app cargo test"));
+        assert_eq!(command_kind("github.com/acme/app", "npm run build", &list).as_deref(), Some("github.com/acme/app npm run build"));
         assert_eq!(command_kind("github.com/acme/app", "ls -la", &list), None);
         assert_eq!(task_kind("github.com/acme/app"), "github.com/acme/app task");
     }
@@ -443,10 +319,7 @@ mod tests {
     /// it.
     #[test]
     fn fl16_a_process_groups_memory_from_ps() {
-        assert_eq!(
-            rss_of_group("  41  1024\n  41 2048\n  7 999999\n garbage\n", 41),
-            3 << 20
-        );
+        assert_eq!(rss_of_group("  41  1024\n  41 2048\n  7 999999\n garbage\n", 41), 3 << 20);
         assert_eq!(rss_of_group("", 41), 0);
     }
 

@@ -74,9 +74,7 @@ pub fn parse(bytes: &[u8]) -> Head {
         if line.len() > LONGEST_LINE || line.iter().all(u8::is_ascii_whitespace) {
             continue;
         }
-        let Ok(v) = serde_json::from_slice::<Value>(line) else {
-            continue;
-        };
+        let Ok(v) = serde_json::from_slice::<Value>(line) else { continue };
         take(&mut h, &v);
         if h.first_prompt.is_some() && h.session_id.is_some() && h.cwd.is_some() {
             break;
@@ -89,16 +87,10 @@ fn take(h: &mut Head, v: &Value) {
     let s = |v: &Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_string);
     let payload = &v["payload"];
     if h.started.is_none() {
-        h.started = [&v["timestamp"], &payload["timestamp"]]
-            .into_iter()
-            .find_map(|t| t.as_str()?.parse().ok());
+        h.started = [&v["timestamp"], &payload["timestamp"]].into_iter().find_map(|t| t.as_str()?.parse().ok());
     }
     if h.session_id.is_none() {
-        h.session_id = s(&v["sessionId"]).or_else(|| {
-            (v["type"] == "session_meta")
-                .then(|| s(&payload["id"]))
-                .flatten()
-        });
+        h.session_id = s(&v["sessionId"]).or_else(|| (v["type"] == "session_meta").then(|| s(&payload["id"])).flatten());
     }
     if h.cwd.is_none() {
         h.cwd = s(&v["cwd"]).or_else(|| s(&payload["cwd"]));
@@ -112,21 +104,13 @@ fn take(h: &mut Head, v: &Value) {
 fn prompt(v: &Value) -> Option<String> {
     let text = match v["type"].as_str()? {
         // Claude Code.
-        "user"
-            if v["isMeta"] != true
-                && v["isSidechain"] != true
-                && v["message"]["role"] == "user" =>
-        {
-            content(&v["message"]["content"])
-        }
+        "user" if v["isMeta"] != true && v["isSidechain"] != true && v["message"]["role"] == "user" => content(&v["message"]["content"]),
         // pi.
         "message" if v["message"]["role"] == "user" => content(&v["message"]["content"]),
         // Codex: what the person typed. Its `response_item` user messages
         // carry its own context too (AGENTS.md, the environment), so only
         // the typed one is taken.
-        "event_msg" if v["payload"]["type"] == "user_message" => {
-            v["payload"]["message"].as_str().map(str::to_string)
-        }
+        "event_msg" if v["payload"]["type"] == "user_message" => v["payload"]["message"].as_str().map(str::to_string),
         _ => None,
     }?;
     Some(text.trim().to_string()).filter(|t| !t.is_empty())
@@ -138,11 +122,7 @@ fn content(c: &Value) -> Option<String> {
     match c {
         Value::String(s) => Some(s.clone()),
         Value::Array(parts) => {
-            let texts: Vec<&str> = parts
-                .iter()
-                .filter(|p| matches!(p["type"].as_str(), Some("text" | "input_text")))
-                .filter_map(|p| p["text"].as_str())
-                .collect();
+            let texts: Vec<&str> = parts.iter().filter(|p| matches!(p["type"].as_str(), Some("text" | "input_text"))).filter_map(|p| p["text"].as_str()).collect();
             (!texts.is_empty()).then(|| texts.join("\n"))
         }
         _ => None,
@@ -169,14 +149,8 @@ mod tests {
             "\n",
         );
         let h = parse(t.as_bytes());
-        assert_eq!(
-            h.first_prompt.as_deref(),
-            Some("fix the flaky checkout test\nplease")
-        );
-        assert_eq!(
-            (h.session_id.as_deref(), h.cwd.as_deref()),
-            (Some("s1"), Some("/w"))
-        );
+        assert_eq!(h.first_prompt.as_deref(), Some("fix the flaky checkout test\nplease"));
+        assert_eq!((h.session_id.as_deref(), h.cwd.as_deref()), (Some("s1"), Some("/w")));
         assert_eq!(h.started, Some("2026-12-14T10:00:00Z".parse().unwrap()));
     }
 
@@ -193,14 +167,7 @@ mod tests {
             "\n",
         );
         let h = parse(t.as_bytes());
-        assert_eq!(
-            (
-                h.session_id.as_deref(),
-                h.cwd.as_deref(),
-                h.first_prompt.as_deref()
-            ),
-            (Some("0199-codex"), Some("/repo"), Some("bump rails to 8.1"))
-        );
+        assert_eq!((h.session_id.as_deref(), h.cwd.as_deref(), h.first_prompt.as_deref()), (Some("0199-codex"), Some("/repo"), Some("bump rails to 8.1")));
     }
 
     #[test]
@@ -211,29 +178,18 @@ mod tests {
 
     #[test]
     fn a_line_past_the_longest_is_passed_over() {
-        let long = format!(
-            r#"{{"type":"user","message":{{"role":"user","content":"{}"}}}}"#,
-            "x".repeat(LONGEST_LINE)
-        );
-        let t = format!(
-            "{long}\n{}\n",
-            r#"{"type":"user","message":{"role":"user","content":"short"}}"#
-        );
+        let long = format!(r#"{{"type":"user","message":{{"role":"user","content":"{}"}}}}"#, "x".repeat(LONGEST_LINE));
+        let t = format!("{long}\n{}\n", r#"{"type":"user","message":{"role":"user","content":"short"}}"#);
         assert_eq!(parse(t.as_bytes()).first_prompt.as_deref(), Some("short"));
     }
 
     #[cfg(unix)]
     #[test]
     fn a_symlink_is_not_followed() {
-        let d =
-            std::env::temp_dir().join(format!("gruntas-transcript-head-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("gruntas-transcript-head-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         let real = d.join("real.jsonl");
-        std::fs::write(
-            &real,
-            r#"{"type":"user","message":{"role":"user","content":"secret"}}"#,
-        )
-        .unwrap();
+        std::fs::write(&real, r#"{"type":"user","message":{"role":"user","content":"secret"}}"#).unwrap();
         let link = d.join("link.jsonl");
         let _ = std::fs::remove_file(&link);
         std::os::unix::fs::symlink(&real, &link).unwrap();

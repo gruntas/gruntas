@@ -39,27 +39,19 @@
 
 use super::Ctx;
 use crate::output::Format;
-use gruntas_api::{Error, fail};
+use gruntas_api::{fail, Error};
 use gruntas_harness::instances::{InstancesConfig, Registry};
 use gruntas_harness::readiness::{self, Report};
 use gruntas_harness::usage::Data;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 /// Every Claude Code or Codex account this host has, checked — the vendors
 /// in parallel.
 pub(super) fn reports(ctx: &Ctx) -> Result<(InstancesConfig, Registry, Vec<Report>), Error> {
     let cfg = super::prompt::load_instances()?;
     let reg = Registry::resolve(&cfg, ctx.io.env);
-    let all: Vec<_> = reg
-        .instances
-        .values()
-        .filter(|i| i.backend.is_some())
-        .collect();
-    let reports = readiness::check_all(
-        &all,
-        &super::providers::credentials_path()?,
-        &neutral_probe(ctx)?,
-    );
+    let all: Vec<_> = reg.instances.values().filter(|i| i.backend.is_some()).collect();
+    let reports = readiness::check_all(&all, &super::providers::credentials_path()?, &neutral_probe(ctx)?);
     Ok((cfg, reg, reports))
 }
 
@@ -97,96 +89,46 @@ pub(super) fn seen(ctx: &Ctx, registry: &Registry, own: Vec<Report>) -> Seen {
         };
         if let Some((accounts, credentials)) = read() {
             // macOS closes the Keychain to a shell over ssh.
-            let keychain = cfg!(target_os = "macos")
-                && ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"]
-                    .iter()
-                    .any(|k| !ctx.env(k).is_empty());
+            let keychain = cfg!(target_os = "macos") && ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"].iter().any(|k| !ctx.env(k).is_empty());
             return seen_by_server(registry, own, &accounts, &credentials, keychain);
         }
     }
     #[cfg(not(unix))]
     let _ = (ctx, registry);
-    Seen {
-        ready: own.iter().any(|r| r.readiness.is_ready()),
-        reports: own,
-        by: "shell",
-        note: None,
-    }
+    Seen { ready: own.iter().any(|r| r.readiness.is_ready()), reports: own, by: "shell", note: None }
 }
 
 /// `own` as the server's `accounts` have it. An account the server has not
 /// read, or whose login it keeps in another config home than this shell,
 /// stays as this process read it.
 #[cfg(unix)]
-fn seen_by_server(
-    registry: &Registry,
-    own: Vec<Report>,
-    accounts: &[gruntas_harness::daemon::state::Account],
-    credentials: &std::path::Path,
-    keychain: bool,
-) -> Seen {
+fn seen_by_server(registry: &Registry, own: Vec<Report>, accounts: &[gruntas_harness::daemon::state::Account], credentials: &std::path::Path, keychain: bool) -> Seen {
     let mut notes: Vec<(bool, String)> = Vec::new();
     let reports = own
         .iter()
         .map(|r| {
-            let Some(inst) = registry.instances.get(&r.instance) else {
-                return r.clone();
-            };
-            let home = inst
-                .backend
-                .as_ref()
-                .and_then(|b| b.home.as_ref())
-                .map(|h| h.display().to_string());
-            let Some(a) = accounts
-                .iter()
-                .find(|a| a.name == r.instance && a.home == home)
-            else {
-                return r.clone();
-            };
+            let Some(inst) = registry.instances.get(&r.instance) else { return r.clone() };
+            let home = inst.backend.as_ref().and_then(|b| b.home.as_ref()).map(|h| h.display().to_string());
+            let Some(a) = accounts.iter().find(|a| a.name == r.instance && a.home == home) else { return r.clone() };
             if a.ready != r.readiness.is_ready() && a.state != "unknown" {
                 // Claude Code keeps its login in the Keychain on a Mac.
-                let closed = a.ready
-                    && keychain
-                    && r.kind.starts_with("claude")
-                    && r.readiness == readiness::Readiness::NotSignedIn;
-                notes.push((
-                    closed,
-                    match a.ready {
-                        true if closed => {
-                            "This shell can't read the Keychain · the server can".into()
-                        }
-                        true => format!(
-                            "This shell doesn't see {} as ready · the server does",
-                            r.instance
-                        ),
-                        false => format!(
-                            "This shell sees {} as ready · the server doesn't",
-                            r.instance
-                        ),
-                    },
-                ));
+                let closed = a.ready && keychain && r.kind.starts_with("claude") && r.readiness == readiness::Readiness::NotSignedIn;
+                notes.push((closed, match a.ready {
+                    true if closed => "This shell can't read the Keychain · the server can".into(),
+                    true => format!("This shell doesn't see {} as ready · the server does", r.instance),
+                    false => format!("This shell sees {} as ready · the server doesn't", r.instance),
+                }));
             }
             readiness::read_elsewhere(r, inst, &a.state, credentials)
         })
         .collect();
     // Where the server could not tell, or has not read one yet, this shell's
     // reading stands for it.
-    let untold = |r: &Report| {
-        accounts
-            .iter()
-            .find(|a| a.name == r.instance)
-            .is_none_or(|a| a.state == "unknown")
-    };
-    let ready =
-        accounts.iter().any(|a| a.ready) || own.iter().any(|r| r.readiness.is_ready() && untold(r));
+    let untold = |r: &Report| accounts.iter().find(|a| a.name == r.instance).is_none_or(|a| a.state == "unknown");
+    let ready = accounts.iter().any(|a| a.ready) || own.iter().any(|r| r.readiness.is_ready() && untold(r));
     // One line: the Keychain's, before any other difference.
     notes.sort_by_key(|(closed, _)| !closed);
-    Seen {
-        reports,
-        ready,
-        by: "server",
-        note: notes.into_iter().next().map(|(_, n)| n),
-    }
+    Seen { reports, ready, by: "server", note: notes.into_iter().next().map(|(_, n)| n) }
 }
 
 /// The person just changed an account: what the server last read of them no
@@ -197,9 +139,7 @@ pub(super) fn accounts_changed(ctx: &Ctx) {
     if let Ok(home) = gruntas_api::home::dir(ctx.io.env)
         && gruntas_harness::daemon::state::path(&home).is_file()
     {
-        gruntas_harness::daemon::state::note(&home, |s| {
-            s.accounts_changed(jiff::Timestamp::now().as_millisecond())
-        });
+        gruntas_harness::daemon::state::note(&home, |s| s.accounts_changed(jiff::Timestamp::now().as_millisecond()));
     }
     #[cfg(not(unix))]
     let _ = ctx;
@@ -211,17 +151,14 @@ pub(super) fn accounts_changed(ctx: &Ctx) {
 /// plant settings that make a signed-out account look signed in).
 pub(super) fn neutral_probe(ctx: &Ctx) -> Result<readiness::Probe, Error> {
     let home = gruntas_api::home::dir(ctx.io.env)?;
-    readiness::neutral_dir(&home)
-        .map(readiness::Probe::at)
-        .map_err(|e| fail("data_dir_unwritable", e))
+    readiness::neutral_dir(&home).map(readiness::Probe::at).map_err(|e| fail("data_dir_unwritable", e))
 }
 
 /// The usage records rollover keeps (`usage.json`): every account's login
 /// and each login's windows, with what was reported under `registry`'s
 /// homes read as their logins' (`Data::link_homes`).
 pub(super) fn usage(ctx: &Ctx, registry: &Registry) -> Result<Data, Error> {
-    let mut data =
-        gruntas_harness::usage::Usage::in_home(&gruntas_api::home::dir(ctx.io.env)?).read();
+    let mut data = gruntas_harness::usage::Usage::in_home(&gruntas_api::home::dir(ctx.io.env)?).read();
     data.link_homes(registry);
     Ok(data)
 }
@@ -239,65 +176,31 @@ pub(super) struct Standing {
 pub(super) fn standing(r: &Report, all: &[Report], data: &Data, now_ms: i64) -> Standing {
     let login = |name: &str| data.instance(name).map(|i| i.login.clone());
     let me = login(&r.instance);
-    let windows = me
-        .as_deref()
-        .map(|l| data.readings(l, now_ms))
-        .unwrap_or_default()
-        .into_iter()
-        .map(|w| {
-            (
-                w.window,
-                w.used_percent.map(|u| (100.0 - u).max(0.0)),
-                w.resets_at_ms,
-            )
-        })
-        .collect();
-    let shared = all
-        .iter()
-        .filter(|o| {
-            o.instance != r.instance && o.kind == r.kind && me.is_some() && login(&o.instance) == me
-        })
-        .map(|o| o.instance.clone())
-        .collect();
+    let windows = me.as_deref().map(|l| data.readings(l, now_ms)).unwrap_or_default().into_iter().map(|w| (w.window, w.used_percent.map(|u| (100.0 - u).max(0.0)), w.resets_at_ms)).collect();
+    let shared = all.iter().filter(|o| o.instance != r.instance && o.kind == r.kind && me.is_some() && login(&o.instance) == me).map(|o| o.instance.clone()).collect();
     // The vendor's own words, as readiness keeps them: "… a Claude max subscription".
     let plan = match &r.readiness {
-        readiness::Readiness::Ready { source } => source
-            .split_once("with a Claude ")
-            .and_then(|(_, p)| p.split_once(" subscription"))
-            .map(|(p, _)| p.to_string()),
+        readiness::Readiness::Ready { source } => source.split_once("with a Claude ").and_then(|(_, p)| p.split_once(" subscription")).map(|(p, _)| p.to_string()),
         _ => None,
     };
-    Standing {
-        login: me,
-        plan,
-        windows,
-        shared,
-    }
+    Standing { login: me, plan, windows, shared }
 }
 
 impl Standing {
     pub fn json(&self) -> Value {
-        let usage: Vec<Value> = self
-            .windows
-            .iter()
-            .map(|(w, left, at)| json!({ "window": w, "left": left, "resetsAtMs": at }))
-            .collect();
+        let usage: Vec<Value> = self.windows.iter().map(|(w, left, at)| json!({ "window": w, "left": left, "resetsAtMs": at })).collect();
         json!({ "login": self.login, "plan": self.plan, "usage": usage, "sharedWith": self.shared })
     }
 
     /// The 5-hour and 7-day windows: what a picker shows and ranks by.
     fn main_windows(&self) -> impl Iterator<Item = &(String, Option<f64>, Option<i64>)> {
-        self.windows
-            .iter()
-            .filter(|(w, _, _)| w == "five_hour" || w == "seven_day")
+        self.windows.iter().filter(|(w, _, _)| w == "five_hour" || w == "seven_day")
     }
 
     /// The least the 5-hour or 7-day window has left, in percent: none when
     /// neither is known.
     pub fn least_left(&self) -> Option<f64> {
-        self.main_windows()
-            .filter_map(|(_, left, _)| *left)
-            .reduce(f64::min)
+        self.main_windows().filter_map(|(_, left, _)| *left).reduce(f64::min)
     }
 
     /// A picker's few words: what the 7-day and 5-hour windows have used,
@@ -332,54 +235,30 @@ impl Standing {
             .map(|(w, left, at)| {
                 let name = if w == "seven_day" { "weekly" } else { "5-hour" };
                 let used = left.map_or("?".into(), |l| format!("{:.0}%", 100.0 - l));
-                let at = at
-                    .filter(|_| resets)
-                    .and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
-                    .map(|t| {
-                        format!(
-                            " (resets {})",
-                            t.to_zoned(jiff::tz::TimeZone::system())
-                                .strftime("%a %H:%M")
-                        )
-                    })
-                    .unwrap_or_default();
+                let at = at.filter(|_| resets).and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok()).map(|t| format!(" (resets {})", t.to_zoned(jiff::tz::TimeZone::system()).strftime("%a %H:%M"))).unwrap_or_default();
                 format!("{used} {name}{at}")
             })
             .collect();
-        if parts.is_empty() {
-            "usage unknown".into()
-        } else {
-            parts.join(", ")
-        }
+        if parts.is_empty() { "usage unknown".into() } else { parts.join(", ") }
     }
 }
 
 pub(super) fn status(ctx: &mut Ctx) -> Result<(), Error> {
     let (_, registry, own) = reports(ctx)?;
-    let Seen {
-        reports, by, note, ..
-    } = seen(ctx, &registry, own);
+    let Seen { reports, by, note, .. } = seen(ctx, &registry, own);
     let ready = reports.iter().filter(|r| r.readiness.is_ready()).count();
     let (data, now) = (usage(ctx, &registry)?, gruntas_store::now_ms());
-    let standings: Vec<Standing> = reports
-        .iter()
-        .map(|r| standing(r, &reports, &data, now))
-        .collect();
+    let standings: Vec<Standing> = reports.iter().map(|r| standing(r, &reports, &data, now)).collect();
     let rows = reports.iter().zip(&standings).map(|(r, s)| {
         let mut row = r.json();
         if let (Some(row), Value::Object(more)) = (row.as_object_mut(), s.json()) {
             row.extend(more);
         }
-        let home = registry
-            .instances
-            .get(&r.instance)
-            .and_then(|i| i.backend.as_ref())
-            .and_then(|b| b.home.as_ref());
+        let home = registry.instances.get(&r.instance).and_then(|i| i.backend.as_ref()).and_then(|b| b.home.as_ref());
         row["config_dir"] = json!(home.map(|p| p.display().to_string()));
         row
     });
-    let data =
-        json!({ "ready": ready, "instances": rows.collect::<Vec<Value>>(), "accountsSeenBy": by });
+    let data = json!({ "ready": ready, "instances": rows.collect::<Vec<Value>>(), "accountsSeenBy": by });
     let none = || crate::output::errors::none_ready(reports.len());
     if ctx.format != Format::Human {
         // The rows ride on the failure, so a script reads them either way;
@@ -394,11 +273,7 @@ pub(super) fn status(ctx: &mut Ctx) -> Result<(), Error> {
     }
     let width = |f: &dyn Fn(&Report) -> usize| reports.iter().map(f).max().unwrap_or(0);
     let label = |r: &Report| r.label;
-    let (wn, wk, ws) = (
-        width(&|r| r.instance.len()),
-        width(&|r| label(r).len()),
-        width(&|r| r.readiness.label().len()),
-    );
+    let (wn, wk, ws) = (width(&|r| r.instance.len()), width(&|r| label(r).len()), width(&|r| r.readiness.label().len()));
     let out = &mut *ctx.io.stdout;
     for (r, s) in reports.iter().zip(&standings) {
         // What failed, for a check that could not tell; else the fix.
@@ -407,22 +282,11 @@ pub(super) fn status(ctx: &mut Ctx) -> Result<(), Error> {
             _ => r.fix.as_ref(),
         };
         let fix = why.map(|f| format!(" : {f}")).unwrap_or_default();
-        let _ = writeln!(
-            out,
-            "{:<wn$}  {:<wk$}  {:<ws$}  {}{fix}",
-            r.instance,
-            label(r),
-            r.readiness.label(),
-            r.source
-        );
+        let _ = writeln!(out, "{:<wn$}  {:<wk$}  {:<ws$}  {}{fix}", r.instance, label(r), r.readiness.label(), r.source);
         let _ = writeln!(out, "{:<wn$}  {}", "", s.line());
     }
     if let Some(n) = &note {
-        let _ = writeln!(
-            out,
-            "{}",
-            crate::output::paint(ctx.colour, crate::output::DIM, n)
-        );
+        let _ = writeln!(out, "{}", crate::output::paint(ctx.colour, crate::output::DIM, n));
     }
     if ready == 0 {
         return Err(none());
@@ -441,126 +305,38 @@ mod tests {
     /// this shell differs, the Keychain's first.
     #[test]
     fn a14_the_servers_reading_of_a_login_replaces_the_shells_and_one_line_says_so() {
-        let registry = Registry::resolve(&InstancesConfig::default(), &|k: &str| {
-            if k == "HOME" {
-                "/u".into()
-            } else {
-                String::new()
-            }
-        });
+        let registry = Registry::resolve(&InstancesConfig::default(), &|k: &str| if k == "HOME" { "/u".into() } else { String::new() });
         let creds = std::path::Path::new("/nowhere/credentials.json");
         let own = |name: &str, r: Readiness| readiness::report(&registry.instances[name], r, creds);
-        let ready = || Readiness::Ready {
-            source: "a login".into(),
-        };
-        let home = |name: &str| {
-            registry.instances[name]
-                .backend
-                .as_ref()
-                .and_then(|b| b.home.as_ref())
-                .map(|h| h.display().to_string())
-        };
-        let server = |name: &str, state: &str| Account {
-            name: name.into(),
-            ready: state == "ready",
-            state: state.into(),
-            home: home(name),
-            ..Default::default()
-        };
-        let seen = |own: Vec<Report>, accounts: &[Account], keychain: bool| {
-            seen_by_server(&registry, own, accounts, creds, keychain)
-        };
+        let ready = || Readiness::Ready { source: "a login".into() };
+        let home = |name: &str| registry.instances[name].backend.as_ref().and_then(|b| b.home.as_ref()).map(|h| h.display().to_string());
+        let server = |name: &str, state: &str| Account { name: name.into(), ready: state == "ready", state: state.into(), home: home(name), ..Default::default() };
+        let seen = |own: Vec<Report>, accounts: &[Account], keychain: bool| seen_by_server(&registry, own, accounts, creds, keychain);
 
-        let both = || {
-            vec![
-                own("codex", Readiness::NotSignedIn),
-                own("claude", Readiness::NotSignedIn),
-            ]
-        };
-        let s = seen(
-            both(),
-            &[server("claude", "ready"), server("codex", "ready")],
-            true,
-        );
-        assert!(
-            s.ready
-                && s.reports
-                    .iter()
-                    .all(|r| r.readiness.is_ready() && r.fix.is_none())
-        );
-        assert_eq!(
-            (s.by, s.note.as_deref()),
-            (
-                "server",
-                Some("This shell can't read the Keychain · the server can")
-            )
-        );
+        let both = || vec![own("codex", Readiness::NotSignedIn), own("claude", Readiness::NotSignedIn)];
+        let s = seen(both(), &[server("claude", "ready"), server("codex", "ready")], true);
+        assert!(s.ready && s.reports.iter().all(|r| r.readiness.is_ready() && r.fix.is_none()));
+        assert_eq!((s.by, s.note.as_deref()), ("server", Some("This shell can't read the Keychain · the server can")));
         // Not over ssh, or not Claude Code's: only what each sees.
         let s = seen(both(), &[server("claude", "ready")], false);
-        assert_eq!(
-            s.note.as_deref(),
-            Some("This shell doesn't see claude as ready · the server does")
-        );
+        assert_eq!(s.note.as_deref(), Some("This shell doesn't see claude as ready · the server does"));
         // Over ssh, with no `claude` on this shell's PATH: not the Keychain.
-        let s = seen(
-            vec![own("claude", Readiness::NotInstalled)],
-            &[server("claude", "ready")],
-            true,
-        );
-        assert_eq!(
-            s.note.as_deref(),
-            Some("This shell doesn't see claude as ready · the server does")
-        );
-        let s = seen(
-            vec![own("claude", ready())],
-            &[server("claude", "not_signed_in")],
-            true,
-        );
-        assert_eq!(
-            (s.ready, s.note.as_deref()),
-            (
-                false,
-                Some("This shell sees claude as ready · the server doesn't")
-            )
-        );
-        assert!(
-            s.reports[0]
-                .fix
-                .as_deref()
-                .is_some_and(|f| f.contains("gruntas connect")),
-            "{:?}",
-            s.reports[0]
-        );
+        let s = seen(vec![own("claude", Readiness::NotInstalled)], &[server("claude", "ready")], true);
+        assert_eq!(s.note.as_deref(), Some("This shell doesn't see claude as ready · the server does"));
+        let s = seen(vec![own("claude", ready())], &[server("claude", "not_signed_in")], true);
+        assert_eq!((s.ready, s.note.as_deref()), (false, Some("This shell sees claude as ready · the server doesn't")));
+        assert!(s.reports[0].fix.as_deref().is_some_and(|f| f.contains("gruntas connect")), "{:?}", s.reports[0]);
         // A key only this shell has runs here, and not on the server.
-        let s = seen(
-            vec![own("claude", ready())],
-            &[server("claude", "key_not_set")],
-            true,
-        );
+        let s = seen(vec![own("claude", ready())], &[server("claude", "key_not_set")], true);
         assert!(!s.ready && s.reports[0].readiness.is_ready() && s.note.is_some());
         // Nothing to say: the same, one not read, a check that failed
         // there, and another login's home.
-        let elsewhere = Account {
-            home: Some("/elsewhere".into()),
-            ..server("claude", "not_signed_in")
-        };
-        for a in [
-            server("claude", "ready"),
-            server("codex", "ready"),
-            server("claude", "unknown"),
-            elsewhere,
-        ] {
+        let elsewhere = Account { home: Some("/elsewhere".into()), ..server("claude", "not_signed_in") };
+        for a in [server("claude", "ready"), server("codex", "ready"), server("claude", "unknown"), elsewhere] {
             let s = seen(vec![own("claude", ready())], &[a], true);
             assert_eq!((&s.reports[0], s.note), (&own("claude", ready()), None));
         }
         // A check that failed there is no "no account here".
-        assert!(
-            seen(
-                vec![own("claude", ready())],
-                &[server("claude", "unknown")],
-                true
-            )
-            .ready
-        );
+        assert!(seen(vec![own("claude", ready())], &[server("claude", "unknown")], true).ready);
     }
 }

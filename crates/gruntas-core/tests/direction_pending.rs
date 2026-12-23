@@ -16,10 +16,7 @@ use gruntas_core::direction::failure::{self, Failure};
 use gruntas_core::direction::fake::{self, FakeHeld, FakeRouter, OTHER, SESSION};
 use gruntas_core::direction::hooks::*;
 use gruntas_core::direction::routing::{Project, Routing};
-use gruntas_core::direction::{
-    Act, Answer, AskKind, Decision, Entrance, Harness, Intent, Not, Origin, ReplyTo, Request,
-    SessionState, Undo, choice, words,
-};
+use gruntas_core::direction::{choice, words, Act, Answer, AskKind, Decision, Entrance, Harness, Intent, Not, Origin, ReplyTo, Request, SessionState, Undo};
 use std::sync::{Arc, Mutex};
 
 /// U02's router, over the person's sessions on every machine (the board's
@@ -32,17 +29,11 @@ fn real_router(everywhere: &dyn HeldSessions) -> Box<dyn Router> {
 /// with no session held in them.
 fn real_router_knowing(everywhere: &dyn HeldSessions, projects: &[&str]) -> Box<dyn Router> {
     let projects: Vec<Project> = projects.iter().map(|p| Project::named(*p)).collect();
-    Box::new(Routing::new(
-        Arc::new(FakeHeld::with(everywhere.list())),
-        move || projects.clone(),
-    ))
+    Box::new(Routing::new(Arc::new(FakeHeld::with(everywhere.list())), move || projects.clone()))
 }
 
 fn real_namer(everywhere: &dyn HeldSessions) -> Box<dyn Namer> {
-    Box::new(Routing::new(
-        Arc::new(FakeHeld::with(everywhere.list())),
-        Vec::new,
-    ))
+    Box::new(Routing::new(Arc::new(FakeHeld::with(everywhere.list())), Vec::new))
 }
 
 /// U11's action, with `router` for its routing, handed `request`, on a
@@ -63,28 +54,16 @@ fn real_action_acts(router: &dyn Router, request: Request) -> Decision {
         Routed::Route(Route::Start { .. }) => fake::started(),
         _ => fake::sent(),
     };
-    Direct::new(By(router), FakeStarter::new(d), FakeHeld::default(), || {
-        false
-    })
-    .direct(request)
+    Direct::new(By(router), FakeStarter::new(d), FakeHeld::default(), || false).direct(request)
 }
 
 /// U08's start policy, over this machine's settings: `opted_in` says
 /// whether `gruntas trust --chat` was run in the clone, `chat_starts_today`
 /// how many chat starts it counted today.
 /// On a machine with an OS sandbox.
-fn real_policy<'a>(
-    opted_in: bool,
-    chat_starts_today: usize,
-    held: &'a dyn HeldSessions,
-) -> Box<dyn StartPolicy + 'a> {
+fn real_policy<'a>(opted_in: bool, chat_starts_today: usize, held: &'a dyn HeldSessions) -> Box<dyn StartPolicy + 'a> {
     use gruntas_core::direction::policy::{Counted, Policy};
-    Box::new(Policy {
-        held: Box::new(move |s| held.get(s)),
-        opted_in: Box::new(move |_| opted_in),
-        sandboxed: true,
-        starts: Box::new(Counted(Mutex::new(chat_starts_today))),
-    })
+    Box::new(Policy { held: Box::new(move |s| held.get(s)), opted_in: Box::new(move |_| opted_in), sandboxed: true, starts: Box::new(Counted(Mutex::new(chat_starts_today))) })
 }
 
 /// U06's Telegram adapter: the message it sends for a decision, and its
@@ -94,21 +73,8 @@ fn real_telegram(d: &Decision) -> (String, Vec<String>) {
     (s.text.clone(), s.labels())
 }
 
-fn held(
-    session: &str,
-    title: &str,
-    project: &str,
-    started_by: StartedBy,
-    profile: Profile,
-) -> HeldSession {
-    HeldSession {
-        session: session.into(),
-        title: title.into(),
-        project: project.into(),
-        started_by,
-        profile,
-        ..fake::held_session()
-    }
+fn held(session: &str, title: &str, project: &str, started_by: StartedBy, profile: Profile) -> HeldSession {
+    HeldSession { session: session.into(), title: title.into(), project: project.into(), started_by, profile, ..fake::held_session() }
 }
 
 fn with(sentence: &str, entrance: Entrance, f: impl FnOnce(&mut Request)) -> Request {
@@ -117,42 +83,13 @@ fn with(sentence: &str, entrance: Entrance, f: impl FnOnce(&mut Request)) -> Req
     r
 }
 
-fn ask(
-    entrance: Entrance,
-    started_by: StartedBy,
-    origin: Option<Origin>,
-    from_here: bool,
-) -> PolicyAsk {
-    PolicyAsk {
-        turn: Turn::Start,
-        project: "gruntas".into(),
-        entrance,
-        started_by,
-        harness: Harness::Claude,
-        session: None,
-        origin,
-        from_here,
-    }
+fn ask(entrance: Entrance, started_by: StartedBy, origin: Option<Origin>, from_here: bool) -> PolicyAsk {
+    PolicyAsk { turn: Turn::Start, project: "gruntas".into(), entrance, started_by, harness: Harness::Claude, session: None, origin, from_here }
 }
 
 /// Two sessions titled alike in two projects, as the acceptance test has.
 fn two_checkouts() -> FakeHeld {
-    FakeHeld::with(vec![
-        held(
-            SESSION,
-            "Checkout totals are off",
-            "shop",
-            StartedBy::Terminal,
-            Profile::Safe,
-        ),
-        held(
-            OTHER,
-            "Checkout totals are off",
-            "shop-api",
-            StartedBy::Terminal,
-            Profile::Safe,
-        ),
-    ])
+    FakeHeld::with(vec![held(SESSION, "Checkout totals are off", "shop", StartedBy::Terminal, Profile::Safe), held(OTHER, "Checkout totals are off", "shop-api", StartedBy::Terminal, Profile::Safe)])
 }
 
 fn span(sentence: &str, phrase: &str) -> Option<std::ops::Range<usize>> {
@@ -164,385 +101,145 @@ fn span(sentence: &str, phrase: &str) -> Option<std::ops::Range<usize>> {
 #[test]
 fn u02_a_sentence_naming_a_project_routes_to_a_new_session_titled_by_d7() {
     let s = "fix the flaky login test in gruntas";
-    let routed = real_router_knowing(&FakeHeld::default(), &["gruntas"])
-        .route(&Request::new(s, Entrance::Terminal));
-    assert_eq!(
-        routed,
-        Routed::Route(Route::Start {
-            project: "gruntas".into(),
-            title: words::title(s, span(s, "in gruntas")),
-            harness: None
-        })
-    );
+    let routed = real_router_knowing(&FakeHeld::default(), &["gruntas"]).route(&Request::new(s, Entrance::Terminal));
+    assert_eq!(routed, Routed::Route(Route::Start { project: "gruntas".into(), title: words::title(s, span(s, "in gruntas")), harness: None }));
 }
 
 #[test]
 fn u02_a_reply_to_a_session_continues_it() {
     let mut r = Request::new("also cover the signup page", Entrance::Chat);
-    r.reply_to = Some(ReplyTo::Session {
-        session: SESSION.into(),
-    });
-    assert_eq!(
-        real_router(&two_checkouts()).route(&r),
-        Routed::Route(Route::Continue {
-            session: SESSION.into(),
-            act: Act::Message
-        })
-    );
+    r.reply_to = Some(ReplyTo::Session { session: SESSION.into() });
+    assert_eq!(real_router(&two_checkouts()).route(&r), Routed::Route(Route::Continue { session: SESSION.into(), act: Act::Message }));
 }
 
 #[test]
 fn u02_a_sentence_that_names_no_project_is_asked_not_guessed() {
-    assert!(
-        matches!(real_router(&FakeHeld::default()).route(&Request::new("fix it", Entrance::Chat)), Routed::Ask(a) if a.kind == AskKind::Project),
-        "0 wrong acts"
-    );
+    assert!(matches!(real_router(&FakeHeld::default()).route(&Request::new("fix it", Entrance::Chat)), Routed::Ask(a) if a.kind == AskKind::Project), "0 wrong acts");
 }
 
 #[test]
 fn u02_stop_routes_a_stop_and_stop_all_stops_all() {
-    let held = FakeHeld::with(vec![held(
-        SESSION,
-        "Fix the login test",
-        "gruntas",
-        StartedBy::Terminal,
-        Profile::Safe,
-    )]);
+    let held = FakeHeld::with(vec![held(SESSION, "Fix the login test", "gruntas", StartedBy::Terminal, Profile::Safe)]);
     let r = real_router(&held);
     // By the rules alone, from a chat (D5, rule 2).
-    assert_eq!(
-        r.route(&Request::new("stop the login one", Entrance::Chat)),
-        Routed::Route(Route::Continue {
-            session: SESSION.into(),
-            act: Act::Stop
-        })
-    );
-    assert_eq!(
-        r.route(&Request::new("stop everything", Entrance::Chat)),
-        Routed::Route(Route::StopAll)
-    );
+    assert_eq!(r.route(&Request::new("stop the login one", Entrance::Chat)), Routed::Route(Route::Continue { session: SESSION.into(), act: Act::Stop }));
+    assert_eq!(r.route(&Request::new("stop everything", Entrance::Chat)), Routed::Route(Route::StopAll));
     // By the terminal's commands (D11).
-    assert_eq!(
-        r.route(&with("the login one", Entrance::Terminal, |q| q.intent =
-            Some(Intent::Stop))),
-        Routed::Route(Route::Continue {
-            session: SESSION.into(),
-            act: Act::Stop
-        })
-    );
-    assert_eq!(
-        r.route(&with("", Entrance::Terminal, |q| q.intent = Some(Intent::StopAll))),
-        Routed::Route(Route::StopAll)
-    );
+    assert_eq!(r.route(&with("the login one", Entrance::Terminal, |q| q.intent = Some(Intent::Stop))), Routed::Route(Route::Continue { session: SESSION.into(), act: Act::Stop }));
+    assert_eq!(r.route(&with("", Entrance::Terminal, |q| q.intent = Some(Intent::StopAll))), Routed::Route(Route::StopAll));
 }
 
 #[test]
 fn u02_an_intent_binds_whatever_the_words_say() {
-    let held = FakeHeld::with(vec![held(
-        SESSION,
-        "Fix the login flicker",
-        "gruntas",
-        StartedBy::Terminal,
-        Profile::Safe,
-    )]);
+    let held = FakeHeld::with(vec![held(SESSION, "Fix the login flicker", "gruntas", StartedBy::Terminal, Profile::Safe)]);
     let r = real_router(&held);
     // `gruntas sessions new` is always new work (D5), even when its words
     // name a session and say stop.
-    let new = with(
-        "stop the login flicker in gruntas",
-        Entrance::Terminal,
-        |q| q.intent = Some(Intent::New),
-    );
-    assert!(
-        matches!(r.route(&new), Routed::Route(Route::Start { .. })),
-        "never a stop"
-    );
+    let new = with("stop the login flicker in gruntas", Entrance::Terminal, |q| q.intent = Some(Intent::New));
+    assert!(matches!(r.route(&new), Routed::Route(Route::Start { .. })), "never a stop");
     // `gruntas sessions message <words> "<text>"`.
-    let msg = with("use cents, not floats", Entrance::Terminal, |q| {
-        q.intent = Some(Intent::Message {
-            to: "the login one".into(),
-        })
-    });
-    assert_eq!(
-        r.route(&msg),
-        Routed::Route(Route::Continue {
-            session: SESSION.into(),
-            act: Act::Message
-        })
-    );
+    let msg = with("use cents, not floats", Entrance::Terminal, |q| q.intent = Some(Intent::Message { to: "the login one".into() }));
+    assert_eq!(r.route(&msg), Routed::Route(Route::Continue { session: SESSION.into(), act: Act::Message }));
     // `gruntas sessions stop` with no words stops the focus (D12): the
     // session acted on last, within 15 minutes, at this entrance.
-    let _ = r.route(&with(
-        "tell the login one to retry",
-        Entrance::Terminal,
-        |q| {
-            q.intent = Some(Intent::Message {
-                to: "the login one".into(),
-            })
-        },
-    ));
-    assert_eq!(
-        r.route(&with("", Entrance::Terminal, |q| q.intent = Some(Intent::Stop))),
-        Routed::Route(Route::Continue {
-            session: SESSION.into(),
-            act: Act::Stop
-        })
-    );
+    let _ = r.route(&with("tell the login one to retry", Entrance::Terminal, |q| q.intent = Some(Intent::Message { to: "the login one".into() })));
+    assert_eq!(r.route(&with("", Entrance::Terminal, |q| q.intent = Some(Intent::Stop))), Routed::Route(Route::Continue { session: SESSION.into(), act: Act::Stop }));
 }
 
 #[test]
 fn u02_only_a_chat_gets_unplaced_and_work_with_no_project_asks_where() {
     let r = real_router(&FakeHeld::default());
-    assert_eq!(
-        r.route(&Request::new(
-            "thanks, that's all for today",
-            Entrance::Chat
-        )),
-        Routed::Unplaced,
-        "the assistant's (D5)"
-    );
-    assert!(
-        matches!(r.route(&Request::new("fix it", Entrance::Chat)), Routed::Ask(a) if a.kind == AskKind::Project),
-        "T3c: work asks Where?"
-    );
+    assert_eq!(r.route(&Request::new("thanks, that's all for today", Entrance::Chat)), Routed::Unplaced, "the assistant's (D5)");
+    assert!(matches!(r.route(&Request::new("fix it", Entrance::Chat)), Routed::Ask(a) if a.kind == AskKind::Project), "T3c: work asks Where?");
     for e in [Entrance::Terminal, Entrance::Mcp, Entrance::Assistant] {
-        assert_ne!(
-            r.route(&Request::new("thanks, that's all for today", e)),
-            Routed::Unplaced,
-            "{e:?}: asked, never unplaced"
-        );
+        assert_ne!(r.route(&Request::new("thanks, that's all for today", e)), Routed::Unplaced, "{e:?}: asked, never unplaced");
     }
 }
 
 #[test]
 fn u02_two_sessions_titled_alike_ask_a_pick_one_told_apart() {
-    let routed =
-        real_router(&two_checkouts()).route(&Request::new("stop the checkout one", Entrance::Chat));
-    let Routed::Ask(a) = routed else {
-        panic!("asked, never guessed: {routed:?}")
-    };
+    let routed = real_router(&two_checkouts()).route(&Request::new("stop the checkout one", Entrance::Chat));
+    let Routed::Ask(a) = routed else { panic!("asked, never guessed: {routed:?}") };
     assert_eq!(a.kind, AskKind::Session);
     assert_eq!(a.choices.len(), 2);
-    assert_ne!(
-        a.choices[0].detail, a.choices[1].detail,
-        "project and age tell them apart"
-    );
-    assert!(
-        a.choices
-            .iter()
-            .all(|c| !c.label.contains(SESSION)
-                && !c.detail.as_deref().unwrap_or("").contains(OTHER)),
-        "D19: no ids"
-    );
+    assert_ne!(a.choices[0].detail, a.choices[1].detail, "project and age tell them apart");
+    assert!(a.choices.iter().all(|c| !c.label.contains(SESSION) && !c.detail.as_deref().unwrap_or("").contains(OTHER)), "D19: no ids");
 }
 
 #[test]
 fn u02_answers_chain_and_an_undo_asks_again_without_the_session() {
     let r = real_router(&two_checkouts());
     let mut req = Request::new("stop the checkout one", Entrance::Chat);
-    req.answers = vec![Answer {
-        kind: AskKind::Session,
-        choice: OTHER.into(),
-    }];
-    assert_eq!(
-        r.route(&req),
-        Routed::Route(Route::Continue {
-            session: OTHER.into(),
-            act: Act::Stop
-        })
-    );
+    req.answers = vec![Answer { kind: AskKind::Session, choice: OTHER.into() }];
+    assert_eq!(r.route(&req), Routed::Route(Route::Continue { session: OTHER.into(), act: Act::Stop }));
     // A session answer may be words (`--session`), named again.
-    req.answers = vec![Answer {
-        kind: AskKind::Session,
-        choice: "the shop-api one".into(),
-    }];
-    assert_eq!(
-        r.route(&req),
-        Routed::Route(Route::Continue {
-            session: OTHER.into(),
-            act: Act::Stop
-        })
-    );
+    req.answers = vec![Answer { kind: AskKind::Session, choice: "the shop-api one".into() }];
+    assert_eq!(r.route(&req), Routed::Route(Route::Continue { session: OTHER.into(), act: Act::Stop }));
     // D12: [Not that one] keeps the sentence, excludes the session, asks.
     let mut undo = Request::new("tell the checkout one to use cents", Entrance::Chat);
-    undo.not = Some(Not {
-        session: SESSION.into(),
-        undo: Undo::Message {
-            message: fake::MESSAGE.into(),
-        },
-    });
+    undo.not = Some(Not { session: SESSION.into(), undo: Undo::Message { message: fake::MESSAGE.into() } });
     match r.route(&undo) {
         Routed::Ask(a) => assert!(a.choices.iter().all(|c| c.id != SESSION), "excluded"),
         other => panic!("an undo asks: {other:?}"),
     }
     // No loop: with the answer, it acts, still excluding the session.
-    undo.answers = vec![Answer {
-        kind: AskKind::Session,
-        choice: OTHER.into(),
-    }];
-    assert_eq!(
-        r.route(&undo),
-        Routed::Route(Route::Continue {
-            session: OTHER.into(),
-            act: Act::Message
-        })
-    );
+    undo.answers = vec![Answer { kind: AskKind::Session, choice: OTHER.into() }];
+    assert_eq!(r.route(&undo), Routed::Route(Route::Continue { session: OTHER.into(), act: Act::Message }));
     // [Wrong place] after a start: asks Where?, never the same project's
     // session again.
-    let wrong = with("fix the cart badge", Entrance::Chat, |q| {
-        q.not = Some(Not {
-            session: SESSION.into(),
-            undo: Undo::Start,
-        })
-    });
-    let Routed::Ask(where_) = r.route(&wrong) else {
-        panic!("[Wrong place] asks")
-    };
-    assert!(
-        where_
-            .choices
-            .iter()
-            .all(|c| c.id != "shop" && c.id != SESSION),
-        "nothing starting in the project that held the excluded session is offered"
-    );
+    let wrong = with("fix the cart badge", Entrance::Chat, |q| q.not = Some(Not { session: SESSION.into(), undo: Undo::Start }));
+    let Routed::Ask(where_) = r.route(&wrong) else { panic!("[Wrong place] asks") };
+    assert!(where_.choices.iter().all(|c| c.id != "shop" && c.id != SESSION), "nothing starting in the project that held the excluded session is offered");
     // A project answer naming it anyway (`--project shop`, or one the
     // entrance failed to drop) is never acted on: Where? again, without it.
     let stale_project = with("fix the cart badge", Entrance::Chat, |q| {
-        q.not = Some(Not {
-            session: SESSION.into(),
-            undo: Undo::Start,
-        });
-        q.answers = vec![Answer {
-            kind: AskKind::Project,
-            choice: "shop".into(),
-        }];
+        q.not = Some(Not { session: SESSION.into(), undo: Undo::Start });
+        q.answers = vec![Answer { kind: AskKind::Project, choice: "shop".into() }];
     });
-    assert!(
-        matches!(r.route(&stale_project), Routed::Ask(a) if a.choices.iter().all(|c| c.id != "shop")),
-        "never the wrong place again"
-    );
+    assert!(matches!(r.route(&stale_project), Routed::Ask(a) if a.choices.iter().all(|c| c.id != "shop")), "never the wrong place again");
     // With one project, Where? is not left with nothing to pick: that
     // project is offered after all.
-    let one = FakeHeld::with(vec![held(
-        SESSION,
-        "Fix the cart badge",
-        "shop",
-        StartedBy::Terminal,
-        Profile::Safe,
-    )]);
-    assert!(
-        matches!(real_router(&one).route(&wrong), Routed::Ask(a) if !a.choices.is_empty()),
-        "never a question with nothing to answer"
-    );
+    let one = FakeHeld::with(vec![held(SESSION, "Fix the cart badge", "shop", StartedBy::Terminal, Profile::Safe)]);
+    assert!(matches!(real_router(&one).route(&wrong), Routed::Ask(a) if !a.choices.is_empty()), "never a question with nothing to answer");
     let picked_only = with("fix the cart badge", Entrance::Chat, |q| {
-        q.not = Some(Not {
-            session: SESSION.into(),
-            undo: Undo::Start,
-        });
-        q.answers = vec![Answer {
-            kind: AskKind::Project,
-            choice: "shop".into(),
-        }];
+        q.not = Some(Not { session: SESSION.into(), undo: Undo::Start });
+        q.answers = vec![Answer { kind: AskKind::Project, choice: "shop".into() }];
     });
-    assert!(
-        matches!(real_router(&one).route(&picked_only), Routed::Route(Route::Start { project, .. }) if project == "shop"),
-        "the only project, picked: acted on, no loop"
-    );
+    assert!(matches!(real_router(&one).route(&picked_only), Routed::Route(Route::Start { project, .. }) if project == "shop"), "the only project, picked: acted on, no loop");
     let stale_session = with("tell the checkout one to use cents", Entrance::Chat, |q| {
-        q.not = Some(Not {
-            session: SESSION.into(),
-            undo: Undo::Message {
-                message: fake::MESSAGE.into(),
-            },
-        });
-        q.answers = vec![Answer {
-            kind: AskKind::Session,
-            choice: SESSION.into(),
-        }];
+        q.not = Some(Not { session: SESSION.into(), undo: Undo::Message { message: fake::MESSAGE.into() } });
+        q.answers = vec![Answer { kind: AskKind::Session, choice: SESSION.into() }];
     });
-    assert!(
-        matches!(r.route(&stale_session), Routed::Ask(a) if a.choices.iter().all(|c| c.id != SESSION)),
-        "the excluded session wins over an answer naming it"
-    );
+    assert!(matches!(r.route(&stale_session), Routed::Ask(a) if a.choices.iter().all(|c| c.id != SESSION)), "the excluded session wins over an answer naming it");
     // [Somewhere else] (R-DIR-14): asks Where?, the inferred project not
     // taken.
-    let elsewhere = with("fix the cart badge in shop", Entrance::Chat, |q| {
-        q.answers = vec![Answer {
-            kind: AskKind::ConfirmStart,
-            choice: choice::ELSEWHERE.into(),
-        }]
-    });
+    let elsewhere = with("fix the cart badge in shop", Entrance::Chat, |q| q.answers = vec![Answer { kind: AskKind::ConfirmStart, choice: choice::ELSEWHERE.into() }]);
     assert!(matches!(r.route(&elsewhere), Routed::Ask(a) if a.kind == AskKind::Project));
     // With a project answer, `elsewhere` is a yes to that project:
     // confirmStart is not asked again.
     let picked = with("fix the cart badge in shop", Entrance::Chat, |q| {
-        q.answers = vec![
-            Answer {
-                kind: AskKind::ConfirmStart,
-                choice: choice::ELSEWHERE.into(),
-            },
-            Answer {
-                kind: AskKind::Project,
-                choice: "shop-api".into(),
-            },
-        ];
+        q.answers = vec![Answer { kind: AskKind::ConfirmStart, choice: choice::ELSEWHERE.into() }, Answer { kind: AskKind::Project, choice: "shop-api".into() }];
     });
-    assert!(
-        matches!(r.route(&picked), Routed::Route(Route::Start { project, .. }) if project == "shop-api")
-    );
+    assert!(matches!(r.route(&picked), Routed::Route(Route::Start { project, .. }) if project == "shop-api"));
 }
 
 #[test]
 fn u02_the_focus_learns_of_a_start() {
     // T3b: a start is the focus at once, through `Router::acted`. The
     // starter holds it before the action reports it.
-    let store = FakeHeld::with(vec![held(
-        SESSION,
-        "Bump serde",
-        "gruntas",
-        StartedBy::Terminal,
-        Profile::Safe,
-    )]);
+    let store = FakeHeld::with(vec![held(SESSION, "Bump serde", "gruntas", StartedBy::Terminal, Profile::Safe)]);
     let r = real_router(&store);
     let start = Request::new("bump serde in gruntas", Entrance::Terminal);
     r.acted(&start, &fake::started());
-    assert_eq!(
-        r.route(&Request::new("also bump tokio", Entrance::Terminal)),
-        Routed::Route(Route::Continue {
-            session: SESSION.into(),
-            act: Act::Message
-        })
-    );
+    assert_eq!(r.route(&Request::new("also bump tokio", Entrance::Terminal)), Routed::Route(Route::Continue { session: SESSION.into(), act: Act::Message }));
     // The terminal's bare stop stops it (T-undo).
-    assert_eq!(
-        r.route(&with("", Entrance::Terminal, |q| q.intent = Some(Intent::Stop))),
-        Routed::Route(Route::Continue {
-            session: SESSION.into(),
-            act: Act::Stop
-        })
-    );
+    assert_eq!(r.route(&with("", Entrance::Terminal, |q| q.intent = Some(Intent::Stop))), Routed::Route(Route::Continue { session: SESSION.into(), act: Act::Stop }));
     // The focus is per entrance and the origin's chat adapter, never per
     // chat message: a follow-up is a new message.
-    let first = with("bump serde in gruntas", Entrance::Chat, |q| {
-        q.origin = Some(Origin::Chat {
-            chat: "telegram".into(),
-            message: 1,
-        })
-    });
+    let first = with("bump serde in gruntas", Entrance::Chat, |q| q.origin = Some(Origin::Chat { chat: "telegram".into(), message: 1 }));
     r.acted(&first, &fake::started());
-    let follow = with("also bump tokio", Entrance::Chat, |q| {
-        q.origin = Some(Origin::Chat {
-            chat: "telegram".into(),
-            message: 2,
-        })
-    });
-    assert_eq!(
-        r.route(&follow),
-        Routed::Route(Route::Continue {
-            session: SESSION.into(),
-            act: Act::Message
-        })
-    );
+    let follow = with("also bump tokio", Entrance::Chat, |q| q.origin = Some(Origin::Chat { chat: "telegram".into(), message: 2 }));
+    assert_eq!(r.route(&follow), Routed::Route(Route::Continue { session: SESSION.into(), act: Act::Message }));
 }
 
 #[test]
@@ -550,105 +247,33 @@ fn u11_a_placed_start_is_not_this_machines_focus() {
     // Machine B answers A's placed start: the action reports it to the
     // focus only for a local request, so B's terminal's bare stop does
     // not stop work started from A.
-    let r = FakeRouter::new(Routed::Route(Route::Start {
-        project: "gruntas".into(),
-        title: "Bump serde".into(),
-        harness: None,
-    }));
-    let placed = with("bump serde in gruntas", Entrance::Terminal, |q| {
-        q.remote = true
-    });
+    let r = FakeRouter::new(Routed::Route(Route::Start { project: "gruntas".into(), title: "Bump serde".into(), harness: None }));
+    let placed = with("bump serde in gruntas", Entrance::Terminal, |q| q.remote = true);
     real_action_acts(&r, placed);
-    assert!(
-        r.acted.lock().unwrap().is_empty(),
-        "never this machine's focus"
-    );
+    assert!(r.acted.lock().unwrap().is_empty(), "never this machine's focus");
     // The same request made here is reported.
-    real_action_acts(
-        &r,
-        Request::new("bump serde in gruntas", Entrance::Terminal),
-    );
-    assert_eq!(
-        r.acted.lock().unwrap().len(),
-        1,
-        "a local start is the focus"
-    );
+    real_action_acts(&r, Request::new("bump serde in gruntas", Entrance::Terminal));
+    assert_eq!(r.acted.lock().unwrap().len(), 1, "a local start is the focus");
 }
 
 #[test]
 fn u02_an_ended_session_is_never_named() {
     // Only a stopped session is Ended, and never named.
-    let store = FakeHeld::with(vec![HeldSession {
-        state: SessionState::Ended,
-        ..held(
-            SESSION,
-            "Fix the login test",
-            "gruntas",
-            StartedBy::Terminal,
-            Profile::Safe,
-        )
-    }]);
-    assert!(matches!(
-        real_namer(&store).name("the login one"),
-        Named::Ask(_)
-    ));
+    let store = FakeHeld::with(vec![HeldSession { state: SessionState::Ended, ..held(SESSION, "Fix the login test", "gruntas", StartedBy::Terminal, Profile::Safe) }]);
+    assert!(matches!(real_namer(&store).name("the login one"), Named::Ask(_)));
     // Done leaves it Idle: a reply to Done continues it (D14), and its
     // words still name it.
-    let done = FakeHeld::with(vec![HeldSession {
-        state: SessionState::Idle,
-        ..held(
-            SESSION,
-            "Fix the login test",
-            "gruntas",
-            StartedBy::Terminal,
-            Profile::Safe,
-        )
-    }]);
-    let reply = with("also cover the signup page", Entrance::Chat, |q| {
-        q.reply_to = Some(ReplyTo::Session {
-            session: SESSION.into(),
-        })
-    });
-    assert_eq!(
-        real_router(&done).route(&reply),
-        Routed::Route(Route::Continue {
-            session: SESSION.into(),
-            act: Act::Message
-        })
-    );
-    assert_eq!(
-        real_namer(&done).name("the login one"),
-        Named::One(SESSION.into())
-    );
+    let done = FakeHeld::with(vec![HeldSession { state: SessionState::Idle, ..held(SESSION, "Fix the login test", "gruntas", StartedBy::Terminal, Profile::Safe) }]);
+    let reply = with("also cover the signup page", Entrance::Chat, |q| q.reply_to = Some(ReplyTo::Session { session: SESSION.into() }));
+    assert_eq!(real_router(&done).route(&reply), Routed::Route(Route::Continue { session: SESSION.into(), act: Act::Message }));
+    assert_eq!(real_namer(&done).name("the login one"), Named::One(SESSION.into()));
     // A crashed one is named by attach's words (its catalog fix) and a
     // reply, but the focus never picks it.
-    let crashed = FakeHeld::with(vec![HeldSession {
-        state: SessionState::Failed,
-        ..held(
-            SESSION,
-            "Fix the login test",
-            "gruntas",
-            StartedBy::Terminal,
-            Profile::Safe,
-        )
-    }]);
-    assert_eq!(
-        real_namer(&crashed).name("Fix the login test"),
-        Named::One(SESSION.into())
-    );
+    let crashed = FakeHeld::with(vec![HeldSession { state: SessionState::Failed, ..held(SESSION, "Fix the login test", "gruntas", StartedBy::Terminal, Profile::Safe) }]);
+    assert_eq!(real_namer(&crashed).name("Fix the login test"), Named::One(SESSION.into()));
     let r = real_router(&crashed);
-    r.acted(
-        &Request::new("fix the login test in gruntas", Entrance::Terminal),
-        &fake::started(),
-    );
-    assert_ne!(
-        r.route(&Request::new("also cover signup", Entrance::Terminal)),
-        Routed::Route(Route::Continue {
-            session: SESSION.into(),
-            act: Act::Message
-        }),
-        "never the focus"
-    );
+    r.acted(&Request::new("fix the login test in gruntas", Entrance::Terminal), &fake::started());
+    assert_ne!(r.route(&Request::new("also cover signup", Entrance::Terminal)), Routed::Route(Route::Continue { session: SESSION.into(), act: Act::Message }), "never the focus");
 }
 
 #[test]
@@ -656,13 +281,8 @@ fn u02_session_words_name_any_session_and_two_fits_are_a_pick_one() {
     let n = real_namer(&two_checkouts());
     // D6: "the checkout task", "the checkout session", "my checkout agent's work".
     assert_eq!(n.name("the checkout task"), n.name("the checkout session"));
-    assert_eq!(
-        n.name("the checkout task"),
-        n.name("my checkout agent's work")
-    );
-    assert!(
-        matches!(n.name("the checkout one"), Named::PickOne(c) if c.len() == 2 && c[0].project != c[1].project && c.iter().all(|x| x.state == SessionState::Running))
-    );
+    assert_eq!(n.name("the checkout task"), n.name("my checkout agent's work"));
+    assert!(matches!(n.name("the checkout one"), Named::PickOne(c) if c.len() == 2 && c[0].project != c[1].project && c.iter().all(|x| x.state == SessionState::Running)));
 }
 
 // ---- U03: the start path ----
@@ -692,28 +312,16 @@ fn u02_session_words_name_any_session_and_two_fits_are_a_pick_one() {
 
 #[test]
 fn u06_telegram_says_each_decision_with_no_id_and_its_buttons() {
-    for d in [
-        fake::started(),
-        fake::sent(),
-        fake::stopped(),
-        fake::asked(),
-        fake::refused(Failure::NoClone),
-    ] {
+    for d in [fake::started(), fake::sent(), fake::stopped(), fake::asked(), fake::refused(Failure::NoClone)] {
         let (text, _) = real_telegram(&d);
-        assert!(
-            !text.contains(SESSION) && !text.contains("studio"),
-            "D19: {text}"
-        );
+        assert!(!text.contains(SESSION) && !text.contains("studio"), "D19: {text}");
     }
     let (text, buttons) = real_telegram(&fake::started());
     assert!(text.contains("Fix the login test"), "D7: the one title");
     assert_eq!(buttons, ["Stop", "Wrong place"], "R-DIR-14");
     assert_eq!(real_telegram(&fake::sent()).1, ["Not that one"]);
     let (text, _) = real_telegram(&fake::queued());
-    assert!(
-        text.contains("studio"),
-        "D19: the machine is named when queued"
-    );
+    assert!(text.contains("studio"), "D19: the machine is named when queued");
     assert!(fake::routing_announcement().routes_chats);
 }
 
@@ -724,24 +332,12 @@ fn u08_a_chat_start_runs_under_the_chat_profile_or_is_refused_from_the_catalog()
     let none = FakeHeld::default();
     for entrance in [Entrance::Chat, Entrance::Assistant, Entrance::Unknown] {
         let a = ask(entrance, entrance.started_by(), None, true);
-        assert_eq!(
-            real_policy(true, 0, &none).may(&a),
-            PolicyAnswer::Allow(Profile::Chat),
-            "{entrance:?}: the narrowest"
-        );
-        let PolicyAnswer::Refuse(r) = real_policy(false, 0, &none).may(&a) else {
-            panic!("{entrance:?}: not opted in")
-        };
+        assert_eq!(real_policy(true, 0, &none).may(&a), PolicyAnswer::Allow(Profile::Chat), "{entrance:?}: the narrowest");
+        let PolicyAnswer::Refuse(r) = real_policy(false, 0, &none).may(&a) else { panic!("{entrance:?}: not opted in") };
         // The opt-in is exactly this command, which U08 implements.
-        assert_eq!(
-            (r.failure(), r.fix.command.as_str()),
-            (Some(Failure::NotOptedIn), failure::OPT_IN_COMMAND)
-        );
+        assert_eq!((r.failure(), r.fix.command.as_str()), (Some(Failure::NotOptedIn), failure::OPT_IN_COMMAND));
         assert_eq!(failure::OPT_IN_COMMAND, "gruntas trust --chat");
-        let PolicyAnswer::Refuse(r) = real_policy(true, failure::CHAT_STARTS_A_DAY, &none).may(&a)
-        else {
-            panic!("{entrance:?}: the daily cap")
-        };
+        let PolicyAnswer::Refuse(r) = real_policy(true, failure::CHAT_STARTS_A_DAY, &none).may(&a) else { panic!("{entrance:?}: the daily cap") };
         assert_eq!(r.failure(), Some(Failure::AtCap));
     }
 }
@@ -752,157 +348,55 @@ fn u08_an_mcp_start_with_no_origin_is_held_as_a_chat() {
     let r = Request::new("fix it in gruntas", Entrance::Mcp);
     assert_eq!(r.started_by(), StartedBy::Chat);
     let a = ask(Entrance::Mcp, r.started_by(), None, true);
-    assert_eq!(
-        real_policy(true, 0, &none).may(&a),
-        PolicyAnswer::Allow(Profile::Chat),
-        "D13's limits, never Safe or SafeAllow"
-    );
-    assert!(
-        matches!(
-            real_policy(false, 0, &none).may(&a),
-            PolicyAnswer::Refuse(_)
-        ),
-        "and its opt-in"
-    );
+    assert_eq!(real_policy(true, 0, &none).may(&a), PolicyAnswer::Allow(Profile::Chat), "D13's limits, never Safe or SafeAllow");
+    assert!(matches!(real_policy(false, 0, &none).may(&a), PolicyAnswer::Refuse(_)), "and its opt-in");
 }
 
 #[test]
 fn u08_a_chat_started_session_starts_no_further_work() {
-    let store = FakeHeld::with(vec![held(
-        SESSION,
-        "Fix the login test",
-        "gruntas",
-        StartedBy::Chat,
-        Profile::Chat,
-    )]);
-    let from_it = Some(Origin::Session {
-        session: SESSION.into(),
-    });
+    let store = FakeHeld::with(vec![held(SESSION, "Fix the login test", "gruntas", StartedBy::Chat, Profile::Chat)]);
+    let from_it = Some(Origin::Session { session: SESSION.into() });
     // An agent's MCP call from inside it, and `gruntas sessions new` in its
     // own shell (the terminal entrance): both refused (D13), local or
     // remote.
     for entrance in [Entrance::Mcp, Entrance::Terminal] {
         for from_here in [true, false] {
-            assert!(
-                matches!(
-                    real_policy(true, 0, &store).may(&ask(
-                        entrance,
-                        StartedBy::Agent,
-                        from_it.clone(),
-                        from_here
-                    )),
-                    PolicyAnswer::Refuse(_)
-                ),
-                "{entrance:?} from_here={from_here}"
-            );
+            assert!(matches!(real_policy(true, 0, &store).may(&ask(entrance, StartedBy::Agent, from_it.clone(), from_here)), PolicyAnswer::Refuse(_)), "{entrance:?} from_here={from_here}");
         }
     }
     // "Chat-started" is by started_by or profile: a start held to a
     // chat's limits (an agent's, from an unheld origin) is one, so its own
     // next start is refused too, local or remote.
-    let capped = FakeHeld::with(vec![held(
-        OTHER,
-        "Clean up",
-        "gruntas",
-        StartedBy::Agent,
-        Profile::Chat,
-    )]);
-    let from_capped = Some(Origin::Session {
-        session: OTHER.into(),
-    });
+    let capped = FakeHeld::with(vec![held(OTHER, "Clean up", "gruntas", StartedBy::Agent, Profile::Chat)]);
+    let from_capped = Some(Origin::Session { session: OTHER.into() });
     for from_here in [true, false] {
-        assert!(
-            matches!(
-                real_policy(true, 0, &capped).may(&ask(
-                    Entrance::Mcp,
-                    StartedBy::Agent,
-                    from_capped.clone(),
-                    from_here
-                )),
-                PolicyAnswer::Refuse(_)
-            ),
-            "held to a chat's limits, from_here={from_here}"
-        );
+        assert!(matches!(real_policy(true, 0, &capped).may(&ask(Entrance::Mcp, StartedBy::Agent, from_capped.clone(), from_here)), PolicyAnswer::Refuse(_)), "held to a chat's limits, from_here={from_here}");
     }
     // A terminal-started session in a chat turn (D13: that turn runs under
     // a chat's limits) starts nothing either, here or anywhere.
-    let in_chat_turn = FakeHeld::with(vec![HeldSession {
-        chat_turn: true,
-        ..held(
-            OTHER,
-            "Ship it",
-            "gruntas",
-            StartedBy::Terminal,
-            Profile::Safe,
-        )
-    }]);
+    let in_chat_turn = FakeHeld::with(vec![HeldSession { chat_turn: true, ..held(OTHER, "Ship it", "gruntas", StartedBy::Terminal, Profile::Safe) }]);
     for entrance in [Entrance::Mcp, Entrance::Terminal] {
         for from_here in [true, false] {
-            assert!(
-                matches!(
-                    real_policy(true, 0, &in_chat_turn).may(&ask(
-                        entrance,
-                        StartedBy::Agent,
-                        from_capped.clone(),
-                        from_here
-                    )),
-                    PolicyAnswer::Refuse(_)
-                ),
-                "in a chat turn, {entrance:?} from_here={from_here}"
-            );
+            assert!(matches!(real_policy(true, 0, &in_chat_turn).may(&ask(entrance, StartedBy::Agent, from_capped.clone(), from_here)), PolicyAnswer::Refuse(_)), "in a chat turn, {entrance:?} from_here={from_here}");
         }
     }
-    let elsewhere = Some(Origin::Session {
-        session: OTHER.into(),
-    });
+    let elsewhere = Some(Origin::Session { session: OTHER.into() });
     // Placed here by another machine (D8, R-DIR-13): this machine never
     // holds the caller's session, and trusts the sending daemon (layer 1
     // there: it holds it, not chat-started) and the started_by re-derived
     // here from the entrance and origin it let through. Not refused for
     // that alone.
-    assert!(
-        matches!(real_policy(true, 0, &store).may(&ask(Entrance::Mcp, StartedBy::Agent, elsewhere.clone(), false)), PolicyAnswer::Allow(p) if p != Profile::Chat),
-        "a placed agent start"
-    );
+    assert!(matches!(real_policy(true, 0, &store).may(&ask(Entrance::Mcp, StartedBy::Agent, elsewhere.clone(), false)), PolicyAnswer::Allow(p) if p != Profile::Chat), "a placed agent start");
     // From this machine's own daemon, an origin session it does not hold
     // was vouched for by no one: held to a chat's limits, by either
     // entrance.
     for entrance in [Entrance::Mcp, Entrance::Terminal] {
-        assert_eq!(
-            real_policy(true, 0, &store).may(&ask(
-                entrance,
-                StartedBy::Agent,
-                elsewhere.clone(),
-                true
-            )),
-            PolicyAnswer::Allow(Profile::Chat),
-            "unheld, local, {entrance:?}"
-        );
-        assert!(
-            matches!(
-                real_policy(false, 0, &store).may(&ask(
-                    entrance,
-                    StartedBy::Agent,
-                    elsewhere.clone(),
-                    true
-                )),
-                PolicyAnswer::Refuse(_)
-            ),
-            "and to a chat's opt-in, {entrance:?}"
-        );
+        assert_eq!(real_policy(true, 0, &store).may(&ask(entrance, StartedBy::Agent, elsewhere.clone(), true)), PolicyAnswer::Allow(Profile::Chat), "unheld, local, {entrance:?}");
+        assert!(matches!(real_policy(false, 0, &store).may(&ask(entrance, StartedBy::Agent, elsewhere.clone(), true)), PolicyAnswer::Refuse(_)), "and to a chat's opt-in, {entrance:?}");
     }
     // One it holds, started at a terminal: an agent's start.
-    let terminal_started = FakeHeld::with(vec![held(
-        OTHER,
-        "Ship it",
-        "gruntas",
-        StartedBy::Terminal,
-        Profile::Safe,
-    )]);
-    assert!(
-        matches!(real_policy(true, 0, &terminal_started).may(&ask(Entrance::Mcp, StartedBy::Agent, elsewhere, true)), PolicyAnswer::Allow(p) if p != Profile::Chat),
-        "an agent's, vouched for by its own daemon"
-    );
+    let terminal_started = FakeHeld::with(vec![held(OTHER, "Ship it", "gruntas", StartedBy::Terminal, Profile::Safe)]);
+    assert!(matches!(real_policy(true, 0, &terminal_started).may(&ask(Entrance::Mcp, StartedBy::Agent, elsewhere, true)), PolicyAnswer::Allow(p) if p != Profile::Chat), "an agent's, vouched for by its own daemon");
 }
 
 // U11's local path (the daemon holding a chat-started session refuses

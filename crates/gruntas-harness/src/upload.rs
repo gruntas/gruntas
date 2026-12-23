@@ -28,19 +28,13 @@ pub struct Peer<'a> {
 /// The status line's text, if `line` is the notice that carries it.
 pub fn sending(line: &StreamLine) -> Option<&str> {
     match line {
-        StreamLine::Live(LiveEvent::Notice { turn_id, text, .. }) if turn_id == SENDING => {
-            Some(text)
-        }
+        StreamLine::Live(LiveEvent::Notice { turn_id, text, .. }) if turn_id == SENDING => Some(text),
         _ => None,
     }
 }
 
 pub fn say(out: &mpsc::Sender<StreamLine>, text: String) {
-    let _ = out.try_send(StreamLine::Live(LiveEvent::Notice {
-        session_id: String::new(),
-        turn_id: SENDING.into(),
-        text,
-    }));
+    let _ = out.try_send(StreamLine::Live(LiveEvent::Notice { session_id: String::new(), turn_id: SENDING.into(), text }));
 }
 
 /// Sends a prompt's or steer's images ahead of it, one `putImage` after
@@ -48,29 +42,14 @@ pub fn say(out: &mpsc::Sender<StreamLine>, text: String) {
 /// (D2). Toward a host of an older protocol it returns the command as it
 /// is, images inline, when it fits one message, and refuses before sending
 /// anything when it does not (R-IMG-7).
-pub async fn upload_images<F, Fut>(
-    cmd: Command,
-    host: &Peer<'_>,
-    out: &mpsc::Sender<StreamLine>,
-    send: F,
-) -> Result<Command, EngineError>
+pub async fn upload_images<F, Fut>(cmd: Command, host: &Peer<'_>, out: &mpsc::Sender<StreamLine>, send: F) -> Result<Command, EngineError>
 where
     F: Fn(Command, mpsc::Sender<StreamLine>) -> Fut,
     Fut: std::future::Future<Output = Result<Option<RunResult>, EngineError>>,
 {
     let (session, text_len, images) = match &cmd {
-        Command::Prompt {
-            session_id,
-            text,
-            images,
-            ..
-        } => (session_id.clone(), text.len(), images),
-        Command::Steer {
-            session_id,
-            text,
-            images,
-            ..
-        } => (Some(session_id.clone()), text.len(), images),
+        Command::Prompt { session_id, text, images, .. } => (session_id.clone(), text.len(), images),
+        Command::Steer { session_id, text, images, .. } => (Some(session_id.clone()), text.len(), images),
         _ => return Ok(cmd),
     };
     if images.iter().all(|i| i.data.is_empty()) {
@@ -81,59 +60,25 @@ where
         // Headroom for the rest of the message.
         return match total > MESSAGE_CAP - 64 * 1024 {
             false => Ok(cmd),
-            true => Err(EngineError::new(
-                IMAGE_NOT_SENT,
-                format!(
-                    "{} runs gruntas {}, which takes a prompt's images only in one message, and these come to {:.1} MB; update gruntas there or send fewer images",
-                    host.name,
-                    host.gruntas_version,
-                    total as f64 / (1024.0 * 1024.0)
-                ),
-            )),
+            true => Err(EngineError::new(IMAGE_NOT_SENT, format!("{} runs gruntas {}, which takes a prompt's images only in one message, and these come to {:.1} MB; update gruntas there or send fewer images", host.name, host.gruntas_version, total as f64 / (1024.0 * 1024.0)))),
         };
     }
     let n = images.len();
     for (k, i) in images.iter().enumerate() {
         say(out, format!("Sending image {} of {n}…", k + 1));
-        let Some(sha256) = i.sha256.clone() else {
-            continue;
-        };
-        let put = Command::PutImage {
-            session_id: session.clone(),
-            sha256,
-            media_type: i.media_type.clone(),
-            data: i.data.clone(),
-        };
+        let Some(sha256) = i.sha256.clone() else { continue };
+        let put = Command::PutImage { session_id: session.clone(), sha256, media_type: i.media_type.clone(), data: i.data.clone() };
         let (sink, _) = mpsc::channel(1);
         if let Err(e) = send(put, sink).await {
             say(out, String::new());
             // A host that cannot be reached is told as that, for the
             // reachability check; the rest send the prompt back.
-            let code = if e.code == "network_unreachable" {
-                e.code.as_str()
-            } else {
-                IMAGE_NOT_SENT
-            };
-            return Err(EngineError::new(
-                code,
-                format!("image #{} was not sent: {}", i.number, e.message),
-            ));
+            let code = if e.code == "network_unreachable" { e.code.as_str() } else { IMAGE_NOT_SENT };
+            return Err(EngineError::new(code, format!("image #{} was not sent: {}", i.number, e.message)));
         }
     }
     say(out, String::new());
-    let by_name = |images: &[crate::protocol::ImageInput]| {
-        images
-            .iter()
-            .map(|i| crate::protocol::ImageInput {
-                data: if i.sha256.is_some() {
-                    String::new()
-                } else {
-                    i.data.clone()
-                },
-                ..i.clone()
-            })
-            .collect::<Vec<_>>()
-    };
+    let by_name = |images: &[crate::protocol::ImageInput]| images.iter().map(|i| crate::protocol::ImageInput { data: if i.sha256.is_some() { String::new() } else { i.data.clone() }, ..i.clone() }).collect::<Vec<_>>();
     let mut cmd = cmd;
     if let Command::Prompt { images, .. } | Command::Steer { images, .. } = &mut cmd {
         *images = by_name(images);

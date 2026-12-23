@@ -49,15 +49,15 @@
 //! created_ms, age_seconds, live, missing}`, every key on every row, `null`
 //! where it is not known.
 
-use super::{Ctx, own_worktree, prompt};
+use super::{own_worktree, prompt, Ctx};
 use crate::output::Format;
 use crate::output::problem::Problem;
-use gruntas_api::{Error, fail};
+use gruntas_api::{fail, Error};
 use gruntas_harness::instances::Registry;
 use gruntas_harness::trust;
-use gruntas_harness::worktree::apply::{Applied, named};
+use gruntas_harness::worktree::apply::{named, Applied};
 use gruntas_harness::worktree::manage::{self, Listed, Refusal, SNAPSHOTS};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -68,9 +68,7 @@ fn root(ctx: &Ctx) -> Result<PathBuf, Error> {
 }
 
 fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64)
+    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
 }
 
 /// One worktree as `--json` has it.
@@ -93,9 +91,7 @@ fn row(l: &Listed, now: i64) -> Value {
 
 /// "3m", "5h", "2d": how long ago, short.
 fn age(created: Option<i64>, now: i64) -> String {
-    let Some(created) = created else {
-        return "?".into();
-    };
+    let Some(created) = created else { return "?".into() };
     let s = (now - created).max(0) / 1000;
     match s {
         s if s < 60 * 60 => format!("{}m", s / 60),
@@ -118,10 +114,7 @@ fn yes(v: Option<bool>) -> &'static str {
 /// delegated tasks.
 fn clones(root: &std::path::Path) -> Vec<(String, PathBuf, Option<SystemTime>)> {
     #[cfg(unix)]
-    return gruntas_harness::sync::clones::list(root)
-        .into_iter()
-        .map(|c| (c.origin, c.path, c.used))
-        .collect();
+    return gruntas_harness::sync::clones::list(root).into_iter().map(|c| (c.origin, c.path, c.used)).collect();
     #[cfg(not(unix))]
     {
         let _ = root;
@@ -137,26 +130,14 @@ pub(super) fn list(ctx: &mut Ctx) -> Result<(), Error> {
     // The clones gruntas made for delegated tasks (FL21), whose worktrees
     // are among those above.
     let clones = clones(&root);
-    let mut summary = format!(
-        "{} worktree{} ({live} live)",
-        all.len(),
-        if all.len() == 1 { "" } else { "s" }
-    );
+    let mut summary = format!("{} worktree{} ({live} live)", all.len(), if all.len() == 1 { "" } else { "s" });
     if !clones.is_empty() {
-        summary.push_str(&format!(
-            ", {} clone{} gruntas made",
-            clones.len(),
-            if clones.len() == 1 { "" } else { "s" }
-        ));
+        summary.push_str(&format!(", {} clone{} gruntas made", clones.len(), if clones.len() == 1 { "" } else { "s" }));
     }
     if ctx.format != Format::Human {
         let rows: Vec<Value> = all.iter().map(|l| row(l, now)).collect();
         let cloned: Vec<Value> = clones.iter().map(|c| json!({ "origin": c.0, "path": c.1.display().to_string(), "used_ms": c.2.and_then(|u| u.duration_since(SystemTime::UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64) })).collect();
-        return super::sessions::emit_data(
-            ctx,
-            json!({ "worktrees": rows, "clones": cloned }),
-            summary,
-        );
+        return super::sessions::emit_data(ctx, json!({ "worktrees": rows, "clones": cloned }), summary);
     }
     let out = &mut *ctx.io.stdout;
     if all.is_empty() && clones.is_empty() {
@@ -164,15 +145,8 @@ pub(super) fn list(ctx: &mut Ctx) -> Result<(), Error> {
         return Ok(());
     }
     for (origin, path, used) in &clones {
-        let used = used
-            .and_then(|u| u.duration_since(SystemTime::UNIX_EPOCH).ok())
-            .map(|d| d.as_millis() as i64);
-        let _ = writeln!(
-            out,
-            "clone  {origin}  used {} ago  {}",
-            age(used, now),
-            path.display()
-        );
+        let used = used.and_then(|u| u.duration_since(SystemTime::UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64);
+        let _ = writeln!(out, "clone  {origin}  used {} ago  {}", age(used, now), path.display());
     }
     if all.is_empty() {
         let _ = writeln!(out, "{summary}");
@@ -182,31 +156,12 @@ pub(super) fn list(ctx: &mut Ctx) -> Result<(), Error> {
         .iter()
         .map(|l| {
             let ahead = l.ahead.map_or("?".into(), |n| n.to_string());
-            let dirty = if l.missing {
-                "gone".to_string()
-            } else {
-                yes(l.dirty).to_string()
-            };
-            let session = l
-                .session
-                .as_deref()
-                .map_or("-".to_string(), |s| s.chars().take(8).collect());
-            [
-                l.hex.clone(),
-                l.branch.clone().unwrap_or_else(|| "(detached)".into()),
-                ahead,
-                dirty,
-                yes(Some(l.live)).into(),
-                session,
-                age(l.created_ms, now),
-                l.path.display().to_string(),
-            ]
+            let dirty = if l.missing { "gone".to_string() } else { yes(l.dirty).to_string() };
+            let session = l.session.as_deref().map_or("-".to_string(), |s| s.chars().take(8).collect());
+            [l.hex.clone(), l.branch.clone().unwrap_or_else(|| "(detached)".into()), ahead, dirty, yes(Some(l.live)).into(), session, age(l.created_ms, now), l.path.display().to_string()]
         })
         .collect();
-    let head = [
-        "WORKTREE", "BRANCH", "AHEAD", "DIRTY", "LIVE", "SESSION", "AGE", "PATH",
-    ]
-    .map(String::from);
+    let head = ["WORKTREE", "BRANCH", "AHEAD", "DIRTY", "LIVE", "SESSION", "AGE", "PATH"].map(String::from);
     let mut width = [0usize; 7];
     for r in std::iter::once(&head).chain(&cells) {
         for (w, c) in width.iter_mut().zip(r) {
@@ -214,11 +169,7 @@ pub(super) fn list(ctx: &mut Ctx) -> Result<(), Error> {
         }
     }
     for r in std::iter::once(&head).chain(&cells) {
-        let line: Vec<String> = r[..7]
-            .iter()
-            .zip(width)
-            .map(|(c, w)| format!("{c:<w$}"))
-            .collect();
+        let line: Vec<String> = r[..7].iter().zip(width).map(|(c, w)| format!("{c:<w$}")).collect();
         let _ = writeln!(out, "{}  {}", line.join("  "), r[7]);
     }
     let _ = writeln!(out, "{summary}");
@@ -227,49 +178,21 @@ pub(super) fn list(ctx: &mut Ctx) -> Result<(), Error> {
 
 pub(super) fn add(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     if let Some(extra) = args.first() {
-        return Err(Problem::new(
-            "bad_argument",
-            format!("gruntas worktrees add takes no {extra}"),
-        )
-        .why("It chooses the directory itself")
-        .fix("To start from a ref", "gruntas worktrees add --from <ref>")
-        .into());
+        return Err(Problem::new("bad_argument", format!("gruntas worktrees add takes no {extra}")).why("It chooses the directory itself").fix("To start from a ref", "gruntas worktrees add --from <ref>").into());
     }
     let from = ctx.f.from.trim().to_string();
     if from.is_empty() && ctx.f.given.contains("from") {
-        return Err(fail(
-            "bad_flag",
-            "--from names no ref; drop it to start from the files as they are",
-        ));
+        return Err(fail("bad_flag", "--from names no ref; drop it to start from the files as they are"));
     }
     let root = root(ctx)?;
-    let cwd = std::env::current_dir().map_err(|e| {
-        fail(
-            "no_directory",
-            format!("the working directory cannot be read: {e}"),
-        )
-    })?;
+    let cwd = std::env::current_dir().map_err(|e| fail("no_directory", format!("the working directory cannot be read: {e}")))?;
     let config = prompt::config_json()?;
     let registry = Registry::resolve(&prompt::instances_from(&config)?, ctx.io.env);
-    let home = Some(ctx.env("HOME"))
-        .filter(|h| !h.trim().is_empty())
-        .map(PathBuf::from);
-    let store = trust::Store::new(
-        Some(super::providers::gruntas_dir()?.join(trust::FILE)),
-        home,
-    );
-    let permissions = prompt::permissions_config(
-        ctx,
-        &config,
-        Arc::new(move |repo: &std::path::Path| store.trusts(repo)),
-        false,
-    );
+    let home = Some(ctx.env("HOME")).filter(|h| !h.trim().is_empty()).map(PathBuf::from);
+    let store = trust::Store::new(Some(super::providers::gruntas_dir()?.join(trust::FILE)), home);
+    let permissions = prompt::permissions_config(ctx, &config, Arc::new(move |repo: &std::path::Path| store.trusts(repo)), false);
     // The session asking, when one is: `gruntas worktrees` names it.
-    let owner = ["GRUNTAS_SESSION", "CLAUDE_CODE_SESSION_ID"]
-        .iter()
-        .map(|k| ctx.env(k))
-        .find(|s| !s.trim().is_empty())
-        .unwrap_or_else(gruntas_store::new_id);
+    let owner = ["GRUNTAS_SESSION", "CLAUDE_CODE_SESSION_ID"].iter().map(|k| ctx.env(k)).find(|s| !s.trim().is_empty()).unwrap_or_else(gruntas_store::new_id);
     let (in_use, notes) = own_worktree::make(ctx, &root, &cwd, &permissions, &registry, &owner, Some(from.as_str()).filter(|f| !f.is_empty())).map_err(|mut e| {
         if e.code() == "not_a_repository" {
             e.body.insert("fix".into(), "gruntas worktrees add makes a worktree of the repository you are in, and this directory is in none. Run it from inside a repository".into());
@@ -281,30 +204,15 @@ pub(super) fn add(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     // Made from another worktree, its changes go back there, not to the
     // repository's main checkout, where `apply` sends them by default.
     let top = trust::root(&cwd);
-    let same = |a: &std::path::Path, b: &std::path::Path| {
-        a.canonicalize()
-            .ok()
-            .zip(b.canonicalize().ok())
-            .is_some_and(|(a, b)| a == b)
-    };
-    let to = if same(&top, &wt.main) {
-        String::new()
-    } else {
-        format!(" --to {}", manage::quote(&top))
-    };
+    let same = |a: &std::path::Path, b: &std::path::Path| a.canonicalize().ok().zip(b.canonicalize().ok()).is_some_and(|(a, b)| a == b);
+    let to = if same(&top, &wt.main) { String::new() } else { format!(" --to {}", manage::quote(&top)) };
     let apply = format!("gruntas worktrees apply {}{to}", wt.hex);
     if ctx.format != Format::Human {
         let data = json!({ "hex": wt.hex, "path": wt.path.display().to_string(), "repo": wt.main.display().to_string(), "branch": wt.branch(), "base": wt.base, "session": owner, "notes": notes, "apply": apply });
         return super::sessions::emit_data(ctx, data, summary);
     }
     let out = &mut *ctx.io.stdout;
-    let _ = writeln!(
-        out,
-        "{}\nBranch {}. It stays until you apply or remove it:\n  {apply}\n  gruntas worktrees remove {}",
-        wt.path.display(),
-        wt.branch(),
-        wt.hex
-    );
+    let _ = writeln!(out, "{}\nBranch {}. It stays until you apply or remove it:\n  {apply}\n  gruntas worktrees remove {}", wt.path.display(), wt.branch(), wt.hex);
     for n in &notes {
         let _ = writeln!(out, "{n}");
     }
@@ -312,34 +220,15 @@ pub(super) fn add(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
 }
 
 pub(super) fn remove(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
-    let key = args
-        .first()
-        .map(|a| a.trim())
-        .filter(|a| !a.is_empty())
-        .ok_or_else(|| {
-            Error::from(
-                Problem::new(
-                    "missing_argument",
-                    "Name the worktree to remove, by its hex or its path",
-                )
-                .fix("To list them", "gruntas worktrees"),
-            )
-        })?;
+    let key = args.first().map(|a| a.trim()).filter(|a| !a.is_empty()).ok_or_else(|| Error::from(Problem::new("missing_argument", "Name the worktree to remove, by its hex or its path").fix("To list them", "gruntas worktrees")))?;
     let root = root(ctx)?;
     let human = ctx.format == Format::Human;
-    let removed =
-        manage::remove(&root, key, ctx.f.force).map_err(|r| refused(r, now_ms(), !human))?;
+    let removed = manage::remove(&root, key, ctx.f.force).map_err(|r| refused(r, now_ms(), !human))?;
     let l = &removed.listed;
     let restore = removed.restore();
-    let mut summary = format!(
-        "Removed {}. Branch {} is kept",
-        l.path.display(),
-        l.own_branch()
-    );
+    let mut summary = format!("Removed {}. Branch {} is kept", l.path.display(), l.own_branch());
     if let Some(h) = &removed.head {
-        summary.push_str(&format!(
-            "; its HEAD, which that branch does not hold, is saved as {h}"
-        ));
+        summary.push_str(&format!("; its HEAD, which that branch does not hold, is saved as {h}"));
     }
     if let Some(r) = &removed.snapshot {
         summary.push_str(&format!("; its uncommitted changes are saved as {r}"));
@@ -348,54 +237,27 @@ pub(super) fn remove(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         let data = json!({ "removed": row(l, now_ms()), "branch": l.own_branch(), "snapshot": removed.snapshot, "head": removed.head, "restore": restore });
         return super::sessions::emit_data(ctx, data, summary);
     }
-    let _ = writeln!(
-        ctx.io.stdout,
-        "{summary}.\nTo bring it back:\n  {}",
-        restore.join("\n  ")
-    );
+    let _ = writeln!(ctx.io.stdout, "{summary}.\nTo bring it back:\n  {}", restore.join("\n  "));
     Ok(())
 }
 
 pub(super) fn apply(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     if let Some(extra) = args.get(1) {
-        return Err(Problem::new(
-            "bad_argument",
-            format!("gruntas worktrees apply takes one worktree, not {extra} too"),
-        )
-        .why("Quote a --to path that has spaces")
-        .into());
+        return Err(Problem::new("bad_argument", format!("gruntas worktrees apply takes one worktree, not {extra} too")).why("Quote a --to path that has spaces").into());
     }
-    let key = args
-        .first()
-        .map(|a| a.trim())
-        .filter(|a| !a.is_empty())
-        .ok_or_else(|| {
-            Error::from(
-                Problem::new(
-                    "missing_argument",
-                    "Name the worktree to apply, by its hex or its path",
-                )
-                .fix("To list them", "gruntas worktrees"),
-            )
-        })?;
+    let key = args.first().map(|a| a.trim()).filter(|a| !a.is_empty()).ok_or_else(|| Error::from(Problem::new("missing_argument", "Name the worktree to apply, by its hex or its path").fix("To list them", "gruntas worktrees")))?;
     let root = root(ctx)?;
     let human = ctx.format == Format::Human;
     let to = match ctx.f.to.trim() {
         "" => None,
-        dir => Some(
-            std::path::absolute(dir).map_err(|e| fail("bad_flag", format!("--to {dir}: {e}")))?,
-        ),
+        dir => Some(std::path::absolute(dir).map_err(|e| fail("bad_flag", format!("--to {dir}: {e}")))?),
     };
-    let (l, applied) =
-        manage::apply(&root, key, to.as_deref()).map_err(|r| refused(r, now_ms(), !human))?;
+    let (l, applied) = manage::apply(&root, key, to.as_deref()).map_err(|r| refused(r, now_ms(), !human))?;
     let target = to.unwrap_or_else(|| l.main.clone());
     let snapshot = format!("{SNAPSHOTS}{}", l.hex);
     let kept = |mut e: Error, files: &[String]| {
         if !human {
-            e.body.insert(
-                "details".into(),
-                json!({ "worktree": row(&l, now_ms()), "files": files }),
-            );
+            e.body.insert("details".into(), json!({ "worktree": row(&l, now_ms()), "files": files }));
         }
         e
     };
@@ -404,12 +266,7 @@ pub(super) fn apply(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         Applied::AppliedLeft(files, why) => (files, Some(why)),
         // A person's command applies fenced files; never one of these.
         Applied::Protected(files) => {
-            let fix = format!(
-                "{} changes protected files ({}), so nothing was changed. The worktree and its branch {} are kept",
-                l.path.display(),
-                named(&files),
-                l.own_branch()
-            );
+            let fix = format!("{} changes protected files ({}), so nothing was changed. The worktree and its branch {} are kept", l.path.display(), named(&files), l.own_branch());
             return Err(kept(fail("worktree_protected", fix), &files));
         }
         Applied::Conflicts(files) => {
@@ -423,12 +280,7 @@ pub(super) fn apply(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
             return Err(kept(fail("worktree_conflicts", fix), &files));
         }
         Applied::Submodules(paths) => {
-            let fix = format!(
-                "{} changed submodules ({}), which gruntas does not apply, so nothing was changed. The worktree and its branch {} are kept: bring those changes over by hand",
-                l.path.display(),
-                named(&paths),
-                l.own_branch()
-            );
+            let fix = format!("{} changed submodules ({}), which gruntas does not apply, so nothing was changed. The worktree and its branch {} are kept: bring those changes over by hand", l.path.display(), named(&paths), l.own_branch());
             return Err(kept(fail("worktree_submodules", fix), &paths));
         }
     };
@@ -441,18 +293,8 @@ pub(super) fn apply(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
             target.display(),
             l.hex
         ),
-        (None, 0) => format!(
-            "{} had no changes left to apply; it and its branch {} are removed",
-            l.path.display(),
-            l.own_branch()
-        ),
-        (None, n) => format!(
-            "Applied {n} changed file{} from {} to {}; it and its branch {} are removed, its final state kept as {snapshot}",
-            if n == 1 { "" } else { "s" },
-            l.path.display(),
-            target.display(),
-            l.own_branch()
-        ),
+        (None, 0) => format!("{} had no changes left to apply; it and its branch {} are removed", l.path.display(), l.own_branch()),
+        (None, n) => format!("Applied {n} changed file{} from {} to {}; it and its branch {} are removed, its final state kept as {snapshot}", if n == 1 { "" } else { "s" }, l.path.display(), target.display(), l.own_branch()),
     };
     if !human {
         let data = json!({ "applied": row(&l, now_ms()), "to": target.display().to_string(), "files": files, "snapshot": snapshot, "removed": left.is_none() });
@@ -480,26 +322,11 @@ fn refused(r: Refusal, now: i64, details: bool) -> Error {
         Refusal::NotFound(key) => crate::output::errors::no_worktree(&key),
         Refusal::Ambiguous(paths) => {
             let paths: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
-            fail(
-                "ambiguous_worktree",
-                format!(
-                    "More than one gruntas worktree is called that: {}. Name it by its path",
-                    paths.join(", ")
-                ),
-            )
+            fail("ambiguous_worktree", format!("More than one gruntas worktree is called that: {}. Name it by its path", paths.join(", ")))
         }
         Refusal::Live(l) => {
             let session = l.session.as_deref().unwrap_or("a session");
-            with(
-                fail(
-                    "worktree_live",
-                    format!(
-                        "{} is in use by {session}, which is still running. Try again once that session ends",
-                        l.path.display()
-                    ),
-                ),
-                &l,
-            )
+            with(fail("worktree_live", format!("{} is in use by {session}, which is still running. Try again once that session ends", l.path.display())), &l)
         }
         Refusal::Changed(l) => {
             let mut what = Vec::new();
@@ -508,18 +335,11 @@ fn refused(r: Refusal, now: i64, details: bool) -> Error {
             }
             match l.ahead {
                 Some(0) => {}
-                Some(n) => what.push(format!(
-                    "{n} commit{} ahead of its base",
-                    if n == 1 { "" } else { "s" }
-                )),
+                Some(n) => what.push(format!("{n} commit{} ahead of its base", if n == 1 { "" } else { "s" })),
                 None => what.push("a base gruntas has no record of".to_string()),
             }
             // A squash merge leaves no patch on origin to match its commits.
-            let squash = if l.ahead.is_some_and(|n| n > 0) {
-                " (a squash-merged branch still reads as ahead)"
-            } else {
-                ""
-            };
+            let squash = if l.ahead.is_some_and(|n| n > 0) { " (a squash-merged branch still reads as ahead)" } else { "" };
             let fix = format!(
                 "{} has {}{squash}, so nothing was removed. --force removes it anyway, saving uncommitted changes as refs/gruntas/snapshots/{} first. Its branch {} is kept either way",
                 l.path.display(),
@@ -529,10 +349,7 @@ fn refused(r: Refusal, now: i64, details: bool) -> Error {
             );
             with(fail("worktree_has_changes", fix), &l)
         }
-        Refusal::Failed(gruntas_harness::worktree::Error::OtherRepository(why)) => fail(
-            "worktree_other_repository",
-            format!("{why}. Name a checkout of that repository with --to"),
-        ),
+        Refusal::Failed(gruntas_harness::worktree::Error::OtherRepository(why)) => fail("worktree_other_repository", format!("{why}. Name a checkout of that repository with --to")),
         Refusal::Failed(e) => fail("worktree_failed", e.to_string()),
     }
 }
@@ -540,25 +357,13 @@ fn refused(r: Refusal, now: i64, details: bool) -> Error {
 pub(super) fn prune(ctx: &mut Ctx) -> Result<(), Error> {
     let root = root(ctx)?;
     let done = manage::prune(&root, SystemTime::now());
-    let paths = |p: &[PathBuf]| {
-        p.iter()
-            .map(|p| p.display().to_string())
-            .collect::<Vec<_>>()
-    };
+    let paths = |p: &[PathBuf]| p.iter().map(|p| p.display().to_string()).collect::<Vec<_>>();
     let summary = format!(
         "{} stale registration{}, {} {}, {} snapshot{} and {} clone{} pruned",
         done.registrations.len(),
-        if done.registrations.len() == 1 {
-            ""
-        } else {
-            "s"
-        },
+        if done.registrations.len() == 1 { "" } else { "s" },
         done.dirs.len(),
-        if done.dirs.len() == 1 {
-            "directory"
-        } else {
-            "directories"
-        },
+        if done.dirs.len() == 1 { "directory" } else { "directories" },
         done.snapshots.len(),
         if done.snapshots.len() == 1 { "" } else { "s" },
         done.clones.len(),

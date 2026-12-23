@@ -23,7 +23,7 @@
 //! An ack: `{"id":"<command id>","outcome":"delivered"}`.
 
 use super::super::auto::Config;
-use gruntas_client::host_command::{self, HostAnswer, refusal};
+use gruntas_client::host_command::{self, refusal, HostAnswer};
 use gruntas_client::protocol::Origin;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -37,41 +37,22 @@ pub const POLL: Duration = Duration::from_secs(2);
 
 /// One steer, as a line of the inbox.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(
-    tag = "type",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Steer {
     /// `text` submitted as a prompt, framed with `origin`.
-    Message {
-        id: String,
-        text: String,
-        origin: Origin,
-        at: String,
-    },
+    Message { id: String, text: String, origin: Origin, at: String },
     /// The running turn aborted.
-    Interrupt {
-        id: String,
-        origin: Origin,
-        at: String,
-    },
+    Interrupt { id: String, origin: Origin, at: String },
     /// `text` shown to the person, as a toast and in the status line: the
     /// daemon's own word, the account `/exit` continues on (`attended`).
-    Notice {
-        id: String,
-        text: String,
-        at: String,
-    },
+    Notice { id: String, text: String, at: String },
 }
 
 impl Steer {
     /// The host command's id: what the mod delivers once, and acks by.
     pub fn id(&self) -> &str {
         match self {
-            Steer::Message { id, .. } | Steer::Interrupt { id, .. } | Steer::Notice { id, .. } => {
-                id
-            }
+            Steer::Message { id, .. } | Steer::Interrupt { id, .. } | Steer::Notice { id, .. } => id,
         }
     }
 
@@ -86,9 +67,7 @@ impl Steer {
     /// When the daemon wrote it, RFC 3339.
     pub fn at(&self) -> &str {
         match self {
-            Steer::Message { at, .. } | Steer::Interrupt { at, .. } | Steer::Notice { at, .. } => {
-                at
-            }
+            Steer::Message { at, .. } | Steer::Interrupt { at, .. } | Steer::Notice { at, .. } => at,
         }
     }
 }
@@ -145,56 +124,25 @@ static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// `HostAnswer::Delivered`, or refused (`nothing_running`, `cant_steer`
 /// saying `unread` when nothing reads the inbox).
 pub(crate) fn deliver(c: &Config, session: &str, s: &Steer, unread: &str) -> HostAnswer {
-    let Some(daemon) = c.socket.parent() else {
-        return HostAnswer::refused(
-            refusal::CANT_STEER,
-            "this machine's daemon has no directory to keep an inbox in",
-        );
-    };
+    let Some(daemon) = c.socket.parent() else { return HostAnswer::refused(refusal::CANT_STEER, "this machine's daemon has no directory to keep an inbox in") };
     deliver_in(daemon, session, s, ACK_WAIT, unread)
 }
 
 /// `deliver` in the daemon dir `daemon`, waiting `wait` for the ack.
-pub fn deliver_in(
-    daemon: &Path,
-    session: &str,
-    s: &Steer,
-    wait: Duration,
-    unread: &str,
-) -> HostAnswer {
+pub fn deliver_in(daemon: &Path, session: &str, s: &Steer, wait: Duration, unread: &str) -> HostAnswer {
     if !host_command::session_id_shaped(session) {
-        return HostAnswer::refused(
-            refusal::NO_SESSION,
-            format!(
-                "{:?} is not a session id",
-                session.escape_debug().to_string()
-            ),
-        );
+        return HostAnswer::refused(refusal::NO_SESSION, format!("{:?} is not a session id", session.escape_debug().to_string()));
     }
     if let Err(e) = write(daemon, session, s) {
-        return HostAnswer::refused(
-            refusal::CANT_STEER,
-            format!("session {session}'s inbox could not be written: {e}"),
-        );
+        return HostAnswer::refused(refusal::CANT_STEER, format!("session {session}'s inbox could not be written: {e}"));
     }
     let deadline = Instant::now() + wait;
     loop {
         if let Some(ack) = acked(&acks_path(daemon, session), s.id()) {
             return match ack.outcome {
-                Outcome::Delivered => HostAnswer::Delivered {
-                    session: session.to_string(),
-                },
-                Outcome::NothingRunning => HostAnswer::refused(
-                    refusal::NOTHING_RUNNING,
-                    format!("nothing is running in session {session}"),
-                ),
-                Outcome::Refused => HostAnswer::refused(
-                    refusal::CANT_STEER,
-                    format!(
-                        "session {session}'s gruntas mod refused it: {}",
-                        ack.message.as_deref().unwrap_or("no reason given")
-                    ),
-                ),
+                Outcome::Delivered => HostAnswer::Delivered { session: session.to_string() },
+                Outcome::NothingRunning => HostAnswer::refused(refusal::NOTHING_RUNNING, format!("nothing is running in session {session}")),
+                Outcome::Refused => HostAnswer::refused(refusal::CANT_STEER, format!("session {session}'s gruntas mod refused it: {}", ack.message.as_deref().unwrap_or("no reason given"))),
             };
         }
         if Instant::now() >= deadline {
@@ -208,19 +156,9 @@ pub fn deliver_in(
 /// mod shows it on its next read.
 pub fn notify(daemon: &Path, session: &str, text: &str) -> std::io::Result<()> {
     if !host_command::session_id_shaped(session) {
-        return Err(std::io::Error::other(format!(
-            "{session:?} is not a session id"
-        )));
+        return Err(std::io::Error::other(format!("{session:?} is not a session id")));
     }
-    write(
-        daemon,
-        session,
-        &Steer::Notice {
-            id: gruntas_store::new_id(),
-            text: text.to_string(),
-            at: jiff::Timestamp::now().to_string(),
-        },
-    )
+    write(daemon, session, &Steer::Notice { id: gruntas_store::new_id(), text: text.to_string(), at: jiff::Timestamp::now().to_string() })
 }
 
 /// `text` written to `session`'s inbox as a message from `origin`, framed
@@ -228,37 +166,16 @@ pub fn notify(daemon: &Path, session: &str, text: &str) -> std::io::Result<()> {
 /// D7).
 pub fn nudge(daemon: &Path, session: &str, text: &str, origin: Origin) -> std::io::Result<()> {
     if !host_command::session_id_shaped(session) {
-        return Err(std::io::Error::other(format!(
-            "{session:?} is not a session id"
-        )));
+        return Err(std::io::Error::other(format!("{session:?} is not a session id")));
     }
-    write(
-        daemon,
-        session,
-        &Steer::Message {
-            id: gruntas_store::new_id(),
-            text: text.to_string(),
-            origin,
-            at: jiff::Timestamp::now().to_string(),
-        },
-    )
+    write(daemon, session, &Steer::Message { id: gruntas_store::new_id(), text: text.to_string(), origin, at: jiff::Timestamp::now().to_string() })
 }
 
 /// `s` appended to `session`'s inbox, a message's text framed with its
 /// origin, the lines past `STALE` dropped.
 fn write(daemon: &Path, session: &str, s: &Steer) -> std::io::Result<()> {
     let s = match s {
-        Steer::Message {
-            id,
-            text,
-            origin,
-            at,
-        } => Steer::Message {
-            id: id.clone(),
-            text: crate::neutral::steer_framed(text, origin),
-            origin: origin.clone(),
-            at: at.clone(),
-        },
+        Steer::Message { id, text, origin, at } => Steer::Message { id: id.clone(), text: crate::neutral::steer_framed(text, origin), origin: origin.clone(), at: at.clone() },
         other => other.clone(),
     };
     let dir = daemon.join(DIR);
@@ -268,30 +185,14 @@ fn write(daemon: &Path, session: &str, s: &Steer) -> std::io::Result<()> {
     // decide` (its nudge) each write here.
     let lock = {
         use std::os::unix::fs::OpenOptionsExt;
-        std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .mode(0o600)
-            .open(dir.join(format!("{session}.lock")))?
+        std::fs::OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).open(dir.join(format!("{session}.lock")))?
     };
     lock.lock()?;
     let file = path(daemon, session);
     let kept = std::fs::read_to_string(&file).unwrap_or_default();
     let now = jiff::Timestamp::now();
-    let fresh = |line: &&str| {
-        serde_json::from_str::<Steer>(line)
-            .ok()
-            .and_then(|s| s.at().parse::<jiff::Timestamp>().ok())
-            .is_some_and(|at| {
-                now.duration_since(at) < jiff::SignedDuration::try_from(STALE).unwrap_or_default()
-            })
-    };
-    let mut out: String = kept
-        .lines()
-        .filter(fresh)
-        .map(|l| format!("{l}\n"))
-        .collect();
+    let fresh = |line: &&str| serde_json::from_str::<Steer>(line).ok().and_then(|s| s.at().parse::<jiff::Timestamp>().ok()).is_some_and(|at| now.duration_since(at) < jiff::SignedDuration::try_from(STALE).unwrap_or_default());
+    let mut out: String = kept.lines().filter(fresh).map(|l| format!("{l}\n")).collect();
     out.push_str(&serde_json::to_string(&s).map_err(std::io::Error::other)?);
     out.push('\n');
     crate::daemon::registry::write_private(&dir, &format!("{session}.jsonl"), out.as_bytes())
@@ -300,9 +201,7 @@ fn write(daemon: &Path, session: &str, s: &Steer) -> std::io::Result<()> {
 /// The ack of the steer `id` in the acks file `file`, once the mod wrote it.
 fn acked(file: &Path, id: &str) -> Option<Ack> {
     let text = std::fs::read_to_string(file).ok()?;
-    text.lines()
-        .filter_map(|l| serde_json::from_str::<Ack>(l).ok())
-        .find(|a| a.id == id)
+    text.lines().filter_map(|l| serde_json::from_str::<Ack>(l).ok()).find(|a| a.id == id)
 }
 
 #[cfg(test)]
@@ -314,38 +213,17 @@ mod tests {
 
     #[test]
     fn ga01_an_inbox_line_and_its_ack_read_as_the_mod_reads_them() {
-        let origin = Origin {
-            role: None,
-            kind: OriginKind::Agent,
-            session_id: Some("01a0ec7b-0000-7000-8000-0000000000a1".into()),
-            device: Some("laptop".into()),
-            attendance: None,
-            via: None,
-        };
-        let m = Steer::Message {
-            id: "0190f3c1-8a2b-7c4d-9e5f-0a1b2c3d4e5f".into(),
-            text: "rebase first".into(),
-            origin: origin.clone(),
-            at: "2026-11-24T10:00:00Z".into(),
-        };
+        let origin = Origin { role: None, kind: OriginKind::Agent, session_id: Some("01a0ec7b-0000-7000-8000-0000000000a1".into()), device: Some("laptop".into()), attendance: None, via: None };
+        let m = Steer::Message { id: "0190f3c1-8a2b-7c4d-9e5f-0a1b2c3d4e5f".into(), text: "rebase first".into(), origin: origin.clone(), at: "2026-11-24T10:00:00Z".into() };
         let line = serde_json::to_string(&m).unwrap();
-        assert_eq!(
-            line,
-            r#"{"type":"message","id":"0190f3c1-8a2b-7c4d-9e5f-0a1b2c3d4e5f","text":"rebase first","origin":{"kind":"agent","sessionId":"01a0ec7b-0000-7000-8000-0000000000a1","device":"laptop"},"at":"2026-11-24T10:00:00Z"}"#
-        );
+        assert_eq!(line, r#"{"type":"message","id":"0190f3c1-8a2b-7c4d-9e5f-0a1b2c3d4e5f","text":"rebase first","origin":{"kind":"agent","sessionId":"01a0ec7b-0000-7000-8000-0000000000a1","device":"laptop"},"at":"2026-11-24T10:00:00Z"}"#);
         assert_eq!(serde_json::from_str::<Steer>(&line).unwrap(), m);
-        let i: Steer = serde_json::from_str(
-            r#"{"type":"interrupt","id":"x","origin":{"kind":"agent"},"at":"t"}"#,
-        )
-        .unwrap();
+        let i: Steer = serde_json::from_str(r#"{"type":"interrupt","id":"x","origin":{"kind":"agent"},"at":"t"}"#).unwrap();
         assert_eq!(i.id(), "x");
         let ack: Ack = serde_json::from_str(r#"{"id":"x","outcome":"nothingRunning"}"#).unwrap();
         assert_eq!(ack.outcome, Outcome::NothingRunning);
         let d = Path::new("/run/gruntas/abc");
-        assert_eq!(
-            (path(d, "s"), acks_path(d, "s")),
-            (d.join("inbox/s.jsonl"), d.join("inbox/s.acks.jsonl"))
-        );
+        assert_eq!((path(d, "s"), acks_path(d, "s")), (d.join("inbox/s.jsonl"), d.join("inbox/s.acks.jsonl")));
     }
 
     const TARGET: &str = "01a0ec7b-0000-7000-8000-0000000000a1";
@@ -358,28 +236,9 @@ mod tests {
     fn start(sessions: &Path, id: &str, parent: Option<&str>, attendance: Attendance) {
         let dir = sessions.join(id);
         std::fs::create_dir_all(&dir).unwrap();
-        let body = LogBody::SessionStarted {
-            cwd: "/r".into(),
-            gruntas_version: "t".into(),
-            protocol_version: 1,
-            parent_session_id: None,
-            agent: None,
-            attendance: Some(attendance),
-            started_by_session_id: parent.map(String::from),
-            fenced: false,
-        };
-        let e = LogEvent {
-            id: id.into(),
-            parent_id: None,
-            session_id: id.into(),
-            time_ms: 1,
-            body,
-        };
-        std::fs::write(
-            dir.join(crate::log::EVENTS_FILE),
-            format!("{}\n", serde_json::to_string(&e).unwrap()),
-        )
-        .unwrap();
+        let body = LogBody::SessionStarted { cwd: "/r".into(), gruntas_version: "t".into(), protocol_version: 1, parent_session_id: None, agent: None, attendance: Some(attendance), started_by_session_id: parent.map(String::from), fenced: false };
+        let e = LogEvent { id: id.into(), parent_id: None, session_id: id.into(), time_ms: 1, body };
+        std::fs::write(dir.join(crate::log::EVENTS_FILE), format!("{}\n", serde_json::to_string(&e).unwrap())).unwrap();
     }
 
     /// A home with the target, started by `PARENT`, an attended and an
@@ -414,14 +273,7 @@ mod tests {
     }
 
     fn agent(session: &str) -> Origin {
-        Origin {
-            role: None,
-            kind: OriginKind::Agent,
-            session_id: Some(session.into()),
-            device: Some("laptop".into()),
-            attendance: None,
-            via: None,
-        }
+        Origin { role: None, kind: OriginKind::Agent, session_id: Some(session.into()), device: Some("laptop".into()), attendance: None, via: None }
     }
 
     /// GA05 (D5, R-GOD-6): each `steer` setting value, checked in the
@@ -432,50 +284,20 @@ mod tests {
         let home = home("permit");
         let c = config(&home);
         let inbox = path(&home.join("daemon"), TARGET);
-        let cases = [
-            ("children", PARENT, true),
-            ("children", ATTENDED, false),
-            ("attended", ATTENDED, true),
-            ("attended", UNATTENDED, false),
-            ("any", UNATTENDED, true),
-        ];
+        let cases = [("children", PARENT, true), ("children", ATTENDED, false), ("attended", ATTENDED, true), ("attended", UNATTENDED, false), ("any", UNATTENDED, true)];
         for (setting, from, permitted) in cases {
-            std::fs::write(
-                home.join(gruntas_api::home::CONFIG),
-                format!(r#"{{"steer":"{setting}"}}"#),
-            )
-            .unwrap();
+            std::fs::write(home.join(gruntas_api::home::CONFIG), format!(r#"{{"steer":"{setting}"}}"#)).unwrap();
             let _ = std::fs::remove_file(&inbox);
-            let command = HostCommand::Message {
-                session: TARGET.into(),
-                text: "rebase first".into(),
-                origin: agent(from),
-            };
+            let command = HostCommand::Message { session: TARGET.into(), text: "rebase first".into(), origin: agent(from) };
             let answer = super::super::answer(&c, ID, command);
             let refused = matches!(&answer, HostAnswer::Refused { code, .. } if code == refusal::STEER_REFUSED);
             assert_eq!(refused, !permitted, "{setting} from {from}: {answer:?}");
             if permitted {
                 // Past the check, the session's kind picks the path (GA06's
                 // `run::target`); a Claude Code or pi session's is the inbox.
-                crate::steer::allow(
-                    crate::steer::read(&c.sessions),
-                    Some(&agent(from)),
-                    TARGET,
-                    &c.sessions,
-                )
-                .unwrap();
-                let s = Steer::Interrupt {
-                    id: ID.into(),
-                    origin: agent(from),
-                    at: jiff::Timestamp::now().to_string(),
-                };
-                deliver_in(
-                    &home.join("daemon"),
-                    TARGET,
-                    &s,
-                    Duration::ZERO,
-                    super::super::run::NO_MOD,
-                );
+                crate::steer::allow(crate::steer::read(&c.sessions), Some(&agent(from)), TARGET, &c.sessions).unwrap();
+                let s = Steer::Interrupt { id: ID.into(), origin: agent(from), at: jiff::Timestamp::now().to_string() };
+                deliver_in(&home.join("daemon"), TARGET, &s, Duration::ZERO, super::super::run::NO_MOD);
             }
             assert_eq!(inbox.exists(), permitted, "{setting} from {from}");
         }
@@ -483,19 +305,11 @@ mod tests {
     }
 
     /// The mod's ack of the steer `id`, written once it reads it in the inbox.
-    fn mod_acks(
-        daemon: PathBuf,
-        id: &'static str,
-        outcome: &'static str,
-    ) -> std::thread::JoinHandle<Steer> {
+    fn mod_acks(daemon: PathBuf, id: &'static str, outcome: &'static str) -> std::thread::JoinHandle<Steer> {
         std::thread::spawn(move || {
             for _ in 0..200 {
                 let text = std::fs::read_to_string(path(&daemon, TARGET)).unwrap_or_default();
-                if let Some(s) = text
-                    .lines()
-                    .map(|l| serde_json::from_str::<Steer>(l).unwrap())
-                    .find(|s| s.id() == id)
-                {
+                if let Some(s) = text.lines().map(|l| serde_json::from_str::<Steer>(l).unwrap()).find(|s| s.id() == id) {
                     std::fs::write(acks_path(&daemon, TARGET), format!("{{\"id\":\"other\",\"outcome\":\"delivered\"}}\n{{\"id\":\"{}\",\"outcome\":\"{outcome}\"}}\n", s.id())).unwrap();
                     return s;
                 }
@@ -513,78 +327,25 @@ mod tests {
         let home = home("ack");
         let daemon = home.join("daemon");
         let acker = mod_acks(daemon.clone(), ID, "delivered");
-        let m = Steer::Message {
-            id: ID.into(),
-            text: "rebase first".into(),
-            origin: agent(ATTENDED),
-            at: jiff::Timestamp::now().to_string(),
-        };
-        assert_eq!(
-            deliver_in(
-                &daemon,
-                TARGET,
-                &m,
-                Duration::from_secs(5),
-                super::super::run::NO_MOD
-            ),
-            HostAnswer::Delivered {
-                session: TARGET.into()
-            }
-        );
-        let Steer::Message { text, .. } = acker.join().unwrap() else {
-            panic!("not the message")
-        };
-        assert_eq!(
-            text,
-            format!("<steer from {ATTENDED} on laptop, by an agent>\nrebase first\n</steer>")
-        );
+        let m = Steer::Message { id: ID.into(), text: "rebase first".into(), origin: agent(ATTENDED), at: jiff::Timestamp::now().to_string() };
+        assert_eq!(deliver_in(&daemon, TARGET, &m, Duration::from_secs(5), super::super::run::NO_MOD), HostAnswer::Delivered { session: TARGET.into() });
+        let Steer::Message { text, .. } = acker.join().unwrap() else { panic!("not the message") };
+        assert_eq!(text, format!("<steer from {ATTENDED} on laptop, by an agent>\nrebase first\n</steer>"));
 
         let _ = std::fs::remove_file(acks_path(&daemon, TARGET));
         let acker = mod_acks(daemon.clone(), ID2, "nothingRunning");
-        let i = Steer::Interrupt {
-            id: ID2.into(),
-            origin: agent(ATTENDED),
-            at: jiff::Timestamp::now().to_string(),
-        };
-        let answer = deliver_in(
-            &daemon,
-            TARGET,
-            &i,
-            Duration::from_secs(5),
-            super::super::run::NO_MOD,
-        );
+        let i = Steer::Interrupt { id: ID2.into(), origin: agent(ATTENDED), at: jiff::Timestamp::now().to_string() };
+        let answer = deliver_in(&daemon, TARGET, &i, Duration::from_secs(5), super::super::run::NO_MOD);
         acker.join().unwrap();
-        assert!(
-            matches!(&answer, HostAnswer::Refused { code, .. } if code == refusal::NOTHING_RUNNING),
-            "{answer:?}"
-        );
+        assert!(matches!(&answer, HostAnswer::Refused { code, .. } if code == refusal::NOTHING_RUNNING), "{answer:?}");
         // Both lines still fresh: the mod has each, by id.
-        assert_eq!(
-            std::fs::read_to_string(path(&daemon, TARGET))
-                .unwrap()
-                .lines()
-                .count(),
-            2
-        );
+        assert_eq!(std::fs::read_to_string(path(&daemon, TARGET)).unwrap().lines().count(), 2);
 
         let _ = std::fs::remove_file(acks_path(&daemon, TARGET));
-        let silent = Steer::Interrupt {
-            id: "0190f3c1-8a2b-4c4d-9e5f-0a1b2c3d4e61".into(),
-            origin: agent(ATTENDED),
-            at: "2026-01-01T00:00:00Z".into(),
-        };
-        let answer = deliver_in(
-            &daemon,
-            TARGET,
-            &silent,
-            Duration::ZERO,
-            super::super::run::NO_EXTENSION,
-        );
+        let silent = Steer::Interrupt { id: "0190f3c1-8a2b-4c4d-9e5f-0a1b2c3d4e61".into(), origin: agent(ATTENDED), at: "2026-01-01T00:00:00Z".into() };
+        let answer = deliver_in(&daemon, TARGET, &silent, Duration::ZERO, super::super::run::NO_EXTENSION);
         // No ack in time: refused with the reason the session's kind gives.
-        assert_eq!(
-            answer,
-            super::super::run::cant_steer(super::super::run::NO_EXTENSION)
-        );
+        assert_eq!(answer, super::super::run::cant_steer(super::super::run::NO_EXTENSION));
         let _ = std::fs::remove_dir_all(&home);
     }
 }

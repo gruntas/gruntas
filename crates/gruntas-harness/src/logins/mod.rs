@@ -52,17 +52,8 @@ pub(crate) fn accounts(provider: &ProviderAuth<'_>) -> Result<Vec<Account>, Engi
                 "codex-app-server" => Kind::Codex,
                 _ => return None,
             };
-            let b = r
-                .backend
-                .as_ref()
-                .filter(|_| r.api_key_env.is_empty() && r.stored == crate::keys::Stored::No)?;
-            Some(Account {
-                name: r.name.clone(),
-                kind,
-                home: b.home.clone(),
-                installed: b.path.is_some(),
-                defined: reg.configured.contains(&r.name),
-            })
+            let b = r.backend.as_ref().filter(|_| r.api_key_env.is_empty() && r.stored == crate::keys::Stored::No)?;
+            Some(Account { name: r.name.clone(), kind, home: b.home.clone(), installed: b.path.is_some(), defined: reg.configured.contains(&r.name) })
         })
         .collect())
 }
@@ -70,22 +61,12 @@ pub(crate) fn accounts(provider: &ProviderAuth<'_>) -> Result<Vec<Account>, Engi
 /// The readiness of the accounts `names`, in that order: asked of each
 /// vendor all at once, each check bounded as `providers list --check`
 /// bounds it.
-pub(crate) fn reports(
-    provider: &ProviderAuth<'_>,
-    names: &[&str],
-) -> Result<Vec<crate::readiness::Report>, EngineError> {
+pub(crate) fn reports(provider: &ProviderAuth<'_>, names: &[&str]) -> Result<Vec<crate::readiness::Report>, EngineError> {
     use crate::readiness::{self, Probe};
     let reg = Registry::resolve(&provider.definitions()?, provider.env);
-    let probe = Probe::at(
-        readiness::neutral_dir(&provider.home()?)
-            .map_err(|e| EngineError::new("data_dir_unwritable", e))?,
-    );
+    let probe = Probe::at(readiness::neutral_dir(&provider.home()?).map_err(|e| EngineError::new("data_dir_unwritable", e))?);
     let resolved: Vec<_> = names.iter().filter_map(|n| reg.instances.get(*n)).collect();
-    Ok(readiness::check_all(
-        &resolved,
-        &provider.credentials,
-        &probe,
-    ))
+    Ok(readiness::check_all(&resolved, &provider.credentials, &probe))
 }
 
 /// The ticket that builds an entry point, said until it has.

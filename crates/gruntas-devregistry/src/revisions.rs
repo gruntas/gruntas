@@ -13,14 +13,12 @@ use crate::encode::Json;
 use crate::errors::{error, not_found, refuse_if_gone};
 use crate::http::{Req, Resp};
 use crate::store::{
-    ANONYMOUS_WORKSPACE, App, Artifact, DEFAULT_VISIBILITY, EPHEMERAL_LIFETIME, Store,
-    generate_slug, readable, rfc3339_nano, share_readable,
+    ANONYMOUS_WORKSPACE, App, Artifact, DEFAULT_VISIBILITY, EPHEMERAL_LIFETIME, Store, generate_slug, readable, rfc3339_nano,
+    share_readable,
 };
 use crate::view::{serialize_artifact, storage_key_for};
 use gruntas_client::e2e::{hex, unhex};
-use gruntas_client::revision::{
-    DEV_SEED, Entry, Ledger, MAX_REVISIONS, Metadata, Revision, SignedEntry, Signer,
-};
+use gruntas_client::revision::{DEV_SEED, Entry, Ledger, MAX_REVISIONS, Metadata, Revision, SignedEntry, Signer};
 
 /// One chain: its revisions' slugs, signed entries and the metadata each
 /// signed, in order. The metadata is kept as signed, so a later change to
@@ -42,53 +40,23 @@ pub struct Revise<'a> {
 /// Refuses a revise as the registry does (R-REV-10, R-REV-11, R-REV-13,
 /// R-REV-14), or answers the chain's visibility for the new revision.
 pub fn check_revise(s: &mut Store, r: &Revise) -> Result<String, Resp> {
-    let Some(target) = s.artifacts.get(r.target).filter(|a| a.deleted_at.is_none()) else {
-        return Err(not_found());
-    };
+    let Some(target) = s.artifacts.get(r.target).filter(|a| a.deleted_at.is_none()) else { return Err(not_found()) };
     // A private chain's existence is private: anyone who may not revise it
     // and may not read it is told nothing.
-    let outsider =
-        r.anonymous || (target.workspace != r.workspace && target.workspace != ANONYMOUS_WORKSPACE);
+    let outsider = r.anonymous || (target.workspace != r.workspace && target.workspace != ANONYMOUS_WORKSPACE);
     if outsider {
-        return Err(if target.visibility == DEFAULT_VISIBILITY {
-            forbidden()
-        } else {
-            not_found()
-        });
+        return Err(if target.visibility == DEFAULT_VISIBILITY { forbidden() } else { not_found() });
     }
     if target.workspace == ANONYMOUS_WORKSPACE {
-        return Err(error(
-            422,
-            "revision_needs_claim",
-            &format!(
-                "{} was pushed without a key — claim it first, then revise it",
-                target.slug
-            ),
-            None,
-        ));
+        return Err(error(422, "revision_needs_claim", &format!("{} was pushed without a key — claim it first, then revise it", target.slug), None));
     }
     if target.state != "ready" {
-        return Err(error(
-            422,
-            "invalid",
-            &format!(
-                "{} is not finalized, so it cannot be revised yet",
-                target.slug
-            ),
-            None,
-        ));
+        return Err(error(422, "invalid", &format!("{} is not finalized, so it cannot be revised yet", target.slug), None));
     }
     let visibility = target.visibility.clone();
     if !r.visibility.is_empty() && r.visibility != visibility {
-        let m = format!(
-            "a revision takes its chain's visibility ({visibility}); leave visibility out, or change the whole chain's"
-        );
-        return Err(error(
-            422,
-            "revision_visibility",
-            &m,
-            Some(Json::map([("visibility", Json::str(&visibility))])),
-        ));
+        let m = format!("a revision takes its chain's visibility ({visibility}); leave visibility out, or change the whole chain's");
+        return Err(error(422, "revision_visibility", &m, Some(Json::map([("visibility", Json::str(&visibility))]))));
     }
     let chain = ensure_chain(s, r.target);
     head_is(s, &chain, r.target)?;
@@ -96,41 +64,20 @@ pub fn check_revise(s: &mut Store, r: &Revise) -> Result<String, Resp> {
 }
 
 fn forbidden() -> Resp {
-    error(
-        403,
-        "revision_forbidden",
-        "only an API key of the workspace that owns an artifact can revise it",
-        None,
-    )
+    error(403, "revision_forbidden", "only an API key of the workspace that owns an artifact can revise it", None)
 }
 
 /// Refuses unless `slug` is the chain's head and the chain has room.
 fn head_is(s: &Store, chain: &str, slug: &str) -> Result<(), Resp> {
     let entries = &s.chains[chain].entries;
     if entries.len() >= MAX_REVISIONS {
-        return Err(error(
-            422,
-            "revision_limit",
-            &format!("{chain} holds {MAX_REVISIONS} revisions, the most a chain holds"),
-            None,
-        ));
+        return Err(error(422, "revision_limit", &format!("{chain} holds {MAX_REVISIONS} revisions, the most a chain holds"), None));
     }
     let (head, n) = (&entries.last().expect("a chain has v1").0, entries.len());
     if head != slug {
-        let at = entries
-            .iter()
-            .position(|(x, _, _)| x == slug)
-            .map_or(String::new(), |i| format!(" is v{}", i + 1));
-        let m = format!(
-            "{slug}{at}; the head is {head} (v{n}). Look at it, then push with --revises {head}"
-        );
-        let details = Json::map([
-            (
-                "head",
-                Json::map([("slug", Json::str(head)), ("n", Json::Int(n as i64))]),
-            ),
-            ("chain", Json::str(chain)),
-        ]);
+        let at = entries.iter().position(|(x, _, _)| x == slug).map_or(String::new(), |i| format!(" is v{}", i + 1));
+        let m = format!("{slug}{at}; the head is {head} (v{n}). Look at it, then push with --revises {head}");
+        let details = Json::map([("head", Json::map([("slug", Json::str(head)), ("n", Json::Int(n as i64))])), ("chain", Json::str(chain))]);
         return Err(error(409, "revision_conflict", &m, Some(details)));
     }
     Ok(())
@@ -154,20 +101,9 @@ fn metadata(a: &Artifact) -> Metadata {
         .metadata
         .as_deref()
         .and_then(|m| serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(m).ok())
-        .map(|m| {
-            m.into_iter()
-                .filter_map(|(k, v)| Some((k, v.as_str()?.to_owned())))
-                .collect()
-        })
+        .map(|m| m.into_iter().filter_map(|(k, v)| Some((k, v.as_str()?.to_owned()))).collect())
         .unwrap_or_default();
-    Metadata {
-        note: a.note.clone(),
-        filename: a.filename.clone(),
-        content_type: a.content_type.clone(),
-        byte_size: a.byte_size as u64,
-        run: a.run.clone(),
-        record,
-    }
+    Metadata { note: a.note.clone(), filename: a.filename.clone(), content_type: a.content_type.clone(), byte_size: a.byte_size as u64, run: a.run.clone(), record }
 }
 
 /// Appends `slug` to `chain` as its next revision, signed.
@@ -180,20 +116,12 @@ fn append(s: &mut Store, chain: &str, slug: &str) {
         chain: chain.to_owned(),
         n: entries.len() as u32 + 1,
         prev: entries.last().map_or([0; 32], |(_, e, _)| e.hash()),
-        content: unhex(&a.checksum)
-            .and_then(|b| b.try_into().ok())
-            .unwrap_or([0; 32]),
+        content: unhex(&a.checksum).and_then(|b| b.try_into().ok()).unwrap_or([0; 32]),
         metadata: md.digest().expect("the stand-in's metadata fits"),
         created: now,
     };
-    let signed = Signer::from_seed(&DEV_SEED)
-        .sign(&entry)
-        .expect("the stand-in's chain ids fit");
-    s.chains
-        .get_mut(chain)
-        .unwrap()
-        .entries
-        .push((slug.to_owned(), signed, md));
+    let signed = Signer::from_seed(&DEV_SEED).sign(&entry).expect("the stand-in's chain ids fit");
+    s.chains.get_mut(chain).unwrap().entries.push((slug.to_owned(), signed, md));
     s.artifacts.get_mut(slug).unwrap().chain = chain.to_owned();
 }
 
@@ -205,11 +133,7 @@ pub fn finalize_check(s: &Store, slug: &str) -> Result<(), Resp> {
     if a.revises.is_empty() || !a.chain.is_empty() {
         return Ok(());
     }
-    let chain = s
-        .artifacts
-        .get(&a.revises)
-        .map(|t| t.chain.clone())
-        .unwrap_or_default();
+    let chain = s.artifacts.get(&a.revises).map(|t| t.chain.clone()).unwrap_or_default();
     if chain.is_empty() {
         return Err(not_found());
     }
@@ -233,27 +157,12 @@ pub fn serialize_revision(s: &Store, a: &Artifact) -> Option<Json> {
     let n = entries.iter().position(|(x, _, _)| x == &a.slug)? + 1;
     let api = format!("{}/v1/artifacts", &a.url[..a.url.len() - a.slug.len() - 3]);
     let head = &entries.last()?.0;
-    let mut relations = vec![
-        (
-            "latest-version".to_owned(),
-            Json::str(format!("{api}/{head}")),
-        ),
-        (
-            "version-history".to_owned(),
-            Json::str(format!("{api}/{}/revisions", a.slug)),
-        ),
-    ];
+    let mut relations = vec![("latest-version".to_owned(), Json::str(format!("{api}/{head}"))), ("version-history".to_owned(), Json::str(format!("{api}/{}/revisions", a.slug)))];
     if n > 1 {
-        relations.push((
-            "predecessor-version".to_owned(),
-            Json::str(format!("{api}/{}", entries[n - 2].0)),
-        ));
+        relations.push(("predecessor-version".to_owned(), Json::str(format!("{api}/{}", entries[n - 2].0))));
     }
     if n < entries.len() {
-        relations.push((
-            "successor-version".to_owned(),
-            Json::str(format!("{api}/{}", entries[n].0)),
-        ));
+        relations.push(("successor-version".to_owned(), Json::str(format!("{api}/{}", entries[n].0))));
     }
     Some(Json::map([
         ("n", Json::Int(n as i64)),
@@ -266,17 +175,9 @@ pub fn serialize_revision(s: &Store, a: &Artifact) -> Option<Json> {
 }
 
 /// The artifact, readable by this caller, or the refusal a read gives.
-fn readable_artifact<'a>(
-    s: &'a Store,
-    req: &Req,
-    workspace: &str,
-    slug: &str,
-) -> Result<&'a Artifact, Resp> {
+fn readable_artifact<'a>(s: &'a Store, req: &Req, workspace: &str, slug: &str) -> Result<&'a Artifact, Resp> {
     let share = req.query_get("share");
-    s.artifacts
-        .get(slug)
-        .filter(|a| readable(a, workspace) || share_readable(a, &share))
-        .ok_or_else(not_found)
+    s.artifacts.get(slug).filter(|a| readable(a, workspace) || share_readable(a, &share)).ok_or_else(not_found)
 }
 
 /// The revision routes, under `/v1`.
@@ -325,11 +226,7 @@ pub fn ledger(app: &App, req: &Req, slug: &str) -> Resp {
             }
         })
         .collect();
-    let l = Ledger {
-        chain,
-        visibility: s.artifacts[slug].visibility.clone(),
-        revisions,
-    };
+    let l = Ledger { chain, visibility: s.artifacts[slug].visibility.clone(), revisions };
     Resp::json(200, &Json::Raw(l.to_json().to_string()))
 }
 
@@ -341,9 +238,7 @@ pub fn restore(app: &App, req: &Req, slug: &str) -> Resp {
         Err(r) => return r,
     };
     let mut s = app.lock();
-    let Some(a) = s.artifacts.get(slug) else {
-        return not_found();
-    };
+    let Some(a) = s.artifacts.get(slug) else { return not_found() };
     if workspace.is_empty() || a.workspace != workspace {
         let shown = readable(a, &workspace) && a.deleted_at.is_none();
         return if shown { forbidden() } else { not_found() };
@@ -365,18 +260,9 @@ pub fn restore(app: &App, req: &Req, slug: &str) -> Resp {
     }
     let src = s.artifacts[slug].clone();
     let new_slug = generate_slug("art");
-    let key = storage_key_for(
-        &src.visibility,
-        &src.region,
-        &src.workspace,
-        &new_slug,
-        &src.filename,
-    );
+    let key = storage_key_for(&src.visibility, &src.region, &src.workspace, &new_slug, &src.filename);
     let site = &src.url[..src.url.len() - src.slug.len() - 3];
-    let (url, file_url) = (
-        format!("{site}/a/{new_slug}"),
-        format!("{site}/_storage/{key}"),
-    );
+    let (url, file_url) = (format!("{site}/a/{new_slug}"), format!("{site}/_storage/{key}"));
     let now = s.now();
     s.created += 1;
     let mut copy = Artifact {
@@ -412,14 +298,5 @@ pub fn restore(app: &App, req: &Req, slug: &str) -> Resp {
 /// `GET /v1/ledger_keys`: the ledger public keys, keyless (R-REV-16).
 pub fn keys() -> Resp {
     let k = Signer::from_seed(&DEV_SEED).key();
-    Resp::json(
-        200,
-        &Json::map([(
-            "ledger_keys",
-            Json::Arr(vec![Json::map([
-                ("id", Json::str(&k.id)),
-                ("public_key", Json::str(hex(&k.public))),
-            ])]),
-        )]),
-    )
+    Resp::json(200, &Json::map([("ledger_keys", Json::Arr(vec![Json::map([("id", Json::str(&k.id)), ("public_key", Json::str(hex(&k.public)))])]))]))
 }

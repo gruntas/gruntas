@@ -48,10 +48,7 @@ fn main() {
 /// Go's `flag` package, for the three flags: `-name value`, `--name=value`,
 /// stopping at the first argument that is not a flag.
 fn flags(args: Vec<String>) -> (String, String, i64) {
-    let prog = args
-        .first()
-        .cloned()
-        .unwrap_or_else(|| "devregistry".into());
+    let prog = args.first().cloned().unwrap_or_else(|| "devregistry".into());
     let fail = |msg: String| -> ! {
         eprint!("{msg}\nUsage of {prog}:\n{USAGE}");
         exit(2)
@@ -66,9 +63,7 @@ fn flags(args: Vec<String>) -> (String, String, i64) {
         if name.is_empty() || name.starts_with(['-', '=']) {
             fail(format!("bad flag syntax: {arg}"));
         }
-        let (name, inline) = name
-            .split_once('=')
-            .map_or((name, None), |(n, v)| (n, Some(v.to_owned())));
+        let (name, inline) = name.split_once('=').map_or((name, None), |(n, v)| (n, Some(v.to_owned())));
         if name == "h" || name == "help" {
             eprint!("Usage of {prog}:\n{USAGE}");
             exit(0);
@@ -76,17 +71,13 @@ fn flags(args: Vec<String>) -> (String, String, i64) {
         if !matches!(name, "addr" | "site" | "limit-bytes") {
             fail(format!("flag provided but not defined: -{name}"));
         }
-        let Some(value) = inline.or_else(|| rest.next()) else {
-            fail(format!("flag needs an argument: -{name}"))
-        };
+        let Some(value) = inline.or_else(|| rest.next()) else { fail(format!("flag needs an argument: -{name}")) };
         match name {
             "addr" => addr = value,
             "site" => site = value,
             _ => match parse_int(&value) {
                 Some(n) => limit = n,
-                None => fail(format!(
-                    "invalid value {value:?} for flag -{name}: parse error"
-                )),
+                None => fail(format!("invalid value {value:?} for flag -{name}: parse error")),
             },
         }
     }
@@ -96,9 +87,7 @@ fn flags(args: Vec<String>) -> (String, String, i64) {
 /// `strconv.ParseInt(s, 0, 64)`: a sign, then decimal, or 0x, 0o, 0b or a
 /// leading 0 for octal. ponytail: no digit separators.
 fn parse_int(s: &str) -> Option<i64> {
-    let (neg, digits) = s
-        .strip_prefix('-')
-        .map_or((false, s.strip_prefix('+').unwrap_or(s)), |d| (true, d));
+    let (neg, digits) = s.strip_prefix('-').map_or((false, s.strip_prefix('+').unwrap_or(s)), |d| (true, d));
     let lower = digits.to_ascii_lowercase();
     let (radix, body) = match lower.as_bytes() {
         [b'0', b'x', ..] => (16, &lower[2..]),
@@ -146,41 +135,20 @@ fn run(w: &mut dyn Write, addr: &str, site: &str, limit_bytes: i64) -> RunError 
 /// net.Listen's reading of an address: an empty host is every interface on
 /// both stacks, and a name binds its first address, IPv4 preferred.
 fn bind(addr: &str) -> io::Result<TcpListener> {
-    let (host, port) =
-        split_host_port(addr).ok_or_else(|| io::Error::other("missing port in address"))?;
-    let port: u16 = if port.is_empty() {
-        0
-    } else {
-        port.parse().map_err(|_| io::Error::other("invalid port"))?
-    };
+    let (host, port) = split_host_port(addr).ok_or_else(|| io::Error::other("missing port in address"))?;
+    let port: u16 = if port.is_empty() { 0 } else { port.parse().map_err(|_| io::Error::other("invalid port"))? };
     if host.is_empty() {
         return TcpListener::bind(("::", port)).or_else(|_| TcpListener::bind(("0.0.0.0", port)));
     }
     let mut addrs: Vec<SocketAddr> = (host, port).to_socket_addrs()?.collect();
     addrs.sort_by_key(|a| !a.is_ipv4());
-    TcpListener::bind(
-        *addrs
-            .first()
-            .ok_or_else(|| io::Error::other("no such host"))?,
-    )
+    TcpListener::bind(*addrs.first().ok_or_else(|| io::Error::other("no such host"))?)
 }
 
-fn serve(
-    w: &mut dyn Write,
-    ln: TcpListener,
-    asked: &str,
-    site: &str,
-    limit_bytes: i64,
-) -> RunError {
+fn serve(w: &mut dyn Write, ln: TcpListener, asked: &str, site: &str, limit_bytes: i64) -> RunError {
     let bound = ln.local_addr().map(|a| a.to_string()).unwrap_or_default();
-    let _ = w
-        .write_all(banner(&bound, asked).as_bytes())
-        .and_then(|_| w.flush());
-    let config = Config {
-        limit_bytes,
-        site: site.to_owned(),
-        ..Config::default()
-    };
+    let _ = w.write_all(banner(&bound, asked).as_bytes()).and_then(|_| w.flush());
+    let config = Config { limit_bytes, site: site.to_owned(), ..Config::default() };
     RunError::Stopped(asked.to_owned(), gruntas_devregistry::serve(ln, config))
 }
 
@@ -193,20 +161,12 @@ fn banner(bound: &str, asked: &str) -> String {
         lines.push("  gruntas push screenshot.png --dev".into());
     } else {
         // --dev only knows the default address, so say what to use instead.
-        lines.push(format!(
-            "  GRUNTAS_API_URL={base}/v1 gruntas push screenshot.png"
-        ));
+        lines.push(format!("  GRUNTAS_API_URL={base}/v1 gruntas push screenshot.png"));
     }
     let host = listen_host(asked);
     if !is_loopback_host(&host) {
-        let what = if matches!(host.as_str(), "" | "0.0.0.0" | "::") {
-            "every interface"
-        } else {
-            &host
-        };
-        lines.push(format!(
-            "  ! reachable from the network on {what} — it needs no key to accept uploads"
-        ));
+        let what = if matches!(host.as_str(), "" | "0.0.0.0" | "::") { "every interface" } else { &host };
+        lines.push(format!("  ! reachable from the network on {what} — it needs no key to accept uploads"));
     }
     lines.join("\n") + "\n"
 }
@@ -215,30 +175,20 @@ fn banner(bound: &str, asked: &str) -> String {
 /// ":0" asked for any, the name the user typed otherwise, and localhost for a
 /// wildcard or loopback IP — the name that reaches either stack.
 fn local_base(bound: &str, asked: &str) -> String {
-    let Some((host, mut port)) = split_host_port(asked) else {
-        return format!("http://{asked}");
-    };
+    let Some((host, mut port)) = split_host_port(asked) else { return format!("http://{asked}") };
     if port == "0"
         && let Some((_, p)) = split_host_port(bound)
     {
         port = p;
     }
-    let host = if matches!(host.as_str(), "" | "0.0.0.0" | "::" | "127.0.0.1" | "::1") {
-        "localhost".into()
-    } else {
-        host
-    };
+    let host = if matches!(host.as_str(), "" | "0.0.0.0" | "::" | "127.0.0.1" | "::1") { "localhost".into() } else { host };
     format!("http://{}", join_host_port(&host, &port))
 }
 
 /// Whether --dev, which dials localhost on one port, finds a registry here —
 /// so the rest of 127.0.0.0/8 does not qualify, loopback though it is.
 fn reachable_by_dev(addr: &str) -> bool {
-    listen_port(addr) == DEV_PORT
-        && matches!(
-            listen_host(addr).as_str(),
-            "" | "0.0.0.0" | "::" | "localhost" | "127.0.0.1" | "::1"
-        )
+    listen_port(addr) == DEV_PORT && matches!(listen_host(addr).as_str(), "" | "0.0.0.0" | "::" | "localhost" | "127.0.0.1" | "::1")
 }
 
 fn listen_host(addr: &str) -> String {
@@ -254,26 +204,18 @@ fn listen_port(addr: &str) -> String {
 fn usable_addr(addr: &str) -> Result<(), String> {
     match split_host_port(addr) {
         Some((_, port)) if bindable_port(&port) => Ok(()),
-        _ => Err(format!(
-            "--addr {addr:?} needs a host and a numeric port, like 127.0.0.1:8787 or :8787"
-        )),
+        _ => Err(format!("--addr {addr:?} needs a host and a numeric port, like 127.0.0.1:8787 or :8787")),
     }
 }
 
 /// All digits, within range, and spelled the way it binds: ":08787" binds 8787,
 /// and "http" would be resolved and then printed verbatim. 0 asks the kernel.
 fn bindable_port(port: &str) -> bool {
-    port.bytes().all(|b| b.is_ascii_digit())
-        && port
-            .parse::<u32>()
-            .is_ok_and(|n| n <= 65535 && n.to_string() == port)
+    port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u32>().is_ok_and(|n| n <= 65535 && n.to_string() == port)
 }
 
 fn is_loopback_host(host: &str) -> bool {
-    host == "localhost"
-        || host
-            .parse::<IpAddr>()
-            .is_ok_and(|ip| ip.to_canonical().is_loopback())
+    host == "localhost" || host.parse::<IpAddr>().is_ok_and(|ip| ip.to_canonical().is_loopback())
 }
 
 /// Go's `net.SplitHostPort`.
@@ -300,11 +242,7 @@ fn split_host_port(hp: &str) -> Option<(String, String)> {
 }
 
 fn join_host_port(host: &str, port: &str) -> String {
-    if host.contains(':') {
-        format!("[{host}]:{port}")
-    } else {
-        format!("{host}:{port}")
-    }
+    if host.contains(':') { format!("[{host}]:{port}") } else { format!("{host}:{port}") }
 }
 
 #[cfg(test)]

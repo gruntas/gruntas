@@ -20,26 +20,12 @@ impl Glob {
         }
         let mut alternatives = Vec::new();
         expand(pattern, &mut alternatives)?;
-        Ok(Glob {
-            name_only: !pattern.contains('/'),
-            alternatives: alternatives
-                .into_iter()
-                .map(|a| a.chars().collect())
-                .collect(),
-        })
+        Ok(Glob { name_only: !pattern.contains('/'), alternatives: alternatives.into_iter().map(|a| a.chars().collect()).collect() })
     }
 
     pub fn matches(&self, path: &Path) -> bool {
         let full = path.to_string_lossy().replace('\\', "/");
-        let subject: Vec<char> = if self.name_only {
-            full.rsplit('/')
-                .next()
-                .unwrap_or_default()
-                .chars()
-                .collect()
-        } else {
-            full.chars().collect()
-        };
+        let subject: Vec<char> = if self.name_only { full.rsplit('/').next().unwrap_or_default().chars().collect() } else { full.chars().collect() };
         self.alternatives.iter().any(|p| glob_match(p, &subject))
     }
 }
@@ -70,10 +56,7 @@ fn expand(p: &str, out: &mut Vec<String>) -> Result<(), String> {
     bounds.extend(commas);
     bounds.push(close);
     for w in bounds.windows(2) {
-        expand(
-            &format!("{}{}{}", &p[..open], &p[w[0] + 1..w[1]], &p[close + 1..]),
-            out,
-        )?;
+        expand(&format!("{}{}{}", &p[..open], &p[w[0] + 1..w[1]], &p[close + 1..]), out)?;
         if out.len() > 256 {
             return Err("the glob expands to more than 256 alternatives".into());
         }
@@ -189,19 +172,10 @@ mod tests {
 
     #[test]
     fn globs_match_like_gitignore_and_ripgrep() {
-        assert!(
-            m("*.rs", "main.rs") && m("*.rs", "src/deep/lib.rs"),
-            "no slash: the name at any depth"
-        );
+        assert!(m("*.rs", "main.rs") && m("*.rs", "src/deep/lib.rs"), "no slash: the name at any depth");
         assert!(!m("*.rs", "main.rsx"));
-        assert!(
-            m("src/*.rs", "src/lib.rs") && !m("src/*.rs", "src/a/lib.rs"),
-            "* stays in its segment"
-        );
-        assert!(
-            m("src/**/*.rs", "src/lib.rs") && m("src/**/*.rs", "src/a/b/lib.rs"),
-            "** spans zero or more"
-        );
+        assert!(m("src/*.rs", "src/lib.rs") && !m("src/*.rs", "src/a/lib.rs"), "* stays in its segment");
+        assert!(m("src/**/*.rs", "src/lib.rs") && m("src/**/*.rs", "src/a/b/lib.rs"), "** spans zero or more");
         assert!(m("**/test_*.py", "test_a.py") && m("**/test_*.py", "x/test_a.py"));
         assert!(m("docs/**", "docs/a/b.md") && !m("docs/**", "src/docs.md"));
         assert!(m("*.{ts,tsx}", "a/b.tsx") && m("*.{ts,tsx}", "b.ts") && !m("*.{ts,tsx}", "b.js"));
@@ -225,10 +199,6 @@ mod tests {
             assert!(!m(&pattern, &name));
             assert!(!m(&deep, &path));
         }
-        assert!(
-            started.elapsed() < Duration::from_secs(1),
-            "{:?}",
-            started.elapsed()
-        );
+        assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
     }
 }

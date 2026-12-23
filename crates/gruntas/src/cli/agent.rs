@@ -4,16 +4,16 @@
 
 use super::workspace::resolve_workspace;
 use super::{Ctx, VERSION};
-use crate::output::{self, Listing, UploadResult, problem::Problem, spinner::Spinner};
+use crate::output::{self, problem::Problem, spinner::Spinner, Listing, UploadResult};
 use crate::runctx::{self, Metadata, Overrides};
-use gruntas_api::slug::{KIND_ARTIFACT, KIND_RUN, parse_slug};
-use gruntas_api::{Artifact, Client, Error, VISIBILITY_PRIVATE, creds, fail};
-use serde_json::{Value, json};
+use gruntas_api::slug::{parse_slug, KIND_ARTIFACT, KIND_RUN};
+use gruntas_api::{creds, fail, Artifact, Client, Error, VISIBILITY_PRIVATE};
+use serde_json::{json, Value};
 
 // A second positional either looks like a claim token (CLAIM_TOKEN_PREFIX)
 // or is a mistake worth naming.
-use crate::runctx::CAPTION_KEY;
 use gruntas_api::CLAIM_TOKEN_PREFIX;
+use crate::runctx::CAPTION_KEY;
 
 /// The one place a client gets built: --dev, GRUNTAS_API_URL, GRUNTAS_DEV for
 /// where; GRUNTAS_TOKEN, then --workspace, GRUNTAS_WORKSPACE, the repo config,
@@ -31,10 +31,7 @@ pub(crate) fn new_client(ctx: &Ctx) -> Result<Client, Error> {
 }
 
 fn workspace_key_missing(e: &Error) -> bool {
-    matches!(
-        e.code().as_str(),
-        "no_key_for_workspace" | "dangling_default"
-    )
+    matches!(e.code().as_str(), "no_key_for_workspace" | "dangling_default")
 }
 
 /// --run as the positionals read it: the slug, or a link carrying it.
@@ -46,12 +43,7 @@ fn run_flag(ctx: &mut Ctx) -> Result<(), Error> {
 /// The positional naming one record. Blank counts as absent: `"$SLUG"` with
 /// the variable unset is one empty word, and the answer is the command's own
 /// "pass the artifact".
-pub(crate) fn slug_arg(
-    kind: &str,
-    args: &[String],
-    missing: &str,
-    fix: &str,
-) -> Result<String, Error> {
+pub(crate) fn slug_arg(kind: &str, args: &[String], missing: &str, fix: &str) -> Result<String, Error> {
     match args.first() {
         Some(a) if !a.trim().is_empty() => parse_slug(kind, a),
         _ => Err(fail(missing, fix)),
@@ -60,13 +52,7 @@ pub(crate) fn slug_arg(
 
 /// The positional naming one record, or what to pass and a command that
 /// passes it: `example` goes on a line of its own.
-fn slug_or(
-    kind: &str,
-    args: &[String],
-    missing: &str,
-    what: &str,
-    example: &str,
-) -> Result<String, Error> {
+fn slug_or(kind: &str, args: &[String], missing: &str, what: &str, example: &str) -> Result<String, Error> {
     match args.first() {
         Some(a) if !a.trim().is_empty() => parse_slug(kind, a),
         _ => Err(Problem::new(missing, what).fix("Like this", example).into()),
@@ -107,12 +93,7 @@ fn parse_metadata(pairs: &[String]) -> Result<Vec<(String, String)>, Error> {
                 out.retain(|(key, _)| key != k);
                 out.push((k.into(), v.into()));
             }
-            _ => {
-                return Err(fail(
-                    "bad_flag",
-                    "--metadata takes key=value, like --metadata krowk.caption=\"before the fix\"",
-                ));
-            }
+            _ => return Err(fail("bad_flag", "--metadata takes key=value, like --metadata krowk.caption=\"before the fix\"")),
         }
     }
     Ok(out)
@@ -135,16 +116,9 @@ fn captions_for(captions: &[String], files: usize) -> Result<Vec<String>, Error>
 
 /// One file's caption over the shared extras; a hand-written
 /// --metadata krowk.caption still wins.
-fn with_caption(
-    extras: &[(String, String)],
-    captions: &[String],
-    i: usize,
-) -> Vec<(String, String)> {
+fn with_caption(extras: &[(String, String)], captions: &[String], i: usize) -> Vec<(String, String)> {
     let mut out = extras.to_vec();
-    if let Some(c) = captions
-        .get(i)
-        .filter(|_| !extras.iter().any(|(k, _)| k == CAPTION_KEY))
-    {
+    if let Some(c) = captions.get(i).filter(|_| !extras.iter().any(|(k, _)| k == CAPTION_KEY)) {
         out.push((CAPTION_KEY.into(), c.clone()));
     }
     out
@@ -165,22 +139,16 @@ fn run_metadata_given(ctx: &Ctx) -> Vec<&'static str> {
 }
 
 fn artifact_metadata_given(ctx: &Ctx) -> Vec<&'static str> {
-    [
-        (!ctx.f.metadata.is_empty(), "--metadata"),
-        (!ctx.f.caption.is_empty(), "--caption"),
-    ]
-    .into_iter()
-    .filter_map(|(given, name)| given.then_some(name))
-    .collect()
+    [(!ctx.f.metadata.is_empty(), "--metadata"), (!ctx.f.caption.is_empty(), "--caption")]
+        .into_iter()
+        .filter_map(|(given, name)| given.then_some(name))
+        .collect()
 }
 
 /// Metadata asked for by name and not recorded is said, not dropped: an agent
 /// would otherwise believe the pull request it named is on the upload.
 fn anonymous_metadata_note(ctx: &Ctx) -> Option<String> {
-    let given: Vec<&str> = run_metadata_given(ctx)
-        .into_iter()
-        .chain(artifact_metadata_given(ctx))
-        .collect();
+    let given: Vec<&str> = run_metadata_given(ctx).into_iter().chain(artifact_metadata_given(ctx)).collect();
     (!given.is_empty()).then(|| {
         format!(
             "{} was not recorded: a keyless upload records no metadata. Sign in first with gruntas login --token krowk_sk_...",
@@ -204,21 +172,14 @@ fn named_run_metadata_note(ctx: &Ctx) -> Option<String> {
 /// upload, and the run this command opened.
 fn with_progress(mut e: Error, done: &[Artifact], run: &str, own_run: bool) -> Error {
     if !done.is_empty() {
-        e.body.insert(
-            "uploaded_before_failure".into(),
-            json!(done.iter().map(|a| a.url.clone()).collect::<Vec<_>>()),
-        );
+        e.body.insert("uploaded_before_failure".into(), json!(done.iter().map(|a| a.url.clone()).collect::<Vec<_>>()));
     }
     if own_run {
         e.body.insert("run".into(), json!(run));
         e.body.insert("run_open".into(), json!(true));
         let finish = format!("the run is still open, so close it with gruntas runs finish {run}");
         let fix = match e.fix() {
-            f if f.is_empty() => e
-                .body
-                .get("message")
-                .and_then(Value::as_str)
-                .map_or(finish.clone(), |m| format!("{m}; {finish}")),
+            f if f.is_empty() => e.body.get("message").and_then(Value::as_str).map_or(finish.clone(), |m| format!("{m}; {finish}")),
             f => format!("{f}; {finish}"),
         };
         e.body.insert("fix".into(), json!(fix));
@@ -229,29 +190,18 @@ fn with_progress(mut e: Error, done: &[Artifact], run: &str, own_run: bool) -> E
 /// Whether anyone is watching the wait: a terminal on stderr, and nobody
 /// asking for the answer as data.
 fn watching(ctx: &Ctx) -> bool {
-    ctx.io.err_tty
-        && ctx.format == output::Format::Human
-        && !ctx.f.quiet
-        && ctx.f.destination.is_empty()
+    ctx.io.err_tty && ctx.format == output::Format::Human && !ctx.f.quiet && ctx.f.destination.is_empty()
 }
 
 fn uploading(paths: &[String], i: usize) -> String {
-    let name = std::path::Path::new(&paths[i])
-        .file_name()
-        .map_or(paths[i].clone(), |n| n.to_string_lossy().into_owned());
-    if paths.len() > 1 {
-        format!("Uploading {name} ({}/{})", i + 1, paths.len())
-    } else {
-        format!("Uploading {name}")
-    }
+    let name = std::path::Path::new(&paths[i]).file_name().map_or(paths[i].clone(), |n| n.to_string_lossy().into_owned());
+    if paths.len() > 1 { format!("Uploading {name} ({}/{})", i + 1, paths.len()) } else { format!("Uploading {name}") }
 }
 
 /// push and uploads create.
 pub(crate) fn upload(ctx: &mut Ctx, files: &[String]) -> Result<(), Error> {
     if files.is_empty() {
-        return Err(Problem::new("no_file", "Pass at least one path")
-            .fix("Like this", "gruntas push <file>")
-            .into());
+        return Err(Problem::new("no_file", "Pass at least one path").fix("Like this", "gruntas push <file>").into());
     }
     let extras = parse_metadata(&ctx.f.metadata)?;
     let captions = captions_for(&ctx.f.caption, files.len())?;
@@ -260,29 +210,14 @@ pub(crate) fn upload(ctx: &mut Ctx, files: &[String]) -> Result<(), Error> {
     // A revision is checked before anything is measured or sent, so more than
     // one file never uploads the first.
     let note = ctx.f.note.trim().to_string();
-    let revises = gruntas_api::spec::revision_target(
-        files.len(),
-        ctx.f.revises_given.then_some(ctx.f.revises.trim()),
-        &note,
-        ctx.f.private,
-        true,
-    )?;
+    let revises = gruntas_api::spec::revision_target(files.len(), ctx.f.revises_given.then_some(ctx.f.revises.trim()), &note, ctx.f.private, true)?;
 
     // Every file is measured before anything is sent, so a typo in the last
     // path fails before the first upload.
-    let specs = files
-        .iter()
-        .map(|p| gruntas_api::spec::inspect(p))
-        .collect::<Result<Vec<_>, _>>()?;
+    let specs = files.iter().map(|p| gruntas_api::spec::inspect(p)).collect::<Result<Vec<_>, _>>()?;
     let client = new_client(ctx)?;
     if !revises.is_empty() && !client.authenticated() {
-        gruntas_api::spec::revision_target(
-            files.len(),
-            Some(&revises),
-            &note,
-            ctx.f.private,
-            false,
-        )?;
+        gruntas_api::spec::revision_target(files.len(), Some(&revises), &note, ctx.f.private, false)?;
     }
     // A keyless --private push cannot be given what it asked for, and the one
     // outcome to head off is publishing the file anyway.
@@ -290,10 +225,7 @@ pub(crate) fn upload(ctx: &mut Ctx, files: &[String]) -> Result<(), Error> {
         return Err(gruntas_api::private_needs_key());
     }
 
-    let mut result = UploadResult {
-        title: ctx.f.title.clone(),
-        ..UploadResult::default()
-    };
+    let mut result = UploadResult { title: ctx.f.title.clone(), ..UploadResult::default() };
     let paths: Vec<String> = specs.iter().map(|s| s.path.clone()).collect();
     let spin = Spinner::start(watching(ctx), &uploading(&paths, 0));
 
@@ -306,8 +238,7 @@ pub(crate) fn upload(ctx: &mut Ctx, files: &[String]) -> Result<(), Error> {
         result.notes.extend(named_run_metadata_note(ctx));
         (ctx.f.run.clone(), false)
     } else {
-        let opened = client
-            .create_run(&serde_json::to_value(metadata_for(ctx)).expect("metadata serializes"))?;
+        let opened = client.create_run(&serde_json::to_value(metadata_for(ctx)).expect("metadata serializes"))?;
         let slug = opened.slug.clone();
         result.run = Some(opened);
         (slug, true)
@@ -346,10 +277,7 @@ pub(crate) fn upload(ctx: &mut Ctx, files: &[String]) -> Result<(), Error> {
     if own_run {
         match client.finish_run(&run) {
             Ok(finished) => result.run = Some(finished),
-            Err(e) => result.notes.push(format!(
-                "run {run} could not be finished: {}. Retry with gruntas runs finish {run}",
-                e.code()
-            )),
+            Err(e) => result.notes.push(format!("run {run} could not be finished: {}. Retry with gruntas runs finish {run}", e.code())),
         }
     }
     drop(spin);
@@ -366,6 +294,7 @@ pub(crate) fn upload(ctx: &mut Ctx, files: &[String]) -> Result<(), Error> {
     ctx.emit(&rendered)
 }
 
+
 pub(crate) fn uploads_list(ctx: &mut Ctx) -> Result<(), Error> {
     run_flag(ctx)?;
     let client = new_client(ctx)?;
@@ -374,42 +303,22 @@ pub(crate) fn uploads_list(ctx: &mut Ctx) -> Result<(), Error> {
     } else {
         client.list_run_artifacts(&ctx.f.run, &ctx.f.before, ctx.f.limit)?
     };
-    let listing = Listing {
-        run: ctx.f.run.clone(),
-        limit: ctx.f.limit,
-    };
+    let listing = Listing { run: ctx.f.run.clone(), limit: ctx.f.limit };
     let rendered = output::list(&page, &listing, ctx.format, ctx.f.quiet, ctx.colour, &now());
     ctx.emit(&rendered)
 }
 
 pub(crate) fn uploads_show(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
-    let slug = slug_or(
-        KIND_ARTIFACT,
-        args,
-        "no_artifact",
-        "Pass the artifact",
-        "gruntas artifacts show art_...",
-    )?;
+    let slug = slug_or(KIND_ARTIFACT, args, "no_artifact", "Pass the artifact", "gruntas artifacts show art_...")?;
     let artifact = new_client(ctx)?.show_artifact(&slug)?;
     let rendered = output::artifact(&artifact, ctx.format, ctx.f.quiet, ctx.colour, &now());
     ctx.emit(&rendered)
 }
 
 pub(crate) fn uploads_attach(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
-    let slug = slug_or(
-        KIND_ARTIFACT,
-        args,
-        "no_artifact",
-        "Pass the artifact",
-        "gruntas artifacts attach art_... --run run_...",
-    )?;
+    let slug = slug_or(KIND_ARTIFACT, args, "no_artifact", "Pass the artifact", "gruntas artifacts attach art_... --run run_...")?;
     if ctx.f.run.trim().is_empty() {
-        return Err(Problem::new("no_run", "Pass the run to attach it to")
-            .fix(
-                "Like this",
-                format!("gruntas artifacts attach {slug} --run run_..."),
-            )
-            .into());
+        return Err(Problem::new("no_run", "Pass the run to attach it to").fix("Like this", format!("gruntas artifacts attach {slug} --run run_...")).into());
     }
     run_flag(ctx)?;
     let artifact = new_client(ctx)?.attach_run(&slug, &ctx.f.run)?;
@@ -421,17 +330,8 @@ pub(crate) fn uploads_attach(ctx: &mut Ctx, args: &[String]) -> Result<(), Error
 /// is reached for when a secret was published by accident. A key speaks for
 /// its workspace; a claim token for the one anonymous upload it came with.
 pub(crate) fn uploads_delete(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
-    let slug = slug_or(
-        KIND_ARTIFACT,
-        args,
-        "no_artifact",
-        "Pass the artifact",
-        "gruntas artifacts delete art_...",
-    )?;
-    let token = args
-        .get(1)
-        .map(|t| t.trim().to_string())
-        .unwrap_or_default();
+    let slug = slug_or(KIND_ARTIFACT, args, "no_artifact", "Pass the artifact", "gruntas artifacts delete art_...")?;
+    let token = args.get(1).map(|t| t.trim().to_string()).unwrap_or_default();
     // A second word that is not a token would withhold the key and turn an
     // authorised takedown into an unauthorised one; it is not quoted back,
     // since it may be the second of two pasted links, signature and all.
@@ -447,22 +347,14 @@ pub(crate) fn uploads_delete(ctx: &mut Ctx, args: &[String]) -> Result<(), Error
         Ok(c) => c,
         // A claim token is its own authority, so a pinned workspace with no key
         // must not stop a token-authorised takedown.
-        Err(e) if !token.is_empty() && workspace_key_missing(&e) => {
-            Client::new(&gruntas_api::base_url_for(ctx.f.dev, ctx.io.env), "")
-        }
+        Err(e) if !token.is_empty() && workspace_key_missing(&e) => Client::new(&gruntas_api::base_url_for(ctx.f.dev, ctx.io.env), ""),
         Err(e) => return Err(e),
     };
     if token.is_empty() && !client.authenticated() {
-        return Err(Problem::new(
-            "missing_claim",
-            "Taking down an anonymous upload needs the claim token it came back with",
-        )
-        .why("With an API key, the key is authority enough")
-        .fix(
-            "Pass the token",
-            format!("gruntas artifacts delete {slug} krowk_claim_..."),
-        )
-        .into());
+        return Err(Problem::new("missing_claim", "Taking down an anonymous upload needs the claim token it came back with")
+            .why("With an API key, the key is authority enough")
+            .fix("Pass the token", format!("gruntas artifacts delete {slug} krowk_claim_..."))
+            .into());
     }
     if let Err(mut e) = client.take_down_artifact(&slug, &token) {
         // The registry answers one "no such record" for a missing slug, another
@@ -492,40 +384,19 @@ pub(crate) fn runs_start(ctx: &mut Ctx) -> Result<(), Error> {
 
 pub(crate) fn runs_list(ctx: &mut Ctx) -> Result<(), Error> {
     let page = new_client(ctx)?.list_runs(&ctx.f.before, ctx.f.limit)?;
-    let rendered = output::run_list(
-        &page,
-        &Listing {
-            limit: ctx.f.limit,
-            ..Listing::default()
-        },
-        ctx.format,
-        ctx.f.quiet,
-        ctx.colour,
-    );
+    let rendered = output::run_list(&page, &Listing { limit: ctx.f.limit, ..Listing::default() }, ctx.format, ctx.f.quiet, ctx.colour);
     ctx.emit(&rendered)
 }
 
 pub(crate) fn runs_show(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
-    let slug = slug_or(
-        KIND_RUN,
-        args,
-        "no_run",
-        "Pass the run",
-        "gruntas runs show run_...",
-    )?;
+    let slug = slug_or(KIND_RUN, args, "no_run", "Pass the run", "gruntas runs show run_...")?;
     let run = new_client(ctx)?.show_run(&slug)?;
     let rendered = output::run_detail(&run, ctx.format, ctx.f.quiet, ctx.colour);
     ctx.emit(&rendered)
 }
 
 pub(crate) fn runs_finish(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
-    let slug = slug_or(
-        KIND_RUN,
-        args,
-        "no_run",
-        "Pass the run",
-        "gruntas runs finish run_...",
-    )?;
+    let slug = slug_or(KIND_RUN, args, "no_run", "Pass the run", "gruntas runs finish run_...")?;
     let run = new_client(ctx)?.finish_run(&slug)?;
     let rendered = output::run(&run, ctx.format, ctx.f.quiet, ctx.colour);
     ctx.emit(&rendered)
@@ -535,19 +406,9 @@ pub(crate) fn runs_finish(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
 /// attaches it after, since the attach resolves in the key's workspace.
 pub(crate) fn claim(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     if args.len() < 2 {
-        return Err(
-            Problem::new("missing_claim", "Pass both the artifact and its token")
-                .fix("Like this", "gruntas claim art_... krowk_claim_...")
-                .into(),
-        );
+        return Err(Problem::new("missing_claim", "Pass both the artifact and its token").fix("Like this", "gruntas claim art_... krowk_claim_...").into());
     }
-    let slug = slug_or(
-        KIND_ARTIFACT,
-        args,
-        "no_artifact",
-        "Pass both the artifact and its token",
-        "gruntas claim art_... krowk_claim_...",
-    )?;
+    let slug = slug_or(KIND_ARTIFACT, args, "no_artifact", "Pass both the artifact and its token", "gruntas claim art_... krowk_claim_...")?;
     run_flag(ctx)?;
     let client = new_client(ctx)?;
     let mut artifact = client.claim_artifact(&slug, args[1].trim())?;

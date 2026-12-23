@@ -16,8 +16,8 @@ mod writer;
 pub use clock::{new_id, now_ms};
 pub use ledger::*;
 pub use query::*;
-pub use rusqlite::Connection;
 pub use writer::*;
+pub use rusqlite::Connection;
 
 use rusqlite::OpenFlags;
 use serde::Serialize;
@@ -43,20 +43,14 @@ pub enum StoreError {
     /// No such session.
     NotFound(String),
     /// A reference that names several sessions.
-    Ambiguous {
-        message: String,
-        ids: Vec<String>,
-    },
+    Ambiguous { message: String, ids: Vec<String> },
     Other(String),
 }
 
 impl StoreError {
     pub fn message(&self) -> &str {
         match self {
-            StoreError::NoHome(m)
-            | StoreError::SchemaMismatch(m)
-            | StoreError::NotFound(m)
-            | StoreError::Other(m) => m,
+            StoreError::NoHome(m) | StoreError::SchemaMismatch(m) | StoreError::NotFound(m) | StoreError::Other(m) => m,
             StoreError::Ambiguous { message, .. } => message,
         }
     }
@@ -110,10 +104,7 @@ pub fn open(env: Env) -> Result<Connection, StoreError> {
     if let (Some(before), Ok(now)) = (&before, file.metadata())
         && !same_file(before, &now)
     {
-        return Err(StoreError::Other(format!(
-            "store: {} changed during open, refusing",
-            path.display()
-        )));
+        return Err(StoreError::Other(format!("store: {} changed during open, refusing", path.display())));
     }
     drop(file);
     tighten(&path, 0o600).map_err(|e| other(&format!("chmod {}", path.display()), e))?;
@@ -122,21 +113,14 @@ pub fn open(env: Env) -> Result<Connection, StoreError> {
     ensure_schema(&conn, &path)?;
     // WAL so readers never block the writer, NORMAL synchronous — safe under
     // WAL — flipped once the gate has accepted the file, never before a refusal.
-    conn.pragma_update(None, "journal_mode", "WAL")
-        .map_err(|e| other(&format!("persist journal_mode {}", path.display()), e))?;
-    conn.pragma_update(None, "synchronous", "NORMAL")
-        .map_err(|e| other(&format!("persist synchronous {}", path.display()), e))?;
-    let (version, tables) = read_version_and_tables(&conn)
-        .map_err(|e| other(&format!("read schema version {}", path.display()), e))?;
+    conn.pragma_update(None, "journal_mode", "WAL").map_err(|e| other(&format!("persist journal_mode {}", path.display()), e))?;
+    conn.pragma_update(None, "synchronous", "NORMAL").map_err(|e| other(&format!("persist synchronous {}", path.display()), e))?;
+    let (version, tables) = read_version_and_tables(&conn).map_err(|e| other(&format!("read schema version {}", path.display()), e))?;
     if version == 0 {
-        return Err(rebuild_hint(
-            &path,
-            "gruntas.db regressed to schema version 0 after the gate accepted it",
-        ));
+        return Err(rebuild_hint(&path, "gruntas.db regressed to schema version 0 after the gate accepted it"));
     }
     check_schema_content(&path, version, &tables)?;
-    add_common_dir(&conn)
-        .map_err(|e| other(&format!("add worktree common_dir {}", path.display()), e))?;
+    add_common_dir(&conn).map_err(|e| other(&format!("add worktree common_dir {}", path.display()), e))?;
     for side in ["-wal", "-shm", "-journal"] {
         let side = PathBuf::from(format!("{}{side}", path.display()));
         if side.exists() {
@@ -147,10 +131,7 @@ pub fn open(env: Env) -> Result<Connection, StoreError> {
 }
 
 fn connect(path: &Path) -> rusqlite::Result<Connection> {
-    let conn = Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
-    )?;
+    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE)?;
     conn.busy_timeout(Duration::from_secs(10))?;
     conn.pragma_update(None, "foreign_keys", 1)?;
     Ok(conn)
@@ -171,10 +152,7 @@ fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)
     }
     #[cfg(not(unix))]
     std::fs::create_dir_all(dir)
@@ -206,11 +184,7 @@ fn expected_tables() -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for line in SCHEMA_SQL.lines().map(str::trim) {
         if let Some(rest) = line.strip_prefix("CREATE TABLE ") {
-            let name = rest
-                .split(|c: char| c.is_whitespace() || c == '(')
-                .next()
-                .unwrap_or_default()
-                .to_string();
+            let name = rest.split(|c: char| c.is_whitespace() || c == '(').next().unwrap_or_default().to_string();
             if !out.contains(&name) {
                 out.push(name);
             }
@@ -222,40 +196,26 @@ fn expected_tables() -> Vec<String> {
 fn read_version_and_tables(conn: &Connection) -> rusqlite::Result<(i64, Vec<String>)> {
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     let mut stmt = conn.prepare("SELECT name FROM sqlite_master WHERE type = 'table'")?;
-    let tables = stmt
-        .query_map([], |r| r.get::<_, String>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let tables = stmt.query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
     Ok((version, tables))
 }
 
 fn check_schema_content(path: &Path, version: i64, tables: &[String]) -> Result<(), StoreError> {
     if version == 0 {
         if tables.iter().any(|t| !t.starts_with("sqlite_")) {
-            return Err(rebuild_hint(
-                path,
-                "gruntas.db holds tables at schema version 0, which Open never writes",
-            ));
+            return Err(rebuild_hint(path, "gruntas.db holds tables at schema version 0, which Open never writes"));
         }
         return Ok(());
     }
     if version != SCHEMA_VERSION {
-        return Err(rebuild_hint(
-            path,
-            &format!("gruntas.db schema version {version} (want {SCHEMA_VERSION})"),
-        ));
+        return Err(rebuild_hint(path, &format!("gruntas.db schema version {version} (want {SCHEMA_VERSION})")));
     }
     if tables.iter().any(|t| t == "migrations") {
-        return Err(rebuild_hint(
-            path,
-            "gruntas.db has a migrations table, which v1 never creates",
-        ));
+        return Err(rebuild_hint(path, "gruntas.db has a migrations table, which v1 never creates"));
     }
     for want in expected_tables() {
         if !tables.contains(&want) {
-            return Err(rebuild_hint(
-                path,
-                &format!("gruntas.db is missing table {want:?} (schema version {SCHEMA_VERSION})"),
-            ));
+            return Err(rebuild_hint(path, &format!("gruntas.db is missing table {want:?} (schema version {SCHEMA_VERSION})")));
         }
     }
     Ok(())
@@ -266,28 +226,14 @@ fn check_schema_content(path: &Path, version: i64, tables: &[String]) -> Result<
 fn check_schema_file(path: &Path) -> Result<(), StoreError> {
     // Escaped, because SQLite reads a URI: an unescaped `?` in a directory
     // name would start the parameters, and `#` would cut the path short.
-    let escaped = path
-        .display()
-        .to_string()
-        .replace('%', "%25")
-        .replace('?', "%3f")
-        .replace('#', "%23");
+    let escaped = path.display().to_string().replace('%', "%25").replace('?', "%3f").replace('#', "%23");
     let uri = format!("file:{escaped}?mode=ro&immutable=1");
-    let inspected = Connection::open_with_flags(
-        &uri,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
-    )
-    .and_then(|c| read_version_and_tables(&c));
+    let inspected = Connection::open_with_flags(&uri, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI)
+        .and_then(|c| read_version_and_tables(&c));
     match inspected {
         Ok((version, tables)) => check_schema_content(path, version, &tables),
-        Err(e)
-            if e.to_string().contains("file is not a database")
-                || e.to_string().contains("malformed") =>
-        {
-            Err(rebuild_hint(
-                path,
-                &format!("gruntas.db is unreadable ({e})"),
-            ))
+        Err(e) if e.to_string().contains("file is not a database") || e.to_string().contains("malformed") => {
+            Err(rebuild_hint(path, &format!("gruntas.db is unreadable ({e})")))
         }
         Err(e) => Err(other(&format!("inspect {}", path.display()), e)),
     }
@@ -295,30 +241,21 @@ fn check_schema_file(path: &Path) -> Result<(), StoreError> {
 
 /// The comment lines dropped, so the schema executes as one batch.
 fn schema_statements() -> String {
-    SCHEMA_SQL
-        .lines()
-        .filter(|l| !l.trim_start().starts_with("--"))
-        .collect::<Vec<_>>()
-        .join("\n")
+    SCHEMA_SQL.lines().filter(|l| !l.trim_start().starts_with("--")).collect::<Vec<_>>().join("\n")
 }
 
 /// Creates the schema on a fresh file. Two first opens can race; the loser
 /// adopts the winner's schema rather than reporting "table already exists".
 fn ensure_schema(conn: &Connection, path: &Path) -> Result<(), StoreError> {
-    let (version, tables) = read_version_and_tables(conn)
-        .map_err(|e| other(&format!("read schema version {}", path.display()), e))?;
+    let (version, tables) = read_version_and_tables(conn).map_err(|e| other(&format!("read schema version {}", path.display()), e))?;
     if version != 0 {
         return check_schema_content(path, version, &tables);
     }
     check_schema_content(path, version, &tables)?;
-    let applied = conn.execute_batch(&format!(
-        "BEGIN IMMEDIATE;\n{}\nPRAGMA user_version = {SCHEMA_VERSION};\nCOMMIT;",
-        schema_statements()
-    ));
+    let applied = conn.execute_batch(&format!("BEGIN IMMEDIATE;\n{}\nPRAGMA user_version = {SCHEMA_VERSION};\nCOMMIT;", schema_statements()));
     if let Err(apply) = applied {
         let _ = conn.execute_batch("ROLLBACK");
-        let (v2, t2) = read_version_and_tables(conn)
-            .map_err(|_| other(&format!("init schema {}", path.display()), &apply))?;
+        let (v2, t2) = read_version_and_tables(conn).map_err(|_| other(&format!("init schema {}", path.display()), &apply))?;
         check_schema_content(path, v2, &t2)?;
         if v2 == 0 {
             return Err(other(&format!("init schema {}", path.display()), apply));
@@ -335,32 +272,16 @@ fn ensure_schema(conn: &Connection, path: &Path) -> Result<(), StoreError> {
 /// The directories are read before the write lock is taken; two opens
 /// racing, the one that takes it second finds the column there.
 fn add_common_dir(conn: &Connection) -> rusqlite::Result<()> {
-    let has = |conn: &Connection| -> rusqlite::Result<bool> {
-        conn.query_row(
-            "SELECT COUNT(*) FROM pragma_table_info('worktree') WHERE name = 'common_dir'",
-            [],
-            |r| r.get::<_, i64>(0),
-        )
-        .map(|n| n > 0)
-    };
+    let has = |conn: &Connection| -> rusqlite::Result<bool> { conn.query_row("SELECT COUNT(*) FROM pragma_table_info('worktree') WHERE name = 'common_dir'", [], |r| r.get::<_, i64>(0)).map(|n| n > 0) };
     if has(conn)? {
         return ledger_indexes(conn);
     }
-    let rows: Vec<(String, String)> = conn
-        .prepare("SELECT id, path FROM worktree")?
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-        .collect::<rusqlite::Result<_>>()?;
-    let found: Vec<(String, String)> = rows
-        .into_iter()
-        .map(|(id, path)| (id, writer::common_dir_of(&path)))
-        .filter(|(_, c)| !c.is_empty())
-        .collect();
+    let rows: Vec<(String, String)> = conn.prepare("SELECT id, path FROM worktree")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+    let found: Vec<(String, String)> = rows.into_iter().map(|(id, path)| (id, writer::common_dir_of(&path))).filter(|(_, c)| !c.is_empty()).collect();
     conn.execute_batch("BEGIN IMMEDIATE")?;
     let done = (|| {
         if !has(conn)? {
-            conn.execute_batch(
-                "ALTER TABLE worktree ADD COLUMN common_dir TEXT NOT NULL DEFAULT ''",
-            )?;
+            conn.execute_batch("ALTER TABLE worktree ADD COLUMN common_dir TEXT NOT NULL DEFAULT ''")?;
             let mut st = conn.prepare("UPDATE worktree SET common_dir = ? WHERE id = ?")?;
             for (id, common) in &found {
                 st.execute(rusqlite::params![common, id])?;
@@ -378,15 +299,8 @@ fn add_common_dir(conn: &Connection) -> rusqlite::Result<()> {
 /// stored lately, and a turn's messages in order. Looked for first, so an
 /// open that finds them writes nothing.
 fn ledger_indexes(conn: &Connection) -> rusqlite::Result<()> {
-    for (name, on) in [
-        ("idx_turn_updated", "turn(time_updated)"),
-        ("idx_message_turn_seq", "message(turn_id, seq)"),
-    ] {
-        let there: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?",
-            [name],
-            |r| r.get(0),
-        )?;
+    for (name, on) in [("idx_turn_updated", "turn(time_updated)"), ("idx_message_turn_seq", "message(turn_id, seq)")] {
+        let there: i64 = conn.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?", [name], |r| r.get(0))?;
         // Only a speed-up: one another open is building (a big store's
         // first open after an upgrade) is left to it, never an open's failure.
         if there == 0 {
@@ -407,46 +321,21 @@ pub struct StatusCheck {
 }
 
 pub fn check(env: Env) -> StatusCheck {
-    let status = |status: &str, message: String, hint: String| StatusCheck {
-        name: "store".into(),
-        status: status.into(),
-        message,
-        hint,
-    };
+    let status = |status: &str, message: String, hint: String| StatusCheck { name: "store".into(), status: status.into(), message, hint };
     let path = match db_path(env) {
         Ok(p) => p,
-        Err(e) => {
-            return status(
-                "fail",
-                "gruntas.db has nowhere to live".into(),
-                e.message().trim_start_matches("store: ").into(),
-            );
-        }
+        Err(e) => return status("fail", "gruntas.db has nowhere to live".into(), e.message().trim_start_matches("store: ").into()),
     };
     match open(env) {
-        Ok(_) => status(
-            "pass",
-            format!(
-                "healthy ({}, schema v{SCHEMA_VERSION}, wal)",
-                path.display()
-            ),
-            String::new(),
-        ),
+        Ok(_) => status("pass", format!("healthy ({}, schema v{SCHEMA_VERSION}, wal)", path.display()), String::new()),
         Err(StoreError::SchemaMismatch(m)) => status(
             "fail",
             m,
-            format!(
-                "run `gruntas sessions rebuild` (delete {} and re-import)",
-                path.display()
-            ),
+            format!("run `gruntas sessions rebuild` (delete {} and re-import)", path.display()),
         ),
         Err(e) => {
             let msg = e.message().to_string();
-            let msg = if msg.contains(&path.display().to_string()) {
-                msg
-            } else {
-                format!("{}: {msg}", path.display())
-            };
+            let msg = if msg.contains(&path.display().to_string()) { msg } else { format!("{}: {msg}", path.display()) };
             status("fail", msg, format!("inspect {}", path.display()))
         }
     }
@@ -461,21 +350,14 @@ pub(crate) mod testing {
 
     impl Home {
         pub fn new(name: &str) -> Home {
-            let dir =
-                std::env::temp_dir().join(format!("gruntas-store-{name}-{}", std::process::id()));
+            let dir = std::env::temp_dir().join(format!("gruntas-store-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             Home(dir)
         }
 
         pub fn env(&self) -> impl Fn(&str) -> String + '_ {
-            move |k| {
-                if k == "HOME" {
-                    self.0.display().to_string()
-                } else {
-                    String::new()
-                }
-            }
+            move |k| if k == "HOME" { self.0.display().to_string() } else { String::new() }
         }
     }
 
@@ -498,9 +380,7 @@ mod tests {
         drop(open(&env).unwrap());
         // The second open inspects the existing file through a file: URI.
         let conn = open(&env).expect("reopen through the escaped URI");
-        let version: i64 = conn
-            .query_row("PRAGMA user_version", [], |r| r.get(0))
-            .unwrap();
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
         assert_eq!(version, SCHEMA_VERSION);
     }
 
@@ -516,18 +396,8 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(
-                std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-                0o600
-            );
-            assert_eq!(
-                std::fs::metadata(path.parent().unwrap())
-                    .unwrap()
-                    .permissions()
-                    .mode()
-                    & 0o777,
-                0o700
-            );
+            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(std::fs::metadata(path.parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
         }
         drop(open(&env).unwrap());
         assert_eq!(check(&env).status, "pass");
@@ -539,42 +409,18 @@ mod tests {
         let env = home.env();
         let path = db_path(&env).unwrap();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        Connection::open(&path)
-            .unwrap()
-            .execute_batch("CREATE TABLE stray (x); PRAGMA user_version = 7;")
-            .unwrap();
+        Connection::open(&path).unwrap().execute_batch("CREATE TABLE stray (x); PRAGMA user_version = 7;").unwrap();
         let err = open(&env).unwrap_err();
-        assert!(
-            matches!(err, StoreError::SchemaMismatch(_))
-                && err.message().contains("sessions rebuild"),
-            "{err}"
-        );
+        assert!(matches!(err, StoreError::SchemaMismatch(_)) && err.message().contains("sessions rebuild"), "{err}");
         assert_eq!(check(&env).status, "fail");
-        std::fs::write(
-            &path,
-            "not a database at all, just text that is long enough",
-        )
-        .unwrap();
-        assert!(matches!(
-            open(&env).unwrap_err(),
-            StoreError::SchemaMismatch(_)
-        ));
+        std::fs::write(&path, "not a database at all, just text that is long enough").unwrap();
+        assert!(matches!(open(&env).unwrap_err(), StoreError::SchemaMismatch(_)));
     }
 
     #[test]
     fn no_home_is_no_store() {
         assert!(db_path(&|_: &str| String::new()).is_err());
-        assert!(
-            db_path(&|k: &str| if k == "HOME" {
-                "relative".into()
-            } else {
-                String::new()
-            })
-            .is_err()
-        );
-        assert!(matches!(
-            open(&|_: &str| String::new()).unwrap_err(),
-            StoreError::NoHome(_)
-        ));
+        assert!(db_path(&|k: &str| if k == "HOME" { "relative".into() } else { String::new() }).is_err());
+        assert!(matches!(open(&|_: &str| String::new()).unwrap_err(), StoreError::NoHome(_)));
     }
 }

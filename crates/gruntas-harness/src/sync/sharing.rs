@@ -86,21 +86,16 @@ impl Sharing {
     /// read shares nothing either, and says why.
     pub fn load(home: &Path) -> Result<Sharing, String> {
         match std::fs::read(home.join(FILE)) {
-            Ok(b) => serde_json::from_slice(&b)
-                .map_err(|e| format!("{} could not be read: {e}", home.join(FILE).display())),
+            Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("{} could not be read: {e}", home.join(FILE).display())),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Sharing::default()),
-            Err(e) => Err(format!(
-                "{} could not be read: {e}",
-                home.join(FILE).display()
-            )),
+            Err(e) => Err(format!("{} could not be read: {e}", home.join(FILE).display())),
         }
     }
 
     pub fn save(&self, home: &Path) -> Result<(), String> {
         std::fs::create_dir_all(home).map_err(|e| e.to_string())?;
         let bytes = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
-        crate::daemon::registry::write_private(home, FILE, &bytes)
-            .map_err(|e| format!("{} could not be written: {e}", home.join(FILE).display()))
+        crate::daemon::registry::write_private(home, FILE, &bytes).map_err(|e| format!("{} could not be written: {e}", home.join(FILE).display()))
     }
 
     /// The clusters it is in.
@@ -114,16 +109,12 @@ impl Sharing {
     }
 
     pub fn membership(&self, workspace: &str, cluster: &str) -> Option<&Membership> {
-        self.clusters
-            .iter()
-            .find(|m| m.workspace == workspace && m.cluster == cluster)
+        self.clusters.iter().find(|m| m.workspace == workspace && m.cluster == cluster)
     }
 
     /// The teammate slot cap with `agent_slots` on the machine.
     pub fn cap(&self, agent_slots: u32) -> u32 {
-        self.teammate_slots
-            .unwrap_or_else(|| default_slots(agent_slots))
-            .min(agent_slots)
+        self.teammate_slots.unwrap_or_else(|| default_slots(agent_slots)).min(agent_slots)
     }
 
     /// Marks `instance` shareable or not. Marking is refused for an
@@ -143,33 +134,8 @@ impl Sharing {
     /// instances, or left. `owner` is the owner's device list; `machine`
     /// the device the record is about, `signer` the one signing it.
     #[allow(clippy::too_many_arguments)]
-    pub fn record(
-        &self,
-        workspace: &str,
-        cluster: &str,
-        joined: bool,
-        slots: u32,
-        instances: &BTreeSet<String>,
-        owner: &Chain,
-        machine: DeviceId,
-        signer: DeviceId,
-        key: &SigningKey,
-        now: u64,
-    ) -> Result<SignedRecord, String> {
-        record(
-            self.membership(workspace, cluster)
-                .map_or(0, |m| m.revision),
-            workspace,
-            cluster,
-            joined,
-            slots,
-            instances,
-            owner,
-            machine,
-            signer,
-            key,
-            now,
-        )
+    pub fn record(&self, workspace: &str, cluster: &str, joined: bool, slots: u32, instances: &BTreeSet<String>, owner: &Chain, machine: DeviceId, signer: DeviceId, key: &SigningKey, now: u64) -> Result<SignedRecord, String> {
+        record(self.membership(workspace, cluster).map_or(0, |m| m.revision), workspace, cluster, joined, slots, instances, owner, machine, signer, key, now)
     }
 
     /// Takes up `record` about this machine as the owner's word: kept when
@@ -178,21 +144,12 @@ impl Sharing {
     /// shareable (each still held to `shareable` through `registry`) and its
     /// slots become the cap. Whether it changed anything; why it was
     /// refused otherwise.
-    pub fn take_up(
-        &mut self,
-        record: &SignedRecord,
-        owner: &Chain,
-        me: DeviceId,
-        registry: &crate::instances::Registry,
-    ) -> Result<bool, String> {
+    pub fn take_up(&mut self, record: &SignedRecord, owner: &Chain, me: DeviceId, registry: &crate::instances::Registry) -> Result<bool, String> {
         let r = record.verify(owner).map_err(|e| e.to_string())?;
         if r.machine != me {
             return Err("the cluster record is about another machine".into());
         }
-        if self
-            .membership(&r.workspace, &r.cluster)
-            .is_some_and(|m| m.revision >= r.revision)
-        {
+        if self.membership(&r.workspace, &r.cluster).is_some_and(|m| m.revision >= r.revision) {
             return Ok(false);
         }
         if r.state == State::In {
@@ -209,17 +166,8 @@ impl Sharing {
 
     /// Holds `revision` of the record for `cluster` of `workspace`.
     pub fn set(&mut self, workspace: &str, cluster: &str, revision: u64, joined: bool) {
-        let m = Membership {
-            workspace: workspace.into(),
-            cluster: cluster.into(),
-            revision,
-            joined,
-        };
-        match self
-            .clusters
-            .iter_mut()
-            .find(|m| m.workspace == workspace && m.cluster == cluster)
-        {
+        let m = Membership { workspace: workspace.into(), cluster: cluster.into(), revision, joined };
+        match self.clusters.iter_mut().find(|m| m.workspace == workspace && m.cluster == cluster) {
             Some(held) => *held = m,
             None => self.clusters.push(m),
         }
@@ -228,39 +176,17 @@ impl Sharing {
     /// What the announcement says to teammates (R-CLU-10): none while the
     /// machine is in no cluster or shares no instance it has. `owner` is the
     /// owner's device list root, `in_use` the teammate slots taken.
-    pub fn teammates(
-        &self,
-        owner: &[u8; 32],
-        present: &[String],
-        agent_slots: u32,
-        in_use: u32,
-    ) -> Option<Teammates> {
-        let shareable: Vec<String> = self
-            .shareable
-            .iter()
-            .filter(|n| present.contains(n))
-            .take(gruntas_client::presence::MAX_INSTANCES)
-            .cloned()
-            .collect();
+    pub fn teammates(&self, owner: &[u8; 32], present: &[String], agent_slots: u32, in_use: u32) -> Option<Teammates> {
+        let shareable: Vec<String> = self.shareable.iter().filter(|n| present.contains(n)).take(gruntas_client::presence::MAX_INSTANCES).cloned().collect();
         if self.private() || shareable.is_empty() {
             return None;
         }
         let total = self.cap(agent_slots);
         Some(Teammates {
             owner: gruntas_client::e2e::hex(owner),
-            clusters: self
-                .joined()
-                .take(gruntas_client::presence::MAX_CLUSTERS)
-                .map(|m| ClusterRef {
-                    workspace: m.workspace.clone(),
-                    cluster: m.cluster.clone(),
-                })
-                .collect(),
+            clusters: self.joined().take(gruntas_client::presence::MAX_CLUSTERS).map(|m| ClusterRef { workspace: m.workspace.clone(), cluster: m.cluster.clone() }).collect(),
             shareable,
-            slots: Slots {
-                in_use: in_use.min(total),
-                total,
-            },
+            slots: Slots { in_use: in_use.min(total), total },
             spend: Vec::new(),
             people_list_at: 0,
         })
@@ -269,19 +195,7 @@ impl Sharing {
 
 /// The next record after `revision` (0: none yet), signed.
 #[allow(clippy::too_many_arguments)]
-pub fn record(
-    revision: u64,
-    workspace: &str,
-    cluster: &str,
-    joined: bool,
-    slots: u32,
-    instances: &BTreeSet<String>,
-    owner: &Chain,
-    machine: DeviceId,
-    signer: DeviceId,
-    key: &SigningKey,
-    now: u64,
-) -> Result<SignedRecord, String> {
+pub fn record(revision: u64, workspace: &str, cluster: &str, joined: bool, slots: u32, instances: &BTreeSet<String>, owner: &Chain, machine: DeviceId, signer: DeviceId, key: &SigningKey, now: u64) -> Result<SignedRecord, String> {
     let r = Record {
         workspace: workspace.into(),
         cluster: cluster.into(),
@@ -289,11 +203,7 @@ pub fn record(
         revision: revision + 1,
         state: if joined { State::In } else { State::Left },
         slots: if joined { slots } else { 0 },
-        instances: if joined {
-            instances.iter().cloned().collect()
-        } else {
-            Vec::new()
-        },
+        instances: if joined { instances.iter().cloned().collect() } else { Vec::new() },
         time: now,
         owner: owner.root(),
         signer,
@@ -311,18 +221,7 @@ pub fn default_slots(agent_slots: u32) -> u32 {
 /// login, never may, with no override (D12) — and the refusal says why.
 pub fn shareable(inst: &Resolved) -> Result<(), String> {
     let keyed = !inst.api_key_env.is_empty();
-    let gateway = inst.backend.as_ref().is_some_and(|b| {
-        ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"]
-            .iter()
-            .any(|k| {
-                b.env.get(*k).is_some_and(|v| {
-                    matches!(
-                        v.trim().to_ascii_lowercase().as_str(),
-                        "1" | "true" | "yes" | "on"
-                    )
-                })
-            })
-    });
+    let gateway = inst.backend.as_ref().is_some_and(|b| ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"].iter().any(|k| b.env.get(*k).is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))));
     let ok = match inst.kind {
         "claude-code" | "codex-app-server" => keyed || gateway,
         "xai-oauth" => false,
@@ -351,8 +250,7 @@ pub fn login_word(kind: &str) -> &'static str {
 /// it read (R-CLU-7, R-CLU-11): golden-tested (`tests/clusters.rs`).
 pub mod view {
     /// Refused on Free and Pro (R-CLU-7).
-    pub const NAMED_ON_BUSINESS: &str =
-        "Named clusters are on Business. The default one works now: --on cluster:default";
+    pub const NAMED_ON_BUSINESS: &str = "Named clusters are on Business. The default one works now: --on cluster:default";
 
     /// `default`, as a person sees it: "Acme's default cluster".
     pub fn label(workspace: &str, cluster: &str) -> String {
@@ -367,9 +265,7 @@ pub mod view {
             "" => "another plan",
             other => other,
         };
-        format!(
-            "{cluster} is frozen: named clusters are on Business, and {workspace} is on {plan} now. It takes no new tasks until an owner upgrades: gruntas billing"
-        )
+        format!("{cluster} is frozen: named clusters are on Business, and {workspace} is on {plan} now. It takes no new tasks until an owner upgrades: gruntas billing")
     }
 
     /// A cluster the person may not use, or that does not exist.
@@ -396,10 +292,7 @@ pub mod view {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum State {
         /// Announced, with its teammate slots.
-        Online {
-            in_use: u32,
-            total: u32,
-        },
+        Online { in_use: u32, total: u32 },
         Offline,
         /// In the cluster by its owner's record; nothing announced here yet.
         Shared,
@@ -418,12 +311,8 @@ pub mod view {
 
         fn state_words(&self) -> String {
             match self.state {
-                State::Online { in_use, total } if in_use >= total => {
-                    format!("online · full ({in_use} of {total} teammate slots in use)")
-                }
-                State::Online { in_use, total } => {
-                    format!("online · {} of {total} teammate slots free", total - in_use)
-                }
+                State::Online { in_use, total } if in_use >= total => format!("online · full ({in_use} of {total} teammate slots in use)"),
+                State::Online { in_use, total } => format!("online · {} of {total} teammate slots free", total - in_use),
                 State::Offline => "offline".into(),
                 State::Shared => "shared".into(),
             }
@@ -431,20 +320,12 @@ pub mod view {
     }
 
     fn machines(n: usize) -> String {
-        if n == 1 {
-            "1 machine".into()
-        } else {
-            format!("{n} machines")
-        }
+        if n == 1 { "1 machine".into() } else { format!("{n} machines") }
     }
 
     fn summary(c: &Cluster, workspace: &str, plan: &str) -> String {
         if c.frozen {
-            return format!(
-                "{} · {}",
-                machines(c.machines.len()),
-                frozen(&c.name, workspace, plan)
-            );
+            return format!("{} · {}", machines(c.machines.len()), frozen(&c.name, workspace, plan));
         }
         let room = c.machines.iter().filter(|m| m.room() == Some(true)).count();
         let known = c.machines.iter().all(|m| m.room().is_some());
@@ -461,31 +342,12 @@ pub mod view {
     /// count and how many have room, then this person's machines in no
     /// cluster.
     pub fn list(workspace: &str, plan: &str, clusters: &[Cluster], private: &[String]) -> String {
-        let label_of = |c: &Cluster| {
-            if c.name == gruntas_client::people_list::DEFAULT_CLUSTER {
-                label(workspace, &c.name)
-            } else {
-                String::new()
-            }
-        };
-        let name_w = clusters
-            .iter()
-            .map(|c| c.name.chars().count())
-            .max()
-            .unwrap_or(0);
-        let label_w = clusters
-            .iter()
-            .map(|c| label_of(c).chars().count())
-            .max()
-            .unwrap_or(0);
+        let label_of = |c: &Cluster| if c.name == gruntas_client::people_list::DEFAULT_CLUSTER { label(workspace, &c.name) } else { String::new() };
+        let name_w = clusters.iter().map(|c| c.name.chars().count()).max().unwrap_or(0);
+        let label_w = clusters.iter().map(|c| label_of(c).chars().count()).max().unwrap_or(0);
         let mut out = String::new();
         for c in clusters {
-            out += &format!(
-                "{:name_w$}  {:label_w$}   {}\n",
-                c.name,
-                label_of(c),
-                summary(c, workspace, plan)
-            );
+            out += &format!("{:name_w$}  {:label_w$}   {}\n", c.name, label_of(c), summary(c, workspace, plan));
         }
         let w = private.iter().map(|n| n.chars().count()).max().unwrap_or(0);
         for name in private {
@@ -496,34 +358,15 @@ pub mod view {
 
     /// `gruntas cluster show <c>`: its machines with their owners and states.
     pub fn show(workspace: &str, plan: &str, c: &Cluster) -> String {
-        let title = if c.name == gruntas_client::people_list::DEFAULT_CLUSTER {
-            label(workspace, &c.name)
-        } else {
-            c.name.clone()
-        };
+        let title = if c.name == gruntas_client::people_list::DEFAULT_CLUSTER { label(workspace, &c.name) } else { c.name.clone() };
         let mut out = format!("{title} · {}\n", machines(c.machines.len()));
         if c.frozen {
             out += &format!("{}\n", frozen(&c.name, workspace, plan));
         }
-        let name_w = c
-            .machines
-            .iter()
-            .map(|m| m.name.chars().count())
-            .max()
-            .unwrap_or(0);
-        let owner_w = c
-            .machines
-            .iter()
-            .map(|m| m.owner.chars().count())
-            .max()
-            .unwrap_or(0);
+        let name_w = c.machines.iter().map(|m| m.name.chars().count()).max().unwrap_or(0);
+        let owner_w = c.machines.iter().map(|m| m.owner.chars().count()).max().unwrap_or(0);
         for m in &c.machines {
-            out += &format!(
-                "  {:name_w$}  {:owner_w$}  {}\n",
-                m.name,
-                m.owner,
-                m.state_words()
-            );
+            out += &format!("  {:name_w$}  {:owner_w$}  {}\n", m.name, m.owner, m.state_words());
         }
         out
     }
@@ -537,23 +380,9 @@ pub mod view {
     }
 
     /// `gruntas cluster join`'s question (D25).
-    pub fn join_prompt(
-        machine: &str,
-        cluster_label: &str,
-        accounts: &[Account],
-        never: &[Account],
-        slots: u32,
-        agent_slots: u32,
-    ) -> String {
-        let offered = accounts
-            .iter()
-            .map(|a| format!("{} ({})", a.name, a.what))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let never = never
-            .iter()
-            .map(|a| format!("   [{} is a {} and is never shared]", a.name, a.what))
-            .collect::<String>();
+    pub fn join_prompt(machine: &str, cluster_label: &str, accounts: &[Account], never: &[Account], slots: u32, agent_slots: u32) -> String {
+        let offered = accounts.iter().map(|a| format!("{} ({})", a.name, a.what)).collect::<Vec<_>>().join(", ");
+        let never = never.iter().map(|a| format!("   [{} is a {} and is never shared]", a.name, a.what)).collect::<String>();
         format!(
             "Share {machine} with {cluster_label}? Teammates can run tasks here; you can't see their sessions.\n  Account for their tasks:  {offered}{never}\n  Teammate slots:           {slots} of {agent_slots}\n"
         )
@@ -585,19 +414,8 @@ mod tests {
 
     #[test]
     fn the_default_cap_is_half_the_agent_slots_rounded_up() {
-        assert_eq!(
-            (
-                default_slots(4),
-                default_slots(5),
-                default_slots(1),
-                default_slots(0)
-            ),
-            (2, 3, 1, 0)
-        );
-        let s = Sharing {
-            teammate_slots: Some(9),
-            ..Sharing::default()
-        };
+        assert_eq!((default_slots(4), default_slots(5), default_slots(1), default_slots(0)), (2, 3, 1, 0));
+        let s = Sharing { teammate_slots: Some(9), ..Sharing::default() };
         assert_eq!(s.cap(4), 4, "never more than the machine has");
     }
 
@@ -609,15 +427,8 @@ mod tests {
         assert_eq!(s.teammates(&[1; 32], &["work-api".into()], 4, 0), None);
         s.set("ws", "default", 1, true);
         let t = s.teammates(&[1; 32], &["work-api".into()], 4, 0).unwrap();
-        assert_eq!(
-            (t.slots.total, t.clusters.len(), t.shareable.len()),
-            (2, 1, 1)
-        );
-        assert_eq!(
-            s.teammates(&[1; 32], &[], 4, 0),
-            None,
-            "a shareable instance it no longer has shares nothing"
-        );
+        assert_eq!((t.slots.total, t.clusters.len(), t.shareable.len()), (2, 1, 1));
+        assert_eq!(s.teammates(&[1; 32], &[], 4, 0), None, "a shareable instance it no longer has shares nothing");
         s.set("ws", "default", 2, false);
         assert!(s.private());
     }

@@ -14,7 +14,7 @@
 //! Pure code: the endpoint that carries it and the daemon that publishes
 //! it are elsewhere.
 
-use crate::device_chain::{Chain, Kind, refused_in_name};
+use crate::device_chain::{refused_in_name, Chain, Kind};
 use crate::e2e::{self, DeviceId, Label};
 use crate::pairing::{MAX_NAME, MAX_OS};
 use crate::protocol::{LimitState, LimitStatus};
@@ -86,11 +86,7 @@ pub struct Announcement {
     /// than automatic allocation, and kept last when the record must shrink.
     /// One an older device cannot read (a shape added since) reads as none,
     /// rather than refusing the whole record.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "lenient"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
     pub capacity: Option<Capacity>,
     /// The trusted repositories it takes handed-over tasks in, each with
     /// its origin normalised (`normalise_origin`), so a supervisor finds
@@ -104,30 +100,18 @@ pub struct Announcement {
     pub accepting: bool,
     /// Why it is not accepting (R-SRV-8), None while it accepts. Read it
     /// through `not_accepting`: a record without it reads as `AcceptOff`.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "lenient"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
     pub not_accepting_reason: Option<NotAccepting>,
     /// Its `steer` setting (the assistant's D13): `gruntas assistant on`
     /// leaves a machine set to `children` out of the assistant's reach
     /// unless the person names it. None from a host older than the
     /// assistant; one this device cannot read reads as none.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "lenient"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
     pub steer: Option<Steer>,
     /// What kind of machine it is, where the OS says so: a dashboard draws
     /// its glyph from it (IC01). None where it is not known, from a host
     /// older than it, and for a value this device does not know.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "lenient"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
     pub form: Option<Form>,
     /// What it serves beyond the first release's paths (central state
     /// D22): `STATE` once it publishes its sessions' status to the store,
@@ -145,22 +129,14 @@ pub struct Announcement {
     /// host older than clusters, and from a machine in no cluster: neither
     /// is ever usable by teammates (`usable_by_teammates`). One this device
     /// cannot read reads as none.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "lenient"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
     pub teammates: Option<Teammates>,
     /// Its auto-upgrade state, the release it has staged and when its
     /// restart onto it is due (auto-upgrade R-AUP-17). None from a host
     /// older than auto-upgrade, which a reader shows as older than
     /// auto-upgrade with what to run on it (AU12), never as off; one this
     /// device cannot read reads as none, and is shown as nothing.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "lenient"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
     pub auto_upgrade: Option<AutoUpgrade>,
     /// It is about to sleep (FL10): its last word before the OS suspends
     /// it, cleared by its first announcement awake. Placement passes it by,
@@ -185,11 +161,7 @@ pub struct Announcement {
     /// The memory a task can book here now (FL17): what is available less
     /// what the heavy commands and tasks running here are learned to need
     /// (`sizes`), never below zero. None from a host older than it.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "lenient"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
     pub bookable_memory: Option<u64>,
     /// What a task of each of its repositories is learned to need here
     /// (FL16, FL17), by normalised origin. Empty from a host older than it,
@@ -213,38 +185,22 @@ pub struct Announcement {
     /// The last announcement before it sleeps keeps them. Sealed like the
     /// rest of the record, and never copied for teammates. Empty from a
     /// host older than it, and from one with nothing that can wake it.
-    #[serde(
-        default,
-        skip_serializing_if = "Vec::is_empty",
-        deserialize_with = "lenient_list"
-    )]
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "lenient_list")]
     pub wake: Vec<WakeInterface>,
     /// The subnets of its LAN interfaces (FL23), `192.168.1.0/24`: which
     /// machines share a network with it, so one can send another's magic
     /// packet. Empty from a host older than it.
-    #[serde(
-        default,
-        skip_serializing_if = "Vec::is_empty",
-        deserialize_with = "lenient_list"
-    )]
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "lenient_list")]
     pub subnets: Vec<String>,
     /// Where its first trusted repositories are cloned from, for a machine
     /// that joins through it to check it can fetch them (Onboarding A15).
     /// Never copied for teammates. None from a host older than it, and from
     /// one that trusts no repository with an origin.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "lenient"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
     pub fetch_from: Option<FetchFrom>,
     /// The normalised origins it was asked to fetch and can't yet (A15), at
     /// most `MAX_FETCH_FROM`. Empty from a host older than it.
-    #[serde(
-        default,
-        skip_serializing_if = "Vec::is_empty",
-        deserialize_with = "lenient_list"
-    )]
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "lenient_list")]
     pub cant_fetch: Vec<String>,
     /// It routes the person's chats (Direction, U06; gruntas/cloud's
     /// U12): the machine a chat's sentence is sent to as a `direct`
@@ -260,11 +216,7 @@ pub struct Announcement {
     /// `MAX_HELD`. Sealed here, for the person's devices only, and never
     /// copied for teammates: a title is content. Empty from a host older
     /// than it; a reader older than it ignores it.
-    #[serde(
-        default,
-        skip_serializing_if = "Vec::is_empty",
-        deserialize_with = "lenient_list"
-    )]
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "lenient_list")]
     pub held: Vec<AnnouncedHeld>,
 }
 
@@ -288,9 +240,7 @@ fn unknown_state() -> crate::direction::SessionState {
     crate::direction::SessionState::Unknown
 }
 
-fn lenient_state<'de, D: serde::Deserializer<'de>>(
-    d: D,
-) -> Result<crate::direction::SessionState, D::Error> {
+fn lenient_state<'de, D: serde::Deserializer<'de>>(d: D) -> Result<crate::direction::SessionState, D::Error> {
     let v = serde_json::Value::deserialize(d)?;
     Ok(serde_json::from_value(v).unwrap_or(crate::direction::SessionState::Unknown))
 }
@@ -394,11 +344,7 @@ pub struct Teammates {
     /// owner's `gruntas machines` and the dashboard's cluster page read it.
     /// A list this device cannot read reads as empty, so it never costs
     /// the machine its offer.
-    #[serde(
-        default,
-        skip_serializing_if = "Vec::is_empty",
-        deserialize_with = "lenient_list"
-    )]
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "lenient_list")]
     pub spend: Vec<TeammateSpend>,
     /// When the machine's pinned people list for the workspace this copy
     /// is for was last signed, in seconds since the Unix epoch: a teammate
@@ -461,9 +407,7 @@ pub fn mac_bytes(mac: &str) -> Option<[u8; 6]> {
     let mut out = [0u8; 6];
     let mut parts = mac.split(':');
     for byte in &mut out {
-        let part = parts
-            .next()
-            .filter(|p| p.len() == 2 && p.bytes().all(|b| b.is_ascii_hexdigit()))?;
+        let part = parts.next().filter(|p| p.len() == 2 && p.bytes().all(|b| b.is_ascii_hexdigit()))?;
         *byte = u8::from_str_radix(part, 16).ok()?;
     }
     (parts.next().is_none() && out != [0; 6] && out[0] & 1 == 0).then_some(out)
@@ -471,10 +415,7 @@ pub fn mac_bytes(mac: &str) -> Option<[u8; 6]> {
 
 /// A hardware address as an announcement writes it: lower case, colons.
 pub fn mac_text(mac: [u8; 6]) -> String {
-    mac.iter()
-        .map(|b| format!("{b:02x}"))
-        .collect::<Vec<_>>()
-        .join(":")
+    mac.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(":")
 }
 
 /// A subnet as its network address and prefix length: `192.168.1.0/24`.
@@ -557,26 +498,14 @@ impl Announcement {
     /// clusters, never is. Room, freshness and admission are the target's
     /// to judge (R-CLU-12).
     pub fn usable_by_teammates(&self) -> bool {
-        self.teammates.as_ref().is_some_and(|t| {
-            !t.clusters.is_empty()
-                && t.slots.total > 0
-                && t.shareable
-                    .iter()
-                    .any(|n| self.instances.iter().any(|i| i.name == *n && i.ready))
-        })
+        self.teammates.as_ref().is_some_and(|t| !t.clusters.is_empty() && t.slots.total > 0 && t.shareable.iter().any(|n| self.instances.iter().any(|i| i.name == *n && i.ready)))
     }
 
     /// The models a teammate's task may ask for: those of the shareable
     /// instances.
     pub fn shareable_models(&self) -> impl Iterator<Item = &str> {
-        let shared = self
-            .teammates
-            .as_ref()
-            .map_or(&[][..], |t| &t.shareable[..]);
-        self.instances
-            .iter()
-            .filter(move |i| shared.contains(&i.name))
-            .flat_map(|i| i.models.iter().map(String::as_str))
+        let shared = self.teammates.as_ref().map_or(&[][..], |t| &t.shareable[..]);
+        self.instances.iter().filter(move |i| shared.contains(&i.name)).flat_map(|i| i.models.iter().map(String::as_str))
     }
 
     /// The copy a shared machine seals to its teammates (the clusters
@@ -587,14 +516,7 @@ impl Announcement {
     /// machine that offers teammates nothing.
     pub fn for_teammates(&self, people_list_at: u64) -> Option<Announcement> {
         let t = self.teammates.as_ref()?;
-        let offer = Teammates {
-            owner: t.owner.clone(),
-            clusters: t.clusters.clone(),
-            shareable: t.shareable.clone(),
-            slots: t.slots,
-            spend: Vec::new(),
-            people_list_at,
-        };
+        let offer = Teammates { owner: t.owner.clone(), clusters: t.clusters.clone(), shareable: t.shareable.clone(), slots: t.slots, spend: Vec::new(), people_list_at };
         Some(Announcement {
             device: self.device.clone(),
             name: self.name.clone(),
@@ -603,27 +525,11 @@ impl Announcement {
             online_since_ms: self.online_since_ms,
             // A teammate places by readiness and models: the owner's
             // accounts and their usage stay the owner's (FL18).
-            instances: self
-                .instances
-                .iter()
-                .filter(|i| t.shareable.contains(&i.name))
-                .map(|i| AnnouncedInstance {
-                    login: None,
-                    windows: Vec::new(),
-                    ..i.clone()
-                })
-                .collect(),
+            instances: self.instances.iter().filter(|i| t.shareable.contains(&i.name)).map(|i| AnnouncedInstance { login: None, windows: Vec::new(), ..i.clone() }).collect(),
             directories: Vec::new(),
             sessions: Vec::new(),
             capacity: self.capacity,
-            repositories: self
-                .repositories
-                .iter()
-                .map(|r| AnnouncedRepository {
-                    directory: String::new(),
-                    origin: r.origin.clone(),
-                })
-                .collect(),
+            repositories: self.repositories.iter().map(|r| AnnouncedRepository { directory: String::new(), origin: r.origin.clone() }).collect(),
             accepting: self.accepting,
             steer: None,
             form: None,
@@ -657,8 +563,7 @@ impl Announcement {
     /// Whether it has a clone of `origin` to start from (FL21): a trusted
     /// repository of the person's, or one gruntas's store cloned.
     pub fn has_clone(&self, origin: &str) -> bool {
-        self.repositories.iter().any(|r| r.origin == origin)
-            || self.cloned.iter().any(|o| o == origin)
+        self.repositories.iter().any(|r| r.origin == origin) || self.cloned.iter().any(|o| o == origin)
     }
 
     /// Whether it names the capability `c` (`STATE`).
@@ -740,10 +645,7 @@ pub fn normalise_origin(url: &str) -> Option<String> {
         // dropped; otherwise `host:port`.
         let host = match host.strip_prefix('[') {
             Some(v6) => &host[..v6.find(']')? + 2],
-            None => host
-                .rsplit_once(':')
-                .filter(|(_, port)| port.bytes().all(|b| b.is_ascii_digit()))
-                .map_or(host, |(h, _)| h),
+            None => host.rsplit_once(':').filter(|(_, port)| port.bytes().all(|b| b.is_ascii_digit())).map_or(host, |(h, _)| h),
         };
         (host, path)
     } else {
@@ -756,26 +658,14 @@ pub fn normalise_origin(url: &str) -> Option<String> {
         }
         (host, path)
     };
-    let path = path
-        .split(['?', '#'])
-        .next()
-        .unwrap_or("")
-        .trim_matches('/');
-    let path = path
-        .strip_suffix(".git")
-        .unwrap_or(path)
-        .trim_end_matches('/');
+    let path = path.split(['?', '#']).next().unwrap_or("").trim_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path).trim_end_matches('/');
     let origin = format!("{}/{path}", host.to_ascii_lowercase());
     // Fails closed: a secret that broke the reading (one with a `/`, `#`
     // or `:` in it) leaves an `@` or a bare `:` behind, and a real origin
     // has neither in its host.
     let bare = host.strip_prefix('[').map_or(host, |_| "");
-    if host.is_empty()
-        || path.is_empty()
-        || bare.contains([':', '@'])
-        || origin.contains('@')
-        || origin.contains(char::is_whitespace)
-    {
+    if host.is_empty() || path.is_empty() || bare.contains([':', '@']) || origin.contains('@') || origin.contains(char::is_whitespace) {
         return None;
     }
     Some(origin)
@@ -801,11 +691,7 @@ pub struct AnnouncedInstance {
     /// The last limits frame seen for it, if any. One an older device
     /// cannot read (a state added since) reads as none, rather than
     /// refusing the whole record.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "lenient"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
     pub limit: Option<LimitStatus>,
     /// The login it is signed in as, as an opaque key (FL18): instances
     /// on one account, on any of the person's machines, share it, and it
@@ -817,11 +703,7 @@ pub struct AnnouncedInstance {
     /// tokens before a reset reads. Beside `limit`, which older devices
     /// read. Empty from a host older than it; a list this device cannot
     /// read reads as empty.
-    #[serde(
-        default,
-        skip_serializing_if = "Vec::is_empty",
-        deserialize_with = "lenient_list"
-    )]
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "lenient_list")]
     pub windows: Vec<AnnouncedWindow>,
 }
 
@@ -829,13 +711,8 @@ impl AnnouncedInstance {
     /// Its account is at a usage limit at `now_ms` (A15): a window, or the
     /// last limits frame, says so and has not reset since.
     pub fn limited(&self, now_ms: i64) -> bool {
-        let spent = |status: LimitState, resets_at_ms: Option<i64>| {
-            status == LimitState::Limited && resets_at_ms.is_none_or(|at| at > now_ms)
-        };
-        self.limit
-            .as_ref()
-            .is_some_and(|l| spent(l.status, l.resets_at_ms))
-            || self.windows.iter().any(|w| spent(w.status, w.resets_at_ms))
+        let spent = |status: LimitState, resets_at_ms: Option<i64>| status == LimitState::Limited && resets_at_ms.is_none_or(|at| at > now_ms);
+        self.limit.as_ref().is_some_and(|l| spent(l.status, l.resets_at_ms)) || self.windows.iter().any(|w| spent(w.status, w.resets_at_ms))
     }
 }
 
@@ -858,15 +735,11 @@ pub struct AnnouncedWindow {
 }
 
 /// A list that does not read reads as empty.
-fn lenient_list<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(
-    d: D,
-) -> Result<Vec<T>, D::Error> {
+fn lenient_list<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(d: D) -> Result<Vec<T>, D::Error> {
     Ok(lenient(d)?.unwrap_or_default())
 }
 
-fn lenient<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(
-    d: D,
-) -> Result<Option<T>, D::Error> {
+fn lenient<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(d: D) -> Result<Option<T>, D::Error> {
     let v = Option::<serde_json::Value>::deserialize(d)?;
     Ok(v.and_then(|v| serde_json::from_value(v).ok()))
 }
@@ -883,217 +756,94 @@ impl Announcement {
             return Err("the announcement has a control character in it".into());
         }
         if self.name.len() > MAX_NAME {
-            return Err(format!(
-                "the announcement's name is longer than {MAX_NAME} bytes"
-            ));
+            return Err(format!("the announcement's name is longer than {MAX_NAME} bytes"));
         }
         if self.os.len() > MAX_OS {
-            return Err(format!(
-                "the announcement's OS is longer than {MAX_OS} bytes"
-            ));
+            return Err(format!("the announcement's OS is longer than {MAX_OS} bytes"));
         }
         if self.instances.len() > MAX_INSTANCES {
-            return Err(format!(
-                "the announcement lists more than {MAX_INSTANCES} instances"
-            ));
+            return Err(format!("the announcement lists more than {MAX_INSTANCES} instances"));
         }
         if let Some(i) = self.instances.iter().find(|i| i.models.len() > MAX_MODELS) {
-            return Err(format!(
-                "the announcement lists more than {MAX_MODELS} models for {}",
-                i.name
-            ));
+            return Err(format!("the announcement lists more than {MAX_MODELS} models for {}", i.name));
         }
-        if let Some(i) = self.instances.iter().find(|i| {
-            i.windows.len() > MAX_WINDOWS || i.login.as_ref().is_some_and(|l| l.len() > MAX_LOGIN)
-        }) {
-            return Err(format!(
-                "the announcement lists more than {MAX_WINDOWS} usage windows, or a login key longer than {MAX_LOGIN} bytes, for {}",
-                i.name
-            ));
+        if let Some(i) = self.instances.iter().find(|i| i.windows.len() > MAX_WINDOWS || i.login.as_ref().is_some_and(|l| l.len() > MAX_LOGIN)) {
+            return Err(format!("the announcement lists more than {MAX_WINDOWS} usage windows, or a login key longer than {MAX_LOGIN} bytes, for {}", i.name));
         }
-        if self.instances.iter().flat_map(|i| &i.windows).any(|w| {
-            w.used_percent
-                .is_some_and(|u| !u.is_finite() || !(0.0..=100.0).contains(&u))
-        }) {
+        if self.instances.iter().flat_map(|i| &i.windows).any(|w| w.used_percent.is_some_and(|u| !u.is_finite() || !(0.0..=100.0).contains(&u))) {
             return Err("the announcement has a usage window whose use is not a percentage".into());
         }
         if self.directories.len() > MAX_DIRECTORIES {
-            return Err(format!(
-                "the announcement lists more than {MAX_DIRECTORIES} directories"
-            ));
+            return Err(format!("the announcement lists more than {MAX_DIRECTORIES} directories"));
         }
         if self.sessions.len() > MAX_SESSIONS {
-            return Err(format!(
-                "the announcement lists more than {MAX_SESSIONS} sessions"
-            ));
+            return Err(format!("the announcement lists more than {MAX_SESSIONS} sessions"));
         }
-        if self.held.len() > MAX_HELD
-            || self
-                .held
-                .iter()
-                .any(|h| h.title.len() > MAX_HELD_TEXT || h.project.len() > MAX_HELD_TEXT)
-        {
-            return Err(format!(
-                "the announcement lists more than {MAX_HELD} held sessions, or a title or project longer than {MAX_HELD_TEXT} bytes"
-            ));
+        if self.held.len() > MAX_HELD || self.held.iter().any(|h| h.title.len() > MAX_HELD_TEXT || h.project.len() > MAX_HELD_TEXT) {
+            return Err(format!("the announcement lists more than {MAX_HELD} held sessions, or a title or project longer than {MAX_HELD_TEXT} bytes"));
         }
         if self.capabilities.len() > MAX_CAPABILITIES {
-            return Err(format!(
-                "the announcement names more than {MAX_CAPABILITIES} capabilities"
-            ));
+            return Err(format!("the announcement names more than {MAX_CAPABILITIES} capabilities"));
         }
         if let Some(t) = &self.teammates {
             if t.clusters.len() > MAX_CLUSTERS || t.shareable.len() > MAX_INSTANCES {
-                return Err(format!(
-                    "the announcement lists more than {MAX_CLUSTERS} clusters or {MAX_INSTANCES} shareable instances"
-                ));
+                return Err(format!("the announcement lists more than {MAX_CLUSTERS} clusters or {MAX_INSTANCES} shareable instances"));
             }
             if t.spend.len() > MAX_SPEND || t.spend.iter().any(|s| !s.usd.is_finite()) {
-                return Err(format!(
-                    "the announcement lists more than {MAX_SPEND} teammate spend rows, or a cost that is not a number"
-                ));
+                return Err(format!("the announcement lists more than {MAX_SPEND} teammate spend rows, or a cost that is not a number"));
             }
             if t.slots.in_use > t.slots.total {
                 return Err("the announcement has more teammate slots in use than it has".into());
             }
         }
-        if self.wake.len() > MAX_WAKE
-            || self.subnets.len() > MAX_SUBNETS
-            || self.wake.iter().any(|w| w.subnets.len() > MAX_SUBNETS)
-        {
-            return Err(format!(
-                "the announcement lists more than {MAX_WAKE} interfaces to wake it by, or more than {MAX_SUBNETS} subnets"
-            ));
+        if self.wake.len() > MAX_WAKE || self.subnets.len() > MAX_SUBNETS || self.wake.iter().any(|w| w.subnets.len() > MAX_SUBNETS) {
+            return Err(format!("the announcement lists more than {MAX_WAKE} interfaces to wake it by, or more than {MAX_SUBNETS} subnets"));
         }
         if self.repositories.len() > MAX_REPOSITORIES || self.cloned.len() > MAX_REPOSITORIES {
-            return Err(format!(
-                "the announcement lists more than {MAX_REPOSITORIES} repositories"
-            ));
+            return Err(format!("the announcement lists more than {MAX_REPOSITORIES} repositories"));
         }
-        if self.cant_fetch.len() > MAX_FETCH_FROM
-            || self
-                .fetch_from
-                .as_ref()
-                .is_some_and(|f| f.urls.len() > MAX_FETCH_FROM || f.direct.len() > MAX_FETCH_FROM)
-        {
-            return Err(format!(
-                "the announcement names more than {MAX_FETCH_FROM} repositories to fetch"
-            ));
+        if self.cant_fetch.len() > MAX_FETCH_FROM || self.fetch_from.as_ref().is_some_and(|f| f.urls.len() > MAX_FETCH_FROM || f.direct.len() > MAX_FETCH_FROM) {
+            return Err(format!("the announcement names more than {MAX_FETCH_FROM} repositories to fetch"));
         }
-        if self
-            .capacity
-            .is_some_and(|c| !c.load_1m.is_finite() || c.load_1m < 0.0)
-        {
+        if self.capacity.is_some_and(|c| !c.load_1m.is_finite() || c.load_1m < 0.0) {
             return Err("the announcement's load is not a number of zero or more".into());
         }
         // Strict on purpose: a capacity no machine could have is a host's
         // bug or a forgery, and the whole record is refused rather than
         // placed on.
-        if self.capacity.is_some_and(|c| {
-            c.cores == 0
-                || c.build_slots.in_use > c.build_slots.total
-                || c.agent_slots.in_use > c.agent_slots.total
-        }) {
-            return Err(
-                "the announcement's capacity has no cores, or more slots in use than it has".into(),
-            );
+        if self.capacity.is_some_and(|c| c.cores == 0 || c.build_slots.in_use > c.build_slots.total || c.agent_slots.in_use > c.agent_slots.total) {
+            return Err("the announcement's capacity has no cores, or more slots in use than it has".into());
         }
-        let json = serde_json::to_vec(self)
-            .map_err(|e| format!("the announcement does not encode: {e}"))?;
+        let json = serde_json::to_vec(self).map_err(|e| format!("the announcement does not encode: {e}"))?;
         if json.len() > MAX_JSON {
-            return Err(format!(
-                "the announcement is {} bytes, more than {MAX_JSON}",
-                json.len()
-            ));
+            return Err(format!("the announcement is {} bytes, more than {MAX_JSON}", json.len()));
         }
         Ok(())
     }
 
     fn strings(&self) -> impl Iterator<Item = &str> {
-        let top = [&self.device, &self.name, &self.os, &self.version]
-            .into_iter()
-            .map(String::as_str);
+        let top = [&self.device, &self.name, &self.os, &self.version].into_iter().map(String::as_str);
         let instances = self.instances.iter().flat_map(|i| {
-            let own = [&i.name, &i.kind, &i.state]
-                .into_iter()
-                .chain(&i.fix)
-                .chain(&i.models)
-                .chain(i.limit.as_ref().and_then(|l| l.window.as_ref()))
-                .chain(&i.login)
-                .chain(i.windows.iter().map(|w| &w.window));
+            let own = [&i.name, &i.kind, &i.state].into_iter().chain(&i.fix).chain(&i.models).chain(i.limit.as_ref().and_then(|l| l.window.as_ref())).chain(&i.login).chain(i.windows.iter().map(|w| &w.window));
             own.map(String::as_str)
         });
-        let repositories = self
-            .repositories
-            .iter()
-            .flat_map(|r| [r.directory.as_str(), r.origin.as_str()]);
-        let teammates = self.teammates.iter().flat_map(|t| {
-            std::iter::once(t.owner.as_str())
-                .chain(t.shareable.iter().map(String::as_str))
-                .chain(
-                    t.clusters
-                        .iter()
-                        .flat_map(|c| [c.workspace.as_str(), c.cluster.as_str()]),
-                )
-                .chain(
-                    t.spend
-                        .iter()
-                        .flat_map(|s| [s.teammate.as_str(), s.name.as_str(), s.instance.as_str()]),
-                )
-        });
-        let upgrade = self
-            .auto_upgrade
-            .iter()
-            .flat_map(|u| u.reason.iter().chain(&u.staged))
-            .map(String::as_str);
-        let wake = self
-            .wake
-            .iter()
-            .flat_map(|w| {
-                std::iter::once(w.mac.as_str()).chain(w.subnets.iter().map(String::as_str))
-            })
-            .chain(self.subnets.iter().map(String::as_str));
-        top.chain(instances)
-            .chain(wake)
-            .chain(self.directories.iter().map(String::as_str))
-            .chain(self.sessions.iter().map(String::as_str))
-            .chain(
-                self.held
-                    .iter()
-                    .flat_map(|h| [h.session.as_str(), h.title.as_str(), h.project.as_str()]),
-            )
-            .chain(repositories)
-            .chain(
-                self.cloned
-                    .iter()
-                    .chain(&self.cant_fetch)
-                    .chain(self.fetch_from.iter().flat_map(|f| &f.urls))
-                    .map(String::as_str),
-            )
-            .chain(self.capabilities.iter().map(String::as_str))
-            .chain(teammates)
-            .chain(upgrade)
+        let repositories = self.repositories.iter().flat_map(|r| [r.directory.as_str(), r.origin.as_str()]);
+        let teammates = self.teammates.iter().flat_map(|t| std::iter::once(t.owner.as_str()).chain(t.shareable.iter().map(String::as_str)).chain(t.clusters.iter().flat_map(|c| [c.workspace.as_str(), c.cluster.as_str()])).chain(t.spend.iter().flat_map(|s| [s.teammate.as_str(), s.name.as_str(), s.instance.as_str()])));
+        let upgrade = self.auto_upgrade.iter().flat_map(|u| u.reason.iter().chain(&u.staged)).map(String::as_str);
+        let wake = self.wake.iter().flat_map(|w| std::iter::once(w.mac.as_str()).chain(w.subnets.iter().map(String::as_str))).chain(self.subnets.iter().map(String::as_str));
+        top.chain(instances).chain(wake).chain(self.directories.iter().map(String::as_str)).chain(self.sessions.iter().map(String::as_str)).chain(self.held.iter().flat_map(|h| [h.session.as_str(), h.title.as_str(), h.project.as_str()])).chain(repositories).chain(self.cloned.iter().chain(&self.cant_fetch).chain(self.fetch_from.iter().flat_map(|f| &f.urls)).map(String::as_str)).chain(self.capabilities.iter().map(String::as_str)).chain(teammates).chain(upgrade)
     }
 }
 
 /// `a` sealed to the person's devices, bound to `me`, this device: the
 /// record must be within its bounds and about `me`, and is padded with
 /// spaces to a multiple of `PAD` bytes first.
-pub fn seal(
-    a: &Announcement,
-    keys: &UserKeys,
-    current_generation: u32,
-    me: &DeviceId,
-) -> Result<Vec<u8>, String> {
+pub fn seal(a: &Announcement, keys: &UserKeys, current_generation: u32, me: &DeviceId) -> Result<Vec<u8>, String> {
     a.check()?;
     if a.device != me.to_string() {
-        return Err(format!(
-            "the announcement is about device {}, not this one ({me})",
-            a.device
-        ));
+        return Err(format!("the announcement is about device {}, not this one ({me})", a.device));
     }
-    let mut json =
-        serde_json::to_vec(a).map_err(|e| format!("the announcement does not encode: {e}"))?;
+    let mut json = serde_json::to_vec(a).map_err(|e| format!("the announcement does not encode: {e}"))?;
     json.resize(json.len().div_ceil(PAD) * PAD, b' ');
     e2e::seal_to_person(keys, current_generation, Label::Presence, &me.0, &json).map_err(|e| e.0)
 }
@@ -1103,34 +853,17 @@ pub fn seal(
 /// with it, and signed by `signer`, this device's (`me`) signing key
 /// (`e2e::seal_to_devices`): teammates share no user key with the owner.
 /// Padded as `seal` pads.
-pub fn seal_for_teammates(
-    a: &Announcement,
-    me: &DeviceId,
-    signer: &e2e::SigningKey,
-    to: &[e2e::DevicePublic],
-) -> Result<Vec<u8>, String> {
+pub fn seal_for_teammates(a: &Announcement, me: &DeviceId, signer: &e2e::SigningKey, to: &[e2e::DevicePublic]) -> Result<Vec<u8>, String> {
     a.check()?;
     if a.device != me.to_string() {
-        return Err(format!(
-            "the announcement is about device {}, not this one ({me})",
-            a.device
-        ));
+        return Err(format!("the announcement is about device {}, not this one ({me})", a.device));
     }
     if a.teammates.is_none() {
         return Err("the announcement offers teammates nothing".into());
     }
-    let mut json =
-        serde_json::to_vec(a).map_err(|e| format!("the announcement does not encode: {e}"))?;
+    let mut json = serde_json::to_vec(a).map_err(|e| format!("the announcement does not encode: {e}"))?;
     json.resize(json.len().div_ceil(PAD) * PAD, b' ');
-    e2e::seal_to_devices(
-        e2e::LABEL_TEAMMATE_PRESENCE_V1,
-        e2e::LABEL_TEAMMATE_PRESENCE_V1_KEY,
-        me,
-        signer,
-        to,
-        &json,
-    )
-    .map_err(|e| e.0)
+    e2e::seal_to_devices(e2e::LABEL_TEAMMATE_PRESENCE_V1, e2e::LABEL_TEAMMATE_PRESENCE_V1_KEY, me, signer, to, &json).map_err(|e| e.0)
 }
 
 /// A teammate's machine's announcement (`seal_for_teammates`), opened with
@@ -1140,65 +873,24 @@ pub fn seal_for_teammates(
 /// that device's signature, be about it, offer teammates something, name
 /// that root as its owner, and be within its bounds. The name and OS are
 /// the list's, as `open` takes them.
-pub fn open_from_teammate(
-    sealed: &[u8],
-    device: &DeviceId,
-    owner: &Chain,
-    me: &e2e::DeviceKey,
-) -> Result<Announcement, String> {
-    let listed = owner
-        .devices()
-        .iter()
-        .find(|d| d.id() == *device)
-        .ok_or_else(|| format!("device {device} is not on its owner's device list"))?;
+pub fn open_from_teammate(sealed: &[u8], device: &DeviceId, owner: &Chain, me: &e2e::DeviceKey) -> Result<Announcement, String> {
+    let listed = owner.devices().iter().find(|d| d.id() == *device).ok_or_else(|| format!("device {device} is not on its owner's device list"))?;
     if listed.kind == Kind::Recovery {
-        return Err(format!(
-            "device {device} is a recovery kit, which announces nothing"
-        ));
+        return Err(format!("device {device} is a recovery kit, which announces nothing"));
     }
-    if sealed.len()
-        > e2e::DEVICES_OVERHEAD
-            + e2e::MAX_DEVICE_RECIPIENTS * e2e::DEVICE_RECIPIENT
-            + MAX_JSON.div_ceil(PAD) * PAD
-    {
-        return Err(format!(
-            "the announcement from {device} is longer than gruntas reads"
-        ));
+    if sealed.len() > e2e::DEVICES_OVERHEAD + e2e::MAX_DEVICE_RECIPIENTS * e2e::DEVICE_RECIPIENT + MAX_JSON.div_ceil(PAD) * PAD {
+        return Err(format!("the announcement from {device} is longer than gruntas reads"));
     }
-    let json = e2e::open_from_devices(
-        sealed,
-        e2e::LABEL_TEAMMATE_PRESENCE_V1,
-        e2e::LABEL_TEAMMATE_PRESENCE_V1_KEY,
-        device,
-        &listed.signing,
-        me,
-    )
-    .map_err(|e| e.0)?;
-    let mut a: Announcement = serde_json::from_slice(&json).map_err(|e| {
-        format!(
-            "the announcement from {device} does not decode: {}",
-            e.to_string().escape_debug()
-        )
-    })?;
+    let json = e2e::open_from_devices(sealed, e2e::LABEL_TEAMMATE_PRESENCE_V1, e2e::LABEL_TEAMMATE_PRESENCE_V1_KEY, device, &listed.signing, me).map_err(|e| e.0)?;
+    let mut a: Announcement = serde_json::from_slice(&json).map_err(|e| format!("the announcement from {device} does not decode: {}", e.to_string().escape_debug()))?;
     a.check()?;
     if a.device != device.to_string() {
-        return Err(format!(
-            "the announcement from {device} is about another device ({})",
-            a.device
-        ));
+        return Err(format!("the announcement from {device} is about another device ({})", a.device));
     }
     match &a.teammates {
         Some(t) if t.owner.eq_ignore_ascii_case(&e2e::hex(&owner.root())) => {}
-        Some(_) => {
-            return Err(format!(
-                "the announcement from {device} names another owner"
-            ));
-        }
-        None => {
-            return Err(format!(
-                "the announcement from {device} offers teammates nothing"
-            ));
-        }
+        Some(_) => return Err(format!("the announcement from {device} names another owner")),
+        None => return Err(format!("the announcement from {device} offers teammates nothing")),
     }
     a.name = listed.name.clone();
     a.os = listed.os.clone();
@@ -1210,50 +902,26 @@ pub fn open_from_teammate(
 /// open bound to `device`, be about `device` and be within its bounds. The
 /// name and OS returned are the list's: the record's copy is the host's
 /// claim, and the list is the word on what a device is called.
-pub fn open(
-    sealed: &[u8],
-    device: &DeviceId,
-    keys: &UserKeys,
-    chain: &Chain,
-) -> Result<Announcement, String> {
-    let listed = chain
-        .devices()
-        .iter()
-        .find(|d| d.id() == *device)
-        .ok_or_else(|| format!("device {device} is not on your device list"))?;
+pub fn open(sealed: &[u8], device: &DeviceId, keys: &UserKeys, chain: &Chain) -> Result<Announcement, String> {
+    let listed = chain.devices().iter().find(|d| d.id() == *device).ok_or_else(|| format!("device {device} is not on your device list"))?;
     if listed.kind == Kind::Recovery {
-        return Err(format!(
-            "device {device} is your recovery kit, which announces nothing"
-        ));
+        return Err(format!("device {device} is your recovery kit, which announces nothing"));
     }
     let generation = e2e::person_generation(sealed).map_err(|e| e.0)?;
     if sealed.len() > e2e::PERSON_OVERHEAD + MAX_JSON.div_ceil(PAD) * PAD {
-        return Err(format!(
-            "the announcement from {device} is longer than {MAX_JSON} bytes"
-        ));
+        return Err(format!("the announcement from {device} is longer than {MAX_JSON} bytes"));
     }
     // Any device that ever held an older generation could have sealed one
     // under it, a device removed since included.
     if generation < chain.generation() {
-        return Err(format!(
-            "the announcement from {device} is sealed under user key generation {generation}, older than the generation {} your machine list names current. It opens once {device} catches up with the machine list (gruntas machines) and announces itself again",
-            chain.generation()
-        ));
+        return Err(format!("the announcement from {device} is sealed under user key generation {generation}, older than the generation {} your machine list names current. It opens once {device} catches up with the machine list (gruntas machines) and announces itself again", chain.generation()));
     }
     let json = e2e::open_from_person(sealed, Label::Presence, &device.0, keys).map_err(|e| e.0)?;
     // serde's message can quote what the host wrote, so it is escaped.
-    let mut a: Announcement = serde_json::from_slice(&json).map_err(|e| {
-        format!(
-            "the announcement from {device} does not decode: {}",
-            e.to_string().escape_debug()
-        )
-    })?;
+    let mut a: Announcement = serde_json::from_slice(&json).map_err(|e| format!("the announcement from {device} does not decode: {}", e.to_string().escape_debug()))?;
     a.check()?;
     if a.device != device.to_string() {
-        return Err(format!(
-            "the announcement from {device} is about another device ({})",
-            a.device
-        ));
+        return Err(format!("the announcement from {device} is about another device ({})", a.device));
     }
     a.name = listed.name.clone();
     a.os = listed.os.clone();

@@ -28,7 +28,7 @@ use super::messages::Decoder;
 use crate::engine::{EngineError, EngineEvent};
 use crate::protocol::{Item, ItemKind, LimitState, LimitStatus, ProviderBlob, Usage, WireApi};
 use crate::sse::SseEvent;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::collections::HashSet;
 
 /// What `system`/`init` says of the process, at the start of every turn.
@@ -117,9 +117,7 @@ pub struct Translator {
 }
 
 /// Image references by the tool call they belong to.
-pub type Kept = std::sync::Arc<
-    std::sync::Mutex<std::collections::HashMap<String, Vec<crate::protocol::ImageRef>>>,
->;
+pub type Kept = std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, Vec<crate::protocol::ImageRef>>>>;
 
 /// A `rate_limit_event`'s `rate_limit_info`, as gruntas's limit statuses:
 /// `allowed`, `allowed_warning` (near it) or `rejected` (reached), over a
@@ -138,56 +136,17 @@ pub fn rate_limits(info: &Value) -> Vec<LimitStatus> {
     };
     let named = str_of(info, "rateLimitType");
     let seconds = |v: &Value| v.get("resetsAt").and_then(Value::as_i64).map(|s| s * 1000);
-    let percent = |v: &Value| {
-        v.get("utilization")
-            .and_then(Value::as_f64)
-            .map(|u| if u <= 1.0 { u * 100.0 } else { u })
-    };
-    let mut out: Vec<LimitStatus> = info
-        .get("unifiedWindows")
-        .and_then(Value::as_object)
-        .into_iter()
-        .flatten()
-        .map(|(name, w)| {
-            let used_percent = percent(w);
-            let status = if name == named {
-                status
-            } else if used_percent.is_some_and(|p| p >= 80.0) {
-                LimitState::Warning
-            } else {
-                LimitState::Allowed
-            };
-            LimitStatus {
-                status,
-                window: Some(name.clone()),
-                used_percent,
-                resets_at_ms: seconds(w),
-            }
-        })
-        .collect();
-    if out.is_empty()
-        || (status != LimitState::Allowed
-            && !out.iter().any(|l| l.window.as_deref() == Some(named)))
-    {
-        out.push(LimitStatus {
-            status,
-            window: Some(named.to_string()).filter(|w| !w.is_empty()),
-            used_percent: percent(info),
-            resets_at_ms: seconds(info),
-        });
+    let percent = |v: &Value| v.get("utilization").and_then(Value::as_f64).map(|u| if u <= 1.0 { u * 100.0 } else { u });
+    let mut out: Vec<LimitStatus> = info.get("unifiedWindows").and_then(Value::as_object).into_iter().flatten().map(|(name, w)| {
+        let used_percent = percent(w);
+        let status = if name == named { status } else if used_percent.is_some_and(|p| p >= 80.0) { LimitState::Warning } else { LimitState::Allowed };
+        LimitStatus { status, window: Some(name.clone()), used_percent, resets_at_ms: seconds(w) }
+    }).collect();
+    if out.is_empty() || (status != LimitState::Allowed && !out.iter().any(|l| l.window.as_deref() == Some(named))) {
+        out.push(LimitStatus { status, window: Some(named.to_string()).filter(|w| !w.is_empty()), used_percent: percent(info), resets_at_ms: seconds(info) });
     }
     // An interactive client keeps the last report per instance: the binding one goes last.
-    out.sort_by(|a, b| {
-        (
-            a.status == LimitState::Limited,
-            a.used_percent.unwrap_or(0.0),
-        )
-            .partial_cmp(&(
-                b.status == LimitState::Limited,
-                b.used_percent.unwrap_or(0.0),
-            ))
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
+    out.sort_by(|a, b| (a.status == LimitState::Limited, a.used_percent.unwrap_or(0.0)).partial_cmp(&(b.status == LimitState::Limited, b.used_percent.unwrap_or(0.0))).unwrap_or(std::cmp::Ordering::Equal));
     out
 }
 
@@ -205,23 +164,9 @@ fn str_of<'a>(v: &'a Value, k: &str) -> &'a str {
 /// sends it to the Messages API.
 fn retag(ev: EngineEvent) -> EngineEvent {
     match ev {
-        EngineEvent::ItemCompleted {
-            item_id,
-            item:
-                Item::Reasoning {
-                    text,
-                    blob: Some(b),
-                },
-        } => EngineEvent::ItemCompleted {
-            item_id,
-            item: Item::Reasoning {
-                text,
-                blob: Some(ProviderBlob {
-                    wire_api: WireApi::ClaudeCode,
-                    ..b
-                }),
-            },
-        },
+        EngineEvent::ItemCompleted { item_id, item: Item::Reasoning { text, blob: Some(b) } } => {
+            EngineEvent::ItemCompleted { item_id, item: Item::Reasoning { text, blob: Some(ProviderBlob { wire_api: WireApi::ClaudeCode, ..b }) } }
+        }
         ev => ev,
     }
 }
@@ -232,10 +177,7 @@ impl Translator {
     /// agent's stream, and nothing metered, since the session's translator
     /// meters every agent's calls already.
     pub fn child() -> Translator {
-        Translator {
-            child: true,
-            ..Translator::default()
-        }
+        Translator { child: true, ..Translator::default() }
     }
 
     /// Folds one stream-json line in; returns what the host should be told.
@@ -258,9 +200,7 @@ impl Translator {
         }
         match str_of(msg, "type") {
             "system" if str_of(msg, "subtype") == "init" => self.init = Some(init(msg)),
-            "stream_event" => {
-                self.stream_event(msg.get("event").unwrap_or(&Value::Null), &mut out)?
-            }
+            "stream_event" => self.stream_event(msg.get("event").unwrap_or(&Value::Null), &mut out)?,
             "assistant" => self.assistant(msg.get("message").unwrap_or(&Value::Null), &mut out),
             "user" => self.results(msg, &mut out),
             "result" => {
@@ -270,42 +210,20 @@ impl Translator {
                 }
                 self.outcome = Some(Outcome {
                     subtype: str_of(msg, "subtype").into(),
-                    is_error: msg
-                        .get("is_error")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false),
+                    is_error: msg.get("is_error").and_then(Value::as_bool).unwrap_or(false),
                     text: str_of(msg, "result").into(),
-                    errors: msg
-                        .get("errors")
-                        .and_then(Value::as_array)
-                        .map(|a| {
-                            a.iter()
-                                .filter_map(Value::as_str)
-                                .map(String::from)
-                                .collect()
-                        })
-                        .unwrap_or_default(),
+                    errors: msg.get("errors").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default(),
                     session_id: str_of(msg, "session_id").into(),
-                    api_status: msg
-                        .get("api_error_status")
-                        .and_then(Value::as_u64)
-                        .and_then(|s| u16::try_from(s).ok()),
+                    api_status: msg.get("api_error_status").and_then(Value::as_u64).and_then(|s| u16::try_from(s).ok()),
                     unprompted: msg.get("origin").is_some_and(|o| !o.is_null()),
                 });
             }
             // How near the account is to its plan's limit (R-INST-6): shown
             // per instance, and what a limited turn's failure names.
             "rate_limit_event" => {
-                let limits = msg
-                    .get("rate_limit_info")
-                    .map(rate_limits)
-                    .unwrap_or_default();
+                let limits = msg.get("rate_limit_info").map(rate_limits).unwrap_or_default();
                 // A bare `allowed` doesn't wipe what the windows said.
-                if let Some(l) = binding(&limits).filter(|l| {
-                    l.used_percent.is_some()
-                        || l.status != LimitState::Allowed
-                        || self.limit.is_none()
-                }) {
+                if let Some(l) = binding(&limits).filter(|l| l.used_percent.is_some() || l.status != LimitState::Allowed || self.limit.is_none()) {
                     self.limit = Some(l.clone());
                 }
                 out.extend(limits.into_iter().map(EngineEvent::Limits));
@@ -321,16 +239,8 @@ impl Translator {
     /// agent's prompt, or Claude Code's "[Request interrupted by user]"
     /// note is not one.
     fn results(&mut self, msg: &Value, out: &mut Vec<EngineEvent>) {
-        let content = msg
-            .pointer("/message/content")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        let results: Vec<EngineEvent> = content
-            .iter()
-            .filter(|b| str_of(b, "type") == "tool_result")
-            .flat_map(|b| tool_result(b, self.kept.as_ref()))
-            .collect();
+        let content = msg.pointer("/message/content").and_then(Value::as_array).cloned().unwrap_or_default();
+        let results: Vec<EngineEvent> = content.iter().filter(|b| str_of(b, "type") == "tool_result").flat_map(|b| tool_result(b, self.kept.as_ref())).collect();
         if self.whole.is_some() {
             self.close_whole(out);
         }
@@ -348,20 +258,13 @@ impl Translator {
     /// message, closes it, as for any whole message.
     pub fn aside(&mut self, msg: &Value) -> Vec<EngineEvent> {
         let mut out = Vec::new();
-        let content = msg
-            .pointer("/message/content")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
+        let content = msg.pointer("/message/content").and_then(Value::as_array).cloned().unwrap_or_default();
         for b in &content {
             match str_of(b, "type") {
                 "tool_use" => {
                     let Some(item) = block(b) else { continue };
                     let item_id = gruntas_store::new_id();
-                    out.push(EngineEvent::ItemStarted {
-                        item_id: item_id.clone(),
-                        kind: item.kind(),
-                    });
+                    out.push(EngineEvent::ItemStarted { item_id: item_id.clone(), kind: item.kind() });
                     out.push(EngineEvent::ItemCompleted { item_id, item });
                 }
                 "tool_result" => out.extend(tool_result(b, self.kept.as_ref())),
@@ -381,13 +284,8 @@ impl Translator {
             }
             self.decoder = Some(Decoder::default());
         }
-        let Some(d) = self.decoder.as_mut() else {
-            return Ok(());
-        };
-        let evs = d.apply(&SseEvent {
-            event: kind.into(),
-            data: ev.to_string(),
-        })?;
+        let Some(d) = self.decoder.as_mut() else { return Ok(()) };
+        let evs = d.apply(&SseEvent { event: kind.into(), data: ev.to_string() })?;
         out.extend(evs.into_iter().map(retag));
         if d.done {
             self.close_stream(out);
@@ -397,9 +295,7 @@ impl Translator {
 
     /// Logs the streamed response, then the tool results it was waiting on.
     fn close_stream(&mut self, out: &mut Vec<EngineEvent>) {
-        let Some(mut d) = self.decoder.take() else {
-            return;
-        };
+        let Some(mut d) = self.decoder.take() else { return };
         if !d.done {
             out.extend(d.interrupt().into_iter().map(retag));
         }
@@ -421,13 +317,7 @@ impl Translator {
         if self.whole.as_ref().is_some_and(|w| w.id != id) {
             self.close_whole(out);
         }
-        let w = self.whole.get_or_insert_with(|| Whole {
-            id: id.clone(),
-            model: String::new(),
-            usage: Usage::default(),
-            stop_reason: None,
-            item_ids: Vec::new(),
-        });
+        let w = self.whole.get_or_insert_with(|| Whole { id: id.clone(), model: String::new(), usage: Usage::default(), stop_reason: None, item_ids: Vec::new() });
         w.model = str_of(m, "model").into();
         if let Some(u) = m.get("usage") {
             w.usage = usage(u);
@@ -435,22 +325,11 @@ impl Translator {
         if let Some(r) = m.get("stop_reason").and_then(Value::as_str) {
             w.stop_reason = Some(r.into());
         }
-        for b in m
-            .get("content")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
+        for b in m.get("content").and_then(Value::as_array).into_iter().flatten() {
             if let Some(item) = block(b) {
                 let item_id = gruntas_store::new_id();
-                out.push(EngineEvent::ItemStarted {
-                    item_id: item_id.clone(),
-                    kind: item.kind(),
-                });
-                out.push(EngineEvent::ItemCompleted {
-                    item_id: item_id.clone(),
-                    item,
-                });
+                out.push(EngineEvent::ItemStarted { item_id: item_id.clone(), kind: item.kind() });
+                out.push(EngineEvent::ItemCompleted { item_id: item_id.clone(), item });
                 w.item_ids.push(item_id);
             }
         }
@@ -458,13 +337,7 @@ impl Translator {
 
     fn close_whole(&mut self, out: &mut Vec<EngineEvent>) {
         if let Some(w) = self.whole.take() {
-            out.push(EngineEvent::ResponseCompleted {
-                response_id: Some(w.id).filter(|i| !i.is_empty()),
-                model: w.model,
-                usage: w.usage,
-                stop_reason: w.stop_reason,
-                item_ids: w.item_ids,
-            });
+            out.push(EngineEvent::ResponseCompleted { response_id: Some(w.id).filter(|i| !i.is_empty()), model: w.model, usage: w.usage, stop_reason: w.stop_reason, item_ids: w.item_ids });
         }
     }
 
@@ -473,13 +346,7 @@ impl Translator {
     /// log reads call, response, results, steer.
     pub fn steered(&mut self, item: Item) -> Vec<EngineEvent> {
         let item_id = gruntas_store::new_id();
-        let evs = vec![
-            EngineEvent::ItemStarted {
-                item_id: item_id.clone(),
-                kind: item.kind(),
-            },
-            EngineEvent::ItemCompleted { item_id, item },
-        ];
+        let evs = vec![EngineEvent::ItemStarted { item_id: item_id.clone(), kind: item.kind() }, EngineEvent::ItemCompleted { item_id, item }];
         if self.decoder.is_some() {
             self.held.extend(evs);
             return Vec::new();
@@ -525,19 +392,10 @@ impl Meter {
         let Some(m) = msg.get("message") else { return };
         let Some(u) = m.get("usage") else { return };
         let id = str_of(m, "id").to_string();
-        let at = match self
-            .subagents
-            .iter()
-            .position(|s| s.id == id && !id.is_empty())
-        {
+        let at = match self.subagents.iter().position(|s| s.id == id && !id.is_empty()) {
             Some(at) => at,
             None => {
-                self.subagents.push(SubagentMessage {
-                    id,
-                    model: String::new(),
-                    latest: Usage::default(),
-                    reported: Usage::default(),
-                });
+                self.subagents.push(SubagentMessage { id, model: String::new(), latest: Usage::default(), reported: Usage::default() });
                 self.subagents.len() - 1
             }
         };
@@ -569,26 +427,12 @@ impl Meter {
             return;
         }
         sm.reported = sm.latest;
-        out.push(EngineEvent::SubagentResponse {
-            response_id: (!sm.id.is_empty()).then(|| sm.id.clone()),
-            model: sm.model.clone(),
-            usage: more,
-        });
+        out.push(EngineEvent::SubagentResponse { response_id: (!sm.id.is_empty()).then(|| sm.id.clone()), model: sm.model.clone(), usage: more });
     }
 }
 
 fn init(msg: &Value) -> Init {
-    let strings = |k: &str| {
-        msg.get(k)
-            .and_then(Value::as_array)
-            .map(|a| {
-                a.iter()
-                    .filter_map(Value::as_str)
-                    .map(String::from)
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
+    let strings = |k: &str| msg.get(k).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default();
     Init {
         session_id: str_of(msg, "session_id").into(),
         model: str_of(msg, "model").into(),
@@ -600,16 +444,7 @@ fn init(msg: &Value) -> Init {
         mcp_servers: msg
             .get("mcp_servers")
             .and_then(Value::as_array)
-            .map(|a| {
-                a.iter()
-                    .map(|s| {
-                        (
-                            str_of(s, "name").to_string(),
-                            str_of(s, "status").to_string(),
-                        )
-                    })
-                    .collect()
-            })
+            .map(|a| a.iter().map(|s| (str_of(s, "name").to_string(), str_of(s, "status").to_string())).collect())
             .unwrap_or_default(),
     }
 }
@@ -619,46 +454,18 @@ fn init(msg: &Value) -> Init {
 fn usage(u: &Value) -> Usage {
     let n = |k: &str| u.get(k).and_then(Value::as_i64).unwrap_or(0);
     let out = n("output_tokens");
-    let thinking = u
-        .pointer("/output_tokens_details/thinking_tokens")
-        .and_then(Value::as_i64)
-        .unwrap_or(0)
-        .clamp(0, out.max(0));
-    Usage {
-        input_tokens: n("input_tokens"),
-        output_tokens: out - thinking,
-        cache_read_tokens: n("cache_read_input_tokens"),
-        cache_write_tokens: n("cache_creation_input_tokens"),
-        reasoning_tokens: thinking,
-    }
+    let thinking = u.pointer("/output_tokens_details/thinking_tokens").and_then(Value::as_i64).unwrap_or(0).clamp(0, out.max(0));
+    Usage { input_tokens: n("input_tokens"), output_tokens: out - thinking, cache_read_tokens: n("cache_read_input_tokens"), cache_write_tokens: n("cache_creation_input_tokens"), reasoning_tokens: thinking }
 }
 
 /// One content block of a whole `assistant` message as an item.
 fn block(b: &Value) -> Option<Item> {
-    let blob = |data: Value| {
-        Some(ProviderBlob {
-            provider: super::messages::PROVIDER.into(),
-            wire_api: WireApi::ClaudeCode,
-            data,
-        })
-    };
+    let blob = |data: Value| Some(ProviderBlob { provider: super::messages::PROVIDER.into(), wire_api: WireApi::ClaudeCode, data });
     Some(match str_of(b, "type") {
-        "text" => Item::AssistantText {
-            text: str_of(b, "text").into(),
-        },
-        "thinking" => Item::Reasoning {
-            text: str_of(b, "thinking").into(),
-            blob: blob(json!({"type": "thinking", "signature": str_of(b, "signature")})),
-        },
-        "redacted_thinking" => Item::Reasoning {
-            text: String::new(),
-            blob: blob(json!({"type": "redacted_thinking", "data": str_of(b, "data")})),
-        },
-        "tool_use" => Item::ToolCall {
-            call_id: str_of(b, "id").into(),
-            name: str_of(b, "name").into(),
-            input: b.get("input").cloned().unwrap_or_else(|| json!({})),
-        },
+        "text" => Item::AssistantText { text: str_of(b, "text").into() },
+        "thinking" => Item::Reasoning { text: str_of(b, "thinking").into(), blob: blob(json!({"type": "thinking", "signature": str_of(b, "signature")})) },
+        "redacted_thinking" => Item::Reasoning { text: String::new(), blob: blob(json!({"type": "redacted_thinking", "data": str_of(b, "data")})) },
+        "tool_use" => Item::ToolCall { call_id: str_of(b, "id").into(), name: str_of(b, "name").into(), input: b.get("input").cloned().unwrap_or_else(|| json!({})) },
         _ => return None,
     })
 }
@@ -681,23 +488,10 @@ fn tool_result(b: &Value, kept: Option<&Kept>) -> Vec<EngineEvent> {
             .join("\n"),
         _ => String::new(),
     };
-    let images = kept
-        .and_then(|k| k.lock().unwrap_or_else(|e| e.into_inner()).remove(&call_id))
-        .unwrap_or_default();
-    let item = Item::ToolResult {
-        call_id: call_id.clone(),
-        output,
-        is_error: b.get("is_error").and_then(Value::as_bool).unwrap_or(false),
-        images,
-    };
+    let images = kept.and_then(|k| k.lock().unwrap_or_else(|e| e.into_inner()).remove(&call_id)).unwrap_or_default();
+    let item = Item::ToolResult { call_id: call_id.clone(), output, is_error: b.get("is_error").and_then(Value::as_bool).unwrap_or(false), images };
     let item_id = gruntas_store::new_id();
-    vec![
-        EngineEvent::ItemStarted {
-            item_id: item_id.clone(),
-            kind: ItemKind::ToolResult { call_id },
-        },
-        EngineEvent::ItemCompleted { item_id, item },
-    ]
+    vec![EngineEvent::ItemStarted { item_id: item_id.clone(), kind: ItemKind::ToolResult { call_id } }, EngineEvent::ItemCompleted { item_id, item }]
 }
 
 #[cfg(test)]
@@ -713,15 +507,7 @@ mod tests {
     }
 
     fn completed(evs: &[EngineEvent]) -> Vec<Item> {
-        evs.iter()
-            .filter_map(|e| {
-                if let EngineEvent::ItemCompleted { item, .. } = e {
-                    Some(item.clone())
-                } else {
-                    None
-                }
-            })
-            .collect()
+        evs.iter().filter_map(|e| if let EngineEvent::ItemCompleted { item, .. } = e { Some(item.clone()) } else { None }).collect()
     }
 
     const TOOL_TURN: &str = r#"
@@ -749,56 +535,30 @@ mod tests {
 "#;
 
     #[test]
-    fn r_budget_1_a_subagents_calls_are_metered_once_each_and_the_reported_total_comes_with_the_result()
-     {
+    fn r_budget_1_a_subagents_calls_are_metered_once_each_and_the_reported_total_comes_with_the_result() {
         let mut t = Translator::default();
-        let sub = |id: &str, out: i64| {
-            format!(
-                r#"{{"type":"assistant","parent_tool_use_id":"toolu_task","session_id":"s","message":{{"id":"{id}","model":"claude-haiku-4-5","role":"assistant","content":[{{"type":"text","text":"x"}}],"usage":{{"input_tokens":5,"output_tokens":{out}}}}}}}"#
-            )
-        };
+        let sub = |id: &str, out: i64| format!(r#"{{"type":"assistant","parent_tool_use_id":"toolu_task","session_id":"s","message":{{"id":"{id}","model":"claude-haiku-4-5","role":"assistant","content":[{{"type":"text","text":"x"}}],"usage":{{"input_tokens":5,"output_tokens":{out}}}}}}}"#);
         // Two parallel Tasks, their lines interleaved: 1, 1, 2, 1 again.
         let lines = [sub("msg_sub_1", 3), sub("msg_sub_1", 40), sub("msg_sub_2", 7), sub("msg_sub_1", 55), r#"{"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"s","total_cost_usd":0.25}"#.to_string()].join("\n");
         let evs = feed(&mut t, &lines);
         let metered: Vec<(Option<&str>, i64)> = evs
             .iter()
             .filter_map(|e| match e {
-                EngineEvent::SubagentResponse {
-                    response_id, usage, ..
-                } => Some((response_id.as_deref(), usage.output_tokens)),
+                EngineEvent::SubagentResponse { response_id, usage, .. } => Some((response_id.as_deref(), usage.output_tokens)),
                 _ => None,
             })
             .collect();
-        assert_eq!(
-            metered,
-            [
-                (Some("msg_sub_1"), 40),
-                (Some("msg_sub_2"), 7),
-                (Some("msg_sub_1"), 15)
-            ],
-            "each message's growth, reported once"
-        );
+        assert_eq!(metered, [(Some("msg_sub_1"), 40), (Some("msg_sub_2"), 7), (Some("msg_sub_1"), 15)], "each message's growth, reported once");
         let total = |id: &str| {
             evs.iter()
                 .filter_map(|e| match e {
-                    EngineEvent::SubagentResponse {
-                        response_id: Some(r),
-                        usage,
-                        ..
-                    } if r == id => Some((usage.input_tokens, usage.output_tokens)),
+                    EngineEvent::SubagentResponse { response_id: Some(r), usage, .. } if r == id => Some((usage.input_tokens, usage.output_tokens)),
                     _ => None,
                 })
                 .fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1))
         };
-        assert_eq!(
-            (total("msg_sub_1"), total("msg_sub_2")),
-            ((5, 55), (5, 7)),
-            "every message counted at its final usage, none twice"
-        );
-        assert!(
-            completed(&evs).is_empty(),
-            "the subagent's conversation is its own"
-        );
+        assert_eq!((total("msg_sub_1"), total("msg_sub_2")), ((5, 55), (5, 7)), "every message counted at its final usage, none twice");
+        assert!(completed(&evs).is_empty(), "the subagent's conversation is its own");
         assert_eq!(evs.last(), Some(&EngineEvent::ReportedCost { usd: 0.25 }));
     }
 
@@ -807,95 +567,36 @@ mod tests {
         let mut t = Translator::default();
         let evs = feed(&mut t, TOOL_TURN);
         let init = t.init.clone().unwrap();
-        assert_eq!(
-            (init.session_id.as_str(), init.api_key_source.as_str()),
-            ("cc-1", "none")
-        );
+        assert_eq!((init.session_id.as_str(), init.api_key_source.as_str()), ("cc-1", "none"));
         assert_eq!(init.capabilities, ["interrupt_receipt_v1"]);
-        assert_eq!(
-            init.mcp_servers,
-            [("gruntas".to_string(), "connected".to_string())]
-        );
+        assert_eq!(init.mcp_servers, [("gruntas".to_string(), "connected".to_string())]);
         let items = completed(&evs);
         assert_eq!(items.len(), 4, "{items:?}");
-        let Item::Reasoning { blob: Some(b), .. } = &items[0] else {
-            panic!("{items:?}")
-        };
-        assert_eq!(
-            (b.wire_api, b.data["signature"].as_str()),
-            (WireApi::ClaudeCode, Some("c2ln")),
-            "the signature whole, replayable only to Claude Code"
-        );
-        assert!(
-            matches!(&items[1], Item::ToolCall { name, call_id, .. } if name == "mcp__gruntas__session_info" && call_id == "toolu_1")
-        );
-        assert_eq!(
-            items[2],
-            Item::ToolResult {
-                call_id: "toolu_1".into(),
-                output: "gruntas session: s-1".into(),
-                is_error: false,
-                images: Vec::new()
-            }
-        );
+        let Item::Reasoning { blob: Some(b), .. } = &items[0] else { panic!("{items:?}") };
+        assert_eq!((b.wire_api, b.data["signature"].as_str()), (WireApi::ClaudeCode, Some("c2ln")), "the signature whole, replayable only to Claude Code");
+        assert!(matches!(&items[1], Item::ToolCall { name, call_id, .. } if name == "mcp__gruntas__session_info" && call_id == "toolu_1"));
+        assert_eq!(items[2], Item::ToolResult { call_id: "toolu_1".into(), output: "gruntas session: s-1".into(), is_error: false, images: Vec::new() });
         assert_eq!(items[3], Item::AssistantText { text: "s-1".into() });
         // The result is logged after the response that called the tool.
         let order: Vec<&str> = evs
             .iter()
             .filter_map(|e| match e {
-                EngineEvent::ItemCompleted {
-                    item: Item::ToolResult { .. },
-                    ..
-                } => Some("result"),
+                EngineEvent::ItemCompleted { item: Item::ToolResult { .. }, .. } => Some("result"),
                 EngineEvent::ResponseCompleted { .. } => Some("response"),
                 _ => None,
             })
             .collect();
         assert_eq!(order, ["response", "result", "response"]);
-        let EngineEvent::ResponseCompleted {
-            usage,
-            stop_reason,
-            response_id,
-            item_ids,
-            ..
-        } = evs
-            .iter()
-            .find(|e| matches!(e, EngineEvent::ResponseCompleted { .. }))
-            .unwrap()
-        else {
-            unreachable!()
-        };
-        assert_eq!(
-            (
-                usage.output_tokens,
-                usage.reasoning_tokens,
-                usage.cache_read_tokens
-            ),
-            (28, 12, 100)
-        );
-        assert_eq!(
-            (
-                stop_reason.as_deref(),
-                response_id.as_deref(),
-                item_ids.len()
-            ),
-            (Some("tool_use"), Some("msg_1"), 2)
-        );
-        assert!(
-            evs.iter()
-                .any(|e| matches!(e, EngineEvent::ItemDelta { .. })),
-            "deltas stream"
-        );
-        assert!(
-            !format!("{evs:?}").contains("a subagent's words"),
-            "a subagent's lines are its own"
-        );
+        let EngineEvent::ResponseCompleted { usage, stop_reason, response_id, item_ids, .. } = evs.iter().find(|e| matches!(e, EngineEvent::ResponseCompleted { .. })).unwrap() else { unreachable!() };
+        assert_eq!((usage.output_tokens, usage.reasoning_tokens, usage.cache_read_tokens), (28, 12, 100));
+        assert_eq!((stop_reason.as_deref(), response_id.as_deref(), item_ids.len()), (Some("tool_use"), Some("msg_1"), 2));
+        assert!(evs.iter().any(|e| matches!(e, EngineEvent::ItemDelta { .. })), "deltas stream");
+        assert!(!format!("{evs:?}").contains("a subagent's words"), "a subagent's lines are its own");
         assert_eq!(t.outcome.unwrap().text, "s-1");
     }
 
     #[test]
-    fn r_back_5_without_partial_messages_whole_messages_are_the_items_and_an_abort_keeps_its_text()
-    {
+    fn r_back_5_without_partial_messages_whole_messages_are_the_items_and_an_abort_keeps_its_text() {
         let mut t = Translator::default();
         let evs = feed(
             &mut t,
@@ -909,18 +610,9 @@ mod tests {
         let kinds: Vec<&str> = evs
             .iter()
             .filter_map(|e| match e {
-                EngineEvent::ItemCompleted {
-                    item: Item::ToolCall { .. },
-                    ..
-                } => Some("call"),
-                EngineEvent::ItemCompleted {
-                    item: Item::ToolResult { .. },
-                    ..
-                } => Some("result"),
-                EngineEvent::ItemCompleted {
-                    item: Item::AssistantText { .. },
-                    ..
-                } => Some("text"),
+                EngineEvent::ItemCompleted { item: Item::ToolCall { .. }, .. } => Some("call"),
+                EngineEvent::ItemCompleted { item: Item::ToolResult { .. }, .. } => Some("result"),
+                EngineEvent::ItemCompleted { item: Item::AssistantText { .. }, .. } => Some("text"),
                 EngineEvent::ResponseCompleted { .. } => Some("response"),
                 _ => None,
             })
@@ -940,19 +632,9 @@ mod tests {
 {"type":"result","subtype":"error_during_execution","is_error":true,"session_id":"cc-3","errors":["aborted"]}
 "##,
         );
-        assert_eq!(
-            completed(&evs),
-            [Item::AssistantText {
-                text: "1\n2".into()
-            }]
-        );
-        assert!(
-            matches!(evs.last(), Some(EngineEvent::ResponseCompleted { item_ids, .. }) if item_ids.len() == 1)
-        );
+        assert_eq!(completed(&evs), [Item::AssistantText { text: "1\n2".into() }]);
+        assert!(matches!(evs.last(), Some(EngineEvent::ResponseCompleted { item_ids, .. }) if item_ids.len() == 1));
         let o = t.outcome.unwrap();
-        assert_eq!(
-            (o.subtype.as_str(), o.is_error, o.errors),
-            ("error_during_execution", true, vec!["aborted".to_string()])
-        );
+        assert_eq!((o.subtype.as_str(), o.is_error, o.errors), ("error_during_execution", true, vec!["aborted".to_string()]));
     }
 }

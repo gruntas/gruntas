@@ -5,11 +5,9 @@ use crate::artifacts::{idempotency_key, page_limit, paginate};
 use crate::auth::require_key;
 use crate::encode::Json;
 use crate::errors::{bad_request, invalid, key_reused, not_found, parameter_missing};
-use crate::http::{Req, Resp};
 use crate::json::{self, ParseError};
-use crate::store::{
-    Answered, App, Artifact, MAX_METADATA_BYTES, Run, generate_slug, rfc3339_nano, sha256_hex,
-};
+use crate::http::{Req, Resp};
+use crate::store::{App, Answered, Artifact, MAX_METADATA_BYTES, Run, generate_slug, rfc3339_nano, sha256_hex};
 use crate::view::{serialize_artifact, serialize_run};
 
 pub fn create(app: &App, req: &mut Req) -> Resp {
@@ -19,9 +17,7 @@ pub fn create(app: &App, req: &mut Req) -> Resp {
     };
     // A body that does not parse is refused exactly as a declare's is; an empty
     // one is fine, since a run needs no metadata.
-    let Ok(raw) = req.read_body(1 << 20) else {
-        return parameter_missing("run");
-    };
+    let Ok(raw) = req.read_body(1 << 20) else { return parameter_missing("run") };
     let metadata = match json::parse_first(&raw) {
         Err(ParseError::Empty) => b"{}".to_vec(),
         Err(_) => return bad_request(),
@@ -31,15 +27,11 @@ pub fn create(app: &App, req: &mut Req) -> Resp {
             if top.mismatched {
                 return parameter_missing("run");
             }
-            run.raw("metadata")
-                .map_or_else(|| b"{}".to_vec(), |r| raw[r].to_vec())
+            run.raw("metadata").map_or_else(|| b"{}".to_vec(), |r| raw[r].to_vec())
         }
     };
     if metadata.len() > MAX_METADATA_BYTES {
-        return invalid(
-            "metadata",
-            &format!("must be at most {MAX_METADATA_BYTES} bytes"),
-        );
+        return invalid("metadata", &format!("must be at most {MAX_METADATA_BYTES} bytes"));
     }
     let attempt = match idempotency_key(req) {
         Ok(a) => a,
@@ -54,11 +46,7 @@ pub fn create(app: &App, req: &mut Req) -> Resp {
         && let Some((found, matches)) = s.replay("run", &workspace, attempt, &hash)
         && let Some(opened) = s.runs.get(&found.run)
     {
-        return if matches {
-            Resp::json(201, &serialize_run(opened))
-        } else {
-            key_reused(&opened.slug)
-        };
+        return if matches { Resp::json(201, &serialize_run(opened)) } else { key_reused(&opened.slug) };
     }
     let now = rfc3339_nano(s.now());
     s.runs_open += 1;
@@ -74,16 +62,7 @@ pub fn create(app: &App, req: &mut Req) -> Resp {
     };
     let resp = Resp::json(201, &serialize_run(&run));
     if let Some(attempt) = &attempt {
-        s.remember(
-            "run",
-            &workspace,
-            attempt,
-            Answered {
-                request_hash: hash,
-                artifact: String::new(),
-                run: run.slug.clone(),
-            },
-        );
+        s.remember("run", &workspace, attempt, Answered { request_hash: hash, artifact: String::new(), run: run.slug.clone() });
     }
     s.runs.insert(run.slug.clone(), run);
     resp
@@ -97,17 +76,11 @@ pub fn list(app: &App, req: &Req) -> Resp {
     };
     let limit = page_limit(req);
     let s = app.lock();
-    let mut owned: Vec<&Run> = s
-        .runs
-        .values()
-        .filter(|r| r.workspace == workspace)
-        .collect();
+    let mut owned: Vec<&Run> = s.runs.values().filter(|r| r.workspace == workspace).collect();
     owned.sort_by_key(|x| std::cmp::Reverse(x.seq));
     let before = req.query_get("before");
     if !before.is_empty() {
-        let Some(cursor) = s.find_run(&workspace, &before) else {
-            return not_found();
-        };
+        let Some(cursor) = s.find_run(&workspace, &before) else { return not_found() };
         owned.retain(|r| r.seq < cursor.seq);
     }
     let (owned, next) = paginate(owned, limit, |r| &r.slug);
@@ -121,8 +94,7 @@ pub fn show(app: &App, req: &Req, slug: &str) -> Resp {
         Err(r) => return r,
     };
     let s = app.lock();
-    s.find_run(&workspace, slug)
-        .map_or_else(not_found, |r| Resp::json(200, &serialize_run(r)))
+    s.find_run(&workspace, slug).map_or_else(not_found, |r| Resp::json(200, &serialize_run(r)))
 }
 
 /// Idempotent: finishing a finished run keeps the moment it first finished.
@@ -167,15 +139,10 @@ pub fn artifacts(app: &App, req: &Req, slug: &str) -> Resp {
     let before = req.query_get("before");
     if !before.is_empty() {
         // Looked up among the run's own, so a cursor from elsewhere is not one.
-        let Some(cursor) = s.artifacts.get(&before).filter(|c| c.run == slug) else {
-            return not_found();
-        };
+        let Some(cursor) = s.artifacts.get(&before).filter(|c| c.run == slug) else { return not_found() };
         made.retain(|a| a.seq < cursor.seq);
     }
     let (made, next) = paginate(made, limit, |a| &a.slug);
     let page = made.iter().map(|a| serialize_artifact(&s, a)).collect();
-    Resp::json(
-        200,
-        &Json::map([("artifacts", Json::Arr(page)), ("next", next)]),
-    )
+    Resp::json(200, &Json::map([("artifacts", Json::Arr(page)), ("next", next)]))
 }

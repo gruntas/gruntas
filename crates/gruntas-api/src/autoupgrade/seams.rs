@@ -22,8 +22,8 @@
 //! swapped in and restarted (`own_version`).
 
 use super::release::Release;
-use jiff::Timestamp;
 use jiff::tz::TimeZone;
+use jiff::Timestamp;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -109,11 +109,7 @@ fn overridden(production: Seams, env: &dyn Fn(&str) -> String, honoured: bool) -
     }
     match env(VERIFIER_VAR).trim() {
         "accept" => s.verifier = Arc::new(Verdict::Accept),
-        "refuse" => {
-            s.verifier = Arc::new(Verdict::Refuse(
-                "refused by GRUNTAS_TEST_UPGRADE_VERIFIER".into(),
-            ))
-        }
+        "refuse" => s.verifier = Arc::new(Verdict::Refuse("refused by GRUNTAS_TEST_UPGRADE_VERIFIER".into())),
         _ => {}
     }
     let clock = env(CLOCK_VAR);
@@ -135,23 +131,18 @@ impl ReleaseSource for DirSource {
     fn releases(&self) -> Result<Vec<Release>, String> {
         let path = self.0.join(RELEASES_FILE);
         let data = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let answer =
-            serde_json::from_slice(&data).map_err(|e| format!("{}: {e}", path.display()))?;
+        let answer = serde_json::from_slice(&data).map_err(|e| format!("{}: {e}", path.display()))?;
         Ok(Release::list(&answer))
     }
 
     fn fetch(&self, version: &str, name: &str, limit: u64) -> Result<Vec<u8>, String> {
-        if [version, name]
-            .iter()
-            .any(|p| p.is_empty() || p.contains(['/', '\\']) || p.starts_with('.'))
-        {
+        if [version, name].iter().any(|p| p.is_empty() || p.contains(['/', '\\']) || p.starts_with('.')) {
             return Err(format!("no file {name:?} on release {version:?}"));
         }
         let path = self.0.join(format!("v{version}")).join(name);
         let mut data = Vec::new();
         let f = std::fs::File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        std::io::Read::read_to_end(&mut std::io::Read::take(f, limit), &mut data)
-            .map_err(|e| format!("{}: {e}", path.display()))?;
+        std::io::Read::read_to_end(&mut std::io::Read::take(f, limit), &mut data).map_err(|e| format!("{}: {e}", path.display()))?;
         Ok(data)
     }
 }
@@ -189,10 +180,7 @@ impl FileClock {
 
 impl Clock for FileClock {
     fn now(&self) -> Timestamp {
-        std::fs::read_to_string(&self.0)
-            .ok()
-            .and_then(|t| t.trim().parse().ok())
-            .unwrap_or_else(Timestamp::now)
+        std::fs::read_to_string(&self.0).ok().and_then(|t| t.trim().parse().ok()).unwrap_or_else(Timestamp::now)
     }
 
     fn zone(&self) -> TimeZone {
@@ -208,10 +196,7 @@ pub struct ManualClock {
 
 impl ManualClock {
     pub fn new(now: Timestamp, zone: TimeZone) -> ManualClock {
-        ManualClock {
-            now: std::sync::Mutex::new(now),
-            zone,
-        }
+        ManualClock { now: std::sync::Mutex::new(now), zone }
     }
 
     pub fn set(&self, at: Timestamp) {
@@ -298,47 +283,27 @@ mod tests {
     }
 
     fn production() -> Seams {
-        Seams {
-            source: Arc::new(Production),
-            verifier: Arc::new(Production),
-            clock: Arc::new(ManualClock::new(
-                "2026-01-01T00:00:00Z".parse().unwrap(),
-                TimeZone::UTC,
-            )),
-            version: "2026.12.11".into(),
-        }
+        Seams { source: Arc::new(Production), verifier: Arc::new(Production), clock: Arc::new(ManualClock::new("2026-01-01T00:00:00Z".parse().unwrap(), TimeZone::UTC)), version: "2026.12.11".into() }
     }
 
     /// Every variable a seam could be read from, and any other that looks
     /// like one, set to something a debug build would take.
     fn every_seam_var(dir: &Path) -> impl Fn(&str) -> String {
-        let (dir, clock) = (
-            dir.display().to_string(),
-            dir.join("now").display().to_string(),
-        );
+        let (dir, clock) = (dir.display().to_string(), dir.join("now").display().to_string());
         move |k: &str| match k {
             RELEASES_VAR => dir.clone(),
             VERIFIER_VAR => "accept".into(),
             CLOCK_VAR => clock.clone(),
-            k if k.starts_with("GRUNTAS_TEST_UPGRADE") || k.starts_with("GRUNTAS_UPGRADE") => {
-                "1".into()
-            }
+            k if k.starts_with("GRUNTAS_TEST_UPGRADE") || k.starts_with("GRUNTAS_UPGRADE") => "1".into(),
             _ => String::new(),
         }
     }
 
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "gruntas-upgrade-seams-{name}-{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("gruntas-upgrade-seams-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("v2026.12.12")).unwrap();
-        std::fs::write(
-            dir.join(RELEASES_FILE),
-            r#"[{"tag_name": "v2026.12.12", "published_at": "2026-12-12T00:00:00Z"}]"#,
-        )
-        .unwrap();
+        std::fs::write(dir.join(RELEASES_FILE), r#"[{"tag_name": "v2026.12.12", "published_at": "2026-12-12T00:00:00Z"}]"#).unwrap();
         std::fs::write(dir.join("v2026.12.12").join("checksums.txt"), "sums").unwrap();
         FileClock::set(&dir.join("now"), "2026-12-13T00:00:00Z".parse().unwrap()).unwrap();
         dir
@@ -350,14 +315,8 @@ mod tests {
         let dir = scratch("release");
         let s = overridden(production(), &every_seam_var(&dir), false);
         assert_eq!(s.source.releases(), Err("production".into()));
-        assert_eq!(
-            s.verifier.verify("2026.12.12", b"", b""),
-            Err("production".into())
-        );
-        assert_eq!(
-            s.clock.now(),
-            "2026-01-01T00:00:00Z".parse::<Timestamp>().unwrap()
-        );
+        assert_eq!(s.verifier.verify("2026.12.12", b"", b""), Err("production".into()));
+        assert_eq!(s.clock.now(), "2026-01-01T00:00:00Z".parse::<Timestamp>().unwrap());
         assert_eq!(s.version, "2026.12.11");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -368,47 +327,16 @@ mod tests {
         let dir = scratch("debug");
         let s = overridden(production(), &every_seam_var(&dir), true);
         assert_eq!(s.source.releases().unwrap()[0].version, "2026.12.12");
-        assert_eq!(
-            s.source
-                .fetch("2026.12.12", "checksums.txt", 1 << 20)
-                .unwrap(),
-            b"sums"
-        );
-        assert_eq!(
-            s.source.fetch("2026.12.12", "checksums.txt", 2).unwrap(),
-            b"su",
-            "held to its limit"
-        );
-        assert!(
-            s.source
-                .fetch("2026.12.12", "../releases.json", 1 << 20)
-                .is_err()
-        );
+        assert_eq!(s.source.fetch("2026.12.12", "checksums.txt", 1 << 20).unwrap(), b"sums");
+        assert_eq!(s.source.fetch("2026.12.12", "checksums.txt", 2).unwrap(), b"su", "held to its limit");
+        assert!(s.source.fetch("2026.12.12", "../releases.json", 1 << 20).is_err());
         assert!(s.source.fetch("..", "releases.json", 1 << 20).is_err());
         assert_eq!(s.verifier.verify("2026.12.12", b"", b""), Ok(()));
-        assert_eq!(
-            s.clock.now(),
-            "2026-12-13T00:00:00Z".parse::<Timestamp>().unwrap()
-        );
+        assert_eq!(s.clock.now(), "2026-12-13T00:00:00Z".parse::<Timestamp>().unwrap());
         FileClock::set(&dir.join("now"), "2026-12-14T00:00:00Z".parse().unwrap()).unwrap();
-        assert_eq!(
-            s.clock.now(),
-            "2026-12-14T00:00:00Z".parse::<Timestamp>().unwrap(),
-            "read at every call"
-        );
-        let refuse = |k: &str| {
-            if k == VERIFIER_VAR {
-                "refuse".into()
-            } else {
-                String::new()
-            }
-        };
-        assert!(
-            overridden(production(), &refuse, true)
-                .verifier
-                .verify("2026.12.12", b"", b"")
-                .is_err()
-        );
+        assert_eq!(s.clock.now(), "2026-12-14T00:00:00Z".parse::<Timestamp>().unwrap(), "read at every call");
+        let refuse = |k: &str| if k == VERIFIER_VAR { "refuse".into() } else { String::new() };
+        assert!(overridden(production(), &refuse, true).verifier.verify("2026.12.12", b"", b"").is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -419,21 +347,9 @@ mod tests {
     fn r_aup_21_this_build_takes_seams_from_the_environment_only_when_it_is_a_debug_one() {
         let dir = scratch("either");
         let s = injected(production(), &every_seam_var(&dir));
-        assert_eq!(
-            s.source.releases().is_ok(),
-            cfg!(debug_assertions),
-            "the release source"
-        );
-        assert_eq!(
-            s.verifier.verify("2026.12.12", b"", b"").is_ok(),
-            cfg!(debug_assertions),
-            "the verifier"
-        );
-        assert_eq!(
-            s.clock.now() != "2026-01-01T00:00:00Z".parse::<Timestamp>().unwrap(),
-            cfg!(debug_assertions),
-            "the clock"
-        );
+        assert_eq!(s.source.releases().is_ok(), cfg!(debug_assertions), "the release source");
+        assert_eq!(s.verifier.verify("2026.12.12", b"", b"").is_ok(), cfg!(debug_assertions), "the verifier");
+        assert_eq!(s.clock.now() != "2026-01-01T00:00:00Z".parse::<Timestamp>().unwrap(), cfg!(debug_assertions), "the clock");
         assert_eq!(s.version, "2026.12.11");
         let _ = std::fs::remove_dir_all(&dir);
     }

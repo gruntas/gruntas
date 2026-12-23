@@ -28,14 +28,7 @@ pub fn command(dir: &Path) -> std::io::Result<Command> {
     for event in HOOK_EVENTS {
         c.arg("-c").arg(format!("hook.{event}.enabled=false"));
     }
-    c.args([
-        "-c",
-        "core.fsmonitor=false",
-        "-c",
-        "commit.gpgSign=false",
-        "-c",
-        "tag.gpgSign=false",
-    ]);
+    c.args(["-c", "core.fsmonitor=false", "-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false"]);
     c.current_dir(dir).stdin(Stdio::null());
     Ok(c)
 }
@@ -96,9 +89,7 @@ pub fn foreign(gitdir: &Path, common: &Path) -> std::io::Result<Command> {
     let mut c = command(common)?;
     seal(&mut c);
     c.args(["-c", "core.bare=true"]);
-    c.env("GIT_DIR", gitdir)
-        .env("GIT_COMMON_DIR", common)
-        .env("GIT_WORK_TREE", nowhere);
+    c.env("GIT_DIR", gitdir).env("GIT_COMMON_DIR", common).env("GIT_WORK_TREE", nowhere);
     Ok(c)
 }
 
@@ -119,38 +110,13 @@ fn seal(c: &mut Command) {
         }
     }
     let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
-    c.env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", null)
-        .env("GIT_ATTR_NOSYSTEM", "1")
-        .env("GIT_NO_REPLACE_OBJECTS", "1");
-    c.env("GIT_NO_LAZY_FETCH", "1")
-        .env("GIT_ALLOW_PROTOCOL", "")
-        .env("GIT_TERMINAL_PROMPT", "0");
-    c.env("GIT_PAGER", "cat")
-        .env("GIT_EDITOR", ":")
-        .env("GIT_SEQUENCE_EDITOR", ":");
+    c.env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", null).env("GIT_ATTR_NOSYSTEM", "1").env("GIT_NO_REPLACE_OBJECTS", "1");
+    c.env("GIT_NO_LAZY_FETCH", "1").env("GIT_ALLOW_PROTOCOL", "").env("GIT_TERMINAL_PROMPT", "0");
+    c.env("GIT_PAGER", "cat").env("GIT_EDITOR", ":").env("GIT_SEQUENCE_EDITOR", ":");
     // Nor the person's own ignore file, which git reads by default without
     // any config: a file it names would be missing from what is read.
-    c.arg("-c")
-        .arg(format!("core.attributesFile={null}"))
-        .arg("-c")
-        .arg(format!("core.excludesFile={null}"));
-    c.args([
-        "-c",
-        "diff.external=",
-        "-c",
-        "log.showSignature=false",
-        "-c",
-        "gc.auto=0",
-        "-c",
-        "maintenance.auto=false",
-        "-c",
-        "submodule.recurse=false",
-        "-c",
-        "core.splitIndex=false",
-        "-c",
-        "core.untrackedCache=false",
-    ]);
+    c.arg("-c").arg(format!("core.attributesFile={null}")).arg("-c").arg(format!("core.excludesFile={null}"));
+    c.args(["-c", "diff.external=", "-c", "log.showSignature=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "submodule.recurse=false", "-c", "core.splitIndex=false", "-c", "core.untrackedCache=false"]);
 }
 
 /// The working tree `top` of a repository another person's work could have
@@ -182,11 +148,7 @@ impl Sealed {
         let dir = home.join(SEALED);
         crate::home::make(&dir).map_err(std::io::Error::other)?;
         let view = made(&dir, "view")?;
-        let sealed = Sealed {
-            view,
-            gitdir: gitdir.map(Path::to_path_buf),
-            top: top.to_path_buf(),
-        };
+        let sealed = Sealed { view, gitdir: gitdir.map(Path::to_path_buf), top: top.to_path_buf() };
         sealed.fill(common)?;
         Ok(sealed)
     }
@@ -195,36 +157,24 @@ impl Sealed {
         let out = command(common)
             .map(|mut c| {
                 seal(&mut c);
-                c.args(["config", "--no-includes", "-z", "--file"])
-                    .arg(common.join("config"))
-                    .args(["--get-regexp", KEPT]);
+                c.args(["config", "--no-includes", "-z", "--file"]).arg(common.join("config")).args(["--get-regexp", KEPT]);
                 c
             })?
             .output()?;
         // 1 is no such key.
         if !matches!(out.status.code(), Some(0 | 1)) {
-            return Err(std::io::Error::other(format!(
-                "git config: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            )));
+            return Err(std::io::Error::other(format!("git config: {}", String::from_utf8_lossy(&out.stderr).trim())));
         }
         let mut config = String::from("[core]\n\tbare = false\n");
         let mut extensions = String::new();
         let mut version = "0";
         for entry in out.stdout.split(|b| *b == 0) {
             let entry = String::from_utf8_lossy(entry);
-            let Some((key, value)) = entry.split_once('\n') else {
-                continue;
-            };
+            let Some((key, value)) = entry.split_once('\n') else { continue };
             let key = key.to_ascii_lowercase();
             let value = value.trim().to_ascii_lowercase();
             match key.strip_prefix("extensions.") {
-                Some(name)
-                    if matches!(
-                        (name, value.as_str()),
-                        ("objectformat", "sha1" | "sha256") | ("refstorage", "files" | "reftable")
-                    ) =>
-                {
+                Some(name) if matches!((name, value.as_str()), ("objectformat", "sha1" | "sha256") | ("refstorage", "files" | "reftable")) => {
                     extensions.push_str(&format!("\t{name} = {value}\n"));
                     version = "1";
                 }
@@ -257,9 +207,7 @@ impl Sealed {
     pub fn command(&self) -> std::io::Result<Command> {
         let mut c = command(&self.top)?;
         seal(&mut c);
-        c.env("GIT_DIR", self.gitdir.as_deref().unwrap_or(&self.view))
-            .env("GIT_COMMON_DIR", &self.view)
-            .env("GIT_WORK_TREE", &self.top);
+        c.env("GIT_DIR", self.gitdir.as_deref().unwrap_or(&self.view)).env("GIT_COMMON_DIR", &self.view).env("GIT_WORK_TREE", &self.top);
         Ok(c)
     }
 
@@ -294,9 +242,7 @@ fn link(to: &Path, at: &Path) -> std::io::Result<()> {
 /// Off unix a teammate's task is never hosted, so nothing is sealed.
 #[cfg(not(unix))]
 fn link(_to: &Path, _at: &Path) -> std::io::Result<()> {
-    Err(std::io::Error::other(
-        "a sealed repository is made only on unix",
-    ))
+    Err(std::io::Error::other("a sealed repository is made only on unix"))
 }
 
 /// An empty directory of gruntas's that is no repository, for a program
@@ -327,12 +273,7 @@ fn no_hooks() -> std::io::Result<PathBuf> {
 /// `/dev/null` is a directory anyone may create on a Windows drive.
 fn pick(home: Option<&Path>, tmp: &Path, fresh: &mut Option<PathBuf>) -> std::io::Result<PathBuf> {
     let shared = shared(tmp);
-    if let Some(d) = home
-        .map(|h| h.join(crate::home::NO_HOOKS))
-        .into_iter()
-        .chain(shared)
-        .find(|d| empty(d))
-    {
+    if let Some(d) = home.map(|h| h.join(crate::home::NO_HOOKS)).into_iter().chain(shared).find(|d| empty(d)) {
         return Ok(d);
     }
     if let Some(d) = fresh.as_ref().filter(|d| empty(d)) {
@@ -372,24 +313,15 @@ fn made(tmp: &Path, prefix: &str) -> std::io::Result<PathBuf> {
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
     for attempt in 0..100u32 {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.subsec_nanos());
-        let d = tmp.join(format!(
-            "{prefix}-{}-{}",
-            std::process::id(),
-            nanos.wrapping_add(attempt.wrapping_mul(7919))
-        ));
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
+        let d = tmp.join(format!("{prefix}-{}-{}", std::process::id(), nanos.wrapping_add(attempt.wrapping_mul(7919))));
         match b.create(&d) {
             Ok(()) => return Ok(d),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
         }
     }
-    Err(std::io::Error::other(format!(
-        "could not make a directory in {}",
-        tmp.display()
-    )))
+    Err(std::io::Error::other(format!("could not make a directory in {}", tmp.display())))
 }
 
 /// The common git directory of the repository `dir` is in, by walking up
@@ -418,10 +350,7 @@ pub fn common_dir(dir: &Path) -> Option<PathBuf> {
                 Ok(c) => gitdir.join(c.trim()),
                 Err(_) => gitdir,
             };
-            return common
-                .canonicalize()
-                .ok()
-                .filter(|c| c.join("config").is_file());
+            return common.canonicalize().ok().filter(|c| c.join("config").is_file());
         }
         // A bare repository, or the inside of a git directory.
         if at.join("HEAD").is_file() && at.join("objects").is_dir() && at.join("refs").is_dir() {
@@ -452,12 +381,7 @@ mod tests {
     fn a_repositorys_hooks_never_run_from_gruntas_git() {
         use std::os::unix::fs::PermissionsExt;
         let d = scratch("hooks");
-        if !Command::new("git")
-            .args(["init", "-q"])
-            .current_dir(&d)
-            .status()
-            .is_ok_and(|s| s.success())
-        {
+        if !Command::new("git").args(["init", "-q"]).current_dir(&d).status().is_ok_and(|s| s.success()) {
             eprintln!("git is not installed: skipping");
             return;
         }
@@ -471,17 +395,7 @@ mod tests {
         // The person's own config could move the hooks or want a signature.
         let plain = Command::new("git")
             .args(id)
-            .args([
-                "-c",
-                "core.hooksPath=.git/hooks",
-                "-c",
-                "commit.gpgSign=false",
-                "commit",
-                "-q",
-                "--allow-empty",
-                "-m",
-                "plain",
-            ])
+            .args(["-c", "core.hooksPath=.git/hooks", "-c", "commit.gpgSign=false", "commit", "-q", "--allow-empty", "-m", "plain"])
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .current_dir(&d)
@@ -492,23 +406,11 @@ mod tests {
 
         let run = |args: &[&str]| command(&d).unwrap().args(id).args(args).output().unwrap();
         let out = run(&["commit", "-q", "--allow-empty", "-m", "x"]);
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         let out = run(&["checkout", "-q", "-b", "other"]);
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         assert!(!marker.exists(), "a hook ran");
-        let head = query(&d)
-            .unwrap()
-            .args(["rev-parse", "--abbrev-ref", "HEAD"])
-            .output()
-            .unwrap();
+        let head = query(&d).unwrap().args(["rev-parse", "--abbrev-ref", "HEAD"]).output().unwrap();
         assert_eq!(String::from_utf8_lossy(&head.stdout).trim(), "other");
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -526,35 +428,17 @@ mod tests {
         let mut fresh = None;
         let own = pick(Some(&home), &tmp, &mut fresh).unwrap();
         assert_eq!(own, home.join("no-hooks"));
-        assert_eq!(
-            std::fs::metadata(&own).unwrap().permissions().mode() & 0o777,
-            0o700
-        );
+        assert_eq!(std::fs::metadata(&own).unwrap().permissions().mode() & 0o777, 0o700);
 
         std::fs::write(own.join("post-checkout"), "#!/bin/sh\n").unwrap();
         let shared = pick(Some(&home), &tmp, &mut fresh).unwrap();
         assert_eq!(Some(&shared), super::shared(&tmp).as_ref());
-        assert_eq!(
-            std::fs::metadata(&shared).unwrap().permissions().mode() & 0o777,
-            0o700
-        );
-        assert_eq!(
-            pick(None, &tmp, &mut fresh).unwrap(),
-            shared,
-            "the same one, while empty"
-        );
+        assert_eq!(std::fs::metadata(&shared).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(pick(None, &tmp, &mut fresh).unwrap(), shared, "the same one, while empty");
         std::fs::write(shared.join("pre-commit"), "#!/bin/sh\n").unwrap();
         let first = pick(None, &tmp, &mut fresh).unwrap();
-        assert!(
-            first != shared && first.starts_with(&tmp),
-            "{}",
-            first.display()
-        );
-        assert_eq!(
-            pick(None, &tmp, &mut fresh).unwrap(),
-            first,
-            "the same one, while empty"
-        );
+        assert!(first != shared && first.starts_with(&tmp), "{}", first.display());
+        assert_eq!(pick(None, &tmp, &mut fresh).unwrap(), first, "the same one, while empty");
         std::fs::write(first.join("pre-commit"), "#!/bin/sh\n").unwrap();
         let second = pick(None, &tmp, &mut fresh).unwrap();
         assert!(second != first && second.starts_with(&tmp));
@@ -573,14 +457,8 @@ mod tests {
     /// `Command::new("git")` anywhere else, tests apart, fails here.
     #[test]
     fn no_git_is_run_but_through_this_module() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .ancestors()
-            .nth(2)
-            .unwrap();
-        let needles = [
-            concat!("Command::new(", "\"git\")"),
-            concat!("Command::new(", "\"git.exe\")"),
-        ];
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap();
+        let needles = [concat!("Command::new(", "\"git\")"), concat!("Command::new(", "\"git.exe\")")];
         let mut found = Vec::new();
         let mut stack = vec![root.to_path_buf()];
         while let Some(dir) = stack.pop() {
@@ -590,14 +468,8 @@ mod tests {
                 if p.is_dir() {
                     // A crate's integration tests are tests; dot-directories
                     // (.git, an agent's worktrees) are not this checkout's.
-                    let tests = name == "tests"
-                        && std::fs::read_to_string(dir.join("Cargo.toml"))
-                            .is_ok_and(|t| t.contains("[package]"));
-                    if !tests
-                        && name != "target"
-                        && name != "node_modules"
-                        && !name.to_string_lossy().starts_with('.')
-                    {
+                    let tests = name == "tests" && std::fs::read_to_string(dir.join("Cargo.toml")).is_ok_and(|t| t.contains("[package]"));
+                    if !tests && name != "target" && name != "node_modules" && !name.to_string_lossy().starts_with('.') {
                         stack.push(p);
                     }
                 } else if p.extension().is_some_and(|x| x == "rs") {
@@ -609,10 +481,7 @@ mod tests {
                 }
             }
         }
-        assert!(
-            found.is_empty(),
-            "git run other than through gruntas_api::git: {found:?}"
-        );
+        assert!(found.is_empty(), "git run other than through gruntas_api::git: {found:?}");
     }
 
     /// A source file with its `#[cfg(test)] mod … { … }` blocks taken out.
@@ -629,17 +498,9 @@ mod tests {
         std::fs::write(real.join("worktrees/wt/commondir"), "../..\n").unwrap();
         std::fs::create_dir_all(d.join("main")).unwrap();
         std::os::unix::fs::symlink(&real, d.join("main/.git")).unwrap();
-        assert_eq!(
-            common_dir(&d.join("main")),
-            Some(real.clone()),
-            "a linked .git, where it leads"
-        );
+        assert_eq!(common_dir(&d.join("main")), Some(real.clone()), "a linked .git, where it leads");
         std::fs::create_dir_all(d.join("wt")).unwrap();
-        std::fs::write(
-            d.join("wt/.git"),
-            format!("gitdir: {}\n", real.join("worktrees/wt").display()),
-        )
-        .unwrap();
+        std::fs::write(d.join("wt/.git"), format!("gitdir: {}\n", real.join("worktrees/wt").display())).unwrap();
         assert_eq!(common_dir(&d.join("wt")), Some(real.clone()));
         std::fs::remove_dir_all(&real).unwrap();
         assert_eq!(common_dir(&d.join("wt")), None, "its main checkout gone");
@@ -648,11 +509,7 @@ mod tests {
         std::fs::create_dir_all(bare.join("refs")).unwrap();
         std::fs::write(bare.join("HEAD"), "ref: refs/heads/main\n").unwrap();
         std::fs::create_dir_all(d.join("outer/.git")).unwrap();
-        assert_eq!(
-            common_dir(&bare),
-            Some(bare.clone()),
-            "a bare repository's own, not the one around it"
-        );
+        assert_eq!(common_dir(&bare), Some(bare.clone()), "a bare repository's own, not the one around it");
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -660,11 +517,7 @@ mod tests {
         let mut out = String::new();
         let mut lines = src.lines().peekable();
         while let Some(l) = lines.next() {
-            if l == "#[cfg(test)]"
-                && lines
-                    .peek()
-                    .is_some_and(|n| n.split_whitespace().any(|w| w == "mod") && n.ends_with('{'))
-            {
+            if l == "#[cfg(test)]" && lines.peek().is_some_and(|n| n.split_whitespace().any(|w| w == "mod") && n.ends_with('{')) {
                 lines.by_ref().find(|n| *n == "}");
                 continue;
             }

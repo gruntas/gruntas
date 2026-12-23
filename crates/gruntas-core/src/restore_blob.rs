@@ -64,10 +64,10 @@
 //! the registry and the removed machine both. Lock mode turns restore off
 //! for browsers paired after it.
 
-use crate::Zeroizing;
 use crate::device_chain::{Chain, Head, Kind, SignedEntry};
 use crate::e2e::{self, DeviceKey, SigningKey};
 use crate::user_key::{UserKey, UserKeys};
+use crate::Zeroizing;
 use chacha20poly1305::aead::{Aead as _, KeyInit as _, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use serde::{Deserialize, Serialize};
@@ -120,9 +120,7 @@ impl BlobKey {
             return Err("a restore blob's key comes from a 32-byte approval seed".into());
         }
         let mut k = Zeroizing::new([0u8; 32]);
-        hkdf::Hkdf::<Sha256>::new(None, seed)
-            .expand(LABEL, &mut k[..])
-            .expect("32 bytes is a valid HKDF length");
+        hkdf::Hkdf::<Sha256>::new(None, seed).expand(LABEL, &mut k[..]).expect("32 bytes is a valid HKDF length");
         Ok(BlobKey(k))
     }
 
@@ -132,9 +130,7 @@ impl BlobKey {
 }
 
 fn hash32(hex: &str) -> Option<[u8; 32]> {
-    e2e::unhex(hex)
-        .filter(|b| e2e::hex(b) == hex)
-        .and_then(|b| b.try_into().ok())
+    e2e::unhex(hex).filter(|b| e2e::hex(b) == hex).and_then(|b| b.try_into().ok())
 }
 
 impl Contents {
@@ -153,27 +149,14 @@ impl Contents {
             seq: self.head.seq,
             head: e2e::hex(&self.head.hash),
         });
-        let bytes =
-            Zeroizing::new(serde_json::to_vec(&plain.0).expect("a restore blob serializes"));
+        let bytes = Zeroizing::new(serde_json::to_vec(&plain.0).expect("a restore blob serializes"));
         drop(plain);
         let nonce: [u8; NONCE] = e2e::random();
         let aad = [LABEL, &[V1]].concat();
-        let sealed = key
-            .cipher()
-            .encrypt(
-                &XNonce::from(nonce),
-                Payload {
-                    msg: &bytes,
-                    aad: &aad,
-                },
-            )
-            .map_err(|_| "the restore blob did not seal")?;
+        let sealed = key.cipher().encrypt(&XNonce::from(nonce), Payload { msg: &bytes, aad: &aad }).map_err(|_| "the restore blob did not seal")?;
         let out = [&[V1][..], &nonce, &sealed].concat();
         if out.len() > MAX_SEALED {
-            return Err(format!(
-                "the restore blob is {} bytes, over the {MAX_SEALED} the registry keeps",
-                out.len()
-            ));
+            return Err(format!("the restore blob is {} bytes, over the {MAX_SEALED} the registry keeps", out.len()));
         }
         Ok(out)
     }
@@ -181,55 +164,24 @@ impl Contents {
     /// `sealed` opened under `key`, or why not. Every
     /// refusal reads alike to the person: this passkey restores nothing here.
     pub fn open(key: &BlobKey, sealed: &[u8]) -> Result<Contents, String> {
-        let refused = || {
-            "the restore blob does not open with this passkey: it is another's, or it was changed"
-                .to_string()
-        };
+        let refused = || "the restore blob does not open with this passkey: it is another's, or it was changed".to_string();
         if sealed.len() < 1 + NONCE + TAG || sealed.len() > MAX_SEALED || sealed[0] != V1 {
             return Err(refused());
         }
         let nonce: [u8; NONCE] = sealed[1..1 + NONCE].try_into().expect("24 bytes");
         let aad = [LABEL, &[V1]].concat();
-        let bytes = Zeroizing::new(
-            key.cipher()
-                .decrypt(
-                    &XNonce::from(nonce),
-                    Payload {
-                        msg: &sealed[1 + NONCE..],
-                        aad: &aad,
-                    },
-                )
-                .map_err(|_| refused())?,
-        );
+        let bytes = Zeroizing::new(key.cipher().decrypt(&XNonce::from(nonce), Payload { msg: &sealed[1 + NONCE..], aad: &aad }).map_err(|_| refused())?);
         let p: Plain = serde_json::from_slice(&bytes).map_err(|_| refused())?;
         let p = PlainWiped(p);
         let secret = |h: &str| Zeroizing::new(e2e::unhex(h).unwrap_or_default());
         let device = DeviceKey::from_secret(&secret(&p.0.device)).map_err(|_| refused())?;
         let signing = SigningKey::from_secret(&secret(&p.0.signing)).map_err(|_| refused())?;
-        let raw: [u8; 32] = secret(&p.0.user_key)
-            .as_slice()
-            .try_into()
-            .map_err(|_| refused())?;
+        let raw: [u8; 32] = secret(&p.0.user_key).as_slice().try_into().map_err(|_| refused())?;
         let newest = UserKey::from_bytes(p.0.generation, raw).map_err(|_| refused())?;
-        let previous =
-            p.0.previous
-                .iter()
-                .map(|w| e2e::unhex(w).ok_or_else(refused))
-                .collect::<Result<Vec<_>, _>>()?;
+        let previous = p.0.previous.iter().map(|w| e2e::unhex(w).ok_or_else(refused)).collect::<Result<Vec<_>, _>>()?;
         let keys = UserKeys::new(newest, previous).map_err(|_| refused())?;
-        let (root, hash) = (
-            hash32(&p.0.root).ok_or_else(refused)?,
-            hash32(&p.0.head).ok_or_else(refused)?,
-        );
-        Ok(Contents {
-            person: p.0.person.clone(),
-            account: p.0.account.clone(),
-            device,
-            signing,
-            keys,
-            root,
-            head: Head { seq: p.0.seq, hash },
-        })
+        let (root, hash) = (hash32(&p.0.root).ok_or_else(refused)?, hash32(&p.0.head).ok_or_else(refused)?);
+        Ok(Contents { person: p.0.person.clone(), account: p.0.account.clone(), device, signing, keys, root, head: Head { seq: p.0.seq, hash } })
     }
 
     /// The registry's list, held to this blob: verified from entry 0, from
@@ -241,15 +193,11 @@ impl Contents {
         if entries.first().map(SignedEntry::hash) != Some(self.root) {
             return Err("device_list_reset: the device list was started over, and this passkey's browser is not on it".into());
         }
-        let chain = Chain::verify(entries, Some(self.head))
-            .map_err(|e| format!("device_list_refused: {}", e.0))?;
+        let chain = Chain::verify(entries, Some(self.head)).map_err(|e| format!("device_list_refused: {}", e.0))?;
         let me = self.device.id();
         match chain.devices().iter().find(|d| d.id() == me) {
             Some(d) if d.kind == Kind::Browser && d.signing == self.signing.public() => Ok(chain),
-            _ => Err(
-                "device_removed: the browser this passkey restores is no longer on the device list"
-                    .into(),
-            ),
+            _ => Err("device_removed: the browser this passkey restores is no longer on the device list".into()),
         }
     }
 }

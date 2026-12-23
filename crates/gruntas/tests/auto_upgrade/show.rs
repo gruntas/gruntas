@@ -12,10 +12,8 @@
 
 use super::fixture::{self, Releases};
 use gruntas_api::autoupgrade::seams::{DirSource, Seams, SystemClock, Verdict};
-use gruntas_api::autoupgrade::state::{
-    self, Binaries, BinaryState, Failure, Halt, HaltKind, Installer, Kept, Receipt,
-};
-use gruntas_client::host_command::{MACHINE_SESSION, UpgradeEvent};
+use gruntas_api::autoupgrade::state::{self, Binaries, BinaryState, Failure, Halt, HaltKind, Installer, Kept, Receipt};
+use gruntas_client::host_command::{UpgradeEvent, MACHINE_SESSION};
 use gruntas_harness::daemon::upgrade::{Options, RunMode};
 use gruntas_harness::sync::god::changes;
 use gruntas_harness::sync::upgrades::Source;
@@ -44,33 +42,14 @@ impl Machine {
         for d in [&root, &run] {
             let _ = std::fs::remove_dir_all(d);
         }
-        let m = Machine {
-            bin: root.join("bin"),
-            home: root.join("gruntas-home"),
-            releases: Releases::new(&root.join("releases")),
-            root,
-            run,
-        };
-        for d in [
-            &m.bin,
-            &m.home,
-            &m.root.join("user"),
-            &m.root.join("tools"),
-            &m.run,
-        ] {
+        let m = Machine { bin: root.join("bin"), home: root.join("gruntas-home"), releases: Releases::new(&root.join("releases")), root, run };
+        for d in [&m.bin, &m.home, &m.root.join("user"), &m.root.join("tools"), &m.run] {
             std::fs::create_dir_all(d).unwrap();
         }
         let exe = m.bin.join("gruntas");
         std::fs::write(&exe, fixture::stamped(version)).unwrap();
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
-        m.record(|s| {
-            s.receipt = Some(Receipt {
-                by: Installer::Installer,
-                version: version.into(),
-                at: "2099-01-01T00:00:00Z".into(),
-                ..Receipt::default()
-            })
-        });
+        m.record(|s| s.receipt = Some(Receipt { by: Installer::Installer, version: version.into(), at: "2099-01-01T00:00:00Z".into(), ..Receipt::default() }));
         m
     }
 
@@ -98,11 +77,7 @@ impl Machine {
             .stdin(Stdio::null())
             .output()
             .unwrap();
-        assert!(
-            !out.stdout.is_empty(),
-            "server status said nothing: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        assert!(!out.stdout.is_empty(), "server status said nothing: {}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8_lossy(&out.stdout).into_owned()
     }
 
@@ -121,25 +96,11 @@ impl Drop for Machine {
 }
 
 fn staged(version: &str) -> Binaries {
-    Binaries {
-        version: version.into(),
-        files: vec![Kept {
-            name: "gruntas".into(),
-            path: format!(".gruntas.staged-{version}"),
-            sha256: "ab".repeat(32),
-            ..Kept::default()
-        }],
-        ..Binaries::default()
-    }
+    Binaries { version: version.into(), files: vec![Kept { name: "gruntas".into(), path: format!(".gruntas.staged-{version}"), sha256: "ab".repeat(32), ..Kept::default() }], ..Binaries::default() }
 }
 
 fn halt(kind: HaltKind, reason: &str) -> Option<Halt> {
-    Some(Halt {
-        kind,
-        reason: reason.into(),
-        at: "2099-01-02T00:00:00Z".into(),
-        ..Halt::default()
-    })
+    Some(Halt { kind, reason: reason.into(), at: "2099-01-02T00:00:00Z".into(), ..Halt::default() })
 }
 
 #[test]
@@ -147,79 +108,31 @@ fn r_aup_17_machines_and_server_status_show_each_machines_auto_upgrade() {
     let m = Machine::new("status", "2099.1.1");
     m.releases.clock("2099-01-02T14:00:00Z");
     let v = m.json();
-    assert_eq!(
-        v["autoUpgrade"],
-        serde_json::json!({ "state": "on" }),
-        "on, nothing staged: {v}"
-    );
-    assert!(
-        m.status("human")
-            .lines()
-            .any(|l| l.trim_start().starts_with("Upgrades") && l.ends_with(" on")),
-        "{}",
-        m.status("human")
-    );
+    assert_eq!(v["autoUpgrade"], serde_json::json!({ "state": "on" }), "on, nothing staged: {v}");
+    assert!(m.status("human").lines().any(|l| l.trim_start().starts_with("Upgrades") && l.ends_with(" on")), "{}", m.status("human"));
 
     m.record(|s| s.staged = Some(staged("2099.1.2")));
     let v = m.json();
     // No service here and no daemon: the next one gruntas starts runs on
     // demand, and its idle exit is the restart, at any hour.
     let due: jiff::Timestamp = "2099-01-02T14:00:00Z".parse().unwrap();
-    assert_eq!(
-        v["autoUpgrade"],
-        serde_json::json!({ "state": "on", "staged": "2099.1.2", "restartDueMs": due.as_millisecond() }),
-        "{v}"
-    );
-    assert!(
-        m.status("human")
-            .lines()
-            .any(|l| l.ends_with(" 2099.1.2 staged, restarts when idle")),
-        "{}",
-        m.status("human")
-    );
+    assert_eq!(v["autoUpgrade"], serde_json::json!({ "state": "on", "staged": "2099.1.2", "restartDueMs": due.as_millisecond() }), "{v}");
+    assert!(m.status("human").lines().any(|l| l.ends_with(" 2099.1.2 staged, restarts when idle")), "{}", m.status("human"));
 
     m.record(|s| s.halt = halt(HaltKind::Paused, "2099.1.3 failed to start twice"));
-    assert!(
-        m.status("human")
-            .lines()
-            .any(|l| l
-                .ends_with(" paused: 2099.1.3 failed to start twice. Resume with gruntas upgrade")),
-        "{}",
-        m.status("human")
-    );
+    assert!(m.status("human").lines().any(|l| l.ends_with(" paused: 2099.1.3 failed to start twice. Resume with gruntas upgrade")), "{}", m.status("human"));
     m.record(|s| s.halt = halt(HaltKind::Blocked, "can't verify 2099.1.4"));
     let v = m.json();
-    assert_eq!(
-        (
-            v["autoUpgrade"]["state"].as_str(),
-            v["autoUpgrade"]["reason"].as_str()
-        ),
-        (Some("blocked"), Some("can't verify 2099.1.4")),
-        "{v}"
-    );
-    assert!(
-        m.status("human")
-            .lines()
-            .any(|l| l.ends_with(" blocked: can't verify 2099.1.4. Reinstall gruntas")),
-        "{}",
-        m.status("human")
-    );
+    assert_eq!((v["autoUpgrade"]["state"].as_str(), v["autoUpgrade"]["reason"].as_str()), (Some("blocked"), Some("can't verify 2099.1.4")), "{v}");
+    assert!(m.status("human").lines().any(|l| l.ends_with(" blocked: can't verify 2099.1.4. Reinstall gruntas")), "{}", m.status("human"));
 
     std::fs::write(m.home.join("config.json"), r#"{"autoUpgrade": "off"}"#).unwrap();
-    assert_eq!(
-        m.json()["autoUpgrade"],
-        serde_json::json!({ "state": "off" })
-    );
+    assert_eq!(m.json()["autoUpgrade"], serde_json::json!({ "state": "off" }));
     std::fs::remove_file(m.home.join("config.json")).unwrap();
     std::fs::remove_file(state::BinaryState::path(&m.bin)).unwrap();
     let v = m.json();
     assert_eq!(v["autoUpgrade"]["state"], "unsupported", "no receipt: {v}");
-    assert!(
-        v["autoUpgrade"]["reason"]
-            .as_str()
-            .is_some_and(|r| r.contains("no install receipt")),
-        "{v}"
-    );
+    assert!(v["autoUpgrade"]["reason"].as_str().is_some_and(|r| r.contains("no install receipt")), "{v}");
 }
 
 /// The machine's events, as the board's publisher derives them from the
@@ -231,21 +144,8 @@ fn r_aup_18_staging_restart_rollback_pause_and_block_appear_in_changes() {
     let socket_dir = m.root.join("run");
     std::fs::create_dir_all(&socket_dir).unwrap();
     let source = |version: &str| {
-        let seams = Seams {
-            source: Arc::new(DirSource(m.releases.dir.clone())),
-            verifier: Arc::new(Verdict::Accept),
-            clock: Arc::new(SystemClock),
-            version: version.into(),
-        };
-        Source {
-            opts: Options {
-                exe: m.bin.join("gruntas"),
-                home: m.home.clone(),
-                seams,
-                supported: Ok(()),
-            },
-            mode: RunMode::Service,
-        }
+        let seams = Seams { source: Arc::new(DirSource(m.releases.dir.clone())), verifier: Arc::new(Verdict::Accept), clock: Arc::new(SystemClock), version: version.into() };
+        Source { opts: Options { exe: m.bin.join("gruntas"), home: m.home.clone(), seams, supported: Ok(()) }, mode: RunMode::Service }
     };
     let mut watch = changes::Watch::default();
     let mut at = "2099-01-02T10:00:00Z".parse::<jiff::Timestamp>().unwrap();
@@ -273,48 +173,16 @@ fn r_aup_18_staging_restart_rollback_pause_and_block_appear_in_changes() {
         s.halt = halt(HaltKind::Paused, "2099.1.4 failed its first start (it exited at once), the second new version in a row to fail");
     });
     look(&mut watch, "2099.1.2");
-    m.record(|s| {
-        s.halt = halt(
-            HaltKind::Blocked,
-            "checksums.txt on release v2099.1.5 is not signed by gruntas's release workflow",
-        )
-    });
+    m.record(|s| s.halt = halt(HaltKind::Blocked, "checksums.txt on release v2099.1.5 is not signed by gruntas's release workflow"));
     look(&mut watch, "2099.1.2");
 
     let all = changes::since_in(&socket_dir, "2099-01-02T00:00:00Z").changes;
-    assert!(
-        all.iter().all(|c| c.session == MACHINE_SESSION
-            && c.summary
-                .as_deref()
-                .is_some_and(|s| s.starts_with("auto-upgrade"))),
-        "{all:#?}"
-    );
-    let events: Vec<(UpgradeEvent, &str)> = all
-        .iter()
-        .filter_map(|c| c.upgrade.as_ref())
-        .map(|u| (u.event, u.version.as_str()))
-        .collect();
+    assert!(all.iter().all(|c| c.session == MACHINE_SESSION && c.summary.as_deref().is_some_and(|s| s.starts_with("auto-upgrade"))), "{all:#?}");
+    let events: Vec<(UpgradeEvent, &str)> = all.iter().filter_map(|c| c.upgrade.as_ref()).map(|u| (u.event, u.version.as_str())).collect();
     assert_eq!(
         events,
-        [
-            (UpgradeEvent::Staged, "2099.1.2"),
-            (UpgradeEvent::Restarted, "2099.1.2"),
-            (UpgradeEvent::RolledBack, "2099.1.3"),
-            (UpgradeEvent::RolledBack, "2099.1.4"),
-            (UpgradeEvent::Paused, "2099.1.4"),
-            (UpgradeEvent::Blocked, "2099.1.5")
-        ]
+        [(UpgradeEvent::Staged, "2099.1.2"), (UpgradeEvent::Restarted, "2099.1.2"), (UpgradeEvent::RolledBack, "2099.1.3"), (UpgradeEvent::RolledBack, "2099.1.4"), (UpgradeEvent::Paused, "2099.1.4"), (UpgradeEvent::Blocked, "2099.1.5")]
     );
-    let rolled = all
-        .iter()
-        .filter_map(|c| c.upgrade.as_ref())
-        .find(|u| u.version == "2099.1.4" && u.event == UpgradeEvent::RolledBack)
-        .unwrap();
-    assert!(
-        rolled
-            .reason
-            .as_deref()
-            .is_some_and(|r| r.contains("exited at once")),
-        "a rollback with its failure: {rolled:?}"
-    );
+    let rolled = all.iter().filter_map(|c| c.upgrade.as_ref()).find(|u| u.version == "2099.1.4" && u.event == UpgradeEvent::RolledBack).unwrap();
+    assert!(rolled.reason.as_deref().is_some_and(|r| r.contains("exited at once")), "a rollback with its failure: {rolled:?}");
 }

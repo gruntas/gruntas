@@ -44,13 +44,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 pub const DEFAULT_SEED: &[&str] = &["target", "node_modules"];
 
 /// The lockfiles `node_modules` is judged by: npm's, pnpm's, Yarn's, Bun's.
-pub const LOCKFILES: &[&str] = &[
-    "package-lock.json",
-    "pnpm-lock.yaml",
-    "yarn.lock",
-    "bun.lock",
-    "bun.lockb",
-];
+pub const LOCKFILES: &[&str] = &["package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb"];
 
 /// The lock file a running cargo holds in the profile directory it builds
 /// in.
@@ -73,11 +67,7 @@ const LOG_MAX: u64 = 256 * 1024;
 /// Whether `name` can be a `worktrees.seed` entry: one directory at the
 /// repository's top, never `.git`.
 pub fn top_level_name(name: &str) -> bool {
-    !name.is_empty()
-        && name != "."
-        && name != ".."
-        && !name.eq_ignore_ascii_case(".git")
-        && !name.contains(['/', '\\', '\0'])
+    !name.is_empty() && name != "." && name != ".." && !name.eq_ignore_ascii_case(".git") && !name.contains(['/', '\\', '\0'])
 }
 
 /// The seed step (see the module docs). It says nothing to the agent:
@@ -88,31 +78,18 @@ pub(super) fn seed(p: &Prepare<'_>) -> Option<String> {
     if p.seeded {
         return None;
     }
-    let names: Vec<String> = p
-        .config
-        .seed()
-        .into_iter()
-        .filter(|n| top_level_name(n) && real_dir(&wt.main.join(n)))
-        .collect();
+    let names: Vec<String> = p.config.seed().into_iter().filter(|n| top_level_name(n) && real_dir(&wt.main.join(n))).collect();
     if names.is_empty() {
         return None;
     }
     if !cow(dir, &wt.common) {
-        log(
-            dir,
-            &wt.hex,
-            "nothing seeded: this file system cannot clone the repository's files into the worktrees directory",
-        );
+        log(dir, &wt.hex, "nothing seeded: this file system cannot clone the repository's files into the worktrees directory");
         return None;
     }
     let mut target = false;
     for name in &names {
         if !ignored(&wt.path, name) {
-            log(
-                dir,
-                &wt.hex,
-                &format!("{name} not seeded: git does not ignore it here, so it would be a change"),
-            );
+            log(dir, &wt.hex, &format!("{name} not seeded: git does not ignore it here, so it would be a change"));
             continue;
         }
         match seed_dir(&wt.main, &wt.path, name) {
@@ -121,21 +98,11 @@ pub(super) fn seed(p: &Prepare<'_>) -> Option<String> {
                 target |= name == "target";
             }
             Seeded::Skipped(why) => log(dir, &wt.hex, &format!("{name} not seeded: {why}")),
-            Seeded::Failed(why) => log(
-                dir,
-                &wt.hex,
-                &format!("{name} not seeded, the copy failed and was removed: {why}"),
-            ),
+            Seeded::Failed(why) => log(dir, &wt.hex, &format!("{name} not seeded, the copy failed and was removed: {why}")),
         }
     }
     if target && let Err(e) = match_mtimes(wt) {
-        log(
-            dir,
-            &wt.hex,
-            &format!(
-                "the worktree's mtimes were not matched to the main checkout's, so cargo may rebuild: {e}"
-            ),
-        );
+        log(dir, &wt.hex, &format!("the worktree's mtimes were not matched to the main checkout's, so cargo may rebuild: {e}"));
     }
     None
 }
@@ -175,10 +142,7 @@ pub fn seed_dir(main: &Path, into: &Path, name: &str) -> Seeded {
         Vec::new()
     };
     if name == "node_modules" && !lockfiles_match(main, into) {
-        return Seeded::Skipped(format!(
-            "the worktree's lockfile ({}) is not the main checkout's",
-            LOCKFILES.join(", ")
-        ));
+        return Seeded::Skipped(format!("the worktree's lockfile ({}) is not the main checkout's", LOCKFILES.join(", ")));
     }
     match clone_tree(&from, &to) {
         Ok(()) => Seeded::Copied,
@@ -191,14 +155,10 @@ pub fn seed_dir(main: &Path, into: &Path, name: &str) -> Seeded {
 /// on macOS. Fails rather than copy where it cannot clone (macOS: see
 /// `cow`). On failure whatever it made of `to` is removed.
 pub fn clone_tree(from: &Path, to: &Path) -> Result<(), String> {
-    let out =
-        clone_command(from, to, true).and_then(|mut c| c.output().map_err(|e| format!("cp: {e}")));
+    let out = clone_command(from, to, true).and_then(|mut c| c.output().map_err(|e| format!("cp: {e}")));
     let failed = match out {
         Ok(o) if o.status.success() => return Ok(()),
-        Ok(o) => format!(
-            "cp: {}",
-            super::last_lines(&String::from_utf8_lossy(&o.stderr))
-        ),
+        Ok(o) => format!("cp: {}", super::last_lines(&String::from_utf8_lossy(&o.stderr))),
         Err(e) => e,
     };
     match to.symlink_metadata() {
@@ -220,11 +180,7 @@ fn clone_command(from: &Path, to: &Path, tree: bool) -> Result<Command, String> 
         #[cfg(target_os = "macos")]
         c.arg(if tree { "-cRp" } else { "-c" });
         #[cfg(not(target_os = "macos"))]
-        c.args(if tree {
-            &["-a", "--reflink=always"][..]
-        } else {
-            &["--reflink=always"][..]
-        });
+        c.args(if tree { &["-a", "--reflink=always"][..] } else { &["--reflink=always"][..] });
         c.arg(from).arg(to).stdin(std::process::Stdio::null());
         Ok(c)
     }
@@ -272,10 +228,7 @@ fn choose(dir: &Path, cow: bool) -> Method {
 fn probed(dir: &Path, common: &Path) -> Probe {
     let at = dir.join(PROBE_FILE);
     let now = SystemTime::now();
-    if let Some(p) = std::fs::read(&at)
-        .ok()
-        .and_then(|raw| serde_json::from_slice::<Probe>(&raw).ok())
-    {
+    if let Some(p) = std::fs::read(&at).ok().and_then(|raw| serde_json::from_slice::<Probe>(&raw).ok()) {
         let when = UNIX_EPOCH + Duration::from_secs(p.at);
         // A probe from the future is a clock that moved back: not trusted.
         if now.duration_since(when).is_ok_and(|age| age < PROBE_TTL) {
@@ -283,16 +236,10 @@ fn probed(dir: &Path, common: &Path) -> Probe {
         }
     }
     let cow = probe(dir, common);
-    let p = Probe {
-        cow,
-        method: Some(choose(dir, cow)),
-        at: now.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()),
-    };
+    let p = Probe { cow, method: Some(choose(dir, cow)), at: now.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()) };
     // Whole or not at all: a creation beside this one reads it.
     let tmp = dir.join(format!(".{PROBE_FILE}-{}", random_hex()));
-    if std::fs::write(&tmp, serde_json::to_vec(&p).expect("a probe serializes")).is_ok()
-        && std::fs::rename(&tmp, &at).is_err()
-    {
+    if std::fs::write(&tmp, serde_json::to_vec(&p).expect("a probe serializes")).is_ok() && std::fs::rename(&tmp, &at).is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
     p
@@ -320,8 +267,7 @@ fn probe(dir: &Path, source: &Path) -> bool {
     if std::fs::write(&from, b"k").is_err() {
         return false;
     }
-    let cloned = clone_command(&from, &to, false)
-        .is_ok_and(|mut c| c.output().is_ok_and(|o| o.status.success()));
+    let cloned = clone_command(&from, &to, false).is_ok_and(|mut c| c.output().is_ok_and(|o| o.status.success()));
     let _ = std::fs::remove_file(&from);
     let _ = std::fs::remove_file(&to);
     cloned
@@ -334,15 +280,12 @@ fn same_cow_volume(a: &Path, b: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
     let apfs = |p: &Path| {
         use std::os::unix::ffi::OsStrExt;
-        let Ok(c) = std::ffi::CString::new(p.as_os_str().as_bytes()) else {
-            return false;
-        };
+        let Ok(c) = std::ffi::CString::new(p.as_os_str().as_bytes()) else { return false };
         // SAFETY: statfs writes the struct it is given, zeroed here, and
         // reads a NUL-terminated path; f_fstypename is NUL-terminated.
         unsafe {
             let mut s: libc::statfs = std::mem::zeroed();
-            libc::statfs(c.as_ptr(), &mut s) == 0
-                && std::ffi::CStr::from_ptr(s.f_fstypename.as_ptr()).to_bytes() == b"apfs"
+            libc::statfs(c.as_ptr(), &mut s) == 0 && std::ffi::CStr::from_ptr(s.f_fstypename.as_ptr()).to_bytes() == b"apfs"
         }
     };
     let dev = |p: &Path| std::fs::metadata(p).map(|m| m.dev()).ok();
@@ -364,11 +307,7 @@ fn real_dir(path: &Path) -> bool {
 
 /// Whether git ignores the directory `name` at the worktree's top.
 fn ignored(worktree: &Path, name: &str) -> bool {
-    query(worktree).is_ok_and(|mut c| {
-        c.args(["check-ignore", "-q", "--", &format!("{name}/")])
-            .output()
-            .is_ok_and(|o| o.status.success())
-    })
+    query(worktree).is_ok_and(|mut c| c.args(["check-ignore", "-q", "--", &format!("{name}/")]).output().is_ok_and(|o| o.status.success()))
 }
 
 /// `target`'s cargo locks, taken without waiting, as cargo takes them
@@ -381,11 +320,7 @@ fn ignored(worktree: &Path, name: &str) -> bool {
 fn cargo_locks(target: &Path) -> Result<Vec<std::fs::File>, String> {
     let mut held = Vec::new();
     for at in cargo_lock_files(target) {
-        let shown = at
-            .strip_prefix(target.parent().unwrap_or(target))
-            .unwrap_or(&at)
-            .display()
-            .to_string();
+        let shown = at.strip_prefix(target.parent().unwrap_or(target)).unwrap_or(&at).display().to_string();
         let file = match std::fs::File::open(&at) {
             Ok(f) => f,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
@@ -393,12 +328,8 @@ fn cargo_locks(target: &Path) -> Result<Vec<std::fs::File>, String> {
         };
         match file.try_lock() {
             Ok(()) => held.push(file),
-            Err(std::fs::TryLockError::WouldBlock) => {
-                return Err(format!("a build is running there ({shown} is held)"));
-            }
-            Err(std::fs::TryLockError::Error(e)) => {
-                return Err(format!("{shown} could not be locked: {e}"));
-            }
+            Err(std::fs::TryLockError::WouldBlock) => return Err(format!("a build is running there ({shown} is held)")),
+            Err(std::fs::TryLockError::Error(e)) => return Err(format!("{shown} could not be locked: {e}")),
         }
     }
     Ok(held)
@@ -408,14 +339,7 @@ fn cargo_locks(target: &Path) -> Result<Vec<std::fs::File>, String> {
 /// directories not followed.
 fn cargo_lock_files(target: &Path) -> Vec<PathBuf> {
     let dirs = |d: &Path| -> Vec<PathBuf> {
-        std::fs::read_dir(d)
-            .map(|r| {
-                r.flatten()
-                    .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-                    .map(|e| e.path())
-                    .collect()
-            })
-            .unwrap_or_default()
+        std::fs::read_dir(d).map(|r| r.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()).collect()).unwrap_or_default()
     };
     let mut found = Vec::new();
     for one in dirs(target) {
@@ -465,19 +389,10 @@ fn lockfiles_match(main: &Path, into: &Path) -> bool {
 /// nothing.
 fn match_mtimes(wt: &Worktree) -> Result<(), String> {
     let e = |e: super::Error| e.to_string();
-    let tracked = read(
-        query(&wt.path).map_err(e)?.args(["ls-files", "-z"]),
-        "ls-files",
-    )
-    .map_err(e)?;
+    let tracked = read(query(&wt.path).map_err(e)?.args(["ls-files", "-z"]), "ls-files").map_err(e)?;
     set_mtimes(&tracked, &wt.path, &wt.main);
     // Only spares a later status the hashing: one that fails costs that.
-    let _ = read(
-        super::git(&wt.path)
-            .map_err(e)?
-            .args(["update-index", "-q", "--refresh"]),
-        "update-index",
-    );
+    let _ = read(super::git(&wt.path).map_err(e)?.args(["update-index", "-q", "--refresh"]), "update-index");
     Ok(())
 }
 
@@ -489,19 +404,12 @@ pub(super) fn set_mtimes(tracked: &str, top: &Path, main: &Path) {
     let now = SystemTime::now();
     for path in tracked.split('\0').filter(|p| !p.is_empty()) {
         let (theirs, ours) = (main.join(path), top.join(path));
-        let Ok(o) = ours.symlink_metadata() else {
-            continue;
-        };
+        let Ok(o) = ours.symlink_metadata() else { continue };
         if !o.is_file() {
             continue;
         }
-        let same = theirs
-            .symlink_metadata()
-            .ok()
-            .filter(|m| m.is_file() && m.len() == o.len() && same_bytes(&theirs, &ours));
-        let Some(when) = same.map_or(Some(now), |m| m.modified().ok()) else {
-            continue;
-        };
+        let same = theirs.symlink_metadata().ok().filter(|m| m.is_file() && m.len() == o.len() && same_bytes(&theirs, &ours));
+        let Some(when) = same.map_or(Some(now), |m| m.modified().ok()) else { continue };
         if o.modified().is_ok_and(|t| t == when) {
             continue;
         }
@@ -517,15 +425,11 @@ pub(super) fn set_mtimes(tracked: &str, top: &Path, main: &Path) {
 /// cannot be read.
 fn same_bytes(a: &Path, b: &Path) -> bool {
     use std::io::Read;
-    let (Ok(fa), Ok(fb)) = (std::fs::File::open(a), std::fs::File::open(b)) else {
-        return false;
-    };
+    let (Ok(fa), Ok(fb)) = (std::fs::File::open(a), std::fs::File::open(b)) else { return false };
     let (mut ra, mut rb) = (std::io::BufReader::new(fa), std::io::BufReader::new(fb));
     let (mut ba, mut bb) = ([0u8; 8192], [0u8; 8192]);
     loop {
-        let Ok(n) = ra.read(&mut ba) else {
-            return false;
-        };
+        let Ok(n) = ra.read(&mut ba) else { return false };
         if n == 0 {
             return rb.read(&mut bb[..1]).is_ok_and(|m| m == 0);
         }
@@ -544,14 +448,8 @@ pub(super) fn log(dir: &Path, hex: &str, line: &str) {
     if std::fs::metadata(&at).is_ok_and(|m| m.len() > LOG_MAX) {
         let _ = std::fs::remove_file(&at);
     }
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&at)
-    {
+    let secs = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&at) {
         let _ = writeln!(f, "{secs} {hex} {line}");
     }
 }
@@ -571,21 +469,11 @@ mod tests {
     /// cargo, with no target directory but the crate's own and nothing
     /// fetched.
     fn cargo(dir: &Path, args: &[&str]) -> std::process::Output {
-        Command::new("cargo")
-            .args(args)
-            .arg("--offline")
-            .current_dir(dir)
-            .env_remove("CARGO_TARGET_DIR")
-            .env_remove("CARGO_BUILD_TARGET_DIR")
-            .output()
-            .unwrap()
+        Command::new("cargo").args(args).arg("--offline").current_dir(dir).env_remove("CARGO_TARGET_DIR").env_remove("CARGO_BUILD_TARGET_DIR").output().unwrap()
     }
 
     fn has_cargo() -> bool {
-        Command::new("cargo")
-            .arg("--version")
-            .output()
-            .is_ok_and(|o| o.status.success())
+        Command::new("cargo").arg("--version").output().is_ok_and(|o| o.status.success())
     }
 
     /// A repository holding a crate with no dependencies, built in the
@@ -598,33 +486,18 @@ mod tests {
         }
         let (base, main, root) = repo(name);
         std::fs::create_dir_all(main.join("src")).unwrap();
-        std::fs::write(
-            main.join("Cargo.toml"),
-            "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
-        )
-        .unwrap();
-        std::fs::write(
-            main.join("src/main.rs"),
-            "fn main() {\n    println!(\"fixture\");\n}\n",
-        )
-        .unwrap();
+        std::fs::write(main.join("Cargo.toml"), "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n").unwrap();
+        std::fs::write(main.join("src/main.rs"), "fn main() {\n    println!(\"fixture\");\n}\n").unwrap();
         std::fs::write(main.join(".gitignore"), "/target\n/node_modules\n").unwrap();
         let out = cargo(&main, &["build", "--quiet"]);
-        assert!(
-            out.status.success(),
-            "cargo build: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        assert!(out.status.success(), "cargo build: {}", String::from_utf8_lossy(&out.stderr));
         git_ok(&main, &["add", "."]);
         git_ok(&main, &["commit", "-q", "-m", "crate"]);
         let common = main.join(".git").canonicalize().unwrap();
         let dir = root.join(super::super::repo_id(&common));
         std::fs::create_dir_all(&dir).unwrap();
         if !cow(&dir, &common) {
-            eprintln!(
-                "{} cannot clone files (no reflink): skipping",
-                root.display()
-            );
+            eprintln!("{} cannot clone files (no reflink): skipping", root.display());
             let _ = std::fs::remove_dir_all(&base);
             return None;
         }
@@ -640,57 +513,27 @@ mod tests {
     /// original, and the worktree still counts as unchanged.
     #[test]
     fn wt5_a_seeded_target_builds_nothing_and_costs_no_space() {
-        let Some((base, main, root)) = built("seed-fresh") else {
-            return;
-        };
+        let Some((base, main, root)) = built("seed-fresh") else { return };
         let w = create(&main, &root, "s1").unwrap();
         assert!(!w.path.join("target").exists());
         assert_eq!(prepared(&w), Vec::<String>::new());
-        assert!(
-            w.path.join("target/debug").is_dir(),
-            "seeded: {}",
-            logged(&w)
-        );
-        assert!(
-            logged(&w).contains(&format!("{} target seeded", w.hex)),
-            "{}",
-            logged(&w)
-        );
+        assert!(w.path.join("target/debug").is_dir(), "seeded: {}", logged(&w));
+        assert!(logged(&w).contains(&format!("{} target seeded", w.hex)), "{}", logged(&w));
         let out = cargo(&w.path, &["build", "-v"]);
         let said = String::from_utf8_lossy(&out.stderr);
         assert!(out.status.success(), "{said}");
-        assert!(
-            said.contains("Fresh fixture")
-                && !said.contains("Compiling")
-                && !said.contains("Dirty"),
-            "nothing compiled: {said}"
-        );
+        assert!(said.contains("Fresh fixture") && !said.contains("Compiling") && !said.contains("Dirty"), "nothing compiled: {said}");
         // btrfs's own count of the blocks only the clone holds.
-        match Command::new("btrfs")
-            .args(["filesystem", "du", "-s", "--raw"])
-            .arg(w.path.join("target"))
-            .output()
-        {
+        match Command::new("btrfs").args(["filesystem", "du", "-s", "--raw"]).arg(w.path.join("target")).output() {
             Ok(o) if o.status.success() => {
                 let text = String::from_utf8_lossy(&o.stdout);
-                let exclusive: u64 = text
-                    .lines()
-                    .nth(1)
-                    .and_then(|l| l.split_whitespace().nth(1))
-                    .and_then(|n| n.parse().ok())
-                    .unwrap_or_else(|| panic!("{text}"));
+                let exclusive: u64 = text.lines().nth(1).and_then(|l| l.split_whitespace().nth(1)).and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("{text}"));
                 eprintln!("the seeded target's exclusive usage: {exclusive} bytes\n{text}");
                 assert!(exclusive < 64 * 1024, "near zero: {text}");
             }
             _ => eprintln!("btrfs filesystem du is not available here: not measured"),
         }
-        assert_eq!(
-            git_ok(
-                &w.path,
-                &["status", "--porcelain", "--untracked-files=normal"]
-            ),
-            ""
-        );
+        assert_eq!(git_ok(&w.path, &["status", "--porcelain", "--untracked-files=normal"]), "");
         assert_eq!(finish(&w).unwrap(), Finished::Removed);
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -701,9 +544,7 @@ mod tests {
     /// the main checkout's build did not see is rebuilt.
     #[test]
     fn wt11_a_snapshot_builds_nothing() {
-        let Some((base, main, root)) = built("seed-snapshot") else {
-            return;
-        };
+        let Some((base, main, root)) = built("seed-snapshot") else { return };
         let config = WorktreesConfig::default();
         let (w, _held, how) = super::super::create_fastest(&main, &root, "s1", &config).unwrap();
         if !matches!(how, super::super::Made::Snapshot { seeded: true }) {
@@ -711,54 +552,24 @@ mod tests {
             let _ = std::fs::remove_dir_all(&base);
             return;
         }
-        assert_eq!(
-            prepare(&Prepare {
-                seeded: true,
-                ..Prepare::new(&w, &config)
-            }),
-            Vec::<String>::new()
-        );
-        assert!(
-            !logged(&w).contains(&w.hex),
-            "the seed step did nothing: {}",
-            logged(&w)
-        );
+        assert_eq!(prepare(&Prepare { seeded: true, ..Prepare::new(&w, &config) }), Vec::<String>::new());
+        assert!(!logged(&w).contains(&w.hex), "the seed step did nothing: {}", logged(&w));
         let out = cargo(&w.path, &["build", "-v"]);
         let said = String::from_utf8_lossy(&out.stderr);
         assert!(out.status.success(), "{said}");
-        assert!(
-            said.contains("Fresh fixture")
-                && !said.contains("Compiling")
-                && !said.contains("Dirty"),
-            "nothing compiled: {said}"
-        );
-        assert_eq!(
-            git_ok(
-                &w.path,
-                &["status", "--porcelain", "--untracked-files=normal"]
-            ),
-            ""
-        );
+        assert!(said.contains("Fresh fixture") && !said.contains("Compiling") && !said.contains("Dirty"), "nothing compiled: {said}");
+        assert_eq!(git_ok(&w.path, &["status", "--porcelain", "--untracked-files=normal"]), "");
         assert_eq!(finish(&w).unwrap(), Finished::Removed);
 
         // Uncommitted in the main checkout, and not built: the template's
         // copy of it is newer than the build, so cargo rebuilds.
-        std::fs::write(
-            main.join("src/main.rs"),
-            "fn main() {\n    println!(\"edited\");\n}\n",
-        )
-        .unwrap();
+        std::fs::write(main.join("src/main.rs"), "fn main() {\n    println!(\"edited\");\n}\n").unwrap();
         let (w, _held, how) = super::super::create_fastest(&main, &root, "s2", &config).unwrap();
         assert!(matches!(how, super::super::Made::Snapshot { .. }));
         let out = cargo(&w.path, &["build", "-v"]);
         let said = String::from_utf8_lossy(&out.stderr);
-        assert!(
-            out.status.success() && said.contains("Compiling fixture"),
-            "rebuilt: {said}"
-        );
-        let ran = Command::new(w.path.join("target/debug/fixture"))
-            .output()
-            .unwrap();
+        assert!(out.status.success() && said.contains("Compiling fixture"), "rebuilt: {said}");
+        let ran = Command::new(w.path.join("target/debug/fixture")).output().unwrap();
         assert_eq!(String::from_utf8_lossy(&ran.stdout), "edited\n");
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -767,19 +578,13 @@ mod tests {
     /// copied, and the worktree is made all the same.
     #[test]
     fn wt5_a_build_in_progress_is_not_seeded() {
-        let Some((base, main, root)) = built("seed-locked") else {
-            return;
-        };
+        let Some((base, main, root)) = built("seed-locked") else { return };
         let lock = std::fs::File::open(main.join("target/debug/.cargo-lock")).unwrap();
         lock.lock().unwrap();
         let w = create(&main, &root, "s1").unwrap();
         assert_eq!(prepared(&w), Vec::<String>::new());
         assert!(!w.path.join("target").exists());
-        assert!(
-            logged(&w).contains("target not seeded: a build is running there"),
-            "{}",
-            logged(&w)
-        );
+        assert!(logged(&w).contains("target not seeded: a build is running there"), "{}", logged(&w));
         drop(lock);
         assert_eq!(finish(&w).unwrap(), Finished::Removed);
         // A custom profile's lock, and one under a target triple: each one
@@ -787,19 +592,12 @@ mod tests {
         for dir in ["dist", "x86_64-unknown-linux-gnu/release"] {
             std::fs::create_dir_all(main.join("target").join(dir)).unwrap();
             std::fs::write(main.join("target").join(dir).join(".cargo-lock"), "").unwrap();
-            let lock =
-                std::fs::File::open(main.join("target").join(dir).join(".cargo-lock")).unwrap();
+            let lock = std::fs::File::open(main.join("target").join(dir).join(".cargo-lock")).unwrap();
             lock.lock().unwrap();
             let w = create(&main, &root, "s2").unwrap();
             prepared(&w);
             assert!(!w.path.join("target").exists(), "{dir}: {}", logged(&w));
-            assert!(
-                logged(&w).contains(&format!(
-                    "a build is running there (target/{dir}/.cargo-lock is held)"
-                )),
-                "{}",
-                logged(&w)
-            );
+            assert!(logged(&w).contains(&format!("a build is running there (target/{dir}/.cargo-lock is held)")), "{}", logged(&w));
             drop(lock);
             assert_eq!(finish(&w).unwrap(), Finished::Removed);
         }
@@ -813,35 +611,19 @@ mod tests {
     /// passes for the cloned build's, so cargo rebuilds.
     #[test]
     fn wt5_a_file_that_differs_from_the_cloned_build_is_rebuilt() {
-        let Some((base, main, root)) = built("seed-stale") else {
-            return;
-        };
+        let Some((base, main, root)) = built("seed-stale") else { return };
         let edited = |main: &Path, text: &str| {
-            std::fs::write(
-                main.join("src/main.rs"),
-                format!("fn main() {{\n    println!(\"{text}\");\n}}\n"),
-            )
-            .unwrap();
+            std::fs::write(main.join("src/main.rs"), format!("fn main() {{\n    println!(\"{text}\");\n}}\n")).unwrap();
             let out = cargo(main, &["build", "--quiet"]);
-            assert!(
-                out.status.success(),
-                "{}",
-                String::from_utf8_lossy(&out.stderr)
-            );
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         };
         let rebuilt = |w: &Worktree| {
             let out = cargo(&w.path, &["build", "-v"]);
             let said = String::from_utf8_lossy(&out.stderr).into_owned();
             assert!(out.status.success(), "{said}");
             assert!(said.contains("Compiling fixture"), "rebuilt: {said}");
-            let ran = Command::new(w.path.join("target/debug/fixture"))
-                .output()
-                .unwrap();
-            assert_eq!(
-                String::from_utf8_lossy(&ran.stdout),
-                "fixture\n",
-                "the worktree's own source"
-            );
+            let ran = Command::new(w.path.join("target/debug/fixture")).output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&ran.stdout), "fixture\n", "the worktree's own source");
         };
         // Edited and built in the main checkout between `worktree add` and
         // the clone.
@@ -875,13 +657,7 @@ mod tests {
         let big: Vec<u8> = (0..20_000u32).map(|i| i as u8).collect();
         let mut other = big.clone();
         other[19_999] ^= 1;
-        for (name, bytes) in [
-            ("a", &big[..]),
-            ("b", &big[..]),
-            ("c", &other[..]),
-            ("d", &big[..19_000]),
-            ("e", b""),
-        ] {
+        for (name, bytes) in [("a", &big[..]), ("b", &big[..]), ("c", &other[..]), ("d", &big[..19_000]), ("e", b"")] {
             std::fs::write(base.join(name), bytes).unwrap();
         }
         let same = |x: &str, y: &str| same_bytes(&base.join(x), &base.join(y));
@@ -905,31 +681,16 @@ mod tests {
         git_ok(&main, &["add", "."]);
         git_ok(&main, &["commit", "-q", "-m", "lock"]);
         std::fs::create_dir_all(main.join("node_modules/left-pad")).unwrap();
-        std::fs::write(
-            main.join("node_modules/left-pad/index.js"),
-            "module.exports = 1;\n",
-        )
-        .unwrap();
+        std::fs::write(main.join("node_modules/left-pad/index.js"), "module.exports = 1;\n").unwrap();
 
         let w = create(&main, &root, "s1").unwrap();
-        std::fs::write(
-            w.path.join("package-lock.json"),
-            "{\"lockfileVersion\": 3, \"changed\": true}\n",
-        )
-        .unwrap();
+        std::fs::write(w.path.join("package-lock.json"), "{\"lockfileVersion\": 3, \"changed\": true}\n").unwrap();
         assert_eq!(prepared(&w), Vec::<String>::new());
-        assert!(
-            !w.path.join("node_modules").exists(),
-            "a different lockfile: not seeded"
-        );
+        assert!(!w.path.join("node_modules").exists(), "a different lockfile: not seeded");
         assert_eq!(seed_dir(&main, &w.path, "node_modules"), Seeded::Skipped("the worktree's lockfile (package-lock.json, pnpm-lock.yaml, yarn.lock, bun.lock, bun.lockb) is not the main checkout's".into()));
         let cloning = cow(w.repo_dir(), &w.common);
         if cloning {
-            assert!(
-                logged(&w).contains("node_modules not seeded: the worktree's lockfile"),
-                "{}",
-                logged(&w)
-            );
+            assert!(logged(&w).contains("node_modules not seeded: the worktree's lockfile"), "{}", logged(&w));
         }
         // No lockfile on either side: nothing says the packages fit.
         std::fs::remove_file(w.path.join("package-lock.json")).unwrap();
@@ -943,16 +704,9 @@ mod tests {
         let w = create(&main, &root, "s2").unwrap();
         prepared(&w);
         if cloning {
-            assert_eq!(
-                std::fs::read_to_string(w.path.join("node_modules/left-pad/index.js")).unwrap(),
-                "module.exports = 1;\n",
-                "the same lockfile: seeded"
-            );
+            assert_eq!(std::fs::read_to_string(w.path.join("node_modules/left-pad/index.js")).unwrap(), "module.exports = 1;\n", "the same lockfile: seeded");
         } else {
-            eprintln!(
-                "{} cannot clone files (no reflink): the seeded case is not checked",
-                root.display()
-            );
+            eprintln!("{} cannot clone files (no reflink): the seeded case is not checked", root.display());
         }
         assert_eq!(finish(&w).unwrap(), Finished::Removed);
         let _ = std::fs::remove_dir_all(&base);
@@ -964,14 +718,7 @@ mod tests {
     #[test]
     fn wt5_without_reflink_nothing_is_copied() {
         let shm = Path::new("/dev/shm");
-        if !has_git()
-            || !shm.is_dir()
-            || std::fs::write(
-                shm.join(format!("gruntas-probe-{}", std::process::id())),
-                b"",
-            )
-            .is_err()
-        {
+        if !has_git() || !shm.is_dir() || std::fs::write(shm.join(format!("gruntas-probe-{}", std::process::id())), b"").is_err() {
             eprintln!("git or a writable /dev/shm is missing: skipping");
             return;
         }
@@ -985,67 +732,21 @@ mod tests {
         let w = create(&main, &root, "s1").unwrap();
         assert_eq!(prepared(&w), Vec::<String>::new());
         assert!(!w.path.join("target").exists(), "nothing copied");
-        assert!(
-            logged(&w).contains("nothing seeded: this file system cannot clone"),
-            "{}",
-            logged(&w)
-        );
-        let probe: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(w.repo_dir().join(PROBE_FILE)).unwrap()).unwrap();
+        assert!(logged(&w).contains("nothing seeded: this file system cannot clone"), "{}", logged(&w));
+        let probe: serde_json::Value = serde_json::from_slice(&std::fs::read(w.repo_dir().join(PROBE_FILE)).unwrap()).unwrap();
         assert_eq!(probe["cow"], false);
-        assert_eq!(
-            (probe["method"].as_str(), method(w.repo_dir(), &w.common)),
-            (Some("plain"), Method::Plain),
-            "a checkout, unseeded"
-        );
-        assert!(
-            std::fs::read_dir(w.repo_dir()).unwrap().all(|e| !e
-                .unwrap()
-                .file_name()
-                .to_string_lossy()
-                .contains("probe-")),
-            "the probe's files are gone"
-        );
-        assert!(
-            std::fs::read_dir(&w.common).unwrap().all(|e| !e
-                .unwrap()
-                .file_name()
-                .to_string_lossy()
-                .contains("probe-"))
-        );
+        assert_eq!((probe["method"].as_str(), method(w.repo_dir(), &w.common)), (Some("plain"), Method::Plain), "a checkout, unseeded");
+        assert!(std::fs::read_dir(w.repo_dir()).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().contains("probe-")), "the probe's files are gone");
+        assert!(std::fs::read_dir(&w.common).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().contains("probe-")));
 
         // A remembered answer is taken as it is, for a day.
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
-        std::fs::write(
-            w.repo_dir().join(PROBE_FILE),
-            format!("{{\"cow\": true, \"at\": {now}}}"),
-        )
-        .unwrap();
-        assert!(
-            cow(w.repo_dir(), &w.common),
-            "within a day: not probed again"
-        );
-        std::fs::write(
-            w.repo_dir().join(PROBE_FILE),
-            format!(
-                "{{\"cow\": true, \"at\": {}}}",
-                now - PROBE_TTL.as_secs() - 1
-            ),
-        )
-        .unwrap();
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        std::fs::write(w.repo_dir().join(PROBE_FILE), format!("{{\"cow\": true, \"at\": {now}}}")).unwrap();
+        assert!(cow(w.repo_dir(), &w.common), "within a day: not probed again");
+        std::fs::write(w.repo_dir().join(PROBE_FILE), format!("{{\"cow\": true, \"at\": {}}}", now - PROBE_TTL.as_secs() - 1)).unwrap();
         assert!(!cow(w.repo_dir(), &w.common), "a day old: probed again");
-        std::fs::write(
-            w.repo_dir().join(PROBE_FILE),
-            format!("{{\"cow\": true, \"at\": {}}}", now + 3600),
-        )
-        .unwrap();
-        assert!(
-            !cow(w.repo_dir(), &w.common),
-            "from the future: probed again"
-        );
+        std::fs::write(w.repo_dir().join(PROBE_FILE), format!("{{\"cow\": true, \"at\": {}}}", now + 3600)).unwrap();
+        assert!(!cow(w.repo_dir(), &w.common), "from the future: probed again");
         assert_eq!(finish(&w).unwrap(), Finished::Removed);
         let _ = std::fs::remove_dir_all(&base);
     }

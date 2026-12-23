@@ -304,9 +304,7 @@ impl Client {
 
     /// The named clusters as the registry knows them, frozen or not.
     pub fn named_clusters(&self, ws: &str) -> Result<Vec<Named>, Error> {
-        Ok(self
-            .get_as_device::<NamedList>(&path(ws, "clusters"))?
-            .clusters)
+        Ok(self.get_as_device::<NamedList>(&path(ws, "clusters"))?.clusters)
     }
 
     pub fn cluster_records(&self, ws: &str) -> Result<Vec<Signed>, Error> {
@@ -330,23 +328,15 @@ impl Client {
 
     /// Publishes this shared machine's announcement to its teammates for
     /// `ttl_seconds`.
-    pub fn put_teammate_presence(
-        &self,
-        ws: &str,
-        sealed: &[u8],
-        ttl_seconds: u64,
-    ) -> Result<(), Error> {
+    pub fn put_teammate_presence(&self, ws: &str, sealed: &[u8], ttl_seconds: u64) -> Result<(), Error> {
         let body = json!({ "presence": { "sealed": hex(sealed), "ttl": ttl_seconds } });
-        let (_, _): (serde_json::Value, u16) =
-            self.call_as_device("PUT", &path(ws, "teammate_presence"), Some(body), 1, None)?;
+        let (_, _): (serde_json::Value, u16) = self.call_as_device("PUT", &path(ws, "teammate_presence"), Some(body), 1, None)?;
         Ok(())
     }
 
     /// The workspace's shared machines' announcements to their teammates.
     pub fn teammate_presences(&self, ws: &str) -> Result<Vec<TeammatePresence>, Error> {
-        Ok(self
-            .get_as_device::<TeammatePresences>(&path(ws, "teammate_presences"))?
-            .presences)
+        Ok(self.get_as_device::<TeammatePresences>(&path(ws, "teammate_presences"))?.presences)
     }
 
     pub fn members(&self, ws: &str) -> Result<Vec<Member>, Error> {
@@ -355,28 +345,15 @@ impl Client {
 
     /// Makes `email` a member, as the dashboard's invite does. Sent once.
     pub fn invite_member(&self, ws: &str, email: &str) -> Result<Member, Error> {
-        let (a, _): (MemberAnswer, u16) = self.call_as_device(
-            "POST",
-            &path(ws, "invitations"),
-            Some(json!({ "email": email })),
-            1,
-            None,
-        )?;
+        let (a, _): (MemberAnswer, u16) =
+            self.call_as_device("POST", &path(ws, "invitations"), Some(json!({ "email": email })), 1, None)?;
         Ok(a.member)
     }
 
     /// A co-member's whole device list, the registry's word until verified.
     /// A page of it from after `after`; `next` names the next.
-    pub fn member_device_list(
-        &self,
-        ws: &str,
-        user: &str,
-        after: Option<u64>,
-    ) -> Result<DeviceList, Error> {
-        let p = path(
-            ws,
-            &format!("device_lists/{}", crate::client::slug_path(user)),
-        );
+    pub fn member_device_list(&self, ws: &str, user: &str, after: Option<u64>) -> Result<DeviceList, Error> {
+        let p = path(ws, &format!("device_lists/{}", crate::client::slug_path(user)));
         self.get_as_device(&after.map_or_else(|| p.clone(), |a| format!("{p}?after={a}")))
     }
 
@@ -384,32 +361,17 @@ impl Client {
     /// teammate's device (R-CLU-13): sent as `send_host_command` sends one
     /// to the person's own, and its answer read the same way
     /// (`host_command`). A device that is no other member's is `no_device`.
-    pub fn send_teammate_command(
-        &self,
-        ws: &str,
-        device: &str,
-        id: &str,
-        sealed: &[u8],
-    ) -> Result<crate::sync::HostCommandState, Error> {
+    pub fn send_teammate_command(&self, ws: &str, device: &str, id: &str, sealed: &[u8]) -> Result<crate::sync::HostCommandState, Error> {
         let body = json!({ "command": { "id": id, "sealed": hex(sealed) } });
-        let p = path(
-            ws,
-            &format!("devices/{}/commands", crate::client::slug_path(device)),
-        );
-        let (answer, _): (crate::sync::HostCommandAnswer, u16) =
-            self.call_as_device("POST", &p, Some(body), 1, None)?;
+        let p = path(ws, &format!("devices/{}/commands", crate::client::slug_path(device)));
+        let (answer, _): (crate::sync::HostCommandAnswer, u16) = self.call_as_device("POST", &p, Some(body), 1, None)?;
         Ok(answer.command)
     }
 
     /// Opens an invite pairing for `invitee` from this admin's device. Once.
     pub fn open_invite_pairing(&self, ws: &str, invitee: &str) -> Result<Pairing, Error> {
-        let (p, _): (Pairing, u16) = self.call_as_device(
-            "POST",
-            &path(ws, "invite_pairing"),
-            Some(json!({ "invitee": invitee })),
-            1,
-            None,
-        )?;
+        let (p, _): (Pairing, u16) =
+            self.call_as_device("POST", &path(ws, "invite_pairing"), Some(json!({ "invitee": invitee })), 1, None)?;
         Ok(p)
     }
 
@@ -434,39 +396,21 @@ impl Client {
     }
 
     pub fn show_invite_pairing(&self, id: &str) -> Result<Pairing, Error> {
-        self.get_as_device(&format!(
-            "/invite_pairings/{}",
-            crate::client::slug_path(id)
-        ))
+        self.get_as_device(&format!("/invite_pairings/{}", crate::client::slug_path(id)))
     }
 
     /// One step, sent once and never retried, as `pairing_step`.
-    pub fn invite_pairing_step(
-        &self,
-        id: &str,
-        step: PairingStep,
-        message: &[u8],
-    ) -> Result<Pairing, Error> {
+    pub fn invite_pairing_step(&self, id: &str, step: PairingStep, message: &[u8]) -> Result<Pairing, Error> {
         let (route, field) = step.route();
         let body = Some(json!({ "pairing": { field: hex(message) } }));
-        let (p, _): (Pairing, u16) = self.call_as_device(
-            "PUT",
-            &format!("/invite_pairings/{}/{route}", crate::client::slug_path(id)),
-            body,
-            1,
-            None,
-        )?;
+        let (p, _): (Pairing, u16) =
+            self.call_as_device("PUT", &format!("/invite_pairings/{}/{route}", crate::client::slug_path(id)), body, 1, None)?;
         Ok(p)
     }
 
     /// Ends an invite pairing for good.
     pub fn end_invite_pairing(&self, id: &str) -> Result<(), Error> {
-        let url = format!(
-            "{}/invite_pairings/{}",
-            self.base_url,
-            crate::client::slug_path(id)
-        );
-        self.request_signed("DELETE", &url, None, 1, None, Some(self.device_signer()?))
-            .map(|_| ())
+        let url = format!("{}/invite_pairings/{}", self.base_url, crate::client::slug_path(id));
+        self.request_signed("DELETE", &url, None, 1, None, Some(self.device_signer()?)).map(|_| ())
     }
 }

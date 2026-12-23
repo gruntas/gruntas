@@ -48,17 +48,7 @@ pub enum Failure {
 }
 
 impl Failure {
-    pub const ALL: [Failure; 9] = [
-        Failure::NoClone,
-        Failure::Untrusted,
-        Failure::Queued,
-        Failure::NotSignedIn,
-        Failure::NotOptedIn,
-        Failure::AtCap,
-        Failure::AssistantAsleep,
-        Failure::Crashed,
-        Failure::OutOfUsage,
-    ];
+    pub const ALL: [Failure; 9] = [Failure::NoClone, Failure::Untrusted, Failure::Queued, Failure::NotSignedIn, Failure::NotOptedIn, Failure::AtCap, Failure::AssistantAsleep, Failure::Crashed, Failure::OutOfUsage];
 
     /// The code a refusal carries, and a script branches on.
     pub fn code(self) -> &'static str {
@@ -103,14 +93,7 @@ pub struct Refusal {
 
 impl Refusal {
     fn new(f: Failure, line: String, label: &str, command: impl Into<String>) -> Refusal {
-        Refusal {
-            code: f.code().into(),
-            line,
-            fix: Fix {
-                label: label.into(),
-                command: command.into(),
-            },
-        }
+        Refusal { code: f.code().into(), line, fix: Fix { label: label.into(), command: command.into() } }
     }
 
     /// Its failure, when this side knows the code.
@@ -121,33 +104,18 @@ impl Refusal {
 
 /// No machine of the person's can get `project`'s clone.
 pub fn no_clone(project: &str) -> Refusal {
-    Refusal::new(
-        Failure::NoClone,
-        format!("No machine of yours can get {project}"),
-        "Clone it on one, then in the clone run",
-        "gruntas trust",
-    )
+    Refusal::new(Failure::NoClone, format!("No machine of yours can get {project}"), "Clone it on one, then in the clone run", "gruntas trust")
 }
 
 /// `project`'s clone is not trusted.
 pub fn untrusted(project: &str) -> Refusal {
-    Refusal::new(
-        Failure::Untrusted,
-        format!("{project} is not trusted yet"),
-        "In its clone, run",
-        "gruntas trust",
-    )
+    Refusal::new(Failure::Untrusted, format!("{project} is not trusted yet"), "In its clone, run", "gruntas trust")
 }
 
 /// The work waits on `machine` for a free slot: the line a queued start's
 /// `SessionRef::notice` carries.
 pub fn queued(machine: &str) -> Refusal {
-    Refusal::new(
-        Failure::Queued,
-        format!("Queued on {machine} until a session there ends"),
-        "See what runs there",
-        "gruntas status",
-    )
+    Refusal::new(Failure::Queued, format!("Queued on {machine} until a session there ends"), "See what runs there", "gruntas status")
 }
 
 /// `harness` is not signed in.
@@ -157,12 +125,7 @@ pub fn not_signed_in(harness: Harness) -> Refusal {
         Harness::Codex => "gruntas connect openai",
         Harness::Pi | Harness::Unknown => "gruntas connect",
     };
-    Refusal::new(
-        Failure::NotSignedIn,
-        format!("{} is not signed in", harness.name()),
-        "Sign it in",
-        command,
-    )
+    Refusal::new(Failure::NotSignedIn, format!("{} is not signed in", harness.name()), "Sign it in", command)
 }
 
 /// The command that opts a repo in to sessions started from a chat (D13):
@@ -172,12 +135,7 @@ pub const OPT_IN_COMMAND: &str = "gruntas trust --chat";
 
 /// `project` is not opted in to sessions started from a chat (D13).
 pub fn not_opted_in(project: &str) -> Refusal {
-    Refusal::new(
-        Failure::NotOptedIn,
-        format!("{project} does not take sessions from a chat yet"),
-        "At a terminal, in its clone, run",
-        OPT_IN_COMMAND,
-    )
+    Refusal::new(Failure::NotOptedIn, format!("{project} does not take sessions from a chat yet"), "At a terminal, in its clone, run", OPT_IN_COMMAND)
 }
 
 /// The most sessions a person starts from a chat in a day, counted by the
@@ -198,28 +156,14 @@ pub fn at_cap(cap: usize, sentence: &str) -> Refusal {
     let sentence = crate::lists::clean(sentence);
     // No sentence (the start policy is not handed one) or a long one: the
     // bare command.
-    let command = if sentence.trim().is_empty() || sentence.chars().count() > MAX_ECHOED {
-        "gruntas sessions new".to_string()
-    } else {
-        format!("gruntas sessions new {}", operand(&sentence))
-    };
-    Refusal::new(
-        Failure::AtCap,
-        format!("You started {cap} sessions from a chat today"),
-        "Start it at a terminal",
-        command,
-    )
+    let command = if sentence.trim().is_empty() || sentence.chars().count() > MAX_ECHOED { "gruntas sessions new".to_string() } else { format!("gruntas sessions new {}", operand(&sentence)) };
+    Refusal::new(Failure::AtCap, format!("You started {cap} sessions from a chat today"), "Start it at a terminal", command)
 }
 
 /// `machine`, where the assistant runs, is asleep.
 pub fn assistant_asleep(machine: &str) -> Refusal {
     let machine = crate::lists::clean(machine);
-    Refusal::new(
-        Failure::AssistantAsleep,
-        format!("{machine} is asleep, and the assistant runs there"),
-        "Wake it",
-        format!("gruntas machines wake {}", operand(&machine)),
-    )
+    Refusal::new(Failure::AssistantAsleep, format!("{machine} is asleep, and the assistant runs there"), "Wake it", format!("gruntas machines wake {}", operand(&machine)))
 }
 
 /// The session `title` crashed, its work kept.
@@ -227,23 +171,13 @@ pub fn crashed(title: &str) -> Refusal {
     // Cleaned as the title was (`words::clean`), so the words it echoes
     // are the title's own, joiners and all.
     let title = super::words::clean(title);
-    Refusal::new(
-        Failure::Crashed,
-        format!("{title} stopped. Its work is kept"),
-        "Pick it up again",
-        format!("gruntas sessions attach {}", operand(&title)),
-    )
+    Refusal::new(Failure::Crashed, format!("{title} stopped. Its work is kept"), "Pick it up again", format!("gruntas sessions attach {}", operand(&title)))
 }
 
 /// Every account is out of usage, until `until` when it is known.
 pub fn out_of_usage(until: Option<&str>) -> Refusal {
     let until = until.map(|u| format!(" until {u}")).unwrap_or_default();
-    Refusal::new(
-        Failure::OutOfUsage,
-        format!("Every account is out of usage{until}"),
-        "Connect another",
-        "gruntas connect",
-    )
+    Refusal::new(Failure::OutOfUsage, format!("Every account is out of usage{until}"), "Connect another", "gruntas connect")
 }
 
 /// One refusal of each failure, as the catalog's tests and the fakes build
@@ -276,16 +210,8 @@ mod tests {
             let r = example(f);
             assert_eq!(r.failure(), Some(f));
             assert!(codes.insert(r.code.clone()), "{} twice", r.code);
-            assert!(
-                !r.line.is_empty() && !r.line.contains('\n'),
-                "{f:?}: one line"
-            );
-            assert!(
-                !r.fix.label.is_empty()
-                    && !r.fix.command.is_empty()
-                    && !r.fix.command.contains('\n'),
-                "{f:?}: one fix"
-            );
+            assert!(!r.line.is_empty() && !r.line.contains('\n'), "{f:?}: one line");
+            assert!(!r.fix.label.is_empty() && !r.fix.command.is_empty() && !r.fix.command.contains('\n'), "{f:?}: one fix");
             assert!(r.fix.command.starts_with("gruntas "), "{f:?}: a command");
         }
         assert_eq!(codes.len(), 9);
@@ -293,10 +219,7 @@ mod tests {
             assert!(not_signed_in(h).line.starts_with(h.name()));
         }
         assert_eq!(out_of_usage(None).line, "Every account is out of usage");
-        assert_eq!(
-            example(Failure::AtCap).fix.command,
-            "gruntas sessions new 'fix the login test in gruntas'"
-        );
+        assert_eq!(example(Failure::AtCap).fix.command, "gruntas sessions new 'fix the login test in gruntas'");
         assert_eq!(example(Failure::NotOptedIn).fix.command, OPT_IN_COMMAND);
     }
 
@@ -304,79 +227,32 @@ mod tests {
     /// single-quoted shell word in a fix: nothing in it runs.
     #[test]
     fn d18_a_fix_quotes_what_it_was_handed() {
-        use crate::shell::tests::{HOSTILE, fish_word, posix_word};
+        use crate::shell::tests::{fish_word, posix_word, HOSTILE};
         for hostile in HOSTILE.iter().copied().filter(|h| !h.starts_with('-')) {
-            for (r, prefix) in [
-                (crashed(hostile), "gruntas sessions attach "),
-                (at_cap(20, hostile), "gruntas sessions new "),
-                (assistant_asleep(hostile), "gruntas machines wake "),
-            ] {
-                let word = r
-                    .fix
-                    .command
-                    .strip_prefix(prefix)
-                    .unwrap_or_else(|| panic!("{}", r.fix.command));
-                assert_eq!(
-                    posix_word(word).as_deref(),
-                    Some(hostile),
-                    "POSIX: {}",
-                    r.fix.command
-                );
-                assert_eq!(
-                    fish_word(word).as_deref(),
-                    Some(hostile),
-                    "fish: {}",
-                    r.fix.command
-                );
+            for (r, prefix) in [(crashed(hostile), "gruntas sessions attach "), (at_cap(20, hostile), "gruntas sessions new "), (assistant_asleep(hostile), "gruntas machines wake ")] {
+                let word = r.fix.command.strip_prefix(prefix).unwrap_or_else(|| panic!("{}", r.fix.command));
+                assert_eq!(posix_word(word).as_deref(), Some(hostile), "POSIX: {}", r.fix.command);
+                assert_eq!(fish_word(word).as_deref(), Some(hostile), "fish: {}", r.fix.command);
             }
         }
-        assert_eq!(
-            assistant_asleep("my mac; id").fix.command,
-            "gruntas machines wake 'my mac; id'"
-        );
-        assert_eq!(
-            crashed("--all of it").fix.command,
-            "gruntas sessions attach -- '--all of it'"
-        );
+        assert_eq!(assistant_asleep("my mac; id").fix.command, "gruntas machines wake 'my mac; id'");
+        assert_eq!(crashed("--all of it").fix.command, "gruntas sessions attach -- '--all of it'");
         // One line, no control character, in all three.
-        assert_eq!(
-            at_cap(20, "fix\nit\u{1b}[2J").fix.command,
-            "gruntas sessions new 'fix it[2J'"
-        );
-        assert_eq!(
-            crashed("fix\nit\u{1b}[2J").fix.command,
-            "gruntas sessions attach 'fix it[2J'"
-        );
-        assert_eq!(
-            assistant_asleep("stu\ndio\u{202e}").fix.command,
-            "gruntas machines wake 'stu dio'"
-        );
+        assert_eq!(at_cap(20, "fix\nit\u{1b}[2J").fix.command, "gruntas sessions new 'fix it[2J'");
+        assert_eq!(crashed("fix\nit\u{1b}[2J").fix.command, "gruntas sessions attach 'fix it[2J'");
+        assert_eq!(assistant_asleep("stu\ndio\u{202e}").fix.command, "gruntas machines wake 'stu dio'");
         assert_eq!(crashed("fix\nit").line, "fix it stopped. Its work is kept");
         // The title's own cleaning: a joiner inside a Persian word stays, so
         // `attach` names the session by the title's words.
         let persian = "\u{645}\u{6cc}\u{200c}\u{62e}\u{648}\u{627}\u{647}\u{645} fix";
-        assert_eq!(
-            crashed(persian).fix.command,
-            format!("gruntas sessions attach '{persian}'")
-        );
-        assert_eq!(
-            crashed(&super::super::words::title(persian, None))
-                .fix
-                .command,
-            format!("gruntas sessions attach '{persian}'")
-        );
-        assert_eq!(
-            crashed("check\u{200c}out").fix.command,
-            "gruntas sessions attach 'checkout'"
-        );
+        assert_eq!(crashed(persian).fix.command, format!("gruntas sessions attach '{persian}'"));
+        assert_eq!(crashed(&super::super::words::title(persian, None)).fix.command, format!("gruntas sessions attach '{persian}'"));
+        assert_eq!(crashed("check\u{200c}out").fix.command, "gruntas sessions attach 'checkout'");
         // A long sentence is not echoed: the fix stays one short line.
         let long = "x ".repeat(41);
         assert_eq!(at_cap(20, &long).fix.command, "gruntas sessions new");
         assert_eq!(at_cap(20, "").fix.command, "gruntas sessions new");
-        assert_eq!(
-            at_cap(20, &"y".repeat(MAX_ECHOED)).fix.command,
-            format!("gruntas sessions new '{}'", "y".repeat(MAX_ECHOED))
-        );
+        assert_eq!(at_cap(20, &"y".repeat(MAX_ECHOED)).fix.command, format!("gruntas sessions new '{}'", "y".repeat(MAX_ECHOED)));
     }
 
     /// D19: the machine is named only when queued or asleep.
@@ -385,12 +261,7 @@ mod tests {
         for f in Failure::ALL {
             let r = example(f);
             let says = r.line.contains("studio") || r.fix.label.contains("studio");
-            assert_eq!(
-                says,
-                matches!(f, Failure::Queued | Failure::AssistantAsleep),
-                "{f:?}: {}",
-                r.line
-            );
+            assert_eq!(says, matches!(f, Failure::Queued | Failure::AssistantAsleep), "{f:?}: {}", r.line);
         }
     }
 

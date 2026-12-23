@@ -15,33 +15,17 @@ use std::time::Duration;
 const WAIT: Duration = Duration::from_secs(20);
 
 fn gruntas(args: &[&str]) -> Command {
-    let home = std::env::temp_dir().join(format!(
-        "gruntas-inputs-{}-{}",
-        std::process::id(),
-        args.join("-")
-    ));
+    let home = std::env::temp_dir().join(format!("gruntas-inputs-{}-{}", std::process::id(), args.join("-")));
     std::fs::create_dir_all(&home).unwrap();
     let mut c = Command::new(env!("CARGO_BIN_EXE_gruntas"));
-    c.arg("__input")
-        .args(args)
-        .env("HOME", &home)
-        .env("GRUNTAS_HOME", home.join(".gruntas"))
-        .env("NO_COLOR", "1")
-        .env("TERM", "xterm")
-        .env_remove("CI")
-        .env_remove("GITHUB_ACTIONS")
-        .env_remove("GRUNTAS_TEST_UNATTENDED_DEVICE_APPROVAL");
+    c.arg("__input").args(args).env("HOME", &home).env("GRUNTAS_HOME", home.join(".gruntas")).env("NO_COLOR", "1").env("TERM", "xterm").env_remove("CI").env_remove("GITHUB_ACTIONS").env_remove("GRUNTAS_TEST_UNATTENDED_DEVICE_APPROVAL");
     c
 }
 
 /// At a terminal: started, asked, and the prompt on screen.
 fn asked(kind: &str, prompt: &str) -> pty::Pty {
     let t = pty::Pty::spawn(gruntas(&[kind]), 100, 30);
-    assert!(
-        t.wait_for(prompt, WAIT).is_some(),
-        "{prompt:?} not asked: {:?}",
-        t.text()
-    );
+    assert!(t.wait_for(prompt, WAIT).is_some(), "{prompt:?} not asked: {:?}", t.text());
     t
 }
 
@@ -61,10 +45,7 @@ fn r_cli_3_text_takes_its_default_on_enter_and_an_answer_typed() {
     assert_eq!(ends(&mut t), Some(0));
     // The prompt collapses to one line with the answer on it.
     let screen = t.screen();
-    assert!(
-        screen.contains("? Name this machine [elvinas-mbp]: studio"),
-        "{screen}"
-    );
+    assert!(screen.contains("? Name this machine [elvinas-mbp]: studio"), "{screen}");
     assert_eq!(screen.matches("Name this machine").count(), 1, "{screen}");
     assert!(t.text().contains("answer: studio"));
 }
@@ -89,18 +70,10 @@ fn r_cli_3_yes_no_with_a_default_and_with_none() {
     let mut t = asked("no", "[y/N]");
     t.write(b"Y\r");
     assert_eq!(ends(&mut t), Some(0));
-    assert!(
-        t.screen()
-            .contains("? Start the gruntas server here? [y/N] yes"),
-        "{}",
-        t.screen()
-    );
+    assert!(t.screen().contains("? Start the gruntas server here? [y/N] yes"), "{}", t.screen());
 
     // Destructive: no default, so Enter alone asks again.
-    let mut t = asked(
-        "destructive",
-        "? Remove elvinas-mbp and rotate your key? [y/n]",
-    );
+    let mut t = asked("destructive", "? Remove elvinas-mbp and rotate your key? [y/n]");
     t.write(b"\r");
     assert!(t.wait_for("No default", WAIT).is_some(), "{:?}", t.text());
     assert!(t.alive());
@@ -118,11 +91,7 @@ fn r_cli_3_typed_ahead_input_does_not_answer_a_yes_no() {
     t.write(b"y\r");
     assert!(t.wait_for("[y/n]", WAIT).is_some(), "{:?}", t.text());
     std::thread::sleep(Duration::from_millis(400));
-    assert!(
-        t.alive(),
-        "answered by what was typed ahead: {:?}",
-        t.text()
-    );
+    assert!(t.alive(), "answered by what was typed ahead: {:?}", t.text());
     t.write(b"n\r");
     assert_eq!(ends(&mut t), Some(0));
     assert!(t.text().contains("answer: false"), "{:?}", t.text());
@@ -132,33 +101,14 @@ fn r_cli_3_typed_ahead_input_does_not_answer_a_yes_no() {
 /// the terminal's: a text answer typed early does not answer it.
 #[test]
 fn r_cli_3_typed_ahead_input_does_not_answer_a_text_or_a_pick() {
-    for (kind, prompt, ahead, answer, want) in [
-        (
-            "text",
-            "? Name this machine",
-            &b"x\r"[..],
-            &b"studio\r"[..],
-            "answer: studio",
-        ),
-        (
-            "pick",
-            "Type to filter",
-            &b"\x1b[B\r"[..],
-            &b"\r"[..],
-            "answer: claude:herder",
-        ),
-    ] {
+    for (kind, prompt, ahead, answer, want) in [("text", "? Name this machine", &b"x\r"[..], &b"studio\r"[..], "answer: studio"), ("pick", "Type to filter", &b"\x1b[B\r"[..], &b"\r"[..], "answer: claude:herder")] {
         let mut c = gruntas(&[kind]);
         c.env("GRUNTAS_TEST_INPUT_DELAY_MS", "800");
         let mut t = pty::Pty::spawn(c, 100, 30);
         t.write(ahead);
         assert!(t.wait_for(prompt, WAIT).is_some(), "{:?}", t.text());
         std::thread::sleep(Duration::from_millis(400));
-        assert!(
-            t.alive(),
-            "{kind} answered by what was typed ahead: {:?}",
-            t.text()
-        );
+        assert!(t.alive(), "{kind} answered by what was typed ahead: {:?}", t.text());
         t.write(answer);
         assert_eq!(ends(&mut t), Some(0));
         assert!(t.text().contains(want), "{kind}: {:?}", t.text());
@@ -173,11 +123,7 @@ fn r_cli_3_pick_one_moves_filters_and_picks() {
     std::thread::sleep(Duration::from_millis(200));
     t.write(b"\r");
     assert_eq!(ends(&mut t), Some(0));
-    assert!(
-        t.text().contains("answer: claude:herder-2"),
-        "{:?}",
-        t.text()
-    );
+    assert!(t.text().contains("answer: claude:herder-2"), "{:?}", t.text());
 
     let mut t = asked("pick", "? Which account should this run on?");
     t.write(b"trip");
@@ -192,20 +138,12 @@ fn r_cli_3_esc_and_ctrl_c_cancel_and_change_nothing() {
     let mut t = asked("no", "[y/N]");
     t.write(b"\x1b");
     assert_eq!(ends(&mut t), Some(1), "{:?}", t.text());
-    assert!(
-        t.text().contains("✗ Cancelled, nothing changed") && !t.text().contains("answer:"),
-        "{:?}",
-        t.text()
-    );
+    assert!(t.text().contains("✗ Cancelled, nothing changed") && !t.text().contains("answer:"), "{:?}", t.text());
 
     let mut t = asked("text", "? Name this machine");
     t.write(b"\x03");
     assert_eq!(ends(&mut t), Some(130), "{:?}", t.text());
-    assert!(
-        t.text().contains("✗ Cancelled, nothing changed"),
-        "{:?}",
-        t.text()
-    );
+    assert!(t.text().contains("✗ Cancelled, nothing changed"), "{:?}", t.text());
 }
 
 /// With no terminal: `(answered?, stdout, the error's JSON)`. A word after
@@ -244,22 +182,10 @@ fn r_cli_4_no_terminal_and_no_answer_is_needs_answer_with_the_question() {
     assert_eq!(e["question"]["flag"], "--account");
     assert_eq!(e["question"]["default"], "claude:herder");
     assert_eq!(e["question"]["choices"].as_array().map(Vec::len), Some(3));
-    assert_eq!(
-        e["fix_command"],
-        "gruntas __input pick --account claude:herder"
-    );
+    assert_eq!(e["fix_command"], "gruntas __input pick --account claude:herder");
     let (ok, _, err) = off_terminal(&["destructive"], &[]);
     assert!(!ok);
-    assert_eq!(
-        (
-            err["error"]["error"].as_str(),
-            err["error"]["fix_command"].as_str()
-        ),
-        (
-            Some("needs_answer"),
-            Some("gruntas __input destructive --yes")
-        )
-    );
+    assert_eq!((err["error"]["error"].as_str(), err["error"]["fix_command"].as_str()), (Some("needs_answer"), Some("gruntas __input destructive --yes")));
 }
 
 /// A question about who can read the person's sessions takes no flag,
@@ -271,41 +197,24 @@ fn r_cli_4_a_session_access_question_is_refused_off_a_terminal_as_today() {
     let (ok, out, err) = off_terminal(&["person", "yes"], &[]);
     assert!(!ok && out.is_empty());
     assert_eq!(err["error"]["error"], "confirmation_required", "{err}");
-    let (ok, out, _) = off_terminal(
-        &["person"],
-        &[
-            ("GRUNTAS_TEST_UNATTENDED_DEVICE_APPROVAL", "1"),
-            ("GRUNTAS_TEST_ANSWERS", "y"),
-        ],
-    );
+    let (ok, out, _) = off_terminal(&["person"], &[("GRUNTAS_TEST_UNATTENDED_DEVICE_APPROVAL", "1"), ("GRUNTAS_TEST_ANSWERS", "y")]);
     assert!(ok && out.contains("true"), "{out}");
 }
 
 /// The screen as a person sees it, trailing spaces trimmed, without the
 /// debug command's own `answer:` line.
 fn shown(t: &pty::Pty) -> String {
-    let lines: Vec<String> = t
-        .screen()
-        .lines()
-        .map(|l| l.trim_end().to_string())
-        .filter(|l| !l.is_empty() && !l.starts_with("answer:"))
-        .collect();
+    let lines: Vec<String> = t.screen().lines().map(|l| l.trim_end().to_string()).filter(|l| !l.is_empty() && !l.starts_with("answer:")).collect();
     lines.join("\n") + "\n"
 }
 
 /// Held to its golden screen, which `GRUNTAS_BLESS=1` rewrites.
 fn golden(name: &str, text: &str) {
-    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/screens")
-        .join(format!("{name}.txt"));
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/screens").join(format!("{name}.txt"));
     if std::env::var_os("GRUNTAS_BLESS").is_some() {
         std::fs::write(&file, text).unwrap();
     }
-    assert_eq!(
-        text,
-        std::fs::read_to_string(&file).unwrap_or_default(),
-        "{name} changed (GRUNTAS_BLESS=1 rewrites it)"
-    );
+    assert_eq!(text, std::fs::read_to_string(&file).unwrap_or_default(), "{name} changed (GRUNTAS_BLESS=1 rewrites it)");
 }
 
 /// R-CLI-3, L16: the mockup's inputs, asked, answered and cancelled, and
@@ -331,15 +240,6 @@ fn r_cli_3_the_three_inputs_as_goldens() {
     let _ = ends(&mut t);
 
     // No terminal, as a person would read it.
-    let out = gruntas(&["pick", "--format", "human"])
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    golden(
-        "error-input-no-terminal",
-        &format!(
-            "$ gruntas __input pick\n{}",
-            String::from_utf8_lossy(&out.stderr).replace(" --format human", "")
-        ),
-    );
+    let out = gruntas(&["pick", "--format", "human"]).stdin(Stdio::null()).output().unwrap();
+    golden("error-input-no-terminal", &format!("$ gruntas __input pick\n{}", String::from_utf8_lossy(&out.stderr).replace(" --format human", "")));
 }

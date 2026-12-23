@@ -99,9 +99,7 @@ fn ws_bytes(workspace: &str) -> Vec<u8> {
 }
 
 fn seal(key: &[u8; KEY], nonce: [u8; NONCE], aad: &[u8], plain: &[u8]) -> Vec<u8> {
-    let sealed = XChaCha20Poly1305::new(&(*key).into())
-        .encrypt(&XNonce::from(nonce), Payload { msg: plain, aad })
-        .expect("a key is far below XChaCha's limit");
+    let sealed = XChaCha20Poly1305::new(&(*key).into()).encrypt(&XNonce::from(nonce), Payload { msg: plain, aad }).expect("a key is far below XChaCha's limit");
     [&nonce[..], &sealed].concat()
 }
 
@@ -114,9 +112,7 @@ fn open(key: &[u8; KEY], aad: &[u8], blob: &[u8]) -> Result<Zeroizing<Vec<u8>>, 
     XChaCha20Poly1305::new(&(*key).into())
         .decrypt(&XNonce::from(nonce), Payload { msg: sealed, aad })
         .map(Zeroizing::new)
-        .map_err(|_| {
-            err("the wrapped key does not open: it was changed, or wrapped under another key")
-        })
+        .map_err(|_| err("the wrapped key does not open: it was changed, or wrapped under another key"))
 }
 
 /// One generation of a workspace's key.
@@ -135,17 +131,11 @@ impl std::fmt::Debug for WorkspaceKey {
 impl WorkspaceKey {
     /// A new generation from the operating system's randomness.
     pub fn generate(generation: u32) -> WorkspaceKey {
-        WorkspaceKey {
-            generation,
-            key: Zeroizing::new(e2e::random()),
-        }
+        WorkspaceKey { generation, key: Zeroizing::new(e2e::random()) }
     }
 
     pub fn from_bytes(generation: u32, key: [u8; KEY]) -> WorkspaceKey {
-        WorkspaceKey {
-            generation,
-            key: Zeroizing::new(key),
-        }
+        WorkspaceKey { generation, key: Zeroizing::new(key) }
     }
 
     pub fn generation(&self) -> u32 {
@@ -181,12 +171,7 @@ impl WorkspaceKey {
 
     #[doc(hidden)]
     pub fn link_with(&self, older: &WorkspaceKey, workspace: &str, nonce: [u8; NONCE]) -> Vec<u8> {
-        seal(
-            &self.key,
-            nonce,
-            &Self::link_aad(workspace, older.generation),
-            &older.key[..],
-        )
+        seal(&self.key, nonce, &Self::link_aad(workspace, older.generation), &older.key[..])
     }
 
     /// The generation before this one, from the link the list carries for
@@ -197,12 +182,7 @@ impl WorkspaceKey {
         }
         let older = self.generation - 1;
         let plain = open(&self.key, &Self::link_aad(workspace, older), link)?;
-        Ok(WorkspaceKey::from_bytes(
-            older,
-            plain[..]
-                .try_into()
-                .map_err(|_| err("the linked key is not 32 bytes"))?,
-        ))
+        Ok(WorkspaceKey::from_bytes(older, plain[..].try_into().map_err(|_| err("the linked key is not 32 bytes"))?))
     }
 }
 
@@ -216,14 +196,9 @@ impl WorkspaceKey {
 pub fn ring(list: &PeopleList, newest: WorkspaceKey) -> Result<Vec<WorkspaceKey>, Error> {
     let ws = list.workspace();
     let entries = list.workspace_keys();
-    let top = entries
-        .iter()
-        .position(|e| e.generation == newest.generation)
-        .ok_or_else(|| err("the people list names no such workspace key generation"))?;
+    let top = entries.iter().position(|e| e.generation == newest.generation).ok_or_else(|| err("the people list names no such workspace key generation"))?;
     if entries[top].id != newest.id(ws) {
-        return Err(err(
-            "the workspace key is not the one the people list names",
-        ));
+        return Err(err("the workspace key is not the one the people list names"));
     }
     let mut out = vec![newest];
     for e in entries[..=top].iter().rev() {
@@ -232,14 +207,9 @@ pub fn ring(list: &PeopleList, newest: WorkspaceKey) -> Result<Vec<WorkspaceKey>
             break;
         }
         let older = held.unlink(&e.link, ws)?;
-        let want = entries
-            .iter()
-            .find(|x| x.generation == older.generation)
-            .ok_or_else(|| err("the people list skips a workspace key generation"))?;
+        let want = entries.iter().find(|x| x.generation == older.generation).ok_or_else(|| err("the people list skips a workspace key generation"))?;
         if want.id != older.id(ws) {
-            return Err(err(
-                "a workspace key's link opens to another key than the list names",
-            ));
+            return Err(err("a workspace key's link opens to another key than the list names"));
         }
         out.push(older);
     }
@@ -252,17 +222,11 @@ pub fn ring(list: &PeopleList, newest: WorkspaceKey) -> Result<Vec<WorkspaceKey>
 /// LABEL_TAG ‖ origin)`, under generation 1 of the workspace key.
 pub fn origin_tag(first: &WorkspaceKey, workspace: &str, origin: &str) -> Result<[u8; 32], Error> {
     if first.generation != 1 {
-        return Err(err(
-            "an origin tag is under the workspace key's generation 1",
-        ));
+        return Err(err("an origin tag is under the workspace key's generation 1"));
     }
     let hk = hkdf::Hkdf::<Sha256>::new(None, &first.key[..]);
     let mut key = Zeroizing::new([0u8; KEY]);
-    hk.expand(
-        &[LABEL_TAG_KEY, &ws_bytes(workspace)].concat(),
-        &mut key[..],
-    )
-    .expect("32 bytes is a valid HKDF length");
+    hk.expand(&[LABEL_TAG_KEY, &ws_bytes(workspace)].concat(), &mut key[..]).expect("32 bytes is a valid HKDF length");
     let mut m = hmac::Hmac::<Sha256>::new_from_slice(&key[..]).expect("HMAC takes any key length");
     m.update(LABEL_TAG);
     m.update(origin.as_bytes());
@@ -298,19 +262,11 @@ impl std::fmt::Debug for ProjectKeys {
 
 impl ProjectKeys {
     pub fn generate() -> ProjectKeys {
-        ProjectKeys {
-            key: Zeroizing::new(e2e::random()),
-            ids: Zeroizing::new(e2e::random()),
-            current: None,
-        }
+        ProjectKeys { key: Zeroizing::new(e2e::random()), ids: Zeroizing::new(e2e::random()), current: None }
     }
 
     pub fn from_bytes(key: [u8; KEY], ids: [u8; KEY]) -> ProjectKeys {
-        ProjectKeys {
-            key: Zeroizing::new(key),
-            ids: Zeroizing::new(ids),
-            current: None,
-        }
+        ProjectKeys { key: Zeroizing::new(key), ids: Zeroizing::new(ids), current: None }
     }
 
     /// The generation a project key made at people-list seq `since` is: one
@@ -330,18 +286,12 @@ impl ProjectKeys {
     /// These keys with `key`, made at people-list seq `since`, as the
     /// project key that seals.
     pub fn rotated(&self, since: u64, key: &RotatedKey) -> ProjectKeys {
-        ProjectKeys {
-            current: Some((Self::generation_at(since), key.0.clone())),
-            ..self.clone()
-        }
+        ProjectKeys { current: Some((Self::generation_at(since), key.0.clone())), ..self.clone() }
     }
 
     /// These keys as the share made them: generation 1 seals.
     pub fn at_share(&self) -> ProjectKeys {
-        ProjectKeys {
-            current: None,
-            ..self.clone()
-        }
+        ProjectKeys { current: None, ..self.clone() }
     }
 
     /// The generation that seals: 1 until a rotation.
@@ -354,10 +304,7 @@ impl ProjectKeys {
     /// project ‖ generation (u32) ‖ key)`. Two admins who rotate at once are
     /// told apart by it: a reader takes the lower.
     pub fn key_id(&self, workspace: &str, project: &[u8; 32]) -> [u8; 16] {
-        let (g, key) = self
-            .current
-            .as_ref()
-            .map_or((1, &self.key), |(g, k)| (*g, k));
+        let (g, key) = self.current.as_ref().map_or((1, &self.key), |(g, k)| (*g, k));
         let mut h = Sha256::new();
         h.update(LABEL_PROJECT_KEY_ID);
         h.update(ws_bytes(workspace));
@@ -376,26 +323,15 @@ impl ProjectKeys {
     /// generation, the newest. A record under an older one is refused
     /// (`store::open_shared`) until its writer seals it again.
     pub fn sealing(&self) -> UserKeys {
-        let (g, key) = self
-            .current
-            .as_ref()
-            .map_or((1, &self.key), |(g, k)| (*g, k));
-        UserKeys::new(
-            UserKey::from_bytes(g, **key).expect("a generation from 1"),
-            [],
-        )
-        .expect("one generation is a ring")
+        let (g, key) = self.current.as_ref().map_or((1, &self.key), |(g, k)| (*g, k));
+        UserKeys::new(UserKey::from_bytes(g, **key).expect("a generation from 1"), []).expect("one generation is a ring")
     }
 
     /// Generation 1 alone, as the store seals with it: what the project's
     /// record is sealed under, so everyone on the people list reads its
     /// name and no one else its content (D25: closed, never hidden).
     pub fn first(&self) -> UserKeys {
-        UserKeys::new(
-            UserKey::from_bytes(1, *self.key).expect("generation 1 is a generation"),
-            [],
-        )
-        .expect("one generation is a ring")
+        UserKeys::new(UserKey::from_bytes(1, *self.key).expect("generation 1 is a generation"), []).expect("one generation is a ring")
     }
 
     /// The project's id: its first canonical origin under its own id key
@@ -405,142 +341,59 @@ impl ProjectKeys {
     }
 
     fn aad(workspace: &str, project: &[u8; 32], generation: u32) -> Vec<u8> {
-        [
-            LABEL_PROJECT_KEYS,
-            &ws_bytes(workspace),
-            project,
-            &generation.to_be_bytes(),
-        ]
-        .concat()
+        [LABEL_PROJECT_KEYS, &ws_bytes(workspace), project, &generation.to_be_bytes()].concat()
     }
 
     /// Both keys wrapped under `under`, bound to the workspace, the
     /// project and the generation: what a share carries
     /// (`WRAPPED_KEYS_LEN` bytes).
-    pub fn wrap(
-        &self,
-        under: &WorkspaceKey,
-        workspace: &str,
-        project: &[u8; 32],
-    ) -> [u8; WRAPPED_KEYS_LEN] {
+    pub fn wrap(&self, under: &WorkspaceKey, workspace: &str, project: &[u8; 32]) -> [u8; WRAPPED_KEYS_LEN] {
         self.wrap_with(under, workspace, project, e2e::random())
     }
 
     #[doc(hidden)]
-    pub fn wrap_with(
-        &self,
-        under: &WorkspaceKey,
-        workspace: &str,
-        project: &[u8; 32],
-        nonce: [u8; NONCE],
-    ) -> [u8; WRAPPED_KEYS_LEN] {
+    pub fn wrap_with(&self, under: &WorkspaceKey, workspace: &str, project: &[u8; 32], nonce: [u8; NONCE]) -> [u8; WRAPPED_KEYS_LEN] {
         let plain = Zeroizing::new([&self.key[..], &self.ids[..]].concat());
-        seal(
-            &under.key,
-            nonce,
-            &Self::aad(workspace, project, under.generation),
-            &plain,
-        )
-        .try_into()
-        .expect("the wrapped keys' length")
+        seal(&under.key, nonce, &Self::aad(workspace, project, under.generation), &plain).try_into().expect("the wrapped keys' length")
     }
 
     /// The keys a share carries, opened under the generation it names.
-    pub fn unwrap(
-        blob: &[u8; WRAPPED_KEYS_LEN],
-        under: &WorkspaceKey,
-        workspace: &str,
-        project: &[u8; 32],
-    ) -> Result<ProjectKeys, Error> {
-        let plain = open(
-            &under.key,
-            &Self::aad(workspace, project, under.generation),
-            blob,
-        )?;
-        Ok(ProjectKeys::from_bytes(
-            plain[..KEY].try_into().expect("32 bytes"),
-            plain[KEY..].try_into().expect("32 bytes"),
-        ))
+    pub fn unwrap(blob: &[u8; WRAPPED_KEYS_LEN], under: &WorkspaceKey, workspace: &str, project: &[u8; 32]) -> Result<ProjectKeys, Error> {
+        let plain = open(&under.key, &Self::aad(workspace, project, under.generation), blob)?;
+        Ok(ProjectKeys::from_bytes(plain[..KEY].try_into().expect("32 bytes"), plain[KEY..].try_into().expect("32 bytes")))
     }
 }
 
 fn to_person_plain(workspace: &str, key: &WorkspaceKey) -> Zeroizing<Vec<u8>> {
-    Zeroizing::new(
-        [
-            &ws_bytes(workspace)[..],
-            &key.generation.to_be_bytes(),
-            &key.key[..],
-        ]
-        .concat(),
-    )
+    Zeroizing::new([&ws_bytes(workspace)[..], &key.generation.to_be_bytes(), &key.key[..]].concat())
 }
 
 /// `key` wrapped to one person's devices (`to`, from their verified device
 /// list) by an admin's device `from`, which signs it.
-pub fn seal_to_person_devices(
-    key: &WorkspaceKey,
-    workspace: &str,
-    from: &DeviceId,
-    signer: &SigningKey,
-    to: &[DevicePublic],
-) -> Result<Vec<u8>, Error> {
-    e2e::seal_to_devices(
-        LABEL_TO_PERSON,
-        LABEL_TO_PERSON_KEY,
-        from,
-        signer,
-        to,
-        &to_person_plain(workspace, key),
-    )
+pub fn seal_to_person_devices(key: &WorkspaceKey, workspace: &str, from: &DeviceId, signer: &SigningKey, to: &[DevicePublic]) -> Result<Vec<u8>, Error> {
+    e2e::seal_to_devices(LABEL_TO_PERSON, LABEL_TO_PERSON_KEY, from, signer, to, &to_person_plain(workspace, key))
 }
 
 /// A workspace key wrapped to this device by `from`, whose signing key is
 /// `signing`, taken only as the generation the verified `list` names, with
 /// its id: a key wrapped by the registry, or for another workspace or
 /// generation, is refused.
-pub fn open_from_admin(
-    blob: &[u8],
-    list: &PeopleList,
-    from: &DeviceId,
-    signing: &SigningPublic,
-    me: &DeviceKey,
-) -> Result<WorkspaceKey, Error> {
-    let plain = Zeroizing::new(e2e::open_from_devices(
-        blob,
-        LABEL_TO_PERSON,
-        LABEL_TO_PERSON_KEY,
-        from,
-        signing,
-        me,
-    )?);
+pub fn open_from_admin(blob: &[u8], list: &PeopleList, from: &DeviceId, signing: &SigningPublic, me: &DeviceKey) -> Result<WorkspaceKey, Error> {
+    let plain = Zeroizing::new(e2e::open_from_devices(blob, LABEL_TO_PERSON, LABEL_TO_PERSON_KEY, from, signing, me)?);
     let ws = ws_bytes(list.workspace());
     if plain.len() != ws.len() + 4 + KEY || plain[..ws.len()] != ws[..] {
         return Err(err("the workspace key is another workspace's"));
     }
     let generation = u32::from_be_bytes(plain[ws.len()..ws.len() + 4].try_into().expect("4 bytes"));
-    let key = WorkspaceKey::from_bytes(
-        generation,
-        plain[ws.len() + 4..].try_into().expect("32 bytes"),
-    );
-    let named = list
-        .workspace_keys()
-        .iter()
-        .find(|k| k.generation == generation)
-        .ok_or_else(|| err("the people list names no such workspace key generation"))?;
+    let key = WorkspaceKey::from_bytes(generation, plain[ws.len() + 4..].try_into().expect("32 bytes"));
+    let named = list.workspace_keys().iter().find(|k| k.generation == generation).ok_or_else(|| err("the people list names no such workspace key generation"))?;
     if named.id != key.id(list.workspace()) {
-        return Err(err(
-            "the workspace key is not the one the people list names",
-        ));
+        return Err(err("the workspace key is not the one the people list names"));
     }
     Ok(key)
 }
 
-fn rotation_plain(
-    workspace: &str,
-    project: &[u8; 32],
-    since: u64,
-    key: &[u8; KEY],
-) -> Zeroizing<Vec<u8>> {
+fn rotation_plain(workspace: &str, project: &[u8; 32], since: u64, key: &[u8; KEY]) -> Zeroizing<Vec<u8>> {
     Zeroizing::new([&ws_bytes(workspace)[..], project, &since.to_be_bytes(), key].concat())
 }
 
@@ -548,29 +401,12 @@ fn rotation_plain(
 /// wrapped to one reader's devices (`to`, from their verified device list)
 /// by an admin's device `from`, which signs it (PJ10). Refused for keys
 /// that were never rotated: generation 1 travels in the share.
-pub fn seal_rotation(
-    keys: &ProjectKeys,
-    workspace: &str,
-    project: &[u8; 32],
-    since: u64,
-    from: &DeviceId,
-    signer: &SigningKey,
-    to: &[DevicePublic],
-) -> Result<Vec<u8>, Error> {
-    let Some((g, key)) = keys.current.as_ref() else {
-        return Err(err("generation 1 of a project key travels in its share"));
-    };
+pub fn seal_rotation(keys: &ProjectKeys, workspace: &str, project: &[u8; 32], since: u64, from: &DeviceId, signer: &SigningKey, to: &[DevicePublic]) -> Result<Vec<u8>, Error> {
+    let Some((g, key)) = keys.current.as_ref() else { return Err(err("generation 1 of a project key travels in its share")) };
     if *g != ProjectKeys::generation_at(since) {
         return Err(err("the project key was not made at that seq"));
     }
-    e2e::seal_to_devices(
-        LABEL_ROTATION,
-        LABEL_ROTATION_KEY,
-        from,
-        signer,
-        to,
-        &rotation_plain(workspace, project, since, key),
-    )
+    e2e::seal_to_devices(LABEL_ROTATION, LABEL_ROTATION_KEY, from, signer, to, &rotation_plain(workspace, project, since, key))
 }
 
 /// A rotated project key wrapped to this device by `from`, whose signing
@@ -578,37 +414,14 @@ pub fn seal_rotation(
 /// wrap for another workspace or project is refused; whether `from` is an
 /// admin's machine, and whether `since` is late enough, is the caller's to
 /// hold it to, by the verified list.
-pub fn open_rotation(
-    blob: &[u8],
-    workspace: &str,
-    project: &[u8; 32],
-    from: &DeviceId,
-    signing: &SigningPublic,
-    me: &DeviceKey,
-) -> Result<(u64, RotatedKey), Error> {
-    let plain = Zeroizing::new(e2e::open_from_devices(
-        blob,
-        LABEL_ROTATION,
-        LABEL_ROTATION_KEY,
-        from,
-        signing,
-        me,
-    )?);
+pub fn open_rotation(blob: &[u8], workspace: &str, project: &[u8; 32], from: &DeviceId, signing: &SigningPublic, me: &DeviceKey) -> Result<(u64, RotatedKey), Error> {
+    let plain = Zeroizing::new(e2e::open_from_devices(blob, LABEL_ROTATION, LABEL_ROTATION_KEY, from, signing, me)?);
     let head = [&ws_bytes(workspace)[..], project].concat();
     if plain.len() != head.len() + 8 + KEY || plain[..head.len()] != head[..] {
         return Err(err("the project key is another workspace's or project's"));
     }
-    let since = u64::from_be_bytes(
-        plain[head.len()..head.len() + 8]
-            .try_into()
-            .expect("8 bytes"),
-    );
-    Ok((
-        since,
-        RotatedKey(Zeroizing::new(
-            plain[head.len() + 8..].try_into().expect("32 bytes"),
-        )),
-    ))
+    let since = u64::from_be_bytes(plain[head.len()..head.len() + 8].try_into().expect("8 bytes"));
+    Ok((since, RotatedKey(Zeroizing::new(plain[head.len() + 8..].try_into().expect("32 bytes")))))
 }
 
 #[cfg(test)]
@@ -629,21 +442,10 @@ mod tests {
     fn project_keys_open_only_under_their_workspace_project_and_generation() {
         let (w, k) = (WorkspaceKey::generate(1), ProjectKeys::generate());
         let wrapped = k.wrap(&w, "ws", &[1; 32]);
-        assert_eq!(
-            ProjectKeys::unwrap(&wrapped, &w, "ws", &[1; 32]).unwrap(),
-            k
-        );
+        assert_eq!(ProjectKeys::unwrap(&wrapped, &w, "ws", &[1; 32]).unwrap(), k);
         assert!(ProjectKeys::unwrap(&wrapped, &w, "ws", &[2; 32]).is_err());
         assert!(ProjectKeys::unwrap(&wrapped, &w, "other", &[1; 32]).is_err());
-        assert!(
-            ProjectKeys::unwrap(
-                &wrapped,
-                &WorkspaceKey::from_bytes(2, *w.as_bytes()),
-                "ws",
-                &[1; 32]
-            )
-            .is_err()
-        );
+        assert!(ProjectKeys::unwrap(&wrapped, &WorkspaceKey::from_bytes(2, *w.as_bytes()), "ws", &[1; 32]).is_err());
     }
 
     #[test]
@@ -651,19 +453,9 @@ mod tests {
         let (d, s) = (DeviceKey::generate(), SigningKey::generate());
         let k = ProjectKeys::generate();
         assert_eq!(k.generation(), 1);
-        assert!(
-            seal_rotation(&k, "ws", &[1; 32], 4, &d.id(), &s, &[d.public()]).is_err(),
-            "generation 1 is the share's"
-        );
+        assert!(seal_rotation(&k, "ws", &[1; 32], 4, &d.id(), &s, &[d.public()]).is_err(), "generation 1 is the share's");
         let r = k.rotate(4);
-        assert_eq!(
-            (
-                r.generation(),
-                r.sealing().newest().generation(),
-                r.first().newest().generation()
-            ),
-            (5, 5, 1)
-        );
+        assert_eq!((r.generation(), r.sealing().newest().generation(), r.first().newest().generation()), (5, 5, 1));
         assert_eq!(r.id_key(), k.id_key(), "a rotation keeps the id key");
         assert_ne!(r.key_id("ws", &[1; 32]), k.rotate(4).key_id("ws", &[1; 32]));
         let blob = seal_rotation(&r, "ws", &[1; 32], 4, &d.id(), &s, &[d.public()]).unwrap();
@@ -671,18 +463,7 @@ mod tests {
         assert_eq!(k.rotated(since, &key), r);
         assert!(open_rotation(&blob, "ws", &[2; 32], &d.id(), &s.public(), &d).is_err());
         assert!(open_rotation(&blob, "other", &[1; 32], &d.id(), &s.public(), &d).is_err());
-        assert!(
-            open_rotation(
-                &blob,
-                "ws",
-                &[1; 32],
-                &d.id(),
-                &SigningKey::generate().public(),
-                &d
-            )
-            .is_err(),
-            "only as the device that signed it"
-        );
+        assert!(open_rotation(&blob, "ws", &[1; 32], &d.id(), &SigningKey::generate().public(), &d).is_err(), "only as the device that signed it");
         assert!(seal_rotation(&r, "ws", &[1; 32], 3, &d.id(), &s, &[d.public()]).is_err());
     }
 

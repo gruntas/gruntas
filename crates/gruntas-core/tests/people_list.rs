@@ -97,12 +97,7 @@ fn cl01_the_valid_list_verifies_to_its_state_and_every_link_chains() {
     let l = PeopleList::verify(&es, None, &cs, ws).unwrap();
     assert_eq!(state(&l), v["state"]);
     // Another workspace's reader refuses it.
-    assert_eq!(
-        PeopleList::verify(&es, None, &cs, "ws_other")
-            .unwrap_err()
-            .code(),
-        "unchained"
-    );
+    assert_eq!(PeopleList::verify(&es, None, &cs, "ws_other").unwrap_err().code(), "unchained");
     // Pinned at its own head, at an earlier entry, and extended one by one.
     assert_eq!(PeopleList::verify(&es, Some(l.head()), &cs, ws).unwrap(), l);
     assert!(
@@ -353,7 +348,10 @@ mod native {
             alice.remove(1);
             let mut bob = Who::new(3, "bob");
             bob.add(6, "laptop");
-            let (carol, dave) = (Who::new(4, "carol"), Who::new(5, "dave"));
+            let (carol, dave) = (
+                Who::new(4, "carol"),
+                Who::new(5, "dave"),
+            );
             let chains = vec![
                 alice.chain.clone(),
                 bob.chain.clone(),
@@ -379,10 +377,7 @@ mod native {
             // Started while alice's device list was at entry 0.
             let (_, start) = PeopleList::start(
                 WS,
-                Person {
-                    device_seq: 0,
-                    ..a.person()
-                },
+                Person { device_seq: 0, ..a.person() },
                 &Chain::verify(&a.entries[..1], None).unwrap(),
                 a.devs[0].id(),
                 &a.devs[0].signing,
@@ -605,18 +600,7 @@ mod native {
             ));
             cases.push((
                 "a registry user already on the list, under another device list",
-                then(
-                    w,
-                    es,
-                    3,
-                    Change::Add(Person {
-                        user: "user_bob".into(),
-                        ..mallory.person()
-                    }),
-                    a,
-                    0,
-                    1,
-                ),
+                then(w, es, 3, Change::Add(Person { user: "user_bob".into(), ..mallory.person() }), a, 0, 1),
                 Value::Null,
                 "invalid",
             ));
@@ -787,55 +771,12 @@ mod native {
                 b.extend_from_slice(&r.signer.0);
                 b
             };
-            let mut hand = |case: &str, bytes: Vec<u8>, expect: &str| {
-                out.push(json!({"case": case, "bytes": hex(&bytes), "signature": hex(&[0; 64]), "verifiedAgainst": "alice", "expect": expect}))
-            };
-            assert_eq!(
-                raw(&base, 1, &["openrouter", "work-api"]),
-                base.encode().unwrap(),
-                "the hand layout is the record's"
-            );
-            hand(
-                "a machine that left still sharing slots",
-                raw(
-                    &Record {
-                        slots: 2,
-                        ..base.clone()
-                    },
-                    2,
-                    &[],
-                ),
-                "invalid",
-            );
-            hand(
-                "its instances out of order",
-                raw(&base, 1, &["work-api", "openrouter"]),
-                "invalid",
-            );
-            hand(
-                "revision 0",
-                raw(
-                    &Record {
-                        revision: 0,
-                        ..base.clone()
-                    },
-                    1,
-                    &["work-api"],
-                ),
-                "invalid",
-            );
-            hand(
-                "a cluster named like default's",
-                raw(
-                    &Record {
-                        cluster: "Design".into(),
-                        ..base.clone()
-                    },
-                    1,
-                    &["work-api"],
-                ),
-                "invalid",
-            );
+            let mut hand = |case: &str, bytes: Vec<u8>, expect: &str| out.push(json!({"case": case, "bytes": hex(&bytes), "signature": hex(&[0; 64]), "verifiedAgainst": "alice", "expect": expect}));
+            assert_eq!(raw(&base, 1, &["openrouter", "work-api"]), base.encode().unwrap(), "the hand layout is the record's");
+            hand("a machine that left still sharing slots", raw(&Record { slots: 2, ..base.clone() }, 2, &[]), "invalid");
+            hand("its instances out of order", raw(&base, 1, &["work-api", "openrouter"]), "invalid");
+            hand("revision 0", raw(&Record { revision: 0, ..base.clone() }, 1, &["work-api"]), "invalid");
+            hand("a cluster named like default's", raw(&Record { cluster: "Design".into(), ..base.clone() }, 1, &["work-api"]), "invalid");
             hand("an unknown state", raw(&base, 3, &[]), "malformed");
             out
         }

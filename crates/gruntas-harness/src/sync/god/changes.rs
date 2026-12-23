@@ -30,13 +30,10 @@
 
 use super::super::auto::Config;
 use crate::daemon::lists::Store;
-use crate::daemon::registry::{Registry, write_private};
+use crate::daemon::registry::{write_private, Registry};
 use gruntas_api::autoupgrade::release::{is_release, version_less};
 use gruntas_api::autoupgrade::state::{BinaryState, HaltKind};
-use gruntas_client::host_command::{
-    Change, ChangesSince, HostAnswer, ListChange, ListEvent, MACHINE_SESSION, MAX_RECORD,
-    UpgradeChange, UpgradeEvent,
-};
+use gruntas_client::host_command::{Change, ChangesSince, HostAnswer, ListChange, ListEvent, UpgradeChange, UpgradeEvent, MACHINE_SESSION, MAX_RECORD};
 use gruntas_client::lists::{List, ListState};
 use gruntas_client::status::{Task, TaskState};
 use serde::{Deserialize, Serialize};
@@ -100,14 +97,8 @@ impl UpgradeSeen {
             running: running.to_string(),
             staged: record.staged.as_ref().map(|b| b.version.clone()),
             skipped: record.skipped.clone(),
-            failure: record
-                .failure
-                .as_ref()
-                .map(|f| (f.version.clone(), f.reason.clone())),
-            halt: record
-                .halt
-                .as_ref()
-                .map(|h| (String::from(h.kind.clone()), h.reason.clone())),
+            failure: record.failure.as_ref().map(|f| (f.version.clone(), f.reason.clone())),
+            halt: record.halt.as_ref().map(|h| (String::from(h.kind.clone()), h.reason.clone())),
         }
     }
 }
@@ -143,10 +134,7 @@ struct ListSeen {
 
 impl Log {
     fn load(dir: &Path) -> Log {
-        std::fs::read(dir.join(FILE))
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+        std::fs::read(dir.join(FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
     }
 }
 
@@ -182,43 +170,20 @@ impl Watch {
     /// `observe`, with the machine's auto-upgrade as it stands `now`
     /// (`UpgradeSeen`): its events logged too. None leaves them as last
     /// seen.
-    pub fn observe_with(
-        &mut self,
-        dir: &Path,
-        tasks: &[Task],
-        upgrade: Option<&UpgradeSeen>,
-        now: jiff::Timestamp,
-    ) {
+    pub fn observe_with(&mut self, dir: &Path, tasks: &[Task], upgrade: Option<&UpgradeSeen>, now: jiff::Timestamp) {
         let store = read_lists(&mut self.store, dir);
         let log = self.log.get_or_insert_with(|| Log::load(dir));
-        let mut at = log
-            .changes
-            .last()
-            .and_then(|c| c.at.parse::<jiff::Timestamp>().ok())
-            .map_or(now, |last| now.max(last));
+        let mut at = log.changes.last().and_then(|c| c.at.parse::<jiff::Timestamp>().ok()).map_or(now, |last| now.max(last));
         let mut changed = false;
         for t in tasks {
             let state = t.status.state;
-            let summary = t
-                .status
-                .message
-                .as_ref()
-                .map(|m| m.summary())
-                .unwrap_or_default();
+            let summary = t.status.message.as_ref().map(|m| m.summary()).unwrap_or_default();
             let was = log.seen.get(&t.id);
             let moved = was.is_none_or(|w| w.0 != state);
             let reported = !summary.is_empty() && was.is_none_or(|w| w.1 != summary);
             if moved || reported {
                 at += jiff::SignedDuration::from_nanos(1);
-                log.changes.push(Change {
-                    session: t.id.clone(),
-                    at: at.to_string(),
-                    state: Some(state),
-                    summary: reported.then(|| summary.clone()),
-                    list: None,
-                    project: t.metadata.gruntas.project.as_ref().map(|p| p.value.clone()),
-                    upgrade: None,
-                });
+                log.changes.push(Change { session: t.id.clone(), at: at.to_string(), state: Some(state), summary: reported.then(|| summary.clone()), list: None, project: t.metadata.gruntas.project.as_ref().map(|p| p.value.clone()), upgrade: None });
                 changed = true;
             }
             if was != Some(&(state, summary.clone())) {
@@ -242,8 +207,7 @@ impl Watch {
             return;
         }
         let oldest = now - KEPT;
-        log.changes
-            .retain(|c| c.at.parse::<jiff::Timestamp>().is_ok_and(|t| t >= oldest));
+        log.changes.retain(|c| c.at.parse::<jiff::Timestamp>().is_ok_and(|t| t >= oldest));
         let over = log.changes.len().saturating_sub(MAX_CHANGES);
         log.changes.drain(..over);
         if let Ok(bytes) = serde_json::to_vec(&*log) {
@@ -259,9 +223,7 @@ fn read_lists<'a>(kept: &'a mut Option<(Stamp, Store)>, dir: &Path) -> Option<&'
     let path = dir.join(crate::daemon::lists::FILE);
     let stamp = match std::fs::metadata(&path) {
         Ok(m) => (m.ino(), m.modified().ok()?),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            (0, std::time::SystemTime::UNIX_EPOCH)
-        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (0, std::time::SystemTime::UNIX_EPOCH),
         Err(_) => return None,
     };
     if kept.as_ref().is_none_or(|(at, _)| *at != stamp) {
@@ -279,45 +241,22 @@ impl Log {
     /// `store`'s events since the last look logged, each at the next
     /// nanosecond from `at`; whether the log changed. The first look logs
     /// none: what is there already happened.
-    fn observe_lists(
-        &mut self,
-        dir: &Path,
-        store: &Store,
-        now: jiff::Timestamp,
-        at: &mut jiff::Timestamp,
-    ) -> bool {
+    fn observe_lists(&mut self, dir: &Path, store: &Store, now: jiff::Timestamp, at: &mut jiff::Timestamp) -> bool {
         let first = self.lists.is_none();
         let was = self.lists.take().unwrap_or_default();
         let mut seen = ListsSeen::default();
         let mut events: Vec<(String, ListChange)> = Vec::new();
-        let event = |l: &List, event: ListEvent, decision: Option<&str>| ListChange {
-            event,
-            project: l.project.clone(),
-            key: l.key.clone(),
-            title: l.title.clone(),
-            decision: decision.map(str::to_string),
-        };
-        let list_of = |project: &str, key: &str| {
-            store
-                .lists()
-                .iter()
-                .find(|l| l.project == project && l.key == key)
-        };
+        let event = |l: &List, event: ListEvent, decision: Option<&str>| ListChange { event, project: l.project.clone(), key: l.key.clone(), title: l.title.clone(), decision: decision.map(str::to_string) };
+        let list_of = |project: &str, key: &str| store.lists().iter().find(|l| l.project == project && l.key == key);
         for d in store.decisions() {
             let answered = d.answer.is_some();
             let before = was.decisions.get(&d.id).copied();
             if let Some(l) = list_of(&d.project, &d.list).filter(|_| !first) {
                 if before.is_none() {
-                    events.push((
-                        d.opened_by.clone(),
-                        event(l, ListEvent::DecisionOpened, Some(&d.id)),
-                    ));
+                    events.push((d.opened_by.clone(), event(l, ListEvent::DecisionOpened, Some(&d.id))));
                 }
                 if answered && before != Some(true) {
-                    events.push((
-                        l.holder.session.clone(),
-                        event(l, ListEvent::DecisionAnswered, Some(&d.id)),
-                    ));
+                    events.push((l.holder.session.clone(), event(l, ListEvent::DecisionAnswered, Some(&d.id))));
                 }
             }
             seen.decisions.insert(d.id.clone(), answered);
@@ -325,55 +264,27 @@ impl Log {
         // Read once, at the first unfinished list; none when it doesn't read.
         let mut registry: Option<Option<Registry>> = None;
         for l in store.lists() {
-            let before = was
-                .lists
-                .iter()
-                .find(|s| s.project == l.project && s.key == l.key);
+            let before = was.lists.iter().find(|s| s.project == l.project && s.key == l.key);
             // Only a list that moves to finished: from one finished state
             // to another is no news.
             if !first && l.state.is_finished() && before.is_none_or(|b| !b.state.is_finished()) {
-                let e = if l.state == ListState::Failed {
-                    ListEvent::ListFailed
-                } else {
-                    ListEvent::ListFinished
-                };
+                let e = if l.state == ListState::Failed { ListEvent::ListFailed } else { ListEvent::ListFinished };
                 events.push((l.holder.session.clone(), event(l, e, None)));
             }
             // A finished list's holder is never gone; one reopened is
             // judged anew.
-            let mut s = ListSeen {
-                project: l.project.clone(),
-                key: l.key.clone(),
-                state: l.state,
-                holder: l.holder.session.clone(),
-                gone_since: None,
-                gone_logged: false,
-            };
+            let mut s = ListSeen { project: l.project.clone(), key: l.key.clone(), state: l.state, holder: l.holder.session.clone(), gone_since: None, gone_logged: false };
             if !l.state.is_finished() {
-                let kept = before
-                    .filter(|b| b.holder == l.holder.session && !b.state.is_finished())
-                    .map(|b| (b.gone_since.clone(), b.gone_logged))
-                    .unwrap_or_default();
-                match registry
-                    .get_or_insert_with(|| Registry::try_read(dir))
-                    .as_ref()
-                    .map(|r| r.get(&l.holder.session).is_some())
-                {
+                let kept = before.filter(|b| b.holder == l.holder.session && !b.state.is_finished()).map(|b| (b.gone_since.clone(), b.gone_logged)).unwrap_or_default();
+                match registry.get_or_insert_with(|| Registry::try_read(dir)).as_ref().map(|r| r.get(&l.holder.session).is_some()) {
                     // Unread: judged at the next look, as it stood.
                     None => (s.gone_since, s.gone_logged) = kept,
                     Some(true) => {}
                     Some(false) => {
                         let since = kept.0.unwrap_or_else(|| now.to_string());
                         s.gone_logged = kept.1;
-                        if !s.gone_logged
-                            && since
-                                .parse::<jiff::Timestamp>()
-                                .is_ok_and(|t| now.duration_since(t) >= HOLDER_GONE_AFTER)
-                        {
-                            events.push((
-                                l.holder.session.clone(),
-                                event(l, ListEvent::HolderGone, None),
-                            ));
+                        if !s.gone_logged && since.parse::<jiff::Timestamp>().is_ok_and(|t| now.duration_since(t) >= HOLDER_GONE_AFTER) {
+                            events.push((l.holder.session.clone(), event(l, ListEvent::HolderGone, None)));
                             s.gone_logged = true;
                         }
                         s.gone_since = Some(since);
@@ -385,15 +296,7 @@ impl Log {
         let changed = !events.is_empty() || first || seen != was;
         for (session, list) in events {
             *at += jiff::SignedDuration::from_nanos(1);
-            self.changes.push(Change {
-                session,
-                at: at.to_string(),
-                state: None,
-                summary: None,
-                list: Some(list),
-                project: None,
-                upgrade: None,
-            });
+            self.changes.push(Change { session, at: at.to_string(), state: None, summary: None, list: Some(list), project: None, upgrade: None });
         }
         self.lists = Some(seen);
         changed
@@ -405,23 +308,13 @@ impl Log {
     /// against what the log last saw, each at the next nanosecond from
     /// `at`; whether the log changed. The first look logs none.
     fn observe_upgrade(&mut self, now: &UpgradeSeen, at: &mut jiff::Timestamp) -> bool {
-        let Some(was) = self.upgrade.replace(now.clone()) else {
-            return true;
-        };
+        let Some(was) = self.upgrade.replace(now.clone()) else { return true };
         if was == *now {
             return false;
         }
         for (event, summary) in upgrade_events(&was, now) {
             *at += jiff::SignedDuration::from_nanos(1);
-            self.changes.push(Change {
-                session: MACHINE_SESSION.into(),
-                at: at.to_string(),
-                state: None,
-                summary: Some(summary),
-                list: None,
-                project: None,
-                upgrade: Some(event),
-            });
+            self.changes.push(Change { session: MACHINE_SESSION.into(), at: at.to_string(), state: None, summary: Some(summary), list: None, project: None, upgrade: Some(event) });
         }
         true
     }
@@ -434,75 +327,33 @@ impl Log {
 /// block.
 fn upgrade_events(was: &UpgradeSeen, now: &UpgradeSeen) -> Vec<(UpgradeChange, String)> {
     let mut out = Vec::new();
-    let halt = |kind: &str| {
-        now.halt
-            .as_ref()
-            .filter(|(k, _)| k == kind && was.halt.as_ref().is_none_or(|(w, _)| w != kind))
-            .map(|(_, r)| trimmed(r))
-    };
-    let (paused, blocked) = (
-        halt(&String::from(HaltKind::Paused)),
-        halt(&String::from(HaltKind::Blocked)),
-    );
-    let change = |event, version: &str, from: Option<&str>, reason: Option<&str>| UpgradeChange {
-        event,
-        version: version.to_string(),
-        from: from.map(str::to_string),
-        reason: reason.map(str::to_string),
-    };
-    if let Some(v) = now
-        .staged
-        .as_deref()
-        .filter(|v| was.staged.as_deref() != Some(v))
-    {
-        out.push((
-            change(UpgradeEvent::Staged, v, None, None),
-            format!("auto-upgrade: {v} staged"),
-        ));
+    let halt = |kind: &str| now.halt.as_ref().filter(|(k, _)| k == kind && was.halt.as_ref().is_none_or(|(w, _)| w != kind)).map(|(_, r)| trimmed(r));
+    let (paused, blocked) = (halt(&String::from(HaltKind::Paused)), halt(&String::from(HaltKind::Blocked)));
+    let change = |event, version: &str, from: Option<&str>, reason: Option<&str>| UpgradeChange { event, version: version.to_string(), from: from.map(str::to_string), reason: reason.map(str::to_string) };
+    if let Some(v) = now.staged.as_deref().filter(|v| was.staged.as_deref() != Some(v)) {
+        out.push((change(UpgradeEvent::Staged, v, None, None), format!("auto-upgrade: {v} staged")));
     }
     if version_less(&was.running, &now.running) {
         let (v, from) = (&now.running, &was.running);
-        out.push((
-            change(UpgradeEvent::Restarted, v, Some(from), None),
-            format!("auto-upgrade: restarted onto {v}, from {from}"),
-        ));
+        out.push((change(UpgradeEvent::Restarted, v, Some(from), None), format!("auto-upgrade: restarted onto {v}, from {from}")));
     }
     for v in now.skipped.iter().filter(|v| !was.skipped.contains(v)) {
         // The record keeps the failure of the release last rolled back; a
         // record without it says why only when it pauses.
-        let failure = now
-            .failure
-            .as_ref()
-            .filter(|(of, _)| of == v)
-            .map(|(_, f)| trimmed(&format!("{v} failed its first start ({f})")));
+        let failure = now.failure.as_ref().filter(|(of, _)| of == v).map(|(_, f)| trimmed(&format!("{v} failed its first start ({f})")));
         let last = now.skipped.last() == Some(v);
-        let why = failure
-            .or_else(|| paused.clone().filter(|_| last))
-            .unwrap_or_else(|| "it failed its first start".into());
-        out.push((
-            change(UpgradeEvent::RolledBack, v, None, Some(&why)),
-            format!("auto-upgrade: {v} rolled back: {why}"),
-        ));
+        let why = failure.or_else(|| paused.clone().filter(|_| last)).unwrap_or_else(|| "it failed its first start".into());
+        out.push((change(UpgradeEvent::RolledBack, v, None, Some(&why)), format!("auto-upgrade: {v} rolled back: {why}")));
     }
     // The release a halt is about: the one its reason names other than the
     // running one (a rollback's reason names where it went back to), else
     // the one last skipped, else the running one.
-    let about = |reason: &str| {
-        named_release(reason, &now.running)
-            .or_else(|| now.skipped.last().cloned())
-            .unwrap_or_else(|| now.running.clone())
-    };
+    let about = |reason: &str| named_release(reason, &now.running).or_else(|| now.skipped.last().cloned()).unwrap_or_else(|| now.running.clone());
     if let Some(why) = paused {
-        out.push((
-            change(UpgradeEvent::Paused, &about(&why), None, Some(&why)),
-            format!("auto-upgrade paused: {why}"),
-        ));
+        out.push((change(UpgradeEvent::Paused, &about(&why), None, Some(&why)), format!("auto-upgrade paused: {why}")));
     }
     if let Some(why) = blocked {
-        out.push((
-            change(UpgradeEvent::Blocked, &about(&why), None, Some(&why)),
-            format!("auto-upgrade blocked: {why}"),
-        ));
+        out.push((change(UpgradeEvent::Blocked, &about(&why), None, Some(&why)), format!("auto-upgrade blocked: {why}")));
     }
     out
 }
@@ -510,11 +361,7 @@ fn upgrade_events(was: &UpgradeSeen, now: &UpgradeSeen) -> Vec<(UpgradeChange, S
 /// The first release version a reason names (`2026.12.18`, `v2026.12.18`)
 /// other than `not`.
 fn named_release(reason: &str, not: &str) -> Option<String> {
-    reason
-        .split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | ',' | ':' | ';' | '`'))
-        .map(|w| w.trim_end_matches('.').trim_start_matches('v'))
-        .find(|w| is_release(w) && *w != not)
-        .map(str::to_string)
+    reason.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | ',' | ':' | ';' | '`')).map(|w| w.trim_end_matches('.').trim_start_matches('v')).find(|w| is_release(w) && *w != not).map(str::to_string)
 }
 
 /// `reason` on one line, cut at a character to `MOST_REASON` bytes.
@@ -557,14 +404,8 @@ pub fn after(log: impl IntoIterator<Item = Change>, since: &str) -> ChangesSince
         }
         changes.push(change);
     }
-    let at = changes
-        .last()
-        .map_or_else(|| since.to_string(), |c| c.at.clone());
-    ChangesSince {
-        since: since.to_string(),
-        at,
-        changes,
-    }
+    let at = changes.last().map_or_else(|| since.to_string(), |c| c.at.clone());
+    ChangesSince { since: since.to_string(), at, changes }
 }
 
 #[cfg(test)]
@@ -587,35 +428,18 @@ mod tests {
         use crate::protocol::{Activity, PluginHarness, Registration};
         let mut r = Registry::default();
         for s in sessions {
-            r.apply(&Activity::Register(Registration {
-                session_id: s.to_string(),
-                harness: PluginHarness::Claude,
-                harness_pid: None,
-                config_home: None,
-                cwd: None,
-                repository: None,
-                transcript_path: None,
-                attendance: None,
-            }));
+            r.apply(&Activity::Register(Registration { session_id: s.to_string(), harness: PluginHarness::Claude, harness_pid: None, config_home: None, cwd: None, repository: None, transcript_path: None, attendance: None }));
         }
         r.save(dir).unwrap();
     }
 
     /// `change` made to `dir`'s lists at `now`.
-    fn lists<T>(
-        dir: &Path,
-        now: jiff::Timestamp,
-        change: impl FnOnce(&mut Store) -> Result<T, gruntas_client::lists::Refusal>,
-    ) {
+    fn lists<T>(dir: &Path, now: jiff::Timestamp, change: impl FnOnce(&mut Store) -> Result<T, gruntas_client::lists::Refusal>) {
         Store::update(dir, now, change).unwrap().unwrap();
     }
 
     fn claim(title: &str, holder: &str) -> crate::daemon::lists::Claim {
-        crate::daemon::lists::Claim {
-            title: title.into(),
-            holder: holder.into(),
-            ..Default::default()
-        }
+        crate::daemon::lists::Claim { title: title.into(), holder: holder.into(), ..Default::default() }
     }
 
     fn plus(t: jiff::Timestamp, secs: i64) -> jiff::Timestamp {
@@ -624,14 +448,7 @@ mod tests {
 
     /// The list events logged, as (session, event, key, title, decision).
     fn events(dir: &Path, since: &str) -> Vec<(String, ListEvent, String, String, Option<String>)> {
-        since_in(dir, since)
-            .changes
-            .into_iter()
-            .filter_map(|c| {
-                c.list
-                    .map(|l| (c.session, l.event, l.key, l.title, l.decision))
-            })
-            .collect()
+        since_in(dir, since).changes.into_iter().filter_map(|c| c.list.map(|l| (c.session, l.event, l.key, l.title, l.decision))).collect()
     }
 
     /// R-CHG-1: a decision opened, a decision answered, a list finished and
@@ -646,114 +463,42 @@ mod tests {
         let d = dir.as_path();
         let t0 = at("2026-11-28T10:00:00Z");
         registered(d, &[HOLDER, "asker"]);
-        lists(d, t0, |s| {
-            s.put(PROJECT, "old", claim("Old work", HOLDER), t0)
-                .map(|_| ())
-        });
-        lists(d, t0, |s| {
-            s.set_state(PROJECT, "old", ListState::Completed, t0)
-                .map(|_| ())
-        });
+        lists(d, t0, |s| s.put(PROJECT, "old", claim("Old work", HOLDER), t0).map(|_| ()));
+        lists(d, t0, |s| s.set_state(PROJECT, "old", ListState::Completed, t0).map(|_| ()));
         let mut w = Watch::default();
         w.observe(d, &[], t0);
-        assert!(
-            events(d, "2026-11-28T00:00:00Z").is_empty(),
-            "the first look logs what is already there as nothing new"
-        );
+        assert!(events(d, "2026-11-28T00:00:00Z").is_empty(), "the first look logs what is already there as nothing new");
 
         let t1 = plus(t0, 60);
-        lists(d, t1, |s| {
-            s.put(PROJECT, "train", claim("Lists and decisions", HOLDER), t1)
-                .map(|_| ())
-        });
-        lists(d, t1, |s| {
-            s.put(PROJECT, "other", claim("Other work", HOLDER), t1)
-                .map(|_| ())
-        });
-        let ask = NewDecision {
-            key: "store".into(),
-            question: "Which store?".into(),
-            options: vec!["json".into(), "sqlite".into()],
-            ..NewDecision::default()
-        };
-        lists(d, t1, |s| {
-            s.ask(PROJECT, "train", ask, "asker", t1, || "dec-1".into())
-                .map(|_| ())
-        });
+        lists(d, t1, |s| s.put(PROJECT, "train", claim("Lists and decisions", HOLDER), t1).map(|_| ()));
+        lists(d, t1, |s| s.put(PROJECT, "other", claim("Other work", HOLDER), t1).map(|_| ()));
+        let ask = NewDecision { key: "store".into(), question: "Which store?".into(), options: vec!["json".into(), "sqlite".into()], ..NewDecision::default() };
+        lists(d, t1, |s| s.ask(PROJECT, "train", ask, "asker", t1, || "dec-1".into()).map(|_| ()));
         w.observe(d, &[], t1);
         let t2 = plus(t1, 1);
-        let by = Answerer {
-            role: None,
-            user: "usr_1".into(),
-            device: "dev".into(),
-            kind: OriginKind::Person,
-            session: None,
-            via: None,
-        };
-        lists(d, t2, |s| {
-            s.answer("dec-1", &Choice::Option("a".into()), by, t2)
-                .map(|_| ())
-        });
+        let by = Answerer { role: None, user: "usr_1".into(), device: "dev".into(), kind: OriginKind::Person, session: None, via: None };
+        lists(d, t2, |s| s.answer("dec-1", &Choice::Option("a".into()), by, t2).map(|_| ()));
         w.observe(d, &[], t2);
         let t3 = plus(t2, 1);
-        lists(d, t3, |s| {
-            s.set_state(PROJECT, "train", ListState::Completed, t3)
-                .map(|_| ())
-        });
-        lists(d, t3, |s| {
-            s.set_state(PROJECT, "other", ListState::Failed, t3)
-                .map(|_| ())
-        });
+        lists(d, t3, |s| s.set_state(PROJECT, "train", ListState::Completed, t3).map(|_| ()));
+        lists(d, t3, |s| s.set_state(PROJECT, "other", ListState::Failed, t3).map(|_| ()));
         w.observe(d, &[], t3);
         // From one finished state to another is no news.
-        lists(d, plus(t3, 1), |s| {
-            s.set_state(PROJECT, "train", ListState::Canceled, plus(t3, 1))
-                .map(|_| ())
-        });
+        lists(d, plus(t3, 1), |s| s.set_state(PROJECT, "train", ListState::Canceled, plus(t3, 1)).map(|_| ()));
         w.observe(d, &[], plus(t3, 1));
         Watch::default().observe(d, &[], plus(t3, 2));
 
         let s = |x: &str| x.to_string();
         let want = vec![
-            (
-                s("asker"),
-                ListEvent::DecisionOpened,
-                s("train"),
-                s("Lists and decisions"),
-                Some(s("dec-1")),
-            ),
-            (
-                s(HOLDER),
-                ListEvent::DecisionAnswered,
-                s("train"),
-                s("Lists and decisions"),
-                Some(s("dec-1")),
-            ),
-            (
-                s(HOLDER),
-                ListEvent::ListFinished,
-                s("train"),
-                s("Lists and decisions"),
-                None,
-            ),
-            (
-                s(HOLDER),
-                ListEvent::ListFailed,
-                s("other"),
-                s("Other work"),
-                None,
-            ),
+            (s("asker"), ListEvent::DecisionOpened, s("train"), s("Lists and decisions"), Some(s("dec-1"))),
+            (s(HOLDER), ListEvent::DecisionAnswered, s("train"), s("Lists and decisions"), Some(s("dec-1"))),
+            (s(HOLDER), ListEvent::ListFinished, s("train"), s("Lists and decisions"), None),
+            (s(HOLDER), ListEvent::ListFailed, s("other"), s("Other work"), None),
         ];
         assert_eq!(events(d, "2026-11-28T00:00:00Z"), want);
         // Each carries its project, and none a session's state or summary.
         let all = since_in(d, "2026-11-28T00:00:00Z");
-        assert!(
-            all.changes
-                .iter()
-                .all(|c| c.list.as_ref().is_some_and(|l| l.project == PROJECT)
-                    && c.state.is_none()
-                    && c.summary.is_none())
-        );
+        assert!(all.changes.iter().all(|c| c.list.as_ref().is_some_and(|l| l.project == PROJECT) && c.state.is_none() && c.summary.is_none()));
         // Asked since the answer, only what came after it.
         assert_eq!(events(d, &all.changes[1].at), want[2..]);
         let _ = std::fs::remove_dir_all(&dir);
@@ -770,20 +515,10 @@ mod tests {
         let d = dir.as_path();
         let t0 = at("2026-11-28T10:00:00Z");
         registered(d, &["h1", "h2", "h3", "h5"]);
-        for (key, title, holder) in [
-            ("left", "Left behind", "h1"),
-            ("taken", "Taken over", "h2"),
-            ("done", "Done work", "h3"),
-            ("ending", "Ending", "h5"),
-        ] {
-            lists(d, t0, |s| {
-                s.put(PROJECT, key, claim(title, holder), t0).map(|_| ())
-            });
+        for (key, title, holder) in [("left", "Left behind", "h1"), ("taken", "Taken over", "h2"), ("done", "Done work", "h3"), ("ending", "Ending", "h5")] {
+            lists(d, t0, |s| s.put(PROJECT, key, claim(title, holder), t0).map(|_| ()));
         }
-        lists(d, t0, |s| {
-            s.set_state(PROJECT, "done", ListState::Completed, t0)
-                .map(|_| ())
-        });
+        lists(d, t0, |s| s.set_state(PROJECT, "done", ListState::Completed, t0).map(|_| ()));
         let mut w = Watch::default();
         w.observe(d, &[], t0);
 
@@ -794,27 +529,12 @@ mod tests {
         // Within the 2 minutes, another session claims one (and is gone
         // by the next look), and another list is finished.
         let t2 = plus(t1, 60);
-        lists(d, t2, |s| {
-            s.put(PROJECT, "taken", claim("Taken over", "h4"), t2)
-                .map(|_| ())
-        });
-        lists(d, t2, |s| {
-            s.set_state(PROJECT, "ending", ListState::Completed, t2)
-                .map(|_| ())
-        });
+        lists(d, t2, |s| s.put(PROJECT, "taken", claim("Taken over", "h4"), t2).map(|_| ()));
+        lists(d, t2, |s| s.set_state(PROJECT, "ending", ListState::Completed, t2).map(|_| ()));
         w.observe(d, &[], t2);
-        let gone = |since: &str| {
-            events(d, since)
-                .into_iter()
-                .filter(|e| e.1 == ListEvent::HolderGone)
-                .map(|e| (e.0, e.2))
-                .collect::<Vec<_>>()
-        };
+        let gone = |since: &str| events(d, since).into_iter().filter(|e| e.1 == ListEvent::HolderGone).map(|e| (e.0, e.2)).collect::<Vec<_>>();
         w.observe(d, &[], plus(t1, 119));
-        assert!(
-            gone("2026-11-28T00:00:00Z").is_empty(),
-            "not gone 2 minutes yet"
-        );
+        assert!(gone("2026-11-28T00:00:00Z").is_empty(), "not gone 2 minutes yet");
         w.observe(d, &[], plus(t1, 120));
         let s = |x: &str| x.to_string();
         assert_eq!(gone("2026-11-28T00:00:00Z"), [(s("h1"), s("left"))]);
@@ -824,16 +544,10 @@ mod tests {
         w.observe(d, &[], plus(t2, 120));
         // A restarted watch, later, logs neither a second time.
         Watch::default().observe(d, &[], plus(t1, 600));
-        assert_eq!(
-            gone("2026-11-28T00:00:00Z"),
-            [(s("h1"), s("left")), (s("h4"), s("taken"))]
-        );
+        assert_eq!(gone("2026-11-28T00:00:00Z"), [(s("h1"), s("left")), (s("h4"), s("taken"))]);
         // Reopened with its holder still gone, it is gone anew.
         let t4 = plus(t1, 700);
-        lists(d, t4, |s| {
-            s.set_state(PROJECT, "done", ListState::Working, t4)
-                .map(|_| ())
-        });
+        lists(d, t4, |s| s.set_state(PROJECT, "done", ListState::Working, t4).map(|_| ()));
         w.observe(d, &[], t4);
         w.observe(d, &[], plus(t4, 120));
         assert_eq!(gone(&plus(t1, 600).to_string()), [(s("h3"), s("done"))]);
@@ -841,17 +555,11 @@ mod tests {
         // time a holder has been gone still counts.
         let t5 = plus(t4, 200);
         let mark = since_in(d, "2026-11-28T00:00:00Z").at;
-        lists(d, t5, |s| {
-            s.put(PROJECT, "stuck", claim("Stuck", "h6"), t5)
-                .map(|_| ())
-        });
+        lists(d, t5, |s| s.put(PROJECT, "stuck", claim("Stuck", "h6"), t5).map(|_| ()));
         w.observe(d, &[], t5);
         std::fs::write(d.join(crate::daemon::registry::FILE), b"{not json").unwrap();
         w.observe(d, &[], plus(t5, 300));
-        assert!(
-            gone(&mark).is_empty(),
-            "an unread registry is no holder gone"
-        );
+        assert!(gone(&mark).is_empty(), "an unread registry is no holder gone");
         registered(d, &[]);
         w.observe(d, &[], plus(t5, 301));
         assert_eq!(gone(&mark), [(s("h6"), s("stuck"))]);
@@ -860,16 +568,7 @@ mod tests {
 
     fn task(id: &str, state: TaskState, summary: &str) -> Task {
         let message = (!summary.is_empty()).then(|| Message::text("m", summary));
-        Task {
-            id: id.into(),
-            status: TaskStatus {
-                state,
-                message,
-                timestamp: String::new(),
-            },
-            history: Vec::new(),
-            metadata: TaskMetadata::default(),
-        }
+        Task { id: id.into(), status: TaskStatus { state, message, timestamp: String::new() }, history: Vec::new(), metadata: TaskMetadata::default() }
     }
 
     fn at(s: &str) -> jiff::Timestamp {
@@ -886,73 +585,21 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let d = dir.as_path();
         let mut w = Watch::default();
-        w.observe(
-            d,
-            &[task("a", TaskState::Working, "")],
-            at("2026-11-23T09:00:00Z"),
-        );
-        w.observe(
-            d,
-            &[task("a", TaskState::Working, "")],
-            at("2026-11-24T09:00:00Z"),
-        );
-        w.observe(
-            d,
-            &[
-                task("a", TaskState::InputRequired, ""),
-                task("b", TaskState::Working, ""),
-            ],
-            at("2026-11-24T10:00:00Z"),
-        );
-        w.observe(
-            d,
-            &[
-                task("a", TaskState::Completed, "built it"),
-                task("b", TaskState::Working, ""),
-            ],
-            at("2026-11-24T10:05:00Z"),
-        );
-        Watch::default().observe(
-            d,
-            &[
-                task("a", TaskState::Completed, "built it"),
-                task("b", TaskState::Working, ""),
-            ],
-            at("2026-11-24T10:06:00Z"),
-        );
+        w.observe(d, &[task("a", TaskState::Working, "")], at("2026-11-23T09:00:00Z"));
+        w.observe(d, &[task("a", TaskState::Working, "")], at("2026-11-24T09:00:00Z"));
+        w.observe(d, &[task("a", TaskState::InputRequired, ""), task("b", TaskState::Working, "")], at("2026-11-24T10:00:00Z"));
+        w.observe(d, &[task("a", TaskState::Completed, "built it"), task("b", TaskState::Working, "")], at("2026-11-24T10:05:00Z"));
+        Watch::default().observe(d, &[task("a", TaskState::Completed, "built it"), task("b", TaskState::Working, "")], at("2026-11-24T10:06:00Z"));
         let all = since_in(d, "2026-11-24T00:00:00Z");
-        let said: Vec<(&str, Option<TaskState>, Option<&str>)> = all
-            .changes
-            .iter()
-            .map(|c| (c.session.as_str(), c.state, c.summary.as_deref()))
-            .collect();
-        assert_eq!(
-            said,
-            [
-                ("a", Some(TaskState::InputRequired), None),
-                ("b", Some(TaskState::Working), None),
-                ("a", Some(TaskState::Completed), Some("built it"))
-            ]
-        );
+        let said: Vec<(&str, Option<TaskState>, Option<&str>)> = all.changes.iter().map(|c| (c.session.as_str(), c.state, c.summary.as_deref())).collect();
+        assert_eq!(said, [("a", Some(TaskState::InputRequired), None), ("b", Some(TaskState::Working), None), ("a", Some(TaskState::Completed), Some("built it"))]);
         // Logged at one look, each later than the one before; the next since
         // is the last.
-        assert_eq!(
-            all.changes[..2]
-                .iter()
-                .map(|c| c.at.as_str())
-                .collect::<Vec<_>>(),
-            [
-                "2026-11-24T10:00:00.000000001Z",
-                "2026-11-24T10:00:00.000000002Z"
-            ]
-        );
+        assert_eq!(all.changes[..2].iter().map(|c| c.at.as_str()).collect::<Vec<_>>(), ["2026-11-24T10:00:00.000000001Z", "2026-11-24T10:00:00.000000002Z"]);
         assert_eq!(all.at, all.changes[2].at);
         // The first sight, more than a day before the last change, was cut.
         assert_eq!(Log::load(d).changes.len(), 3);
-        assert_eq!(
-            since_in(d, "2026-11-24T10:00:00.000000002Z").changes.len(),
-            1
-        );
+        assert_eq!(since_in(d, "2026-11-24T10:00:00.000000002Z").changes.len(), 1);
         assert_eq!(since_in(d, &all.at).at, all.at);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -965,20 +612,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let mut filed = task("a", TaskState::Working, "");
-        filed.metadata.gruntas.project = Some(gruntas_client::status::Field::harness(
-            "github.com/acme/app".to_string(),
-        ));
+        filed.metadata.gruntas.project = Some(gruntas_client::status::Field::harness("github.com/acme/app".to_string()));
         let mut w = Watch::default();
-        w.observe(
-            &dir,
-            &[filed, task("b", TaskState::Working, "")],
-            at("2026-11-24T10:00:00Z"),
-        );
-        let projects: Vec<Option<String>> = since_in(&dir, "2026-11-24T00:00:00Z")
-            .changes
-            .into_iter()
-            .map(|c| c.project)
-            .collect();
+        w.observe(&dir, &[filed, task("b", TaskState::Working, "")], at("2026-11-24T10:00:00Z"));
+        let projects: Vec<Option<String>> = since_in(&dir, "2026-11-24T00:00:00Z").changes.into_iter().map(|c| c.project).collect();
         assert_eq!(projects, [Some("github.com/acme/app".to_string()), None]);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -990,105 +627,37 @@ mod tests {
     #[test]
     fn r_aup_18_staging_restart_rollback_pause_and_block_are_derived() {
         use gruntas_api::autoupgrade::state::{Binaries, Halt};
-        let dir =
-            std::env::temp_dir().join(format!("gruntas-aup18-changes-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("gruntas-aup18-changes-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let seen = |running: &str,
-                    staged: Option<&str>,
-                    skipped: &[&str],
-                    halt: Option<(HaltKind, &str)>| {
+        let seen = |running: &str, staged: Option<&str>, skipped: &[&str], halt: Option<(HaltKind, &str)>| {
             let record = BinaryState {
-                staged: staged.map(|v| Binaries {
-                    version: v.into(),
-                    ..Binaries::default()
-                }),
+                staged: staged.map(|v| Binaries { version: v.into(), ..Binaries::default() }),
                 skipped: skipped.iter().map(|v| v.to_string()).collect(),
-                halt: halt.map(|(kind, reason)| Halt {
-                    kind,
-                    reason: reason.into(),
-                    ..Halt::default()
-                }),
+                halt: halt.map(|(kind, reason)| Halt { kind, reason: reason.into(), ..Halt::default() }),
                 ..BinaryState::default()
             };
             UpgradeSeen::of(running, &record)
         };
         let mut w = Watch::default();
-        let look =
-            |w: &mut Watch, s: UpgradeSeen, t: &str| w.observe_with(&dir, &[], Some(&s), at(t));
-        look(
-            &mut w,
-            seen("2026.12.15", Some("2026.12.16"), &[], None),
-            "2026-12-16T10:00:00Z",
-        );
-        assert!(
-            since_in(&dir, "2026-12-16T00:00:00Z").changes.is_empty(),
-            "the first look logs none"
-        );
-        look(
-            &mut w,
-            seen("2026.12.15", Some("2026.12.17"), &[], None),
-            "2026-12-16T11:00:00Z",
-        );
+        let look = |w: &mut Watch, s: UpgradeSeen, t: &str| w.observe_with(&dir, &[], Some(&s), at(t));
+        look(&mut w, seen("2026.12.15", Some("2026.12.16"), &[], None), "2026-12-16T10:00:00Z");
+        assert!(since_in(&dir, "2026-12-16T00:00:00Z").changes.is_empty(), "the first look logs none");
+        look(&mut w, seen("2026.12.15", Some("2026.12.17"), &[], None), "2026-12-16T11:00:00Z");
         // A daemon restarted onto 2026.12.17 reads the log the last one left.
         let mut w = Watch::default();
-        look(
-            &mut w,
-            seen("2026.12.17", None, &[], None),
-            "2026-12-16T12:00:00Z",
-        );
-        look(
-            &mut w,
-            seen("2026.12.17", None, &["2026.12.18"], None),
-            "2026-12-16T13:00:00Z",
-        );
+        look(&mut w, seen("2026.12.17", None, &[], None), "2026-12-16T12:00:00Z");
+        look(&mut w, seen("2026.12.17", None, &["2026.12.18"], None), "2026-12-16T13:00:00Z");
         // Within a day: the log keeps 24 hours.
         let reason = "2026.12.19 failed its first start (it exited at once), the second new version in a row to fail: rolled back to 2026.12.17";
-        let mut second = seen(
-            "2026.12.17",
-            None,
-            &["2026.12.18", "2026.12.19"],
-            Some((HaltKind::Paused, reason)),
-        );
+        let mut second = seen("2026.12.17", None, &["2026.12.18", "2026.12.19"], Some((HaltKind::Paused, reason)));
         second.failure = Some(("2026.12.19".into(), "it exited at once".into()));
         look(&mut w, second, "2026-12-16T14:00:00Z");
-        look(
-            &mut w,
-            seen(
-                "2026.12.17",
-                None,
-                &[],
-                Some((
-                    HaltKind::Blocked,
-                    "checksums.txt on release v2026.12.20 is not signed by gruntas's release workflow",
-                )),
-            ),
-            "2026-12-16T15:00:00Z",
-        );
-        look(
-            &mut w,
-            seen(
-                "2026.12.17",
-                None,
-                &[],
-                Some((HaltKind::Blocked, "the same block, said again")),
-            ),
-            "2026-12-16T16:00:00Z",
-        );
+        look(&mut w, seen("2026.12.17", None, &[], Some((HaltKind::Blocked, "checksums.txt on release v2026.12.20 is not signed by gruntas's release workflow"))), "2026-12-16T15:00:00Z");
+        look(&mut w, seen("2026.12.17", None, &[], Some((HaltKind::Blocked, "the same block, said again"))), "2026-12-16T16:00:00Z");
         let all = since_in(&dir, "2026-12-16T00:00:00Z").changes;
-        assert!(
-            all.iter()
-                .all(|c| c.session == MACHINE_SESSION && c.state.is_none() && c.list.is_none())
-        );
-        let events: Vec<(UpgradeEvent, &str, Option<&str>)> = all
-            .iter()
-            .map(|c| {
-                c.upgrade
-                    .as_ref()
-                    .map(|u| (u.event, u.version.as_str(), u.from.as_deref()))
-                    .unwrap()
-            })
-            .collect();
+        assert!(all.iter().all(|c| c.session == MACHINE_SESSION && c.state.is_none() && c.list.is_none()));
+        let events: Vec<(UpgradeEvent, &str, Option<&str>)> = all.iter().map(|c| c.upgrade.as_ref().map(|u| (u.event, u.version.as_str(), u.from.as_deref())).unwrap()).collect();
         assert_eq!(
             events,
             [
@@ -1101,29 +670,11 @@ mod tests {
             ]
         );
         let said: Vec<&str> = all.iter().filter_map(|c| c.summary.as_deref()).collect();
-        assert_eq!(
-            said[..3],
-            [
-                "auto-upgrade: 2026.12.17 staged",
-                "auto-upgrade: restarted onto 2026.12.17, from 2026.12.15",
-                "auto-upgrade: 2026.12.18 rolled back: it failed its first start"
-            ]
-        );
-        assert_eq!(
-            said[3],
-            "auto-upgrade: 2026.12.19 rolled back: 2026.12.19 failed its first start (it exited at once)",
-            "the failure, where the record keeps it"
-        );
-        assert_eq!(
-            all[4].upgrade.as_ref().unwrap().reason.as_deref(),
-            Some(reason)
-        );
+        assert_eq!(said[..3], ["auto-upgrade: 2026.12.17 staged", "auto-upgrade: restarted onto 2026.12.17, from 2026.12.15", "auto-upgrade: 2026.12.18 rolled back: it failed its first start"]);
+        assert_eq!(said[3], "auto-upgrade: 2026.12.19 rolled back: 2026.12.19 failed its first start (it exited at once)", "the failure, where the record keeps it");
+        assert_eq!(all[4].upgrade.as_ref().unwrap().reason.as_deref(), Some(reason));
         assert!(said[5].starts_with("auto-upgrade blocked: checksums.txt on release v2026.12.20"));
-        assert_eq!(
-            named_release("rolled back to 2026.12.17: 2026.12.19 failed", "2026.12.17").as_deref(),
-            Some("2026.12.19"),
-            "never the version it runs"
-        );
+        assert_eq!(named_release("rolled back to 2026.12.17: 2026.12.19 failed", "2026.12.17").as_deref(), Some("2026.12.19"), "never the version it runs");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

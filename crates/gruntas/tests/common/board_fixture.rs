@@ -40,15 +40,9 @@ pub struct Fixture {
 }
 
 /// The two sessions that need the person: what T1 asks for.
-pub const NEEDS_YOU: [&str; 2] = [
-    "0a000000-0000-4000-8000-00000000a001",
-    "0a000000-0000-4000-8000-00000000a002",
-];
+pub const NEEDS_YOU: [&str; 2] = ["0a000000-0000-4000-8000-00000000a001", "0a000000-0000-4000-8000-00000000a002"];
 /// The discovered sessions: one Claude Code, one Codex.
-pub const DISCOVERED: [&str; 2] = [
-    "0d000000-0000-4000-8000-00000000d001",
-    "0d000000-0000-4000-8000-00000000d002",
-];
+pub const DISCOVERED: [&str; 2] = ["0d000000-0000-4000-8000-00000000d001", "0d000000-0000-4000-8000-00000000d002"];
 
 impl Fixture {
     /// The environment gruntas runs in, on this machine, with no account.
@@ -56,16 +50,10 @@ impl Fixture {
         vec![
             ("HOME".into(), self.home.display().to_string()),
             ("XDG_RUNTIME_DIR".into(), self.run.display().to_string()),
-            (
-                "PATH".into(),
-                format!("{}:/usr/bin:/bin", self.bin.display()),
-            ),
+            ("PATH".into(), format!("{}:/usr/bin:/bin", self.bin.display())),
             ("GRUNTAS_NO_UPDATE_CHECK".into(), "1".into()),
             ("GRUNTAS_DEVICE_NAME".into(), "seeded-machine".into()),
-            (
-                "GRUNTAS_TEST_PROCESSES".into(),
-                self.processes.display().to_string(),
-            ),
+            ("GRUNTAS_TEST_PROCESSES".into(), self.processes.display().to_string()),
         ]
     }
 
@@ -90,8 +78,7 @@ pub fn build(root: &Path) -> Fixture {
         // Claude Code and Codex are on the PATH, so their homes are read.
         for name in ["claude", "codex"] {
             std::fs::write(bin.join(name), "#!/bin/sh\nexit 0\n").unwrap();
-            std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755))
-                .unwrap();
+            std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
         }
     }
     std::fs::create_dir_all(home.join(".gruntas")).unwrap();
@@ -121,117 +108,39 @@ pub fn build(root: &Path) -> Fixture {
             tasks.take_reported(&t);
         }
     };
-    let session = |id: &str, project: &str, harness: PluginHarness| Registration {
-        session_id: id.into(),
-        harness,
-        harness_pid: None,
-        config_home: None,
-        cwd: None,
-        repository: Some(format!("git@github.com:acme/{project}.git")),
-        transcript_path: None,
-        attendance: None,
-    };
-    let report =
-        |id: &str, state: TaskState, summary: &str, blocked: Option<&str>| Activity::Report {
-            session_id: id.into(),
-            summary: summary.into(),
-            report: Report {
-                state: Some(state),
-                blocked_on: blocked.map(str::to_string),
-                timestamp: String::new(),
-                ..Report::default()
-            },
-        };
-    let active = |id: &str| Activity::Active {
-        session_id: id.into(),
-    };
+    let session = |id: &str, project: &str, harness: PluginHarness| Registration { session_id: id.into(), harness, harness_pid: None, config_home: None, cwd: None, repository: Some(format!("git@github.com:acme/{project}.git")), transcript_path: None, attendance: None };
+    let report = |id: &str, state: TaskState, summary: &str, blocked: Option<&str>| Activity::Report { session_id: id.into(), summary: summary.into(), report: Report { state: Some(state), blocked_on: blocked.map(str::to_string), timestamp: String::new(), ..Report::default() } };
+    let active = |id: &str| Activity::Active { session_id: id.into() };
     // Needs you: a question, and a permission prompt.
     let [q, p] = NEEDS_YOU;
-    apply(
-        Activity::Register(session(q, "storefront", PluginHarness::Claude)),
-        &at(900),
-    );
+    apply(Activity::Register(session(q, "storefront", PluginHarness::Claude)), &at(900));
     apply(active(q), &at(600));
-    apply(
-        report(
-            q,
-            TaskState::InputRequired,
-            "the migration is ready",
-            Some("run the migration on staging?"),
-        ),
-        &at(120),
-    );
-    apply(
-        Activity::Register(session(p, "gruntas", PluginHarness::Claude)),
-        &at(900),
-    );
+    apply(report(q, TaskState::InputRequired, "the migration is ready", Some("run the migration on staging?")), &at(120));
+    apply(Activity::Register(session(p, "gruntas", PluginHarness::Claude)), &at(900));
     apply(active(p), &at(400));
-    apply(
-        Activity::PermissionRequest {
-            session_id: p.into(),
-            tool_name: Some("Bash".into()),
-            tool_input: Some(serde_json::json!({"command": "cargo test --workspace"})),
-        },
-        &at(300),
-    );
+    apply(Activity::PermissionRequest { session_id: p.into(), tool_name: Some("Bash".into()), tool_input: Some(serde_json::json!({"command": "cargo test --workspace"})) }, &at(300));
     // Failed, and Ready.
-    let (f, r) = (
-        "0f000000-0000-4000-8000-00000000f001",
-        "0e000000-0000-4000-8000-00000000e001",
-    );
-    apply(
-        Activity::Register(session(f, "docs", PluginHarness::Codex)),
-        &at(7200),
-    );
+    let (f, r) = ("0f000000-0000-4000-8000-00000000f001", "0e000000-0000-4000-8000-00000000e001");
+    apply(Activity::Register(session(f, "docs", PluginHarness::Codex)), &at(7200));
     apply(active(f), &at(5000));
-    apply(
-        report(f, TaskState::Failed, "the build broke", None),
-        &at(3600),
-    );
-    apply(
-        Activity::Register(session(r, "api", PluginHarness::Claude)),
-        &at(3600),
-    );
+    apply(report(f, TaskState::Failed, "the build broke", None), &at(3600));
+    apply(Activity::Register(session(r, "api", PluginHarness::Claude)), &at(3600));
     apply(active(r), &at(2000));
-    apply(
-        Activity::TurnEnd {
-            session_id: r.into(),
-        },
-        &at(840),
-    );
+    apply(Activity::TurnEnd { session_id: r.into() }, &at(840));
     // Quiet: exited two to five days ago.
     for (i, days) in [2, 3, 5].into_iter().enumerate() {
         let id = format!("09000000-0000-4000-8000-00000000900{i}");
-        apply(
-            Activity::Register(session(&id, "api", PluginHarness::Claude)),
-            &at(days * 86400 + 600),
-        );
+        apply(Activity::Register(session(&id, "api", PluginHarness::Claude)), &at(days * 86400 + 600));
         apply(active(&id), &at(days * 86400 + 300));
-        apply(
-            Activity::Deregister {
-                session_id: id.clone(),
-            },
-            &at(days * 86400),
-        );
+        apply(Activity::Deregister { session_id: id.clone() }, &at(days * 86400));
     }
     // Running: six, across five projects.
-    for (i, project) in ["storefront", "storefront", "gruntas", "api", "web", "infra"]
-        .into_iter()
-        .enumerate()
-    {
+    for (i, project) in ["storefront", "storefront", "gruntas", "api", "web", "infra"].into_iter().enumerate() {
         let id = format!("0b000000-0000-4000-8000-00000000b00{i}");
-        apply(
-            Activity::Register(session(&id, project, PluginHarness::Claude)),
-            &at(1800),
-        );
+        apply(Activity::Register(session(&id, project, PluginHarness::Claude)), &at(1800));
         apply(active(&id), &at(30 + 20 * i as i64));
     }
-    for (id, title) in [
-        (q, "fix the flaky checkout test"),
-        (p, "implement the placement list"),
-        (f, "rewrite the install page"),
-        (r, "bump rails to 8.1"),
-    ] {
+    for (id, title) in [(q, "fix the flaky checkout test"), (p, "implement the placement list"), (f, "rewrite the install page"), (r, "bump rails to 8.1")] {
         tasks.set_title(id, Some(title));
     }
     tasks.save(&dir).unwrap();
@@ -246,37 +155,19 @@ pub fn build(root: &Path) -> Fixture {
     let projects = home.join(".claude/projects/-code-trip1");
     std::fs::create_dir_all(&projects).unwrap();
     let line = serde_json::json!({"type": "user", "sessionId": DISCOVERED[0], "cwd": cc, "timestamp": (started + jiff::SignedDuration::from_secs(5)).to_string(), "message": {"role": "user", "content": "add points to checkout"}});
-    std::fs::write(
-        projects.join(format!("{}.jsonl", DISCOVERED[0])),
-        format!("{line}\n"),
-    )
-    .unwrap();
+    std::fs::write(projects.join(format!("{}.jsonl", DISCOVERED[0])), format!("{line}\n")).unwrap();
     let sessions = home.join(".codex/sessions/2026/12/14");
     std::fs::create_dir_all(&sessions).unwrap();
     let rollout = [
         serde_json::json!({"timestamp": (started + jiff::SignedDuration::from_secs(5)).to_string(), "type": "session_meta", "payload": {"id": DISCOVERED[1], "timestamp": (started + jiff::SignedDuration::from_secs(5)).to_string(), "cwd": cx}}),
         serde_json::json!({"type": "event_msg", "payload": {"type": "user_message", "message": "tighten the terraform plan"}}),
     ];
-    std::fs::write(
-        sessions.join(format!(
-            "rollout-2026-12-14T10-00-00-{}.jsonl",
-            DISCOVERED[1]
-        )),
-        rollout.iter().map(|l| format!("{l}\n")).collect::<String>(),
-    )
-    .unwrap();
+    std::fs::write(sessions.join(format!("rollout-2026-12-14T10-00-00-{}.jsonl", DISCOVERED[1])), rollout.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
     let processes = root.join("processes.json");
     let table = serde_json::json!([
         {"pid": 4101, "name": "claude", "cwd": cc, "startedSecondsAgo": 3600},
         {"pid": 4102, "name": "codex", "cwd": cx, "startedSecondsAgo": 3600},
     ]);
     std::fs::write(&processes, table.to_string()).unwrap();
-    Fixture {
-        root: root.to_path_buf(),
-        home,
-        run,
-        bin,
-        processes,
-        socket,
-    }
+    Fixture { root: root.to_path_buf(), home, run, bin, processes, socket }
 }

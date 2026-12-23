@@ -3,8 +3,8 @@
 //! going through a client that already passes.
 #![allow(dead_code)]
 
-use gruntas_devregistry::{Config, Running};
 use jiff::{SignedDuration, Timestamp};
+use gruntas_devregistry::{Config, Running};
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -26,19 +26,9 @@ impl Server {
     pub fn with_limit(limit_bytes: i64) -> Server {
         let clock = Arc::new(Mutex::new(Timestamp::now()));
         let c = Arc::clone(&clock);
-        let config = Config {
-            limit_bytes,
-            site: String::new(),
-            clock: Some(Arc::new(move || *c.lock().unwrap())),
-            ..Config::default()
-        };
-        let running =
-            gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), config).unwrap();
-        Server {
-            url: running.url(),
-            running,
-            clock,
-        }
+        let config = Config { limit_bytes, site: String::new(), clock: Some(Arc::new(move || *c.lock().unwrap())), ..Config::default() };
+        let running = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), config).unwrap();
+        Server { url: running.url(), running, clock }
     }
 
     pub fn advance(&self, d: SignedDuration) {
@@ -67,17 +57,11 @@ impl Response {
     }
 
     pub fn code(&self) -> String {
-        self.json()["error"]["code"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned()
+        self.json()["error"]["code"].as_str().unwrap_or_default().to_owned()
     }
 
     pub fn header(&self, name: &str) -> Option<&str> {
-        self.headers
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(name))
-            .map(|(_, v)| v.as_str())
+        self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
     }
 }
 
@@ -87,10 +71,7 @@ pub fn send(method: &str, url: &str, headers: &[(&str, &str)], body: &[u8]) -> R
     let rest = url.strip_prefix("http://").unwrap();
     let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
     let mut s = TcpStream::connect(host).unwrap();
-    let mut head = format!(
-        "{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nContent-Length: {}\r\n",
-        body.len()
-    );
+    let mut head = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nContent-Length: {}\r\n", body.len());
     for (k, v) in headers {
         head.push_str(&format!("{k}: {v}\r\n"));
     }
@@ -102,30 +83,16 @@ pub fn send(method: &str, url: &str, headers: &[(&str, &str)], body: &[u8]) -> R
     let split = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
     let head = String::from_utf8_lossy(&raw[..split]).into_owned();
     let mut lines = head.split("\r\n");
-    let status = lines
-        .next()
-        .unwrap()
-        .split(' ')
-        .nth(1)
-        .unwrap()
-        .parse()
-        .unwrap();
+    let status = lines.next().unwrap().split(' ').nth(1).unwrap().parse().unwrap();
     let headers: Vec<(String, String)> = lines
         .filter_map(|l| l.split_once(':'))
         .map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned()))
         .collect();
     let mut body = raw[split + 4..].to_vec();
-    if headers
-        .iter()
-        .any(|(k, v)| k.eq_ignore_ascii_case("transfer-encoding") && v == "chunked")
-    {
+    if headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("transfer-encoding") && v == "chunked") {
         body = dechunk(&body);
     }
-    Response {
-        status,
-        headers,
-        body,
-    }
+    Response { status, headers, body }
 }
 
 fn dechunk(mut b: &[u8]) -> Vec<u8> {
@@ -178,22 +145,9 @@ pub fn declare(s: &Server, token: &str, filename: &str, body: &str) -> Value {
 
 /// Declared with its content type, which matters wherever being an image is
 /// the thing under test.
-pub fn declare_typed(
-    s: &Server,
-    token: &str,
-    filename: &str,
-    content_type: &str,
-    len: usize,
-) -> Value {
-    let body =
-        json!({"artifact": {"filename": filename, "content_type": content_type, "byte_size": len}});
-    let r = request(
-        "POST",
-        &s.at("/v1/artifacts"),
-        token,
-        "application/json",
-        &body.to_string(),
-    );
+pub fn declare_typed(s: &Server, token: &str, filename: &str, content_type: &str, len: usize) -> Value {
+    let body = json!({"artifact": {"filename": filename, "content_type": content_type, "byte_size": len}});
+    let r = request("POST", &s.at("/v1/artifacts"), token, "application/json", &body.to_string());
     assert_eq!(r.status, 201, "declare = {}", r.text());
     r.json()
 }
@@ -213,41 +167,18 @@ pub fn put(url: &str, body: &str) -> u16 {
 pub fn put_signed(payload: &Value, body: &[u8]) -> u16 {
     let headers: Vec<(String, String)> = payload["upload"]["headers"]
         .as_object()
-        .map(|h| {
-            h.iter()
-                .filter(|(k, _)| *k != "Content-Length")
-                .map(|(k, v)| (k.clone(), v.as_str().unwrap().to_owned()))
-                .collect()
-        })
+        .map(|h| h.iter().filter(|(k, _)| *k != "Content-Length").map(|(k, v)| (k.clone(), v.as_str().unwrap().to_owned())).collect())
         .unwrap_or_default();
-    let headers: Vec<(&str, &str)> = headers
-        .iter()
-        .map(|(k, v)| (k.as_str(), v.as_str()))
-        .collect();
+    let headers: Vec<(&str, &str)> = headers.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     send("PUT", &upload_url(payload), &headers, body).status
 }
 
 pub fn finalize(s: &Server, token: &str, payload: &Value) -> Response {
-    request(
-        "PUT",
-        &s.at(&format!(
-            "/v1/artifacts/{}/finalization",
-            str_of(payload, "slug")
-        )),
-        token,
-        "",
-        "",
-    )
+    request("PUT", &s.at(&format!("/v1/artifacts/{}/finalization", str_of(payload, "slug"))), token, "", "")
 }
 
 pub fn show(s: &Server, token: &str, slug: &str) -> Response {
-    request(
-        "GET",
-        &s.at(&format!("/v1/artifacts/{slug}")),
-        token,
-        "",
-        "",
-    )
+    request("GET", &s.at(&format!("/v1/artifacts/{slug}")), token, "", "")
 }
 
 pub fn must_show(s: &Server, token: &str, slug: &str) -> Value {
@@ -259,47 +190,19 @@ pub fn must_show(s: &Server, token: &str, slug: &str) -> Value {
 /// Asks for the upload of an artifact again, with no body when `claim_token`
 /// is empty.
 pub fn presign(s: &Server, token: &str, slug: &str, claim_token: &str) -> Response {
-    let body = if claim_token.is_empty() {
-        String::new()
-    } else {
-        json!({"claim_token": claim_token}).to_string()
-    };
-    request(
-        "POST",
-        &s.at(&format!("/v1/artifacts/{slug}/upload")),
-        token,
-        "application/json",
-        &body,
-    )
+    let body = if claim_token.is_empty() { String::new() } else { json!({"claim_token": claim_token}).to_string() };
+    request("POST", &s.at(&format!("/v1/artifacts/{slug}/upload")), token, "application/json", &body)
 }
 
 pub fn claim(s: &Server, token: &str, slug: &str, claim_token: &str) -> Response {
     let body = json!({"claim_token": claim_token}).to_string();
-    request(
-        "POST",
-        &s.at(&format!("/v1/artifacts/{slug}/claim")),
-        token,
-        "application/json",
-        &body,
-    )
+    request("POST", &s.at(&format!("/v1/artifacts/{slug}/claim")), token, "application/json", &body)
 }
 
 pub fn take_down(s: &Server, token: &str, slug: &str, claim_token: &str) -> Response {
-    let (body, ct) = if claim_token.is_empty() {
-        (String::new(), "")
-    } else {
-        (
-            json!({"claim_token": claim_token}).to_string(),
-            "application/json",
-        )
-    };
-    request(
-        "DELETE",
-        &s.at(&format!("/v1/artifacts/{slug}")),
-        token,
-        ct,
-        &body,
-    )
+    let (body, ct) =
+        if claim_token.is_empty() { (String::new(), "") } else { (json!({"claim_token": claim_token}).to_string(), "application/json") };
+    request("DELETE", &s.at(&format!("/v1/artifacts/{slug}")), token, ct, &body)
 }
 
 /// Declared, uploaded and finalized: the state a takedown meets in practice.
@@ -312,32 +215,17 @@ pub fn ready_artifact(s: &Server, token: &str, body: &str) -> Value {
 }
 
 pub fn open_run(s: &Server, token: &str) -> String {
-    let r = request(
-        "POST",
-        &s.at("/v1/runs"),
-        token,
-        "application/json",
-        r#"{"run":{}}"#,
-    );
+    let r = request("POST", &s.at("/v1/runs"), token, "application/json", r#"{"run":{}}"#);
     assert_eq!(r.status, 201, "open run = {}", r.text());
     str_of(&r.json(), "slug").to_owned()
 }
 
 pub fn attach(s: &Server, token: &str, slug: &str, run: &str) -> Response {
-    request(
-        "PUT",
-        &s.at(&format!("/v1/artifacts/{slug}/run")),
-        token,
-        "application/json",
-        &json!({"run": run}).to_string(),
-    )
+    request("PUT", &s.at(&format!("/v1/artifacts/{slug}/run")), token, "application/json", &json!({"run": run}).to_string())
 }
 
 pub fn slugs_of(payload: &Value, key: &str) -> Vec<String> {
-    payload[key]
-        .as_array()
-        .map(|rows| rows.iter().map(|r| str_of(r, "slug").to_owned()).collect())
-        .unwrap_or_default()
+    payload[key].as_array().map(|rows| rows.iter().map(|r| str_of(r, "slug").to_owned()).collect()).unwrap_or_default()
 }
 
 pub fn run_slug_of(payload: &Value) -> &str {
@@ -363,11 +251,7 @@ fn crc32(data: &[u8]) -> u32 {
     for &x in data {
         c ^= x as u32;
         for _ in 0..8 {
-            c = if c & 1 != 0 {
-                0xEDB8_8320 ^ (c >> 1)
-            } else {
-                c >> 1
-            };
+            c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
         }
     }
     !c

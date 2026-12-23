@@ -23,12 +23,12 @@
 //! Pure: no IO, no clock. The format is JSON, version 1, and the field
 //! names are the format.
 
-use crate::Zeroizing;
 use crate::add_machine::LockMode;
 use crate::device_chain::{Action, Chain, Entry, Kind, SignedEntry, Subject};
 use crate::e2e::{self, DeviceId, DeviceKey, SigningPublic};
 use crate::pairing::NewDevice;
 use crate::user_key::{UserKey, UserKeys};
+use crate::Zeroizing;
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]
@@ -105,22 +105,10 @@ pub struct Checked {
 /// for a machine to take (D9); a browser takes none, so a caller adding
 /// one passes none.
 #[allow(clippy::too_many_arguments)]
-pub fn seal(
-    entries: &[SignedEntry],
-    keys: &UserKeys,
-    generation: u32,
-    wrapped_key: &[u8],
-    signing: &SigningPublic,
-    account: Option<&str>,
-    restore_off: bool,
-    locks: &[LockMode],
-) -> Zeroizing<Vec<u8>> {
+pub fn seal(entries: &[SignedEntry], keys: &UserKeys, generation: u32, wrapped_key: &[u8], signing: &SigningPublic, account: Option<&str>, restore_off: bool, locks: &[LockMode]) -> Zeroizing<Vec<u8>> {
     let payload = Payload {
         v: 1,
-        entries: entries
-            .iter()
-            .map(|e| (e2e::hex(&e.bytes), e2e::hex(&e.signatures_bytes())))
-            .collect(),
+        entries: entries.iter().map(|e| (e2e::hex(&e.bytes), e2e::hex(&e.signatures_bytes()))).collect(),
         previous: keys.wraps().map(|(_, w)| e2e::hex(w)).collect(),
         generation,
         wrapped_key: e2e::hex(wrapped_key),
@@ -136,12 +124,7 @@ pub fn seal(
 /// device the pairing bound, `me` this machine as it introduced itself,
 /// and `device` its key. The message says which check failed; it is for a
 /// test or a debugger, not the person, to whom every failure reads alike.
-pub fn check(
-    payload: &[u8],
-    a_device: DeviceId,
-    me: &NewDevice,
-    device: &DeviceKey,
-) -> Result<Checked, String> {
+pub fn check(payload: &[u8], a_device: DeviceId, me: &NewDevice, device: &DeviceKey) -> Result<Checked, String> {
     check_as(payload, a_device, me, device, false)
 }
 
@@ -150,12 +133,7 @@ pub fn check(
 /// as a machine, under whatever name the list gave them. For a channel
 /// that authenticates A by itself, as way A's ssh does; a pairing, whose
 /// reply this is too, holds the new device to `check`.
-pub fn check_listed(
-    payload: &[u8],
-    a_device: DeviceId,
-    me: &NewDevice,
-    device: &DeviceKey,
-) -> Result<Checked, String> {
+pub fn check_listed(payload: &[u8], a_device: DeviceId, me: &NewDevice, device: &DeviceKey) -> Result<Checked, String> {
     check_as(payload, a_device, me, device, true)
 }
 
@@ -164,26 +142,13 @@ pub fn check_listed(
 /// (Onboarding A's D4 and D22, `enrol::final_of`).
 fn adds_me(subjects: &[Subject], mine: &Subject) -> bool {
     match subjects {
-        [s] => {
-            s.kind == mine.kind
-                && s.os == mine.os
-                && s.device == mine.device
-                && s.signing == mine.signing
-                && crate::enrol::final_of(mine.kind, &mine.name, &s.name)
-        }
+        [s] => s.kind == mine.kind && s.os == mine.os && s.device == mine.device && s.signing == mine.signing && crate::enrol::final_of(mine.kind, &mine.name, &s.name),
         _ => false,
     }
 }
 
-fn check_as(
-    payload: &[u8],
-    a_device: DeviceId,
-    me: &NewDevice,
-    device: &DeviceKey,
-    listed: bool,
-) -> Result<Checked, String> {
-    let p: Payload =
-        serde_json::from_slice(payload).map_err(|_| "the reply is not a payload gruntas reads")?;
+fn check_as(payload: &[u8], a_device: DeviceId, me: &NewDevice, device: &DeviceKey, listed: bool) -> Result<Checked, String> {
+    let p: Payload = serde_json::from_slice(payload).map_err(|_| "the reply is not a payload gruntas reads")?;
     if p.v != 1 {
         return Err("the reply is from a newer gruntas".into());
     }
@@ -193,76 +158,31 @@ fn check_as(
     let entries = p
         .entries
         .iter()
-        .map(|(e, s)| {
-            SignedEntry::from_parts(
-                e2e::unhex(e).ok_or("not hex")?,
-                &e2e::unhex(s).ok_or("not hex")?,
-            )
-            .map_err(|e| e.0)
-        })
+        .map(|(e, s)| SignedEntry::from_parts(e2e::unhex(e).ok_or("not hex")?, &e2e::unhex(s).ok_or("not hex")?).map_err(|e| e.0))
         .collect::<Result<Vec<_>, String>>()?;
     let chain = Chain::verify(&entries, None).map_err(|e| e.0)?;
-    let last =
-        Entry::decode(&entries.last().ok_or("the chain is empty")?.bytes).map_err(|e| e.0)?;
-    let mine = Subject {
-        kind: me.kind,
-        name: me.name.clone(),
-        os: me.os.clone(),
-        device: me.device,
-        signing: me.signing,
-    };
+    let last = Entry::decode(&entries.last().ok_or("the chain is empty")?.bytes).map_err(|e| e.0)?;
+    let mine = Subject { kind: me.kind, name: me.name.clone(), os: me.os.clone(), device: me.device, signing: me.signing };
     if listed {
-        if !chain
-            .devices()
-            .iter()
-            .any(|d| d.kind == me.kind && d.device == me.device && d.signing == me.signing)
-        {
+        if !chain.devices().iter().any(|d| d.kind == me.kind && d.device == me.device && d.signing == me.signing) {
             return Err("the chain does not list this device".into());
         }
-    } else if last.action != Action::Add
-        || !adds_me(&last.subjects, &mine)
-        || last.signers != [a_device]
-        || last.seq == 0
-    {
+    } else if last.action != Action::Add || !adds_me(&last.subjects, &mine) || last.signers != [a_device] || last.seq == 0 {
         return Err("the chain's last entry does not add exactly this device, signed by the device that paired it".into());
     }
-    let signing = e2e::unhex(&p.signing_key)
-        .and_then(|b| <[u8; 32]>::try_from(b).ok())
-        .map(SigningPublic)
-        .ok_or("no signing key")?;
-    if !chain
-        .devices()
-        .iter()
-        .any(|d| d.id() == a_device && d.kind == Kind::Device && d.signing == signing)
-    {
-        return Err(
-            "the device that paired this one is not on the chain with the signing key it sent"
-                .into(),
-        );
+    let signing = e2e::unhex(&p.signing_key).and_then(|b| <[u8; 32]>::try_from(b).ok()).map(SigningPublic).ok_or("no signing key")?;
+    if !chain.devices().iter().any(|d| d.id() == a_device && d.kind == Kind::Device && d.signing == signing) {
+        return Err("the device that paired this one is not on the chain with the signing key it sent".into());
     }
     if p.generation != chain.generation() {
         return Err("the user key sent is not the generation the chain leaves current".into());
     }
     let wrapped = e2e::unhex(&p.wrapped_key).ok_or("not hex")?;
-    let newest =
-        UserKey::unwrap(&wrapped, chain.generation(), chain.key_id(), device).map_err(|e| e.0)?;
-    let previous = p
-        .previous
-        .iter()
-        .map(|w| e2e::unhex(w).ok_or("not hex"))
-        .collect::<Result<Vec<_>, _>>()?;
-    let keys = UserKeys::new(newest, previous)
-        .and_then(|k| k.verified_by(&chain))
-        .map_err(|e| e.0)?;
+    let newest = UserKey::unwrap(&wrapped, chain.generation(), chain.key_id(), device).map_err(|e| e.0)?;
+    let previous = p.previous.iter().map(|w| e2e::unhex(w).ok_or("not hex")).collect::<Result<Vec<_>, _>>()?;
+    let keys = UserKeys::new(newest, previous).and_then(|k| k.verified_by(&chain)).map_err(|e| e.0)?;
     let account = p.account.filter(|a| readable_account(a));
-    Ok(Checked {
-        keys,
-        entries,
-        chain,
-        account,
-        restore_off: p.restore_off,
-        locks: p.locks,
-    })
+    Ok(Checked { keys, entries, chain, account, restore_off: p.restore_off, locks: p.locks })
 }
 
 /// An email a page can print as it stands: `MAX_ACCOUNT` bytes at most,
@@ -271,14 +191,10 @@ fn check_as(
 /// a sentence or anything else that would read as the page's own copy is
 /// refused.
 pub fn readable_account(a: &str) -> bool {
-    let Some((local, domain)) = a.split_once('@') else {
-        return false;
-    };
+    let Some((local, domain)) = a.split_once('@') else { return false };
     a.len() <= MAX_ACCOUNT
         && !local.is_empty()
         && !domain.is_empty()
         && !domain.contains('@')
-        && !a
-            .chars()
-            .any(|c| c.is_whitespace() || crate::device_chain::refused_in_name(c))
+        && !a.chars().any(|c| c.is_whitespace() || crate::device_chain::refused_in_name(c))
 }

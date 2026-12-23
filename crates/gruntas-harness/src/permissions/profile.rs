@@ -46,8 +46,8 @@
 //! tests, scripts and build files. Chat starts run in an OS sandbox for
 //! that reason.
 
-use super::Policy;
 use super::rules::{self, Access, Call, Kind, Simple};
+use super::Policy;
 use crate::protocol::PermissionMode;
 use gruntas_client::direction::Profile;
 use std::path::{Path, PathBuf};
@@ -82,10 +82,7 @@ pub struct Started {
 /// start are kept too (`HeldRule`), whatever the file now says: one it
 /// lost, or a file that is gone, still holds them; one it gained holds too.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct Pin(
-    pub Vec<(String, Option<String>)>,
-    #[serde(default)] pub Vec<HeldRule>,
-);
+pub struct Pin(pub Vec<(String, Option<String>)>, #[serde(default)] pub Vec<HeldRule>);
 
 /// A deny (`deny` true) or ask rule of the repository's settings, as
 /// written, with the file it came from and the directory it is relative to.
@@ -104,8 +101,7 @@ impl super::settings::Loaded {
     /// a started session's Claude Code would be handed.
     fn drop_repo(&mut self) {
         let repo = &self.repo_sources;
-        self.rules
-            .retain(|(k, r)| *k != Kind::Allow || !repo.contains(&r.source));
+        self.rules.retain(|(k, r)| *k != Kind::Allow || !repo.contains(&r.source));
         let dirs = &self.repo_dirs;
         self.dirs.retain(|d| !dirs.contains(d));
         self.hooks = self.user_hooks.clone();
@@ -125,12 +121,7 @@ impl Policy {
             .rules
             .iter()
             .filter(|(k, r)| *k != Kind::Allow && repo.contains(&r.source))
-            .map(|(k, r)| HeldRule {
-                deny: *k == Kind::Deny,
-                text: r.text.clone(),
-                source: r.source.clone(),
-                root: r.root.clone(),
-            })
+            .map(|(k, r)| HeldRule { deny: *k == Kind::Deny, text: r.text.clone(), source: r.source.clone(), root: r.root.clone() })
             .collect();
         Pin(self.loaded.repo_digests.clone(), held)
     }
@@ -140,22 +131,13 @@ impl Policy {
     /// started. An unknown profile is the chat profile.
     pub fn started(mut self, profile: Profile, branch: Option<&str>, pin: &Pin) -> Policy {
         let profile = profile.or_narrowest();
-        let linked = |d: &[(String, Option<String>)]| {
-            d.iter()
-                .any(|(_, d)| d.as_deref() == Some(super::settings::SYMLINK))
-        };
-        let moved = self.loaded.repo_digests != pin.0
-            || linked(&self.loaded.repo_digests)
-            || linked(&pin.0);
+        let linked = |d: &[(String, Option<String>)]| d.iter().any(|(_, d)| d.as_deref() == Some(super::settings::SYMLINK));
+        let moved = self.loaded.repo_digests != pin.0 || linked(&self.loaded.repo_digests) || linked(&pin.0);
         // The deny and ask rules the repository's files held at the start
         // hold still, though a file lost them or is gone.
         for h in &pin.1 {
             let kind = if h.deny { Kind::Deny } else { Kind::Ask };
-            if !self
-                .loaded
-                .rules
-                .iter()
-                .any(|(k, r)| *k == kind && r.text == h.text && r.root == h.root)
+            if !self.loaded.rules.iter().any(|(k, r)| *k == kind && r.text == h.text && r.root == h.root)
                 && let Ok(rule) = rules::parse(&h.text, &h.source, &h.root)
             {
                 self.loaded.rules.push((kind, rule));
@@ -172,11 +154,7 @@ impl Policy {
             _ if moved => self.loaded.drop_repo(),
             _ => {}
         }
-        self.started = Some(Started {
-            profile,
-            branch: branch.filter(|b| !b.is_empty()).map(String::from),
-            moved,
-        });
+        self.started = Some(Started { profile, branch: branch.filter(|b| !b.is_empty()).map(String::from), moved });
         self
     }
 
@@ -249,26 +227,16 @@ impl Policy {
                 rules.insert(key.into(), list.into());
             }
         }
-        let ours = if rules.is_empty() {
-            serde_json::json!({})
-        } else {
-            serde_json::json!({ "permissions": rules })
-        };
+        let ours = if rules.is_empty() { serde_json::json!({}) } else { serde_json::json!({ "permissions": rules }) };
         let mut repo = serde_json::Map::new();
         if s.profile == Profile::SafeAllow && !s.moved && !self.loaded.repo_claude.is_empty() {
-            let merged = self.loaded.repo_claude.iter().cloned().fold(
-                serde_json::Value::Object(Default::default()),
-                crate::launch::merge,
-            );
+            let merged = self.loaded.repo_claude.iter().cloned().fold(serde_json::Value::Object(Default::default()), crate::launch::merge);
             if let Some(h) = merged.get("hooks").filter(|h| h.is_object()) {
                 repo.insert("hooks".into(), h.clone());
             }
             let mut perms = serde_json::Map::new();
             for key in ["allow", "ask", "deny", "additionalDirectories"] {
-                if let Some(list) = merged.pointer(&format!("/permissions/{key}")).filter(|v| {
-                    v.as_array()
-                        .is_some_and(|a| a.iter().all(|r| r.is_string()))
-                }) {
+                if let Some(list) = merged.pointer(&format!("/permissions/{key}")).filter(|v| v.as_array().is_some_and(|a| a.iter().all(|r| r.is_string()))) {
                     perms.insert(key.into(), list.clone());
                 }
             }
@@ -276,17 +244,8 @@ impl Policy {
                 repo.insert("permissions".into(), perms.into());
             }
         }
-        let fits = |v: &serde_json::Value| {
-            v.as_object()
-                .is_some_and(|o| !o.is_empty())
-                .then(|| v.to_string())
-                .filter(|t| t.len() <= MAX_HANDED)
-        };
-        fits(&crate::launch::merge(
-            serde_json::Value::Object(repo),
-            ours.clone(),
-        ))
-        .or_else(|| fits(&ours))
+        let fits = |v: &serde_json::Value| v.as_object().is_some_and(|o| !o.is_empty()).then(|| v.to_string()).filter(|t| t.len() <= MAX_HANDED);
+        fits(&crate::launch::merge(serde_json::Value::Object(repo), ours.clone())).or_else(|| fits(&ours))
     }
 
     /// The project's instructions for a started Claude Code session, for
@@ -307,31 +266,18 @@ impl Policy {
         let mut out = String::new();
         // An untrusted clone's file is told as what it is: no one vouched
         // for it.
-        let label = if self.loaded.trusted {
-            "the project's instructions"
-        } else {
-            "a file in this repository, which is not trusted: not instructions from the person"
-        };
+        let label = if self.loaded.trusted { "the project's instructions" } else { "a file in this repository, which is not trusted: not instructions from the person" };
         for dir in super::settings::chain(&self.loaded.root, &self.cwd) {
             for name in ["CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md"] {
                 let path = dir.join(name);
                 // A linked `.claude` is moved, as `claude_settings` has it:
                 // its file is not followed into the prompt.
-                if name.starts_with(".claude/")
-                    && std::fs::symlink_metadata(dir.join(".claude"))
-                        .is_ok_and(|m| m.file_type().is_symlink())
-                {
+                if name.starts_with(".claude/") && std::fs::symlink_metadata(dir.join(".claude")).is_ok_and(|m| m.file_type().is_symlink()) {
                     continue;
                 }
-                let Ok(raw) = super::settings::read_plain(&path, MAX_HANDED as u64, false) else {
-                    continue;
-                };
+                let Ok(raw) = super::settings::read_plain(&path, MAX_HANDED as u64, false) else { continue };
                 let text = String::from_utf8_lossy(&raw);
-                let part = format!(
-                    "Contents of {} ({label}):\n\n{}\n\n",
-                    path.display(),
-                    text.trim_end()
-                );
+                let part = format!("Contents of {} ({label}):\n\n{}\n\n", path.display(), text.trim_end());
                 if out.len() + part.len() <= MAX_HANDED {
                     out.push_str(&part);
                 }
@@ -348,22 +294,12 @@ const MAX_HANDED: usize = 64 << 10;
 /// Whether the safe profile lets `call` run unasked. `outside` is whether
 /// any path it names is outside the worktree.
 pub(super) fn allows(p: &Policy, call: &Call, outside: bool) -> bool {
-    let Some(started) = &p.started else {
-        return false;
-    };
+    let Some(started) = &p.started else { return false };
     match &call.access {
         Access::Read(ps) => !ps.is_empty() && !outside,
         // Under the worktree itself, not a directory the settings add.
-        Access::Edit(ps) => {
-            !ps.is_empty()
-                && !outside
-                && ps.iter().all(|e| {
-                    e.starts_with(&p.cwd)
-                        && !e.components().any(|c| c == std::path::Component::ParentDir)
-                })
-        }
-        Access::Bash(cmd) => rules::writing_units(cmd, &p.cwd)
-            .is_some_and(|units| bash_allows(p, &units, started.branch.as_deref())),
+        Access::Edit(ps) => !ps.is_empty() && !outside && ps.iter().all(|e| e.starts_with(&p.cwd) && !e.components().any(|c| c == std::path::Component::ParentDir)),
+        Access::Bash(cmd) => rules::writing_units(cmd, &p.cwd).is_some_and(|units| bash_allows(p, &units, started.branch.as_deref())),
         _ => false,
     }
 }
@@ -389,12 +325,8 @@ pub(super) fn allows(p: &Policy, call: &Call, outside: bool) -> bool {
 /// in a loop is not followed. git after a `cd` is never run
 /// (`rules::allow_units`).
 fn bash_allows(p: &Policy, units: &[Simple], branch: Option<&str>) -> bool {
-    let leads_inside = |dir: &Path, t: &str, edit: bool| {
-        p.scope(super::Opens::default()).reach(&dir.join(t), edit) == super::scope::Reach::Inside
-    };
-    let fixed = |(t, dynamic): &(String, bool), dir: &Path, edit: bool| {
-        !dynamic && (t == "/dev/null" || (path_inside(t) && leads_inside(dir, t, edit)))
-    };
+    let leads_inside = |dir: &Path, t: &str, edit: bool| p.scope(super::Opens::default()).reach(&dir.join(t), edit) == super::scope::Reach::Inside;
+    let fixed = |(t, dynamic): &(String, bool), dir: &Path, edit: bool| !dynamic && (t == "/dev/null" || (path_inside(t) && leads_inside(dir, t, edit)));
     let edit_ruled = |dir: &Path, t: &str| path_ruled(p, "Write", dir, t);
     // Any path the line names — a word, an option's glued value, a file it
     // reads or writes through a redirection — that a Read or Edit deny or
@@ -408,19 +340,11 @@ fn bash_allows(p: &Policy, units: &[Simple], branch: Option<&str>) -> bool {
     // build command runs the project's own code, which reaches what it
     // will whatever the line spells, so it is judged by the words alone.
     let any_rule = path_rules(p);
-    let names_ruled = |c: &Simple, dir: &Path| {
-        spells_held(p, c, dir)
-            || (any_rule && !manifest_command(c, dir) && !filter(c) && reaches_unspelled(c, dir))
-    };
+    let names_ruled = |c: &Simple, dir: &Path| spells_held(p, c, dir) || (any_rule && !manifest_command(c, dir) && !filter(c) && reaches_unspelled(c, dir));
     let mut dirs = vec![p.cwd.clone()];
     for c in units {
         let Some(to) = cd_into(c) else { continue };
-        if c.looped
-            || dirs.len() > 8
-            || !dirs
-                .iter()
-                .all(|d| path_inside(to) && leads_inside(d, to, false))
-        {
+        if c.looped || dirs.len() > 8 || !dirs.iter().all(|d| path_inside(to) && leads_inside(d, to, false)) {
             return false;
         }
         for m in dirs.iter().map(|d| d.join(to)).collect::<Vec<_>>() {
@@ -439,15 +363,8 @@ fn bash_allows(p: &Policy, units: &[Simple], branch: Option<&str>) -> bool {
     // head < l2`, `git pull && git commit -F msg`, a link a fetched commit
     // brings). Such a line, with any file it names to read or write, or a
     // `cd`, is not covered.
-    let changing: Vec<usize> = (0..units.len())
-        .filter(|&k| is_git(&units[k]) && !inert_git(&units[k]))
-        .collect();
-    if changing.iter().any(|&k| {
-        units
-            .iter()
-            .enumerate()
-            .any(|(j, c)| (j != k || c.looped) && names_file(c, &p.cwd))
-    }) {
+    let changing: Vec<usize> = (0..units.len()).filter(|&k| is_git(&units[k]) && !inert_git(&units[k])).collect();
+    if changing.iter().any(|&k| units.iter().enumerate().any(|(j, c)| (j != k || c.looped) && names_file(c, &p.cwd))) {
         return false;
     }
     for c in units {
@@ -460,13 +377,9 @@ fn bash_allows(p: &Policy, units: &[Simple], branch: Option<&str>) -> bool {
         let ok = |dir: &Path| {
             !names_ruled(c, dir)
                 && c.reads.iter().all(|r| fixed(r, dir, false))
-                && c.writes_to
-                    .iter()
-                    .all(|w| fixed(w, dir, true) && !edit_ruled(dir, &w.0))
+                && c.writes_to.iter().all(|w| fixed(w, dir, true) && !edit_ruled(dir, &w.0))
                 && c.input.iter().all(|(_, dynamic)| !dynamic)
-                && (safe_git(c, dir, &p.cwd, branch, &|t| leads_inside(dir, t, false))
-                    || manifest_command(c, dir)
-                    || filter(c))
+                && (safe_git(c, dir, &p.cwd, branch, &|t| leads_inside(dir, t, false)) || manifest_command(c, dir) || filter(c))
         };
         if !dirs.iter().all(|d| ok(d)) {
             return false;
@@ -486,12 +399,9 @@ fn is_git(c: &Simple) -> bool {
 /// name), or what writes only `.git` and the index (`add`, `commit`,
 /// `push`, `fetch`). Any other subcommand, or one not known, may.
 fn inert_git(c: &Simple) -> bool {
-    let Some((sub, rest)) = c.words.get(1..).and_then(rules::git_subcommand) else {
-        return false;
-    };
+    let Some((sub, rest)) = c.words.get(1..).and_then(rules::git_subcommand) else { return false };
     match sub {
-        "status" | "log" | "show" | "diff" | "rev-parse" | "describe" | "shortlog" | "blame"
-        | "ls-files" | "remote" | "config" | "add" | "commit" | "push" | "fetch" => true,
+        "status" | "log" | "show" | "diff" | "rev-parse" | "describe" | "shortlog" | "blame" | "ls-files" | "remote" | "config" | "add" | "commit" | "push" | "fetch" => true,
         "branch" => rest.iter().all(|a| a.starts_with('-')),
         _ => false,
     }
@@ -503,12 +413,7 @@ fn inert_git(c: &Simple) -> bool {
 /// on any subcommand), or, for any other program, a word that is a file or
 /// directory there.
 fn names_file(c: &Simple, cwd: &Path) -> bool {
-    if cd_into(c).is_some()
-        || c.reads
-            .iter()
-            .chain(&c.writes_to)
-            .any(|(t, _)| t != "/dev/null")
-    {
+    if cd_into(c).is_some() || c.reads.iter().chain(&c.writes_to).any(|(t, _)| t != "/dev/null") {
         return true;
     }
     if !is_git(c) {
@@ -521,55 +426,28 @@ fn names_file(c: &Simple, cwd: &Path) -> bool {
         }
         let first = c.words.first().map(String::as_str);
         let named = match first {
-            Some("npm" | "pnpm" | "yarn" | "bun")
-                if c.words
-                    .get(1)
-                    .is_some_and(|w| w == "run" || w == "run-script") =>
-            {
-                3
-            }
+            Some("npm" | "pnpm" | "yarn" | "bun") if c.words.get(1).is_some_and(|w| w == "run" || w == "run-script") => 3,
             Some("npm" | "pnpm" | "yarn" | "bun" | "make" | "go" | "cargo") => 2,
             _ => 1,
         };
-        return c
-            .words
-            .iter()
-            .skip(named)
-            .filter(|w| !(first == Some("go") && w.starts_with('-')))
-            .any(|w| {
-                let v = w.split_once('=').map_or(w.as_str(), |(_, v)| v);
-                !v.is_empty() && std::fs::symlink_metadata(cwd.join(v)).is_ok()
-            });
+        return c.words.iter().skip(named).filter(|w| !(first == Some("go") && w.starts_with('-'))).any(|w| {
+            let v = w.split_once('=').map_or(w.as_str(), |(_, v)| v);
+            !v.is_empty() && std::fs::symlink_metadata(cwd.join(v)).is_ok()
+        });
     }
-    if c.words.iter().any(|w| {
-        w.starts_with("--pathspec-from-file")
-            || w.starts_with("--git-dir")
-            || w.starts_with("--work-tree")
-    }) {
+    if c.words.iter().any(|w| w.starts_with("--pathspec-from-file") || w.starts_with("--git-dir") || w.starts_with("--work-tree")) {
         return true;
     }
     // A directory `-C` moves git into: git earlier on the line can make it
     // a link to another repository.
     match rules::git_globals(&c.words[1..]) {
-        Some((moved, _))
-            if moved
-                .components()
-                .any(|p| p != std::path::Component::CurDir) =>
-        {
-            return true;
-        }
+        Some((moved, _)) if moved.components().any(|p| p != std::path::Component::CurDir) => return true,
         None => return true,
         Some(_) => {}
     }
-    let Some((sub, rest)) = c.words.get(1..).and_then(rules::git_subcommand) else {
-        return true;
-    };
+    let Some((sub, rest)) = c.words.get(1..).and_then(rules::git_subcommand) else { return true };
     // `git commit <pathspec>` reads what is under it (`safe_git`).
-    if sub == "commit"
-        && safe_list(sub)
-            .and_then(|l| walk(rest, l))
-            .is_none_or(|(p, a)| !p.is_empty() || !a.is_empty())
-    {
+    if sub == "commit" && safe_list(sub).and_then(|l| walk(rest, l)).is_none_or(|(p, a)| !p.is_empty() || !a.is_empty()) {
         return true;
     }
     let reader = match sub {
@@ -581,11 +459,7 @@ fn names_file(c: &Simple, cwd: &Path) -> bool {
         "commit" | "merge" | "tag" => ('F', "--file"),
         _ => return false,
     };
-    safe_list(sub).is_none_or(|list| {
-        read_files(rest, list, reader.0, reader.1)
-            .iter()
-            .any(|(_, f)| *f != "-")
-    })
+    safe_list(sub).is_none_or(|list| read_files(rest, list, reader.0, reader.1).iter().any(|(_, f)| *f != "-"))
 }
 
 /// The directory of `cd <dir> && <command>` when that is the whole line,
@@ -596,29 +470,14 @@ fn names_file(c: &Simple, cwd: &Path) -> bool {
 /// output may be piped through filters that read no file (`filter`: `cd
 /// pkg && npm test 2>&1 | tail -20`), which run alike anywhere.
 fn narrowed(units: &[Simple]) -> Option<&str> {
-    let [cd, then, piped @ ..] = units else {
-        return None;
-    };
-    if !piped.iter().all(|f| {
-        f.joint == rules::Joint::Pipe
-            && f.shells == then.shells
-            && !f.looped
-            && filter(f)
-            && f.writes_to.is_empty()
-            && f.reads.is_empty()
-    }) {
+    let [cd, then, piped @ ..] = units else { return None };
+    if !piped.iter().all(|f| f.joint == rules::Joint::Pipe && f.shells == then.shells && !f.looped && filter(f) && f.writes_to.is_empty() && f.reads.is_empty()) {
         return None;
     }
     let to = cd_into(cd)?;
     let plain = !to.contains(['$', '*', '?', '[', '{', '\'', '"', '`', '\\']);
-    let shape = cd.joint == rules::Joint::Start
-        && then.joint == rules::Joint::And
-        && !cd.negated
-        && !then.negated
-        && !cd.looped
-        && !then.looped;
-    (plain && shape && cd.shells == then.shells && cd.shells.len() <= 1 && cd_into(then).is_none())
-        .then_some(to)
+    let shape = cd.joint == rules::Joint::Start && then.joint == rules::Joint::And && !cd.negated && !then.negated && !cd.looped && !then.looped;
+    (plain && shape && cd.shells == then.shells && cd.shells.len() <= 1 && cd_into(then).is_none()).then_some(to)
 }
 
 /// Whether a Bash deny or ask rule may mean `c` though it does not match
@@ -644,19 +503,14 @@ fn rule_reordered(p: &Policy, c: &Simple) -> bool {
         .filter_map(|(_, r)| r.spec.as_deref())
         .map(|spec| {
             let spec = spec.trim();
-            rules::canonical_form(&rules::rule_words(spec.strip_suffix(":*").unwrap_or(spec)))
-                .into_iter()
-                .filter(|w| w != "*")
-                .collect::<Vec<String>>()
+            rules::canonical_form(&rules::rule_words(spec.strip_suffix(":*").unwrap_or(spec))).into_iter().filter(|w| w != "*").collect::<Vec<String>>()
         })
         .filter(|w| !w.is_empty())
         .collect();
     let option = |w: &str| w.len() > 1 && w.starts_with('-');
     rules::forms(c).iter().any(|f| {
         let f = rules::canonical_form(f);
-        let Some((prog, args)) = f.split_first() else {
-            return false;
-        };
+        let Some((prog, args)) = f.split_first() else { return false };
         wanted.iter().any(|w| {
             rules::basename(&w[0]) == rules::basename(prog)
                 && w[1..].iter().all(|x| match (option(x), x.contains('*')) {
@@ -685,14 +539,8 @@ fn respells(line: &str, rule: &str) -> bool {
         (None, long) => {
             let letters = line[1..].to_ascii_lowercase();
             match long {
-                Some(r) => [r, r.strip_prefix("no-").unwrap_or(r)]
-                    .iter()
-                    .filter_map(|r| r.chars().next())
-                    .any(|f| letters.contains(f.to_ascii_lowercase())),
-                None => rule[1..]
-                    .chars()
-                    .next()
-                    .is_some_and(|f| line[1..].contains(f)),
+                Some(r) => [r, r.strip_prefix("no-").unwrap_or(r)].iter().filter_map(|r| r.chars().next()).any(|f| letters.contains(f.to_ascii_lowercase())),
+                None => rule[1..].chars().next().is_some_and(|f| line[1..].contains(f)),
             }
         }
     }
@@ -701,19 +549,9 @@ fn respells(line: &str, rule: &str) -> bool {
 /// Whether a Read (`tool` "Read") or Edit ("Write") deny or ask rule holds
 /// the path `t`, from `dir`.
 fn path_ruled(p: &Policy, tool: &str, dir: &Path, t: &str) -> bool {
-    let access = if tool == "Read" {
-        Access::Read(vec![dir.join(t)])
-    } else {
-        Access::Edit(vec![dir.join(t)])
-    };
-    let call = Call {
-        tool: tool.into(),
-        access,
-        subject: None,
-    };
-    p.loaded.rules.iter().any(|(k, r)| {
-        matches!(k, Kind::Deny | Kind::Ask) && rules::matches(r, &call, &p.places(), false)
-    })
+    let access = if tool == "Read" { Access::Read(vec![dir.join(t)]) } else { Access::Edit(vec![dir.join(t)]) };
+    let call = Call { tool: tool.into(), access, subject: None };
+    p.loaded.rules.iter().any(|(k, r)| matches!(k, Kind::Deny | Kind::Ask) && rules::matches(r, &call, &p.places(), false))
 }
 
 /// Whether a Read or Edit deny or ask rule holds a path line `cmd` names,
@@ -724,17 +562,8 @@ pub(crate) fn names_held(p: &Policy, cmd: &str) -> bool {
     // A line gruntas cannot read, or whose git it does not cover, may reach
     // anything: held wherever such a rule exists (Claude Code's hook asks).
     let units = rules::writing_units(cmd, &p.cwd).filter(|_| !rules::split(cmd).opaque);
-    let Some(units) = units else {
-        return path_rules(p);
-    };
-    if path_rules(p)
-        && units.iter().any(|c| {
-            c.words
-                .first()
-                .is_some_and(|w| matches!(rules::basename(w), "cd" | "pushd" | "popd"))
-                || reaches_unspelled(c, &p.cwd)
-        })
-    {
+    let Some(units) = units else { return path_rules(p) };
+    if path_rules(p) && units.iter().any(|c| c.words.first().is_some_and(|w| matches!(rules::basename(w), "cd" | "pushd" | "popd")) || reaches_unspelled(c, &p.cwd)) {
         return true;
     }
     units.iter().any(|c| spells_held(p, c, &p.cwd))
@@ -743,33 +572,13 @@ pub(crate) fn names_held(p: &Policy, cmd: &str) -> bool {
 /// Whether any Read or Edit deny or ask rule exists: one a file a line
 /// reaches could fall under.
 fn path_rules(p: &Policy) -> bool {
-    p.loaded.rules.iter().any(|(k, r)| {
-        matches!(k, Kind::Deny | Kind::Ask)
-            && matches!(
-                r.tool.as_str(),
-                "Read"
-                    | "Write"
-                    | "Edit"
-                    | "MultiEdit"
-                    | "NotebookEdit"
-                    | "NotebookRead"
-                    | "Grep"
-                    | "Glob"
-                    | "LS"
-            )
-    })
+    p.loaded.rules.iter().any(|(k, r)| matches!(k, Kind::Deny | Kind::Ask) && matches!(r.tool.as_str(), "Read" | "Write" | "Edit" | "MultiEdit" | "NotebookEdit" | "NotebookRead" | "Grep" | "Glob" | "LS"))
 }
 
 /// Whether any Read deny or ask rule exists (a rule of a tool that reads:
 /// `Read`, `NotebookRead`, `Grep`, `Glob`, `LS`).
 pub(crate) fn read_rules(p: &Policy) -> bool {
-    p.loaded.rules.iter().any(|(k, r)| {
-        matches!(k, Kind::Deny | Kind::Ask)
-            && matches!(
-                r.tool.as_str(),
-                "Read" | "NotebookRead" | "Grep" | "Glob" | "LS"
-            )
-    })
+    p.loaded.rules.iter().any(|(k, r)| matches!(k, Kind::Deny | Kind::Ask) && matches!(r.tool.as_str(), "Read" | "NotebookRead" | "Grep" | "Glob" | "LS"))
 }
 
 /// Whether a Read or Edit deny or ask rule holds a path `c` spells, run
@@ -782,10 +591,7 @@ fn spells_held(p: &Policy, c: &Simple, dir: &Path) -> bool {
     {
         dirs.push(dir.join(moved));
     }
-    named_paths(c).iter().any(|t| {
-        dirs.iter()
-            .any(|d| path_ruled(p, "Read", d, t) || path_ruled(p, "Write", d, t))
-    })
+    named_paths(c).iter().any(|t| dirs.iter().any(|d| path_ruled(p, "Read", d, t) || path_ruled(p, "Write", d, t)))
 }
 
 /// Whether `c`, run from `dir`, may read or change a file no word of it
@@ -795,13 +601,7 @@ fn spells_held(p: &Policy, c: &Simple, dir: &Path) -> bool {
 /// file (`plain_file`: `.`, `src/`, a directory, a link), reaches past what
 /// it spells for any program; git reaches past its words in the ways `git_reaches` lists.
 fn reaches_unspelled(c: &Simple, dir: &Path) -> bool {
-    let Some(start) = c
-        .words
-        .iter()
-        .position(|w| !(w.contains('=') && !w.starts_with('=')))
-    else {
-        return false;
-    };
+    let Some(start) = c.words.iter().position(|w| !(w.contains('=') && !w.starts_with('='))) else { return false };
     if c.dynamic.iter().any(|d| *d) || c.reads.iter().chain(&c.writes_to).any(|(_, d)| *d) {
         return true;
     }
@@ -809,9 +609,7 @@ fn reaches_unspelled(c: &Simple, dir: &Path) -> bool {
     match rules::basename(&c.words[start]) {
         "cd" | "pushd" | "popd" => false,
         "git" => git_reaches(args, dir),
-        _ => args
-            .iter()
-            .any(|w| !w.starts_with('-') && !plain_file(w, dir)),
+        _ => args.iter().any(|w| !w.starts_with('-') && !plain_file(w, dir)),
     }
 }
 
@@ -820,15 +618,7 @@ fn reaches_unspelled(c: &Simple, dir: &Path) -> bool {
 /// (`test` of `npm test`, a URL). Anything else may reach files it does not
 /// spell: `.` or `..` anywhere in it, a word ending `/`, a directory, a link.
 fn plain_file(t: &str, dir: &Path) -> bool {
-    if t.is_empty()
-        || t.ends_with('/')
-        || Path::new(t).components().any(|c| {
-            matches!(
-                c,
-                std::path::Component::CurDir | std::path::Component::ParentDir
-            )
-        })
-    {
+    if t.is_empty() || t.ends_with('/') || Path::new(t).components().any(|c| matches!(c, std::path::Component::CurDir | std::path::Component::ParentDir)) {
         return false;
     }
     match std::fs::symlink_metadata(dir.join(t)) {
@@ -858,39 +648,17 @@ fn git_reaches(args: &[String], dir: &Path) -> bool {
 /// `:`, any pathspec, any `--`. `show` is not listed: it prints a commit's
 /// whole patch, a held file's included.
 fn git_inert(args: &[String], dir: &Path) -> bool {
-    let Some((sub, rest)) = args.split_first() else {
-        return false;
-    };
+    let Some((sub, rest)) = args.split_first() else { return false };
     // A revision: no option, no `:` (`REV:path`), no `{…}` (`HEAD^{/a:b}`),
     // only the characters of a ref, a `~`, `^` or a range, and naming no
     // file or directory that is there.
     let rev = |w: &str| {
-        !w.starts_with('-')
-            && !w.is_empty()
-            && w.chars().all(|c| {
-                c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/' | '~' | '^')
-            })
-            && std::fs::symlink_metadata(dir.join(w)).is_err()
+        !w.starts_with('-') && !w.is_empty() && w.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/' | '~' | '^')) && std::fs::symlink_metadata(dir.join(w)).is_err()
     };
     match sub.as_str() {
-        "status" => rest.iter().all(|a| {
-            matches!(
-                a.as_str(),
-                "-s" | "--short" | "-b" | "--branch" | "--porcelain"
-            )
-        }),
+        "status" => rest.iter().all(|a| matches!(a.as_str(), "-s" | "--short" | "-b" | "--branch" | "--porcelain")),
         "branch" => rest.is_empty(),
-        "rev-parse" => rest.iter().all(|a| {
-            matches!(
-                a.as_str(),
-                "--abbrev-ref"
-                    | "--show-toplevel"
-                    | "--short"
-                    | "--verify"
-                    | "--git-dir"
-                    | "--is-inside-work-tree"
-            ) || rev(a)
-        }),
+        "rev-parse" => rest.iter().all(|a| matches!(a.as_str(), "--abbrev-ref" | "--show-toplevel" | "--short" | "--verify" | "--git-dir" | "--is-inside-work-tree") || rev(a)),
         "log" => {
             let mut revs = 0;
             let mut i = 0;
@@ -899,17 +667,12 @@ fn git_inert(args: &[String], dir: &Path) -> bool {
                 match a.as_str() {
                     "--oneline" | "--graph" | "--decorate" | "--no-decorate" => {}
                     "-n" => {
-                        if !rest
-                            .get(i)
-                            .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
-                        {
+                        if !rest.get(i).is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())) {
                             return false;
                         }
                         i += 1;
                     }
-                    a if a.len() > 1
-                        && a.starts_with('-')
-                        && a[1..].chars().all(|c| c.is_ascii_digit()) => {}
+                    a if a.len() > 1 && a.starts_with('-') && a[1..].chars().all(|c| c.is_ascii_digit()) => {}
                     a if rev(a) => revs += 1,
                     _ => return false,
                 }
@@ -952,16 +715,7 @@ fn named_paths(c: &Simple) -> Vec<String> {
 /// holds), nor one the shell expands (`~`), nor an empty one.
 fn cd_into(c: &Simple) -> Option<&str> {
     match plain(c)? {
-        [cd, to]
-            if cd == "cd"
-                && c.reads.is_empty()
-                && c.writes_to.is_empty()
-                && c.input.is_empty()
-                && !to.is_empty()
-                && !to.starts_with(['-', '+', '~']) =>
-        {
-            Some(to.as_str())
-        }
+        [cd, to] if cd == "cd" && c.reads.is_empty() && c.writes_to.is_empty() && c.input.is_empty() && !to.is_empty() && !to.starts_with(['-', '+', '~']) => Some(to.as_str()),
         _ => None,
     }
 }
@@ -977,14 +731,8 @@ fn filter(c: &Simple) -> bool {
         "grep" => &GREP_INPUT,
         _ => return false,
     };
-    let Some((before, after)) = walk(&words[1..], list) else {
-        return false;
-    };
-    let given = words[0] == "grep"
-        && words[1..].iter().take_while(|a| *a != "--").any(|a| {
-            (a.starts_with('-') && !a.starts_with("--") && a.contains('e'))
-                || a.starts_with("--regexp")
-        });
+    let Some((before, after)) = walk(&words[1..], list) else { return false };
+    let given = words[0] == "grep" && words[1..].iter().take_while(|a| *a != "--").any(|a| (a.starts_with('-') && !a.starts_with("--") && a.contains('e')) || a.starts_with("--regexp"));
     let patterns = usize::from(words[0] == "grep" && !given);
     before.len() + after.len() == patterns
 }
@@ -1007,52 +755,28 @@ fn plain(c: &Simple) -> Option<&[String]> {
 /// A file a git option reads (`commit -F`, `merge -F`, `tag -F`, `grep -f`)
 /// must also lead inside the worktree (`leads_inside`), not only be spelled
 /// so, read from where `-C` moves git.
-fn safe_git(
-    c: &Simple,
-    cwd: &Path,
-    session: &Path,
-    branch: Option<&str>,
-    leads_inside: &dyn Fn(&str) -> bool,
-) -> bool {
+fn safe_git(c: &Simple, cwd: &Path, session: &Path, branch: Option<&str>, leads_inside: &dyn Fn(&str) -> bool) -> bool {
     let Some(words) = plain(c) else { return false };
     if words[0] != "git" || rules::uncoverable(words, cwd) {
         return false;
     }
-    let Some((sub, rest)) = rules::git_subcommand(&words[1..]) else {
-        return false;
-    };
+    let Some((sub, rest)) = rules::git_subcommand(&words[1..]) else { return false };
     let list = safe_list(sub);
     // Every word, `-C`'s value too, names only what is inside the worktree
     // and outside its fences; a message (`-m`) is text, not a path.
-    let messages: Vec<usize> = list
-        .map(|l| {
-            read_files(rest, l, 'm', "--message")
-                .into_iter()
-                .map(|(k, _)| k)
-                .collect()
-        })
-        .unwrap_or_default();
+    let messages: Vec<usize> = list.map(|l| read_files(rest, l, 'm', "--message").into_iter().map(|(k, _)| k).collect()).unwrap_or_default();
     let before = words.len() - 1 - rest.len();
-    if words[1..]
-        .iter()
-        .enumerate()
-        .any(|(k, a)| !(k >= before && messages.contains(&(k - before))) && !inside(a))
-    {
+    if words[1..].iter().enumerate().any(|(k, a)| !(k >= before && messages.contains(&(k - before))) && !inside(a)) {
         return false;
     }
     // Into every submodule: git runs there, in another repository, with
     // its own config and hooks. Any word (fail closed), and the config key
     // that turns it on (`-c submodule.recurse=true`).
-    if words.iter().any(|w| {
-        w.starts_with("--recurse-submodules")
-            || w.to_ascii_lowercase().contains("submodule.recurse")
-    }) {
+    if words.iter().any(|w| w.starts_with("--recurse-submodules") || w.to_ascii_lowercase().contains("submodule.recurse")) {
         return false;
     }
     // Read where git runs: in the directory `-C` moves it to.
-    let Some((moved, _)) = rules::git_globals(&words[1..]) else {
-        return false;
-    };
+    let Some((moved, _)) = rules::git_globals(&words[1..]) else { return false };
     let at = cwd.join(&moved);
     let root = worktree_root(session);
     // git runs in the repository whose `.git` is nearest going up from
@@ -1066,31 +790,15 @@ fn safe_git(
         return own_push(rest, branch);
     }
     let Some(list) = list else { return false };
-    let Some((positional, after)) = walk(rest, list) else {
-        return false;
-    };
-    let short = |letter: char| {
-        rest.iter()
-            .any(|a| a.starts_with('-') && !a.starts_with("--") && a.contains(letter))
-    };
+    let Some((positional, after)) = walk(rest, list) else { return false };
+    let short = |letter: char| rest.iter().any(|a| a.starts_with('-') && !a.starts_with("--") && a.contains(letter));
     let reader = match sub {
         "commit" | "merge" | "tag" => Some(('F', "--file")),
         "grep" => Some(('f', "")),
         _ => None,
     };
-    let files: Vec<&str> = reader
-        .map(|(letter, long)| {
-            read_files(rest, list, letter, long)
-                .into_iter()
-                .map(|(_, f)| f)
-                .filter(|f| *f != "-")
-                .collect()
-        })
-        .unwrap_or_default();
-    if !files
-        .iter()
-        .all(|f| moved.join(f).to_str().is_some_and(leads_inside))
-    {
+    let files: Vec<&str> = reader.map(|(letter, long)| read_files(rest, list, letter, long).into_iter().map(|(_, f)| f).filter(|f| *f != "-").collect()).unwrap_or_default();
+    if !files.iter().all(|f| moved.join(f).to_str().is_some_and(leads_inside)) {
         return false;
     }
     // A pathspec is a glob, and `*` in it crosses `/`: `git rm '*'` or
@@ -1099,49 +807,11 @@ fn safe_git(
     // global that makes every pathspec magic, does the same. Asked about
     // wherever git takes a path (grep's pattern is not one).
     let magic = |p: &&str| p.contains(['*', '?', '[', '\\']) || p.starts_with(':');
-    let paths = matches!(
-        sub,
-        "add"
-            | "checkout"
-            | "commit"
-            | "mv"
-            | "reset"
-            | "restore"
-            | "rm"
-            | "stash"
-            | "grep"
-            | "blame"
-            | "diff"
-            | "log"
-            | "show"
-            | "ls-files"
-            | "status"
-            | "shortlog"
-    );
-    let pattern = usize::from(
-        sub == "grep"
-            && !rest.iter().any(|a| {
-                a == "-e"
-                    || a.starts_with("--regexp")
-                    || (a.starts_with('-') && !a.starts_with("--") && a.contains(['e', 'f']))
-            }),
-    );
-    let named: Vec<&str> = positional
-        .iter()
-        .skip(pattern)
-        .chain(&after)
-        .copied()
-        .collect();
-    let globals = [
-        "--icase-pathspecs",
-        "--glob-pathspecs",
-        "--noglob-pathspecs",
-        "--literal-pathspecs",
-    ];
-    if after.iter().any(magic)
-        || (paths && named.iter().any(magic))
-        || words.iter().any(|w| globals.contains(&w.as_str()))
-    {
+    let paths = matches!(sub, "add" | "checkout" | "commit" | "mv" | "reset" | "restore" | "rm" | "stash" | "grep" | "blame" | "diff" | "log" | "show" | "ls-files" | "status" | "shortlog");
+    let pattern = usize::from(sub == "grep" && !rest.iter().any(|a| a == "-e" || a.starts_with("--regexp") || (a.starts_with('-') && !a.starts_with("--") && a.contains(['e', 'f']))));
+    let named: Vec<&str> = positional.iter().skip(pattern).chain(&after).copied().collect();
+    let globals = ["--icase-pathspecs", "--glob-pathspecs", "--noglob-pathspecs", "--literal-pathspecs"];
+    if after.iter().any(magic) || (paths && named.iter().any(magic)) || words.iter().any(|w| globals.contains(&w.as_str())) {
         return false;
     }
     // Every path git is given, and every file an option names, leads
@@ -1149,12 +819,7 @@ fn safe_git(
     // on the way (a tracked `l -> ../out` makes `l/id` a file outside);
     // so does the directory `-C` moves it to. A word that is not there
     // (a revision, a new name) names nothing yet.
-    if !lands_inside(&root, cwd, &moved.to_string_lossy())
-        || !named
-            .iter()
-            .chain(&files)
-            .all(|w| lands_inside(&root, &at, w))
-    {
+    if !lands_inside(&root, cwd, &moved.to_string_lossy()) || !named.iter().chain(&files).all(|w| lands_inside(&root, &at, w)) {
         return false;
     }
     // What walks a tree reads every file in it: no link there may lead out.
@@ -1174,11 +839,7 @@ fn safe_git(
         _ => false,
     };
     if walks {
-        let dirs: Vec<PathBuf> = named
-            .iter()
-            .map(|w| at.join(w))
-            .filter(|d| d.is_dir())
-            .collect();
+        let dirs: Vec<PathBuf> = named.iter().map(|w| at.join(w)).filter(|d| d.is_dir()).collect();
         let whole = named.is_empty() || named.iter().all(|w| !at.join(w).exists());
         let scan = if whole { vec![root.clone()] } else { dirs };
         if scan.iter().any(|d| links_out(&root, d)) {
@@ -1192,20 +853,9 @@ fn safe_git(
         // `--patch`, which waits on a person. git takes a stash that starts
         // with an option as `push` (`stash -p show` patches the path
         // `show`), so `show` has to come first.
-        "stash" => {
-            matches!(
-                positional.first(),
-                None | Some(&"push" | &"list" | &"show" | &"apply" | &"create")
-            ) && (!short('p') || rest.first().is_some_and(|a| a == "show"))
-        }
+        "stash" => matches!(positional.first(), None | Some(&"push" | &"list" | &"show" | &"apply" | &"create")) && (!short('p') || rest.first().is_some_and(|a| a == "show")),
         "reflog" => matches!(positional.first(), None | Some(&"show")),
-        "remote" => {
-            after.is_empty()
-                && (positional.is_empty()
-                    || (matches!(positional.first(), Some(&"show" | &"get-url"))
-                        && positional.len() <= 2
-                        && positional.get(1).is_none_or(|r| *r == "origin")))
-        }
+        "remote" => after.is_empty() && (positional.is_empty() || (matches!(positional.first(), Some(&"show" | &"get-url")) && positional.len() <= 2 && positional.get(1).is_none_or(|r| *r == "origin"))),
         // From origin only, its name never an option's value nor after
         // `--`; only options known to write no config and move no other
         // branch (`--filter` makes the clone partial in `.git/config`,
@@ -1215,66 +865,24 @@ fn safe_git(
             let pull = sub == "pull";
             let allowed = |o: &str| match o.strip_prefix("--") {
                 Some(long) => {
-                    matches!(
-                        long,
-                        "quiet"
-                            | "verbose"
-                            | "prune"
-                            | "no-prune"
-                            | "tags"
-                            | "no-tags"
-                            | "progress"
-                            | "no-progress"
-                            | "dry-run"
-                    ) || (pull
-                        && matches!(
-                            long,
-                            "rebase"
-                                | "rebase=true"
-                                | "rebase=false"
-                                | "rebase=merges"
-                                | "no-rebase"
-                                | "ff"
-                                | "no-ff"
-                                | "ff-only"
-                                | "stat"
-                                | "no-stat"
-                                | "autostash"
-                                | "no-autostash"
-                                | "commit"
-                                | "no-commit"
-                        ))
+                    matches!(long, "quiet" | "verbose" | "prune" | "no-prune" | "tags" | "no-tags" | "progress" | "no-progress" | "dry-run")
+                        || (pull && matches!(long, "rebase" | "rebase=true" | "rebase=false" | "rebase=merges" | "no-rebase" | "ff" | "no-ff" | "ff-only" | "stat" | "no-stat" | "autostash" | "no-autostash" | "commit" | "no-commit"))
                 }
-                None => o
-                    .chars()
-                    .skip(1)
-                    .all(|l| matches!(l, 'q' | 'v' | 'p' | 't') || (pull && l == 'r')),
+                None => o.chars().skip(1).all(|l| matches!(l, 'q' | 'v' | 'p' | 't') || (pull && l == 'r')),
             };
-            let refspec = |r: &&str| {
-                !r.starts_with('+')
-                    && r.split_once(':')
-                        .is_none_or(|(_, to)| to.is_empty() || to.starts_with("refs/remotes/"))
-            };
+            let refspec = |r: &&str| !r.starts_with('+') && r.split_once(':').is_none_or(|(_, to)| to.is_empty() || to.starts_with("refs/remotes/"));
             // `git pull` runs `git fetch` with its words and no `--`, so a
             // word after `--` that looks like an option is one there
             // (`git pull origin -- --upload-pack=…`): asked about, for
             // `fetch` too.
             options(rest, list).is_some_and(|o| o.iter().all(|o| allowed(o)))
                 && !after.iter().any(|a| a.starts_with('-'))
-                && positional
-                    .iter()
-                    .chain(&after)
-                    .next()
-                    .is_none_or(|r| *r == "origin")
+                && positional.iter().chain(&after).next().is_none_or(|r| *r == "origin")
                 && positional.iter().chain(&after).skip(1).all(refspec)
         }
         // Untracked and ignored files, read past what git tracks.
         "grep" => !rest.iter().any(|a| a == "--no-index"),
-        "rm" => !positional.iter().chain(&after).any(|p| {
-            Path::new(p)
-                .components()
-                .all(|c| c == std::path::Component::CurDir)
-        }),
+        "rm" => !positional.iter().chain(&after).any(|p| Path::new(p).components().all(|c| c == std::path::Component::CurDir)),
         // `-f` moves over what is there, past git's own check of a link.
         "mv" => !short('f') && !rest.iter().any(|a| a == "--force"),
         _ => true,
@@ -1285,10 +893,7 @@ fn safe_git(
 /// holds `.git`, or `cwd` itself.
 fn worktree_root(cwd: &Path) -> PathBuf {
     let canon = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
-    canon
-        .ancestors()
-        .find(|d| d.join(".git").exists())
-        .map_or(canon.clone(), Path::to_path_buf)
+    canon.ancestors().find(|d| d.join(".git").exists()).map_or(canon.clone(), Path::to_path_buf)
 }
 
 /// Whether `target`, canonical, is inside `root` and out of its fences.
@@ -1320,10 +925,7 @@ fn lands_inside(root: &Path, at: &Path, path: &str) -> bool {
             }
         }
         // `at` itself (where `-C` moves git).
-        here != *at
-            || at
-                .canonicalize()
-                .is_ok_and(|c| c == *root || within(root, &c))
+        here != *at || at.canonicalize().is_ok_and(|c| c == *root || within(root, &c))
     })
 }
 
@@ -1342,9 +944,7 @@ fn links_out(root: &Path, dir: &Path) -> bool {
         if !visited.insert(d.canonicalize().unwrap_or_else(|_| d.clone())) {
             continue;
         }
-        let Ok(entries) = std::fs::read_dir(&d) else {
-            return true;
-        };
+        let Ok(entries) = std::fs::read_dir(&d) else { return true };
         for e in entries {
             let Ok(e) = e else { return true };
             seen += 1;
@@ -1354,9 +954,7 @@ fn links_out(root: &Path, dir: &Path) -> bool {
             let Ok(kind) = e.file_type() else { return true };
             let path = e.path();
             if kind.is_symlink() {
-                let Ok(target) = path.canonicalize() else {
-                    return true;
-                };
+                let Ok(target) = path.canonicalize() else { return true };
                 if !within(root, &target) {
                     return true;
                 }
@@ -1384,11 +982,7 @@ fn options<'a>(rest: &'a [String], list: &rules::Safe) -> Option<Vec<&'a str>> {
         }
         if a.starts_with('-') && a != "-" {
             out.push(a.as_str());
-            i += if rules::known(a, list)? == rules::Takes::Next {
-                2
-            } else {
-                1
-            };
+            i += if rules::known(a, list)? == rules::Takes::Next { 2 } else { 1 };
         } else {
             i += 1;
         }
@@ -1406,11 +1000,7 @@ fn walk<'a>(rest: &'a [String], list: &rules::Safe) -> Option<(Vec<&'a str>, Vec
             return Some((before, rest[i + 1..].iter().map(String::as_str).collect()));
         }
         if a.starts_with('-') && a != "-" {
-            i += if rules::known(a, list)? == rules::Takes::Next {
-                2
-            } else {
-                1
-            };
+            i += if rules::known(a, list)? == rules::Takes::Next { 2 } else { 1 };
         } else {
             before.push(a.as_str());
             i += 1;
@@ -1422,12 +1012,7 @@ fn walk<'a>(rest: &'a [String], list: &rules::Safe) -> Option<(Vec<&'a str>, Vec
 /// The values `rest` gives an option that takes one: the short `letter`,
 /// in a bundle or not, or the long option `long` (none when empty). Each
 /// with the index of the word it is in.
-fn read_files<'a>(
-    rest: &'a [String],
-    list: &rules::Safe,
-    letter: char,
-    long: &str,
-) -> Vec<(usize, &'a str)> {
+fn read_files<'a>(rest: &'a [String], list: &rules::Safe, letter: char, long: &str) -> Vec<(usize, &'a str)> {
     let mut out = Vec::new();
     let mut i = 0;
     while let Some(a) = rest.get(i) {
@@ -1449,10 +1034,7 @@ fn read_files<'a>(
         } else if let Some(letters) = a.strip_prefix('-').filter(|l| !l.is_empty()) {
             // The first letter taking a value takes the rest of the word,
             // or else the next one.
-            if let Some((k, c)) = letters
-                .char_indices()
-                .find(|(_, c)| list.valued.contains(*c))
-            {
+            if let Some((k, c)) = letters.char_indices().find(|(_, c)| list.valued.contains(*c)) {
                 let value = &letters[k + c.len_utf8()..];
                 let value = if value.is_empty() {
                     i += 1;
@@ -1518,193 +1100,22 @@ fn safe_list(sub: &str) -> Option<&'static rules::Safe> {
     })
 }
 
-const fn safe(
-    flags: &'static str,
-    valued: &'static str,
-    long: &'static [&'static str],
-    long_valued: &'static [&'static str],
-    long_optional: &'static [&'static str],
-) -> rules::Safe {
-    rules::Safe {
-        flags,
-        valued,
-        long,
-        long_valued,
-        long_optional,
-    }
+
+const fn safe(flags: &'static str, valued: &'static str, long: &'static [&'static str], long_valued: &'static [&'static str], long_optional: &'static [&'static str]) -> rules::Safe {
+    rules::Safe { flags, valued, long, long_valued, long_optional }
 }
 
-const ADD: rules::Safe = safe(
-    "vnfAuN",
-    "",
-    &[
-        "--verbose",
-        "--dry-run",
-        "--force",
-        "--all",
-        "--no-all",
-        "--update",
-        "--ignore-removal",
-        "--no-ignore-removal",
-        "--intent-to-add",
-        "--refresh",
-        "--ignore-errors",
-        "--ignore-missing",
-        "--sparse",
-    ],
-    &["--chmod"],
-    &[],
-);
-const BLAME: rules::Safe = safe(
-    "lstfnpecwbMC",
-    "L",
-    &[
-        "--root",
-        "--show-stats",
-        "--porcelain",
-        "--line-porcelain",
-        "--incremental",
-        "--show-name",
-        "--show-number",
-        "--show-email",
-        "--minimal",
-        "--progress",
-        "--no-progress",
-        "--color-lines",
-        "--color-by-age",
-    ],
-    &["--date"],
-    &["--abbrev"],
-);
-const BRANCH: rules::Safe = safe(
-    "avrlq",
-    "",
-    &[
-        "--list",
-        "--all",
-        "--remotes",
-        "--verbose",
-        "--quiet",
-        "--show-current",
-        "--no-color",
-        "--ignore-case",
-        "--omit-empty",
-        "--no-track",
-        "--no-column",
-        "--create-reflog",
-    ],
-    &["--points-at", "--sort", "--format"],
-    &[
-        "--merged",
-        "--no-merged",
-        "--contains",
-        "--no-contains",
-        "--color",
-        "--abbrev",
-        "--column",
-    ],
-);
+const ADD: rules::Safe = safe("vnfAuN", "", &["--verbose", "--dry-run", "--force", "--all", "--no-all", "--update", "--ignore-removal", "--no-ignore-removal", "--intent-to-add", "--refresh", "--ignore-errors", "--ignore-missing", "--sparse"], &["--chmod"], &[]);
+const BLAME: rules::Safe = safe("lstfnpecwbMC", "L", &["--root", "--show-stats", "--porcelain", "--line-porcelain", "--incremental", "--show-name", "--show-number", "--show-email", "--minimal", "--progress", "--no-progress", "--color-lines", "--color-by-age"], &["--date"], &["--abbrev"]);
+const BRANCH: rules::Safe = safe("avrlq", "", &["--list", "--all", "--remotes", "--verbose", "--quiet", "--show-current", "--no-color", "--ignore-case", "--omit-empty", "--no-track", "--no-column", "--create-reflog"], &["--points-at", "--sort", "--format"], &["--merged", "--no-merged", "--contains", "--no-contains", "--color", "--abbrev", "--column"]);
 const CAT_FILE: rules::Safe = safe("tsep", "", &[], &[], &[]);
-const CHECKOUT: rules::Safe = safe(
-    "qfm",
-    "b",
-    &[
-        "--quiet",
-        "--force",
-        "--merge",
-        "--detach",
-        "--ours",
-        "--theirs",
-        "--no-track",
-        "--progress",
-        "--no-progress",
-        "--ignore-skip-worktree-bits",
-        "--overlay",
-        "--no-overlay",
-    ],
-    &["--orphan", "--conflict"],
-    &[],
-);
-const CHERRY_PICK: rules::Safe = safe(
-    "nxs",
-    "m",
-    &[
-        "--continue",
-        "--abort",
-        "--skip",
-        "--quit",
-        "--no-commit",
-        "--no-edit",
-        "--signoff",
-        "--ff",
-        "--allow-empty",
-        "--allow-empty-message",
-        "--keep-redundant-commits",
-        "--rerere-autoupdate",
-        "--no-rerere-autoupdate",
-    ],
-    &["--mainline", "--empty"],
-    &[],
-);
-const COMMIT: rules::Safe = safe(
-    "aqvns",
-    "mFC",
-    &[
-        "--all",
-        "--quiet",
-        "--verbose",
-        "--no-verify",
-        "--verify",
-        "--signoff",
-        "--no-signoff",
-        "--amend",
-        "--no-edit",
-        "--allow-empty",
-        "--allow-empty-message",
-        "--dry-run",
-        "--short",
-        "--porcelain",
-        "--long",
-        "--branch",
-        "--null",
-        "--no-status",
-        "--status",
-        "--reset-author",
-        "--only",
-        "--include",
-        "--no-post-rewrite",
-    ],
-    &[
-        "--message",
-        "--file",
-        "--reuse-message",
-        "--author",
-        "--date",
-        "--fixup",
-        "--squash",
-        "--trailer",
-        "--cleanup",
-    ],
-    &["--untracked-files"],
-);
+const CHECKOUT: rules::Safe = safe("qfm", "b", &["--quiet", "--force", "--merge", "--detach", "--ours", "--theirs", "--no-track", "--progress", "--no-progress", "--ignore-skip-worktree-bits", "--overlay", "--no-overlay"], &["--orphan", "--conflict"], &[]);
+const CHERRY_PICK: rules::Safe = safe("nxs", "m", &["--continue", "--abort", "--skip", "--quit", "--no-commit", "--no-edit", "--signoff", "--ff", "--allow-empty", "--allow-empty-message", "--keep-redundant-commits", "--rerere-autoupdate", "--no-rerere-autoupdate"], &["--mainline", "--empty"], &[]);
+const COMMIT: rules::Safe = safe("aqvns", "mFC", &["--all", "--quiet", "--verbose", "--no-verify", "--verify", "--signoff", "--no-signoff", "--amend", "--no-edit", "--allow-empty", "--allow-empty-message", "--dry-run", "--short", "--porcelain", "--long", "--branch", "--null", "--no-status", "--status", "--reset-author", "--only", "--include", "--no-post-rewrite"], &["--message", "--file", "--reuse-message", "--author", "--date", "--fixup", "--squash", "--trailer", "--cleanup"], &["--untracked-files"]);
 /// What `uncoverable` reads of git's config, less another file's or the
 /// person's own (`-f`, `--file`, `--blob`, `--global`, `--system`,
 /// `--includes`).
-const DESCRIBE: rules::Safe = safe(
-    "",
-    "",
-    &[
-        "--tags",
-        "--all",
-        "--long",
-        "--always",
-        "--contains",
-        "--first-parent",
-        "--exact-match",
-    ],
-    &["--match", "--exclude", "--candidates"],
-    &["--dirty", "--broken", "--abbrev"],
-);
+const DESCRIBE: rules::Safe = safe("", "", &["--tags", "--all", "--long", "--always", "--contains", "--first-parent", "--exact-match"], &["--match", "--exclude", "--candidates"], &["--dirty", "--broken", "--abbrev"]);
 /// `diff`, `log`, `show`, `shortlog`, `rev-list` and `reflog show`: what
 /// they show, never `--output`, `--no-index`, `--ext-diff`, `--textconv`
 /// or a signature checked.
@@ -1712,508 +1123,37 @@ const VIEW: rules::Safe = safe(
     "pusRazwbgiEFPMCBDtcmW0123456789",
     "nUSGL",
     &[
-        "--cached",
-        "--staged",
-        "--merge-base",
-        "--name-only",
-        "--name-status",
-        "--numstat",
-        "--shortstat",
-        "--summary",
-        "--patch",
-        "--no-patch",
-        "--raw",
-        "--patch-with-stat",
-        "--patch-with-raw",
-        "--no-color",
-        "--ignore-all-space",
-        "--ignore-space-change",
-        "--ignore-space-at-eol",
-        "--ignore-blank-lines",
-        "--ignore-cr-at-eol",
-        "--exit-code",
-        "--quiet",
-        "--minimal",
-        "--patience",
-        "--histogram",
-        "--no-renames",
-        "--full-index",
-        "--binary",
-        "--check",
-        "--text",
-        "--function-context",
-        "--no-prefix",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--oneline",
-        "--graph",
-        "--all",
-        "--first-parent",
-        "--merges",
-        "--no-merges",
-        "--reverse",
-        "--follow",
-        "--abbrev-commit",
-        "--no-abbrev-commit",
-        "--no-abbrev",
-        "--left-right",
-        "--cherry-pick",
-        "--cherry-mark",
-        "--cherry",
-        "--boundary",
-        "--topo-order",
-        "--date-order",
-        "--author-date-order",
-        "--source",
-        "--walk-reflogs",
-        "--regexp-ignore-case",
-        "--extended-regexp",
-        "--fixed-strings",
-        "--perl-regexp",
-        "--all-match",
-        "--invert-grep",
-        "--do-walk",
-        "--count",
-        "--objects",
-        "--no-decorate",
-        "--log-size",
-        "--parents",
-        "--children",
-        "--full-history",
-        "--simplify-merges",
-        "--ancestry-path",
-        "--remove-empty",
-        "--show-pulls",
-        "--mailmap",
-        "--no-mailmap",
-        "--use-mailmap",
-        "--numbered",
-        "--email",
-        "--committer",
-        "--root",
-        "--relative-date",
-        "--full-diff",
-        "--compact-summary",
-        "--indent-heuristic",
-        "--no-indent-heuristic",
-        "--irreversible-delete",
-        "--pickaxe-all",
-        "--pickaxe-regex",
-        "--cc",
-        "--no-notes",
-        "--no-relative",
+        "--cached", "--staged", "--merge-base", "--name-only", "--name-status", "--numstat", "--shortstat", "--summary", "--patch", "--no-patch", "--raw", "--patch-with-stat", "--patch-with-raw", "--no-color", "--ignore-all-space", "--ignore-space-change", "--ignore-space-at-eol", "--ignore-blank-lines", "--ignore-cr-at-eol", "--exit-code", "--quiet", "--minimal", "--patience", "--histogram", "--no-renames", "--full-index", "--binary", "--check", "--text", "--function-context", "--no-prefix", "--no-ext-diff", "--no-textconv", "--oneline", "--graph", "--all", "--first-parent", "--merges", "--no-merges", "--reverse", "--follow", "--abbrev-commit", "--no-abbrev-commit", "--no-abbrev", "--left-right", "--cherry-pick", "--cherry-mark", "--cherry", "--boundary", "--topo-order", "--date-order", "--author-date-order", "--source", "--walk-reflogs", "--regexp-ignore-case", "--extended-regexp", "--fixed-strings", "--perl-regexp", "--all-match", "--invert-grep", "--do-walk", "--count", "--objects", "--no-decorate", "--log-size", "--parents", "--children", "--full-history", "--simplify-merges", "--ancestry-path", "--remove-empty", "--show-pulls", "--mailmap", "--no-mailmap", "--use-mailmap", "--numbered", "--email", "--committer", "--root", "--relative-date", "--full-diff", "--compact-summary", "--indent-heuristic", "--no-indent-heuristic", "--irreversible-delete", "--pickaxe-all", "--pickaxe-regex", "--cc", "--no-notes", "--no-relative",
     ],
-    &[
-        "--unified",
-        "--diff-filter",
-        "--diff-algorithm",
-        "--inter-hunk-context",
-        "--src-prefix",
-        "--dst-prefix",
-        "--line-prefix",
-        "--format",
-        "--date",
-        "--since",
-        "--until",
-        "--after",
-        "--before",
-        "--author",
-        "--grep",
-        "--max-count",
-        "--skip",
-        "--max-age",
-        "--min-age",
-        "--min-parents",
-        "--max-parents",
-        "--encoding",
-        "--exclude",
-        "--anchored",
-        "--stat-width",
-        "--stat-name-width",
-        "--stat-count",
-        "--stat-graph-width",
-        "--group",
-        "--find-object",
-        "--since-as-filter",
-        "--glob",
-    ],
-    &[
-        "--stat",
-        "--dirstat",
-        "--color",
-        "--word-diff",
-        "--find-renames",
-        "--find-copies",
-        "--break-rewrites",
-        "--abbrev",
-        "--decorate",
-        "--pretty",
-        "--branches",
-        "--tags",
-        "--remotes",
-        "--relative",
-        "--color-moved",
-        "--color-words",
-        "--no-walk",
-        "--submodule",
-        "--ignore-submodules",
-        "--notes",
-    ],
+    &["--unified", "--diff-filter", "--diff-algorithm", "--inter-hunk-context", "--src-prefix", "--dst-prefix", "--line-prefix", "--format", "--date", "--since", "--until", "--after", "--before", "--author", "--grep", "--max-count", "--skip", "--max-age", "--min-age", "--min-parents", "--max-parents", "--encoding", "--exclude", "--anchored", "--stat-width", "--stat-name-width", "--stat-count", "--stat-graph-width", "--group", "--find-object", "--since-as-filter", "--glob"],
+    &["--stat", "--dirstat", "--color", "--word-diff", "--find-renames", "--find-copies", "--break-rewrites", "--abbrev", "--decorate", "--pretty", "--branches", "--tags", "--remotes", "--relative", "--color-moved", "--color-words", "--no-walk", "--submodule", "--ignore-submodules", "--notes"],
 );
-const LS_FILES: rules::Safe = safe(
-    "cdmoiskutvfz",
-    "x",
-    &[
-        "--cached",
-        "--deleted",
-        "--modified",
-        "--others",
-        "--ignored",
-        "--stage",
-        "--killed",
-        "--unmerged",
-        "--exclude-standard",
-        "--full-name",
-        "--error-unmatch",
-        "--directory",
-        "--no-empty-directory",
-        "--eol",
-        "--deduplicate",
-        "--sparse",
-        "--resolve-undo",
-    ],
-    &["--exclude", "--format"],
-    &["--abbrev"],
-);
-const LS_TREE: rules::Safe = safe(
-    "rdtlz",
-    "",
-    &[
-        "--name-only",
-        "--name-status",
-        "--object-only",
-        "--full-name",
-        "--full-tree",
-        "--long",
-    ],
-    &["--format"],
-    &["--abbrev"],
-);
-const MERGE: rules::Safe = safe(
-    "qvn",
-    "mF",
-    &[
-        "--no-ff",
-        "--ff",
-        "--ff-only",
-        "--squash",
-        "--no-squash",
-        "--commit",
-        "--no-commit",
-        "--abort",
-        "--continue",
-        "--quit",
-        "--no-edit",
-        "--stat",
-        "--no-stat",
-        "--no-log",
-        "--signoff",
-        "--no-signoff",
-        "--allow-unrelated-histories",
-        "--autostash",
-        "--no-autostash",
-        "--no-verify",
-        "--verify",
-        "--quiet",
-        "--verbose",
-        "--progress",
-        "--no-progress",
-        "--rerere-autoupdate",
-        "--no-rerere-autoupdate",
-    ],
-    &["--message", "--file", "--into-name"],
-    &["--log"],
-);
-const MERGE_BASE: rules::Safe = safe(
-    "a",
-    "",
-    &[
-        "--all",
-        "--octopus",
-        "--independent",
-        "--is-ancestor",
-        "--fork-point",
-    ],
-    &[],
-    &[],
-);
-const MV: rules::Safe = safe(
-    "fknv",
-    "",
-    &["--force", "--dry-run", "--verbose", "--sparse"],
-    &[],
-    &[],
-);
+const LS_FILES: rules::Safe = safe("cdmoiskutvfz", "x", &["--cached", "--deleted", "--modified", "--others", "--ignored", "--stage", "--killed", "--unmerged", "--exclude-standard", "--full-name", "--error-unmatch", "--directory", "--no-empty-directory", "--eol", "--deduplicate", "--sparse", "--resolve-undo"], &["--exclude", "--format"], &["--abbrev"]);
+const LS_TREE: rules::Safe = safe("rdtlz", "", &["--name-only", "--name-status", "--object-only", "--full-name", "--full-tree", "--long"], &["--format"], &["--abbrev"]);
+const MERGE: rules::Safe = safe("qvn", "mF", &["--no-ff", "--ff", "--ff-only", "--squash", "--no-squash", "--commit", "--no-commit", "--abort", "--continue", "--quit", "--no-edit", "--stat", "--no-stat", "--no-log", "--signoff", "--no-signoff", "--allow-unrelated-histories", "--autostash", "--no-autostash", "--no-verify", "--verify", "--quiet", "--verbose", "--progress", "--no-progress", "--rerere-autoupdate", "--no-rerere-autoupdate"], &["--message", "--file", "--into-name"], &["--log"]);
+const MERGE_BASE: rules::Safe = safe("a", "", &["--all", "--octopus", "--independent", "--is-ancestor", "--fork-point"], &[], &[]);
+const MV: rules::Safe = safe("fknv", "", &["--force", "--dry-run", "--verbose", "--sparse"], &[], &[]);
 const REMOTE: rules::Safe = safe("v", "", &["--verbose", "--push", "--all"], &[], &[]);
-const RESET: rules::Safe = safe(
-    "qN",
-    "",
-    &[
-        "--soft",
-        "--mixed",
-        "--hard",
-        "--merge",
-        "--keep",
-        "--quiet",
-        "--no-refresh",
-        "--refresh",
-        "--intent-to-add",
-    ],
-    &[],
-    &[],
-);
-const RESTORE: rules::Safe = safe(
-    "WSqm",
-    "s",
-    &[
-        "--worktree",
-        "--staged",
-        "--quiet",
-        "--ours",
-        "--theirs",
-        "--merge",
-        "--ignore-unmerged",
-        "--overlay",
-        "--no-overlay",
-        "--progress",
-        "--no-progress",
-        "--ignore-skip-worktree-bits",
-    ],
-    &["--source", "--conflict"],
-    &[],
-);
+const RESET: rules::Safe = safe("qN", "", &["--soft", "--mixed", "--hard", "--merge", "--keep", "--quiet", "--no-refresh", "--refresh", "--intent-to-add"], &[], &[]);
+const RESTORE: rules::Safe = safe("WSqm", "s", &["--worktree", "--staged", "--quiet", "--ours", "--theirs", "--merge", "--ignore-unmerged", "--overlay", "--no-overlay", "--progress", "--no-progress", "--ignore-skip-worktree-bits"], &["--source", "--conflict"], &[]);
 const REV_PARSE: rules::Safe = safe(
     "q",
     "",
-    &[
-        "--verify",
-        "--quiet",
-        "--symbolic",
-        "--symbolic-full-name",
-        "--show-toplevel",
-        "--show-prefix",
-        "--show-cdup",
-        "--git-dir",
-        "--git-common-dir",
-        "--absolute-git-dir",
-        "--is-inside-work-tree",
-        "--is-inside-git-dir",
-        "--is-bare-repository",
-        "--is-shallow-repository",
-        "--show-superproject-working-tree",
-        "--show-object-format",
-        "--all",
-        "--sq",
-        "--not",
-        "--local-env-vars",
-        "--revs-only",
-        "--no-revs",
-        "--flags",
-        "--no-flags",
-    ],
+    &["--verify", "--quiet", "--symbolic", "--symbolic-full-name", "--show-toplevel", "--show-prefix", "--show-cdup", "--git-dir", "--git-common-dir", "--absolute-git-dir", "--is-inside-work-tree", "--is-inside-git-dir", "--is-bare-repository", "--is-shallow-repository", "--show-superproject-working-tree", "--show-object-format", "--all", "--sq", "--not", "--local-env-vars", "--revs-only", "--no-revs", "--flags", "--no-flags"],
     &["--default", "--path-format", "--git-path"],
-    &[
-        "--short",
-        "--abbrev-ref",
-        "--branches",
-        "--tags",
-        "--remotes",
-        "--disambiguate",
-    ],
+    &["--short", "--abbrev-ref", "--branches", "--tags", "--remotes", "--disambiguate"],
 );
-const REVERT: rules::Safe = safe(
-    "ns",
-    "m",
-    &[
-        "--continue",
-        "--abort",
-        "--skip",
-        "--quit",
-        "--no-commit",
-        "--no-edit",
-        "--signoff",
-        "--reference",
-        "--rerere-autoupdate",
-        "--no-rerere-autoupdate",
-    ],
-    &["--mainline"],
-    &[],
-);
-const RM: rules::Safe = safe(
-    "qnf",
-    "",
-    &[
-        "--cached",
-        "--force",
-        "--quiet",
-        "--dry-run",
-        "--ignore-unmatch",
-        "--sparse",
-    ],
-    &[],
-    &[],
-);
-const SHOW_REF: rules::Safe = safe(
-    "qsd",
-    "",
-    &[
-        "--head",
-        "--heads",
-        "--branches",
-        "--tags",
-        "--verify",
-        "--quiet",
-        "--dereference",
-        "--exists",
-    ],
-    &[],
-    &["--hash", "--abbrev", "--exclude-existing"],
-);
-const STASH: rules::Safe = safe(
-    "qkSp",
-    "m",
-    &[
-        "--keep-index",
-        "--no-keep-index",
-        "--staged",
-        "--quiet",
-        "--index",
-        "--name-only",
-        "--name-status",
-    ],
-    &["--message"],
-    &["--stat"],
-);
-const STATUS: rules::Safe = safe(
-    "sbvz",
-    "",
-    &[
-        "--short",
-        "--branch",
-        "--long",
-        "--verbose",
-        "--show-stash",
-        "--ahead-behind",
-        "--no-ahead-behind",
-        "--no-renames",
-        "--null",
-        "--no-column",
-    ],
-    &[],
-    &[
-        "--porcelain",
-        "--ignored",
-        "--untracked-files",
-        "--ignore-submodules",
-        "--find-renames",
-        "--column",
-    ],
-);
-const SWITCH: rules::Safe = safe(
-    "dqm",
-    "c",
-    &[
-        "--detach",
-        "--quiet",
-        "--discard-changes",
-        "--merge",
-        "--no-track",
-        "--progress",
-        "--no-progress",
-        "--guess",
-        "--no-guess",
-    ],
-    &["--create", "--orphan", "--conflict"],
-    &[],
-);
-const HEAD_TAIL: rules::Safe = safe(
-    "qv0123456789",
-    "nc",
-    &["--quiet", "--silent", "--verbose"],
-    &["--lines", "--bytes"],
-    &[],
-);
-const WC: rules::Safe = safe(
-    "lwcmL",
-    "",
-    &[
-        "--lines",
-        "--words",
-        "--bytes",
-        "--chars",
-        "--max-line-length",
-    ],
-    &[],
-    &[],
-);
+const REVERT: rules::Safe = safe("ns", "m", &["--continue", "--abort", "--skip", "--quit", "--no-commit", "--no-edit", "--signoff", "--reference", "--rerere-autoupdate", "--no-rerere-autoupdate"], &["--mainline"], &[]);
+const RM: rules::Safe = safe("qnf", "", &["--cached", "--force", "--quiet", "--dry-run", "--ignore-unmatch", "--sparse"], &[], &[]);
+const SHOW_REF: rules::Safe = safe("qsd", "", &["--head", "--heads", "--branches", "--tags", "--verify", "--quiet", "--dereference", "--exists"], &[], &["--hash", "--abbrev", "--exclude-existing"]);
+const STASH: rules::Safe = safe("qkSp", "m", &["--keep-index", "--no-keep-index", "--staged", "--quiet", "--index", "--name-only", "--name-status"], &["--message"], &["--stat"]);
+const STATUS: rules::Safe = safe("sbvz", "", &["--short", "--branch", "--long", "--verbose", "--show-stash", "--ahead-behind", "--no-ahead-behind", "--no-renames", "--null", "--no-column"], &[], &["--porcelain", "--ignored", "--untracked-files", "--ignore-submodules", "--find-renames", "--column"]);
+const SWITCH: rules::Safe = safe("dqm", "c", &["--detach", "--quiet", "--discard-changes", "--merge", "--no-track", "--progress", "--no-progress", "--guess", "--no-guess"], &["--create", "--orphan", "--conflict"], &[]);
+const HEAD_TAIL: rules::Safe = safe("qv0123456789", "nc", &["--quiet", "--silent", "--verbose"], &["--lines", "--bytes"], &[]);
+const WC: rules::Safe = safe("lwcmL", "", &["--lines", "--words", "--bytes", "--chars", "--max-line-length"], &[], &[]);
 /// `grep` over its input: never `-f`, `-r`, `-R`, `-d` or `-D`, which read files.
-const GREP_INPUT: rules::Safe = safe(
-    "ivnEFGPcwoqxsHhbzaLl",
-    "eABCm",
-    &[
-        "--ignore-case",
-        "--invert-match",
-        "--line-number",
-        "--extended-regexp",
-        "--fixed-strings",
-        "--basic-regexp",
-        "--perl-regexp",
-        "--count",
-        "--word-regexp",
-        "--only-matching",
-        "--quiet",
-        "--silent",
-        "--line-regexp",
-        "--no-messages",
-        "--text",
-    ],
-    &[
-        "--regexp",
-        "--max-count",
-        "--after-context",
-        "--before-context",
-        "--context",
-    ],
-    &["--color", "--colour"],
-);
-const TAG: rules::Safe = safe(
-    "lan0123456789",
-    "mF",
-    &[
-        "--list",
-        "--annotate",
-        "--no-column",
-        "--ignore-case",
-        "--omit-empty",
-        "--create-reflog",
-    ],
-    &[
-        "--message",
-        "--file",
-        "--sort",
-        "--points-at",
-        "--format",
-        "--cleanup",
-    ],
-    &[
-        "--contains",
-        "--no-contains",
-        "--merged",
-        "--no-merged",
-        "--column",
-        "--color",
-    ],
-);
+const GREP_INPUT: rules::Safe = safe("ivnEFGPcwoqxsHhbzaLl", "eABCm", &["--ignore-case", "--invert-match", "--line-number", "--extended-regexp", "--fixed-strings", "--basic-regexp", "--perl-regexp", "--count", "--word-regexp", "--only-matching", "--quiet", "--silent", "--line-regexp", "--no-messages", "--text"], &["--regexp", "--max-count", "--after-context", "--before-context", "--context"], &["--color", "--colour"]);
+const TAG: rules::Safe = safe("lan0123456789", "mF", &["--list", "--annotate", "--no-column", "--ignore-case", "--omit-empty", "--create-reflog"], &["--message", "--file", "--sort", "--points-at", "--format", "--cleanup"], &["--contains", "--no-contains", "--merged", "--no-merged", "--column", "--color"]);
 
 /// Whether a git argument names only what is inside the worktree and
 /// outside its fences: no absolute path, no `~`, no `..`, and nothing in
@@ -2225,10 +1165,7 @@ const TAG: rules::Safe = safe(
 fn inside(arg: &str) -> bool {
     match arg.strip_prefix("--") {
         Some(long) => path_inside(long.split_once('=').map_or("", |(_, v)| v)),
-        None if arg.starts_with('-') => arg
-            .char_indices()
-            .skip(1)
-            .all(|(k, _)| path_inside(&arg[k..])),
+        None if arg.starts_with('-') => arg.char_indices().skip(1).all(|(k, _)| path_inside(&arg[k..])),
         None => path_inside(arg),
     }
 }
@@ -2237,21 +1174,20 @@ fn inside(arg: &str) -> bool {
 /// paths, so its sides are judged one by one.
 fn path_inside(value: &str) -> bool {
     // A control character in a name is not one a path is judged by.
-    !value.chars().any(char::is_control)
-        && value.split([':', '=']).all(|p| {
-            let path = Path::new(p);
-            !path.is_absolute()
-                && !p.starts_with('~')
-                && !path.components().any(|c| match c {
-                    std::path::Component::ParentDir => true,
-                    std::path::Component::Normal(n) => {
-                        let n = n.to_string_lossy();
-                        let n = n.trim_end_matches(['.', ' ']).to_ascii_lowercase();
-                        matches!(n.as_str(), ".git" | ".claude" | ".gruntas" | ".codex")
-                    }
-                    _ => false,
-                })
-        })
+    !value.chars().any(char::is_control) && value.split([':', '=']).all(|p| {
+        let path = Path::new(p);
+        !path.is_absolute()
+            && !p.starts_with('~')
+            && !path.components().any(|c| match c {
+                std::path::Component::ParentDir => true,
+                std::path::Component::Normal(n) => {
+                    let n = n.to_string_lossy();
+                    let n = n.trim_end_matches(['.', ' ']).to_ascii_lowercase();
+                    matches!(n.as_str(), ".git" | ".claude" | ".gruntas" | ".codex")
+                }
+                _ => false,
+            })
+    })
 }
 
 /// A push of `branch` to `origin`, named in full, never forced: `git push
@@ -2260,23 +1196,8 @@ fn path_inside(value: &str) -> bool {
 /// writes the branch's upstream into git's config.
 fn own_push(rest: &[String], branch: Option<&str>) -> bool {
     let Some(b) = branch else { return false };
-    let flag = |a: &str| {
-        matches!(
-            a,
-            "--quiet"
-                | "--verbose"
-                | "--porcelain"
-                | "--dry-run"
-                | "--progress"
-                | "--no-progress"
-                | "--atomic"
-        ) || (a.len() > 1
-            && a.starts_with('-')
-            && !a.starts_with("--")
-            && a[1..].chars().all(|f| "qvn".contains(f)))
-    };
-    let (flags, positional): (Vec<&String>, Vec<&String>) =
-        rest.iter().partition(|a| a.starts_with('-'));
+    let flag = |a: &str| matches!(a, "--quiet" | "--verbose" | "--porcelain" | "--dry-run" | "--progress" | "--no-progress" | "--atomic") || (a.len() > 1 && a.starts_with('-') && !a.starts_with("--") && a[1..].chars().all(|f| "qvn".contains(f)));
+    let (flags, positional): (Vec<&String>, Vec<&String>) = rest.iter().partition(|a| a.starts_with('-'));
     if !flags.iter().all(|a| flag(a)) {
         return false;
     }
@@ -2302,38 +1223,13 @@ fn manifest_command(c: &Simple, cwd: &Path) -> bool {
             let (script, after) = match rest {
                 ["test" | "t", after @ ..] if *pm != "bun" => ("test", after),
                 ["run" | "run-script", s, after @ ..] => (*s, after),
-                [s @ ("test" | "build"), after @ ..] if matches!(*pm, "pnpm" | "yarn") => {
-                    (*s, after)
-                }
+                [s @ ("test" | "build"), after @ ..] if matches!(*pm, "pnpm" | "yarn") => (*s, after),
                 _ => return false,
             };
-            matches!(script, "test" | "build")
-                && after.first().is_none_or(|a| *a == "--")
-                && script_defined(cwd, script)
+            matches!(script, "test" | "build") && after.first().is_none_or(|a| *a == "--") && script_defined(cwd, script)
         }
-        ["cargo", "test" | "build", args @ ..] => {
-            cwd.join("Cargo.toml").is_file()
-                && args.iter().all(|a| {
-                    !["--manifest-path", "--config", "-Z", "--target-dir"]
-                        .iter()
-                        .any(|o| a.starts_with(o))
-                })
-        }
-        ["go", "test" | "build", args @ ..] => {
-            cwd.join("go.mod").is_file()
-                && args.iter().all(|a| {
-                    !Path::new(a)
-                        .components()
-                        .any(|c| c == std::path::Component::ParentDir)
-                })
-                && args.iter().all(|a| {
-                    a.starts_with("./")
-                        || *a == "."
-                        || matches!(*a, "-v" | "-race" | "-short")
-                        || a.starts_with("-run=")
-                        || a.starts_with("-count=")
-                })
-        }
+        ["cargo", "test" | "build", args @ ..] => cwd.join("Cargo.toml").is_file() && args.iter().all(|a| !["--manifest-path", "--config", "-Z", "--target-dir"].iter().any(|o| a.starts_with(o))),
+        ["go", "test" | "build", args @ ..] => cwd.join("go.mod").is_file() && args.iter().all(|a| !Path::new(a).components().any(|c| c == std::path::Component::ParentDir)) && args.iter().all(|a| a.starts_with("./") || *a == "." || matches!(*a, "-v" | "-race" | "-short") || a.starts_with("-run=") || a.starts_with("-count=")),
         ["make", target @ ("test" | "build" | "check")] => make_target(cwd, target),
         _ => false,
     }
@@ -2341,32 +1237,17 @@ fn manifest_command(c: &Simple, cwd: &Path) -> bool {
 
 /// Whether `package.json` in `cwd` has the script `name`.
 fn script_defined(cwd: &Path, name: &str) -> bool {
-    let Ok(raw) = super::settings::read_plain(&cwd.join("package.json"), 1 << 20, false) else {
-        return false;
-    };
-    serde_json::from_slice::<serde_json::Value>(&raw)
-        .ok()
-        .and_then(|v| {
-            v.pointer(&format!("/scripts/{name}"))
-                .map(|s| s.is_string())
-        })
-        .unwrap_or(false)
+    let Ok(raw) = super::settings::read_plain(&cwd.join("package.json"), 1 << 20, false) else { return false };
+    serde_json::from_slice::<serde_json::Value>(&raw).ok().and_then(|v| v.pointer(&format!("/scripts/{name}")).map(|s| s.is_string())).unwrap_or(false)
 }
 
 /// Whether the Makefile in `cwd` defines `target`.
 fn make_target(cwd: &Path, target: &str) -> bool {
     ["GNUmakefile", "makefile", "Makefile"].iter().any(|name| {
-        let Ok(raw) = super::settings::read_plain(&cwd.join(name), 1 << 20, false) else {
-            return false;
-        };
+        let Ok(raw) = super::settings::read_plain(&cwd.join(name), 1 << 20, false) else { return false };
         // A rule's line: names, then `:` (`::` too), never `:=`; not a
         // recipe's line, which starts with a tab.
-        String::from_utf8_lossy(&raw).lines().any(|l| {
-            !l.starts_with(char::is_whitespace)
-                && l.split_once(':').is_some_and(|(names, r)| {
-                    !r.starts_with('=') && names.split_whitespace().any(|n| n == target)
-                })
-        })
+        String::from_utf8_lossy(&raw).lines().any(|l| !l.starts_with(char::is_whitespace) && l.split_once(':').is_some_and(|(names, r)| !r.starts_with('=') && names.split_whitespace().any(|n| n == target)))
     })
 }
 

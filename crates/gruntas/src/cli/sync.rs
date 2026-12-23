@@ -5,7 +5,7 @@
 
 use super::Ctx;
 use crate::output::problem::Problem;
-use gruntas_api::{Client, Error, fail};
+use gruntas_api::{fail, Client, Error};
 use gruntas_client::keystore::Keystore;
 
 pub(super) fn keystore(ctx: &Ctx) -> Result<Keystore, Error> {
@@ -20,59 +20,25 @@ pub(super) fn keystore(ctx: &Ctx) -> Result<Keystore, Error> {
 #[cfg(unix)]
 pub(super) fn vintage_keys(ctx: &Ctx) -> Result<(Client, gruntas_harness::vintage::Keys), Error> {
     let ks = keystore(ctx)?;
-    let not_set_up = || {
-        crate::output::errors::not_set_up(
-            "Archived sessions are sealed under a key this machine does not hold yet",
-        )
-    };
-    let device = ks
-        .device()
-        .map_err(|e| fail("keys_unreadable", e))?
-        .ok_or_else(not_set_up)?
-        .id();
+    let not_set_up = || crate::output::errors::not_set_up("Archived sessions are sealed under a key this machine does not hold yet");
+    let device = ks.device().map_err(|e| fail("keys_unreadable", e))?.ok_or_else(not_set_up)?.id();
     // The list first: a vintage is sealed only under the generation the
     // verified list leaves current, never under one a removed device holds.
-    super::chain::before_sealing(
-        ctx,
-        &keyed_client(ctx, "archiving sessions")?,
-        &super::chain::Me::load(ctx)?,
-    )?;
-    let user = ks
-        .user_keys()
-        .map_err(|e| fail("keys_unreadable", e))?
-        .ok_or_else(not_set_up)?;
-    let chain = ks
-        .device_list()
-        .map_err(|e| fail("keys_unreadable", e))?
-        .ok_or_else(not_set_up)?;
-    let user = user
-        .verified_by(&chain)
-        .map_err(|e| fail("keys_unreadable", e.0))?;
+    super::chain::before_sealing(ctx, &keyed_client(ctx, "archiving sessions")?, &super::chain::Me::load(ctx)?)?;
+    let user = ks.user_keys().map_err(|e| fail("keys_unreadable", e))?.ok_or_else(not_set_up)?;
+    let chain = ks.device_list().map_err(|e| fail("keys_unreadable", e))?.ok_or_else(not_set_up)?;
+    let user = user.verified_by(&chain).map_err(|e| fail("keys_unreadable", e.0))?;
     let signing = ks.signing_key().map_err(|e| fail("keys_unreadable", e))?;
-    let key = gruntas_client::e2e::SigningKey::from_secret(&*signing.secret_bytes())
-        .map_err(|e| fail("keys_unreadable", e.to_string()))?;
-    let client = keyed_client(ctx, "archiving sessions")?
-        .signed_by(gruntas_client::e2e::DeviceSigner::new(device, key).shared());
-    Ok((
-        client,
-        gruntas_harness::vintage::Keys {
-            user,
-            generation: chain.generation(),
-        },
-    ))
+    let key = gruntas_client::e2e::SigningKey::from_secret(&*signing.secret_bytes()).map_err(|e| fail("keys_unreadable", e.to_string()))?;
+    let client = keyed_client(ctx, "archiving sessions")?.signed_by(gruntas_client::e2e::DeviceSigner::new(device, key).shared());
+    Ok((client, gruntas_harness::vintage::Keys { user, generation: chain.generation() }))
 }
 
 /// The registry client for sync calls, which all need a key to a workspace.
 pub(super) fn keyed_client(ctx: &Ctx, what: &str) -> Result<Client, Error> {
     let client = super::agent::new_client(ctx)?;
     if !client.authenticated() {
-        return Err(Problem::new(
-            "not_authenticated",
-            format!("This machine has no API key to the workspace it syncs, and {what} needs one"),
-        )
-        .why("Sign in, or set GRUNTAS_TOKEN")
-        .fix("Sign in", "gruntas login")
-        .into());
+        return Err(Problem::new("not_authenticated", format!("This machine has no API key to the workspace it syncs, and {what} needs one")).why("Sign in, or set GRUNTAS_TOKEN").fix("Sign in", "gruntas login").into());
     }
     Ok(client)
 }

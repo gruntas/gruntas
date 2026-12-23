@@ -10,11 +10,11 @@
 //! and the flag (and environment variable) that answers it with no person
 //! at a terminal.
 
-use super::ui::{Glyph, hint_lines};
-use super::{DIM, paint};
+use super::ui::{hint_lines, Glyph};
+use super::{paint, DIM};
 use gruntas_api::Error;
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
 /// What an input asks for (D3).
@@ -87,15 +87,8 @@ impl Question {
         Question::new(id, QuestionKind::Boolean, message)
     }
 
-    pub fn select<S: Into<String>>(
-        id: &str,
-        message: impl Into<String>,
-        choices: impl IntoIterator<Item = S>,
-    ) -> Question {
-        Question {
-            choices: choices.into_iter().map(Into::into).collect(),
-            ..Question::new(id, QuestionKind::Select, message)
-        }
+    pub fn select<S: Into<String>>(id: &str, message: impl Into<String>, choices: impl IntoIterator<Item = S>) -> Question {
+        Question { choices: choices.into_iter().map(Into::into).collect(), ..Question::new(id, QuestionKind::Select, message) }
     }
 
     pub fn default(mut self, d: impl Into<String>) -> Question {
@@ -158,16 +151,7 @@ pub struct Problem {
 
 impl Problem {
     pub fn new(code: &str, what: impl Into<String>) -> Problem {
-        Problem {
-            code: code.into(),
-            what: what.into(),
-            why: None,
-            fix: None,
-            fix_here: true,
-            question: None,
-            retryable: false,
-            data: BTreeMap::new(),
-        }
+        Problem { code: code.into(), what: what.into(), why: None, fix: None, fix_here: true, question: None, retryable: false, data: BTreeMap::new() }
     }
 
     pub fn why(mut self, why: impl Into<String>) -> Problem {
@@ -182,11 +166,7 @@ impl Problem {
 
     /// A fix the person runs on another machine: said, never a
     /// `fix_command` a script would run here.
-    pub fn fix_elsewhere(
-        mut self,
-        label: impl Into<String>,
-        command: impl Into<String>,
-    ) -> Problem {
+    pub fn fix_elsewhere(mut self, label: impl Into<String>, command: impl Into<String>) -> Problem {
         self.fix = Some((label.into(), command.into()));
         self.fix_here = false;
         self
@@ -212,34 +192,12 @@ impl Problem {
             (AnsweredBy::Person, _) => "Only a person at a terminal can answer this",
             _ => "No terminal to ask in",
         };
-        let fix = q
-            .flag
-            .as_ref()
-            .filter(|_| q.answered_by == AnsweredBy::Flag)
-            .map(|flag| {
-                let value = q
-                    .default
-                    .clone()
-                    .or_else(|| q.choices.first().cloned())
-                    .unwrap_or_else(|| format!("<{}>", q.id));
-                (
-                    "Name it".to_string(),
-                    format!("{command} {}", flag_with(flag, q.kind, &value))
-                        .trim()
-                        .to_string(),
-                )
-            });
-        Problem {
-            code: "needs_answer".into(),
-            what: q.message.clone(),
-            why: Some(why.into()),
-            fix: None,
-            fix_here: true,
-            question: Some(q),
-            retryable: false,
-            data: BTreeMap::new(),
-        }
-        .with_fix(fix)
+        let fix = q.flag.as_ref().filter(|_| q.answered_by == AnsweredBy::Flag).map(|flag| {
+            let value = q.default.clone().or_else(|| q.choices.first().cloned()).unwrap_or_else(|| format!("<{}>", q.id));
+            ("Name it".to_string(), format!("{command} {}", flag_with(flag, q.kind, &value)).trim().to_string())
+        });
+        Problem { code: "needs_answer".into(), what: q.message.clone(), why: Some(why.into()), fix: None, fix_here: true, question: Some(q), retryable: false, data: BTreeMap::new() }
+            .with_fix(fix)
     }
 
     fn with_fix(mut self, fix: Option<(String, String)>) -> Problem {
@@ -251,10 +209,7 @@ impl Problem {
     /// another machine, and not one with a placeholder (`<id>`, `...`).
     pub fn fix_command(&self) -> Option<&str> {
         let placeholder = |c: &str| c.contains('<') || c.contains("...") || c.contains('…');
-        self.fix
-            .as_ref()
-            .map(|(_, c)| c.as_str())
-            .filter(|c| self.fix_here && !placeholder(c))
+        self.fix.as_ref().map(|(_, c)| c.as_str()).filter(|c| self.fix_here && !placeholder(c))
     }
 
     /// The four parts, for a person: `✗ what`, `  why`, a blank line, and
@@ -263,11 +218,7 @@ impl Problem {
         // What was typed rides in these: no control character reaches the
         // terminal.
         let clean = |s: &str| s.chars().filter(|c| !c.is_control()).collect::<String>();
-        let mut lines = vec![format!(
-            "{} {}",
-            Glyph::Fail.paint(colour),
-            clean(&self.what)
-        )];
+        let mut lines = vec![format!("{} {}", Glyph::Fail.paint(colour), clean(&self.what))];
         if let Some(why) = &self.why {
             lines.push(paint(colour, DIM, &format!("  {}", clean(why))));
         }
@@ -289,21 +240,13 @@ impl Problem {
         }
         // `fix` is kept, filled from the fix command: the remedy a reader of
         // the old envelope took from it.
-        let fix = self
-            .fix
-            .as_ref()
-            .map(|(_, c)| c.clone())
-            .or_else(|| self.why.clone())
-            .unwrap_or_default();
+        let fix = self.fix.as_ref().map(|(_, c)| c.clone()).or_else(|| self.why.clone()).unwrap_or_default();
         b.insert("fix".into(), json!(fix));
         b.insert("fix_command".into(), json!(self.fix_command()));
         if let Some((label, _)) = &self.fix {
             b.insert("hint".into(), json!(label));
         }
-        b.insert(
-            "question".into(),
-            serde_json::to_value(&self.question).expect("a question serializes"),
-        );
+        b.insert("question".into(), serde_json::to_value(&self.question).expect("a question serializes"));
         b.insert("retryable".into(), json!(self.retryable));
         b
     }
@@ -311,17 +254,11 @@ impl Problem {
     /// Read back from an error that carries one.
     pub fn from_error(err: &Error) -> Option<Problem> {
         let b = &err.body;
-        let said = |k: &str| {
-            b.get(k)
-                .and_then(Value::as_str)
-                .is_some_and(|s| !s.is_empty())
-        };
+        let said = |k: &str| b.get(k).and_then(Value::as_str).is_some_and(|s| !s.is_empty());
         // Built from a Problem: it has a message and a fix_command key, and a
         // why, a hint or a command; an unconverted error's JSON has nulls.
         // (An unconverted error always has its text in `fix`.)
-        let problem = b.contains_key("fix_command")
-            && said("message")
-            && (said("why") || said("hint") || said("fix_command") || !said("fix"));
+        let problem = b.contains_key("fix_command") && said("message") && (said("why") || said("hint") || said("fix_command") || !said("fix"));
         if err.status != 0 || !problem {
             return None;
         }
@@ -332,38 +269,11 @@ impl Problem {
             (None, Some(cmd)) => Some(("Run".to_string(), cmd)),
             _ => None,
         };
-        let fix_here = fix.is_none()
-            || s("fix_command").is_some()
-            || s("fix").is_some_and(|c| c.contains('<') || c.contains("...") || c.contains('…'));
-        let question = b
-            .get("question")
-            .filter(|q| !q.is_null())
-            .and_then(question_from);
-        let known = [
-            "error",
-            "message",
-            "why",
-            "fix",
-            "fix_command",
-            "hint",
-            "question",
-            "retryable",
-        ];
-        let data = b
-            .iter()
-            .filter(|(k, _)| !known.contains(&k.as_str()))
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
-        Some(Problem {
-            code: err.code(),
-            what: s("message").unwrap_or_default(),
-            why: s("why"),
-            fix,
-            fix_here,
-            question,
-            retryable: err.retryable(),
-            data,
-        })
+        let fix_here = fix.is_none() || s("fix_command").is_some() || s("fix").is_some_and(|c| c.contains('<') || c.contains("...") || c.contains('…'));
+        let question = b.get("question").filter(|q| !q.is_null()).and_then(question_from);
+        let known = ["error", "message", "why", "fix", "fix_command", "hint", "question", "retryable"];
+        let data = b.iter().filter(|(k, _)| !known.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect();
+        Some(Problem { code: err.code(), what: s("message").unwrap_or_default(), why: s("why"), fix, fix_here, question, retryable: err.retryable(), data })
     }
 }
 
@@ -380,26 +290,11 @@ fn question_from(v: &Value) -> Option<Question> {
         kind,
         message: s("message").unwrap_or_default(),
         default: s("default"),
-        safe_to_default: v
-            .get("safe_to_default")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
-        choices: v
-            .get("choices")
-            .and_then(Value::as_array)
-            .map(|a| {
-                a.iter()
-                    .filter_map(|c| c.as_str().map(str::to_string))
-                    .collect()
-            })
-            .unwrap_or_default(),
+        safe_to_default: v.get("safe_to_default").and_then(Value::as_bool).unwrap_or(false),
+        choices: v.get("choices").and_then(Value::as_array).map(|a| a.iter().filter_map(|c| c.as_str().map(str::to_string)).collect()).unwrap_or_default(),
         flag: s("flag"),
         env: s("env"),
-        answered_by: if s("answered_by").as_deref() == Some("person") {
-            AnsweredBy::Person
-        } else {
-            AnsweredBy::Flag
-        },
+        answered_by: if s("answered_by").as_deref() == Some("person") { AnsweredBy::Person } else { AnsweredBy::Flag },
         secret: v.get("secret").and_then(Value::as_bool).unwrap_or(false),
     })
 }
@@ -424,10 +319,7 @@ fn flag_with(flag: &str, kind: QuestionKind, value: &str) -> String {
 
 impl From<Problem> for Error {
     fn from(p: Problem) -> Error {
-        Error {
-            status: 0,
-            body: p.body(),
-        }
+        Error { status: 0, body: p.body() }
     }
 }
 
@@ -437,9 +329,7 @@ mod tests {
 
     #[test]
     fn r_cli_2_a_problem_renders_in_four_parts() {
-        let p = Problem::new("no_account", "No account called work")
-            .why("Accounts here: claude, claude:herder, claude:trip1")
-            .fix("Connect it", "gruntas connect anthropic --name work");
+        let p = Problem::new("no_account", "No account called work").why("Accounts here: claude, claude:herder, claude:trip1").fix("Connect it", "gruntas connect anthropic --name work");
         assert_eq!(
             p.human(false).join("\n"),
             "✗ No account called work\n  Accounts here: claude, claude:herder, claude:trip1\n\n→ Connect it:\n    gruntas connect anthropic --name work"
@@ -449,22 +339,14 @@ mod tests {
         assert!(!painted.contains("no_account"), "no code in human output");
         // What happened alone, with no why and no fix, is one line, and reads
         // back as a Problem.
-        assert_eq!(
-            Problem::new("x", "Nothing to do").human(false),
-            ["✗ Nothing to do"]
-        );
+        assert_eq!(Problem::new("x", "Nothing to do").human(false), ["✗ Nothing to do"]);
         let alone: Error = Problem::new("selection_cancelled", "Cancelled, nothing changed").into();
-        assert_eq!(
-            Problem::from_error(&alone).map(|p| p.what),
-            Some("Cancelled, nothing changed".to_string())
-        );
+        assert_eq!(Problem::from_error(&alone).map(|p| p.what), Some("Cancelled, nothing changed".to_string()));
     }
 
     #[test]
     fn r_cli_2_a_problem_serializes_with_message_fix_command_and_question() {
-        let p = Problem::new("not_announced", "Not visible to your other machines")
-            .why("The server is running but hasn't announced")
-            .fix("Fix it", "gruntas doctor --fix");
+        let p = Problem::new("not_announced", "Not visible to your other machines").why("The server is running but hasn't announced").fix("Fix it", "gruntas doctor --fix");
         let b = serde_json::to_value(p.body()).unwrap();
         assert_eq!(
             b,
@@ -481,31 +363,19 @@ mod tests {
         );
         // No command: `fix` keeps the why, `fix_command` is null.
         let none = serde_json::to_value(Problem::new("x", "What").why("Why").body()).unwrap();
-        assert_eq!(
-            (none["fix"].as_str(), none["fix_command"].is_null()),
-            (Some("Why"), true)
-        );
+        assert_eq!((none["fix"].as_str(), none["fix_command"].is_null()), (Some("Why"), true));
         // Through Error and back.
         let e: Error = p.clone().into();
         assert_eq!(e.code(), "not_announced");
         assert_eq!(e.body["fix"], "gruntas doctor --fix");
         // Read inside a sentence, it is said whole.
-        assert_eq!(
-            e.fix(),
-            "Not visible to your other machines. The server is running but hasn't announced. Fix it: gruntas doctor --fix"
-        );
+        assert_eq!(e.fix(), "Not visible to your other machines. The server is running but hasn't announced. Fix it: gruntas doctor --fix");
         assert_eq!(Problem::from_error(&e), Some(p));
     }
 
     #[test]
     fn r_cli_4_a_question_serializes_as_the_spec_says() {
-        let q = Question::select(
-            "account",
-            "Which account should this run on?",
-            ["claude:herder", "claude:herder-2", "claude:trip1"],
-        )
-        .default("claude:herder")
-        .flag("--account");
+        let q = Question::select("account", "Which account should this run on?", ["claude:herder", "claude:herder-2", "claude:trip1"]).default("claude:herder").flag("--account");
         assert_eq!(
             serde_json::to_value(&q).unwrap(),
             json!({
@@ -519,97 +389,34 @@ mod tests {
                 "answered_by": "flag",
             })
         );
-        let person = Question::yes_no("approve", "Approve elvinas-mbp?")
-            .flag("--yes")
-            .env("GRUNTAS_YES")
-            .safe_default("n")
-            .person_only();
+        let person = Question::yes_no("approve", "Approve elvinas-mbp?").flag("--yes").env("GRUNTAS_YES").safe_default("n").person_only();
         let v = serde_json::to_value(&person).unwrap();
         assert_eq!(v["answered_by"], "person");
         assert!(v.get("flag").is_none() && v.get("env").is_none());
         assert_eq!(v["safe_to_default"], false);
-        let secret = serde_json::to_value(
-            Question::text("token", "Token")
-                .secret()
-                .env("GRUNTAS_TOKEN"),
-        )
-        .unwrap();
-        assert_eq!(
-            (secret["secret"].as_bool(), secret["env"].as_str()),
-            (Some(true), Some("GRUNTAS_TOKEN"))
-        );
+        let secret = serde_json::to_value(Question::text("token", "Token").secret().env("GRUNTAS_TOKEN")).unwrap();
+        assert_eq!((secret["secret"].as_bool(), secret["env"].as_str()), (Some(true), Some("GRUNTAS_TOKEN")));
     }
 
     #[test]
     fn r_cli_4_needs_answer_names_the_flag_and_carries_the_question() {
-        let q = Question::select(
-            "account",
-            "Which account should this run on?",
-            ["claude:herder", "claude:trip1"],
-        )
-        .default("claude:herder")
-        .flag("--account");
+        let q = Question::select("account", "Which account should this run on?", ["claude:herder", "claude:trip1"]).default("claude:herder").flag("--account");
         let p = Problem::needs_answer(q.clone(), "gruntas run claude");
         assert_eq!(p.code, "needs_answer");
-        assert_eq!(
-            p.human(false).join("\n"),
-            "✗ Which account should this run on?\n  No terminal to ask in\n\n→ Name it:\n    gruntas run claude --account claude:herder"
-        );
+        assert_eq!(p.human(false).join("\n"), "✗ Which account should this run on?\n  No terminal to ask in\n\n→ Name it:\n    gruntas run claude --account claude:herder");
         let b = p.body();
         assert_eq!(b["question"], serde_json::to_value(&q).unwrap());
-        assert_eq!(
-            b["fix_command"],
-            "gruntas run claude --account claude:herder"
-        );
+        assert_eq!(b["fix_command"], "gruntas run claude --account claude:herder");
         // A yes/no is answered by the flag alone.
-        assert_eq!(
-            Problem::needs_answer(
-                Question::yes_no("go", "Go?").flag("--yes"),
-                "gruntas server install"
-            )
-            .fix_command(),
-            Some("gruntas server install --yes")
-        );
+        assert_eq!(Problem::needs_answer(Question::yes_no("go", "Go?").flag("--yes"), "gruntas server install").fix_command(), Some("gruntas server install --yes"));
         // A positional: the value in its place, quoted with a space, or the
         // usage token when there is none.
-        assert_eq!(
-            Problem::needs_answer(
-                Question::text("host", "Which?").flag("<host>"),
-                "gruntas machines add"
-            )
-            .fix
-            .map(|f| f.1),
-            Some("gruntas machines add <host>".to_string())
-        );
-        assert_eq!(
-            Problem::needs_answer(
-                Question::text("host", "Which?")
-                    .default("box")
-                    .flag("<host>"),
-                "gruntas machines add"
-            )
-            .fix_command(),
-            Some("gruntas machines add box")
-        );
-        assert_eq!(
-            Problem::needs_answer(
-                Question::text("n", "Which?")
-                    .default("my box")
-                    .flag("<name>"),
-                "gruntas x"
-            )
-            .fix_command(),
-            Some("gruntas x \"my box\"")
-        );
+        assert_eq!(Problem::needs_answer(Question::text("host", "Which?").flag("<host>"), "gruntas machines add").fix.map(|f| f.1), Some("gruntas machines add <host>".to_string()));
+        assert_eq!(Problem::needs_answer(Question::text("host", "Which?").default("box").flag("<host>"), "gruntas machines add").fix_command(), Some("gruntas machines add box"));
+        assert_eq!(Problem::needs_answer(Question::text("n", "Which?").default("my box").flag("<name>"), "gruntas x").fix_command(), Some("gruntas x \"my box\""));
         // A person-only question names no flag.
-        let person = Problem::needs_answer(
-            Question::yes_no("kit", "Saved the 12 words?").person_only(),
-            "gruntas setup",
-        );
+        let person = Problem::needs_answer(Question::yes_no("kit", "Saved the 12 words?").person_only(), "gruntas setup");
         assert_eq!(person.fix_command(), None);
-        assert_eq!(
-            person.why.as_deref(),
-            Some("Only a person at a terminal can answer this")
-        );
+        assert_eq!(person.why.as_deref(), Some("Only a person at a terminal can answer this"));
     }
 }

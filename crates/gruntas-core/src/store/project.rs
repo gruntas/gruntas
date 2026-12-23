@@ -74,20 +74,12 @@ impl Scope {
 
     /// The person's own project.
     pub fn personal() -> Scope {
-        Scope {
-            kind: Self::PERSONAL.into(),
-            workspace: None,
-            extra: Extra::new(),
-        }
+        Scope { kind: Self::PERSONAL.into(), workspace: None, extra: Extra::new() }
     }
 
     /// A project shared with `workspace`.
     pub fn workspace(workspace: &str) -> Scope {
-        Scope {
-            kind: Self::WORKSPACE.into(),
-            workspace: Some(workspace.into()),
-            extra: Extra::new(),
-        }
+        Scope { kind: Self::WORKSPACE.into(), workspace: Some(workspace.into()), extra: Extra::new() }
     }
 
     pub fn is_personal(&self) -> bool {
@@ -138,26 +130,18 @@ pub struct ProjectRecord {
 impl ProjectRecord {
     /// The project the record describes.
     pub fn project(&self) -> Option<ProjectId> {
-        (self.id.len() == 64 && !self.id.bytes().any(|b| b.is_ascii_uppercase()))
-            .then(|| e2e::unhex(&self.id))
-            .flatten()
-            .and_then(|b| b.try_into().ok())
-            .map(ProjectId)
+        (self.id.len() == 64 && !self.id.bytes().any(|b| b.is_ascii_uppercase())).then(|| e2e::unhex(&self.id)).flatten().and_then(|b| b.try_into().ok()).map(ProjectId)
     }
 
     /// The repository holding `origin`, current or former, compared as
     /// the record keeps it.
     pub fn repo_of(&self, origin: &str) -> Option<&Repo> {
-        self.repos
-            .iter()
-            .find(|r| r.origins.iter().any(|o| o == origin))
+        self.repos.iter().find(|r| r.origins.iter().any(|o| o == origin))
     }
 
     /// Every origin the record holds, current and former.
     pub fn origins(&self) -> impl Iterator<Item = &str> {
-        self.repos
-            .iter()
-            .flat_map(|r| r.origins.iter().map(String::as_str))
+        self.repos.iter().flat_map(|r| r.origins.iter().map(String::as_str))
     }
 
     /// Held to the record's bounds: an id of 32 bytes of hex; a name and
@@ -167,15 +151,12 @@ impl ProjectRecord {
     /// most `MAX_ORIGINS`, no origin held twice in the record (D14), no
     /// path (D16); no control character anywhere.
     pub fn check(&self) -> Result<(), String> {
-        self.project()
-            .ok_or("the project record's id is not 32 bytes of hex")?;
+        self.project().ok_or("the project record's id is not 32 bytes of hex")?;
         text("name", &self.name, MAX_TEXT)?;
         check_alias(&self.alias)?;
         if let Some(c) = &self.cluster {
             text("cluster", c, MAX_TEXT)?;
-            let (ws, name) = c
-                .split_once('/')
-                .ok_or("the project record's cluster is not <workspace>/<name>")?;
+            let (ws, name) = c.split_once('/').ok_or("the project record's cluster is not <workspace>/<name>")?;
             if ws.is_empty() || name.is_empty() || name.contains('/') {
                 return Err("the project record's cluster is not <workspace>/<name>".into());
             }
@@ -186,30 +167,15 @@ impl ProjectRecord {
         }
         match (self.scope.kind.as_str(), &self.scope.workspace) {
             (Scope::PERSONAL, None) | (Scope::WORKSPACE, Some(_)) => {}
-            (Scope::PERSONAL | Scope::WORKSPACE, _) => {
-                return Err(
-                    "a personal project names no workspace, and a workspace's project names one"
-                        .into(),
-                );
-            }
+            (Scope::PERSONAL | Scope::WORKSPACE, _) => return Err("a personal project names no workspace, and a workspace's project names one".into()),
             // One of this build's kinds, misspelt: refused, so it never
             // skips the checks its kind would get.
-            (k, _)
-                if k.eq_ignore_ascii_case(Scope::PERSONAL)
-                    || k.eq_ignore_ascii_case(Scope::WORKSPACE) =>
-            {
-                return Err(format!(
-                    "the project record's scope {} is not a kind",
-                    k.escape_debug()
-                ));
-            }
+            (k, _) if k.eq_ignore_ascii_case(Scope::PERSONAL) || k.eq_ignore_ascii_case(Scope::WORKSPACE) => return Err(format!("the project record's scope {} is not a kind", k.escape_debug())),
             // A scope a later build added: kept as read.
             _ => {}
         }
         if self.repos.is_empty() || self.repos.len() > MAX_REPOS {
-            return Err(format!(
-                "a project record holds 1 to {MAX_REPOS} repositories"
-            ));
+            return Err(format!("a project record holds 1 to {MAX_REPOS} repositories"));
         }
         let mut seen = std::collections::BTreeSet::new();
         for r in &self.repos {
@@ -222,10 +188,7 @@ impl ProjectRecord {
             for o in &r.origins {
                 text("origin", o, MAX_TEXT)?;
                 if !seen.insert(o.as_str()) {
-                    return Err(format!(
-                        "the origin {} is held twice in one project record",
-                        o.escape_debug()
-                    ));
+                    return Err(format!("the origin {} is held twice in one project record", o.escape_debug()));
                 }
             }
         }
@@ -236,15 +199,8 @@ impl ProjectRecord {
 /// An alias as D11 allows it: 1 to `MAX_ALIAS` bytes of `[a-z0-9._-]`,
 /// never `local`.
 pub fn check_alias(alias: &str) -> Result<(), String> {
-    if alias.is_empty()
-        || alias.len() > MAX_ALIAS
-        || !alias
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b))
-    {
-        return Err(format!(
-            "an alias is 1 to {MAX_ALIAS} of a-z, 0-9, '.', '_' and '-'"
-        ));
+    if alias.is_empty() || alias.len() > MAX_ALIAS || !alias.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b)) {
+        return Err(format!("an alias is 1 to {MAX_ALIAS} of a-z, 0-9, '.', '_' and '-'"));
     }
     if alias == "local" {
         return Err("the alias local is reserved".into());
@@ -254,9 +210,7 @@ pub fn check_alias(alias: &str) -> Result<(), String> {
 
 fn text(what: &str, s: &str, most: usize) -> Result<(), String> {
     if s.is_empty() || s.len() > most || s.chars().any(char::is_control) {
-        return Err(format!(
-            "the project record's {what} is empty, over {most} bytes or holds a control character"
-        ));
+        return Err(format!("the project record's {what} is empty, over {most} bytes or holds a control character"));
     }
     Ok(())
 }
@@ -265,14 +219,8 @@ fn text(what: &str, s: &str, most: usize) -> Result<(), String> {
 /// A workspace's project is keyed under the project's own keys (D28),
 /// which this build does not hold.
 fn holds_its_id(record: &ProjectRecord, project: &ProjectId, ids: &IdKey) -> Result<(), Refusal> {
-    if record.scope.is_personal()
-        && !record
-            .origins()
-            .any(|o| ids.canonical_project(o) == *project)
-    {
-        return Err(Refusal::Unreadable(
-            "the project record lists no origin its id derives from".into(),
-        ));
+    if record.scope.is_personal() && !record.origins().any(|o| ids.canonical_project(o) == *project) {
+        return Err(Refusal::Unreadable("the project record lists no origin its id derives from".into()));
     }
     Ok(())
 }
@@ -281,31 +229,13 @@ fn holds_its_id(record: &ProjectRecord, project: &ProjectId, ids: &IdKey) -> Res
 /// `version`, replacing the sealed bytes `previous` (none at the first).
 /// Refused when it is out of its bounds (`ProjectRecord::check`), or, for
 /// a personal project, when it lists no origin its id derives from.
-pub fn seal_project(
-    record: &ProjectRecord,
-    version: u64,
-    previous: Option<&[u8]>,
-    ids: &IdKey,
-    by: &Writer<'_>,
-) -> Result<(RecordId, Sealed), Refusal> {
+pub fn seal_project(record: &ProjectRecord, version: u64, previous: Option<&[u8]>, ids: &IdKey, by: &Writer<'_>) -> Result<(RecordId, Sealed), Refusal> {
     record.check().map_err(Refusal::Unreadable)?;
-    let project = record.project().ok_or_else(|| {
-        Refusal::Unreadable("the project record's id is not 32 bytes of hex".into())
-    })?;
+    let project = record.project().ok_or_else(|| Refusal::Unreadable("the project record's id is not 32 bytes of hex".into()))?;
     holds_its_id(record, &project, ids)?;
     let body = serde_json::to_vec(record).expect("a project record encodes");
     let id = ids.project_record(&project);
-    super::seal(
-        &Write {
-            kind: Kind::Project,
-            id,
-            version,
-            previous,
-            body: &body,
-        },
-        by,
-    )
-    .map(|s| (id, s))
+    super::seal(&Write { kind: Kind::Project, id, version, previous, body: &body }, by).map(|s| (id, s))
 }
 
 /// The Project record `stored`, opened against the reader's pin for it
@@ -313,23 +243,13 @@ pub fn seal_project(
 /// them) and held to its id: the project its body names is the one it is
 /// stored under, it lists the origin that id derives from when personal,
 /// and its body is within bounds.
-pub fn open_project(
-    stored: &Stored,
-    pin: Option<&Pin>,
-    ids: &IdKey,
-    r: &Reader<'_>,
-) -> Result<(ProjectRecord, Opened), Refusal> {
+pub fn open_project(stored: &Stored, pin: Option<&Pin>, ids: &IdKey, r: &Reader<'_>) -> Result<(ProjectRecord, Opened), Refusal> {
     open_project_checked(super::open(stored, pin, r)?, ids)
 }
 
 /// `open_project`'s, of a shared project's store: opened against its readers'
 /// device lists, held to the project's id key (the projects spec, D28).
-pub fn open_project_shared(
-    stored: &Stored,
-    pin: Option<&Pin>,
-    ids: &IdKey,
-    r: &super::SharedReader<'_>,
-) -> Result<(ProjectRecord, Opened), Refusal> {
+pub fn open_project_shared(stored: &Stored, pin: Option<&Pin>, ids: &IdKey, r: &super::SharedReader<'_>) -> Result<(ProjectRecord, Opened), Refusal> {
     open_project_checked(super::open_shared(stored, pin, r)?, ids)
 }
 
@@ -340,9 +260,7 @@ fn open_project_checked(opened: Opened, ids: &IdKey) -> Result<(ProjectRecord, O
     let record: ProjectRecord = opened.body()?;
     record.check().map_err(Refusal::Unreadable)?;
     if record.project().map(|p| ids.project_record(&p)) != Some(opened.id) {
-        return Err(Refusal::Unreadable(
-            "the project record describes another project than its id names".into(),
-        ));
+        return Err(Refusal::Unreadable("the project record describes another project than its id names".into()));
     }
     holds_its_id(&record, &record.project().expect("checked"), ids)?;
     Ok((record, opened))

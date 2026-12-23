@@ -81,7 +81,6 @@ pub mod assistant;
 pub mod attended;
 #[cfg(unix)]
 pub mod awake;
-mod base_guard;
 pub mod board;
 pub mod bridge;
 pub mod budget;
@@ -102,6 +101,8 @@ pub mod egress;
 pub mod engine;
 pub mod evidence;
 pub mod features;
+#[cfg(unix)]
+pub mod wake;
 pub mod group;
 pub mod handoff;
 pub mod headless;
@@ -110,6 +111,10 @@ pub mod hook;
 pub mod host;
 pub mod http;
 pub mod images;
+pub mod pasted;
+pub mod plugins;
+pub mod upload;
+pub mod usage;
 pub mod instances;
 pub mod keyboard;
 pub mod keys;
@@ -119,23 +124,18 @@ pub mod log;
 #[cfg(unix)]
 pub mod logins;
 pub mod mcp;
-pub mod mcp_oauth;
 pub mod memcap;
+pub mod mcp_oauth;
 pub mod neutral;
+pub mod redact;
 pub mod oauth;
 pub mod paste_guard;
-pub mod pasted;
+mod base_guard;
 pub mod permissions;
 #[cfg(unix)]
 pub mod pi;
-pub mod plugins;
 pub mod pr;
 pub mod project;
-pub mod redact;
-pub mod upload;
-pub mod usage;
-#[cfg(unix)]
-pub mod wake;
 /// Declared in `gruntas-client`, which every client links without the
 /// engine (R-CLIENT-1); re-exported so `crate::protocol` paths hold.
 pub use gruntas_client::protocol;
@@ -147,14 +147,14 @@ pub mod schema;
 pub mod sizes;
 pub mod slots;
 pub mod spend;
-pub mod sse;
 pub mod start_settings;
 pub mod steer;
 #[cfg(unix)]
 pub mod sync;
+pub mod sse;
 pub mod tooling_guard;
-pub mod toolset;
 pub mod transcript_head;
+pub mod toolset;
 pub mod trust;
 // The archive compresses with ruzstd, which links on unix only, where
 // `gruntas sessions` runs.

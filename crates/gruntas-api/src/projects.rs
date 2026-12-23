@@ -138,87 +138,47 @@ impl Client {
 
     /// Puts generation `generation` of the workspace key, wrapped to
     /// `user`'s devices by `from`. Sent once.
-    pub fn put_workspace_key(
-        &self,
-        ws: &str,
-        generation: u32,
-        user: &str,
-        from: &str,
-        sealed: &[u8],
-    ) -> Result<(), Error> {
+    pub fn put_workspace_key(&self, ws: &str, generation: u32, user: &str, from: &str, sealed: &[u8]) -> Result<(), Error> {
         let body = json!({ "wrap": { "from": from, "sealed": hex(sealed) } });
-        let p = path(
-            ws,
-            &format!("workspace_keys/{generation}/{}", slug_path(user)),
-        );
-        let (_, _): (serde_json::Value, u16) =
-            self.call_as_device("PUT", &p, Some(body), 1, None)?;
+        let p = path(ws, &format!("workspace_keys/{generation}/{}", slug_path(user)));
+        let (_, _): (serde_json::Value, u16) = self.call_as_device("PUT", &p, Some(body), 1, None)?;
         Ok(())
     }
 
     /// The workspace key's generations wrapped to this person.
     pub fn workspace_keys(&self, ws: &str) -> Result<Vec<Wrap>, Error> {
-        Ok(self
-            .get_as_device::<Wraps>(&path(ws, "workspace_keys"))?
-            .wraps)
+        Ok(self.get_as_device::<Wraps>(&path(ws, "workspace_keys"))?.wraps)
     }
 
     /// Puts generation `generation` of shared project `project`'s key
     /// (hex), wrapped to `user`'s devices by `from`. Sent once.
-    pub fn put_project_key(
-        &self,
-        ws: &str,
-        project: &str,
-        generation: u32,
-        user: &str,
-        from: &str,
-        sealed: &[u8],
-    ) -> Result<(), Error> {
+    pub fn put_project_key(&self, ws: &str, project: &str, generation: u32, user: &str, from: &str, sealed: &[u8]) -> Result<(), Error> {
         let body = json!({ "wrap": { "from": from, "sealed": hex(sealed) } });
-        let p = path(
-            ws,
-            &format!(
-                "projects/{}/keys/{generation}/{}",
-                slug_path(project),
-                slug_path(user)
-            ),
-        );
-        let (_, _): (serde_json::Value, u16) =
-            self.call_as_device("PUT", &p, Some(body), 1, None)?;
+        let p = path(ws, &format!("projects/{}/keys/{generation}/{}", slug_path(project), slug_path(user)));
+        let (_, _): (serde_json::Value, u16) = self.call_as_device("PUT", &p, Some(body), 1, None)?;
         Ok(())
     }
 
     /// The shared projects' rotated keys wrapped to this person.
     pub fn project_keys(&self, ws: &str) -> Result<Vec<ProjectWrap>, Error> {
-        Ok(self
-            .get_as_device::<ProjectWraps>(&path(ws, "project_keys"))?
-            .wraps)
+        Ok(self.get_as_device::<ProjectWraps>(&path(ws, "project_keys"))?.wraps)
     }
 
     /// Files a share request sealed to the admins' devices; its id. Sent
     /// once.
     pub fn file_share_request(&self, ws: &str, from: &str, sealed: &[u8]) -> Result<String, Error> {
         let body = json!({ "request": { "from": from, "sealed": hex(sealed) } });
-        let (a, _): (Filed, u16) =
-            self.call_as_device("POST", &path(ws, "share_requests"), Some(body), 1, None)?;
+        let (a, _): (Filed, u16) = self.call_as_device("POST", &path(ws, "share_requests"), Some(body), 1, None)?;
         Ok(a.request.id)
     }
 
     pub fn share_requests(&self, ws: &str) -> Result<Vec<Request>, Error> {
-        Ok(self
-            .get_as_device::<Requests>(&path(ws, "share_requests"))?
-            .requests)
+        Ok(self.get_as_device::<Requests>(&path(ws, "share_requests"))?.requests)
     }
 
     /// Removes an answered share request.
     pub fn end_share_request(&self, ws: &str, id: &str) -> Result<(), Error> {
-        let (_, _): (serde_json::Value, u16) = self.call_as_device(
-            "DELETE",
-            &path(ws, &format!("share_requests/{}", slug_path(id))),
-            None,
-            1,
-            None,
-        )?;
+        let (_, _): (serde_json::Value, u16) = self.call_as_device("DELETE", &path(ws, &format!("share_requests/{}", slug_path(id))), None, 1, None)?;
         Ok(())
     }
 }

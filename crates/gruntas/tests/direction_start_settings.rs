@@ -9,7 +9,7 @@
 
 use gruntas::output::problem::Problem;
 use gruntas::output::screen;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
@@ -23,14 +23,11 @@ struct Sandbox {
 
 impl Sandbox {
     fn new(name: &str) -> Sandbox {
-        let root =
-            std::env::temp_dir().join(format!("gruntas-start-{name}-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("gruntas-start-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("home")).unwrap();
         std::fs::create_dir_all(root.join("repo/.git")).unwrap();
-        Sandbox {
-            root: root.canonicalize().unwrap(),
-        }
+        Sandbox { root: root.canonicalize().unwrap() }
     }
 
     fn repo(&self) -> PathBuf {
@@ -39,12 +36,7 @@ impl Sandbox {
 
     fn command_in(&self, dir: &Path, args: &[&str]) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_gruntas"));
-        c.args(args)
-            .env_clear()
-            .env("PATH", std::env::var("PATH").unwrap_or_default())
-            .env("HOME", self.root.join("home"))
-            .env("GRUNTAS_NO_UPDATE_CHECK", "1")
-            .current_dir(dir);
+        c.args(args).env_clear().env("PATH", std::env::var("PATH").unwrap_or_default()).env("HOME", self.root.join("home")).env("GRUNTAS_NO_UPDATE_CHECK", "1").current_dir(dir);
         c
     }
 
@@ -69,9 +61,7 @@ impl Sandbox {
             c.env("CLAUDECODE", "1");
         }
         let mut t = pty::Pty::spawn(c, 120, 40);
-        let status = t
-            .wait(Duration::from_secs(30))
-            .unwrap_or_else(|| panic!("gruntas {args:?} never ended:\n{}", t.text()));
+        let status = t.wait(Duration::from_secs(30)).unwrap_or_else(|| panic!("gruntas {args:?} never ended:\n{}", t.text()));
         (status.success(), t.text().replace("\r\n", "\n"))
     }
 
@@ -83,22 +73,14 @@ impl Sandbox {
         let out = self.piped(&["config", "get", "start", "--json"], false);
         assert!(out.status.success(), "{}", said(&out));
         let v: Value = serde_json::from_slice(&out.stdout).unwrap();
-        (
-            v["data"]["value"].as_str().unwrap().into(),
-            v["data"]["source"].as_str().unwrap().into(),
-        )
+        (v["data"]["value"].as_str().unwrap().into(), v["data"]["source"].as_str().unwrap().into())
     }
 
     fn chat_listed(&self) -> Vec<String> {
         let out = self.piped(&["trust", "--list", "--json"], false);
         assert!(out.status.success(), "{}", said(&out));
         let v: Value = serde_json::from_slice(&out.stdout).unwrap();
-        v["data"]["chat"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|d| d.as_str().unwrap().to_string())
-            .collect()
+        v["data"]["chat"].as_array().unwrap().iter().map(|d| d.as_str().unwrap().to_string()).collect()
     }
 }
 
@@ -109,11 +91,7 @@ impl Drop for Sandbox {
 }
 
 fn said(out: &Output) -> String {
-    format!(
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    )
+    format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
 }
 
 /// D3: `config set start go` is refused off a terminal, from a script and
@@ -126,24 +104,12 @@ fn d3_go_is_refused_off_a_terminal_and_ask_is_set_from_anywhere() {
     assert_eq!(b.get_start(), ("ask".into(), "default".into()));
     for agent in [false, true] {
         let out = b.piped(&["config", "set", "start", "go"], agent);
-        assert!(
-            !out.status.success()
-                && said(&out).contains("Go ahead is set at a terminal only")
-                && said(&out).contains("gruntas config set start go"),
-            "agent={agent}: {}",
-            said(&out)
-        );
+        assert!(!out.status.success() && said(&out).contains("Go ahead is set at a terminal only") && said(&out).contains("gruntas config set start go"), "agent={agent}: {}", said(&out));
     }
     let (ok, screen) = b.at_terminal(&b.repo(), &["config", "set", "start", "go"], true);
-    assert!(
-        !ok && screen.contains("at a terminal only"),
-        "an agent at a pty: {screen}"
-    );
+    assert!(!ok && screen.contains("at a terminal only"), "an agent at a pty: {screen}");
     assert!(!b.global().exists(), "nothing was written");
-    println!(
-        "$ gruntas config set start go   # from an agent's shell\n{}",
-        said(&b.piped(&["config", "set", "start", "go"], true))
-    );
+    println!("$ gruntas config set start go   # from an agent's shell\n{}", said(&b.piped(&["config", "set", "start", "go"], true)));
 
     let (ok, screen) = b.at_terminal(&b.repo(), &["config", "set", "start", "go"], false);
     assert!(ok, "{screen}");
@@ -153,32 +119,17 @@ fn d3_go_is_refused_off_a_terminal_and_ask_is_set_from_anywhere() {
     // Ask first: from an agent's shell, with no terminal.
     let out = b.piped(&["config", "set", "start", "ask"], true);
     assert!(out.status.success(), "{}", said(&out));
-    println!(
-        "$ gruntas config set start ask   # from an agent's shell\n{}",
-        said(&out)
-    );
+    println!("$ gruntas config set start ask   # from an agent's shell\n{}", said(&out));
     assert_eq!(b.get_start(), ("ask".into(), "global".into()));
 
     // A value that is no setting; and it is set, never removed.
     let out = b.piped(&["config", "set", "start", "always"], false);
-    assert!(
-        !out.status.success() && said(&out).contains("ask or go"),
-        "{}",
-        said(&out)
-    );
-    assert!(
-        !b.piped(&["config", "unset", "start"], false)
-            .status
-            .success()
-    );
+    assert!(!out.status.success() && said(&out).contains("ask or go"), "{}", said(&out));
+    assert!(!b.piped(&["config", "unset", "start"], false).status.success());
 
     // The repo's config saying go is never read.
     std::fs::create_dir_all(b.repo().join(".gruntas")).unwrap();
-    std::fs::write(
-        b.repo().join(".gruntas/config.json"),
-        json!({"start": "go"}).to_string(),
-    )
-    .unwrap();
+    std::fs::write(b.repo().join(".gruntas/config.json"), json!({"start": "go"}).to_string()).unwrap();
     assert_eq!(b.get_start(), ("ask".into(), "global".into()));
 }
 
@@ -192,27 +143,15 @@ fn d13_the_chat_opt_in_is_set_at_a_terminal_and_kept_on_the_machine() {
     let repo = b.repo().display().to_string();
     for agent in [false, true] {
         let out = b.piped(&["trust", "--chat"], agent);
-        assert!(
-            !out.status.success()
-                && said(&out).contains("at a terminal only")
-                && said(&out).contains("gruntas trust --chat"),
-            "agent={agent}: {}",
-            said(&out)
-        );
+        assert!(!out.status.success() && said(&out).contains("at a terminal only") && said(&out).contains("gruntas trust --chat"), "agent={agent}: {}", said(&out));
     }
-    println!(
-        "$ gruntas trust --chat   # from an agent's shell\n{}",
-        said(&b.piped(&["trust", "--chat"], true))
-    );
+    println!("$ gruntas trust --chat   # from an agent's shell\n{}", said(&b.piped(&["trust", "--chat"], true)));
     let (ok, screen) = b.at_terminal(&b.repo(), &["trust", "--chat"], true);
     assert!(!ok, "an agent at a pty: {screen}");
     assert!(b.chat_listed().is_empty(), "none");
 
     let (ok, screen) = b.at_terminal(&b.repo(), &["trust", "--chat"], false);
-    assert!(
-        ok && screen.contains("takes sessions from a chat now"),
-        "{screen}"
-    );
+    assert!(ok && screen.contains("takes sessions from a chat now"), "{screen}");
     println!("$ gruntas trust --chat   # at a terminal\n{screen}");
     assert_eq!(b.chat_listed(), std::slice::from_ref(&repo));
     // Kept in gruntas's home: nothing in the repo changed.
@@ -223,38 +162,18 @@ fn d13_the_chat_opt_in_is_set_at_a_terminal_and_kept_on_the_machine() {
     // the path matches and only the .git's identity tells them apart.
     let old = b.root.join("repo-before");
     std::fs::rename(b.repo(), &old).unwrap();
-    let cp = Command::new("cp")
-        .args(["-a"])
-        .arg(&old)
-        .arg(b.repo())
-        .status()
-        .unwrap();
+    let cp = Command::new("cp").args(["-a"]).arg(&old).arg(b.repo()).status().unwrap();
     assert!(cp.success());
-    assert!(
-        b.chat_listed().is_empty(),
-        "the clone at the same path is trusted, not opted in"
-    );
+    assert!(b.chat_listed().is_empty(), "the clone at the same path is trusted, not opted in");
     std::fs::remove_dir_all(b.repo()).unwrap();
     std::fs::rename(&old, b.repo()).unwrap();
-    assert_eq!(
-        b.chat_listed(),
-        std::slice::from_ref(&repo),
-        "the opted-in .git, back"
-    );
+    assert_eq!(b.chat_listed(), std::slice::from_ref(&repo), "the opted-in .git, back");
 
     // Out from anywhere, the trust kept.
     let out = b.piped(&["trust", "--chat", "--revoke"], true);
     assert!(out.status.success(), "{}", said(&out));
-    assert_eq!(
-        serde_json::from_slice::<Value>(&out.stdout).unwrap()["data"]["chat"],
-        false,
-        "{}",
-        said(&out)
-    );
-    println!(
-        "$ gruntas trust --chat --revoke   # from an agent's shell\n{}",
-        said(&out)
-    );
+    assert_eq!(serde_json::from_slice::<Value>(&out.stdout).unwrap()["data"]["chat"], false, "{}", said(&out));
+    println!("$ gruntas trust --chat --revoke   # from an agent's shell\n{}", said(&out));
     assert!(b.chat_listed().is_empty());
     let listed = said(&b.piped(&["trust", "--list"], false));
     assert!(listed.contains(&repo), "{listed}");
@@ -265,19 +184,10 @@ fn d13_the_chat_opt_in_is_set_at_a_terminal_and_kept_on_the_machine() {
 #[test]
 fn d13_the_policy_s_refusals_pass_the_lint() {
     use gruntas_client::direction::policy;
-    for r in [
-        policy::no_sandbox(),
-        policy::nested_start(),
-        policy::uncounted(),
-    ] {
+    for r in [policy::no_sandbox(), policy::nested_start(), policy::uncounted()] {
         let p = Problem::new(&r.code, &r.line).fix(&r.fix.label, &r.fix.command);
         let human = p.human(false).join("\n");
-        assert_eq!(
-            screen::lint_kind(&human, screen::Kind::Error),
-            [],
-            "{}:\n{human}",
-            r.code
-        );
+        assert_eq!(screen::lint_kind(&human, screen::Kind::Error), [], "{}:\n{human}", r.code);
         assert_eq!(human.matches('→').count(), 1, "{}: one fix", r.code);
         println!("{human}\n");
     }

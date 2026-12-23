@@ -73,23 +73,11 @@ pub struct FromStore {
 
 impl Source for FromStore {
     fn days(&self, today: &str) -> Result<Vec<Day>, String> {
-        let conn =
-            gruntas_store::open(&gruntas_api::home::process_env).map_err(|e| e.to_string())?;
-        let turns =
-            gruntas_store::ledger_turns(&conn, since_ms(today)).map_err(|e| e.to_string())?;
+        let conn = gruntas_store::open(&gruntas_api::home::process_env).map_err(|e| e.to_string())?;
+        let turns = gruntas_store::ledger_turns(&conn, since_ms(today)).map_err(|e| e.to_string())?;
         let mut resolved: HashMap<(String, String), Option<String>> = HashMap::new();
-        let project = |t: &LedgerTurn| {
-            resolved
-                .entry((t.common_dir.clone(), t.worktree_path.clone()))
-                .or_insert_with(|| project_of(&t.common_dir, &t.worktree_path))
-                .clone()
-        };
-        Ok(days(
-            &turns,
-            project,
-            |p, m, u| (self.pricer)(p, m, u),
-            today,
-        ))
+        let project = |t: &LedgerTurn| resolved.entry((t.common_dir.clone(), t.worktree_path.clone())).or_insert_with(|| project_of(&t.common_dir, &t.worktree_path)).clone();
+        Ok(days(&turns, project, |p, m, u| (self.pricer)(p, m, u), today))
     }
 }
 
@@ -98,10 +86,7 @@ fn since_ms(today: &str) -> i64 {
     today
         .parse::<jiff::civil::Date>()
         .ok()
-        .and_then(|d| {
-            d.checked_sub(jiff::Span::new().days(i64::from(ledger::RETENTION_DAYS)))
-                .ok()
-        })
+        .and_then(|d| d.checked_sub(jiff::Span::new().days(i64::from(ledger::RETENTION_DAYS))).ok())
         .and_then(|d| d.to_zoned(jiff::tz::TimeZone::UTC).ok())
         .map_or(0, |z| z.timestamp().as_millisecond())
 }
@@ -112,9 +97,7 @@ fn since_ms(today: &str) -> i64 {
 pub fn project_of(common_dir: &str, path: &str) -> Option<String> {
     match crate::worktree::resolve_stored(common_dir, path) {
         Resolution::Project(p) => Some(p.id_origin),
-        Resolution::Local(l) if !l.id.is_empty() => {
-            Some(format!("{}{}", project::LOCAL_PREFIX, l.id))
-        }
+        Resolution::Local(l) if !l.id.is_empty() => Some(format!("{}{}", project::LOCAL_PREFIX, l.id)),
         _ => None,
     }
 }
@@ -123,12 +106,7 @@ pub fn project_of(common_dir: &str, path: &str) -> Option<String> {
 /// retention of `today`: each turn on the day it started, under
 /// `project_of` its session; priced by `price` (US dollars) where the
 /// source stated no figure.
-pub fn days(
-    turns: &[LedgerTurn],
-    mut project_of: impl FnMut(&LedgerTurn) -> Option<String>,
-    price: impl Fn(&str, &str, &Usage) -> Option<f64>,
-    today: &str,
-) -> Vec<Day> {
+pub fn days(turns: &[LedgerTurn], mut project_of: impl FnMut(&LedgerTurn) -> Option<String>, price: impl Fn(&str, &str, &Usage) -> Option<f64>, today: &str) -> Vec<Day> {
     #[derive(Default)]
     struct Acc {
         sessions: BTreeSet<String>,
@@ -138,9 +116,7 @@ pub fn days(
     }
     let mut by: BTreeMap<(Option<String>, String), Acc> = BTreeMap::new();
     for t in turns {
-        let Ok(start) = jiff::Timestamp::from_millisecond(t.started_ms) else {
-            continue;
-        };
+        let Ok(start) = jiff::Timestamp::from_millisecond(t.started_ms) else { continue };
         let day = ledger::day_of(start);
         if ledger::expired(&day, today) {
             continue;
@@ -150,39 +126,17 @@ pub fn days(
         acc.turns = acc.turns.saturating_add(1);
         // Every minute it ran in, its own day's and past midnight alike:
         // the turn, and so its minutes, count on its start day.
-        let (first, last) = (
-            t.started_ms.div_euclid(60_000),
-            t.ended_ms.max(t.started_ms).div_euclid(60_000),
-        );
-        acc.minutes
-            .extend(first..=last.min(first + i64::from(ledger::MINUTES_PER_DAY)));
+        let (first, last) = (t.started_ms.div_euclid(60_000), t.ended_ms.max(t.started_ms).div_euclid(60_000));
+        acc.minutes.extend(first..=last.min(first + i64::from(ledger::MINUTES_PER_DAY)));
 
         let (account, model) = (cost_name(&t.provider), cost_name(&t.model));
-        let usage = Usage {
-            input_tokens: t.input,
-            output_tokens: t.output,
-            cache_read_tokens: t.cache_read,
-            cache_write_tokens: t.cache_write,
-            reasoning_tokens: t.reasoning,
-        };
+        let usage = Usage { input_tokens: t.input, output_tokens: t.output, cache_read_tokens: t.cache_read, cache_write_tokens: t.cache_write, reasoning_tokens: t.reasoning };
         let usd_micros = match t.usd_micros {
             Some(m) => m.max(0) as u64,
             None if model == "unknown" => 0,
-            None => price(&t.provider, &t.model, &usage)
-                .map_or(0, |usd| (usd * 1e6).round().max(0.0) as u64),
+            None => price(&t.provider, &t.model, &usage).map_or(0, |usd| (usd * 1e6).round().max(0.0) as u64),
         };
-        let line = acc
-            .cost
-            .entry((account.clone(), model.clone()))
-            .or_insert_with(|| Cost {
-                account,
-                model,
-                input_tokens: 0,
-                output_tokens: 0,
-                cache_read_tokens: 0,
-                cache_write_tokens: 0,
-                usd_micros: 0,
-            });
+        let line = acc.cost.entry((account.clone(), model.clone())).or_insert_with(|| Cost { account, model, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, usd_micros: 0 });
         let add = |n: i64| n.max(0) as u64;
         line.input_tokens += add(t.input);
         line.output_tokens += add(t.output) + add(t.reasoning);
@@ -194,20 +148,12 @@ pub fn days(
         .map(|((project, day), acc)| Day {
             project,
             day,
-            activity: Activity {
-                sessions: acc.sessions.len() as u32,
-                turns: acc.turns,
-                active_minutes: (acc.minutes.len() as u32).min(ledger::MINUTES_PER_DAY),
-            },
+            activity: Activity { sessions: acc.sessions.len() as u32, turns: acc.turns, active_minutes: (acc.minutes.len() as u32).min(ledger::MINUTES_PER_DAY) },
             // The cost part holds at most `MAX_COSTS` lines: the costliest.
             cost: {
                 let mut lines: Vec<Cost> = acc.cost.into_values().collect();
                 if lines.len() > ledger::MAX_COSTS {
-                    lines.sort_by(|a, b| {
-                        b.usd_micros
-                            .cmp(&a.usd_micros)
-                            .then(b.output_tokens.cmp(&a.output_tokens))
-                    });
+                    lines.sort_by(|a, b| b.usd_micros.cmp(&a.usd_micros).then(b.output_tokens.cmp(&a.output_tokens)));
                     lines.truncate(ledger::MAX_COSTS);
                     lines.sort_by(|a, b| (&a.account, &a.model).cmp(&(&b.account, &b.model)));
                 }
@@ -275,28 +221,20 @@ pub fn strip(records: &[LedgerRecord], project: &LedgerProject, today: &str) -> 
     let mut newest: BTreeMap<(&str, &str), &LedgerRecord> = BTreeMap::new();
     for r in records.iter().filter(|r| r.project == *project) {
         let at = |r: &LedgerRecord| r.written_at.parse::<jiff::Timestamp>().ok();
-        let slot = newest
-            .entry((r.device.as_str(), r.day.as_str()))
-            .or_insert(r);
+        let slot = newest.entry((r.device.as_str(), r.day.as_str())).or_insert(r);
         if at(r) > at(slot) {
             *slot = r;
         }
     }
     let days: Vec<String> = match today.parse::<jiff::civil::Date>() {
-        Ok(t) => (0..7)
-            .rev()
-            .filter_map(|back| t.checked_sub(jiff::Span::new().days(back)).ok())
-            .map(|d| d.to_string())
-            .collect(),
+        Ok(t) => (0..7).rev().filter_map(|back| t.checked_sub(jiff::Span::new().days(back)).ok()).map(|d| d.to_string()).collect(),
         Err(_) => Vec::new(),
     };
     let (mut minutes, mut turns) = ([0u32; 7], [0u32; 7]);
     let mut last_active = None;
     let mut machines: BTreeMap<&str, jiff::Timestamp> = BTreeMap::new();
     for ((device, day), r) in &newest {
-        let Ok(at) = r.written_at.parse::<jiff::Timestamp>() else {
-            continue;
-        };
+        let Ok(at) = r.written_at.parse::<jiff::Timestamp>() else { continue };
         if ledger::expired(day, today) {
             continue;
         }
@@ -304,12 +242,7 @@ pub fn strip(records: &[LedgerRecord], project: &LedgerProject, today: &str) -> 
         *seen = (*seen).max(at);
         // Never later than the day it counts: a day's figures written
         // late (an import catching up) say nothing of today.
-        let day_end = day
-            .parse::<jiff::civil::Date>()
-            .ok()
-            .and_then(|d| d.tomorrow().ok())
-            .and_then(|d| d.to_zoned(jiff::tz::TimeZone::UTC).ok())
-            .map(|z| z.timestamp());
+        let day_end = day.parse::<jiff::civil::Date>().ok().and_then(|d| d.tomorrow().ok()).and_then(|d| d.to_zoned(jiff::tz::TimeZone::UTC).ok()).map(|z| z.timestamp());
         if r.activity.turns > 0 {
             last_active = last_active.max(Some(day_end.map_or(at, |end| at.min(end))));
         }
@@ -318,24 +251,9 @@ pub fn strip(records: &[LedgerRecord], project: &LedgerProject, today: &str) -> 
             turns[i] = turns[i].saturating_add(r.activity.turns);
         }
     }
-    let mut machines: Vec<Machine> = machines
-        .into_iter()
-        .map(|(device, reported_at)| Machine {
-            device: device.to_string(),
-            reported_at,
-        })
-        .collect();
-    machines.sort_by(|a, b| {
-        b.reported_at
-            .cmp(&a.reported_at)
-            .then(a.device.cmp(&b.device))
-    });
-    Strip {
-        minutes,
-        turns,
-        last_active,
-        machines,
-    }
+    let mut machines: Vec<Machine> = machines.into_iter().map(|(device, reported_at)| Machine { device: device.to_string(), reported_at }).collect();
+    machines.sort_by(|a, b| b.reported_at.cmp(&a.reported_at).then(a.device.cmp(&b.device)));
+    Strip { minutes, turns, last_active, machines }
 }
 
 /// The bars, lowest first: an idle day is the lowest, any activity at
@@ -359,20 +277,13 @@ impl Strip {
     /// The strip's line in `gruntas project`: `▁▃▅█▂▁▆  last 7 days · last
     /// active 4m ago`.
     pub fn line(&self, now: jiff::Timestamp) -> String {
-        format!(
-            "{}  last 7 days · {}",
-            self.bars(),
-            self.last_active_text(now)
-        )
+        format!("{}  last 7 days · {}", self.bars(), self.last_active_text(now))
     }
 
     /// "last active 4m ago", or "no activity recorded" when no machine
     /// reported a turn.
     pub fn last_active_text(&self, now: jiff::Timestamp) -> String {
-        self.last_active.map_or_else(
-            || "no activity recorded".to_string(),
-            |at| format!("last active {}", ago(at, now)),
-        )
+        self.last_active.map_or_else(|| "no activity recorded".to_string(), |at| format!("last active {}", ago(at, now)))
     }
 
     /// Each machine's figure as it last reported it, named by `name`:
@@ -381,11 +292,7 @@ impl Strip {
         if self.machines.is_empty() {
             return String::new();
         }
-        let each: Vec<String> = self
-            .machines
-            .iter()
-            .map(|m| format!("{} {}", name(&m.device), ago(m.reported_at, now)))
-            .collect();
+        let each: Vec<String> = self.machines.iter().map(|m| format!("{} {}", name(&m.device), ago(m.reported_at, now))).collect();
         format!("as last reported: {}", each.join(" · "))
     }
 }
@@ -408,135 +315,45 @@ mod tests {
 
     fn turn(session: &str, dir: &str, start: &str, end: &str) -> LedgerTurn {
         let ms = |s: &str| s.parse::<jiff::Timestamp>().unwrap().as_millisecond();
-        LedgerTurn {
-            session_id: session.into(),
-            common_dir: dir.into(),
-            started_ms: ms(start),
-            ended_ms: ms(end),
-            provider: "anthropic".into(),
-            model: "claude-x".into(),
-            input: 1000,
-            output: 100,
-            ..LedgerTurn::default()
-        }
+        LedgerTurn { session_id: session.into(), common_dir: dir.into(), started_ms: ms(start), ended_ms: ms(end), provider: "anthropic".into(), model: "claude-x".into(), input: 1000, output: 100, ..LedgerTurn::default() }
     }
 
     fn record(device: &str, day: &str, at: &str, minutes: u32, turns: u32) -> LedgerRecord {
-        LedgerRecord {
-            device: device.into(),
-            project: LedgerProject::Unattributed,
-            day: day.into(),
-            written_at: at.into(),
-            activity: Activity {
-                sessions: 1,
-                turns,
-                active_minutes: minutes,
-            },
-            cost: Vec::new(),
-        }
+        LedgerRecord { device: device.into(), project: LedgerProject::Unattributed, day: day.into(), written_at: at.into(), activity: Activity { sessions: 1, turns, active_minutes: minutes }, cost: Vec::new() }
     }
 
     #[test]
     fn turns_add_up_per_project_and_start_day_with_their_minutes_and_cost() {
         let turns = [
-            turn(
-                "s1",
-                "/a/.git",
-                "2026-12-11T23:50:00Z",
-                "2026-12-11T23:52:30Z",
-            ),
-            turn(
-                "s1",
-                "/a/.git",
-                "2026-12-11T23:59:00Z",
-                "2026-12-12T00:03:00Z",
-            ),
-            turn(
-                "s1",
-                "/a/.git",
-                "2026-12-12T00:10:00Z",
-                "2026-12-12T00:10:20Z",
-            ),
-            turn(
-                "s2",
-                "/b/.git",
-                "2026-12-12T08:00:00Z",
-                "2026-12-12T08:00:00Z",
-            ),
+            turn("s1", "/a/.git", "2026-12-11T23:50:00Z", "2026-12-11T23:52:30Z"),
+            turn("s1", "/a/.git", "2026-12-11T23:59:00Z", "2026-12-12T00:03:00Z"),
+            turn("s1", "/a/.git", "2026-12-12T00:10:00Z", "2026-12-12T00:10:20Z"),
+            turn("s2", "/b/.git", "2026-12-12T08:00:00Z", "2026-12-12T08:00:00Z"),
             turn("s3", "", "2026-12-12T09:00:00Z", "2026-12-12T09:00:00Z"),
-            turn(
-                "old",
-                "/a/.git",
-                "2026-09-01T09:00:00Z",
-                "2026-09-01T09:00:00Z",
-            ),
+            turn("old", "/a/.git", "2026-09-01T09:00:00Z", "2026-09-01T09:00:00Z"),
         ];
         let project = |t: &LedgerTurn| match t.common_dir.as_str() {
             "" => None,
             d => Some(format!("github.com/x{d}")),
         };
-        let price = |_: &str, _: &str, u: &Usage| {
-            Some(u.input_tokens as f64 * 1e-6 + u.output_tokens as f64 * 1e-5)
-        };
+        let price = |_: &str, _: &str, u: &Usage| Some(u.input_tokens as f64 * 1e-6 + u.output_tokens as f64 * 1e-5);
         let got = days(&turns, project, price, "2026-12-12");
-        let find = |p: Option<&str>, d: &str| {
-            got.iter()
-                .find(|x| x.project.as_deref() == p && x.day == d)
-                .unwrap_or_else(|| panic!("{p:?} {d} in {got:?}"))
-        };
+        let find = |p: Option<&str>, d: &str| got.iter().find(|x| x.project.as_deref() == p && x.day == d).unwrap_or_else(|| panic!("{p:?} {d} in {got:?}"));
         let eve = find(Some("github.com/x/a/.git"), "2026-12-11");
         // 23:50–23:52 (3 minutes), 23:59–00:03 (5, past midnight, on its start day).
-        assert_eq!(
-            eve.activity,
-            Activity {
-                sessions: 1,
-                turns: 2,
-                active_minutes: 8
-            }
-        );
-        assert_eq!(
-            find(Some("github.com/x/a/.git"), "2026-12-12").activity,
-            Activity {
-                sessions: 1,
-                turns: 1,
-                active_minutes: 1
-            }
-        );
-        assert_eq!(
-            find(None, "2026-12-12").activity.turns,
-            1,
-            "no project: unattributed"
-        );
+        assert_eq!(eve.activity, Activity { sessions: 1, turns: 2, active_minutes: 8 });
+        assert_eq!(find(Some("github.com/x/a/.git"), "2026-12-12").activity, Activity { sessions: 1, turns: 1, active_minutes: 1 });
+        assert_eq!(find(None, "2026-12-12").activity.turns, 1, "no project: unattributed");
         assert_eq!(got.len(), 4, "a day past retention is not counted: {got:?}");
-        assert_eq!(
-            eve.cost,
-            vec![Cost {
-                account: "anthropic".into(),
-                model: "claude-x".into(),
-                input_tokens: 2000,
-                output_tokens: 200,
-                cache_read_tokens: 0,
-                cache_write_tokens: 0,
-                usd_micros: 4000
-            }]
-        );
+        assert_eq!(eve.cost, vec![Cost { account: "anthropic".into(), model: "claude-x".into(), input_tokens: 2000, output_tokens: 200, cache_read_tokens: 0, cache_write_tokens: 0, usd_micros: 4000 }]);
 
         // A stated figure wins; a model with no price costs 0, its tokens kept.
         let mut stated = turn("s4", "", "2026-12-12T10:00:00Z", "2026-12-12T10:00:00Z");
         stated.usd_micros = Some(777);
         let mut unpriced = turn("s4", "", "2026-12-12T10:01:00Z", "2026-12-12T10:01:00Z");
         unpriced.model = "mystery".into();
-        let got = days(
-            &[stated, unpriced],
-            |_| None,
-            |_, m, _| (m != "mystery").then_some(1.0),
-            "2026-12-12",
-        );
-        let lines: Vec<(&str, u64, u64)> = got[0]
-            .cost
-            .iter()
-            .map(|c| (c.model.as_str(), c.input_tokens, c.usd_micros))
-            .collect();
+        let got = days(&[stated, unpriced], |_| None, |_, m, _| (m != "mystery").then_some(1.0), "2026-12-12");
+        let lines: Vec<(&str, u64, u64)> = got[0].cost.iter().map(|c| (c.model.as_str(), c.input_tokens, c.usd_micros)).collect();
         assert_eq!(lines, [("claude-x", 1000, 777), ("mystery", 1000, 0)]);
     }
 
@@ -555,59 +372,21 @@ mod tests {
         assert_eq!(s.bars(), "▂▁▁▁█▁▆");
         let now: jiff::Timestamp = "2026-12-12T10:00:00Z".parse().unwrap();
         assert_eq!(s.line(now), "▂▁▁▁█▁▆  last 7 days · last active 4m ago");
-        assert_eq!(
-            s.reported_text(
-                |d| if d == "aa" {
-                    "desk".into()
-                } else {
-                    "laptop".into()
-                },
-                now
-            ),
-            "as last reported: laptop 4m ago · desk 1h ago"
-        );
-        let none = strip(
-            &records,
-            &LedgerProject::Project(gruntas_client::store::id_key::ProjectId([7; 32])),
-            "2026-12-12",
-        );
-        assert_eq!(
-            (
-                none.bars().as_str(),
-                none.last_active_text(now).as_str(),
-                none.reported_text(|d| d.into(), now).as_str()
-            ),
-            ("▁▁▁▁▁▁▁", "no activity recorded", "")
-        );
+        assert_eq!(s.reported_text(|d| if d == "aa" { "desk".into() } else { "laptop".into() }, now), "as last reported: laptop 4m ago · desk 1h ago");
+        let none = strip(&records, &LedgerProject::Project(gruntas_client::store::id_key::ProjectId([7; 32])), "2026-12-12");
+        assert_eq!((none.bars().as_str(), none.last_active_text(now).as_str(), none.reported_text(|d| d.into(), now).as_str()), ("▁▁▁▁▁▁▁", "no activity recorded", ""));
         // A day's figures written late say nothing of today.
-        let late = strip(
-            &[record("aa", "2026-12-01", "2026-12-12T09:59:00Z", 5, 1)],
-            &LedgerProject::Unattributed,
-            "2026-12-12",
-        );
-        assert_eq!(
-            late.last_active,
-            Some("2026-12-02T00:00:00Z".parse().unwrap())
-        );
-        assert_eq!(
-            late.machines[0].reported_at,
-            "2026-12-12T09:59:00Z".parse::<jiff::Timestamp>().unwrap()
-        );
+        let late = strip(&[record("aa", "2026-12-01", "2026-12-12T09:59:00Z", 5, 1)], &LedgerProject::Unattributed, "2026-12-12");
+        assert_eq!(late.last_active, Some("2026-12-02T00:00:00Z".parse().unwrap()));
+        assert_eq!(late.machines[0].reported_at, "2026-12-12T09:59:00Z".parse::<jiff::Timestamp>().unwrap());
     }
 
     #[test]
     fn a_cost_line_is_named_within_the_records_bounds() {
         assert_eq!(cost_name("claude\u{7}-x\n"), "claude-x");
-        assert_eq!(
-            (cost_name(""), cost_name("<synthetic>")),
-            ("unknown".to_string(), "unknown".to_string())
-        );
+        assert_eq!((cost_name(""), cost_name("<synthetic>")), ("unknown".to_string(), "unknown".to_string()));
         let long = "ü".repeat(100);
         let cut = cost_name(&long);
-        assert!(
-            cut.len() <= ledger::MAX_NAME && cut.chars().all(|c| c == 'ü') && cut.len() == 128,
-            "{}",
-            cut.len()
-        );
+        assert!(cut.len() <= ledger::MAX_NAME && cut.chars().all(|c| c == 'ü') && cut.len() == 128, "{}", cut.len());
     }
 }

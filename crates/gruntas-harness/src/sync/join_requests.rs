@@ -102,21 +102,13 @@ pub fn line(person: &str, email: &str, workspace: &str, code: &PairingCode) -> S
 fn relay(a: &Admin, pairing: &gruntas_api::sync::Pairing, notice: TeammateNotice) {
     let records: Vec<(String, Vec<u8>)> = pairing_code::recipients(&a.chain, a.device)
         .iter()
-        .filter_map(|to| {
-            pairing_code::seal_teammate(&notice, (a.device, &a.signing), to)
-                .ok()
-                .map(|r| (to.id().to_string(), r))
-        })
+        .filter_map(|to| pairing_code::seal_teammate(&notice, (a.device, &a.signing), to).ok().map(|r| (to.id().to_string(), r)))
         .collect();
     if records.is_empty() {
         return;
     }
     if let Err(e) = a.api.relay_pairing_code(&pairing.id, &records) {
-        eprintln!(
-            "gruntas: the code for {} could not be relayed to your other machines: {}",
-            notice.name,
-            super::announce::words(&e)
-        );
+        eprintln!("gruntas: the code for {} could not be relayed to your other machines: {}", notice.name, super::announce::words(&e));
     }
 }
 
@@ -213,9 +205,7 @@ impl Joins {
         let a = match (self.build)() {
             Ok(a) => a,
             Err(e) => {
-                eprintln!(
-                    "gruntas: someone asked to join your workspace, and this machine could not read its keys: {e}"
-                );
+                eprintln!("gruntas: someone asked to join your workspace, and this machine could not read its keys: {e}");
                 return Over::Retry;
             }
         };
@@ -228,38 +218,19 @@ impl Joins {
         let members = match a.api.members(&a.workspace) {
             Ok(m) => m,
             Err(e) => {
-                eprintln!(
-                    "gruntas: someone asked to join {}, and the registry did not say who: {}",
-                    a.workspace,
-                    super::announce::words(&e)
-                );
+                eprintln!("gruntas: someone asked to join {}, and the registry did not say who: {}", a.workspace, super::announce::words(&e));
                 return Over::Retry;
             }
         };
-        let Some(member) = members
-            .into_iter()
-            .find(|m| !m.user_id.is_empty() && m.user_id == request.user)
-        else {
-            return Over::Done;
-        };
+        let Some(member) = members.into_iter().find(|m| !m.user_id.is_empty() && m.user_id == request.user) else { return Over::Done };
         // Someone already on the list is answered too, as `workspace invite`
         // answers them: their code-holding device is handed the pin again (a
         // new machine of theirs, a pin never kept). The registry delivers a
         // request no more once a pairing has opened for it.
-        let called = if member.name.is_empty() {
-            member.email.clone()
-        } else {
-            member.name.clone()
-        };
+        let called = if member.name.is_empty() { member.email.clone() } else { member.name.clone() };
         let shown = |s: &str, max: usize| pairing_code::fits(s, max) && !s.starts_with('-');
-        if !shown(&called, gruntas_client::pairing::MAX_NAME)
-            || !shown(&member.email, MAX_EMAIL)
-            || !shown(&a.workspace_name, gruntas_client::pairing::MAX_NAME)
-        {
-            eprintln!(
-                "gruntas: someone asked to join {} under a name or email that cannot be shown safely, so nothing was opened",
-                a.workspace
-            );
+        if !shown(&called, gruntas_client::pairing::MAX_NAME) || !shown(&member.email, MAX_EMAIL) || !shown(&a.workspace_name, gruntas_client::pairing::MAX_NAME) {
+            eprintln!("gruntas: someone asked to join {} under a name or email that cannot be shown safely, so nothing was opened", a.workspace);
             return Over::Done;
         }
         let notify = &self.notify;
@@ -269,37 +240,14 @@ impl Joins {
         // code, a lapsed one) makes a new one.
         let show = |code: &PairingCode, pairing: &gruntas_api::sync::Pairing| {
             notify(&line(&called, &member.email, &a.workspace_name, code));
-            let expires_at = pairing
-                .expires_at
-                .parse::<jiff::Timestamp>()
-                .ok()
-                .and_then(|t| u64::try_from(t.as_second()).ok())
-                .filter(|&t| t > now)
-                .unwrap_or(now + 10 * 60);
-            relay(
-                &a,
-                pairing,
-                TeammateNotice {
-                    pairing: pairing.id.clone(),
-                    name: called.clone(),
-                    email: member.email.clone(),
-                    workspace: a.workspace_name.clone(),
-                    code: code.to_string(),
-                    expires_at,
-                },
-            );
+            let expires_at = pairing.expires_at.parse::<jiff::Timestamp>().ok().and_then(|t| u64::try_from(t.as_second()).ok()).filter(|&t| t > now).unwrap_or(now + 10 * 60);
+            relay(&a, pairing, TeammateNotice { pairing: pairing.id.clone(), name: called.clone(), email: member.email.clone(), workspace: a.workspace_name.clone(), code: code.to_string(), expires_at });
         };
         match people::invite_shown(&a.me(), &a.workspace, &member, show, &self.timing, now) {
-            Ok(_) => eprintln!(
-                "gruntas: {called} joined {}'s people list",
-                a.workspace_name
-            ),
+            Ok(_) => eprintln!("gruntas: {called} joined {}'s people list", a.workspace_name),
             // Another of the admins' machines has it open, or this person is
             // no admin on the list: nothing was shown here.
-            Err(r) => eprintln!(
-                "gruntas: {called}'s request to join {} ended: {}",
-                a.workspace_name, r.message
-            ),
+            Err(r) => eprintln!("gruntas: {called}'s request to join {} ended: {}", a.workspace_name, r.message),
         }
         Over::Done
     }

@@ -141,38 +141,20 @@ pub fn route(a: &App, req: &mut Req, m: &str, ws: &str, rest: &[&str]) -> Resp {
         }
         // Who is a member, an invitation, a co-member's device list and
         // the invite pairing (`invites.rs`, R-CLU-2).
-        (_, ["members"]) if get => {
-            crate::sync::signed(a, req, |a, req, _| crate::invites::members(a, req, ws))
-        }
+        (_, ["members"]) if get => crate::sync::signed(a, req, |a, req, _| crate::invites::members(a, req, ws)),
         // A teammate's session, written by the shared machine hosting it
         // (R-CLU-14): the person's own session calls, as the teammate's.
-        (_, ["members", user, rest @ ..]) if !rest.is_empty() => {
-            crate::holder_route(a, req, m, ws, user, rest)
-        }
-        ("POST", ["invitations"]) => {
-            crate::sync::signed(a, req, |a, req, _| crate::invites::invite(a, req, ws))
-        }
-        (_, ["device_lists", user]) if get => crate::sync::signed(a, req, |a, req, _| {
-            crate::invites::device_list(a, req, ws, user)
-        }),
-        ("POST", ["invite_pairing"]) => {
-            crate::sync::signed(a, req, |a, req, by| crate::invites::open(a, req, ws, by))
-        }
-        ("POST", ["join_requests"]) => {
-            crate::sync::signed(a, req, |a, req, _| crate::invites::request_join(a, req, ws))
-        }
+        (_, ["members", user, rest @ ..]) if !rest.is_empty() => crate::holder_route(a, req, m, ws, user, rest),
+        ("POST", ["invitations"]) => crate::sync::signed(a, req, |a, req, _| crate::invites::invite(a, req, ws)),
+        (_, ["device_lists", user]) if get => crate::sync::signed(a, req, |a, req, _| crate::invites::device_list(a, req, ws, user)),
+        ("POST", ["invite_pairing"]) => crate::sync::signed(a, req, |a, req, by| crate::invites::open(a, req, ws, by)),
+        ("POST", ["join_requests"]) => crate::sync::signed(a, req, |a, req, _| crate::invites::request_join(a, req, ws)),
         // A teammate's command to another member's machine (R-CLU-13,
         // `commands.rs`).
-        ("POST", ["devices", target, "commands"]) => crate::sync::signed(a, req, |a, req, by| {
-            crate::commands::send_teammate(a, req, ws, target, by)
-        }),
+        ("POST", ["devices", target, "commands"]) => crate::sync::signed(a, req, |a, req, by| crate::commands::send_teammate(a, req, ws, target, by)),
         // A shared machine's announcement to its teammates (CL05).
-        ("PUT", ["teammate_presence"]) => {
-            crate::sync::signed(a, req, |a, req, by| put_teammate_presence(a, req, ws, by))
-        }
-        (_, ["teammate_presences"]) if get => {
-            crate::sync::signed(a, req, |a, req, _| teammate_presences(a, req, ws))
-        }
+        ("PUT", ["teammate_presence"]) => crate::sync::signed(a, req, |a, req, by| put_teammate_presence(a, req, ws, by)),
+        (_, ["teammate_presences"]) if get => crate::sync::signed(a, req, |a, req, _| teammate_presences(a, req, ws)),
         _ => crate::errors::error(
             404,
             "no_such_endpoint",
@@ -214,26 +196,11 @@ pub fn append_people(app: &App, req: &mut Req, ws: &str) -> Resp {
             }
         };
         let mut s = app.lock();
-        let held = s
-            .sync
-            .workspaces
-            .get(ws)
-            .map(|w| w.people.clone())
-            .unwrap_or_default();
+        let held = s.sync.workspaces.get(ws).map(|w| w.people.clone()).unwrap_or_default();
         let mut chain = held.clone();
         let business = crate::auth::machine_limit(req).is_none();
-        if !business
-            && given.iter().any(|e| {
-                people_list::Entry::decode(&e.bytes)
-                    .is_ok_and(|e| matches!(e.change, people_list::Change::CreateCluster(_)))
-            })
-        {
-            return Err(error(
-                402,
-                "named_clusters_need_business",
-                "Named clusters are on Business — default works now: --on cluster:default",
-                None,
-            ));
+        if !business && given.iter().any(|e| people_list::Entry::decode(&e.bytes).is_ok_and(|e| matches!(e.change, people_list::Change::CreateCluster(_)))) {
+            return Err(error(402, "named_clusters_need_business", "Named clusters are on Business — default works now: --on cluster:default", None));
         }
         crate::projects::gate(req, &held, &given)?;
         for e in given {
@@ -254,22 +221,12 @@ pub fn append_people(app: &App, req: &mut Req, ws: &str) -> Resp {
         // The clients' own rules, run before the bytes are kept: one entry
         // every reader refuses would freeze the list for good, and with it
         // every removal after it (as for the device list, crypto.md).
-        let chains: Vec<_> = s
-            .sync
-            .people
-            .values()
-            .filter_map(|p| p.verified().ok().flatten())
-            .collect();
-        let entries = chain
-            .iter()
-            .map(|e| people_list::SignedEntry::from_parts(e.bytes.clone(), &e.signature))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|x| invalid("entries", &x.message))?;
+        let chains: Vec<_> = s.sync.people.values().filter_map(|p| p.verified().ok().flatten()).collect();
+        let entries = chain.iter().map(|e| people_list::SignedEntry::from_parts(e.bytes.clone(), &e.signature)).collect::<Result<Vec<_>, _>>().map_err(|x| invalid("entries", &x.message))?;
         // A list that no longer verifies against the device lists held now
         // (an admin started their device list over, and the old one is
         // gone) is only chained, so it is never frozen by it.
-        let held_verifies = held.is_empty()
-            || people_list::PeopleList::verify(&entries[..held.len()], None, &chains, ws).is_ok();
+        let held_verifies = held.is_empty() || people_list::PeopleList::verify(&entries[..held.len()], None, &chains, ws).is_ok();
         if let Err(x) = people_list::PeopleList::verify(&entries, None, &chains, ws)
             && held_verifies
         {
@@ -292,37 +249,23 @@ pub fn named(app: &App, req: &Req, ws: &str) -> Resp {
     let people = s.sync.workspaces.get(ws).map_or(&[][..], |w| &w.people[..]);
     let clusters = people
         .iter()
-        .filter_map(
-            |e| match people_list::Entry::decode(&e.bytes).ok()?.change {
-                people_list::Change::CreateCluster(name) => Some(Json::map([
-                    ("name", Json::str(name)),
-                    ("frozen", Json::Raw(frozen.to_string())),
-                ])),
-                _ => None,
-            },
-        )
+        .filter_map(|e| match people_list::Entry::decode(&e.bytes).ok()?.change {
+            people_list::Change::CreateCluster(name) => Some(Json::map([("name", Json::str(name)), ("frozen", Json::Raw(frozen.to_string()))])),
+            _ => None,
+        })
         .collect();
     Resp::json(200, &Json::map([("clusters", Json::Arr(clusters))]))
 }
 
 fn not_a_member() -> Resp {
-    error(
-        403,
-        "not_a_member",
-        "this person is not a member of the workspace",
-        None,
-    )
+    error(403, "not_a_member", "this person is not a member of the workspace", None)
 }
 
 /// PUT /v1/workspaces/:ws/teammate_presence, by `device`.
 pub fn put_teammate_presence(app: &App, req: &mut Req, ws: &str, device: &str) -> Resp {
     let mut run = || -> Result<Resp, Resp> {
         let v = body(req)?;
-        let given = v
-            .get("presence")
-            .map(|m| m.value.clone())
-            .filter(|v| matches!(v, Value::Obj(_)))
-            .unwrap_or(Value::Null);
+        let given = v.get("presence").map(|m| m.value.clone()).filter(|v| matches!(v, Value::Obj(_))).unwrap_or(Value::Null);
         let f = given.fields();
         let sealed = match f.get_value("sealed") {
             Some(Value::Str(h)) => blob("sealed", h, None, Some(TEAMMATE_SEALED_BYTES))?,
@@ -334,29 +277,9 @@ pub fn put_teammate_presence(app: &App, req: &mut Req, ws: &str, device: &str) -
         let expires_at = now + crate::sync::ttl_within(&f, 30, 10..=120)?;
         let person = crate::store::person_for(&crate::auth::token(req).unwrap_or_default());
         let w = s.sync.workspaces.entry(ws.to_owned()).or_default();
-        let created_at = w
-            .teammate_presences
-            .get(device)
-            .map_or(now, |(_, p)| p.created_at);
-        w.teammate_presences.insert(
-            device.to_owned(),
-            (
-                person,
-                crate::sync::Presence {
-                    sealed,
-                    created_at,
-                    updated_at: now,
-                    expires_at,
-                },
-            ),
-        );
-        let answer = Json::map([
-            ("device", Json::str(device)),
-            (
-                "expires_at",
-                Json::str(crate::store::rfc3339_nano(expires_at)),
-            ),
-        ]);
+        let created_at = w.teammate_presences.get(device).map_or(now, |(_, p)| p.created_at);
+        w.teammate_presences.insert(device.to_owned(), (person, crate::sync::Presence { sealed, created_at, updated_at: now, expires_at }));
+        let answer = Json::map([("device", Json::str(device)), ("expires_at", Json::str(crate::store::rfc3339_nano(expires_at)))]);
         Ok(Resp::json(200, &Json::map([("presence", answer)])))
     };
     run().unwrap_or_else(|r| r)
@@ -370,8 +293,7 @@ pub fn teammate_presences(app: &App, req: &Req, ws: &str) -> Resp {
         return not_a_member();
     }
     let w = s.sync.workspaces.get(ws);
-    let mut held: Vec<(&String, &(String, crate::sync::Presence))> =
-        w.map_or_else(Vec::new, |w| w.teammate_presences.iter().collect());
+    let mut held: Vec<(&String, &(String, crate::sync::Presence))> = w.map_or_else(Vec::new, |w| w.teammate_presences.iter().collect());
     held.sort_by_key(|(d, (_, p))| (p.created_at, (*d).clone()));
     let listed = held
         .into_iter()
@@ -380,14 +302,8 @@ pub fn teammate_presences(app: &App, req: &Req, ws: &str) -> Resp {
                 ("device", Json::str(d)),
                 ("user", Json::str(user)),
                 ("sealed", Json::str(hex(&p.sealed))),
-                (
-                    "updated_at",
-                    Json::str(crate::store::rfc3339_nano(p.updated_at)),
-                ),
-                (
-                    "expires_at",
-                    Json::str(crate::store::rfc3339_nano(p.expires_at)),
-                ),
+                ("updated_at", Json::str(crate::store::rfc3339_nano(p.updated_at))),
+                ("expires_at", Json::str(crate::store::rfc3339_nano(p.expires_at))),
                 ("online", Json::Raw((p.expires_at > now).to_string())),
             ])
         })
@@ -473,10 +389,7 @@ pub fn inject(app: &App, req: &mut Req) -> Resp {
         }
         let keep = match req.query_get("keep").as_str() {
             "" => None,
-            n => Some(
-                n.parse::<usize>()
-                    .map_err(|_| invalid("keep", "must be a whole number"))?,
-            ),
+            n => Some(n.parse::<usize>().map_err(|_| invalid("keep", "must be a whole number"))?),
         };
         let raw = req
             .read_body(1 << 20)
@@ -509,9 +422,7 @@ pub fn cut_device_list(app: &App, req: &mut Req) -> Resp {
     if keep.is_empty() {
         s.sync.device_list_cuts.remove(&user);
     } else {
-        let Ok(n) = keep.parse::<usize>() else {
-            return invalid("keep", "must be a whole number");
-        };
+        let Ok(n) = keep.parse::<usize>() else { return invalid("keep", "must be a whole number") };
         s.sync.device_list_cuts.insert(user, n);
     }
     Resp::json(200, &Json::map([]))

@@ -318,9 +318,7 @@ impl Binding {
         }
         match (self.kind, member) {
             (PeerKind::SamePersonDevice, None) => put_str(&mut v, &self.user_id, MAX_USER_ID)?,
-            (PeerKind::WorkspaceMember, Some(m))
-                if version == V1 && !m.workspace.is_empty() && !m.invitee.is_empty() =>
-            {
+            (PeerKind::WorkspaceMember, Some(m)) if version == V1 && !m.workspace.is_empty() && !m.invitee.is_empty() => {
                 put_str(&mut v, &m.workspace, MAX_USER_ID)?;
                 put_str(&mut v, &self.user_id, MAX_USER_ID)?;
                 put_str(&mut v, &m.invitee, MAX_USER_ID)?;
@@ -426,11 +424,7 @@ impl<'a> Reader<'a> {
     }
 
     fn end(self) -> Result<(), Error> {
-        if self.0.is_empty() {
-            Ok(())
-        } else {
-            Err(failed())
-        }
+        if self.0.is_empty() { Ok(()) } else { Err(failed()) }
     }
 }
 
@@ -452,21 +446,13 @@ impl Keys {
         let hk = hkdf::Hkdf::<Sha256>::new(None, shared);
         let mut confirm = [0u8; 32];
         let mut seal = [0u8; 32];
-        hk.expand(CONFIRM_KEY, &mut confirm)
-            .expect("32 bytes is a valid HKDF-SHA256 length");
-        hk.expand(SEAL_KEY, &mut seal)
-            .expect("32 bytes is a valid HKDF-SHA256 length");
-        Keys {
-            version,
-            confirm,
-            seal,
-            transcript,
-        }
+        hk.expand(CONFIRM_KEY, &mut confirm).expect("32 bytes is a valid HKDF-SHA256 length");
+        hk.expand(SEAL_KEY, &mut seal).expect("32 bytes is a valid HKDF-SHA256 length");
+        Keys { version, confirm, seal, transcript }
     }
 
     fn mac(&self, what: &[u8], extra: &[u8]) -> [u8; MAC] {
-        let mut m =
-            hmac::Hmac::<Sha256>::new_from_slice(&self.confirm).expect("HMAC takes any key length");
+        let mut m = hmac::Hmac::<Sha256>::new_from_slice(&self.confirm).expect("HMAC takes any key length");
         m.update(what);
         m.update(&self.transcript);
         m.update(extra);
@@ -475,8 +461,7 @@ impl Keys {
 
     /// In constant time, through `hmac`'s own comparison.
     fn verify(&self, what: &[u8], extra: &[u8], tag: &[u8]) -> Result<(), Error> {
-        let mut m =
-            hmac::Hmac::<Sha256>::new_from_slice(&self.confirm).expect("HMAC takes any key length");
+        let mut m = hmac::Hmac::<Sha256>::new_from_slice(&self.confirm).expect("HMAC takes any key length");
         m.update(what);
         m.update(&self.transcript);
         m.update(extra);
@@ -492,13 +477,7 @@ impl Keys {
 /// SPAKE2 messages, and B's keys, name and OS; v2 adds B's kind.
 /// A browser's approval key, when it carries one, adds `1 ‖ fingerprint`
 /// after its kind; without one, v2's bytes are unchanged.
-fn transcript(
-    identities: &[u8],
-    msg_a: &[u8],
-    msg_b: &[u8],
-    me: &NewDevice,
-    approval: Option<&[u8; APPROVAL]>,
-) -> Result<[u8; 32], Error> {
+fn transcript(identities: &[u8], msg_a: &[u8], msg_b: &[u8], me: &NewDevice, approval: Option<&[u8; APPROVAL]>) -> Result<[u8; 32], Error> {
     let version = version_of(me.kind)?;
     let mut v = Vec::new();
     v.extend_from_slice(label_of(version));
@@ -546,10 +525,7 @@ impl spake2::rand_core::TryCryptoRng for OsRng {}
 
 fn spake_key(state: Spake2<Ed25519Group>, theirs: &[u8]) -> Result<Zeroizing<Vec<u8>>, Error> {
     check_point(theirs)?;
-    state
-        .finish(theirs)
-        .map(Zeroizing::new)
-        .map_err(|_| failed())
+    state.finish(theirs).map(Zeroizing::new).map_err(|_| failed())
 }
 
 /// The peer's SPAKE2 point, after its side byte: on the curve, spelled the
@@ -560,10 +536,7 @@ fn spake_key(state: Spake2<Ed25519Group>, theirs: &[u8]) -> Result<Zeroizing<Vec
 /// about (review n1 of #198).
 fn check_point(msg: &[u8]) -> Result<(), Error> {
     use curve25519_dalek::edwards::CompressedEdwardsY;
-    let bytes: [u8; 32] = msg
-        .get(1..)
-        .and_then(|b| b.try_into().ok())
-        .ok_or_else(failed)?;
+    let bytes: [u8; 32] = msg.get(1..).and_then(|b| b.try_into().ok()).ok_or_else(failed)?;
     let point = CompressedEdwardsY(bytes).decompress().ok_or_else(failed)?;
     if point.compress().0 != bytes || !point.is_torsion_free() || point.is_small_order() {
         return Err(failed());
@@ -603,41 +576,22 @@ pub struct Expected {
 impl PairA {
     /// A new pairing, with a new code from the OS random source. Refused
     /// for a user id that is empty or longer than `MAX_USER_ID`.
-    pub fn new(
-        kind: PeerKind,
-        user_id: impl Into<String>,
-        a_device: DeviceId,
-    ) -> Result<PairA, Error> {
+    pub fn new(kind: PeerKind, user_id: impl Into<String>, a_device: DeviceId) -> Result<PairA, Error> {
         let user_id = user_id.into();
         if user_id.is_empty() || user_id.len() > MAX_USER_ID {
             return Err(Error(format!("a user id is 1 to {MAX_USER_ID} bytes")));
         }
         if kind != PeerKind::SamePersonDevice {
-            return Err(Error(
-                "a workspace invite is opened by PairA::invite".into(),
-            ));
+            return Err(Error("a workspace invite is opened by PairA::invite".into()));
         }
-        Ok(PairA {
-            code: PairingCode::generate(),
-            kind,
-            user_id,
-            a_device,
-            invite: None,
-            expect: None,
-            browser_only: false,
-        })
+        Ok(PairA { code: PairingCode::generate(), kind, user_id, a_device, invite: None, expect: None, browser_only: false })
     }
 
     /// A pairing with the new machine's own code, which an approved add
     /// brought (D7 step 5): the same SPAKE2 pairing, of a machine only,
     /// that aborts at B's confirmation unless the keys, name and OS B's MAC
     /// covers are `expect`'s.
-    pub fn with_code(
-        user_id: impl Into<String>,
-        a_device: DeviceId,
-        code: PairingCode,
-        expect: Expected,
-    ) -> Result<PairA, Error> {
+    pub fn with_code(user_id: impl Into<String>, a_device: DeviceId, code: PairingCode, expect: Expected) -> Result<PairA, Error> {
         let mut a = PairA::new(PeerKind::SamePersonDevice, user_id, a_device)?;
         a.code = code;
         a.expect = Some(expect);
@@ -648,11 +602,7 @@ impl PairA {
     /// (`gruntas machines add <code>`, the onboarding-link spec, D13, D21):
     /// the same SPAKE2 pairing of a machine, run with B's code instead of
     /// one A drew.
-    pub fn typed(
-        user_id: impl Into<String>,
-        a_device: DeviceId,
-        code: PairingCode,
-    ) -> Result<PairA, Error> {
+    pub fn typed(user_id: impl Into<String>, a_device: DeviceId, code: PairingCode) -> Result<PairA, Error> {
         let mut a = PairA::new(PeerKind::SamePersonDevice, user_id, a_device)?;
         a.code = code;
         Ok(a)
@@ -663,11 +613,7 @@ impl PairA {
     /// code the machine's own add link carried, which only that browser
     /// read from the fragment, so the code is the consent. Only a
     /// browser's hello is answered: a machine is never added by it.
-    pub fn first_browser(
-        user_id: impl Into<String>,
-        a_device: DeviceId,
-        code: PairingCode,
-    ) -> Result<PairA, Error> {
+    pub fn first_browser(user_id: impl Into<String>, a_device: DeviceId, code: PairingCode) -> Result<PairA, Error> {
         let mut a = PairA::new(PeerKind::SamePersonDevice, user_id, a_device)?;
         a.code = code;
         a.browser_only = true;
@@ -677,19 +623,9 @@ impl PairA {
     /// A workspace invite (kind 2): the admin `inviter`'s device `a_device`
     /// lets `invitee` onto `workspace`'s people list. Refused for an id
     /// that is empty or longer than `MAX_USER_ID`.
-    pub fn invite(
-        workspace: &str,
-        inviter: &str,
-        invitee: &str,
-        a_device: DeviceId,
-    ) -> Result<PairA, Error> {
-        if [workspace, inviter, invitee]
-            .iter()
-            .any(|s| s.is_empty() || s.len() > MAX_USER_ID)
-        {
-            return Err(Error(format!(
-                "a workspace or user id is 1 to {MAX_USER_ID} bytes"
-            )));
+    pub fn invite(workspace: &str, inviter: &str, invitee: &str, a_device: DeviceId) -> Result<PairA, Error> {
+        if [workspace, inviter, invitee].iter().any(|s| s.is_empty() || s.len() > MAX_USER_ID) {
+            return Err(Error(format!("a workspace or user id is 1 to {MAX_USER_ID} bytes")));
         }
         Ok(PairA {
             code: PairingCode::generate(),
@@ -712,56 +648,27 @@ impl PairA {
         // v1 is a machine's hello; v2 names the kind it binds, a browser.
         let (b_kind, mut r) = match hello {
             [V1, HELLO, rest @ ..] if !self.browser_only => (Kind::Device, Reader(rest)),
-            [V2, HELLO, k, rest @ ..]
-                if *k == Kind::Browser as u8 && self.invite.is_none() && self.expect.is_none() =>
-            {
-                (Kind::Browser, Reader(rest))
-            }
+            [V2, HELLO, k, rest @ ..] if *k == Kind::Browser as u8 && self.invite.is_none() && self.expect.is_none() => (Kind::Browser, Reader(rest)),
             _ => return Err(failed()),
         };
         let b_device = DeviceId(r.array()?);
         // A workspace invite's hello carries the root B's identity binds.
         let member = match self.invite {
-            Some((workspace, invitee)) => Some(Member {
-                workspace,
-                invitee,
-                root: r.array()?,
-            }),
+            Some((workspace, invitee)) => Some(Member { workspace, invitee, root: r.array()? }),
             None => None,
         };
         let msg_b = r.array::<SPAKE_MSG>()?;
         r.end()?;
-        let binding = Binding {
-            kind: self.kind,
-            user_id: self.user_id,
-            a_device: self.a_device,
-            b_device,
-            b_kind,
-        };
+        let binding = Binding { kind: self.kind, user_id: self.user_id, a_device: self.a_device, b_device, b_kind };
         let (id_a, id_b, identities) = binding.identities(member.as_ref())?;
-        let (state, msg_a) = Spake2::<Ed25519Group>::start_a_with_rng(
-            &Password::new(self.code.as_bytes()),
-            &id_a,
-            &id_b,
-            OsRng,
-        );
+        let (state, msg_a) =
+            Spake2::<Ed25519Group>::start_a_with_rng(&Password::new(self.code.as_bytes()), &id_a, &id_b, OsRng);
         let shared = spake_key(state, &msg_b)?;
         let mut out = [&[version_of(b_kind)?, SPAKE_A][..], &msg_a].concat();
         if b_kind == Kind::Browser {
             out.push(READS_APPROVAL);
         }
-        Ok((
-            AwaitConfirm {
-                binding,
-                member,
-                identities,
-                msg_a,
-                msg_b: msg_b.to_vec(),
-                shared,
-                expect: self.expect,
-            },
-            out,
-        ))
+        Ok((AwaitConfirm { binding, member, identities, msg_a, msg_b: msg_b.to_vec(), shared, expect: self.expect }, out))
     }
 }
 
@@ -786,49 +693,21 @@ impl AwaitConfirm {
         let signing = SigningPublic(r.array()?);
         let name = r.string(MAX_NAME)?;
         let os = r.string(MAX_OS)?;
-        let approval = if self.binding.b_kind == Kind::Browser && r.0.len() == APPROVAL + MAC {
-            Some(r.array::<APPROVAL>()?)
-        } else {
-            None
-        };
+        let approval = if self.binding.b_kind == Kind::Browser && r.0.len() == APPROVAL + MAC { Some(r.array::<APPROVAL>()?) } else { None };
         let tag = r.array::<MAC>()?;
         r.end()?;
-        let new = NewDevice {
-            kind: self.binding.b_kind,
-            device,
-            signing,
-            name,
-            os,
-        };
-        let keys = Keys::derive(
-            version_of(new.kind)?,
-            &self.shared,
-            transcript(
-                &self.identities,
-                &self.msg_a,
-                &self.msg_b,
-                &new,
-                approval.as_ref(),
-            )?,
-        );
+        let new = NewDevice { kind: self.binding.b_kind, device, signing, name, os };
+        let keys = Keys::derive(version_of(new.kind)?, &self.shared, transcript(&self.identities, &self.msg_a, &self.msg_b, &new, approval.as_ref())?);
         keys.verify(MAC_B_CONFIRM, &[], &tag)?;
         if new.id() != self.binding.b_device {
             return Err(failed());
         }
         if let Some(e) = &self.expect
-            && (crate::add_link::key_hash(&new.device, &new.signing).as_str() != e.key_hash
-                || new.name != e.name
-                || new.os != e.os)
+            && (crate::add_link::key_hash(&new.device, &new.signing).as_str() != e.key_hash || new.name != e.name || new.os != e.os)
         {
             return Err(failed());
         }
-        Ok(Confirmed {
-            binding: self.binding,
-            member: self.member,
-            new,
-            approval,
-            keys,
-        })
+        Ok(Confirmed { binding: self.binding, member: self.member, new, approval, keys })
     }
 }
 
@@ -872,27 +751,11 @@ impl Confirmed {
         let nonce: [u8; NONCE] = random();
         let aead = XChaCha20Poly1305::new((&self.keys.seal).into());
         let sealed = aead
-            .encrypt(
-                &XNonce::from(nonce),
-                Payload {
-                    msg: &plain,
-                    aad: &self.keys.reply_ad(),
-                },
-            )
+            .encrypt(&XNonce::from(nonce), Payload { msg: &plain, aad: &self.keys.reply_ad() })
             .map_err(|_| failed())?;
         let reply = [&[self.keys.version, REPLY][..], &nonce, &sealed].concat();
         let reply_hash: [u8; 32] = Sha256::digest(&reply).into();
-        Ok((
-            AwaitAck {
-                binding: self.binding,
-                member: self.member,
-                new: self.new,
-                approval: self.approval,
-                keys: self.keys,
-                reply_hash,
-            },
-            reply,
-        ))
+        Ok((AwaitAck { binding: self.binding, member: self.member, new: self.new, approval: self.approval, keys: self.keys, reply_hash }, reply))
     }
 }
 
@@ -914,12 +777,7 @@ impl AwaitAck {
         let tag = r.array::<MAC>()?;
         r.end()?;
         self.keys.verify(MAC_B_ACK, &self.reply_hash, &tag)?;
-        Ok(Paired {
-            binding: self.binding,
-            member: self.member,
-            device: self.new,
-            approval: self.approval,
-        })
+        Ok(Paired { binding: self.binding, member: self.member, device: self.new, approval: self.approval })
     }
 }
 
@@ -950,18 +808,8 @@ impl Paired {
     /// A `Paired` as no exchange makes one today (a workspace invite of a
     /// browser carrying a key), for the witness rule's own test.
     #[cfg(test)]
-    pub(crate) fn forged(
-        binding: Binding,
-        member: Option<Member>,
-        device: NewDevice,
-        approval: Option<[u8; APPROVAL]>,
-    ) -> Paired {
-        Paired {
-            binding,
-            member,
-            device,
-            approval,
-        }
+    pub(crate) fn forged(binding: Binding, member: Option<Member>, device: NewDevice, approval: Option<[u8; APPROVAL]>) -> Paired {
+        Paired { binding, member, device, approval }
     }
 
     /// The fingerprint of the approval key a browser's pairing carried, in
@@ -999,11 +847,7 @@ impl PairB {
     /// restart on the caller's own: every start gives a registry posing as
     /// A one more guess, since B's confirmation MAC lets it test one code
     /// offline. The caller must not keep the typed string to parse again.
-    pub fn start(
-        binding: Binding,
-        code: PairingCode,
-        me: NewDevice,
-    ) -> Result<(PairB, Vec<u8>), Error> {
+    pub fn start(binding: Binding, code: PairingCode, me: NewDevice) -> Result<(PairB, Vec<u8>), Error> {
         PairB::begin(binding, None, code, me, None)
     }
 
@@ -1011,16 +855,9 @@ impl PairB {
     /// (`approval::fingerprint`, 16 bytes) in its confirmation, for the
     /// machine pairing it to pin (onboarding spec D9). Refused for any kind
     /// but a browser. The same rules: the code is consumed.
-    pub fn start_with_approval(
-        binding: Binding,
-        code: PairingCode,
-        me: NewDevice,
-        approval: [u8; APPROVAL],
-    ) -> Result<(PairB, Vec<u8>), Error> {
+    pub fn start_with_approval(binding: Binding, code: PairingCode, me: NewDevice, approval: [u8; APPROVAL]) -> Result<(PairB, Vec<u8>), Error> {
         if me.kind != Kind::Browser {
-            return Err(Error(
-                "only a browser's pairing carries an approval key".into(),
-            ));
+            return Err(Error("only a browser's pairing carries an approval key".into()));
         }
         PairB::begin(binding, None, code, me, Some(approval))
     }
@@ -1029,58 +866,22 @@ impl PairB {
     /// workspace, this person's user id and their device list's root, and
     /// `binding.user_id` the inviting admin. The same rules: the code is
     /// consumed, and never started again.
-    pub fn join_workspace(
-        binding: Binding,
-        member: Member,
-        code: PairingCode,
-        me: NewDevice,
-    ) -> Result<(PairB, Vec<u8>), Error> {
+    pub fn join_workspace(binding: Binding, member: Member, code: PairingCode, me: NewDevice) -> Result<(PairB, Vec<u8>), Error> {
         PairB::begin(binding, Some(member), code, me, None)
     }
 
-    fn begin(
-        binding: Binding,
-        member: Option<Member>,
-        code: PairingCode,
-        me: NewDevice,
-        approval: Option<[u8; APPROVAL]>,
-    ) -> Result<(PairB, Vec<u8>), Error> {
-        if binding.b_device != me.id()
-            || binding.b_kind != me.kind
-            || !printable(&me.name, MAX_NAME)
-            || !printable(&me.os, MAX_OS)
-        {
+    fn begin(binding: Binding, member: Option<Member>, code: PairingCode, me: NewDevice, approval: Option<[u8; APPROVAL]>) -> Result<(PairB, Vec<u8>), Error> {
+        if binding.b_device != me.id() || binding.b_kind != me.kind || !printable(&me.name, MAX_NAME) || !printable(&me.os, MAX_OS) {
             return Err(Error("the new device's name or OS cannot be sent: use printable text, 64 and 32 bytes at most".into()));
         }
         let (id_a, id_b, identities) = binding.identities(member.as_ref())?;
-        let (state, msg_b) = Spake2::<Ed25519Group>::start_b_with_rng(
-            &Password::new(code.as_bytes()),
-            &id_a,
-            &id_b,
-            OsRng,
-        );
+        let (state, msg_b) = Spake2::<Ed25519Group>::start_b_with_rng(&Password::new(code.as_bytes()), &id_a, &id_b, OsRng);
         let hello = match (version_of(binding.b_kind)?, &member) {
             (V1, Some(m)) => [&[V1, HELLO][..], &binding.b_device.0, &m.root, &msg_b].concat(),
             (V1, None) => [&[V1, HELLO][..], &binding.b_device.0, &msg_b].concat(),
-            (v, _) => [
-                &[v, HELLO, binding.b_kind as u8][..],
-                &binding.b_device.0,
-                &msg_b,
-            ]
-            .concat(),
+            (v, _) => [&[v, HELLO, binding.b_kind as u8][..], &binding.b_device.0, &msg_b].concat(),
         };
-        Ok((
-            PairB {
-                binding,
-                member,
-                me,
-                approval,
-                identities,
-                msg_b,
-                state,
-            },
-            hello,
-        ))
+        Ok((PairB { binding, member, me, approval, identities, msg_b, state }, hello))
     }
 
     /// Takes A's SPAKE2 message, and answers with B's confirmation.
@@ -1097,17 +898,7 @@ impl PairB {
         r.end()?;
         let approval = if reads { self.approval } else { None };
         let shared = spake_key(self.state, &msg_a)?;
-        let keys = Keys::derive(
-            version,
-            &shared,
-            transcript(
-                &self.identities,
-                &msg_a,
-                &self.msg_b,
-                &self.me,
-                approval.as_ref(),
-            )?,
-        );
+        let keys = Keys::derive(version, &shared, transcript(&self.identities, &msg_a, &self.msg_b, &self.me, approval.as_ref())?);
         let mut out = vec![version, CONFIRM];
         out.extend_from_slice(&self.me.device.0);
         out.extend_from_slice(&self.me.signing.0);
@@ -1117,15 +908,7 @@ impl PairB {
             out.extend_from_slice(fp);
         }
         out.extend_from_slice(&keys.mac(MAC_B_CONFIRM, &[]));
-        Ok((
-            AwaitReply {
-                binding: self.binding,
-                member: self.member,
-                keys,
-                approval: approval.is_some(),
-            },
-            out,
-        ))
+        Ok((AwaitReply { binding: self.binding, member: self.member, keys, approval: approval.is_some() }, out))
     }
 }
 
@@ -1156,26 +939,13 @@ impl AwaitReply {
         }
         let aead = XChaCha20Poly1305::new((&self.keys.seal).into());
         let plain = Zeroizing::new(
-            aead.decrypt(
-                &XNonce::from(nonce),
-                Payload {
-                    msg: sealed,
-                    aad: &self.keys.reply_ad(),
-                },
-            )
-            .map_err(|_| failed())?,
+            aead.decrypt(&XNonce::from(nonce), Payload { msg: sealed, aad: &self.keys.reply_ad() })
+                .map_err(|_| failed())?,
         );
         let (payload, tag) = plain.split_at(plain.len() - MAC);
-        self.keys
-            .verify(MAC_A_REPLY, &Sha256::digest(payload), tag)?;
+        self.keys.verify(MAC_A_REPLY, &Sha256::digest(payload), tag)?;
         let reply_hash: [u8; 32] = Sha256::digest(reply).into();
-        Ok(Received {
-            binding: self.binding,
-            member: self.member,
-            payload: Zeroizing::new(payload.to_vec()),
-            keys: self.keys,
-            reply_hash,
-        })
+        Ok(Received { binding: self.binding, member: self.member, payload: Zeroizing::new(payload.to_vec()), keys: self.keys, reply_hash })
     }
 }
 
@@ -1209,11 +979,7 @@ impl Received {
 
     /// The payload checked out: the ack for A, and the payload to keep.
     pub fn acknowledge(self) -> (Zeroizing<Vec<u8>>, Vec<u8>) {
-        let ack = [
-            &[self.keys.version, ACK][..],
-            &self.keys.mac(MAC_B_ACK, &self.reply_hash),
-        ]
-        .concat();
+        let ack = [&[self.keys.version, ACK][..], &self.keys.mac(MAC_B_ACK, &self.reply_hash)].concat();
         (self.payload, ack)
     }
 }
@@ -1223,20 +989,8 @@ mod tests {
     use super::*;
 
     fn fixed(kind: Kind) -> (Binding, NewDevice) {
-        let me = NewDevice {
-            kind,
-            device: DevicePublic([3; 32]),
-            signing: SigningPublic([4; 32]),
-            name: "Firefox".into(),
-            os: "Linux".into(),
-        };
-        let binding = Binding {
-            kind: PeerKind::SamePersonDevice,
-            user_id: "user-1".into(),
-            a_device: DeviceId([0xA1; 16]),
-            b_device: DeviceId([0xB2; 16]),
-            b_kind: kind,
-        };
+        let me = NewDevice { kind, device: DevicePublic([3; 32]), signing: SigningPublic([4; 32]), name: "Firefox".into(), os: "Linux".into() };
+        let binding = Binding { kind: PeerKind::SamePersonDevice, user_id: "user-1".into(), a_device: DeviceId([0xA1; 16]), b_device: DeviceId([0xB2; 16]), b_kind: kind };
         (binding, me)
     }
 
@@ -1252,51 +1006,23 @@ mod tests {
         let (msg_a, msg_b) = ([0x11u8; SPAKE_MSG], [0x22u8; SPAKE_MSG]);
         let (v1, me1) = fixed(Kind::Device);
         let id_a = v1.identity(None, &v1.a_device).unwrap();
-        assert_eq!(
-            hex(&id_a),
-            format!(
-                "{}01{:04x}{}{}",
-                hex(LABEL),
-                6,
-                hex(b"user-1"),
-                "a1".repeat(16)
-            ),
-            "v1 is unchanged: label, peer kind, user id, device id"
-        );
+        assert_eq!(hex(&id_a), format!("{}01{:04x}{}{}", hex(LABEL), 6, hex(b"user-1"), "a1".repeat(16)), "v1 is unchanged: label, peer kind, user id, device id");
         let (_, _, both1) = v1.identities(None).unwrap();
         let t1 = transcript(&both1, &msg_a, &msg_b, &me1, None).unwrap();
         let (v2, me2) = fixed(Kind::Browser);
         let id_a = v2.identity(None, &v2.a_device).unwrap();
-        assert_eq!(
-            hex(&id_a),
-            format!(
-                "{}0103{:04x}{}{}",
-                hex(LABEL_V2),
-                6,
-                hex(b"user-1"),
-                "a1".repeat(16)
-            ),
-            "v2 binds the new device's kind after the peer kind"
-        );
+        assert_eq!(hex(&id_a), format!("{}0103{:04x}{}{}", hex(LABEL_V2), 6, hex(b"user-1"), "a1".repeat(16)), "v2 binds the new device's kind after the peer kind");
         let (_, _, both2) = v2.identities(None).unwrap();
         let t2 = transcript(&both2, &msg_a, &msg_b, &me2, None).unwrap();
         let t3 = transcript(&both2, &msg_a, &msg_b, &me2, Some(&[0x33; APPROVAL])).unwrap();
-        assert!(
-            transcript(&both1, &msg_a, &msg_b, &me1, Some(&[0x33; APPROVAL])).is_err(),
-            "v1 carries no approval key"
-        );
+        assert!(transcript(&both1, &msg_a, &msg_b, &me1, Some(&[0x33; APPROVAL])).is_err(), "v1 carries no approval key");
         assert_ne!(t1, t2);
-        assert_eq!(
-            hex(&t3),
-            V2_APPROVAL_TRANSCRIPT,
-            "v2 transcript with an approval key"
-        );
+        assert_eq!(hex(&t3), V2_APPROVAL_TRANSCRIPT, "v2 transcript with an approval key");
         assert_eq!(hex(&t1), V1_TRANSCRIPT, "v1 transcript");
         assert_eq!(hex(&t2), V2_TRANSCRIPT, "v2 transcript");
     }
 
     const V1_TRANSCRIPT: &str = "19ff6d2d5e65a20dff30ac4d8cdb19e969f3a88c919b284d1e9a4375584b3048";
     const V2_TRANSCRIPT: &str = "7d884baf017ea6353931ee5bd49be6802e75caf6fd12c1b7248d4bc420570256";
-    const V2_APPROVAL_TRANSCRIPT: &str =
-        "132592b58efb2049f7f85451c17b9619fdcf8db7615da4412762a4c84287fa46";
+    const V2_APPROVAL_TRANSCRIPT: &str = "132592b58efb2049f7f85451c17b9619fdcf8db7615da4412762a4c84287fa46";
 }

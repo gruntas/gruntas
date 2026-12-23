@@ -6,7 +6,7 @@
 
 #![cfg(feature = "harness")]
 
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::{Command, Output};
@@ -18,25 +18,13 @@ fn call(method: &str, url: &str, token: &str, body: &str) -> (u16, String) {
 }
 
 fn call_as(method: &str, url: &str, token: &str, content_type: &str, body: &str) -> (u16, String) {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .http_status_as_error(false)
-        .build()
-        .into();
+    let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
     let mut req = ureq::http::Request::builder().method(method).uri(url);
     if !token.is_empty() {
         req = req.header("Authorization", format!("Bearer {token}"));
     }
-    let mut res = agent
-        .run(
-            req.header("Content-Type", content_type)
-                .body(body.to_owned())
-                .unwrap(),
-        )
-        .unwrap();
-    (
-        res.status().as_u16(),
-        res.body_mut().read_to_string().unwrap(),
-    )
+    let mut res = agent.run(req.header("Content-Type", content_type).body(body.to_owned()).unwrap()).unwrap();
+    (res.status().as_u16(), res.body_mut().read_to_string().unwrap())
 }
 
 struct World {
@@ -47,21 +35,12 @@ struct World {
 
 impl World {
     fn new(name: &str) -> World {
-        let registry = gruntas_devregistry::start(
-            TcpListener::bind("127.0.0.1:0").unwrap(),
-            gruntas_devregistry::Config::default(),
-        )
-        .unwrap();
-        let root =
-            std::env::temp_dir().join(format!("gruntas-ledger-{name}-{}", std::process::id()));
+        let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), gruntas_devregistry::Config::default()).unwrap();
+        let root = std::env::temp_dir().join(format!("gruntas-ledger-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("work")).unwrap();
         std::fs::create_dir_all(root.join("home")).unwrap();
-        World {
-            api: format!("{}/v1", registry.url()),
-            _registry: registry,
-            root: root.canonicalize().unwrap(),
-        }
+        World { api: format!("{}/v1", registry.url()), _registry: registry, root: root.canonicalize().unwrap() }
     }
 
     fn gruntas_at(&self, api: &str, args: &[&str]) -> Output {
@@ -86,51 +65,17 @@ impl World {
     /// A first artifact, then `more` restores of it: a chain of `1 + more`.
     fn chain(&self, more: usize) -> Vec<String> {
         let decl = json!({"artifact": {"filename": "a.txt", "content_type": "text/plain", "byte_size": 3}});
-        let (status, body) = call(
-            "POST",
-            &format!("{}/artifacts", self.api),
-            KEY,
-            &decl.to_string(),
-        );
+        let (status, body) = call("POST", &format!("{}/artifacts", self.api), KEY, &decl.to_string());
         assert_eq!(status, 201, "{body}");
         let d: Value = serde_json::from_str(&body).unwrap();
         let slug = d["slug"].as_str().unwrap().to_owned();
-        assert_eq!(
-            call_as(
-                "PUT",
-                d["upload"]["url"].as_str().unwrap(),
-                "",
-                "text/plain",
-                "one"
-            )
-            .0,
-            200
-        );
-        assert_eq!(
-            call(
-                "PUT",
-                &format!("{}/artifacts/{slug}/finalization", self.api),
-                KEY,
-                ""
-            )
-            .0,
-            200
-        );
+        assert_eq!(call_as("PUT", d["upload"]["url"].as_str().unwrap(), "", "text/plain", "one").0, 200);
+        assert_eq!(call("PUT", &format!("{}/artifacts/{slug}/finalization", self.api), KEY, "").0, 200);
         let mut slugs = vec![slug.clone()];
         for _ in 0..more {
-            let (status, body) = call(
-                "POST",
-                &format!("{}/artifacts/{slug}/restorations", self.api),
-                KEY,
-                "",
-            );
+            let (status, body) = call("POST", &format!("{}/artifacts/{slug}/restorations", self.api), KEY, "");
             assert_eq!(status, 201, "{body}");
-            slugs.push(
-                serde_json::from_str::<Value>(&body).unwrap()["slug"]
-                    .as_str()
-                    .unwrap()
-                    .to_owned(),
-            );
+            slugs.push(serde_json::from_str::<Value>(&body).unwrap()["slug"].as_str().unwrap().to_owned());
         }
         slugs
     }
@@ -149,11 +94,7 @@ impl World {
 }
 
 fn text(o: &Output) -> String {
-    format!(
-        "{}{}",
-        String::from_utf8_lossy(&o.stdout),
-        String::from_utf8_lossy(&o.stderr)
-    )
+    format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
 }
 
 #[test]
@@ -167,29 +108,14 @@ fn r_rev_33_history_prints_the_ledger_and_exports_what_verify_file_takes() {
     let rows: Vec<&str> = said.lines().collect();
     assert!(rows[0].contains("3 revisions"), "{said}");
     assert_eq!(rows.len(), 4, "{said}");
-    assert!(
-        rows[1].starts_with("v1  ") && rows[3].starts_with("v3  "),
-        "{said}"
-    );
-    assert!(
-        rows[3].contains("\"Restored v1\"") && rows[3].contains("live"),
-        "{said}"
-    );
+    assert!(rows[1].starts_with("v1  ") && rows[3].starts_with("v3  "), "{said}");
+    assert!(rows[3].contains("\"Restored v1\"") && rows[3].contains("live"), "{said}");
 
     let export = w.export(&slugs[2]);
     assert_eq!(export["format"], "gruntas/revision-ledger/v1");
     assert_eq!(export["revisions"].as_array().unwrap().len(), 3);
-    let (_, direct) = call(
-        "GET",
-        &format!("{}/artifacts/{}/revisions", w.api, slugs[0]),
-        KEY,
-        "",
-    );
-    assert_eq!(
-        export,
-        serde_json::from_str::<Value>(&direct).unwrap(),
-        "--json is the registry's export, untouched"
-    );
+    let (_, direct) = call("GET", &format!("{}/artifacts/{}/revisions", w.api, slugs[0]), KEY, "");
+    assert_eq!(export, serde_json::from_str::<Value>(&direct).unwrap(), "--json is the registry's export, untouched");
 }
 
 #[test]
@@ -199,46 +125,17 @@ fn r_rev_34_verify_checks_the_ledger_and_every_revisions_bytes() {
     let out = w.gruntas(&["verify", &slugs[0], "--format", "human"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out));
     let said = String::from_utf8_lossy(&out.stdout).into_owned();
-    assert!(
-        said.starts_with("Verified 3 revisions, head v3 ")
-            && said.contains(", signed by ledger key lk_"),
-        "{said}"
-    );
+    assert!(said.starts_with("Verified 3 revisions, head v3 ") && said.contains(", signed by ledger key lk_"), "{said}");
     assert!(!said.contains("Offline"), "{said}");
 
     // A deleted revision still verifies, and is counted.
-    assert_eq!(
-        call(
-            "DELETE",
-            &format!("{}/artifacts/{}", w.api, slugs[1]),
-            KEY,
-            ""
-        )
-        .0,
-        204
-    );
+    assert_eq!(call("DELETE", &format!("{}/artifacts/{}", w.api, slugs[1]), KEY, "").0, 204);
     let out = w.gruntas(&["verify", &slugs[2], "--format", "human"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out));
-    assert!(
-        String::from_utf8_lossy(&out.stdout)
-            .starts_with("Verified 3 revisions (1 deleted), head v3 "),
-        "{}",
-        text(&out)
-    );
+    assert!(String::from_utf8_lossy(&out.stdout).starts_with("Verified 3 revisions (1 deleted), head v3 "), "{}", text(&out));
 
-    let json: Value =
-        serde_json::from_slice(&w.gruntas(&["verify", &slugs[0], "--format", "json"]).stdout)
-            .unwrap();
-    assert_eq!(
-        (
-            json["ok"].as_bool(),
-            json["data"]["revisions"].as_u64(),
-            json["data"]["deleted"].as_u64(),
-            json["data"]["bytes_checked"].as_bool()
-        ),
-        (Some(true), Some(3), Some(1), Some(true)),
-        "{json}"
-    );
+    let json: Value = serde_json::from_slice(&w.gruntas(&["verify", &slugs[0], "--format", "json"]).stdout).unwrap();
+    assert_eq!((json["ok"].as_bool(), json["data"]["revisions"].as_u64(), json["data"]["deleted"].as_u64(), json["data"]["bytes_checked"].as_bool()), (Some(true), Some(3), Some(1), Some(true)), "{json}");
 }
 
 #[test]
@@ -252,87 +149,30 @@ fn r_rev_34_verify_file_needs_no_network_and_a_tampered_export_is_refused_with_i
     let out = w.gruntas_at(dead, &["verify", "--file", &file, "--format", "human"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out));
     let said = String::from_utf8_lossy(&out.stdout).into_owned();
-    assert!(
-        said.starts_with("Verified 3 revisions, head v3 ") && said.contains("Offline"),
-        "{said}"
-    );
+    assert!(said.starts_with("Verified 3 revisions, head v3 ") && said.contains("Offline"), "{said}");
 
     // A signature changed.
     let mut bad = export.clone();
-    let sig = bad["revisions"][1]["signature"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    bad["revisions"][1]["signature"] = json!(format!(
-        "{}{}",
-        if sig.starts_with('0') { "1" } else { "0" },
-        &sig[1..]
-    ));
-    let out = w.gruntas_at(
-        dead,
-        &[
-            "verify",
-            "--file",
-            &w.save("bad-signature.json", &bad),
-            "--format",
-            "human",
-        ],
-    );
+    let sig = bad["revisions"][1]["signature"].as_str().unwrap().to_owned();
+    bad["revisions"][1]["signature"] = json!(format!("{}{}", if sig.starts_with('0') { "1" } else { "0" }, &sig[1..]));
+    let out = w.gruntas_at(dead, &["verify", "--file", &w.save("bad-signature.json", &bad), "--format", "human"]);
     assert_eq!(out.status.code(), Some(4), "{}", text(&out));
     assert!(text(&out).contains("bad_signature"), "{}", text(&out));
-    let json = w.gruntas_at(
-        dead,
-        &[
-            "verify",
-            "--file",
-            &w.save("bad-signature.json", &bad),
-            "--format",
-            "json",
-        ],
-    );
-    let err: Value = serde_json::from_slice(&json.stderr)
-        .or_else(|_| serde_json::from_slice(&json.stdout))
-        .unwrap();
-    assert_eq!(
-        (
-            err["error"]["error"].as_str(),
-            err["error"]["reason"].as_str(),
-            err["error"]["revision"].as_u64()
-        ),
-        (Some("ledger_refused"), Some("bad_signature"), Some(2)),
-        "{err}"
-    );
+    let json = w.gruntas_at(dead, &["verify", "--file", &w.save("bad-signature.json", &bad), "--format", "json"]);
+    let err: Value = serde_json::from_slice(&json.stderr).or_else(|_| serde_json::from_slice(&json.stdout)).unwrap();
+    assert_eq!((err["error"]["error"].as_str(), err["error"]["reason"].as_str(), err["error"]["revision"].as_u64()), (Some("ledger_refused"), Some("bad_signature"), Some(2)), "{err}");
 
     // A revision dropped from the middle.
     let mut gap = export.clone();
     gap["revisions"].as_array_mut().unwrap().remove(1);
-    let out = w.gruntas_at(
-        dead,
-        &[
-            "verify",
-            "--file",
-            &w.save("gap.json", &gap),
-            "--format",
-            "human",
-        ],
-    );
+    let out = w.gruntas_at(dead, &["verify", "--file", &w.save("gap.json", &gap), "--format", "human"]);
     assert_eq!(out.status.code(), Some(4), "{}", text(&out));
-    assert!(
-        text(&out).contains("n_gap") || text(&out).contains("prev_mismatch"),
-        "{}",
-        text(&out)
-    );
+    assert!(text(&out).contains("n_gap") || text(&out).contains("prev_mismatch"), "{}", text(&out));
 
     // Not an export at all.
     let junk = w.root.join("junk.json");
     std::fs::write(&junk, "nope").unwrap();
-    assert_eq!(
-        w.gruntas_at(dead, &["verify", "--file", junk.to_str().unwrap()])
-            .status
-            .code(),
-        Some(4 - 3),
-        "a usage error, not a refusal"
-    );
+    assert_eq!(w.gruntas_at(dead, &["verify", "--file", junk.to_str().unwrap()]).status.code(), Some(4 - 3), "a usage error, not a refusal");
 }
 
 #[test]
@@ -344,31 +184,13 @@ fn r_rev_35_a_rolled_back_or_forked_ledger_is_refused_after_a_head_was_seen() {
 
     // The memory is in gruntas's home, never the working directory.
     let kept = std::fs::read_to_string(w.root.join("home/revision-heads.json")).unwrap();
-    assert!(
-        kept.contains(export["chain"].as_str().unwrap()) && kept.contains("\"n\": 3"),
-        "{kept}"
-    );
-    assert!(
-        std::fs::read_dir(w.root.join("work"))
-            .unwrap()
-            .next()
-            .is_none(),
-        "nothing is left in the working directory"
-    );
+    assert!(kept.contains(export["chain"].as_str().unwrap()) && kept.contains("\"n\": 3"), "{kept}");
+    assert!(std::fs::read_dir(w.root.join("work")).unwrap().next().is_none(), "nothing is left in the working directory");
 
     // The same chain, cut back to its first two revisions: a valid ledger, but older.
     let mut older = export.clone();
     older["revisions"].as_array_mut().unwrap().truncate(2);
-    let out = w.gruntas_at(
-        "http://127.0.0.1:1/v1",
-        &[
-            "verify",
-            "--file",
-            &w.save("older.json", &older),
-            "--format",
-            "human",
-        ],
-    );
+    let out = w.gruntas_at("http://127.0.0.1:1/v1", &["verify", "--file", &w.save("older.json", &older), "--format", "human"]);
     assert_eq!(out.status.code(), Some(4), "{}", text(&out));
     assert!(text(&out).contains("head_older"), "{}", text(&out));
 
@@ -385,11 +207,7 @@ fn r_rev_35_a_rolled_back_or_forked_ledger_is_refused_after_a_head_was_seen() {
     std::fs::write(w.root.join("home/revision-heads.json"), "{").unwrap();
     let out = w.gruntas(&["verify", &slugs[2], "--format", "human"]);
     assert_eq!(out.status.code(), Some(4), "{}", text(&out));
-    assert!(
-        text(&out).contains("revision-heads.json is not valid"),
-        "{}",
-        text(&out)
-    );
+    assert!(text(&out).contains("revision-heads.json is not valid"), "{}", text(&out));
 }
 
 #[test]
@@ -432,31 +250,12 @@ fn r_rev_33_gruntas_history_is_listed_and_returns_the_ledger() {
     }
     drop(stdin);
     let out = child.wait_with_output().unwrap();
-    let replies: Vec<Value> = String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .map(|l| serde_json::from_str(l).unwrap())
-        .collect();
+    let replies: Vec<Value> = String::from_utf8_lossy(&out.stdout).lines().map(|l| serde_json::from_str(l).unwrap()).collect();
     let tools = replies[0]["result"]["tools"].as_array().unwrap();
-    assert!(
-        tools.iter().any(|t| t["name"] == "gruntas_history"),
-        "listed"
-    );
+    assert!(tools.iter().any(|t| t["name"] == "gruntas_history"), "listed");
     let result = &replies[1]["result"];
     assert_eq!(result["isError"], json!(false), "{result}");
-    assert_eq!(
-        result["structuredContent"], export,
-        "the structured result is the export"
-    );
-    assert!(
-        result["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("2 revisions"),
-        "{result}"
-    );
-    assert_eq!(
-        replies[2]["result"]["isError"],
-        json!(true),
-        "a slug is required"
-    );
+    assert_eq!(result["structuredContent"], export, "the structured result is the export");
+    assert!(result["content"][0]["text"].as_str().unwrap().contains("2 revisions"), "{result}");
+    assert_eq!(replies[2]["result"]["isError"], json!(true), "a slug is required");
 }

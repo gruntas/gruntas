@@ -39,7 +39,7 @@ use gruntas_api::autoupgrade::policy::{self, MISSED_WINDOWS};
 use gruntas_api::autoupgrade::release::version_less;
 use gruntas_api::autoupgrade::seams::Seams;
 use gruntas_api::autoupgrade::state::{self, Binaries, BinaryState, HaltKind};
-use gruntas_api::autoupgrade::{Mode, Settings, home};
+use gruntas_api::autoupgrade::{home, Mode, Settings};
 use jiff::{SignedDuration, Timestamp};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -159,12 +159,7 @@ impl Quiet {
     /// Something is at work: anything upgrade-idle counts but a client that
     /// only looked. What holds the fresh restart for good.
     pub fn worked(&self) -> bool {
-        !Quiet {
-            clients: self.clients.saturating_sub(self.lookers),
-            lookers: 0,
-            ..*self
-        }
-        .quiet()
+        !Quiet { clients: self.clients.saturating_sub(self.lookers), lookers: 0, ..*self }.quiet()
     }
 }
 
@@ -252,11 +247,7 @@ impl Tracker {
     /// on-demand daemon's): the quiet starts again, and work is remembered.
     pub fn reset(&mut self, quiet: Quiet) {
         let worked = self.worked || quiet.worked();
-        *self = Tracker {
-            worked,
-            not_first: self.not_first,
-            ..Tracker::default()
-        };
+        *self = Tracker { worked, not_first: self.not_first, ..Tracker::default() };
     }
 
     /// Whether to restart now (R-AUP-8, R-AUP-9): `quiet` unbroken for
@@ -294,45 +285,25 @@ impl Tracker {
             self.quiet_since = Some(at);
             return None;
         }
-        if !self.worked
-            && !self.not_first
-            && self
-                .fresh_looked
-                .is_none_or(|l| now.saturating_duration_since(l) >= FRESH_EVERY)
-        {
+        if !self.worked && !self.not_first && self.fresh_looked.is_none_or(|l| now.saturating_duration_since(l) >= FRESH_EVERY) {
             self.fresh_looked = Some(now);
             match fresh(opts) {
-                Fresh::Take(version) => {
-                    return Some(Restart {
-                        version,
-                        why: Why::Fresh,
-                    });
-                }
+                Fresh::Take(version) => return Some(Restart { version, why: Why::Fresh }),
                 Fresh::NotNow => {}
                 Fresh::Never => self.not_first = true,
             }
         }
         let quiet_for = at.duration_since(since);
-        if quiet_for >= REPLACED_IDLE
-            && !self
-                .looked_replaced
-                .is_some_and(|l| at >= l && at.duration_since(l) < REPLACED_LOOK_EVERY)
-        {
+        if quiet_for >= REPLACED_IDLE && !self.looked_replaced.is_some_and(|l| at >= l && at.duration_since(l) < REPLACED_LOOK_EVERY) {
             self.looked_replaced = Some(at);
             if let Some(version) = replaced(opts) {
-                return Some(Restart {
-                    version,
-                    why: Why::Replaced,
-                });
+                return Some(Restart { version, why: Why::Replaced });
             }
         }
         if quiet_for < UPGRADE_IDLE {
             return None;
         }
-        if self
-            .looked
-            .is_some_and(|l| at >= l && at.duration_since(l) < LOOK_EVERY)
-        {
+        if self.looked.is_some_and(|l| at >= l && at.duration_since(l) < LOOK_EVERY) {
             return None;
         }
         self.looked = Some(at);
@@ -357,10 +328,7 @@ impl Tracker {
                 return None;
             }
         };
-        Some(Restart {
-            version: staged.version,
-            why,
-        })
+        Some(Restart { version: staged.version, why })
     }
 }
 
@@ -373,33 +341,18 @@ impl Tracker {
 /// done no work has nothing to interrupt. `Never` once the record says this
 /// is not its machine's first version on trial; `NotNow` otherwise.
 fn fresh(opts: &Options) -> Fresh {
-    let Some(dir) = opts.exe.parent() else {
-        return Fresh::Never;
-    };
+    let Some(dir) = opts.exe.parent() else { return Fresh::Never };
     if !BinaryState::path(dir).exists() {
         return Fresh::Never;
     }
-    let Ok(record) = state::read(dir) else {
-        return Fresh::NotNow;
-    };
+    let Ok(record) = state::read(dir) else { return Fresh::NotNow };
     let home = opts.home.display().to_string();
     let me = std::process::id();
-    let first = record.confirmed.is_none()
-        && record.trial.as_ref().is_some_and(|t| {
-            t.version == opts.seams.version
-                && t.home == home
-                && t.deliberate_exit.is_none()
-                && t.daemon.is_none_or(|d| d == me)
-        });
+    let first = record.confirmed.is_none() && record.trial.as_ref().is_some_and(|t| t.version == opts.seams.version && t.home == home && t.deliberate_exit.is_none() && t.daemon.is_none_or(|d| d == me));
     if !first {
         return Fresh::Never;
     }
-    if !serving_announced(
-        crate::daemon::state::read(&opts.home).as_ref(),
-        me,
-        &opts.seams.version,
-        jiff::Timestamp::now().as_millisecond(),
-    ) {
+    if !serving_announced(crate::daemon::state::read(&opts.home).as_ref(), me, &opts.seams.version, jiff::Timestamp::now().as_millisecond()) {
         return Fresh::NotNow;
     }
     match pending(opts) {
@@ -415,29 +368,14 @@ fn fresh(opts: &Options) -> Fresh {
 /// itself. A machine that never announced, or not set up to sync, is not:
 /// unlike the trial's `trial::unannounced`, the fresh restart waits for the
 /// person's other machines to see this one first.
-pub fn serving_announced(
-    state: Option<&crate::daemon::state::ServerState>,
-    pid: u32,
-    version: &str,
-    now_ms: i64,
-) -> bool {
+pub fn serving_announced(state: Option<&crate::daemon::state::ServerState>, pid: u32, version: &str, now_ms: i64) -> bool {
     use crate::daemon::state::FRESH_MS;
-    let Some(s) = state
-        .filter(|s| s.answering && s.pid == Some(pid) && s.version.as_deref() == Some(version))
-    else {
-        return false;
-    };
+    let Some(s) = state.filter(|s| s.answering && s.pid == Some(pid) && s.version.as_deref() == Some(version)) else { return false };
     if s.sync_off() {
         return true;
     }
-    let since_start = s
-        .last_announce_ms
-        .zip(s.started_ms)
-        .is_some_and(|(at, since)| at >= since);
-    s.announced
-        && since_start
-        && s.last_error.is_none()
-        && s.last_announce_ms.is_some_and(|at| now_ms - at < FRESH_MS)
+    let since_start = s.last_announce_ms.zip(s.started_ms).is_some_and(|(at, since)| at >= since);
+    s.announced && since_start && s.last_error.is_none() && s.last_announce_ms.is_some_and(|at| now_ms - at < FRESH_MS)
 }
 
 /// The newer release this daemon's binary was replaced with, if it was
@@ -472,21 +410,11 @@ pub fn replaced(opts: &Options) -> Option<String> {
 pub fn settings(home: &Path) -> Result<Settings, String> {
     let path = home.join(gruntas_api::home::CONFIG);
     let config = match std::fs::read(&path) {
-        Ok(raw) => serde_json::from_slice(&raw).map_err(|e| {
-            format!(
-                "{} is not valid JSON: {e}, so this machine does not upgrade itself",
-                path.display()
-            )
-        })?,
+        Ok(raw) => serde_json::from_slice(&raw).map_err(|e| format!("{} is not valid JSON: {e}, so this machine does not upgrade itself", path.display()))?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
         Err(e) => return Err(format!("{} could not be read: {e}", path.display())),
     };
-    Settings::read(&config).map_err(|e| {
-        format!(
-            "{}: {e}, so this machine does not upgrade itself",
-            path.display()
-        )
-    })
+    Settings::read(&config).map_err(|e| format!("{}: {e}, so this machine does not upgrade itself", path.display()))
 }
 
 /// The staged release this daemon would restart onto, with the settings it
@@ -495,26 +423,16 @@ pub fn settings(home: &Path) -> Result<Settings, String> {
 /// release blocked since was staged and verified before, and still goes.
 pub fn pending(opts: &Options) -> Result<Option<(Binaries, Settings)>, String> {
     let settings = settings(&opts.home)?;
-    let Some(dir) = opts.exe.parent() else {
-        return Ok(None);
-    };
+    let Some(dir) = opts.exe.parent() else { return Ok(None) };
     if settings.mode == Mode::Off || !BinaryState::path(dir).exists() {
         return Ok(None);
     }
     let record = state::read(dir)?;
-    if record.receipt.is_none()
-        || record
-            .halt
-            .as_ref()
-            .is_some_and(|h| h.kind != HaltKind::Blocked)
-    {
+    if record.receipt.is_none() || record.halt.as_ref().is_some_and(|h| h.kind != HaltKind::Blocked) {
         return Ok(None);
     }
     let here = newest_here(&opts.seams.version, &record).to_string();
-    Ok(record
-        .staged
-        .filter(|s| version_less(&here, &s.version))
-        .map(|s| (s, settings)))
+    Ok(record.staged.filter(|s| version_less(&here, &s.version)).map(|s| (s, settings)))
 }
 
 /// The newest version these binaries are known to be: the running one, the
@@ -524,22 +442,8 @@ pub fn pending(opts: &Options) -> Result<Option<(Binaries, Settings)>, String> {
 /// in, so a daemon still running an older version never swaps a newer one
 /// back.
 pub fn newest_here<'a>(running: &'a str, record: &'a BinaryState) -> &'a str {
-    let known = [
-        record.receipt.as_ref().map(|r| r.version.as_str()),
-        record.trial.as_ref().map(|t| t.version.as_str()),
-        record.confirmed.as_ref().map(|c| c.version.as_str()),
-    ];
-    known
-        .into_iter()
-        .flatten()
-        .filter(|v| {
-            gruntas_api::autoupgrade::release::is_release(v)
-                && !record.skipped.iter().any(|s| s == v)
-        })
-        .fold(
-            running,
-            |newest, v| if version_less(newest, v) { v } else { newest },
-        )
+    let known = [record.receipt.as_ref().map(|r| r.version.as_str()), record.trial.as_ref().map(|t| t.version.as_str()), record.confirmed.as_ref().map(|c| c.version.as_str())];
+    known.into_iter().flatten().filter(|v| gruntas_api::autoupgrade::release::is_release(v) && !record.skipped.iter().any(|s| s == v)).fold(running, |newest, v| if version_less(newest, v) { v } else { newest })
 }
 
 /// `host.lock` and the socket of a daemon that decided to restart, taken
@@ -573,9 +477,7 @@ fn unstage(opts: &Options, version: &str) {
             for k in b.files.iter().chain(b.plugins.iter()) {
                 let _ = std::fs::remove_file(dir.join(&k.path));
             }
-            eprintln!(
-                "auto-upgrade: {version} is no longer staged: the next check stages it again"
-            );
+            eprintln!("auto-upgrade: {version} is no longer staged: the next check stages it again");
         }
         Ok(None) => {}
         Err(e) => eprintln!("auto-upgrade: {version} could not be unstaged: {e}"),
@@ -605,16 +507,8 @@ pub fn comeback(mode: RunMode, exe: &Path, env: &dyn Fn(&str) -> String) -> Come
     let env_cmd = "/usr/bin/env".to_string();
     match mode {
         RunMode::Service => Comeback::Exit(RESTART_CODE),
-        RunMode::Detached => {
-            Comeback::Spawn([vec![env_cmd], super::service::detached(exe, env)].concat())
-        }
-        RunMode::Started => Comeback::Spawn(vec![
-            env_cmd,
-            "GRUNTAS_HOST_IDLE=0".into(),
-            exe.display().to_string(),
-            "host".into(),
-            "serve".into(),
-        ]),
+        RunMode::Detached => Comeback::Spawn([vec![env_cmd], super::service::detached(exe, env)].concat()),
+        RunMode::Started => Comeback::Spawn(vec![env_cmd, "GRUNTAS_HOST_IDLE=0".into(), exe.display().to_string(), "host".into(), "serve".into()]),
         RunMode::OnDemand => Comeback::Nothing,
     }
 }
@@ -636,35 +530,20 @@ pub fn restart(opts: &Options, mode: RunMode, ended: &Ending) -> Result<Option<i
         Ending::Restart(r) => {
             // An on-demand daemon only decides once `server start` has told
             // it to stay: it comes back so.
-            let mode = if mode == RunMode::OnDemand {
-                RunMode::Started
-            } else {
-                mode
-            };
+            let mode = if mode == RunMode::OnDemand { RunMode::Started } else { mode };
             // Still pending as the daemon goes: a person's `gruntas upgrade`
             // since the decision is not swapped back. A replaced binary is
             // in place already, and its trial, if any, its installer's.
-            let still = pending(opts)
-                .ok()
-                .flatten()
-                .is_some_and(|(s, _)| s.version == r.version);
+            let still = pending(opts).ok().flatten().is_some_and(|(s, _)| s.version == r.version);
             let swapped = match r.why {
                 Why::Replaced => Err(String::new()),
                 _ if still => swap(opts, r.why == Why::Fresh),
                 _ => Err("it is no longer newer than these binaries".into()),
             };
             match swapped {
-                Err(_) if r.why == Why::Replaced => eprintln!(
-                    "auto-upgrade: this binary was replaced by {}, restarting onto it as a {} daemon",
-                    r.version,
-                    mode_words(mode)
-                ),
+                Err(_) if r.why == Why::Replaced => eprintln!("auto-upgrade: this binary was replaced by {}, restarting onto it as a {} daemon", r.version, mode_words(mode)),
                 Ok(v) => {
-                    eprintln!(
-                        "auto-upgrade: swapped in {v} ({}), restarting as a {} daemon",
-                        why_words(r.why),
-                        mode_words(mode)
-                    );
+                    eprintln!("auto-upgrade: swapped in {v} ({}), restarting as a {} daemon", why_words(r.why), mode_words(mode));
                     // A service's plugins before its trial, whose clock
                     // starts at once though the manager starts it only
                     // once this process is gone; a spawned daemon's once it
@@ -675,10 +554,7 @@ pub fn restart(opts: &Options, mode: RunMode, ended: &Ending) -> Result<Option<i
                     on_trial(opts, &v, mode, false, env);
                 }
                 Err(e) => {
-                    eprintln!(
-                        "auto-upgrade: {} was not swapped in: {e}. Restarting on {}",
-                        r.version, opts.seams.version
-                    );
+                    eprintln!("auto-upgrade: {} was not swapped in: {e}. Restarting on {}", r.version, opts.seams.version);
                     unstage(opts, &r.version);
                 }
             }
@@ -689,12 +565,7 @@ pub fn restart(opts: &Options, mode: RunMode, ended: &Ending) -> Result<Option<i
                     // A service's marker inherited from whoever ran the
                     // detached daemon would make the new one take itself
                     // for a service (`trial::mode_here`).
-                    let spawned = super::spawn_detached_without(
-                        Path::new(&argv[0]),
-                        &args,
-                        &opts.home.join("host.log"),
-                        &["INVOCATION_ID"],
-                    );
+                    let spawned = super::spawn_detached_without(Path::new(&argv[0]), &args, &opts.home.join("host.log"), &["INVOCATION_ID"]);
                     if let Err(e) = spawned {
                         let_go();
                         return Err(format!("the daemon could not be started again: {e}"));
@@ -710,14 +581,9 @@ pub fn restart(opts: &Options, mode: RunMode, ended: &Ending) -> Result<Option<i
             }
         }
         Ending::Idle if mode == RunMode::OnDemand => {
-            let Some((staged, _)) = pending(opts)? else {
-                return Ok(None);
-            };
-            let v = swap(opts, false)
-                .map_err(|e| format!("{} was not swapped in: {e}", staged.version))?;
-            eprintln!(
-                "auto-upgrade: swapped in {v} as the daemon exits idle: it runs from the next start"
-            );
+            let Some((staged, _)) = pending(opts)? else { return Ok(None) };
+            let v = swap(opts, false).map_err(|e| format!("{} was not swapped in: {e}", staged.version))?;
+            eprintln!("auto-upgrade: swapped in {v} as the daemon exits idle: it runs from the next start");
             refresh_plugins(opts, env);
             // Its watcher starts it, so its first start is now, and watched,
             // even when its binaries cannot run at all.
@@ -733,17 +599,8 @@ pub fn restart(opts: &Options, mode: RunMode, ended: &Ending) -> Result<Option<i
 /// binary's file (`place::swap`), on trial or not when `keep_on_trial` (the
 /// fresh restart's, `Why::Fresh`). Answers the version swapped in.
 fn swap(opts: &Options, keep_on_trial: bool) -> Result<String, String> {
-    let dir = opts
-        .exe
-        .parent()
-        .ok_or_else(|| format!("{} is in no directory", opts.exe.display()))?;
-    let how = place::Swap {
-        live: Some(opts.seams.version.clone()),
-        by: None,
-        now: opts.seams.clock.now(),
-        running: super::own_file(),
-        keep_on_trial,
-    };
+    let dir = opts.exe.parent().ok_or_else(|| format!("{} is in no directory", opts.exe.display()))?;
+    let how = place::Swap { live: Some(opts.seams.version.clone()), by: None, now: opts.seams.clock.now(), running: super::own_file(), keep_on_trial };
     let step = crate::plugins::swap_step(&opts.home);
     place::swap(dir, &how, Some(&step)).map(|s| s.version)
 }
@@ -753,23 +610,10 @@ fn swap(opts: &Options, keep_on_trial: bool) -> Result<String, String> {
 /// run at all is watched too and rolled back (R-AUP-12, R-AUP-13). The
 /// watcher starts the daemon itself when `start` (after an on-demand
 /// daemon's idle exit, when nobody else would soon).
-fn on_trial(
-    opts: &Options,
-    version: &str,
-    mode: RunMode,
-    start: bool,
-    env: &dyn Fn(&str) -> String,
-) {
-    let s = trial::Start {
-        version: version.into(),
-        mode,
-        daemon: None,
-        start,
-    };
+fn on_trial(opts: &Options, version: &str, mode: RunMode, start: bool, env: &dyn Fn(&str) -> String) {
+    let s = trial::Start { version: version.into(), mode, daemon: None, start };
     match trial::begin(opts, &s, env) {
-        Ok(trial::Begun::Watching(at)) => {
-            eprintln!("auto-upgrade: {version} is on trial from {at}")
-        }
+        Ok(trial::Begun::Watching(at)) => eprintln!("auto-upgrade: {version} is on trial from {at}"),
         Ok(_) => {}
         Err(e) => eprintln!("auto-upgrade: {e}"),
     }
@@ -779,14 +623,7 @@ fn on_trial(
 /// the plugin step's own budget (R-AUP-16), said in the log.
 fn refresh_plugins(opts: &Options, env: &dyn Fn(&str) -> String) {
     let note = |_: &str| {};
-    for line in crate::plugins::refresh(
-        &crate::plugins::Here {
-            env,
-            note: &note,
-            on: None,
-        },
-        &opts.home,
-    ) {
+    for line in crate::plugins::refresh(&crate::plugins::Here { env, note: &note, on: None }, &opts.home) {
         eprintln!("auto-upgrade: {line}");
     }
 }
@@ -816,17 +653,9 @@ fn mode_words(mode: RunMode) -> &'static str {
 /// (R-AUP-12, R-AUP-13). Whatever the trial cannot do is said in the log;
 /// the daemon starts all the same.
 pub fn begin_trial(opts: &Options, mode: RunMode) {
-    let start = trial::Start {
-        version: opts.seams.version.clone(),
-        mode,
-        daemon: Some(std::process::id()),
-        start: false,
-    };
+    let start = trial::Start { version: opts.seams.version.clone(), mode, daemon: Some(std::process::id()), start: false };
     match trial::begin(opts, &start, &gruntas_api::home::process_env) {
-        Ok(trial::Begun::Watching(at)) => eprintln!(
-            "auto-upgrade: {} is on trial from {at}: it is confirmed after 5 minutes, or rolled back",
-            start.version
-        ),
+        Ok(trial::Begun::Watching(at)) => eprintln!("auto-upgrade: {} is on trial from {at}: it is confirmed after 5 minutes, or rolled back", start.version),
         Ok(_) => {}
         Err(e) => eprintln!("auto-upgrade: {e}"),
     }
@@ -840,22 +669,12 @@ pub fn begin_trial(opts: &Options, mode: RunMode) {
 pub fn mark_deliberate_exit(opts: &Options, ended: &Ending) {
     let _ = ended;
     let Some(dir) = opts.exe.parent() else { return };
-    if opts.supported.is_err() || !gruntas_api::autoupgrade::state::BinaryState::path(dir).exists()
-    {
+    if opts.supported.is_err() || !gruntas_api::autoupgrade::state::BinaryState::path(dir).exists() {
         return;
     }
-    let (home, me, now) = (
-        opts.home.display().to_string(),
-        std::process::id(),
-        opts.seams.clock.now(),
-    );
+    let (home, me, now) = (opts.home.display().to_string(), std::process::id(), opts.seams.clock.now());
     let marked = gruntas_api::autoupgrade::state::modify(dir, |s| match s.trial.as_mut() {
-        Some(t)
-            if t.version == opts.seams.version
-                && t.home == home
-                && t.daemon.is_none_or(|d| d == me)
-                && t.deliberate_exit.is_none() =>
-        {
+        Some(t) if t.version == opts.seams.version && t.home == home && t.daemon.is_none_or(|d| d == me) && t.deliberate_exit.is_none() => {
             t.deliberate_exit = Some(now.to_string());
             ((), true)
         }
@@ -894,58 +713,22 @@ mod tests {
     }
 
     fn setup(name: &str, at: &str, staged: Option<(&str, bool)>, config: &str) -> Setup {
-        let root = std::env::temp_dir().join(format!(
-            "gruntas-upgrade-decide-{name}-{}",
-            std::process::id()
-        ));
+        let root = std::env::temp_dir().join(format!("gruntas-upgrade-decide-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let (bin, home) = (root.join("bin"), root.join("home"));
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::create_dir_all(&home).unwrap();
         std::fs::write(home.join(gruntas_api::home::CONFIG), config).unwrap();
         state::modify(&bin, |s| {
-            s.receipt = Some(Receipt {
-                by: Installer::Installer,
-                version: "2099.1.2".into(),
-                at: at.into(),
-                ..Receipt::default()
-            });
-            s.staged = staged.map(|(v, security)| Binaries {
-                version: v.into(),
-                files: vec![Kept {
-                    name: "gruntas".into(),
-                    path: ".gruntas.staged-x".into(),
-                    sha256: "ab".repeat(32),
-                    ..Kept::default()
-                }],
-                security,
-                ..Binaries::default()
-            });
+            s.receipt = Some(Receipt { by: Installer::Installer, version: "2099.1.2".into(), at: at.into(), ..Receipt::default() });
+            s.staged = staged.map(|(v, security)| Binaries { version: v.into(), files: vec![Kept { name: "gruntas".into(), path: ".gruntas.staged-x".into(), sha256: "ab".repeat(32), ..Kept::default() }], security, ..Binaries::default() });
             ((), true)
         })
         .unwrap();
         let clock = Arc::new(ManualClock::new(at.parse().unwrap(), TimeZone::UTC));
-        let seams = Seams {
-            source: Arc::new(gruntas_api::autoupgrade::seams::DirSource(
-                root.join("none"),
-            )),
-            verifier: Arc::new(Verdict::Accept),
-            clock: clock.clone(),
-            version: "2099.1.2".into(),
-        };
-        let opts = Options {
-            exe: bin.join("gruntas"),
-            home,
-            seams,
-            supported: Ok(()),
-        };
-        Setup {
-            root,
-            opts,
-            clock,
-            t0: Instant::now(),
-            swept: std::cell::Cell::new(0),
-        }
+        let seams = Seams { source: Arc::new(gruntas_api::autoupgrade::seams::DirSource(root.join("none"))), verifier: Arc::new(Verdict::Accept), clock: clock.clone(), version: "2099.1.2".into() };
+        let opts = Options { exe: bin.join("gruntas"), home, seams, supported: Ok(()) };
+        Setup { root, opts, clock, t0: Instant::now(), swept: std::cell::Cell::new(0) }
     }
 
     impl Setup {
@@ -965,10 +748,7 @@ mod tests {
         }
 
         fn pending_since(&self, at: &str) {
-            home::update(&home::path(&self.opts.home), |h| {
-                h.pending_since = Some(at.into())
-            })
-            .unwrap();
+            home::update(&home::path(&self.opts.home), |h| h.pending_since = Some(at.into())).unwrap();
         }
 
         fn record(&self, edit: impl FnOnce(&mut BinaryState)) {
@@ -983,15 +763,7 @@ mod tests {
         /// first-start trial of the running version open.
         fn first_trial(&self) {
             let home = self.opts.home.display().to_string();
-            self.record(|r| {
-                r.trial = Some(state::Trial {
-                    version: "2099.1.2".into(),
-                    home,
-                    started_at: gruntas_api::autoupgrade::seams::Clock::now(&*self.clock)
-                        .to_string(),
-                    ..state::Trial::default()
-                })
-            });
+            self.record(|r| r.trial = Some(state::Trial { version: "2099.1.2".into(), home, started_at: gruntas_api::autoupgrade::seams::Clock::now(&*self.clock).to_string(), ..state::Trial::default() }));
         }
 
         /// `server.json` as this process, the daemon, writes it once it
@@ -1001,11 +773,7 @@ mod tests {
             let mut st = crate::daemon::state::ServerState::default();
             st.started(std::process::id(), "2099.1.2", true, now - 1_000);
             st.announced_at(now);
-            std::fs::write(
-                crate::daemon::state::path(&self.opts.home),
-                serde_json::to_vec(&st).unwrap(),
-            )
-            .unwrap();
+            std::fs::write(crate::daemon::state::path(&self.opts.home), serde_json::to_vec(&st).unwrap()).unwrap();
         }
     }
 
@@ -1026,31 +794,14 @@ mod tests {
     #[test]
     fn r_aup_8_a_fresh_announced_daemon_takes_a_staged_release_at_once() {
         let s = fresh_setup("fresh", "2099-02-01T14:00:00Z", true);
-        let (r, at) = s
-            .sweep(&mut Tracker::default(), Quiet::default(), 2)
-            .expect("taken at once");
-        assert_eq!(
-            (r, at),
-            (
-                Restart {
-                    version: "2099.1.3".into(),
-                    why: Why::Fresh
-                },
-                0
-            )
-        );
+        let (r, at) = s.sweep(&mut Tracker::default(), Quiet::default(), 2).expect("taken at once");
+        assert_eq!((r, at), (Restart { version: "2099.1.3".into(), why: Why::Fresh }, 0));
 
         let s = fresh_setup("fresh-waits", "2099-02-01T14:00:00Z", false);
         let mut t = Tracker::default();
-        assert_eq!(
-            s.sweep(&mut t, Quiet::default(), 30),
-            None,
-            "not before it has announced"
-        );
+        assert_eq!(s.sweep(&mut t, Quiet::default(), 30), None, "not before it has announced");
         s.announced();
-        let (r, at) = s
-            .sweep(&mut t, Quiet::default(), 10)
-            .expect("taken once announced");
+        let (r, at) = s.sweep(&mut t, Quiet::default(), 10).expect("taken once announced");
         assert!(r.why == Why::Fresh && at <= 5, "{r:?} {at} s after");
 
         // A client that only asked how it is (`server status`) holds it
@@ -1058,55 +809,17 @@ mod tests {
         // One that asked for more is work.
         let s = fresh_setup("fresh-looked", "2099-02-01T14:00:00Z", true);
         let mut t = Tracker::default();
-        assert_eq!(
-            s.sweep(
-                &mut t,
-                Quiet {
-                    clients: 1,
-                    lookers: 1,
-                    ..Quiet::default()
-                },
-                10
-            ),
-            None,
-            "a client connected"
-        );
-        assert_eq!(
-            s.sweep(&mut t, Quiet::default(), 10).map(|(r, _)| r.why),
-            Some(Why::Fresh),
-            "it only looked"
-        );
+        assert_eq!(s.sweep(&mut t, Quiet { clients: 1, lookers: 1, ..Quiet::default() }, 10), None, "a client connected");
+        assert_eq!(s.sweep(&mut t, Quiet::default(), 10).map(|(r, _)| r.why), Some(Why::Fresh), "it only looked");
         let s = fresh_setup("fresh-used", "2099-02-01T14:00:00Z", true);
         let mut t = Tracker::default();
-        assert_eq!(
-            s.sweep(
-                &mut t,
-                Quiet {
-                    clients: 1,
-                    ..Quiet::default()
-                },
-                1
-            ),
-            None
-        );
-        assert_eq!(
-            s.sweep(&mut t, Quiet::default(), 30 * 60),
-            None,
-            "a client that used it is work"
-        );
+        assert_eq!(s.sweep(&mut t, Quiet { clients: 1, ..Quiet::default() }, 1), None);
+        assert_eq!(s.sweep(&mut t, Quiet::default(), 30 * 60), None, "a client that used it is work");
 
         // No chaining: the release it came back on has a confirmed version
         // behind it, and waits for the window like any other.
-        s.record(|r| {
-            r.confirmed = Some(Binaries {
-                version: "2099.1.1".into(),
-                ..Binaries::default()
-            })
-        });
-        assert_eq!(
-            s.sweep(&mut Tracker::default(), Quiet::default(), 30 * 60),
-            None
-        );
+        s.record(|r| r.confirmed = Some(Binaries { version: "2099.1.1".into(), ..Binaries::default() }));
+        assert_eq!(s.sweep(&mut Tracker::default(), Quiet::default(), 30 * 60), None);
     }
 
     /// R-AUP-8, R-AUP-9: each of these alone holds the fresh restart, and
@@ -1118,96 +831,41 @@ mod tests {
     fn r_aup_8_each_condition_alone_holds_the_fresh_restart() {
         type Prep = fn(&Setup, &mut Tracker);
         let cases: [(&str, Prep, bool); 6] = [
-            (
-                "worked",
-                |s, t| {
-                    s.announced();
-                    assert_eq!(
-                        t.decide(
-                            &s.opts,
-                            Quiet {
-                                turns: 1,
-                                ..Quiet::default()
-                            },
-                            s.t0
-                        ),
-                        None
-                    );
-                    // An on-demand daemon's reset keeps what it did.
-                    t.reset(Quiet::default());
-                },
-                true,
-            ),
+            ("worked", |s, t| {
+                s.announced();
+                assert_eq!(t.decide(&s.opts, Quiet { turns: 1, ..Quiet::default() }, s.t0), None);
+                // An on-demand daemon's reset keeps what it did.
+                t.reset(Quiet::default());
+            }, true),
             ("unannounced", |_, _| {}, true),
-            (
-                "confirmed",
-                |s, _| {
-                    s.announced();
-                    s.record(|r| {
-                        r.confirmed = Some(Binaries {
-                            version: "2099.1.1".into(),
-                            ..Binaries::default()
-                        })
-                    });
-                },
-                true,
-            ),
-            (
-                "trial-over",
-                |s, _| {
-                    s.announced();
-                    s.record(|r| r.trial = None);
-                },
-                true,
-            ),
-            (
-                "off",
-                |s, _| {
-                    s.announced();
-                    std::fs::write(
-                        s.opts.home.join(gruntas_api::home::CONFIG),
-                        r#"{"autoUpgrade": "off"}"#,
-                    )
-                    .unwrap();
-                },
-                false,
-            ),
-            (
-                "paused",
-                |s, _| {
-                    s.announced();
-                    s.record(|r| {
-                        r.halt = Some(state::Halt {
-                            kind: HaltKind::Paused,
-                            reason: "two failed trials".into(),
-                            ..state::Halt::default()
-                        })
-                    });
-                },
-                false,
-            ),
+            ("confirmed", |s, _| {
+                s.announced();
+                s.record(|r| r.confirmed = Some(Binaries { version: "2099.1.1".into(), ..Binaries::default() }));
+            }, true),
+            ("trial-over", |s, _| {
+                s.announced();
+                s.record(|r| r.trial = None);
+            }, true),
+            ("off", |s, _| {
+                s.announced();
+                std::fs::write(s.opts.home.join(gruntas_api::home::CONFIG), r#"{"autoUpgrade": "off"}"#).unwrap();
+            }, false),
+            ("paused", |s, _| {
+                s.announced();
+                s.record(|r| r.halt = Some(state::Halt { kind: HaltKind::Paused, reason: "two failed trials".into(), ..state::Halt::default() }));
+            }, false),
         ];
         for (name, prep, ordinary) in cases {
             let s = fresh_setup(&format!("hold-{name}-day"), "2099-02-01T14:00:00Z", false);
             let mut t = Tracker::default();
             prep(&s, &mut t);
-            assert_eq!(
-                s.sweep(&mut t, Quiet::default(), 30 * 60),
-                None,
-                "{name}: taken at 14:00"
-            );
+            assert_eq!(s.sweep(&mut t, Quiet::default(), 30 * 60), None, "{name}: taken at 14:00");
 
             let s = fresh_setup(&format!("hold-{name}-night"), "2099-02-01T03:00:00Z", false);
             let mut t = Tracker::default();
             prep(&s, &mut t);
-            assert_eq!(
-                s.sweep(&mut t, Quiet::default(), 9 * 60),
-                None,
-                "{name}: taken before ten quiet minutes"
-            );
-            let taken = s
-                .sweep(&mut t, Quiet::default(), 2 * 60)
-                .map(|(r, _)| r.why);
+            assert_eq!(s.sweep(&mut t, Quiet::default(), 9 * 60), None, "{name}: taken before ten quiet minutes");
+            let taken = s.sweep(&mut t, Quiet::default(), 2 * 60).map(|(r, _)| r.why);
             assert_eq!(taken, ordinary.then_some(Why::Window), "{name}");
         }
     }
@@ -1218,45 +876,27 @@ mod tests {
     /// lapsed or refused is not.
     #[test]
     fn r_onb2_8_serving_announced_is_this_daemons_own_fresh_announcement() {
-        use crate::daemon::state::{FRESH_MS, NOT_SET_UP, SYNC_OFF, ServerState};
+        use crate::daemon::state::{ServerState, FRESH_MS, NOT_SET_UP, SYNC_OFF};
         let (v, now) = ("2099.1.2", 1_000_000);
         let mut s = ServerState::default();
         s.started(7, v, true, now - 10_000);
         assert!(!serving_announced(Some(&s), 7, v, now), "never announced");
         assert!(!serving_announced(None, 7, v, now));
         s.refused(NOT_SET_UP, "not set up", now - 5_000);
-        assert!(
-            !serving_announced(Some(&s), 7, v, now),
-            "not set up to sync"
-        );
+        assert!(!serving_announced(Some(&s), 7, v, now), "not set up to sync");
         s.refused(SYNC_OFF, "automatic sync is off here", now - 5_000);
-        assert!(
-            serving_announced(Some(&s), 7, v, now),
-            "sync off by the person's choice"
-        );
-        assert!(
-            !serving_announced(Some(&s), 8, v, now),
-            "another daemon's record"
-        );
+        assert!(serving_announced(Some(&s), 7, v, now), "sync off by the person's choice");
+        assert!(!serving_announced(Some(&s), 8, v, now), "another daemon's record");
         s.announced_at(now - 1_000);
         assert!(serving_announced(Some(&s), 7, v, now));
-        assert!(
-            !serving_announced(Some(&s), 7, "2099.1.3", now),
-            "another version's"
-        );
-        assert!(
-            !serving_announced(Some(&s), 7, v, now - 1_000 + FRESH_MS),
-            "lapsed"
-        );
+        assert!(!serving_announced(Some(&s), 7, "2099.1.3", now), "another version's");
+        assert!(!serving_announced(Some(&s), 7, v, now - 1_000 + FRESH_MS), "lapsed");
         s.refused("invalid_presence", "refused", now - 500);
         assert!(!serving_announced(Some(&s), 7, v, now), "refused since");
         let mut before = ServerState::default();
         before.announced_at(now - 20_000);
         before.started(7, v, true, now - 10_000);
-        assert!(
-            !serving_announced(Some(&before), 7, v, now),
-            "announced before it started"
-        );
+        assert!(!serving_announced(Some(&before), 7, v, now), "announced before it started");
         let mut ended = s.clone();
         ended.announced_at(now - 100);
         ended.ended();
@@ -1268,12 +908,7 @@ mod tests {
     /// still running the old version does not swap it back.
     #[test]
     fn r_aup_5_a_staging_older_than_an_upgrade_by_hand_is_not_pending() {
-        let s = setup(
-            "by-hand",
-            "2099-02-01T03:00:00Z",
-            Some(("2099.1.3", false)),
-            "{}",
-        );
+        let s = setup("by-hand", "2099-02-01T03:00:00Z", Some(("2099.1.3", false)), "{}");
         assert!(pending(&s.opts).unwrap().is_some());
         let dir = s.opts.exe.parent().unwrap();
         state::modify(dir, |r| {
@@ -1281,38 +916,21 @@ mod tests {
             ((), true)
         })
         .unwrap();
-        assert_eq!(
-            newest_here("2099.1.2", &state::read(dir).unwrap()),
-            "2099.1.4"
-        );
+        assert_eq!(newest_here("2099.1.2", &state::read(dir).unwrap()), "2099.1.4");
         assert!(pending(&s.opts).unwrap().is_none());
         let mut t = Tracker::default();
         // It restarts onto the binary in place (A19), never the older staging.
-        let (r, _) = s
-            .sweep(&mut t, Quiet::default(), 11 * 60)
-            .expect("onto the upgrade by hand");
-        assert_eq!(
-            r,
-            Restart {
-                version: "2099.1.4".into(),
-                why: Why::Replaced
-            }
-        );
+        let (r, _) = s.sweep(&mut t, Quiet::default(), 11 * 60).expect("onto the upgrade by hand");
+        assert_eq!(r, Restart { version: "2099.1.4".into(), why: Why::Replaced });
 
         // Another home's daemon swapped 2099.1.5 in: on trial, then
         // confirmed. A rollback's skipped version counts for nothing.
         let mut r = state::read(dir).unwrap();
         r.receipt.as_mut().unwrap().version = "2099.1.2".into();
-        r.trial = Some(state::Trial {
-            version: "2099.1.5".into(),
-            ..state::Trial::default()
-        });
+        r.trial = Some(state::Trial { version: "2099.1.5".into(), ..state::Trial::default() });
         assert_eq!(newest_here("2099.1.2", &r), "2099.1.5");
         r.trial = None;
-        r.confirmed = Some(Binaries {
-            version: "2099.1.5".into(),
-            ..Binaries::default()
-        });
+        r.confirmed = Some(Binaries { version: "2099.1.5".into(), ..Binaries::default() });
         assert_eq!(newest_here("2099.1.2", &r), "2099.1.5");
         r.skipped = vec!["2099.1.5".into()];
         assert_eq!(newest_here("2099.1.2", &r), "2099.1.2", "rolled back from");
@@ -1324,12 +942,7 @@ mod tests {
     /// go.
     #[test]
     fn r_aup_11_a_staging_that_does_not_swap_in_is_taken_out() {
-        let s = setup(
-            "unstage",
-            "2099-02-01T03:00:00Z",
-            Some(("2099.1.3", false)),
-            "{}",
-        );
+        let s = setup("unstage", "2099-02-01T03:00:00Z", Some(("2099.1.3", false)), "{}");
         let dir = s.opts.exe.parent().unwrap().to_path_buf();
         std::fs::write(dir.join(".gruntas.staged-x"), "x").unwrap();
         assert!(swap(&s.opts, false).is_err(), "its SHA-256 does not match");
@@ -1346,11 +959,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let r = run.clone();
         std::thread::spawn(move || tx.send(super::super::Lock::take(&r).is_ok()).unwrap());
-        assert_eq!(
-            rx.recv_timeout(std::time::Duration::from_secs(5)),
-            Ok(true),
-            "the lock was let go"
-        );
+        assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(5)), Ok(true), "the lock was let go");
     }
 
     /// R-AUP-8: ten unbroken quiet minutes inside the window restart onto
@@ -1358,38 +967,14 @@ mod tests {
     /// the ten minutes again.
     #[test]
     fn r_aup_8_upgrade_idle_needs_ten_unbroken_quiet_minutes() {
-        let s = setup(
-            "ten",
-            "2099-02-01T03:00:00Z",
-            Some(("2099.1.3", false)),
-            "{}",
-        );
+        let s = setup("ten", "2099-02-01T03:00:00Z", Some(("2099.1.3", false)), "{}");
         let mut t = Tracker::default();
-        assert_eq!(
-            s.sweep(&mut t, Quiet::default(), 9 * 60),
-            None,
-            "nine quiet minutes are not enough"
-        );
-        let busy = Quiet {
-            turns: 1,
-            ..Quiet::default()
-        };
+        assert_eq!(s.sweep(&mut t, Quiet::default(), 9 * 60), None, "nine quiet minutes are not enough");
+        let busy = Quiet { turns: 1, ..Quiet::default() };
         assert_eq!(s.sweep(&mut t, busy, 1), None);
-        assert_eq!(
-            s.sweep(&mut t, Quiet::default(), 9 * 60 + 59),
-            None,
-            "a turn starts the ten minutes again"
-        );
-        let (r, _) = s
-            .sweep(&mut t, Quiet::default(), 2)
-            .expect("ten unbroken minutes restart it");
-        assert_eq!(
-            r,
-            Restart {
-                version: "2099.1.3".into(),
-                why: Why::Window
-            }
-        );
+        assert_eq!(s.sweep(&mut t, Quiet::default(), 9 * 60 + 59), None, "a turn starts the ten minutes again");
+        let (r, _) = s.sweep(&mut t, Quiet::default(), 2).expect("ten unbroken minutes restart it");
+        assert_eq!(r, Restart { version: "2099.1.3".into(), why: Why::Window });
     }
 
     /// R-AUP-8: each thing upgrade-idle counts holds the restart, however
@@ -1398,49 +983,17 @@ mod tests {
     /// prompt, a list change, a handover.
     #[test]
     fn r_aup_8_each_thing_upgrade_idle_counts_holds_the_restart() {
-        let s = setup(
-            "each",
-            "2099-02-01T03:00:00Z",
-            Some(("2099.1.3", false)),
-            "{}",
-        );
+        let s = setup("each", "2099-02-01T03:00:00Z", Some(("2099.1.3", false)), "{}");
         let each = [
-            Quiet {
-                turns: 1,
-                ..Quiet::default()
-            },
-            Quiet {
-                clients: 1,
-                ..Quiet::default()
-            },
-            Quiet {
-                busy_backends: 1,
-                ..Quiet::default()
-            },
-            Quiet {
-                spawned: 1,
-                ..Quiet::default()
-            },
-            Quiet {
-                commands: 1,
-                ..Quiet::default()
-            },
-            Quiet {
-                moving: 1,
-                ..Quiet::default()
-            },
-            Quiet {
-                held_prompts: 1,
-                ..Quiet::default()
-            },
-            Quiet {
-                list_changes: 1,
-                ..Quiet::default()
-            },
-            Quiet {
-                handover: true,
-                ..Quiet::default()
-            },
+            Quiet { turns: 1, ..Quiet::default() },
+            Quiet { clients: 1, ..Quiet::default() },
+            Quiet { busy_backends: 1, ..Quiet::default() },
+            Quiet { spawned: 1, ..Quiet::default() },
+            Quiet { commands: 1, ..Quiet::default() },
+            Quiet { moving: 1, ..Quiet::default() },
+            Quiet { held_prompts: 1, ..Quiet::default() },
+            Quiet { list_changes: 1, ..Quiet::default() },
+            Quiet { handover: true, ..Quiet::default() },
         ];
         for q in each {
             assert!(!q.quiet());
@@ -1455,83 +1008,32 @@ mod tests {
     /// midnight counts.
     #[test]
     fn r_aup_9_a_daemon_restarts_upgrade_idle_inside_the_window_only() {
-        let s = setup(
-            "window",
-            "2099-02-01T12:00:00Z",
-            Some(("2099.1.3", false)),
-            "{}",
-        );
+        let s = setup("window", "2099-02-01T12:00:00Z", Some(("2099.1.3", false)), "{}");
         s.pending_since("2099-02-01T11:00:00Z");
         let mut t = Tracker::default();
-        assert_eq!(
-            s.sweep(&mut t, Quiet::default(), 60 * 60),
-            None,
-            "noon is outside 03:00-06:00"
-        );
-        std::fs::write(
-            s.opts.home.join(gruntas_api::home::CONFIG),
-            r#"{"autoUpgradeWindow": "23:00-14:00"}"#,
-        )
-        .unwrap();
-        let (r, _) = s
-            .sweep(&mut t, Quiet::default(), 2 * 60)
-            .expect("the window is read again");
+        assert_eq!(s.sweep(&mut t, Quiet::default(), 60 * 60), None, "noon is outside 03:00-06:00");
+        std::fs::write(s.opts.home.join(gruntas_api::home::CONFIG), r#"{"autoUpgradeWindow": "23:00-14:00"}"#).unwrap();
+        let (r, _) = s.sweep(&mut t, Quiet::default(), 2 * 60).expect("the window is read again");
         assert_eq!(r.why, Why::Window);
 
-        let off = setup(
-            "window-off",
-            "2099-02-01T03:00:00Z",
-            Some(("2099.1.3", false)),
-            r#"{"autoUpgrade": "off"}"#,
-        );
-        assert_eq!(
-            off.sweep(&mut Tracker::default(), Quiet::default(), 20 * 60),
-            None,
-            "off swaps nothing"
-        );
-        let older = setup(
-            "window-older",
-            "2099-02-01T03:00:00Z",
-            Some(("2099.1.2", false)),
-            "{}",
-        );
-        assert_eq!(
-            older.sweep(&mut Tracker::default(), Quiet::default(), 20 * 60),
-            None,
-            "nothing newer than the running version is staged"
-        );
+        let off = setup("window-off", "2099-02-01T03:00:00Z", Some(("2099.1.3", false)), r#"{"autoUpgrade": "off"}"#);
+        assert_eq!(off.sweep(&mut Tracker::default(), Quiet::default(), 20 * 60), None, "off swaps nothing");
+        let older = setup("window-older", "2099-02-01T03:00:00Z", Some(("2099.1.2", false)), "{}");
+        assert_eq!(older.sweep(&mut Tracker::default(), Quiet::default(), 20 * 60), None, "nothing newer than the running version is staged");
         let none = setup("window-none", "2099-02-01T03:00:00Z", None, "{}");
-        assert_eq!(
-            none.sweep(&mut Tracker::default(), Quiet::default(), 20 * 60),
-            None
-        );
-        let mut unsupported = setup(
-            "window-unsupported",
-            "2099-02-01T03:00:00Z",
-            Some(("2099.1.3", false)),
-            "{}",
-        );
+        assert_eq!(none.sweep(&mut Tracker::default(), Quiet::default(), 20 * 60), None);
+        let mut unsupported = setup("window-unsupported", "2099-02-01T03:00:00Z", Some(("2099.1.3", false)), "{}");
         unsupported.opts.supported = Err("this is a CI run".into());
-        assert_eq!(
-            unsupported.sweep(&mut Tracker::default(), Quiet::default(), 20 * 60),
-            None
-        );
+        assert_eq!(unsupported.sweep(&mut Tracker::default(), Quiet::default(), 20 * 60), None);
     }
 
     /// R-AUP-9, D3: a staged security fix restarts at the first upgrade-idle
     /// moment, any time of day, still after ten quiet minutes.
     #[test]
     fn r_aup_9_a_security_fix_restarts_at_the_first_idle_moment() {
-        let s = setup(
-            "security",
-            "2099-02-01T12:00:00Z",
-            Some(("2099.1.3", true)),
-            "{}",
-        );
+        let s = setup("security", "2099-02-01T12:00:00Z", Some(("2099.1.3", true)), "{}");
         s.pending_since("2099-02-01T11:59:00Z");
-        let (r, at) = s
-            .sweep(&mut Tracker::default(), Quiet::default(), 20 * 60)
-            .expect("a security fix goes at noon");
+        let (r, at) = s.sweep(&mut Tracker::default(), Quiet::default(), 20 * 60).expect("a security fix goes at noon");
         assert_eq!((r.why, at), (Why::Security, 10 * 60));
     }
 
@@ -1540,23 +1042,12 @@ mod tests {
     /// first upgrade-idle moment; two do not.
     #[test]
     fn r_aup_9_three_missed_windows_restart_at_the_first_idle_moment() {
-        let s = setup(
-            "missed",
-            "2099-02-04T12:00:00Z",
-            Some(("2099.1.3", false)),
-            "{}",
-        );
+        let s = setup("missed", "2099-02-04T12:00:00Z", Some(("2099.1.3", false)), "{}");
         s.pending_since("2099-02-02T07:00:00Z");
-        assert_eq!(
-            s.sweep(&mut Tracker::default(), Quiet::default(), 20 * 60),
-            None,
-            "two windows ended since"
-        );
+        assert_eq!(s.sweep(&mut Tracker::default(), Quiet::default(), 20 * 60), None, "two windows ended since");
         s.clock.set("2099-02-04T12:00:00Z".parse().unwrap());
         s.pending_since("2099-02-01T07:00:00Z");
-        let (r, _) = s
-            .sweep(&mut Tracker::default(), Quiet::default(), 20 * 60)
-            .expect("three windows ended since");
+        let (r, _) = s.sweep(&mut Tracker::default(), Quiet::default(), 20 * 60).expect("three windows ended since");
         assert_eq!(r.why, Why::MissedWindows);
     }
 
@@ -1569,62 +1060,29 @@ mod tests {
     fn a19_a_replaced_binary_restarts_the_daemon_once_nothing_runs() {
         for config in ["{}", r#"{"autoUpgrade": "off"}"#] {
             let s = setup("replaced", "2099-02-01T12:00:00Z", None, config);
-            assert_eq!(
-                s.sweep(&mut Tracker::default(), Quiet::default(), 2 * 60),
-                None,
-                "its own release: nothing replaced it"
-            );
+            assert_eq!(s.sweep(&mut Tracker::default(), Quiet::default(), 2 * 60), None, "its own release: nothing replaced it");
             state::modify(s.opts.exe.parent().unwrap(), |r| {
                 r.receipt.as_mut().unwrap().version = "2099.1.3".into();
                 ((), true)
             })
             .unwrap();
             let mut t = Tracker::default();
-            let busy = Quiet {
-                turns: 1,
-                ..Quiet::default()
-            };
-            assert_eq!(
-                s.sweep(&mut t, busy, 60 * 60),
-                None,
-                "a running turn is never cut short"
-            );
-            assert_eq!(
-                s.sweep(&mut t, Quiet::default(), 29),
-                None,
-                "the turn just ended"
-            );
-            let (r, at) = s
-                .sweep(&mut t, Quiet::default(), 60)
-                .expect("quiet for REPLACED_IDLE, it restarts");
-            assert_eq!(
-                r,
-                Restart {
-                    version: "2099.1.3".into(),
-                    why: Why::Replaced
-                },
-                "{config}"
-            );
+            let busy = Quiet { turns: 1, ..Quiet::default() };
+            assert_eq!(s.sweep(&mut t, busy, 60 * 60), None, "a running turn is never cut short");
+            assert_eq!(s.sweep(&mut t, Quiet::default(), 29), None, "the turn just ended");
+            let (r, at) = s.sweep(&mut t, Quiet::default(), 60).expect("quiet for REPLACED_IDLE, it restarts");
+            assert_eq!(r, Restart { version: "2099.1.3".into(), why: Why::Replaced }, "{config}");
             assert!(at <= 5, "at the next look: {at}");
         }
         let mut dev = setup("replaced-dev", "2099-02-01T12:00:00Z", None, "{}");
         dev.opts.seams.version = "dev".into();
-        assert_eq!(
-            replaced(&dev.opts),
-            None,
-            "a source build is not a release to move off"
-        );
+        assert_eq!(replaced(&dev.opts), None, "a source build is not a release to move off");
     }
 
     /// R-AUP-8: a clock set back starts the quiet again.
     #[test]
     fn r_aup_8_a_clock_set_back_starts_the_quiet_again() {
-        let s = setup(
-            "back",
-            "2099-02-01T03:00:00Z",
-            Some(("2099.1.3", false)),
-            "{}",
-        );
+        let s = setup("back", "2099-02-01T03:00:00Z", Some(("2099.1.3", false)), "{}");
         let mut t = Tracker::default();
         assert_eq!(s.sweep(&mut t, Quiet::default(), 9 * 60), None);
         s.clock.set("2099-02-01T03:01:00Z".parse().unwrap());
@@ -1644,60 +1102,18 @@ mod tests {
             "PATH" => "/home/me/.local/bin:/usr/bin".to_string(),
             _ => String::new(),
         };
-        assert_eq!(
-            comeback(RunMode::Service, exe, &env),
-            Comeback::Exit(RESTART_CODE)
-        );
+        assert_eq!(comeback(RunMode::Service, exe, &env), Comeback::Exit(RESTART_CODE));
         assert_ne!(RESTART_CODE, 0);
-        let unit = super::super::service::render(
-            super::super::service::Platform::Systemd,
-            exe,
-            Path::new("/home/me/.gruntas/host.log"),
-            &env,
-            false,
-        );
-        assert!(
-            unit.contains("Restart=always\n") && unit.contains("RestartSec=2\n"),
-            "{unit}"
-        );
-        let agent = super::super::service::render(
-            super::super::service::Platform::Launchd,
-            exe,
-            Path::new("/home/me/.gruntas/host.log"),
-            &env,
-            false,
-        );
+        let unit = super::super::service::render(super::super::service::Platform::Systemd, exe, Path::new("/home/me/.gruntas/host.log"), &env, false);
+        assert!(unit.contains("Restart=always\n") && unit.contains("RestartSec=2\n"), "{unit}");
+        let agent = super::super::service::render(super::super::service::Platform::Launchd, exe, Path::new("/home/me/.gruntas/host.log"), &env, false);
         assert!(agent.contains("<key>KeepAlive</key>\n\t<true/>"), "{agent}");
-        let detached = [
-            "/usr/bin/env",
-            "GRUNTAS_HOST_IDLE=0",
-            "GRUNTAS_HOST_SERVICE=1",
-            "PATH=/home/me/.local/bin:/usr/bin",
-            "/home/me/.local/bin/gruntas",
-            "server",
-            "run",
-        ];
-        assert_eq!(
-            comeback(RunMode::Detached, exe, &env),
-            Comeback::Spawn(detached.iter().map(|s| s.to_string()).collect())
-        );
+        let detached = ["/usr/bin/env", "GRUNTAS_HOST_IDLE=0", "GRUNTAS_HOST_SERVICE=1", "PATH=/home/me/.local/bin:/usr/bin", "/home/me/.local/bin/gruntas", "server", "run"];
+        assert_eq!(comeback(RunMode::Detached, exe, &env), Comeback::Spawn(detached.iter().map(|s| s.to_string()).collect()));
         let line = super::super::service::cron_line(exe, &env).unwrap();
-        assert!(
-            line.contains("GRUNTAS_HOST_IDLE='0' GRUNTAS_HOST_SERVICE='1'")
-                && line.contains("'/home/me/.local/bin/gruntas' server run"),
-            "the @reboot line starts it the same way: {line}"
-        );
-        let started = [
-            "/usr/bin/env",
-            "GRUNTAS_HOST_IDLE=0",
-            "/home/me/.local/bin/gruntas",
-            "host",
-            "serve",
-        ];
-        assert_eq!(
-            comeback(RunMode::Started, exe, &env),
-            Comeback::Spawn(started.iter().map(|s| s.to_string()).collect())
-        );
+        assert!(line.contains("GRUNTAS_HOST_IDLE='0' GRUNTAS_HOST_SERVICE='1'") && line.contains("'/home/me/.local/bin/gruntas' server run"), "the @reboot line starts it the same way: {line}");
+        let started = ["/usr/bin/env", "GRUNTAS_HOST_IDLE=0", "/home/me/.local/bin/gruntas", "host", "serve"];
+        assert_eq!(comeback(RunMode::Started, exe, &env), Comeback::Spawn(started.iter().map(|s| s.to_string()).collect()));
         assert_eq!(comeback(RunMode::OnDemand, exe, &env), Comeback::Nothing);
     }
 }

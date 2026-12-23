@@ -11,11 +11,11 @@
 //! upgrade` offer Claude Code's and Codex's plugin in every config home
 //! gruntas knows, from that same source (FL08).
 
-use super::Ctx;
 use super::journey::{self, Event};
 use super::plugin_state::{Row, State as PluginState};
-use gruntas_harness::plugins::{Args, Budget, Here, LIST_TIMEOUT, NO_ANSWER, OUT_OF_TIME, Source};
-pub(super) use gruntas_harness::plugins::{HARNESSES, Harness, Standing};
+use super::Ctx;
+use gruntas_harness::plugins::{Args, Budget, Here, Source, LIST_TIMEOUT, NO_ANSWER, OUT_OF_TIME};
+pub(super) use gruntas_harness::plugins::{Harness, Standing, HARNESSES};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -24,11 +24,7 @@ fn note(what: &str) {
 }
 
 fn here<'a>(ctx: &'a Ctx) -> Here<'a> {
-    Here {
-        env: ctx.io.env,
-        note: &note,
-        on: None,
-    }
+    Here { env: ctx.io.env, note: &note, on: None }
 }
 
 /// The gruntas home whose managed directory a release build's harnesses
@@ -49,9 +45,7 @@ fn local_home(ctx: &Ctx) -> Option<PathBuf> {
 #[cfg(unix)]
 fn ensure(ctx: &Ctx, home: &Path, version: &str, wait: Option<Duration>) -> Result<bool, String> {
     let wait = wait.ok_or(OUT_OF_TIME)?;
-    let exe = gruntas_harness::daemon::own_exe()
-        .and_then(|e| e.canonicalize())
-        .map_err(|e| format!("could not find this binary: {e}"))?;
+    let exe = gruntas_harness::daemon::own_exe().and_then(|e| e.canonicalize()).map_err(|e| format!("could not find this binary: {e}"))?;
     let seams = super::upgrade::auto::seams(ctx.io.env);
     // Only the download is on a thread of its own: what it brings is placed
     // here, or not at all.
@@ -61,19 +55,9 @@ fn ensure(ctx: &Ctx, home: &Path, version: &str, wait: Option<Duration>) -> Resu
         std::thread::spawn(move || {
             let _ = tx.send(gruntas_harness::plugins::fetch(&seams, &version));
         });
-        rx.recv_timeout(wait).unwrap_or_else(|_| {
-            Err(format!(
-                "this release's plugins did not download within {}s",
-                wait.as_secs()
-            ))
-        })
+        rx.recv_timeout(wait).unwrap_or_else(|_| Err(format!("this release's plugins did not download within {}s", wait.as_secs())))
     };
-    gruntas_harness::plugins::ensure(
-        home,
-        exe.parent().unwrap_or(Path::new(".")),
-        version,
-        &download,
-    )
+    gruntas_harness::plugins::ensure(home, exe.parent().unwrap_or(Path::new(".")), version, &download)
 }
 
 #[cfg(not(unix))]
@@ -96,11 +80,7 @@ pub(super) fn add_by_hand(ctx: &Ctx, h: &Harness, prefix: &str) -> String {
 /// Where `h`'s plugin stands, from the source this build takes it from.
 pub(super) fn standing(ctx: &Ctx, h: &Harness) -> Standing {
     let home = local_home(ctx);
-    h.standing(
-        &here(ctx),
-        home.as_deref().map_or(Source::Remote, Source::Local),
-        LIST_TIMEOUT,
-    )
+    h.standing(&here(ctx), home.as_deref().map_or(Source::Remote, Source::Local), LIST_TIMEOUT)
 }
 
 /// One harness's line, and what setup did there.
@@ -128,129 +108,54 @@ pub(super) fn add(ctx: &Ctx, bins: &[&str]) -> Vec<Outcome> {
     // given GitHub or npm in their place. Bundles put in place now, as after
     // the installer replaced the binaries, are newer than the copy a
     // harness that has the plugin took.
-    let ensured = home.as_deref().map(|home| {
-        ensure(
-            ctx,
-            home,
-            &super::running_version(),
-            budget.left(DOWNLOAD_WAIT),
-        )
-    });
+    let ensured = home.as_deref().map(|home| ensure(ctx, home, &super::running_version(), budget.left(DOWNLOAD_WAIT)));
     let fresh = matches!(ensured, Some(Ok(true)));
     // An earlier release's bundles in place, this one's not to be had: said
     // beside each plugin that is current from them.
     let behind = match &ensured {
-        Some(Err(why)) => format!(
-            " (this release's copy is not here yet: {})",
-            why.trim_end_matches('.')
-        ),
+        Some(Err(why)) => format!(" (this release's copy is not here yet: {})", why.trim_end_matches('.')),
         _ => String::new(),
     };
     let missing = match (ensured, home.as_deref()) {
-        (Some(Err(why)), Some(home)) if gruntas_harness::plugins::placed(home).is_none() => {
-            Some(why)
-        }
+        (Some(Err(why)), Some(home)) if gruntas_harness::plugins::placed(home).is_none() => Some(why),
         _ => None,
     };
     let mut outcomes = Vec::new();
     for h in HARNESSES.iter().filter(|h| bins.contains(&h.bin)) {
-        let Some(bin) = h.found(ctx.io.env) else {
-            continue;
-        };
+        let Some(bin) = h.found(ctx.io.env) else { continue };
         let by_hand = h.by_hand(&h.add(from));
         let failed = |reason: &str| {
             let reason = reason.trim_end_matches('.');
-            (
-                StepResult::Failed,
-                format!(
-                    "Couldn't add the plugin to {}: {reason}. Try: {by_hand}",
-                    h.name
-                ),
-                Some(by_hand.clone()),
-            )
+            (StepResult::Failed, format!("Couldn't add the plugin to {}: {reason}. Try: {by_hand}", h.name), Some(by_hand.clone()))
         };
-        let standing = budget
-            .left(LIST_TIMEOUT)
-            .map(|t| h.standing(&here, from, t));
+        let standing = budget.left(LIST_TIMEOUT).map(|t| h.standing(&here, from, t));
         let (result, line, fix) = match standing {
             None => failed(OUT_OF_TIME),
             // A plugin that works stays as it is, and is said to; any other
             // waits for the bundles.
-            Some(Standing::Remote) if let Some(why) = &missing => (
-                StepResult::Unchanged,
-                format!(
-                    "plugin current, from GitHub or npm: this release's copy is not here yet ({})",
-                    why.trim_end_matches('.')
-                ),
-                None,
-            ),
-            Some(_) if let Some(why) = &missing => (
-                StepResult::Failed,
-                format!(
-                    "Couldn't add the plugin to {}: {}. Try: gruntas setup",
-                    h.name,
-                    why.trim_end_matches('.')
-                ),
-                Some("gruntas setup".into()),
-            ),
+            Some(Standing::Remote) if let Some(why) = &missing => (StepResult::Unchanged, format!("plugin current, from GitHub or npm: this release's copy is not here yet ({})", why.trim_end_matches('.')), None),
+            Some(_) if let Some(why) = &missing => {
+                (StepResult::Failed, format!("Couldn't add the plugin to {}: {}. Try: gruntas setup", h.name, why.trim_end_matches('.')), Some("gruntas setup".into()))
+            }
             Some(Standing::Current) if fresh => {
                 let update = h.update(from);
                 match budget.run_all(&here, &bin, h.bin, &update) {
-                    Ok(()) => (
-                        StepResult::Created,
-                        format!(
-                            "plugin updated to this release · new sessions pick it up{}",
-                            approved(&budget, &here, &bin, h)
-                        ),
-                        None,
-                    ),
+                    Ok(()) => (StepResult::Created, format!("plugin updated to this release · new sessions pick it up{}", approved(&budget, &here, &bin, h)), None),
                     Err((_, reason)) => {
                         let by_hand = h.by_hand(&update);
-                        (
-                            StepResult::Failed,
-                            format!(
-                                "Couldn't update the plugin in {}: {}. Try: {by_hand}",
-                                h.name,
-                                reason.trim_end_matches('.')
-                            ),
-                            Some(by_hand),
-                        )
+                        (StepResult::Failed, format!("Couldn't update the plugin in {}: {}. Try: {by_hand}", h.name, reason.trim_end_matches('.')), Some(by_hand))
                     }
                 }
             }
-            Some(Standing::Current) => (
-                StepResult::Unchanged,
-                format!("plugin current{behind}"),
-                None,
-            ),
-            Some(Standing::Unknown | Standing::NoHarness) => {
-                failed(&format!("{} did not list its plugins", h.bin))
-            }
+            Some(Standing::Current) => (StepResult::Unchanged, format!("plugin current{behind}"), None),
+            Some(Standing::Unknown | Standing::NoHarness) => failed(&format!("{} did not list its plugins", h.bin)),
             Some(Standing::Remote) => {
-                let switch = h.switch(
-                    home.as_deref()
-                        .expect("only a local source finds a remote one"),
-                );
+                let switch = h.switch(home.as_deref().expect("only a local source finds a remote one"));
                 match budget.run_all(&here, &bin, h.bin, &switch) {
-                    Ok(()) => (
-                        StepResult::Created,
-                        format!(
-                            "plugin now from this release · new sessions pick it up{}",
-                            approved(&budget, &here, &bin, h)
-                        ),
-                        None,
-                    ),
+                    Ok(()) => (StepResult::Created, format!("plugin now from this release · new sessions pick it up{}", approved(&budget, &here, &bin, h)), None),
                     Err((_, reason)) => {
                         let by_hand = h.by_hand(&switch);
-                        (
-                            StepResult::Failed,
-                            format!(
-                                "Couldn't move the plugin in {} to this release's copy: {}. Try: {by_hand}",
-                                h.name,
-                                reason.trim_end_matches('.')
-                            ),
-                            Some(by_hand),
-                        )
+                        (StepResult::Failed, format!("Couldn't move the plugin in {} to this release's copy: {}. Try: {by_hand}", h.name, reason.trim_end_matches('.')), Some(by_hand))
                     }
                 }
             }
@@ -258,22 +163,13 @@ pub(super) fn add(ctx: &Ctx, bins: &[&str]) -> Vec<Outcome> {
                 match run_add(&budget, &here, &bin, h, &h.add(from), home.is_some()) {
                     Ok(()) => {
                         record(ctx, h.bin, true);
-                        (
-                            StepResult::Created,
-                            format!("{}{}", h.added, approved(&budget, &here, &bin, h)),
-                            None,
-                        )
+                        (StepResult::Created, format!("{}{}", h.added, approved(&budget, &here, &bin, h)), None)
                     }
                     Err(reason) => failed(&reason),
                 }
             }
         };
-        outcomes.push(Outcome {
-            harness: h,
-            result,
-            line,
-            fix,
-        });
+        outcomes.push(Outcome { harness: h, result, line, fix });
     }
     outcomes
 }
@@ -285,11 +181,7 @@ fn approved(budget: &Budget, here: &Here, bin: &Path, h: &Harness) -> String {
     if h.bin != "codex" {
         return String::new();
     }
-    match budget
-        .left(LIST_TIMEOUT)
-        .ok_or(OUT_OF_TIME.to_string())
-        .and_then(|t| gruntas_harness::plugins::trust_codex_hooks(here, bin, t))
-    {
+    match budget.left(LIST_TIMEOUT).ok_or(OUT_OF_TIME.to_string()).and_then(|t| gruntas_harness::plugins::trust_codex_hooks(here, bin, t)) {
         Ok(()) => " · hooks approved".into(),
         Err(_) => " · hooks not approved: type /hooks in Codex".into(),
     }
@@ -308,33 +200,20 @@ pub(super) fn update(ctx: &mut Ctx, version: &str) -> Vec<String> {
     if let Some(home) = &home
         && let Err(why) = ensure(ctx, home, version, Some(DOWNLOAD_WAIT))
     {
-        lines.push(format!(
-            "Plugins not updated: {}",
-            why.trim_end_matches('.')
-        ));
+        lines.push(format!("Plugins not updated: {}", why.trim_end_matches('.')));
     }
     lines.extend(offer(ctx, Some(version)));
     if let Some(home) = &home {
-        lines.extend(gruntas_harness::plugins::refresh_some(
-            &here(ctx),
-            home,
-            &["pi"],
-        ));
+        lines.extend(gruntas_harness::plugins::refresh_some(&here(ctx), home, &["pi"]));
         return lines;
     }
     let budget = Budget::default();
     let here = here(ctx);
     for h in HARNESSES.iter().filter(|h| h.bin == "pi") {
-        let Some(bin) = h.found(ctx.io.env) else {
-            continue;
-        };
+        let Some(bin) = h.found(ctx.io.env) else { continue };
         let update = h.update(Source::Remote);
         let Some(t) = budget.left(LIST_TIMEOUT) else {
-            lines.push(format!(
-                "Couldn't update the plugin in {}, if it has it: {OUT_OF_TIME}. Try: {}",
-                h.name,
-                h.by_hand(&update)
-            ));
+            lines.push(format!("Couldn't update the plugin in {}, if it has it: {OUT_OF_TIME}. Try: {}", h.name, h.by_hand(&update)));
             continue;
         };
         if h.standing(&here, Source::Remote, t) != Standing::Current {
@@ -342,13 +221,7 @@ pub(super) fn update(ctx: &mut Ctx, version: &str) -> Vec<String> {
         }
         lines.push(match budget.run_all(&here, &bin, h.bin, &update) {
             Ok(()) => format!("{}: plugin updated", h.name),
-            Err((args, reason)) => format!(
-                "Couldn't update the plugin in {}: {}. Try: {} {}",
-                h.name,
-                reason.trim_end_matches('.'),
-                h.bin,
-                args.join(" ")
-            ),
+            Err((args, reason)) => format!("Couldn't update the plugin in {}: {}. Try: {} {}", h.name, reason.trim_end_matches('.'), h.bin, args.join(" ")),
         });
     }
     lines
@@ -380,9 +253,7 @@ pub(super) struct Origin {
 
 impl Origin {
     pub fn of(ctx: &Ctx) -> Origin {
-        Origin {
-            home: local_home(ctx),
-        }
+        Origin { home: local_home(ctx) }
     }
 
     pub fn source(&self) -> Source<'_> {
@@ -392,16 +263,12 @@ impl Origin {
     /// Whether there is a copy to point a harness at: a release build's
     /// once setup or an upgrade put it in place.
     pub fn ready(&self) -> bool {
-        self.home
-            .as_deref()
-            .is_none_or(|h| gruntas_harness::plugins::placed(h).is_some())
+        self.home.as_deref().is_none_or(|h| gruntas_harness::plugins::placed(h).is_some())
     }
 
     /// The release whose copy is in place, the version a plugin from it has.
     fn placed(&self) -> Option<String> {
-        self.home
-            .as_deref()
-            .and_then(gruntas_harness::plugins::placed)
+        self.home.as_deref().and_then(gruntas_harness::plugins::placed)
     }
 
     /// The commands that do `act` to `h`'s plugin, from this source.
@@ -410,10 +277,7 @@ impl Origin {
         match act {
             Act::Install => h.add(from),
             Act::Update => h.update(from),
-            Act::Switch => self
-                .home
-                .as_deref()
-                .map_or_else(|| h.update(from), |home| h.switch(home)),
+            Act::Switch => self.home.as_deref().map_or_else(|| h.update(from), |home| h.switch(home)),
             Act::Foreign => [vec![h.remove(from, Standing::Current)], h.add(from)].concat(),
             Act::Current => Vec::new(),
         }
@@ -436,28 +300,13 @@ impl Origin {
 /// already, which some CLIs refuse: the last command, the plugin's own, is
 /// the one that says whether it was added, and one that ran out of time
 /// ends the harness's turn.
-fn run_add(
-    budget: &Budget,
-    here: &Here,
-    bin: &Path,
-    h: &Harness,
-    add: &[Args],
-    local: bool,
-) -> Result<(), String> {
+fn run_add(budget: &Budget, here: &Here, bin: &Path, h: &Harness, add: &[Args], local: bool) -> Result<(), String> {
     if local {
         return budget.run_all(here, bin, h.bin, add).map_err(|(_, e)| e);
     }
     let (last, before) = add.split_last().expect("a harness has an add command");
-    let step = |args: &Args| {
-        budget
-            .run_all(here, bin, h.bin, std::slice::from_ref(args))
-            .map_err(|(_, e)| e)
-    };
-    let stuck = before.iter().find_map(|args| {
-        step(args)
-            .err()
-            .filter(|e| e.contains(NO_ANSWER) || e == OUT_OF_TIME)
-    });
+    let step = |args: &Args| budget.run_all(here, bin, h.bin, std::slice::from_ref(args)).map_err(|(_, e)| e);
+    let stuck = before.iter().find_map(|args| step(args).err().filter(|e| e.contains(NO_ANSWER) || e == OUT_OF_TIME));
     stuck.map_or_else(|| step(last), Err)
 }
 
@@ -492,14 +341,7 @@ pub(super) fn offer(ctx: &mut Ctx, latest: Option<&str>) -> Vec<String> {
     let rows = super::plugin_state::rows(ctx);
     let origin = Origin::of(ctx);
     if super::interactive(ctx) && ctx.io.stdin_tty {
-        let ask = |ctx: &mut Ctx, q: &str| {
-            super::input::confirm(
-                ctx,
-                &crate::output::problem::Question::yes_no("plugins", q).default("y"),
-                None,
-            )
-            .unwrap_or(false)
-        };
+        let ask = |ctx: &mut Ctx, q: &str| super::input::confirm(ctx, &crate::output::problem::Question::yes_no("plugins", q).default("y"), None).unwrap_or(false);
         offer_to(ctx, &origin, &rows, latest, Some(&mut { ask }))
     } else {
         offer_to(ctx, &origin, &rows, latest, None)
@@ -512,63 +354,27 @@ pub(super) fn offer(ctx: &mut Ctx, latest: Option<&str>) -> Vec<String> {
 pub(super) fn install(ctx: &mut Ctx) -> Vec<String> {
     let rows = super::plugin_state::rows(ctx);
     let origin = Origin::of(ctx);
-    offer_asking(
-        ctx,
-        &origin,
-        &rows,
-        None,
-        Some(&mut |_: &mut Ctx, _: &str| true),
-        false,
-    )
+    offer_asking(ctx, &origin, &rows, None, Some(&mut |_: &mut Ctx, _: &str| true), false)
 }
 
 type Ask<'a> = &'a mut dyn FnMut(&mut Ctx, &str) -> bool;
 
-fn offer_to(
-    ctx: &mut Ctx,
-    origin: &Origin,
-    rows: &[Row],
-    latest: Option<&str>,
-    ask: Option<Ask>,
-) -> Vec<String> {
+fn offer_to(ctx: &mut Ctx, origin: &Origin, rows: &[Row], latest: Option<&str>, ask: Option<Ask>) -> Vec<String> {
     offer_asking(ctx, origin, rows, latest, ask, true)
 }
 
 /// `offer_to`; `asking` false to act without the question or the homes'
 /// standing before it, as setup does (W1 D10).
-fn offer_asking(
-    ctx: &mut Ctx,
-    origin: &Origin,
-    rows: &[Row],
-    latest: Option<&str>,
-    ask: Option<Ask>,
-    asking: bool,
-) -> Vec<String> {
+fn offer_asking(ctx: &mut Ctx, origin: &Origin, rows: &[Row], latest: Option<&str>, ask: Option<Ask>, asking: bool) -> Vec<String> {
     let user_home = ctx.env("HOME");
     let env = ctx.io.env;
     let place = |row: &Row| {
-        let home = row
-            .home
-            .strip_prefix(&user_home)
-            .ok()
-            .filter(|_| !user_home.is_empty())
-            .map_or_else(
-                || row.home.display().to_string(),
-                |rest| format!("~/{}", rest.display()),
-            );
-        let accounts = if row.accounts.is_empty() {
-            String::new()
-        } else {
-            format!(" ({})", row.accounts.join(", "))
-        };
+        let home = row.home.strip_prefix(&user_home).ok().filter(|_| !user_home.is_empty()).map_or_else(|| row.home.display().to_string(), |rest| format!("~/{}", rest.display()));
+        let accounts = if row.accounts.is_empty() { String::new() } else { format!(" ({})", row.accounts.join(", ")) };
         format!("{:<13} {home}{accounts}", row.agent.harness().name)
     };
     let command = |row: &Row, act: Act| {
-        let on = row
-            .on(&user_home, env)
-            .map_or_else(String::new, |(var, home)| {
-                format!("{var}={} ", gruntas_harness::worktree::manage::quote(home))
-            });
+        let on = row.on(&user_home, env).map_or_else(String::new, |(var, home)| format!("{var}={} ", gruntas_harness::worktree::manage::quote(home)));
         origin.by_hand(row.agent.harness(), act, &on)
     };
     // A release build's copy is the version to be on; and its harness
@@ -583,53 +389,20 @@ fn offer_asking(
             let standing = (present && origin.home.is_some() && origin.ready())
                 .then(|| budget.left(LIST_TIMEOUT))
                 .flatten()
-                .map(|t| {
-                    row.agent.harness().standing(
-                        &Here {
-                            env,
-                            note: &note,
-                            on: row.on(&user_home, env),
-                        },
-                        origin.source(),
-                        t,
-                    )
-                });
-            act(
-                row,
-                target.as_deref().unwrap_or(&row.agent.ours()),
-                standing,
-            )
+                .map(|t| row.agent.harness().standing(&Here { env, note: &note, on: row.on(&user_home, env) }, origin.source(), t));
+            act(row, target.as_deref().unwrap_or(&row.agent.ours()), standing)
         })
         .collect();
-    let to_do = acts
-        .iter()
-        .filter(|a| matches!(a, Act::Install | Act::Update | Act::Switch))
-        .count();
+    let to_do = acts.iter().filter(|a| matches!(a, Act::Install | Act::Update | Act::Switch)).count();
     let mut lines = Vec::new();
     let leave = |row: &Row, act: Act| match act {
-        Act::Foreign => format!(
-            "{}: left alone, something else is installed as gruntas@gruntas. To replace it: {}",
-            place(row),
-            command(row, act)
-        ),
+        Act::Foreign => format!("{}: left alone, something else is installed as gruntas@gruntas. To replace it: {}", place(row), command(row, act)),
         _ => format!("{}: plugin already current", place(row)),
     };
     let mut approvals = vec![false; rows.len()];
-    let codex = |acts: &[Act], approved: &[bool]| {
-        rows.iter().zip(acts).zip(approved).any(|((r, a), ok)| {
-            !ok && r.agent.harness().bin == "codex"
-                && (matches!(a, Act::Install | Act::Update | Act::Switch)
-                    || r.hooks == PluginState::Untrusted)
-        })
-    };
+    let codex = |acts: &[Act], approved: &[bool]| rows.iter().zip(acts).zip(approved).any(|((r, a), ok)| !ok && r.agent.harness().bin == "codex" && (matches!(a, Act::Install | Act::Update | Act::Switch) || r.hooks == PluginState::Untrusted));
     let trust = "Codex runs the plugin's hooks only once you trust them: start codex (with CODEX_HOME=<home> for an account's home), type /hooks and trust the gruntas hooks.";
-    let would = |act: &Act| {
-        if *act == Act::Install {
-            "install"
-        } else {
-            "update"
-        }
-    };
+    let would = |act: &Act| if *act == Act::Install { "install" } else { "update" };
     if !origin.ready() {
         // A release build whose own copy could not be put in place: none
         // is taken from GitHub or npm in its place.
@@ -646,20 +419,12 @@ fn offer_asking(
         // would be run.
         for (row, act) in rows.iter().zip(&acts) {
             lines.push(match act {
-                Act::Install | Act::Update | Act::Switch => format!(
-                    "{}: would {} the plugin · {}",
-                    place(row),
-                    would(act),
-                    command(row, *act)
-                ),
+                Act::Install | Act::Update | Act::Switch => format!("{}: would {} the plugin · {}", place(row), would(act), command(row, *act)),
                 _ => leave(row, *act),
             });
         }
         if to_do > 0 {
-            lines.push(
-                "Nothing was changed: run gruntas at a terminal to do this, or each command above."
-                    .into(),
-            );
+            lines.push("Nothing was changed: run gruntas at a terminal to do this, or each command above.".into());
         }
         if codex(&acts, &approvals) {
             lines.push(trust.into());
@@ -680,27 +445,10 @@ fn offer_asking(
         };
         let _ = writeln!(ctx.io.stderr, "  {}: {said}", place(row));
     }
-    let homes = if to_do == 1 {
-        "1 agent home".to_string()
-    } else {
-        format!("{to_do} agent homes")
-    };
-    if asking
-        && !ask(
-            ctx,
-            &format!("Install or update the gruntas plugin in {homes}?"),
-        )
-    {
-        for (row, act) in rows
-            .iter()
-            .zip(&acts)
-            .filter(|(_, a)| matches!(a, Act::Install | Act::Update | Act::Switch))
-        {
-            lines.push(format!(
-                "{}: left as it is. Later: {}",
-                place(row),
-                command(row, *act)
-            ));
+    let homes = if to_do == 1 { "1 agent home".to_string() } else { format!("{to_do} agent homes") };
+    if asking && !ask(ctx, &format!("Install or update the gruntas plugin in {homes}?")) {
+        for (row, act) in rows.iter().zip(&acts).filter(|(_, a)| matches!(a, Act::Install | Act::Update | Act::Switch)) {
+            lines.push(format!("{}: left as it is. Later: {}", place(row), command(row, *act)));
         }
         return lines;
     }
@@ -713,20 +461,12 @@ fn offer_asking(
         }
         let h = row.agent.harness();
         let on = row.on(&user_home, env);
-        let here = Here {
-            env,
-            note: &note,
-            on,
-        };
+        let here = Here { env, note: &note, on };
         let commands = origin.commands(h, *act);
         let result = match h.found(env) {
             None => Err(format!("{} is not on the PATH", h.bin)),
-            Some(bin) if *act == Act::Install => {
-                run_add(&budget, &here, &bin, h, &commands, origin.home.is_some())
-            }
-            Some(bin) => budget
-                .run_all(&here, &bin, h.bin, &commands)
-                .map_err(|(_, e)| e),
+            Some(bin) if *act == Act::Install => run_add(&budget, &here, &bin, h, &commands, origin.home.is_some()),
+            Some(bin) => budget.run_all(&here, &bin, h.bin, &commands).map_err(|(_, e)| e),
         };
         let said = match (&result, h.found(env)) {
             (Ok(()), Some(bin)) => approved(&budget, &here, &bin, h),
@@ -743,12 +483,7 @@ fn offer_asking(
             Ok(()) => format!("{}: plugin updated{said}", place(row)),
             Err(reason) => {
                 done[i] = Act::Current;
-                format!(
-                    "{}: failed, {}. Try: {}",
-                    place(row),
-                    reason.trim_end_matches('.'),
-                    command(row, *act)
-                )
+                format!("{}: failed, {}. Try: {}", place(row), reason.trim_end_matches('.'), command(row, *act))
             }
         });
     }
@@ -767,28 +502,12 @@ pub(super) fn remove(ctx: &Ctx) -> Vec<String> {
     let home = local_home(ctx);
     let from = home.as_deref().map_or(Source::Remote, Source::Local);
     let mut lines = Vec::new();
-    for h in HARNESSES
-        .iter()
-        .filter(|h| installed_by_setup(ctx, &format!("plugin:{}", h.bin)))
-    {
-        let couldnt = |reason: &str, remove: &Args| {
-            format!(
-                "Couldn't remove the plugin from {}: {}. Try: {} {}",
-                h.name,
-                reason.trim_end_matches('.'),
-                h.bin,
-                remove.join(" ")
-            )
-        };
+    for h in HARNESSES.iter().filter(|h| installed_by_setup(ctx, &format!("plugin:{}", h.bin))) {
+        let couldnt = |reason: &str, remove: &Args| format!("Couldn't remove the plugin from {}: {}. Try: {} {}", h.name, reason.trim_end_matches('.'), h.bin, remove.join(" "));
         // Forgotten only once its own list says it is gone; a harness not
         // here now, or not answering, keeps its record for the next remove.
-        let Some(bin) = h.found(ctx.io.env) else {
-            continue;
-        };
-        let standing = match budget
-            .left(LIST_TIMEOUT)
-            .map(|t| h.standing(&here, from, t))
-        {
+        let Some(bin) = h.found(ctx.io.env) else { continue };
+        let standing = match budget.left(LIST_TIMEOUT).map(|t| h.standing(&here, from, t)) {
             None => {
                 lines.push(couldnt(OUT_OF_TIME, &h.remove(from, Standing::Current)));
                 continue;
@@ -799,23 +518,18 @@ pub(super) fn remove(ctx: &Ctx) -> Vec<String> {
                 continue;
             }
             Some(Standing::Unknown | Standing::NoHarness) => {
-                lines.push(couldnt(
-                    &format!("{} did not list its plugins", h.bin),
-                    &h.remove(from, Standing::Current),
-                ));
+                lines.push(couldnt(&format!("{} did not list its plugins", h.bin), &h.remove(from, Standing::Current)));
                 continue;
             }
         };
         let remove = h.remove(from, standing);
-        lines.push(
-            match budget.run_all(&here, &bin, h.bin, std::slice::from_ref(&remove)) {
-                Ok(()) => {
-                    record(ctx, h.bin, false);
-                    format!("{:<13} plugin removed", h.name)
-                }
-                Err((_, reason)) => couldnt(&reason, &remove),
-            },
-        );
+        lines.push(match budget.run_all(&here, &bin, h.bin, std::slice::from_ref(&remove)) {
+            Ok(()) => {
+                record(ctx, h.bin, false);
+                format!("{:<13} plugin removed", h.name)
+            }
+            Err((_, reason)) => couldnt(&reason, &remove),
+        });
     }
     lines
 }
@@ -823,20 +537,12 @@ pub(super) fn remove(ctx: &Ctx) -> Vec<String> {
 /// Where setup keeps what it installed (`plugin:<harness>`, `server`), so
 /// `remove` takes only that away.
 fn record_path(ctx: &Ctx) -> Option<PathBuf> {
-    gruntas_api::home::dir(ctx.io.env)
-        .ok()
-        .map(|d| d.join("setup-installed.json"))
+    gruntas_api::home::dir(ctx.io.env).ok().map(|d| d.join("setup-installed.json"))
 }
 
 fn installed(ctx: &Ctx) -> Vec<String> {
-    let read: Option<serde_json::Value> = record_path(ctx)
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .and_then(|t| serde_json::from_str(&t).ok());
-    read.and_then(|v| v["installed"].as_array().cloned())
-        .into_iter()
-        .flatten()
-        .filter_map(|v| v.as_str().map(String::from))
-        .collect()
+    let read: Option<serde_json::Value> = record_path(ctx).and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok());
+    read.and_then(|v| v["installed"].as_array().cloned()).into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect()
 }
 
 /// Whether setup installed `item` here.
@@ -858,10 +564,7 @@ pub(super) fn note_installed(ctx: &Ctx, item: &str, now: bool) {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let _ = std::fs::write(
-        &path,
-        format!("{:#}\n", serde_json::json!({ "installed": items })),
-    );
+    let _ = std::fs::write(&path, format!("{:#}\n", serde_json::json!({ "installed": items })));
 }
 
 fn record(ctx: &Ctx, bin: &str, added: bool) {
@@ -940,8 +643,7 @@ fi
             );
         for (name, text) in [("claude", claude), ("codex", codex)] {
             std::fs::write(bin.join(name), text).unwrap();
-            std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755))
-                .unwrap();
+            std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         bin
     }
@@ -950,13 +652,7 @@ fi
     /// whose `HOME` is none of them: its lines, the questions asked, and
     /// the agents' log.
     #[cfg(unix)]
-    fn offered(
-        dir: &Path,
-        origin: &Origin,
-        homes: &[(Agent, &str)],
-        latest: Option<&str>,
-        answer: Option<bool>,
-    ) -> (Vec<String>, Vec<String>, String) {
+    fn offered(dir: &Path, origin: &Origin, homes: &[(Agent, &str)], latest: Option<&str>, answer: Option<bool>) -> (Vec<String>, Vec<String>, String) {
         let bin = dir.join("bin");
         let path = bin.display().to_string();
         let env = move |k: &str| match k {
@@ -964,53 +660,17 @@ fi
             "HOME" => "/home/nobody-here".to_string(),
             _ => String::new(),
         };
-        let rows: Vec<Row> = homes
-            .iter()
-            .map(|(agent, h)| {
-                Row::read(
-                    *agent,
-                    &dir.join(h),
-                    if *h == "claude-work" {
-                        vec!["claude:work".into()]
-                    } else {
-                        vec![]
-                    },
-                )
-            })
-            .collect();
+        let rows: Vec<Row> = homes.iter().map(|(agent, h)| Row::read(*agent, &dir.join(h), if *h == "claude-work" { vec!["claude:work".into()] } else { vec![] })).collect();
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let mut io = super::super::Io {
-            stdout: &mut out,
-            stderr: &mut err,
-            env: &env,
-            tty: false,
-            err_tty: false,
-            stdin_tty: false,
-        };
-        let mut ctx = Ctx {
-            io: &mut io,
-            f: Default::default(),
-            format: crate::output::Format::Human,
-            colour: false,
-            filter: None,
-        };
+        let mut io = super::super::Io { stdout: &mut out, stderr: &mut err, env: &env, tty: false, err_tty: false, stdin_tty: false };
+        let mut ctx = Ctx { io: &mut io, f: Default::default(), format: crate::output::Format::Human, colour: false, filter: None };
         let mut asked = Vec::new();
         let mut ask = |_: &mut Ctx, q: &str| {
             asked.push(q.to_string());
             answer.unwrap_or(false)
         };
-        let lines = offer_to(
-            &mut ctx,
-            origin,
-            &rows,
-            latest,
-            answer.map(|_| &mut ask as Ask),
-        );
-        (
-            lines,
-            asked,
-            std::fs::read_to_string(dir.join("agents.log")).unwrap_or_default(),
-        )
+        let lines = offer_to(&mut ctx, origin, &rows, latest, answer.map(|_| &mut ask as Ask));
+        (lines, asked, std::fs::read_to_string(dir.join("agents.log")).unwrap_or_default())
     }
 
     #[cfg(unix)]
@@ -1035,67 +695,44 @@ fi
         for b in ["claude-code", "codex", "pi"] {
             std::fs::create_dir_all(current.join(b)).unwrap();
         }
-        std::fs::write(
-            current.join(".bundle.json"),
-            format!("{{\"version\":\"{version}\"}}"),
-        )
-        .unwrap();
+        std::fs::write(current.join(".bundle.json"), format!("{{\"version\":\"{version}\"}}")).unwrap();
         Origin { home: Some(home) }
     }
 
     #[cfg(unix)]
-    const THREE: [(Agent, &str); 3] = [
-        (Agent::Claude, "claude-own"),
-        (Agent::Claude, "claude-work"),
-        (Agent::Codex, "codex-own"),
-    ];
+    const THREE: [(Agent, &str); 3] = [(Agent::Claude, "claude-own"), (Agent::Claude, "claude-work"), (Agent::Codex, "codex-own")];
 
     #[cfg(unix)]
     #[test]
-    fn fl08_first_run_installs_the_plugin_in_every_home_after_one_question_and_a_rerun_changes_nothing()
-     {
+    fn fl08_first_run_installs_the_plugin_in_every_home_after_one_question_and_a_rerun_changes_nothing() {
         let dir = scratch("install");
         fake_agents(&dir, &Agent::Claude.ours());
         let (lines, asked, log) = offered(&dir, &REMOTE, &THREE, None, Some(true));
-        assert_eq!(
-            asked,
-            ["Install or update the gruntas plugin in 3 agent homes?"]
-        );
+        assert_eq!(asked, ["Install or update the gruntas plugin in 3 agent homes?"]);
         let d = dir.display();
         // Each agent's own commands, run against each home.
-        assert_eq!(
-            log.lines().collect::<Vec<_>>(),
-            [
-                format!("claude {d}/claude-own plugin marketplace add gruntas/gruntas"),
-                format!("claude {d}/claude-own plugin install gruntas@gruntas"),
-                format!("claude {d}/claude-work plugin marketplace add gruntas/gruntas"),
-                format!("claude {d}/claude-work plugin install gruntas@gruntas"),
-                format!("codex {d}/codex-own plugin marketplace add gruntas/gruntas"),
-                format!("codex {d}/codex-own plugin add gruntas@gruntas"),
-                // R-T3-17: only the gruntas plugin's enabled hooks, by id: not the
-                // one the person disabled, nor another plugin's or the person's
-                // own with gruntas's name and command.
-                format!("codex {d}/codex-own app-server --listen stdio://"),
-                format!(
-                    r#"write {d}/codex-own {{"id":3,"method":"config/value/write","params":{{"keyPath":"hooks.state","mergeStrategy":"upsert","value":{{"a":{{"trusted_hash":"sha256:a"}},"b":{{"trusted_hash":"sha256:b"}}}}}}}}"#
-                ),
-            ]
-        );
-        assert_eq!(
-            lines,
-            [
-                format!("Claude Code   {d}/claude-own: plugin installed"),
-                format!("Claude Code   {d}/claude-work (claude:work): plugin installed"),
-                format!("Codex         {d}/codex-own: plugin installed · hooks approved"),
-            ]
-        );
+        assert_eq!(log.lines().collect::<Vec<_>>(), [
+            format!("claude {d}/claude-own plugin marketplace add gruntas/gruntas"),
+            format!("claude {d}/claude-own plugin install gruntas@gruntas"),
+            format!("claude {d}/claude-work plugin marketplace add gruntas/gruntas"),
+            format!("claude {d}/claude-work plugin install gruntas@gruntas"),
+            format!("codex {d}/codex-own plugin marketplace add gruntas/gruntas"),
+            format!("codex {d}/codex-own plugin add gruntas@gruntas"),
+            // R-T3-17: only the gruntas plugin's enabled hooks, by id: not the
+            // one the person disabled, nor another plugin's or the person's
+            // own with gruntas's name and command.
+            format!("codex {d}/codex-own app-server --listen stdio://"),
+            format!(r#"write {d}/codex-own {{"id":3,"method":"config/value/write","params":{{"keyPath":"hooks.state","mergeStrategy":"upsert","value":{{"a":{{"trusted_hash":"sha256:a"}},"b":{{"trusted_hash":"sha256:b"}}}}}}}}"#),
+        ]);
+        assert_eq!(lines, [
+            format!("Claude Code   {d}/claude-own: plugin installed"),
+            format!("Claude Code   {d}/claude-work (claude:work): plugin installed"),
+            format!("Codex         {d}/codex-own: plugin installed · hooks approved"),
+        ]);
         // Again: everything is current, nothing is asked or run, and it says so.
         let (lines, asked, again) = offered(&dir, &REMOTE, &THREE, None, Some(true));
         assert!(asked.is_empty() && again == log, "{asked:?}");
-        assert!(
-            lines.iter().all(|l| l.ends_with("plugin already current")) && lines.len() == 3,
-            "{lines:?}"
-        );
+        assert!(lines.iter().all(|l| l.ends_with("plugin already current")) && lines.len() == 3, "{lines:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1108,99 +745,45 @@ fi
         let dir = scratch("local");
         let origin = local(&dir, "2099.1.2");
         fake_agents(&dir, "2099.1.2");
-        let at = |b: &str| {
-            gruntas_harness::plugins::current(origin.home.as_deref().unwrap())
-                .join(b)
-                .display()
-                .to_string()
-        };
+        let at = |b: &str| gruntas_harness::plugins::current(origin.home.as_deref().unwrap()).join(b).display().to_string();
         // claude-work has the plugin already, at this release, from GitHub.
         offered(&dir, &REMOTE, &THREE[1..2], Some("2099.1.2"), Some(true));
         std::fs::remove_file(dir.join("agents.log")).unwrap();
         let (lines, asked, log) = offered(&dir, &origin, &THREE, None, Some(true));
-        assert_eq!(
-            asked,
-            ["Install or update the gruntas plugin in 3 agent homes?"]
-        );
+        assert_eq!(asked, ["Install or update the gruntas plugin in 3 agent homes?"]);
         let d = dir.display();
-        let changes: Vec<&str> = log
-            .lines()
-            .filter(|l| {
-                !l.ends_with(" plugin list")
-                    && !l.contains("app-server")
-                    && !l.starts_with("write ")
-            })
-            .collect();
-        assert_eq!(
-            changes,
-            [
-                format!(
-                    "claude {d}/claude-own plugin marketplace add {}",
-                    at("claude-code")
-                ),
-                format!("claude {d}/claude-own plugin install gruntas@gruntas"),
-                format!(
-                    "claude {d}/claude-work plugin marketplace add {}",
-                    at("claude-code")
-                ),
-                format!("claude {d}/claude-work plugin marketplace update gruntas"),
-                format!("claude {d}/claude-work plugin update gruntas@gruntas"),
-                format!("codex {d}/codex-own plugin marketplace remove gruntas"),
-                format!("codex {d}/codex-own plugin marketplace add {}", at("codex")),
-                format!("codex {d}/codex-own plugin add gruntas@gruntas"),
-            ]
-        );
-        assert!(
-            !log.contains("gruntas/gruntas"),
-            "nothing from GitHub: {log}"
-        );
-        assert_eq!(
-            lines[..3],
-            [
-                format!("Claude Code   {d}/claude-own: plugin installed"),
-                format!("Claude Code   {d}/claude-work (claude:work): plugin updated"),
-                format!("Codex         {d}/codex-own: plugin installed · hooks approved"),
-            ]
-        );
+        let changes: Vec<&str> = log.lines().filter(|l| !l.ends_with(" plugin list") && !l.contains("app-server") && !l.starts_with("write ")).collect();
+        assert_eq!(changes, [
+            format!("claude {d}/claude-own plugin marketplace add {}", at("claude-code")),
+            format!("claude {d}/claude-own plugin install gruntas@gruntas"),
+            format!("claude {d}/claude-work plugin marketplace add {}", at("claude-code")),
+            format!("claude {d}/claude-work plugin marketplace update gruntas"),
+            format!("claude {d}/claude-work plugin update gruntas@gruntas"),
+            format!("codex {d}/codex-own plugin marketplace remove gruntas"),
+            format!("codex {d}/codex-own plugin marketplace add {}", at("codex")),
+            format!("codex {d}/codex-own plugin add gruntas@gruntas"),
+        ]);
+        assert!(!log.contains("gruntas/gruntas"), "nothing from GitHub: {log}");
+        assert_eq!(lines[..3], [
+            format!("Claude Code   {d}/claude-own: plugin installed"),
+            format!("Claude Code   {d}/claude-work (claude:work): plugin updated"),
+            format!("Codex         {d}/codex-own: plugin installed · hooks approved"),
+        ]);
         // Again: every home on the copy, so nothing is asked or changed.
         std::fs::remove_file(dir.join("agents.log")).unwrap();
         let (lines, asked, log) = offered(&dir, &origin, &THREE, None, Some(true));
-        assert!(
-            asked.is_empty() && log.lines().all(|l| l.ends_with(" plugin list")),
-            "{log}"
-        );
-        assert!(
-            lines.iter().all(|l| l.ends_with("plugin already current")) && lines.len() == 3,
-            "{lines:?}"
-        );
+        assert!(asked.is_empty() && log.lines().all(|l| l.ends_with(" plugin list")), "{log}");
+        assert!(lines.iter().all(|l| l.ends_with("plugin already current")) && lines.len() == 3, "{lines:?}");
         // The next release's copy in place: an update from it, said by hand
         // as the same commands, nothing run without a person.
         let origin = local(&dir, "2099.1.3");
         let (lines, _, _) = offered(&dir, &origin, &THREE[..1], None, None);
-        assert_eq!(
-            lines[0],
-            format!(
-                "Claude Code   {d}/claude-own: would update the plugin · CLAUDE_CONFIG_DIR={d}/claude-own claude plugin marketplace update gruntas && CLAUDE_CONFIG_DIR={d}/claude-own claude plugin update gruntas@gruntas"
-            )
-        );
+        assert_eq!(lines[0], format!("Claude Code   {d}/claude-own: would update the plugin · CLAUDE_CONFIG_DIR={d}/claude-own claude plugin marketplace update gruntas && CLAUDE_CONFIG_DIR={d}/claude-own claude plugin update gruntas@gruntas"));
         // A release build whose copy is not in place sends no one to GitHub.
-        let none = Origin {
-            home: Some(dir.join("no-gruntas-home")),
-        };
-        let (lines, asked, _) = offered(
-            &dir,
-            &none,
-            &[(Agent::Claude, "claude-new")],
-            None,
-            Some(true),
-        );
+        let none = Origin { home: Some(dir.join("no-gruntas-home")) };
+        let (lines, asked, _) = offered(&dir, &none, &[(Agent::Claude, "claude-new")], None, Some(true));
         assert!(asked.is_empty(), "{asked:?}");
-        assert_eq!(
-            lines,
-            [format!(
-                "Claude Code   {d}/claude-new: could not install the plugin, this release's copy of it is not here yet. Try: gruntas setup"
-            )]
-        );
+        assert_eq!(lines, [format!("Claude Code   {d}/claude-new: could not install the plugin, this release's copy of it is not here yet. Try: gruntas setup")]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1217,21 +800,9 @@ fi
             std::fs::write(dir.join("codex-own").join(why), "").unwrap();
             let (lines, _, log) = offered(&dir, &REMOTE, &THREE[2..], None, Some(true));
             let d = dir.display();
-            assert_eq!(
-                lines[0],
-                format!(
-                    "Codex         {d}/codex-own: plugin installed · hooks not approved: type /hooks in Codex"
-                ),
-                "{why}"
-            );
-            assert!(
-                lines[1].contains("type /hooks") && lines.len() == 2,
-                "{why}: {lines:?}"
-            );
-            assert!(
-                log.contains("plugin add gruntas@gruntas") && !log.contains("write "),
-                "{why}: {log}"
-            );
+            assert_eq!(lines[0], format!("Codex         {d}/codex-own: plugin installed · hooks not approved: type /hooks in Codex"), "{why}");
+            assert!(lines[1].contains("type /hooks") && lines.len() == 2, "{why}: {lines:?}");
+            assert!(log.contains("plugin add gruntas@gruntas") && !log.contains("write "), "{why}: {log}");
             let _ = std::fs::remove_dir_all(&dir);
         }
     }
@@ -1244,29 +815,13 @@ fi
         std::fs::write(dir.join("claude-own/fail"), "").unwrap();
         let (lines, _, _) = offered(&dir, &REMOTE, &THREE, None, Some(true));
         let d = dir.display();
-        assert_eq!(
-            lines[0],
-            format!(
-                "Claude Code   {d}/claude-own: failed, the marketplace could not be reached. Try: CLAUDE_CONFIG_DIR={d}/claude-own claude plugin marketplace add gruntas/gruntas && CLAUDE_CONFIG_DIR={d}/claude-own claude plugin install gruntas@gruntas"
-            )
-        );
-        assert!(
-            lines[1].ends_with("(claude:work): plugin installed")
-                && lines[2].ends_with("codex-own: plugin installed · hooks approved"),
-            "{lines:?}"
-        );
+        assert_eq!(lines[0], format!("Claude Code   {d}/claude-own: failed, the marketplace could not be reached. Try: CLAUDE_CONFIG_DIR={d}/claude-own claude plugin marketplace add gruntas/gruntas && CLAUDE_CONFIG_DIR={d}/claude-own claude plugin install gruntas@gruntas"));
+        assert!(lines[1].ends_with("(claude:work): plugin installed") && lines[2].ends_with("codex-own: plugin installed · hooks approved"), "{lines:?}");
         // From a release build's copy, the command said is the copy's.
         let origin = local(&dir, &Agent::Claude.ours());
         let (lines, _, _) = offered(&dir, &origin, &THREE[..1], None, Some(true));
-        let at =
-            gruntas_harness::plugins::current(origin.home.as_deref().unwrap()).join("claude-code");
-        assert_eq!(
-            lines[0],
-            format!(
-                "Claude Code   {d}/claude-own: failed, the marketplace could not be reached. Try: CLAUDE_CONFIG_DIR={d}/claude-own claude plugin marketplace add {} && CLAUDE_CONFIG_DIR={d}/claude-own claude plugin install gruntas@gruntas",
-                at.display()
-            )
-        );
+        let at = gruntas_harness::plugins::current(origin.home.as_deref().unwrap()).join("claude-code");
+        assert_eq!(lines[0], format!("Claude Code   {d}/claude-own: failed, the marketplace could not be reached. Try: CLAUDE_CONFIG_DIR={d}/claude-own claude plugin marketplace add {} && CLAUDE_CONFIG_DIR={d}/claude-own claude plugin install gruntas@gruntas", at.display()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1278,23 +833,12 @@ fi
         let (lines, asked, log) = offered(&dir, &REMOTE, &THREE, None, None);
         assert!(asked.is_empty() && log.is_empty(), "{log}");
         let d = dir.display();
-        assert_eq!(
-            lines[1],
-            format!(
-                "Claude Code   {d}/claude-work (claude:work): would install the plugin · CLAUDE_CONFIG_DIR={d}/claude-work claude plugin marketplace add gruntas/gruntas && CLAUDE_CONFIG_DIR={d}/claude-work claude plugin install gruntas@gruntas"
-            )
-        );
-        assert!(
-            lines[3].starts_with("Nothing was changed") && lines[4].contains("/hooks"),
-            "{lines:?}"
-        );
+        assert_eq!(lines[1], format!("Claude Code   {d}/claude-work (claude:work): would install the plugin · CLAUDE_CONFIG_DIR={d}/claude-work claude plugin marketplace add gruntas/gruntas && CLAUDE_CONFIG_DIR={d}/claude-work claude plugin install gruntas@gruntas"));
+        assert!(lines[3].starts_with("Nothing was changed") && lines[4].contains("/hooks"), "{lines:?}");
         // Declined at the question: nothing is run either.
         let (lines, asked, log) = offered(&dir, &REMOTE, &THREE, None, Some(false));
         assert!(asked.len() == 1 && log.is_empty(), "{log}");
-        assert!(
-            lines.iter().all(|l| l.contains(": left as it is. Later: ")),
-            "{lines:?}"
-        );
+        assert!(lines.iter().all(|l| l.contains(": left as it is. Later: ")), "{lines:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1308,44 +852,17 @@ fi
         std::fs::remove_file(dir.join("agents.log")).unwrap();
         fake_agents(&dir, "2026.2.0");
         let (lines, asked, log) = offered(&dir, &REMOTE, &THREE, Some("2026.2.0"), Some(true));
-        assert_eq!(
-            asked,
-            ["Install or update the gruntas plugin in 3 agent homes?"]
-        );
-        assert!(
-            lines[..2].iter().all(|l| l.ends_with("plugin updated")),
-            "{lines:?}"
-        );
-        assert!(
-            log.contains("claude-own plugin marketplace update gruntas")
-                && log.contains("claude-own plugin update gruntas@gruntas"),
-            "{log}"
-        );
+        assert_eq!(asked, ["Install or update the gruntas plugin in 3 agent homes?"]);
+        assert!(lines[..2].iter().all(|l| l.ends_with("plugin updated")), "{lines:?}");
+        assert!(log.contains("claude-own plugin marketplace update gruntas") && log.contains("claude-own plugin update gruntas@gruntas"), "{log}");
         // R-T3-17: `gruntas upgrade` approves Codex's updated hooks too.
-        assert_eq!(
-            lines[2..],
-            [format!(
-                "Codex         {}/codex-own: plugin updated · hooks approved",
-                dir.display()
-            )]
-        );
-        assert!(
-            log.contains(
-                r#""value":{"a":{"trusted_hash":"sha256:a"},"b":{"trusted_hash":"sha256:b"}}"#
-            ),
-            "{log}"
-        );
+        assert_eq!(lines[2..], [format!("Codex         {}/codex-own: plugin updated · hooks approved", dir.display())]);
+        assert!(log.contains(r#""value":{"a":{"trusted_hash":"sha256:a"},"b":{"trusted_hash":"sha256:b"}}"#), "{log}");
         let (lines, asked, _) = offered(&dir, &REMOTE, &THREE[..2], Some("2026.2.0"), Some(true));
-        assert!(
-            asked.is_empty() && lines.iter().all(|l| l.ends_with("already current")),
-            "{lines:?}"
-        );
+        assert!(asked.is_empty() && lines.iter().all(|l| l.ends_with("already current")), "{lines:?}");
         // A plugin the agent already moved past the release is left as it is.
         let (lines, asked, _) = offered(&dir, &REMOTE, &THREE[..2], Some("2026.1.9"), Some(true));
-        assert!(
-            asked.is_empty() && lines.iter().all(|l| l.ends_with("already current")),
-            "{lines:?}"
-        );
+        assert!(asked.is_empty() && lines.iter().all(|l| l.ends_with("already current")), "{lines:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

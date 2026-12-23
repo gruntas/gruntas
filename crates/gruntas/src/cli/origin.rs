@@ -76,17 +76,9 @@ pub fn has_agent_marker(env: &dyn Fn(&str) -> String) -> bool {
 /// The origin from the registrations on the ancestor line (`registered`:
 /// each one as the agent class its attendance makes it), the markers and
 /// the terminal.
-pub fn classify(
-    registered: &[Origin],
-    env: &dyn Fn(&str) -> String,
-    stdin_tty: bool,
-    err_tty: bool,
-) -> Origin {
+pub fn classify(registered: &[Origin], env: &dyn Fn(&str) -> String, stdin_tty: bool, err_tty: bool) -> Origin {
     if let Some(first) = registered.first() {
-        return registered
-            .iter()
-            .copied()
-            .fold(*first, Origin::most_restricted);
+        return registered.iter().copied().fold(*first, Origin::most_restricted);
     }
     let terminal = stdin_tty && err_tty;
     match (has_agent_marker(env), terminal) {
@@ -100,12 +92,7 @@ pub fn classify(
 
 /// `classify` for this command.
 pub fn of(ctx: &Ctx) -> Origin {
-    classify(
-        &registered(ctx.io.env),
-        ctx.io.env,
-        ctx.io.stdin_tty,
-        ctx.io.err_tty,
-    )
+    classify(&registered(ctx.io.env), ctx.io.env, ctx.io.stdin_tty, ctx.io.err_tty)
 }
 
 /// Who added a machine, for its announcement (R-ONB-32): the person, or
@@ -116,21 +103,13 @@ pub fn by(ctx: &Ctx, origin: Origin) -> gruntas_client::store::joined::By {
     use gruntas_client::store::joined::By;
     match origin {
         Origin::Person => By::Person,
-        Origin::AttendedAgent | Origin::UnattendedAgent => {
-            match crate::mcp::enclosing_sessions(ctx.io.env).first() {
-                Some(r) => By::Agent {
-                    harness: serde_json::to_value(r.harness)
-                        .ok()
-                        .and_then(|v| v.as_str().map(String::from))
-                        .unwrap_or_default(),
-                    session: r.session_id.clone(),
-                },
-                None => By::Agent {
-                    harness: String::new(),
-                    session: String::new(),
-                },
-            }
-        }
+        Origin::AttendedAgent | Origin::UnattendedAgent => match crate::mcp::enclosing_sessions(ctx.io.env).first() {
+            Some(r) => By::Agent {
+                harness: serde_json::to_value(r.harness).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default(),
+                session: r.session_id.clone(),
+            },
+            None => By::Agent { harness: String::new(), session: String::new() },
+        },
         Origin::Script => By::Unknown,
     }
 }
@@ -210,38 +189,13 @@ mod tests {
     #[test]
     fn a_registered_harness_is_an_agent_as_registered() {
         let none = with(&[]);
-        assert_eq!(
-            classify(&[Origin::AttendedAgent], &none, false, false),
-            Origin::AttendedAgent
-        );
-        assert_eq!(
-            classify(&[Origin::UnattendedAgent], &none, true, true),
-            Origin::UnattendedAgent
-        );
+        assert_eq!(classify(&[Origin::AttendedAgent], &none, false, false), Origin::AttendedAgent);
+        assert_eq!(classify(&[Origin::UnattendedAgent], &none, true, true), Origin::UnattendedAgent);
         // A registration outranks a marker, and a terminal.
-        assert_eq!(
-            classify(&[Origin::AttendedAgent], &with(&["CLAUDECODE"]), true, true),
-            Origin::AttendedAgent
-        );
+        assert_eq!(classify(&[Origin::AttendedAgent], &with(&["CLAUDECODE"]), true, true), Origin::AttendedAgent);
         // Several on the line: the most restricted.
-        assert_eq!(
-            classify(
-                &[Origin::AttendedAgent, Origin::UnattendedAgent],
-                &none,
-                false,
-                false
-            ),
-            Origin::UnattendedAgent
-        );
-        assert_eq!(
-            classify(
-                &[Origin::UnattendedAgent, Origin::AttendedAgent],
-                &none,
-                false,
-                false
-            ),
-            Origin::UnattendedAgent
-        );
+        assert_eq!(classify(&[Origin::AttendedAgent, Origin::UnattendedAgent], &none, false, false), Origin::UnattendedAgent);
+        assert_eq!(classify(&[Origin::UnattendedAgent, Origin::AttendedAgent], &none, false, false), Origin::UnattendedAgent);
     }
 
     #[test]

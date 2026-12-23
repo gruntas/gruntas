@@ -75,14 +75,12 @@ pub mod check;
 pub mod gate;
 pub mod stream;
 
-use crate::engine::{
-    BoxFuture, Engine, EngineError, EngineEvent, Events, Steer, TurnContext, TurnEnd,
-};
+use crate::engine::{BoxFuture, Engine, EngineError, EngineEvent, Events, Steer, TurnContext, TurnEnd};
 use crate::protocol::{Item, WireApi};
 use gate::GateSocket;
 use gruntas_client::direction::pi_gate::{self, PermissionCheck};
 use gruntas_client::direction::{Profile, StartedBy};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -98,8 +96,7 @@ pub const BACKEND: &str = "pi";
 pub const TESTED: ((u64, u64, u64), (u64, u64, u64)) = ((1, 10, 0), (1, 11, 0));
 
 /// What the turn's context record says of the system prompt and tools.
-pub const SYSTEM_NOTE: &str =
-    "(pi's own system prompt and tools: gruntas sends none and does not see them)";
+pub const SYSTEM_NOTE: &str = "(pi's own system prompt and tools: gruntas sends none and does not see them)";
 
 /// How long pi has to prove its gate loaded, by default.
 pub const PROOF_WITHIN: Duration = Duration::from_secs(60);
@@ -168,8 +165,7 @@ impl Setup {
     /// Started from a chat, as U01 reads it: by who started it or by its
     /// profile, an unknown one being a chat.
     pub fn chat_started(&self) -> bool {
-        self.profile.or_narrowest() == Profile::Chat
-            || self.started_by.or_narrowest() == StartedBy::Chat
+        self.profile.or_narrowest() == Profile::Chat || self.started_by.or_narrowest() == StartedBy::Chat
     }
 
     /// Whether the project's own extensions load: in a trusted clone, and
@@ -231,42 +227,14 @@ pub fn bubblewrap() -> Result<PathBuf, String> {
 /// there is one; with only the sandbox's `bash` when `sandboxed` names the
 /// sandbox extension, and then no project resource, a trusted clone's
 /// either (its `.pi` is the sandbox's to reach).
-pub fn args(
-    setup: &Setup,
-    model: &str,
-    extension: &Path,
-    sessions: &Path,
-    resume: Option<&str>,
-    sandboxed: Option<&Path>,
-) -> Vec<String> {
-    let mut a: Vec<String> = vec![
-        "--mode".into(),
-        "rpc".into(),
-        "--session-dir".into(),
-        sessions.display().to_string(),
-    ];
+pub fn args(setup: &Setup, model: &str, extension: &Path, sessions: &Path, resume: Option<&str>, sandboxed: Option<&Path>) -> Vec<String> {
+    let mut a: Vec<String> = vec!["--mode".into(), "rpc".into(), "--session-dir".into(), sessions.display().to_string()];
     if let Some(file) = resume {
         a.extend(["--session".into(), file.to_string()]);
     }
-    a.push(
-        if setup.project_extensions() && sandboxed.is_none() {
-            "--approve"
-        } else {
-            "--no-approve"
-        }
-        .into(),
-    );
+    a.push(if setup.project_extensions() && sandboxed.is_none() { "--approve" } else { "--no-approve" }.into());
     if let Some(ext) = sandboxed {
-        a.extend(
-            [
-                "--no-builtin-tools",
-                "--tools",
-                SANDBOX_TOOL,
-                "--no-mcp",
-                "-e",
-            ]
-            .map(String::from),
-        );
+        a.extend(["--no-builtin-tools", "--tools", SANDBOX_TOOL, "--no-mcp", "-e"].map(String::from));
         a.push(ext.display().to_string());
     }
     a.extend(["-e".into(), extension.display().to_string()]);
@@ -278,11 +246,7 @@ pub fn args(
 /// an extension command, a skill or a template (it checks the first
 /// character exactly), so that one goes with a space ahead.
 pub fn as_text(sentence: &str) -> String {
-    if sentence.starts_with('/') {
-        format!(" {sentence}")
-    } else {
-        sentence.to_string()
-    }
+    if sentence.starts_with('/') { format!(" {sentence}") } else { sentence.to_string() }
 }
 
 /// Whether pi says a version the engine runs: `Err` is the one line said.
@@ -290,26 +254,15 @@ pub fn check_version(said: &str) -> Result<(), String> {
     let ((a, b, c), (x, y, z)) = TESTED;
     let tested = format!("{a}.{b}.{c} up to {x}.{y}");
     let v = said.split_whitespace().last().unwrap_or_default();
-    let parts: Vec<u64> = v
-        .split(['.', '-', '+'])
-        .take(3)
-        .map_while(|p| p.parse().ok())
-        .collect();
-    let Some(&[major, minor, patch]) = parts
-        .get(..3)
-        .map(|p| <&[u64; 3]>::try_from(p).expect("three"))
-    else {
-        return Err(format!(
-            "pi did not say its version, and gruntas runs pi {tested} only: install pi {a}.{b}"
-        ));
+    let parts: Vec<u64> = v.split(['.', '-', '+']).take(3).map_while(|p| p.parse().ok()).collect();
+    let Some(&[major, minor, patch]) = parts.get(..3).map(|p| <&[u64; 3]>::try_from(p).expect("three")) else {
+        return Err(format!("pi did not say its version, and gruntas runs pi {tested} only: install pi {a}.{b}"));
     };
     let v = (major, minor, patch);
     if v >= (a, b, c) && v < (x, y, z) {
         Ok(())
     } else {
-        Err(format!(
-            "pi {major}.{minor}.{patch} is not a version gruntas runs ({tested}): install pi {a}.{b}"
-        ))
+        Err(format!("pi {major}.{minor}.{patch} is not a version gruntas runs ({tested}): install pi {a}.{b}"))
     }
 }
 
@@ -317,11 +270,7 @@ pub fn check_version(said: &str) -> Result<(), String> {
 /// nothing (a Node warning on stderr is not the version).
 pub fn version_said(stdout: &[u8], stderr: &[u8]) -> String {
     let out = String::from_utf8_lossy(stdout).trim().to_string();
-    if out.is_empty() {
-        String::from_utf8_lossy(stderr).trim().to_string()
-    } else {
-        out
-    }
+    if out.is_empty() { String::from_utf8_lossy(stderr).trim().to_string() } else { out }
 }
 
 /// Why pi's model call failed, as the host reads it: a usage or rate limit
@@ -333,40 +282,19 @@ pub fn model_failed(error: &str, instance: &str) -> EngineError {
     let lower = said.to_lowercase();
     // An account's limit, as said: not a context window's ("context limit
     // reached"), which another account would hit the same.
-    let usage = ["usage limit", "out of usage", "hit your limit"]
-        .iter()
-        .any(|w| lower.contains(w));
+    let usage = ["usage limit", "out of usage", "hit your limit"].iter().any(|w| lower.contains(w));
     // A 429 only as the status: leading the message, or named as one.
     let lead = lower.trim_start();
-    let status = (lead.starts_with("429")
-        && !lead[3..].starts_with(|c: char| c.is_ascii_alphanumeric()))
-        || ["status 429", "status: 429", "status code 429", "http 429"]
-            .iter()
-            .any(|w| lower.contains(w));
-    let rate = lower.contains("rate limit")
-        || lower.contains("rate_limit")
-        || lower.contains("too many requests")
-        || status;
+    let status = (lead.starts_with("429") && !lead[3..].starts_with(|c: char| c.is_ascii_alphanumeric())) || ["status 429", "status: 429", "status code 429", "http 429"].iter().any(|w| lower.contains(w));
+    let rate = lower.contains("rate limit") || lower.contains("rate_limit") || lower.contains("too many requests") || status;
     if !usage && !rate {
         return EngineError::new("pi_error", format!("pi's model call failed: {said}"));
     }
     // Claude Code's `usage limit reached|<epoch seconds>`.
-    let resets = said
-        .split('|')
-        .nth(1)
-        .and_then(|t| t.trim().get(..10))
-        .and_then(|t| t.parse::<i64>().ok())
-        .map(|s| s * 1000);
-    let until = resets
-        .map(|ms| format!(" until {}", crate::host::clock(ms)))
-        .unwrap_or_default();
+    let resets = said.split('|').nth(1).and_then(|t| t.trim().get(..10)).and_then(|t| t.parse::<i64>().ok()).map(|s| s * 1000);
+    let until = resets.map(|ms| format!(" until {}", crate::host::clock(ms))).unwrap_or_default();
     let code = if usage { "usage_limit" } else { "rate_limited" };
-    EngineError::new(
-        code,
-        format!("pi's model on {instance} is limited{until} ({said})"),
-    )
-    .with_status(429)
-    .with_resets(resets)
+    EngineError::new(code, format!("pi's model on {instance} is limited{until} ({said})")).with_status(429).with_resets(resets)
 }
 
 /// A pi started: its pipes, and the process when there is one.
@@ -380,13 +308,7 @@ pub struct Launched {
 pub trait Launch: Send + Sync {
     /// Starts pi with `args`, `env` added to its environment and `remove`
     /// taken out of it, in `cwd`.
-    fn launch<'a>(
-        &'a self,
-        args: Vec<String>,
-        env: Vec<(String, String)>,
-        remove: Vec<String>,
-        cwd: &'a Path,
-    ) -> BoxFuture<'a, Result<Launched, EngineError>>;
+    fn launch<'a>(&'a self, args: Vec<String>, env: Vec<(String, String)>, remove: Vec<String>, cwd: &'a Path) -> BoxFuture<'a, Result<Launched, EngineError>>;
 }
 
 /// The installed pi: found once as an absolute path (the pi whose version
@@ -410,22 +332,12 @@ impl PiBinary {
         if self.pi.is_absolute() {
             return Ok(self.pi.clone());
         }
-        let missing = || {
-            EngineError::new(
-                "pi_missing",
-                format!("pi was not found on an absolute PATH entry: install pi {a}.{b}"),
-            )
-        };
+        let missing = || EngineError::new("pi_missing", format!("pi was not found on an absolute PATH entry: install pi {a}.{b}"));
         if self.pi.components().count() != 1 {
             return Err(missing());
         }
-        let absolute: Vec<&str> = path
-            .split(':')
-            .filter(|d| Path::new(d).is_absolute())
-            .collect();
-        crate::instances::find_binary(&self.pi.to_string_lossy(), &absolute.join(":"))
-            .filter(|p| p.is_absolute())
-            .ok_or_else(missing)
+        let absolute: Vec<&str> = path.split(':').filter(|d| Path::new(d).is_absolute()).collect();
+        crate::instances::find_binary(&self.pi.to_string_lossy(), &absolute.join(":")).filter(|p| p.is_absolute()).ok_or_else(missing)
     }
 
     /// The version check alone: `Err` is the one line.
@@ -436,80 +348,32 @@ impl PiBinary {
 
 async fn version_of(pi: &Path) -> Result<(), EngineError> {
     let mut cmd = tokio::process::Command::new(pi);
-    cmd.arg("--version")
-        .stdin(std::process::Stdio::null())
-        .kill_on_drop(true);
+    cmd.arg("--version").stdin(std::process::Stdio::null()).kill_on_drop(true);
     let out = match tokio::time::timeout(VERSION_WITHIN, cmd.output()).await {
         Ok(Ok(out)) => out,
-        Ok(Err(e)) => {
-            return Err(EngineError::new(
-                "pi_missing",
-                format!(
-                    "pi could not be started ({e}): install pi {}.{}",
-                    TESTED.0.0, TESTED.0.1
-                ),
-            ));
-        }
-        Err(_) => {
-            return Err(EngineError::new(
-                "pi_version",
-                format!(
-                    "pi did not say its version within {} s",
-                    VERSION_WITHIN.as_secs()
-                ),
-            ));
-        }
+        Ok(Err(e)) => return Err(EngineError::new("pi_missing", format!("pi could not be started ({e}): install pi {}.{}", TESTED.0.0, TESTED.0.1))),
+        Err(_) => return Err(EngineError::new("pi_version", format!("pi did not say its version within {} s", VERSION_WITHIN.as_secs()))),
     };
-    check_version(&version_said(&out.stdout, &out.stderr))
-        .map_err(|line| EngineError::new("pi_version", line))
+    check_version(&version_said(&out.stdout, &out.stderr)).map_err(|line| EngineError::new("pi_version", line))
 }
 
 impl Launch for PiBinary {
-    fn launch<'a>(
-        &'a self,
-        args: Vec<String>,
-        env: Vec<(String, String)>,
-        remove: Vec<String>,
-        cwd: &'a Path,
-    ) -> BoxFuture<'a, Result<Launched, EngineError>> {
+    fn launch<'a>(&'a self, args: Vec<String>, env: Vec<(String, String)>, remove: Vec<String>, cwd: &'a Path) -> BoxFuture<'a, Result<Launched, EngineError>> {
         Box::pin(async move {
             let pi = self.resolved()?;
             version_of(&pi).await?;
             let mut cmd = tokio::process::Command::new("/bin/sh");
-            cmd.arg("-c")
-                .arg(format!(
-                    "{}=$$ exec \"$0\" \"$@\"",
-                    crate::launch::PI_LAUNCHED
-                ))
-                .arg(&pi)
-                .args(&args);
+            cmd.arg("-c").arg(format!("{}=$$ exec \"$0\" \"$@\"", crate::launch::PI_LAUNCHED)).arg(&pi).args(&args);
             for k in &remove {
                 cmd.env_remove(k);
             }
-            cmd.envs(env)
-                .current_dir(cwd)
-                .stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::null())
-                .kill_on_drop(true);
+            cmd.envs(env).current_dir(cwd).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).kill_on_drop(true);
             #[cfg(unix)]
             cmd.process_group(0);
-            let mut child = cmd.spawn().map_err(|e| {
-                EngineError::new("pi_missing", format!("pi could not be started: {e}"))
-            })?;
-            let stdin = child
-                .stdin
-                .take()
-                .ok_or_else(|| EngineError::new("pi_pipes", "pi's stdin could not be opened"))?;
-            let stdout = child
-                .stdout
-                .take()
-                .ok_or_else(|| EngineError::new("pi_pipes", "pi's stdout could not be opened"))?;
-            Ok(Launched {
-                stdin: Box::new(stdin),
-                stdout: Box::new(stdout),
-                child: Some(child),
-            })
+            let mut child = cmd.spawn().map_err(|e| EngineError::new("pi_missing", format!("pi could not be started: {e}")))?;
+            let stdin = child.stdin.take().ok_or_else(|| EngineError::new("pi_pipes", "pi's stdin could not be opened"))?;
+            let stdout = child.stdout.take().ok_or_else(|| EngineError::new("pi_pipes", "pi's stdout could not be opened"))?;
+            Ok(Launched { stdin: Box::new(stdin), stdout: Box::new(stdout), child: Some(child) })
         })
     }
 }
@@ -537,12 +401,7 @@ struct Proc {
 impl Drop for Proc {
     fn drop(&mut self) {
         #[cfg(unix)]
-        if let Some(pid) = self
-            .child
-            .as_ref()
-            .and_then(|c| c.id())
-            .and_then(|p| i32::try_from(p).ok())
-        {
+        if let Some(pid) = self.child.as_ref().and_then(|c| c.id()).and_then(|p| i32::try_from(p).ok()) {
             kill_tree(pid);
         }
     }
@@ -557,11 +416,7 @@ impl Drop for Proc {
 pub fn kill_tree(pid: i32) {
     // SAFETY: getpgrp has no preconditions.
     let ours = unsafe { libc::getpgrp() };
-    let mut groups: Vec<i32> = descendants(pid)
-        .into_iter()
-        .map(|(_, pgrp)| pgrp)
-        .filter(|g| *g > 1 && *g != ours && *g != pid)
-        .collect();
+    let mut groups: Vec<i32> = descendants(pid).into_iter().map(|(_, pgrp)| pgrp).filter(|g| *g > 1 && *g != ours && *g != pid).collect();
     groups.sort_unstable();
     groups.dedup();
     // SAFETY: signals to process groups under the pi this engine started,
@@ -621,10 +476,7 @@ impl Proc {
         }
         loop {
             let Some(line) = self.lines.next_line().await.map_err(gone)? else {
-                return Err(EngineError::new(
-                    "pi_exited",
-                    "pi exited. Its session is kept: send the message again to resume it",
-                ));
+                return Err(EngineError::new("pi_exited", "pi exited. Its session is kept: send the message again to resume it"));
             };
             if let Ok(v) = serde_json::from_str::<Value>(line.trim_end_matches('\r')) {
                 return Ok(v);
@@ -638,13 +490,8 @@ impl Proc {
         let mut between = Vec::new();
         let answer = tokio::time::timeout(ANSWER_WITHIN, async {
             loop {
-                let r =
-                    self.lines.next_line().await.map_err(gone)?.ok_or_else(|| {
-                        EngineError::new("pi_exited", "pi exited before it answered")
-                    })?;
-                let Ok(r) = serde_json::from_str::<Value>(r.trim_end_matches('\r')) else {
-                    continue;
-                };
+                let r = self.lines.next_line().await.map_err(gone)?.ok_or_else(|| EngineError::new("pi_exited", "pi exited before it answered"))?;
+                let Ok(r) = serde_json::from_str::<Value>(r.trim_end_matches('\r')) else { continue };
                 if r["type"] == "response" && r["id"] == id.as_str() {
                     return Ok::<Value, EngineError>(r);
                 }
@@ -652,34 +499,17 @@ impl Proc {
             }
         })
         .await
-        .map_err(|_| {
-            EngineError::new(
-                "pi_unanswered",
-                format!("pi did not answer within {} s", ANSWER_WITHIN.as_secs()),
-            )
-        })??;
+        .map_err(|_| EngineError::new("pi_unanswered", format!("pi did not answer within {} s", ANSWER_WITHIN.as_secs())))??;
         self.held.extend(between);
         if answer["success"] != true {
-            return Err(EngineError::new(
-                "pi_refused",
-                format!(
-                    "pi refused {}: {}",
-                    answer["command"].as_str().unwrap_or("a command"),
-                    answer["error"].as_str().unwrap_or("no reason given")
-                ),
-            ));
+            return Err(EngineError::new("pi_refused", format!("pi refused {}: {}", answer["command"].as_str().unwrap_or("a command"), answer["error"].as_str().unwrap_or("no reason given"))));
         }
         Ok(answer)
     }
 }
 
 fn gone(e: std::io::Error) -> EngineError {
-    EngineError::new(
-        "pi_exited",
-        format!(
-            "pi's pipes closed ({e}). Its session is kept: send the message again to resume it"
-        ),
-    )
+    EngineError::new("pi_exited", format!("pi's pipes closed ({e}). Its session is kept: send the message again to resume it"))
 }
 
 fn unsupported(why: impl std::fmt::Display) -> EngineError {
@@ -698,12 +528,7 @@ pub struct PiEngine {
 
 impl PiEngine {
     pub fn new(cfg: PiConfig, launch: Arc<dyn Launch>) -> PiEngine {
-        PiEngine {
-            cfg,
-            launch,
-            proc: tokio::sync::Mutex::new(None),
-            session: std::sync::Mutex::new(None),
-        }
+        PiEngine { cfg, launch, proc: tokio::sync::Mutex::new(None), session: std::sync::Mutex::new(None) }
     }
 
     /// The sandbox's command line for this turn (`bwrap <args>`, the
@@ -714,35 +539,22 @@ impl PiEngine {
     }
 
     /// `sandbox`, with the plan the line is laid out from.
-    fn sandbox_plan(
-        &self,
-        ctx: &TurnContext,
-    ) -> Result<Option<(Vec<String>, crate::sandbox::Plan)>, EngineError> {
+    fn sandbox_plan(&self, ctx: &TurnContext) -> Result<Option<(Vec<String>, crate::sandbox::Plan)>, EngineError> {
         if ctx.foreign {
-            return Err(unsupported(
-                "this is a teammate's session, which gruntas holds on Claude Code and Codex only, not on pi",
-            ));
+            return Err(unsupported("this is a teammate's session, which gruntas holds on Claude Code and Codex only, not on pi"));
         }
         if ctx.fence.is_none() && !self.cfg.setup.chat_started() {
             return Ok(None);
         }
-        let bwrap = (self.cfg.enforcer)().map_err(|why| {
-            unsupported(format!(
-                "this session runs only in a sandbox, and pi has none of its own: {why}"
-            ))
-        })?;
+        let bwrap = (self.cfg.enforcer)().map_err(|why| unsupported(format!("this session runs only in a sandbox, and pi has none of its own: {why}")))?;
         let c = &self.cfg.confine;
         // A sandbox that hides neither the person's home nor the gruntas
         // home hides nothing the contract needs it to.
         let Some(home) = c.home.as_deref() else {
-            return Err(unsupported(
-                "this session runs only in a sandbox, and gruntas was not told the person's home to hide from it",
-            ));
+            return Err(unsupported("this session runs only in a sandbox, and gruntas was not told the person's home to hide from it"));
         };
         if c.secrets.is_empty() {
-            return Err(unsupported(
-                "this session runs only in a sandbox, and gruntas was not told the gruntas home to hide from it",
-            ));
+            return Err(unsupported("this session runs only in a sandbox, and gruntas was not told the gruntas home to hide from it"));
         }
         // The daemon's runtime directory, where a gate socket may be, too.
         let mut secrets = c.secrets.clone();
@@ -753,45 +565,23 @@ impl PiEngine {
             }
         }
         let canon = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
-        if secrets
-            .iter()
-            .any(|s| canon(&ctx.cwd).starts_with(canon(s)))
-        {
-            return Err(unsupported(format!(
-                "this session's folder, {}, is inside what its sandbox hides",
-                ctx.cwd.display()
-            )));
+        if secrets.iter().any(|s| canon(&ctx.cwd).starts_with(canon(s))) {
+            return Err(unsupported(format!("this session's folder, {}, is inside what its sandbox hides", ctx.cwd.display())));
         }
         use crate::sandbox::{By, Plan, Profile as Reach, Sandbox};
         // pi's own project directory: what loads in pi's process, outside
         // the sandbox, when pi next starts.
         let mut protected = c.protected.clone();
         protected.push(ctx.cwd.join(".pi"));
-        let plan = Plan::new(
-            Sandbox {
-                profile: Reach::Workspace,
-                by: By::Bubblewrap,
-            },
-            &ctx.cwd,
-            &[],
-            &c.read_dirs,
-            &protected,
-            &secrets,
-            Some(home),
-        );
+        let plan = Plan::new(Sandbox { profile: Reach::Workspace, by: By::Bubblewrap }, &ctx.cwd, &[], &c.read_dirs, &protected, &secrets, Some(home));
         if let Some(why) = &plan.refused {
-            return Err(unsupported(format!(
-                "this session's sandbox cannot be made: {why}"
-            )));
+            return Err(unsupported(format!("this session's sandbox cannot be made: {why}")));
         }
         // The session's directory holds the sandbox's own line and
         // extension: a command that could write it would choose its own.
         let session_dir = canon(&ctx.session_dir);
         if plan.writable.iter().any(|w| session_dir.starts_with(w)) && !plan.hides(&session_dir) {
-            return Err(unsupported(format!(
-                "this session's directory, {}, is inside what its sandbox may write",
-                ctx.session_dir.display()
-            )));
+            return Err(unsupported(format!("this session's directory, {}, is inside what its sandbox may write", ctx.session_dir.display())));
         }
         let mut line = vec![bwrap.display().to_string()];
         line.extend(plan.bwrap_args());
@@ -803,166 +593,61 @@ impl PiEngine {
 
     /// Starts this session's pi on `account`, resuming `resume`, and waits
     /// for its gate's proof: no proof, no pi.
-    async fn start(
-        &self,
-        ctx: &TurnContext,
-        account: &str,
-        resume: Option<String>,
-        sandboxed: bool,
-    ) -> Result<Proc, EngineError> {
+    async fn start(&self, ctx: &TurnContext, account: &str, resume: Option<String>, sandboxed: bool) -> Result<Proc, EngineError> {
         let sessions = ctx.session_dir.join("pi");
-        std::fs::create_dir_all(&sessions).map_err(|e| {
-            EngineError::new(
-                "pi_session_dir",
-                format!("{} could not be made: {e}", sessions.display()),
-            )
-        })?;
+        std::fs::create_dir_all(&sessions).map_err(|e| EngineError::new("pi_session_dir", format!("{} could not be made: {e}", sessions.display())))?;
         // Only a session file of this session's own.
         let within = sessions.canonicalize().unwrap_or_else(|_| sessions.clone());
-        let resume = resume.filter(|f| {
-            Path::new(f).is_file()
-                && Path::new(f)
-                    .canonicalize()
-                    .is_ok_and(|c| c.starts_with(&within))
-        });
-        let gate = match GateSocket::bind(&self.cfg.gates, &ctx.session_id, self.cfg.check.clone())
-        {
+        let resume = resume.filter(|f| Path::new(f).is_file() && Path::new(f).canonicalize().is_ok_and(|c| c.starts_with(&within)));
+        let gate = match GateSocket::bind(&self.cfg.gates, &ctx.session_id, self.cfg.check.clone()) {
             Ok(g) => g,
             // A gruntas home too deep for a socket's path: the daemon's own
             // runtime directory, still a 0700 directory of its own.
-            Err(e) if gate::too_long(&e) => GateSocket::bind(
-                &self.cfg.runtime.join("pi"),
-                &ctx.session_id,
-                self.cfg.check.clone(),
-            )
-            .map_err(|e| {
-                EngineError::new(
-                    "pi_gate",
-                    format!("pi's gate socket could not be made: {e}"),
-                )
-            })?,
-            Err(e) => {
-                return Err(EngineError::new(
-                    "pi_gate",
-                    format!("pi's gate socket could not be made: {e}"),
-                ));
-            }
+            Err(e) if gate::too_long(&e) => GateSocket::bind(&self.cfg.runtime.join("pi"), &ctx.session_id, self.cfg.check.clone()).map_err(|e| EngineError::new("pi_gate", format!("pi's gate socket could not be made: {e}")))?,
+            Err(e) => return Err(EngineError::new("pi_gate", format!("pi's gate socket could not be made: {e}"))),
         };
         let model = ctx.model.model.as_str();
         let mut env: Vec<(String, String)> = ctx.env.clone();
         env.push((crate::launch::PI_ACCOUNT.into(), account.to_string()));
-        env.push((
-            pi_gate::SOCKET_ENV.into(),
-            gate.path().display().to_string(),
-        ));
+        env.push((pi_gate::SOCKET_ENV.into(), gate.path().display().to_string()));
         env.push((pi_gate::NONCE_ENV.into(), gate.nonce().to_string()));
         let ext = sessions.join("gruntas-sandbox.js");
         if sandboxed {
-            write_private(&ext, SANDBOX_EXTENSION.as_bytes()).map_err(|e| {
-                unsupported(format!("the sandbox's extension could not be written: {e}"))
-            })?;
-            env.push((
-                SANDBOX_ENV.into(),
-                sessions.join("sandbox.json").display().to_string(),
-            ));
+            write_private(&ext, SANDBOX_EXTENSION.as_bytes()).map_err(|e| unsupported(format!("the sandbox's extension could not be written: {e}")))?;
+            env.push((SANDBOX_ENV.into(), sessions.join("sandbox.json").display().to_string()));
         }
         // Nothing of gruntas's own reaches pi but what is set above and the
         // gruntas home the account is found in.
         let set: Vec<String> = env.iter().map(|(k, _)| k.clone()).collect();
-        let remove: Vec<String> = std::env::vars_os()
-            .map(|(k, _)| k.to_string_lossy().to_string())
-            .filter(|k| k.starts_with("GRUNTAS_") && k != "GRUNTAS_HOME" && !set.contains(k))
-            .collect();
-        let launched = self
-            .launch
-            .launch(
-                args(
-                    &self.cfg.setup,
-                    model,
-                    &self.cfg.extension,
-                    &sessions,
-                    resume.as_deref(),
-                    sandboxed.then_some(ext.as_path()),
-                ),
-                env,
-                remove,
-                &ctx.cwd,
-            )
-            .await?;
+        let remove: Vec<String> = std::env::vars_os().map(|(k, _)| k.to_string_lossy().to_string()).filter(|k| k.starts_with("GRUNTAS_") && k != "GRUNTAS_HOME" && !set.contains(k)).collect();
+        let launched = self.launch.launch(args(&self.cfg.setup, model, &self.cfg.extension, &sessions, resume.as_deref(), sandboxed.then_some(ext.as_path())), env, remove, &ctx.cwd).await?;
         let gate = Arc::new(gate);
-        let mut p = Proc {
-            stdin: launched.stdin,
-            lines: BufReader::new(launched.stdout).lines(),
-            held: VecDeque::new(),
-            gate: gate.clone(),
-            child: launched.child,
-            next: 0,
-            session: None,
-            account: account.to_string(),
-            sandboxed,
-            spent: false,
-        };
+        let mut p = Proc { stdin: launched.stdin, lines: BufReader::new(launched.stdout).lines(), held: VecDeque::new(), gate: gate.clone(), child: launched.child, next: 0, session: None, account: account.to_string(), sandboxed, spent: false };
         // No proof, no prompt (D10). pi exiting first is no proof either.
         let proven = tokio::select! {
             ok = tokio::time::timeout(self.cfg.proof_within, gate.proven()) => ok.unwrap_or(false),
             _ = exited(&mut p) => false,
         };
         if !proven {
-            return Err(EngineError::new(
-                "pi_gate_unproven",
-                "pi's gruntas gate did not prove itself loaded, so nothing was sent to pi: run gruntas pi extension",
-            ));
+            return Err(EngineError::new("pi_gate_unproven", "pi's gruntas gate did not prove itself loaded, so nothing was sent to pi: run gruntas pi extension"));
         }
         let state = p.ask(json!({"type": "get_state"})).await?;
         p.session = state["data"]["sessionFile"].as_str().map(String::from);
         Ok(p)
     }
 
-    async fn turn(
-        &self,
-        p: &mut Proc,
-        ctx: &mut TurnContext,
-        events: &Events,
-    ) -> Result<TurnEnd, EngineError> {
+    async fn turn(&self, p: &mut Proc, ctx: &mut TurnContext, events: &Events) -> Result<TurnEnd, EngineError> {
         let gate = p.gate.clone();
-        let _ = events
-            .send(EngineEvent::Context {
-                system: SYSTEM_NOTE.into(),
-                tools: Vec::new(),
-            })
-            .await;
+        let _ = events.send(EngineEvent::Context { system: SYSTEM_NOTE.into(), tools: Vec::new() }).await;
         if let Some(file) = &p.session {
-            let _ = events
-                .send(EngineEvent::BackendSession {
-                    backend: BACKEND.into(),
-                    session_id: file.clone(),
-                    transcript: Some(file.clone()),
-                    billing: None,
-                })
-                .await;
+            let _ = events.send(EngineEvent::BackendSession { backend: BACKEND.into(), session_id: file.clone(), transcript: Some(file.clone()), billing: None }).await;
         }
         let prompt = match ctx.history.last().map(|h| &h.item) {
             Some(Item::UserText { text, .. }) => text.clone(),
-            _ => {
-                return Err(EngineError::new(
-                    "empty_prompt",
-                    "a pi turn needs the prompt as its last item",
-                ));
-            }
+            _ => return Err(EngineError::new("empty_prompt", "a pi turn needs the prompt as its last item")),
         };
-        let first = p
-            .send(json!({"type": "prompt", "message": as_text(&prompt)}))
-            .await?;
-        let mut run = Run {
-            t: stream::Translate::new(&ctx.turn_id),
-            prompts: HashSet::from([first]),
-            run_coming: false,
-            running: false,
-            echoes_to_skip: 1,
-            sent: VecDeque::new(),
-            stop: Stop::No,
-            last: None,
-        };
+        let first = p.send(json!({"type": "prompt", "message": as_text(&prompt)})).await?;
+        let mut run = Run { t: stream::Translate::new(&ctx.turn_id), prompts: HashSet::from([first]), run_coming: false, running: false, echoes_to_skip: 1, sent: VecDeque::new(), stop: Stop::No, last: None };
         let mut stop_by: Option<tokio::time::Instant> = None;
         loop {
             let r = tokio::select! {
@@ -1037,13 +722,7 @@ struct Run {
 
 impl Run {
     /// One of pi's records: the turn's end, when it ended.
-    async fn on(
-        &mut self,
-        r: &Value,
-        p: &mut Proc,
-        ctx: &mut TurnContext,
-        events: &Events,
-    ) -> Result<Option<TurnEnd>, EngineError> {
+    async fn on(&mut self, r: &Value, p: &mut Proc, ctx: &mut TurnContext, events: &Events) -> Result<Option<TurnEnd>, EngineError> {
         match r["type"].as_str() {
             Some("response") => self.response(r, p, ctx, events).await,
             Some("agent_start") => {
@@ -1063,16 +742,9 @@ impl Run {
             Some("extension_ui_request") => {
                 // No person answers pi's dialogs headless: each is
                 // cancelled. The gate asks on its own socket.
-                if matches!(
-                    r["method"].as_str(),
-                    Some("select" | "confirm" | "input" | "editor")
-                ) {
-                    let cancelled =
-                        json!({"type": "extension_ui_response", "id": r["id"], "cancelled": true});
-                    p.stdin
-                        .write_all(format!("{cancelled}\n").as_bytes())
-                        .await
-                        .map_err(gone)?;
+                if matches!(r["method"].as_str(), Some("select" | "confirm" | "input" | "editor")) {
+                    let cancelled = json!({"type": "extension_ui_response", "id": r["id"], "cancelled": true});
+                    p.stdin.write_all(format!("{cancelled}\n").as_bytes()).await.map_err(gone)?;
                 }
                 Ok(None)
             }
@@ -1094,25 +766,12 @@ impl Run {
         }
     }
 
-    async fn response(
-        &mut self,
-        r: &Value,
-        p: &mut Proc,
-        ctx: &mut TurnContext,
-        events: &Events,
-    ) -> Result<Option<TurnEnd>, EngineError> {
+    async fn response(&mut self, r: &Value, p: &mut Proc, ctx: &mut TurnContext, events: &Events) -> Result<Option<TurnEnd>, EngineError> {
         let id = r["id"].as_str().unwrap_or_default().to_string();
         if self.prompts.remove(&id) {
             if r["success"] != true {
-                ctx.steers
-                    .put_back(self.sent.drain(..).map(|(_, s)| s).collect());
-                return Err(EngineError::new(
-                    "pi_refused",
-                    format!(
-                        "pi refused the prompt: {}",
-                        r["error"].as_str().unwrap_or("no reason given")
-                    ),
-                ));
+                ctx.steers.put_back(self.sent.drain(..).map(|(_, s)| s).collect());
+                return Err(EngineError::new("pi_refused", format!("pi refused the prompt: {}", r["error"].as_str().unwrap_or("no reason given"))));
             }
             if r["data"]["disposition"] != "handled" {
                 self.run_coming = true;
@@ -1121,12 +780,7 @@ impl Run {
             // Taken by an input handler of the person's: delivered, and no
             // run follows for it, and it is the transcript's as a steer pi
             // took is. When nothing else is coming, pi is idle.
-            if let Some((_, s)) = self
-                .sent
-                .iter()
-                .position(|(sid, _)| *sid == id)
-                .and_then(|i| self.sent.remove(i))
-            {
+            if let Some((_, s)) = self.sent.iter().position(|(sid, _)| *sid == id).and_then(|i| self.sent.remove(i)) {
                 for ev in self.t.user(s.item()) {
                     let _ = events.send(ev).await;
                 }
@@ -1136,33 +790,19 @@ impl Run {
             }
         } else if matches!(&self.stop, Stop::Clearing(c) if *c == id) {
             // What pi had queued and not delivered goes back.
-            ctx.steers
-                .put_back(self.sent.drain(..).map(|(_, s)| s).collect());
+            ctx.steers.put_back(self.sent.drain(..).map(|(_, s)| s).collect());
             self.stop = Stop::Aborting(p.send(json!({"type": "abort"})).await?);
         } else if r["success"] == false && self.sent.iter().any(|(sid, _)| *sid == id) {
-            ctx.steers
-                .put_back(self.sent.drain(..).map(|(_, s)| s).collect());
-            return Err(EngineError::new(
-                "pi_refused",
-                format!(
-                    "pi refused a message: {}",
-                    r["error"].as_str().unwrap_or("no reason given")
-                ),
-            ));
+            ctx.steers.put_back(self.sent.drain(..).map(|(_, s)| s).collect());
+            return Err(EngineError::new("pi_refused", format!("pi refused a message: {}", r["error"].as_str().unwrap_or("no reason given"))));
         }
         Ok(None)
     }
 
-    async fn settled(
-        &mut self,
-        r: &Value,
-        p: &mut Proc,
-        ctx: &mut TurnContext,
-    ) -> Result<Option<TurnEnd>, EngineError> {
+    async fn settled(&mut self, r: &Value, p: &mut Proc, ctx: &mut TurnContext) -> Result<Option<TurnEnd>, EngineError> {
         if self.stop != Stop::No || r["aborted"] == true {
             // pi clears what it held itself: it goes back to the host.
-            ctx.steers
-                .put_back(self.sent.drain(..).map(|(_, s)| s).collect());
+            ctx.steers.put_back(self.sent.drain(..).map(|(_, s)| s).collect());
             return Ok(Some(TurnEnd::Interrupted));
         }
         self.idle(p, ctx).await
@@ -1170,18 +810,13 @@ impl Run {
 
     /// pi is idle: steering that came as it settled starts it again, else
     /// the turn ends as its last message did.
-    async fn idle(
-        &mut self,
-        p: &mut Proc,
-        ctx: &mut TurnContext,
-    ) -> Result<Option<TurnEnd>, EngineError> {
+    async fn idle(&mut self, p: &mut Proc, ctx: &mut TurnContext) -> Result<Option<TurnEnd>, EngineError> {
         // A steer sent as pi settled sits in pi's queue, which an idle pi
         // does not run (pi 1.10 queues an idle `steer`): taken back from
         // it, and sent again below with any that came since.
         if !self.sent.is_empty() {
             p.send(json!({"type": "clear_queue"})).await?;
-            ctx.steers
-                .put_back(self.sent.drain(..).map(|(_, s)| s).collect());
+            ctx.steers.put_back(self.sent.drain(..).map(|(_, s)| s).collect());
         }
         if !ctx.steers.close_if_empty() {
             for (i, s) in ctx.steers.take().into_iter().enumerate() {
@@ -1196,12 +831,7 @@ impl Run {
             return Ok(None);
         }
         match &self.last {
-            Some(stream::Ended { stop_reason, error }) if stop_reason == "error" => {
-                Err(model_failed(
-                    error.as_deref().unwrap_or("no reason given"),
-                    &ctx.model.instance,
-                ))
-            }
+            Some(stream::Ended { stop_reason, error }) if stop_reason == "error" => Err(model_failed(error.as_deref().unwrap_or("no reason given"), &ctx.model.instance)),
             _ => Ok(Some(TurnEnd::Completed)),
         }
     }
@@ -1238,11 +868,7 @@ impl Engine for PiEngine {
         WireApi::ClaudeCode
     }
 
-    fn run_turn<'a>(
-        &'a self,
-        mut ctx: TurnContext,
-        events: Events,
-    ) -> BoxFuture<'a, Result<TurnEnd, EngineError>> {
+    fn run_turn<'a>(&'a self, mut ctx: TurnContext, events: Events) -> BoxFuture<'a, Result<TurnEnd, EngineError>> {
         Box::pin(async move {
             // Refused before any pi runs: a fence or a chat start this
             // machine cannot sandbox.
@@ -1251,9 +877,7 @@ impl Engine for PiEngine {
             // `.claude`, `.pi`...): what the turn's commands leave of them
             // is removed when the turn ends (dropped), before any git, agent
             // or pi starts there outside the sandbox.
-            let _unfenced = planned
-                .as_ref()
-                .map(|(_, plan)| crate::sandbox::Unfenced::before(plan));
+            let _unfenced = planned.as_ref().map(|(_, plan)| crate::sandbox::Unfenced::before(plan));
             let line = planned.map(|(line, _)| line);
             let account = ctx.model.instance.clone();
             let mut slot = self.proc.lock().await;
@@ -1261,34 +885,19 @@ impl Engine for PiEngine {
             // another account (the host rolled the session over), nor one
             // started without the sandbox this turn needs: let go of, and a
             // fresh one, on the same session file, proves itself again.
-            if slot.as_ref().is_some_and(|p| {
-                !p.gate.runs_turn()
-                    || p.spent
-                    || p.account != account
-                    || p.sandboxed != line.is_some()
-            }) {
+            if slot.as_ref().is_some_and(|p| !p.gate.runs_turn() || p.spent || p.account != account || p.sandboxed != line.is_some()) {
                 *slot = None;
             }
             // The session file this engine's pi last had is the freshest
             // (the host keeps one for each account); after a restart, the
             // host's.
-            let resume = self
-                .session
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone()
-                .or_else(|| ctx.backend_session.clone());
+            let resume = self.session.lock().unwrap_or_else(|e| e.into_inner()).clone().or_else(|| ctx.backend_session.clone());
             if let Some(line) = &line {
                 // The sandbox as the workspace is now: written before pi
                 // can run a command this turn.
                 let file = ctx.session_dir.join("pi").join("sandbox.json");
-                std::fs::create_dir_all(ctx.session_dir.join("pi"))
-                    .map_err(|e| unsupported(format!("the sandbox could not be set: {e}")))?;
-                write_private(
-                    &file,
-                    serde_json::to_string(line).unwrap_or_default().as_bytes(),
-                )
-                .map_err(|e| unsupported(format!("the sandbox could not be set: {e}")))?;
+                std::fs::create_dir_all(ctx.session_dir.join("pi")).map_err(|e| unsupported(format!("the sandbox could not be set: {e}")))?;
+                write_private(&file, serde_json::to_string(line).unwrap_or_default().as_bytes()).map_err(|e| unsupported(format!("the sandbox could not be set: {e}")))?;
             }
             if slot.is_none() {
                 let p = self.start(&ctx, &account, resume, line.is_some()).await?;
@@ -1327,11 +936,7 @@ mod tests {
     use super::*;
 
     fn setup(profile: Profile, trusted: bool) -> Setup {
-        Setup {
-            profile,
-            started_by: StartedBy::Terminal,
-            trusted,
-        }
+        Setup { profile, started_by: StartedBy::Terminal, trusted }
     }
 
     /// D9: a project's extensions load only in a trusted clone, and never
@@ -1339,52 +944,19 @@ mod tests {
     /// it.
     #[test]
     fn project_extensions_load_only_in_a_trusted_clone_and_never_from_a_chat() {
-        let a = |s: Setup| {
-            args(
-                &s,
-                "m",
-                Path::new("/c/gruntas.js"),
-                Path::new("/s/pi"),
-                None,
-                None,
-            )
-        };
+        let a = |s: Setup| args(&s, "m", Path::new("/c/gruntas.js"), Path::new("/s/pi"), None, None);
         assert!(a(setup(Profile::Safe, true)).contains(&"--approve".to_string()));
         assert!(a(setup(Profile::SafeAllow, true)).contains(&"--approve".to_string()));
-        let chat_by = |started_by| Setup {
-            profile: Profile::Safe,
-            started_by,
-            trusted: true,
-        };
-        for s in [
-            setup(Profile::Safe, false),
-            setup(Profile::Chat, true),
-            setup(Profile::Chat, false),
-            setup(Profile::Unknown, true),
-            chat_by(StartedBy::Chat),
-            chat_by(StartedBy::Unknown),
-        ] {
+        let chat_by = |started_by| Setup { profile: Profile::Safe, started_by, trusted: true };
+        for s in [setup(Profile::Safe, false), setup(Profile::Chat, true), setup(Profile::Chat, false), setup(Profile::Unknown, true), chat_by(StartedBy::Chat), chat_by(StartedBy::Unknown)] {
             let v = a(s);
-            assert!(
-                v.contains(&"--no-approve".to_string()) && !v.contains(&"--approve".to_string()),
-                "{s:?}: {v:?}"
-            );
+            assert!(v.contains(&"--no-approve".to_string()) && !v.contains(&"--approve".to_string()), "{s:?}: {v:?}");
         }
         assert!(a(chat_by(StartedBy::Agent)).contains(&"--approve".to_string()));
         // Sandboxed, a trusted clone's project resources do not load either:
         // its commands could have written them.
-        let v = args(
-            &setup(Profile::Safe, true),
-            "m",
-            Path::new("/c/gruntas.js"),
-            Path::new("/s/pi"),
-            None,
-            Some(Path::new("/s/pi/gruntas-sandbox.js")),
-        );
-        assert!(
-            v.contains(&"--no-approve".to_string()) && !v.contains(&"--approve".to_string()),
-            "{v:?}"
-        );
+        let v = args(&setup(Profile::Safe, true), "m", Path::new("/c/gruntas.js"), Path::new("/s/pi"), None, Some(Path::new("/s/pi/gruntas-sandbox.js")));
+        assert!(v.contains(&"--no-approve".to_string()) && !v.contains(&"--approve".to_string()), "{v:?}");
     }
 
     /// pi on `PATH`: only an absolute entry is searched, and only a bare
@@ -1399,30 +971,11 @@ mod tests {
         std::fs::write(&pi, "#!/bin/sh\n").unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&pi, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let bare = PiBinary {
-            pi: PathBuf::from("pi"),
-        };
-        assert_eq!(
-            bare.resolved_on(&format!("rel:bin:{}", dir.join("abs").display()))
-                .unwrap(),
-            pi
-        );
-        assert_eq!(
-            bare.resolved_on("rel:bin:.").unwrap_err().code,
-            "pi_missing",
-            "a relative entry is never searched"
-        );
+        let bare = PiBinary { pi: PathBuf::from("pi") };
+        assert_eq!(bare.resolved_on(&format!("rel:bin:{}", dir.join("abs").display())).unwrap(), pi);
+        assert_eq!(bare.resolved_on("rel:bin:.").unwrap_err().code, "pi_missing", "a relative entry is never searched");
         for relative in ["./pi", "bin/pi"] {
-            assert_eq!(
-                PiBinary {
-                    pi: PathBuf::from(relative)
-                }
-                .resolved_on(&dir.join("abs").display().to_string())
-                .unwrap_err()
-                .code,
-                "pi_missing",
-                "{relative}"
-            );
+            assert_eq!(PiBinary { pi: PathBuf::from(relative) }.resolved_on(&dir.join("abs").display().to_string()).unwrap_err().code, "pi_missing", "{relative}");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1434,16 +987,9 @@ mod tests {
     fn letting_go_kills_the_groups_under_pi() {
         use std::io::BufRead;
         use std::os::unix::process::CommandExt;
-        let mut sh = std::process::Command::new("/bin/sh")
-            .args(["-c", "setsid -w sleep 300 & echo $!; wait"])
-            .stdout(std::process::Stdio::piped())
-            .process_group(0)
-            .spawn()
-            .unwrap();
+        let mut sh = std::process::Command::new("/bin/sh").args(["-c", "setsid -w sleep 300 & echo $!; wait"]).stdout(std::process::Stdio::piped()).process_group(0).spawn().unwrap();
         let mut first = String::new();
-        std::io::BufReader::new(sh.stdout.take().unwrap())
-            .read_line(&mut first)
-            .unwrap();
+        std::io::BufReader::new(sh.stdout.take().unwrap()).read_line(&mut first).unwrap();
         let pid = i32::try_from(sh.id()).unwrap();
         // The command's own tree, in a session of its own.
         let mut under = Vec::new();
@@ -1454,25 +1000,11 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        let own: Vec<i32> = under
-            .iter()
-            .filter(|(_, g)| *g != pid)
-            .map(|(p, _)| *p)
-            .collect();
-        assert!(
-            !own.is_empty(),
-            "a command in a group of its own: {under:?}"
-        );
+        let own: Vec<i32> = under.iter().filter(|(_, g)| *g != pid).map(|(p, _)| *p).collect();
+        assert!(!own.is_empty(), "a command in a group of its own: {under:?}");
         kill_tree(pid);
         let _ = sh.wait();
-        let alive = |p: i32| {
-            std::fs::read_to_string(format!("/proc/{p}/stat")).is_ok_and(|s| {
-                s.rsplit(')')
-                    .next()
-                    .and_then(|r| r.split_whitespace().next())
-                    != Some("Z")
-            })
-        };
+        let alive = |p: i32| std::fs::read_to_string(format!("/proc/{p}/stat")).is_ok_and(|s| s.rsplit(')').next().and_then(|r| r.split_whitespace().next()) != Some("Z"));
         for _ in 0..500 {
             if !own.iter().any(|p| alive(*p)) {
                 return;
@@ -1486,25 +1018,8 @@ mod tests {
     /// model is on the gruntas provider; gruntas's extension is last.
     #[test]
     fn the_persons_setup_loads_and_the_model_is_on_the_gruntas_provider() {
-        let v = args(
-            &setup(Profile::Safe, true),
-            "claude-opus-5-5",
-            Path::new("/c/gruntas.js"),
-            Path::new("/s/pi"),
-            Some("/s/pi/x.jsonl"),
-            None,
-        );
-        for off in [
-            "--no-session",
-            "--no-extensions",
-            "--no-skills",
-            "--no-context-files",
-            "--agent-dir",
-            "--no-prompt-templates",
-            "--offline",
-            "--no-builtin-tools",
-            "--tools",
-        ] {
+        let v = args(&setup(Profile::Safe, true), "claude-opus-5-5", Path::new("/c/gruntas.js"), Path::new("/s/pi"), Some("/s/pi/x.jsonl"), None);
+        for off in ["--no-session", "--no-extensions", "--no-skills", "--no-context-files", "--agent-dir", "--no-prompt-templates", "--offline", "--no-builtin-tools", "--tools"] {
             assert!(!v.iter().any(|x| x == off), "{off}: {v:?}");
         }
         let pair = |k: &str| v.iter().position(|x| x == k).map(|i| v[i + 1].as_str());
@@ -1520,25 +1035,11 @@ mod tests {
     /// no other, no MCP; gruntas's extension still last.
     #[test]
     fn a_sandboxed_pi_has_the_sandboxes_bash_alone() {
-        let v = args(
-            &setup(Profile::Chat, true),
-            "m",
-            Path::new("/c/gruntas.js"),
-            Path::new("/s/pi"),
-            None,
-            Some(Path::new("/s/pi/gruntas-sandbox.js")),
-        );
+        let v = args(&setup(Profile::Chat, true), "m", Path::new("/c/gruntas.js"), Path::new("/s/pi"), None, Some(Path::new("/s/pi/gruntas-sandbox.js")));
         let at = |k: &str| v.iter().position(|x| x == k).unwrap();
         assert_eq!(v[at("--tools") + 1], SANDBOX_TOOL);
-        assert!(
-            v.contains(&"--no-builtin-tools".to_string()) && v.contains(&"--no-mcp".to_string())
-        );
-        let es: Vec<&str> = v
-            .iter()
-            .enumerate()
-            .filter(|(_, x)| *x == "-e")
-            .map(|(i, _)| v[i + 1].as_str())
-            .collect();
+        assert!(v.contains(&"--no-builtin-tools".to_string()) && v.contains(&"--no-mcp".to_string()));
+        let es: Vec<&str> = v.iter().enumerate().filter(|(_, x)| *x == "-e").map(|(i, _)| v[i + 1].as_str()).collect();
         assert_eq!(es, ["/s/pi/gruntas-sandbox.js", "/c/gruntas.js"]);
     }
 
@@ -1560,10 +1061,7 @@ mod tests {
             assert_eq!(line.lines().count(), 1, "{line}");
             assert!(line.contains("install pi 1.10"), "{line}");
         }
-        assert_eq!(
-            check_version("1.11.0").unwrap_err(),
-            "pi 1.11.0 is not a version gruntas runs (1.10.0 up to 1.11): install pi 1.10"
-        );
+        assert_eq!(check_version("1.11.0").unwrap_err(), "pi 1.11.0 is not a version gruntas runs (1.10.0 up to 1.11): install pi 1.10");
     }
 
     /// The version is stdout's: a warning on stderr does not refuse a pi
@@ -1581,33 +1079,14 @@ mod tests {
     fn a_limit_is_reported_as_one() {
         let e = model_failed("Claude AI usage limit reached|1766150000", "claude:work");
         assert!(e.limited(), "{e:?}");
-        assert_eq!(
-            (e.code.as_str(), e.status, e.resets_at_ms),
-            ("usage_limit", 429, Some(1_766_150_000_000))
-        );
-        for said in [
-            "429 {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\"}}",
-            "Rate limit exceeded",
-            "You've hit your limit · resets 3pm",
-        ] {
+        assert_eq!((e.code.as_str(), e.status, e.resets_at_ms), ("usage_limit", 429, Some(1_766_150_000_000)));
+        for said in ["429 {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\"}}", "Rate limit exceeded", "You've hit your limit · resets 3pm"] {
             assert!(model_failed(said, "claude:work").limited(), "{said}");
         }
-        for said in [
-            "429 Too Many Requests",
-            "API error (status 429): slow down",
-            "HTTP 429",
-        ] {
+        for said in ["429 Too Many Requests", "API error (status 429): slow down", "HTTP 429"] {
             assert!(model_failed(said, "claude:work").limited(), "{said}");
         }
-        for said in [
-            "connection reset",
-            "error at line 14290",
-            "error at line 429",
-            "context limit reached",
-            "prompt is too long: context limit reached",
-            "4290 tokens",
-            "overloaded",
-        ] {
+        for said in ["connection reset", "error at line 14290", "error at line 429", "context limit reached", "prompt is too long: context limit reached", "4290 tokens", "overloaded"] {
             let e = model_failed(said, "claude:work");
             assert!(!e.limited() && e.code == "pi_error", "{said}: {e:?}");
         }

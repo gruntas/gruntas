@@ -51,9 +51,7 @@ fn sweep(s: &mut SyncStore, now: Timestamp) {
 /// POST /v1/users/:user_id/pairing/codes.
 pub fn relay(app: &App, req: &mut Req) -> Resp {
     let mut run = || -> Result<Resp, Resp> {
-        let body = req
-            .read_body(1 << 20)
-            .map_err(|_| crate::errors::bad_request())?;
+        let body = req.read_body(1 << 20).map_err(|_| crate::errors::bad_request())?;
         let mut s = app.lock();
         let now = s.now();
         let who = caller_of(&s.sync, req)?;
@@ -66,18 +64,11 @@ pub fn relay(app: &App, req: &mut Req) -> Resp {
             Some(Value::Str(p)) if !p.is_empty() && p.len() <= 64 => p.clone(),
             _ => return Err(invalid("pairing", "must be the pairing's id")),
         };
-        let Some(Value::Arr(items)) = f.get_value("pairing_codes") else {
-            return Err(invalid("pairing_codes", "must be a list"));
-        };
+        let Some(Value::Arr(items)) = f.get_value("pairing_codes") else { return Err(invalid("pairing_codes", "must be a list")) };
         if items.len() > RECIPIENTS {
             return Err(invalid("pairing_codes", "names too many devices"));
         }
-        let person = s
-            .sync
-            .people
-            .get(&who.person)
-            .cloned()
-            .ok_or_else(crate::devices::no_device_list)?;
+        let person = s.sync.people.get(&who.person).cloned().ok_or_else(crate::devices::no_device_list)?;
         let mut held = Vec::new();
         for item in items {
             let f = item.fields();
@@ -90,48 +81,23 @@ pub fn relay(app: &App, req: &mut Req) -> Resp {
                 _ => return Err(invalid("sealed", "must be hex")),
             };
             match person.device(&device) {
-                Some(d) if d.active() && d.kind == "device" && d.id != by => {
-                    held.push((device, sealed))
-                }
-                _ => {
-                    return Err(error(
-                        404,
-                        "no_device",
-                        &format!("device {device} is not another active machine on your list"),
-                        None,
-                    ));
-                }
+                Some(d) if d.active() && d.kind == "device" && d.id != by => held.push((device, sealed)),
+                _ => return Err(error(404, "no_device", &format!("device {device} is not another active machine on your list"), None)),
             }
         }
         sweep(&mut s.sync, now);
         let n = held.len();
         for (device, sealed) in held {
-            s.sync.pairing_codes.insert(
-                device,
-                Relayed {
-                    pairing: pairing.clone(),
-                    sealed,
-                    expires_at: now + LIFETIME,
-                },
-            );
+            s.sync.pairing_codes.insert(device, Relayed { pairing: pairing.clone(), sealed, expires_at: now + LIFETIME });
         }
-        Ok(Resp::json(
-            201,
-            &Json::map([("relayed", Json::Int(n as i64))]),
-        ))
+        Ok(Resp::json(201, &Json::map([("relayed", Json::Int(n as i64))])))
     };
     run().unwrap_or_else(|r| r)
 }
 
 /// What a presence refresh carries for `device`: its record, if one is held.
 pub fn waiting(s: &SyncStore, device: &str, now: Timestamp) -> Json {
-    let items = s
-        .pairing_codes
-        .get(device)
-        .filter(|r| r.expires_at > now)
-        .map(|r| Json::map([("sealed", Json::str(hex(&r.sealed)))]))
-        .into_iter()
-        .collect();
+    let items = s.pairing_codes.get(device).filter(|r| r.expires_at > now).map(|r| Json::map([("sealed", Json::str(hex(&r.sealed)))])).into_iter().collect();
     Json::Arr(items)
 }
 
@@ -142,14 +108,7 @@ pub fn seen(app: &App) -> Resp {
     held.sort_by_key(|(d, _)| (*d).clone());
     let held = held
         .into_iter()
-        .map(|(d, r)| {
-            Json::map([
-                ("device", Json::str(d)),
-                ("pairing", Json::str(&r.pairing)),
-                ("sealed", Json::str(hex(&r.sealed))),
-                ("expires_at", Json::str(rfc3339_nano(r.expires_at))),
-            ])
-        })
+        .map(|(d, r)| Json::map([("device", Json::str(d)), ("pairing", Json::str(&r.pairing)), ("sealed", Json::str(hex(&r.sealed))), ("expires_at", Json::str(rfc3339_nano(r.expires_at)))]))
         .collect();
     Resp::json(200, &Json::map([("pairing_codes", Json::Arr(held))]))
 }
@@ -158,9 +117,7 @@ pub fn seen(app: &App) -> Resp {
 /// front of `device` as a hostile registry would, with no checks at all.
 pub fn plant(app: &App, req: &mut Req, device: &str) -> Resp {
     let mut run = || -> Result<Resp, Resp> {
-        let body = req
-            .read_body(1 << 20)
-            .map_err(|_| crate::errors::bad_request())?;
+        let body = req.read_body(1 << 20).map_err(|_| crate::errors::bad_request())?;
         let v = crate::json::parse(&body).ok_or_else(crate::errors::bad_request)?;
         let sealed = match v.fields().get_value("sealed") {
             Some(Value::Str(h)) => blob("sealed", h, None, Some(SEALED_BYTES))?,
@@ -168,14 +125,7 @@ pub fn plant(app: &App, req: &mut Req, device: &str) -> Resp {
         };
         let mut s = app.lock();
         let now = s.now();
-        s.sync.pairing_codes.insert(
-            device.to_string(),
-            Relayed {
-                pairing: "planted".into(),
-                sealed,
-                expires_at: now + LIFETIME,
-            },
-        );
+        s.sync.pairing_codes.insert(device.to_string(), Relayed { pairing: "planted".into(), sealed, expires_at: now + LIFETIME });
         Ok(Resp::empty(204))
     };
     run().unwrap_or_else(|r| r)

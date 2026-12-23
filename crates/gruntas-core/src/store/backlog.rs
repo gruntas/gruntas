@@ -63,11 +63,7 @@ pub enum TaskState {
         account: Option<String>,
     },
     #[serde(rename_all = "camelCase")]
-    Failed {
-        by: String,
-        at_ms: i64,
-        reason: String,
-    },
+    Failed { by: String, at_ms: i64, reason: String },
     /// Stopped while it ran.
     #[serde(rename_all = "camelCase")]
     Canceled { by: String, at_ms: i64 },
@@ -89,10 +85,7 @@ impl TaskState {
 
     /// It has ended: done, failed or canceled.
     pub fn ended(&self) -> bool {
-        matches!(
-            self,
-            TaskState::Done { .. } | TaskState::Failed { .. } | TaskState::Canceled { .. }
-        )
+        matches!(self, TaskState::Done { .. } | TaskState::Failed { .. } | TaskState::Canceled { .. })
     }
 }
 
@@ -127,55 +120,24 @@ pub struct BacklogTask {
 
 /// `task` sealed at `version`, replacing the sealed bytes `previous` (none
 /// at the first version), by the writer.
-pub fn seal_backlog(
-    task: &BacklogTask,
-    version: u64,
-    previous: Option<&[u8]>,
-    ids: &IdKey,
-    by: &Writer<'_>,
-) -> Result<(RecordId, Sealed), Refusal> {
+pub fn seal_backlog(task: &BacklogTask, version: u64, previous: Option<&[u8]>, ids: &IdKey, by: &Writer<'_>) -> Result<(RecordId, Sealed), Refusal> {
     if task.prompt.len() > MAX_PROMPT {
-        return Err(Refusal::Unreadable(format!(
-            "the task's prompt is over {MAX_PROMPT} bytes"
-        )));
+        return Err(Refusal::Unreadable(format!("the task's prompt is over {MAX_PROMPT} bytes")));
     }
     let body = serde_json::to_vec(task).expect("a backlog task encodes");
     let id = ids.backlog(&task.task);
-    super::seal(
-        &Write {
-            kind: Kind::Backlog,
-            id,
-            version,
-            previous,
-            body: &body,
-        },
-        by,
-    )
-    .map(|s| (id, s))
+    super::seal(&Write { kind: Kind::Backlog, id, version, previous, body: &body }, by).map(|s| (id, s))
 }
 
 /// A backlog task, opened and held to its id and to a machine's signature.
-pub fn open_backlog(
-    stored: &Stored,
-    ids: &IdKey,
-    r: &Reader<'_>,
-) -> Result<(Opened, BacklogTask), Refusal> {
+pub fn open_backlog(stored: &Stored, ids: &IdKey, r: &Reader<'_>) -> Result<(Opened, BacklogTask), Refusal> {
     let opened = super::open(stored, None, r)?;
     let task: BacklogTask = opened.body()?;
     if opened.kind != Kind::Backlog || opened.id != ids.backlog(&task.task) {
-        return Err(Refusal::Unreadable(
-            "it is not the backlog task it names".into(),
-        ));
+        return Err(Refusal::Unreadable("it is not the backlog task it names".into()));
     }
-    if !r
-        .chain
-        .devices()
-        .iter()
-        .any(|d| d.id() == opened.signer && d.kind == DeviceKind::Device)
-    {
-        return Err(Refusal::Unreadable(
-            "it is not signed by one of your machines".into(),
-        ));
+    if !r.chain.devices().iter().any(|d| d.id() == opened.signer && d.kind == DeviceKind::Device) {
+        return Err(Refusal::Unreadable("it is not signed by one of your machines".into()));
     }
     Ok((opened, task))
 }

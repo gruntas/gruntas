@@ -13,9 +13,9 @@
 //! asked, and `completed` once setup has run to its end. Ctrl-C records
 //! nothing: each step is marked only once it is answered.
 
-use super::recovery::{self, Registered, register_first_device};
-use super::{Ctx, agent};
-use gruntas_api::{Client, Error, creds};
+use super::recovery::{self, register_first_device, Registered};
+use super::{agent, Ctx};
+use gruntas_api::{creds, Client, Error};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -47,20 +47,12 @@ fn path(ctx: &Ctx) -> Result<PathBuf, Error> {
 }
 
 fn load(ctx: &Ctx) -> State {
-    path(ctx)
-        .ok()
-        .and_then(|p| creds::read(&p).ok())
-        .unwrap_or_default()
+    path(ctx).ok().and_then(|p| creds::read(&p).ok()).unwrap_or_default()
 }
 
 fn save(ctx: &mut Ctx, s: &State) {
-    if let Err(e) = path(ctx)
-        .and_then(|p| creds::write(&p, s).map_err(|e| gruntas_api::fail("first_run_unwritable", e)))
-    {
-        ctx.warn(&format!(
-            "Could not keep where setup is, the next run asks again: {}",
-            e.fix()
-        ));
+    if let Err(e) = path(ctx).and_then(|p| creds::write(&p, s).map_err(|e| gruntas_api::fail("first_run_unwritable", e))) {
+        ctx.warn(&format!("Could not keep where setup is, the next run asks again: {}", e.fix()));
     }
 }
 
@@ -83,11 +75,7 @@ pub(super) struct Account {
 pub(super) fn account(ctx: &Ctx) -> Account {
     let state = load(ctx);
     let signed_in = agent::new_client(ctx).is_ok_and(|c| c.authenticated());
-    Account {
-        signed_in,
-        local: state.local,
-        pending: signed_in && state.pending,
-    }
+    Account { signed_in, local: state.local, pending: signed_in && state.pending }
 }
 
 /// This machine joined the person's others: nothing is owed.
@@ -119,8 +107,7 @@ pub(super) fn mark_completed(ctx: &mut Ctx) {
 /// when none is ready here, vendors asked too. Whether the setup goes on;
 /// Esc or Ctrl-C at one of its inputs is the error (CLI language D3).
 pub(super) fn model_step(ctx: &mut Ctx) -> Result<bool, Error> {
-    let ready =
-        super::status::reports(ctx).is_ok_and(|(_, _, r)| r.iter().any(|r| r.readiness.is_ready()));
+    let ready = super::status::reports(ctx).is_ok_and(|(_, _, r)| r.iter().any(|r| r.readiness.is_ready()));
     if ready {
         return Ok(true);
     }
@@ -129,18 +116,12 @@ pub(super) fn model_step(ctx: &mut Ctx) -> Result<bool, Error> {
         Ok(()) => Ok(true),
         // Said in D3's words, whatever the picker said.
         Err(e) if cancelled(&e) => Err(if e.code() == "input_interrupted" {
-            crate::output::problem::Problem::new("input_interrupted", "Cancelled, nothing changed")
-                .into()
+            crate::output::problem::Problem::new("input_interrupted", "Cancelled, nothing changed").into()
         } else {
             crate::output::errors::cancelled()
         }),
         Err(e) => {
-            warn_then(
-                ctx,
-                &format!("No model is connected: {}", e.fix()),
-                "To connect one",
-                "gruntas setup",
-            );
+            warn_then(ctx, &format!("No model is connected: {}", e.fix()), "To connect one", "gruntas setup");
             Ok(false)
         }
     }
@@ -148,10 +129,7 @@ pub(super) fn model_step(ctx: &mut Ctx) -> Result<bool, Error> {
 
 /// Whether `e` is an input the person left with Esc or Ctrl-C.
 pub(super) fn cancelled(e: &Error) -> bool {
-    matches!(
-        e.code().as_str(),
-        "selection_cancelled" | "input_interrupted"
-    )
+    matches!(e.code().as_str(), "selection_cancelled" | "input_interrupted")
 }
 
 /// A `!` line on stderr, and under it the command that deals with it (CLI
@@ -167,10 +145,7 @@ pub(super) fn warn_then(ctx: &mut Ctx, said: &str, label: &str, command: &str) {
 /// which waits for this machine's first synced session and the person having
 /// fewer than two machines (R-ONB-10, D3). From the disk alone.
 pub(super) fn attention(ctx: &Ctx) -> Vec<String> {
-    super::health::top_problem(ctx)
-        .into_iter()
-        .chain(recovery::reminder_due_here(ctx).then(|| recovery::REMINDER.to_string()))
-        .collect()
+    super::health::top_problem(ctx).into_iter().chain(recovery::reminder_due_here(ctx).then(|| recovery::REMINDER.to_string())).collect()
 }
 
 /// Bare `gruntas` once setup has run, and the screen setup ends on (CLI
@@ -185,23 +160,12 @@ pub(super) fn end_screen(ctx: &Ctx) -> Vec<String> {
     let machine = super::health::Machine::here(ctx, signed_in);
     let name = match &machine {
         super::health::Machine::Registered { name, .. } => name.clone(),
-        _ => board
-            .as_ref()
-            .map_or_else(|| "This machine".to_string(), |b| b.0.clone()),
+        _ => board.as_ref().map_or_else(|| "This machine".to_string(), |b| b.0.clone()),
     };
-    let mut warnings: Vec<String> = board
-        .as_ref()
-        .and_then(|b| b.3.clone())
-        .into_iter()
-        .chain(attention(ctx).into_iter().take(2))
-        .collect();
+    let mut warnings: Vec<String> = board.as_ref().and_then(|b| b.3.clone()).into_iter().chain(attention(ctx).into_iter().take(2)).collect();
     // D15: the person's other machines don't see this one, said first.
     #[cfg(all(feature = "harness", unix))]
-    let unseen = if signed_in {
-        super::health::not_visible(ctx, jiff::Timestamp::now().as_millisecond())
-    } else {
-        None
-    };
+    let unseen = if signed_in { super::health::not_visible(ctx, jiff::Timestamp::now().as_millisecond()) } else { None };
     #[cfg(not(all(feature = "harness", unix)))]
     let unseen: Option<String> = None;
     // A workspace this person was invited to and hasn't joined, and this
@@ -212,20 +176,9 @@ pub(super) fn end_screen(ctx: &Ctx) -> Vec<String> {
         warnings.extend(super::cluster::nudge_after_setup(ctx));
     }
     let groups = super::help::group_lines(&super::catalog::catalog(super::VERSION), colour);
-    let lead = unseen
-        .map(|why| super::health::not_visible_lead(&gruntas_client::board::sanitise(&why, 200)))
-        .unwrap_or_default();
+    let lead = unseen.map(|why| super::health::not_visible_lead(&gruntas_client::board::sanitise(&why, 200))).unwrap_or_default();
     let complete = board.as_ref().is_some_and(|b| b.3.is_none());
-    bare_lines(
-        &lead,
-        &name,
-        signed_in,
-        &warnings,
-        board.as_ref().map(|(_, v, m, _)| (v, *m)),
-        complete,
-        &groups,
-        colour,
-    )
+    bare_lines(&lead, &name, signed_in, &warnings, board.as_ref().map(|(_, v, m, _)| (v, *m)), complete, &groups, colour)
 }
 
 /// The most lines bare `gruntas` shows (R-ONB-16): the top rows give way
@@ -235,42 +188,21 @@ const BARE_LINES: usize = 15;
 /// Bare `gruntas` from what was read (D8): pure, so its three states are
 /// goldens.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn bare_lines(
-    lead: &[String],
-    name: &str,
-    signed_in: bool,
-    warnings: &[String],
-    board: Option<(&gruntas_client::board::View, usize)>,
-    complete: bool,
-    groups: &[String],
-    colour: bool,
-) -> Vec<String> {
-    use crate::output::ui::{Glyph, facts, wrap};
-    let who = if signed_in {
-        "signed in"
-    } else {
-        "this machine only"
-    };
+pub(crate) fn bare_lines(lead: &[String], name: &str, signed_in: bool, warnings: &[String], board: Option<(&gruntas_client::board::View, usize)>, complete: bool, groups: &[String], colour: bool) -> Vec<String> {
+    use crate::output::ui::{facts, wrap, Glyph};
+    let who = if signed_in { "signed in" } else { "this machine only" };
     // D15's lead first, counted in the cap like the rest.
     let mut head: Vec<String> = lead.to_vec();
     if !head.is_empty() {
         head.push(String::new());
     }
-    head.extend([
-        facts(colour, &[clip(name, 40), who.to_string()]),
-        String::new(),
-    ]);
+    head.extend([facts(colour, &[clip(name, 40), who.to_string()]), String::new()]);
     // A line that brings its own next action keeps its arrow; the rest are
     // `!`; either wrapped within the line.
     let warn = |s: &String| -> Vec<String> {
         match s.strip_prefix("→ ") {
             Some(rest) => wrap(&gruntas_client::board::sanitise(rest, 400), 72, "→ ", "  "),
-            None => wrap(
-                &gruntas_client::board::sanitise(s, 400),
-                72,
-                &format!("  {} ", Glyph::Warn.paint(colour)),
-                "    ",
-            ),
+            None => wrap(&gruntas_client::board::sanitise(s, 400), 72, &format!("  {} ", Glyph::Warn.paint(colour)), "    "),
         }
     };
     // Native Windows has no board to read (`board` is unix's).
@@ -285,20 +217,9 @@ pub(crate) fn bare_lines(
     foot.extend(groups.iter().cloned());
     foot.push(String::new());
     if !signed_in {
-        foot.push(crate::output::paint(
-            colour,
-            crate::output::DIM,
-            "Only this machine. See your others: gruntas login",
-        ));
+        foot.push(crate::output::paint(colour, crate::output::DIM, "Only this machine. See your others: gruntas login"));
     }
-    foot.push(crate::output::paint(
-        colour,
-        crate::output::DIM,
-        &format!(
-            "gruntas help <command> {} gruntas help --all",
-            crate::output::ui::dot(false)
-        ),
-    ));
+    foot.push(crate::output::paint(colour, crate::output::DIM, &format!("gruntas help <command> {} gruntas help --all", crate::output::ui::dot(false))));
     // Over the cap, the top rows give way, then the groups (and a blank).
     if head.len() + foot.len() > BARE_LINES {
         foot.retain(|l| !groups.contains(l));
@@ -307,10 +228,7 @@ pub(crate) fn bare_lines(
     let room = BARE_LINES.saturating_sub(head.len() + foot.len() + 1);
     #[cfg(unix)]
     // Rows only where one fits with its `+ N more`; none, no pointer alone.
-    let top = board
-        .filter(|_| room >= 2)
-        .map(|(view, _)| super::board::top_rows(view, room.saturating_sub(1).min(2), colour))
-        .unwrap_or_default();
+    let top = board.filter(|_| room >= 2).map(|(view, _)| super::board::top_rows(view, room.saturating_sub(1).min(2), colour)).unwrap_or_default();
     #[cfg(not(unix))]
     let top: Vec<String> = {
         let _ = (board, room);
@@ -328,27 +246,10 @@ pub(crate) fn bare_lines(
 /// What bare `gruntas` says before setup has run (D8): one next action, and
 /// where the help is.
 pub(super) fn before_setup(colour: bool) -> Vec<String> {
-    let mut lines = vec![
-        crate::output::ui::facts(
-            colour,
-            &[
-                format!("gruntas {}", super::VERSION),
-                "not set up on this machine".to_string(),
-            ],
-        ),
-        String::new(),
-    ];
-    lines.extend(crate::output::ui::hint_lines(
-        colour,
-        "Set it up, about a minute",
-        "gruntas setup",
-    ));
+    let mut lines = vec![crate::output::ui::facts(colour, &[format!("gruntas {}", super::VERSION), "not set up on this machine".to_string()]), String::new()];
+    lines.extend(crate::output::ui::hint_lines(colour, "Set it up, about a minute", "gruntas setup"));
     lines.push(String::new());
-    lines.push(crate::output::paint(
-        colour,
-        crate::output::DIM,
-        "gruntas help · gruntas help --all",
-    ));
+    lines.push(crate::output::paint(colour, crate::output::DIM, "gruntas help · gruntas help --all"));
     lines
 }
 
@@ -362,28 +263,11 @@ fn board(ctx: &Ctx) -> Option<(String, gruntas_client::board::View, usize, Optio
     let mut said: Vec<&String> = b.attention.iter().collect();
     said.sort_by_key(|a| !a.starts_with(gruntas_harness::board::NOT_SERVING));
     // A machine whose board does not open here is unread too.
-    let unread = b
-        .unopened
-        .iter()
-        .map(|(_, name, _)| {
-            format!(
-                "{}'s sessions can't be read here",
-                gruntas_client::board::sanitise(name, 40)
-            )
-        })
-        .next();
+    let unread = b.unopened.iter().map(|(_, name, _)| format!("{}'s sessions can't be read here", gruntas_client::board::sanitise(name, 40))).next();
     // A note of a store not read (a warm cache standing in) is partial too;
     // the cache not being written is not.
-    let noted = b
-        .notes
-        .iter()
-        .find(|n| !n.starts_with("the status cache could not be written"))
-        .map(|n| gruntas_client::board::sanitise(n, 200));
-    let first = said
-        .first()
-        .map(|a| gruntas_client::board::sanitise(a, 200))
-        .or(unread)
-        .or(noted);
+    let noted = b.notes.iter().find(|n| !n.starts_with("the status cache could not be written")).map(|n| gruntas_client::board::sanitise(n, 200));
+    let first = said.first().map(|a| gruntas_client::board::sanitise(a, 200)).or(unread).or(noted);
     Some((b.this_name, b.view, b.machines.len().max(1), first))
 }
 
@@ -394,11 +278,7 @@ fn board(_: &Ctx) -> Option<(String, gruntas_client::board::View, usize, Option<
 }
 
 fn clip(s: &str, n: usize) -> String {
-    if s.chars().count() <= n {
-        s.to_string()
-    } else {
-        format!("{}…", s.chars().take(n - 1).collect::<String>())
-    }
+    if s.chars().count() <= n { s.to_string() } else { format!("{}…", s.chars().take(n - 1).collect::<String>()) }
 }
 
 /// A registration left owed — signed in, then stopped or failed — taken up:
@@ -412,9 +292,7 @@ pub(super) fn owed(ctx: &mut Ctx, person: bool) {
     if !state.pending || !ctx.env("GRUNTAS_TOKEN").is_empty() {
         return;
     }
-    let Ok(client) = agent::new_client(ctx) else {
-        return;
-    };
+    let Ok(client) = agent::new_client(ctx) else { return };
     if !client.authenticated() {
         return;
     }
@@ -475,24 +353,11 @@ pub(super) fn after_link_sign_in(ctx: &mut Ctx, token: &str, person: bool) -> bo
         Err(e) if e.status == 401 || e.status == 403 => {
             state.pending = false;
             save(ctx, &state);
-            warn_then(
-                ctx,
-                &format!("This machine is not set up to sync: {}", e.fix()),
-                "Sign in again",
-                "gruntas login",
-            );
+            warn_then(ctx, &format!("This machine is not set up to sync: {}", e.fix()), "Sign in again", "gruntas login");
             false
         }
         Err(e) => {
-            warn_then(
-                ctx,
-                &format!(
-                    "Signed in, but this machine is not set up to sync yet: {}",
-                    e.fix()
-                ),
-                "To try again",
-                "gruntas setup",
-            );
+            warn_then(ctx, &format!("Signed in, but this machine is not set up to sync yet: {}", e.fix()), "To try again", "gruntas setup");
             false
         }
     }
@@ -515,22 +380,9 @@ fn finish_unattended(ctx: &mut Ctx, client: &Client, state: &mut State) {
         Err(e) if e.status == 401 || e.status == 403 => {
             state.pending = false;
             save(ctx, state);
-            warn_then(
-                ctx,
-                &format!("This machine is not set up to sync: {}", e.fix()),
-                "Sign in again",
-                "gruntas login",
-            );
+            warn_then(ctx, &format!("This machine is not set up to sync: {}", e.fix()), "Sign in again", "gruntas login");
         }
-        Err(e) => warn_then(
-            ctx,
-            &format!(
-                "Signed in, but this machine is not set up to sync yet: {}",
-                e.fix()
-            ),
-            "To try again",
-            "gruntas setup",
-        ),
+        Err(e) => warn_then(ctx, &format!("Signed in, but this machine is not set up to sync yet: {}", e.fix()), "To try again", "gruntas setup"),
     }
 }
 
@@ -552,22 +404,9 @@ fn finish(ctx: &mut Ctx, client: Client, state: &mut State) {
         Err(e) if e.status == 401 || e.status == 403 => {
             state.pending = false;
             save(ctx, state);
-            warn_then(
-                ctx,
-                &format!("This machine is not set up to sync: {}", e.fix()),
-                "Sign in again",
-                "gruntas login",
-            );
+            warn_then(ctx, &format!("This machine is not set up to sync: {}", e.fix()), "Sign in again", "gruntas login");
         }
-        Err(e) => warn_then(
-            ctx,
-            &format!(
-                "Signed in, but this machine is not set up to sync yet: {}",
-                e.fix()
-            ),
-            "To try again",
-            "gruntas setup",
-        ),
+        Err(e) => warn_then(ctx, &format!("Signed in, but this machine is not set up to sync yet: {}", e.fix()), "To try again", "gruntas setup"),
     }
 }
 
@@ -580,10 +419,7 @@ fn finish(ctx: &mut Ctx, client: Client, state: &mut State) {
 /// no machine online, a wrong code — resumes at the next `gruntas`; the model
 /// step follows either way.
 pub(super) fn add_a_machine(ctx: &mut Ctx, client: Client, state: &mut State) {
-    let _ = writeln!(
-        ctx.io.stderr,
-        "Your account already has machines. This one joins them with a code."
-    );
+    let _ = writeln!(ctx.io.stderr, "Your account already has machines. This one joins them with a code.");
     match super::pairing::join_new_machine(ctx, client) {
         Ok(()) => {
             state.pending = false;
@@ -594,12 +430,7 @@ pub(super) fn add_a_machine(ctx: &mut Ctx, client: Client, state: &mut State) {
             state.pending = false;
             save(ctx, state);
         }
-        Err(e) => warn_then(
-            ctx,
-            &format!("This machine is not added to your others yet: {}", e.fix()),
-            "To try again",
-            "gruntas setup",
-        ),
+        Err(e) => warn_then(ctx, &format!("This machine is not added to your others yet: {}", e.fix()), "To try again", "gruntas setup"),
     }
 }
 
@@ -628,11 +459,7 @@ pub(super) fn server_step(ctx: &mut Ctx, person: bool) -> Result<(), Error> {
     } else {
         for line in &lines {
             // A command, said on its own line, in column 4.
-            let line = if line.starts_with("  ") {
-                format!("    {}", line.trim_start())
-            } else {
-                line.clone()
-            };
+            let line = if line.starts_with("  ") { format!("    {}", line.trim_start()) } else { line.clone() };
             let _ = writeln!(ctx.io.stdout, "{line}");
         }
         let _ = ctx.io.stdout.flush();

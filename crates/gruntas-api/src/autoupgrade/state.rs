@@ -282,27 +282,13 @@ impl BinaryState {
     /// Every kept file's name is a plain, dot-prefixed file name, and its
     /// SHA-256 is one: what it is checked against before it runs.
     fn check(&self) -> Result<(), String> {
-        let kept = [&self.staged, &self.confirmed]
-            .into_iter()
-            .flatten()
-            .flat_map(|b| b.files.iter().chain(&b.plugins));
+        let kept = [&self.staged, &self.confirmed].into_iter().flatten().flat_map(|b| b.files.iter().chain(&b.plugins));
         for k in kept {
             if !plain(&k.path) || !k.path.starts_with('.') || !plain(&k.name) {
-                return Err(format!(
-                    "{FILE} names {:?} for {:?}, which is not a dot-prefixed file name beside the binaries",
-                    k.path, k.name
-                ));
+                return Err(format!("{FILE} names {:?} for {:?}, which is not a dot-prefixed file name beside the binaries", k.path, k.name));
             }
-            if k.sha256.len() != 64
-                || !k
-                    .sha256
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-            {
-                return Err(format!(
-                    "{FILE} gives {:?} no SHA-256 to check it against",
-                    k.path
-                ));
+            if k.sha256.len() != 64 || !k.sha256.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+                return Err(format!("{FILE} gives {:?} no SHA-256 to check it against", k.path));
             }
         }
         Ok(())
@@ -338,34 +324,14 @@ fn open_options() -> std::fs::OpenOptions {
 /// `LOCK_WAIT`.
 pub fn lock(dir: &Path) -> Result<Locked, String> {
     let path = dir.join(LOCK);
-    let f = open_options()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&path)
-        .map_err(|e| format!("{} could not be opened: {e}", path.display()))?;
+    let f = open_options().create(true).truncate(false).write(true).open(&path).map_err(|e| format!("{} could not be opened: {e}", path.display()))?;
     let until = Instant::now() + LOCK_WAIT;
     loop {
         match f.try_lock() {
-            Ok(()) => {
-                return Ok(Locked {
-                    dir: dir.to_path_buf(),
-                    _file: f,
-                });
-            }
-            Err(std::fs::TryLockError::WouldBlock) if Instant::now() < until => {
-                std::thread::sleep(Duration::from_millis(20))
-            }
-            Err(std::fs::TryLockError::WouldBlock) => {
-                return Err(format!(
-                    "another gruntas held {} for {} seconds",
-                    path.display(),
-                    LOCK_WAIT.as_secs()
-                ));
-            }
-            Err(std::fs::TryLockError::Error(e)) => {
-                return Err(format!("{} could not be locked: {e}", path.display()));
-            }
+            Ok(()) => return Ok(Locked { dir: dir.to_path_buf(), _file: f }),
+            Err(std::fs::TryLockError::WouldBlock) if Instant::now() < until => std::thread::sleep(Duration::from_millis(20)),
+            Err(std::fs::TryLockError::WouldBlock) => return Err(format!("another gruntas held {} for {} seconds", path.display(), LOCK_WAIT.as_secs())),
+            Err(std::fs::TryLockError::Error(e)) => return Err(format!("{} could not be locked: {e}", path.display())),
         }
     }
 }
@@ -379,15 +345,13 @@ impl Locked {
         let data = match open_options().read(true).open(&path) {
             Ok(mut f) => {
                 let mut data = Vec::new();
-                std::io::Read::read_to_end(&mut f, &mut data)
-                    .map_err(|e| format!("{} could not be read: {e}", path.display()))?;
+                std::io::Read::read_to_end(&mut f, &mut data).map_err(|e| format!("{} could not be read: {e}", path.display()))?;
                 data
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BinaryState::default()),
             Err(e) => return Err(format!("{} could not be read: {e}", path.display())),
         };
-        let state: BinaryState = serde_json::from_slice(&data)
-            .map_err(|e| format!("{} does not read: {e}", path.display()))?;
+        let state: BinaryState = serde_json::from_slice(&data).map_err(|e| format!("{} does not read: {e}", path.display()))?;
         state.check()?;
         Ok(state)
     }
@@ -400,12 +364,8 @@ impl Locked {
         let path = BinaryState::path(&self.dir);
         let io = |e: std::io::Error| format!("{} could not be written: {e}", path.display());
         let data = serde_json::to_vec_pretty(state).map_err(|e| e.to_string())?;
-        let (mut f, tmp) =
-            crate::tempfile::create_file(&self.dir, ".gruntas-upgrade-", ".json", 0o600)
-                .map_err(io)?;
-        let written = std::io::Write::write_all(&mut f, &data)
-            .and_then(|()| f.sync_all())
-            .and_then(|()| std::fs::rename(&tmp, &path));
+        let (mut f, tmp) = crate::tempfile::create_file(&self.dir, ".gruntas-upgrade-", ".json", 0o600).map_err(io)?;
+        let written = std::io::Write::write_all(&mut f, &data).and_then(|()| f.sync_all()).and_then(|()| std::fs::rename(&tmp, &path));
         if written.is_err() {
             let _ = std::fs::remove_file(&tmp);
         }
@@ -432,25 +392,20 @@ pub fn peek(dir: &Path) -> Result<Option<BinaryState>, String> {
     let data = match open_options().read(true).open(&path) {
         Ok(mut f) => {
             let mut data = Vec::new();
-            std::io::Read::read_to_end(&mut f, &mut data)
-                .map_err(|e| format!("{} could not be read: {e}", path.display()))?;
+            std::io::Read::read_to_end(&mut f, &mut data).map_err(|e| format!("{} could not be read: {e}", path.display()))?;
             data
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("{} could not be read: {e}", path.display())),
     };
-    let state: BinaryState = serde_json::from_slice(&data)
-        .map_err(|e| format!("{} does not read: {e}", path.display()))?;
+    let state: BinaryState = serde_json::from_slice(&data).map_err(|e| format!("{} does not read: {e}", path.display()))?;
     state.check()?;
     Ok(Some(state))
 }
 
 /// `dir`'s record changed by `edit` under the lock, and written back when
 /// it says it changed something.
-pub fn modify<R>(
-    dir: &Path,
-    edit: impl FnOnce(&mut BinaryState) -> (R, bool),
-) -> Result<R, String> {
+pub fn modify<R>(dir: &Path, edit: impl FnOnce(&mut BinaryState) -> (R, bool)) -> Result<R, String> {
     let held = lock(dir)?;
     let mut state = held.read()?;
     let (r, changed) = edit(&mut state);
@@ -466,65 +421,23 @@ mod tests {
     use serde_json::json;
 
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "gruntas-upgrade-state-{name}-{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("gruntas-upgrade-state-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
 
     fn sample() -> BinaryState {
-        let kept = |name: &str, path: &str| Kept {
-            name: name.into(),
-            path: path.into(),
-            sha256: "ab".repeat(32),
-            ..Kept::default()
-        };
+        let kept = |name: &str, path: &str| Kept { name: name.into(), path: path.into(), sha256: "ab".repeat(32), ..Kept::default() };
         BinaryState {
-            receipt: Some(Receipt {
-                by: Installer::Installer,
-                version: "2026.12.11".into(),
-                at: "2026-12-11T09:00:00Z".into(),
-                ..Receipt::default()
-            }),
-            staged: Some(Binaries {
-                version: "2026.12.12".into(),
-                files: vec![
-                    kept("gruntas", ".gruntas.staged-1"),
-                    kept("gruntas-mcp", ".gruntas-mcp.staged-1"),
-                ],
-                plugins: Some(kept("plugins", ".gruntas-plugins.staged-1")),
-                ..Binaries::default()
-            }),
-            confirmed: Some(Binaries {
-                version: "2026.12.11".into(),
-                files: vec![kept("gruntas", ".gruntas.confirmed")],
-                plugins: None,
-                ..Binaries::default()
-            }),
-            trial: Some(Trial {
-                version: "2026.12.12".into(),
-                home: "/home/me/.gruntas".into(),
-                started_at: "2026-12-12T03:10:00Z".into(),
-                watcher: Some(42),
-                deliberate_exit: None,
-                ..Trial::default()
-            }),
+            receipt: Some(Receipt { by: Installer::Installer, version: "2026.12.11".into(), at: "2026-12-11T09:00:00Z".into(), ..Receipt::default() }),
+            staged: Some(Binaries { version: "2026.12.12".into(), files: vec![kept("gruntas", ".gruntas.staged-1"), kept("gruntas-mcp", ".gruntas-mcp.staged-1")], plugins: Some(kept("plugins", ".gruntas-plugins.staged-1")), ..Binaries::default() }),
+            confirmed: Some(Binaries { version: "2026.12.11".into(), files: vec![kept("gruntas", ".gruntas.confirmed")], plugins: None, ..Binaries::default() }),
+            trial: Some(Trial { version: "2026.12.12".into(), home: "/home/me/.gruntas".into(), started_at: "2026-12-12T03:10:00Z".into(), watcher: Some(42), deliberate_exit: None, ..Trial::default() }),
             skipped: vec!["2026.12.10".into()],
             failures: 1,
-            failure: Some(Failure {
-                version: "2026.12.10".into(),
-                reason: "it exited at once".into(),
-                ..Failure::default()
-            }),
-            halt: Some(Halt {
-                kind: HaltKind::Blocked,
-                reason: "the signature does not verify".into(),
-                at: "2026-12-12T03:00:00Z".into(),
-                ..Halt::default()
-            }),
+            failure: Some(Failure { version: "2026.12.10".into(), reason: "it exited at once".into(), ..Failure::default() }),
+            halt: Some(Halt { kind: HaltKind::Blocked, reason: "the signature does not verify".into(), at: "2026-12-12T03:00:00Z".into(), ..Halt::default() }),
             rest: Map::new(),
         }
     }
@@ -532,31 +445,18 @@ mod tests {
     #[test]
     fn r_aup_20_the_record_round_trips_under_the_lock() {
         let dir = scratch("round-trip");
-        assert_eq!(
-            read(&dir).unwrap(),
-            BinaryState::default(),
-            "none yet reads as empty"
-        );
+        assert_eq!(read(&dir).unwrap(), BinaryState::default(), "none yet reads as empty");
         modify(&dir, |s| {
             *s = sample();
             ((), true)
         })
         .unwrap();
         assert_eq!(read(&dir).unwrap(), sample());
-        let on_disk: Value =
-            serde_json::from_slice(&std::fs::read(dir.join(FILE)).unwrap()).unwrap();
-        assert_eq!(
-            on_disk["halt"],
-            json!({"kind": "blocked", "reason": "the signature does not verify", "at": "2026-12-12T03:00:00Z"})
-        );
+        let on_disk: Value = serde_json::from_slice(&std::fs::read(dir.join(FILE)).unwrap()).unwrap();
+        assert_eq!(on_disk["halt"], json!({"kind": "blocked", "reason": "the signature does not verify", "at": "2026-12-12T03:00:00Z"}));
         assert_eq!(on_disk["trial"]["startedAt"], json!("2026-12-12T03:10:00Z"));
         #[cfg(unix)]
-        assert_eq!(
-            std::os::unix::fs::PermissionsExt::mode(
-                &std::fs::metadata(dir.join(FILE)).unwrap().permissions()
-            ) & 0o777,
-            0o600
-        );
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(dir.join(FILE)).unwrap().permissions()) & 0o777, 0o600);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -565,48 +465,18 @@ mod tests {
         let dir = scratch("newer");
         std::fs::write(dir.join(FILE), json!({"failures": 2, "canary": {"x": 1}, "receipt": {"by": "brew", "version": "1.2.3", "at": "t"}, "halt": {"kind": "frozen", "reason": "r", "at": "t"}, "staged": {"version": "1.2.4", "signer": "s", "files": [{"name": "gruntas", "path": ".g", "sha256": "abababababababababababababababababababababababababababababababab", "mode": 493}]}, "trial": {"version": "1.2.4"}}).to_string()).unwrap();
         let s = read(&dir).unwrap();
-        assert_eq!(
-            (
-                s.failures,
-                &s.receipt.as_ref().unwrap().by,
-                &s.halt.as_ref().unwrap().kind
-            ),
-            (
-                2,
-                &Installer::Other("brew".into()),
-                &HaltKind::Other("frozen".into())
-            )
-        );
+        assert_eq!((s.failures, &s.receipt.as_ref().unwrap().by, &s.halt.as_ref().unwrap().kind), (2, &Installer::Other("brew".into()), &HaltKind::Other("frozen".into())));
         modify(&dir, |s| {
             s.failures = 0;
             ((), true)
         })
         .unwrap();
-        let on_disk: Value =
-            serde_json::from_slice(&std::fs::read(dir.join(FILE)).unwrap()).unwrap();
-        assert_eq!(
-            on_disk["canary"],
-            json!({"x": 1}),
-            "a field this build does not know survives its write"
-        );
+        let on_disk: Value = serde_json::from_slice(&std::fs::read(dir.join(FILE)).unwrap()).unwrap();
+        assert_eq!(on_disk["canary"], json!({"x": 1}), "a field this build does not know survives its write");
         assert!(on_disk.get("failures").is_none());
-        assert_eq!(
-            (
-                &on_disk["staged"]["signer"],
-                &on_disk["staged"]["files"][0]["mode"]
-            ),
-            (&json!("s"), &json!(493)),
-            "nor does one inside a part it knows"
-        );
-        assert_eq!(
-            on_disk["trial"]["version"], "1.2.4",
-            "a part missing what it would hold still reads"
-        );
-        assert_eq!(
-            (&on_disk["receipt"]["by"], &on_disk["halt"]["kind"]),
-            (&json!("brew"), &json!("frozen")),
-            "a name it does not know is written back as it was"
-        );
+        assert_eq!((&on_disk["staged"]["signer"], &on_disk["staged"]["files"][0]["mode"]), (&json!("s"), &json!(493)), "nor does one inside a part it knows");
+        assert_eq!(on_disk["trial"]["version"], "1.2.4", "a part missing what it would hold still reads");
+        assert_eq!((&on_disk["receipt"]["by"], &on_disk["halt"]["kind"]), (&json!("brew"), &json!("frozen")), "a name it does not know is written back as it was");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -616,26 +486,12 @@ mod tests {
         std::fs::write(dir.join(FILE), "{not json").unwrap();
         assert!(read(&dir).unwrap_err().contains("does not read"));
         std::fs::write(dir.join(FILE), json!({"confirmed": {"version": "1.2.3", "files": [{"name": "gruntas", "path": "../../bin/sh", "sha256": ""}]}}).to_string()).unwrap();
-        assert!(
-            read(&dir)
-                .unwrap_err()
-                .contains("not a dot-prefixed file name")
-        );
+        assert!(read(&dir).unwrap_err().contains("not a dot-prefixed file name"));
         std::fs::write(dir.join(FILE), json!({"staged": {"version": "1.2.3", "files": [{"name": "gruntas", "path": "gruntas", "sha256": ""}]}}).to_string()).unwrap();
-        assert!(
-            read(&dir).is_err(),
-            "a staged file must not be the live one"
-        );
+        assert!(read(&dir).is_err(), "a staged file must not be the live one");
         std::fs::write(dir.join(FILE), json!({"staged": {"version": "1.2.3", "files": [{"name": "gruntas", "path": ".gruntas.staged-1"}]}}).to_string()).unwrap();
-        assert!(
-            read(&dir).unwrap_err().contains("no SHA-256"),
-            "a kept file is checked against its hash"
-        );
-        for receipt in [
-            json!({}),
-            json!({"by": "installer"}),
-            json!({"version": "1.2.3"}),
-        ] {
+        assert!(read(&dir).unwrap_err().contains("no SHA-256"), "a kept file is checked against its hash");
+        for receipt in [json!({}), json!({"by": "installer"}), json!({"version": "1.2.3"})] {
             std::fs::write(dir.join(FILE), json!({ "receipt": receipt }).to_string()).unwrap();
             assert!(read(&dir).is_err(), "{receipt} is no receipt");
         }
@@ -649,11 +505,7 @@ mod tests {
     #[test]
     fn r_aup_20_the_record_is_never_read_through_a_symlink() {
         let dir = scratch("symlink");
-        std::fs::write(
-            dir.join("elsewhere.json"),
-            json!({"failures": 1}).to_string(),
-        )
-        .unwrap();
+        std::fs::write(dir.join("elsewhere.json"), json!({"failures": 1}).to_string()).unwrap();
         std::os::unix::fs::symlink(dir.join("elsewhere.json"), dir.join(FILE)).unwrap();
         assert!(read(&dir).is_err());
         let _ = std::fs::remove_dir_all(&dir);
@@ -700,11 +552,7 @@ mod tests {
         let mut seen = s.skipped.clone();
         seen.sort();
         seen.dedup();
-        assert_eq!(
-            seen.len(),
-            2 * EACH as usize,
-            "every change of both is there once"
-        );
+        assert_eq!(seen.len(), 2 * EACH as usize, "every change of both is there once");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

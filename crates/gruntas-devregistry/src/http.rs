@@ -22,10 +22,7 @@ pub struct Req<'a> {
 impl Req<'_> {
     /// The first value of a header, trimmed, as `http.Header.Get` answers.
     pub fn header(&self, name: &str) -> Option<&str> {
-        self.headers
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(name))
-            .map(|(_, v)| v.trim())
+        self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.trim())
     }
 
     /// `r.URL.Query().Get(name)`.
@@ -64,21 +61,11 @@ pub struct Resp {
 
 impl Resp {
     pub fn new(status: u16, content_type: &str, body: impl Into<Vec<u8>>) -> Resp {
-        Resp {
-            status,
-            headers: vec![("Content-Type", content_type.to_owned())],
-            body: body.into(),
-            undo: None,
-        }
+        Resp { status, headers: vec![("Content-Type", content_type.to_owned())], body: body.into(), undo: None }
     }
 
     pub fn empty(status: u16) -> Resp {
-        Resp {
-            status,
-            headers: vec![],
-            body: vec![],
-            undo: None,
-        }
+        Resp { status, headers: vec![], body: vec![], undo: None }
     }
 
     pub fn json(status: u16, body: &Json) -> Resp {
@@ -95,9 +82,7 @@ impl Resp {
         Resp::new(
             status,
             "application/xml",
-            format!(
-                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Error><Code>{code}</Code></Error>"
-            ),
+            format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Error><Code>{code}</Code></Error>"),
         )
     }
 }
@@ -167,11 +152,7 @@ pub fn clean_path(p: &str) -> String {
     if p.is_empty() {
         return "/".to_owned();
     }
-    let p = if p.starts_with('/') {
-        p.to_owned()
-    } else {
-        format!("/{p}")
-    };
+    let p = if p.starts_with('/') { p.to_owned() } else { format!("/{p}") };
     let mut np = path_clean(&p);
     if p.ends_with('/') && np != "/" {
         np.push('/');
@@ -197,8 +178,7 @@ pub fn redirect(method: &str, path: &str, query: &str) -> Resp {
     let mut resp = Resp::empty(307);
     resp.headers.push(("Location", url.clone()));
     if method == "GET" || method == "HEAD" {
-        resp.headers
-            .push(("Content-Type", "text/html; charset=utf-8".to_owned()));
+        resp.headers.push(("Content-Type", "text/html; charset=utf-8".to_owned()));
     }
     if method == "GET" {
         let href = url

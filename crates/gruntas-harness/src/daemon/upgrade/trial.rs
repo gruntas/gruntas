@@ -40,9 +40,7 @@ use super::{Options, RunMode};
 use crate::daemon::service;
 use gruntas_api::autoupgrade::place;
 use gruntas_api::autoupgrade::seams::Seams;
-use gruntas_api::autoupgrade::state::{
-    self, Binaries, BinaryState, Failure, Halt, HaltKind, Kept, Trial,
-};
+use gruntas_api::autoupgrade::state::{self, Binaries, BinaryState, Failure, Halt, HaltKind, Kept, Trial};
 use jiff::{SignedDuration, Timestamp};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -110,21 +108,13 @@ pub fn mode_name(mode: RunMode) -> &'static str {
 /// `XPC_SERVICE_NAME` of its own from launchd) is the detached one, which
 /// the `@reboot` line and its re-spawn start with the service's variables.
 pub fn mode_here(mode: RunMode, env: &dyn Fn(&str) -> String) -> RunMode {
-    let managed =
-        !env("INVOCATION_ID").trim().is_empty() || env("XPC_SERVICE_NAME") == service::LABEL;
-    if mode == RunMode::Service && !managed {
-        RunMode::Detached
-    } else {
-        mode
-    }
+    let managed = !env("INVOCATION_ID").trim().is_empty() || env("XPC_SERVICE_NAME") == service::LABEL;
+    if mode == RunMode::Service && !managed { RunMode::Detached } else { mode }
 }
 
 /// The directory of the binaries `exe` is one of, where the record is.
 fn binary_dir(exe: &Path) -> Result<PathBuf, String> {
-    exe.parent()
-        .filter(|d| !d.as_os_str().is_empty())
-        .map(Path::to_path_buf)
-        .ok_or_else(|| format!("{} is in no directory", exe.display()))
+    exe.parent().filter(|d| !d.as_os_str().is_empty()).map(Path::to_path_buf).ok_or_else(|| format!("{} is in no directory", exe.display()))
 }
 
 /// Records a trial of `start.version` in the record beside `opts.exe`, and
@@ -142,46 +132,23 @@ pub fn begin(opts: &Options, start: &Start, env: &dyn Fn(&str) -> String) -> Res
     // No record, no receipt: nothing to take, and nothing written where
     // gruntas never installed.
     if !BinaryState::path(&dir).exists() {
-        return Ok(Begun::NotNeeded(
-            "these binaries carry no install receipt".into(),
-        ));
+        return Ok(Begun::NotNeeded("these binaries carry no install receipt".into()));
     }
     let now = opts.seams.clock.now();
     let home = opts.home.display().to_string();
     let (begun, exe) = state::modify(&dir, |s| {
         if s.receipt.is_none() {
-            return (
-                Ok((
-                    Begun::NotNeeded("these binaries carry no install receipt".into()),
-                    None,
-                )),
-                false,
-            );
+            return (Ok((Begun::NotNeeded("these binaries carry no install receipt".into()), None)), false);
         }
-        if s.confirmed
-            .as_ref()
-            .is_some_and(|c| c.version == start.version)
-        {
-            return (
-                Ok((
-                    Begun::NotNeeded(format!("{} is the last confirmed version", start.version)),
-                    None,
-                )),
-                false,
-            );
+        if s.confirmed.as_ref().is_some_and(|c| c.version == start.version) {
+            return (Ok((Begun::NotNeeded(format!("{} is the last confirmed version", start.version)), None)), false);
         }
         // Rolled back already: what runs it is a process the rollback left
         // behind, not the live binaries, which are no longer it. Never
         // tried, so never confirmed in their name, until `gruntas upgrade`
         // clears the skipped releases.
         if s.skipped.contains(&start.version) {
-            return (
-                Ok((
-                    Begun::NotNeeded(format!("{} failed its trial and is skipped", start.version)),
-                    None,
-                )),
-                false,
-            );
+            return (Ok((Begun::NotNeeded(format!("{} failed its trial and is skipped", start.version)), None)), false);
         }
         if let Some(t) = s.trial.as_mut()
             && t.version == start.version
@@ -200,18 +167,9 @@ pub fn begin(opts: &Options, start: &Start, env: &dyn Fn(&str) -> String) -> Res
         }
         let exe = match &s.confirmed {
             Some(c) => match check_all(&dir, c) {
-                Ok(_) => dir.join(
-                    &c.files
-                        .iter()
-                        .find(|k| k.name == "gruntas")
-                        .expect("check_all found it")
-                        .path,
-                ),
+                Ok(_) => dir.join(&c.files.iter().find(|k| k.name == "gruntas").expect("check_all found it").path),
                 Err(e) => {
-                    let why = format!(
-                        "{} is on trial, but {e}: it would watch the trial and roll it back. Auto-upgrade is paused here until gruntas upgrade runs",
-                        start.version
-                    );
+                    let why = format!("{} is on trial, but {e}: it would watch the trial and roll it back. Auto-upgrade is paused here until gruntas upgrade runs", start.version);
                     s.halt = Some(paused(&why, now));
                     return (Err(why), true);
                 }
@@ -222,16 +180,7 @@ pub fn begin(opts: &Options, start: &Start, env: &dyn Fn(&str) -> String) -> Res
             None => opts.exe.clone(),
         };
         let started = now.to_string();
-        s.trial = Some(Trial {
-            version: start.version.clone(),
-            home: home.clone(),
-            started_at: started.clone(),
-            watcher: None,
-            deliberate_exit: None,
-            mode: Some(mode_name(start.mode).into()),
-            daemon: start.daemon,
-            ..Trial::default()
-        });
+        s.trial = Some(Trial { version: start.version.clone(), home: home.clone(), started_at: started.clone(), watcher: None, deliberate_exit: None, mode: Some(mode_name(start.mode).into()), daemon: start.daemon, ..Trial::default() });
         (Ok((Begun::Watching(started), Some(exe))), true)
     })??;
     if let (Begun::Watching(started), Some(exe)) = (&begun, exe) {
@@ -245,21 +194,13 @@ pub fn begin(opts: &Options, start: &Start, env: &dyn Fn(&str) -> String) -> Res
 fn watched(t: &Trial, now: Timestamp) -> bool {
     match t.watcher {
         Some(pid) => alive(pid),
-        None => t
-            .started_at
-            .parse::<Timestamp>()
-            .is_ok_and(|at| now.duration_since(at) < SOCKET_WAIT),
+        None => t.started_at.parse::<Timestamp>().is_ok_and(|at| now.duration_since(at) < SOCKET_WAIT),
     }
 }
 
 /// A halt that pauses auto-upgrade, for `why`, at `now`.
 fn paused(why: &str, now: Timestamp) -> Halt {
-    Halt {
-        kind: HaltKind::Paused,
-        reason: why.into(),
-        at: now.to_string(),
-        ..Halt::default()
-    }
+    Halt { kind: HaltKind::Paused, reason: why.into(), at: now.to_string(), ..Halt::default() }
 }
 
 /// How a watcher is started.
@@ -275,22 +216,13 @@ pub enum Launch {
 impl Launch {
     /// How the watcher of a daemon running in `mode` is started.
     pub fn of(mode: RunMode) -> Launch {
-        if cfg!(target_os = "linux") && mode == RunMode::Service {
-            Launch::SystemdRun
-        } else {
-            Launch::Setsid
-        }
+        if cfg!(target_os = "linux") && mode == RunMode::Service { Launch::SystemdRun } else { Launch::Setsid }
     }
 }
 
 /// The watcher's arguments after its binary.
 fn watcher_args(dir: &Path, started: &str, start: bool) -> Vec<String> {
-    let mut args = vec![
-        "host".into(),
-        "trial".into(),
-        dir.display().to_string(),
-        started.into(),
-    ];
+    let mut args = vec!["host".into(), "trial".into(), dir.display().to_string(), started.into()];
     if start {
         args.push("start".into());
     }
@@ -318,28 +250,11 @@ fn watcher_env(home: &Path, env: &dyn Fn(&str) -> String) -> Vec<(String, String
 /// `started` on the binaries in `dir`, from `exe`, `how` says, with `vars`.
 /// The transient unit is named for the home and the start, so a watcher
 /// still ending never holds the name of the next.
-pub fn watcher_command(
-    how: Launch,
-    exe: &Path,
-    dir: &Path,
-    started: &str,
-    start: bool,
-    vars: &[(String, String)],
-    unit: &str,
-) -> Vec<String> {
+pub fn watcher_command(how: Launch, exe: &Path, dir: &Path, started: &str, start: bool, vars: &[(String, String)], unit: &str) -> Vec<String> {
     let mut argv: Vec<String> = Vec::new();
     match how {
         Launch::SystemdRun => {
-            argv.extend(
-                [
-                    "systemd-run",
-                    "--user",
-                    "--collect",
-                    "--quiet",
-                    "--no-block",
-                ]
-                .map(String::from),
-            );
+            argv.extend(["systemd-run", "--user", "--collect", "--quiet", "--no-block"].map(String::from));
             argv.push(format!("--unit={unit}"));
             argv.extend(vars.iter().map(|(k, v)| format!("--setenv={k}={v}")));
             argv.push(exe.display().to_string());
@@ -357,44 +272,24 @@ pub fn watcher_command(
 /// The transient unit's name for the trial of `home` that started at
 /// `started`.
 pub fn unit_name(home: &Path, started: &str) -> String {
-    let at = started
-        .parse::<Timestamp>()
-        .map(|t| t.as_millisecond())
-        .unwrap_or_default();
+    let at = started.parse::<Timestamp>().map(|t| t.as_millisecond()).unwrap_or_default();
     format!("gruntas-trial-{}-{at}", super::super::home_key(home))
 }
 
 /// Starts the watcher, under systemd as a transient unit where the mode
 /// asks for one and `systemd-run` works, else in a session of its own; its
 /// output goes to the home's `host.log`.
-fn launch(
-    exe: &Path,
-    dir: &Path,
-    started: &str,
-    start: &Start,
-    home: &Path,
-    env: &dyn Fn(&str) -> String,
-) -> Result<(), String> {
+fn launch(exe: &Path, dir: &Path, started: &str, start: &Start, home: &Path, env: &dyn Fn(&str) -> String) -> Result<(), String> {
     let vars = watcher_env(home, env);
     let log = home.join("host.log");
     if Launch::of(start.mode) == Launch::SystemdRun {
-        let argv = watcher_command(
-            Launch::SystemdRun,
-            exe,
-            dir,
-            started,
-            start.start,
-            &vars,
-            &unit_name(home, started),
-        );
+        let argv = watcher_command(Launch::SystemdRun, exe, dir, started, start.start, &vars, &unit_name(home, started));
         match run(&argv) {
             Ok(()) => return Ok(()),
             // A setsid watcher still watches a daemon that is not leaving;
             // one the unit's exit takes down leaves the trial to the next
             // start.
-            Err(e) => eprintln!(
-                "auto-upgrade: the trial's watcher could not start as a transient unit ({e}): starting it on its own"
-            ),
+            Err(e) => eprintln!("auto-upgrade: the trial's watcher could not start as a transient unit ({e}): starting it on its own"),
         }
     }
     let argv = watcher_command(Launch::Setsid, exe, dir, started, start.start, &vars, "");
@@ -419,15 +314,8 @@ fn spawn(argv: &[String], log: &Path) -> Result<std::process::Child, String> {
 /// `argv` run and waited for, for at most `STEP_WAIT`; an error unless it
 /// exits 0.
 fn run(argv: &[String]) -> Result<(), String> {
-    let program = service::allowed(argv, &|k| std::env::var(k).unwrap_or_default())
-        .map_err(|e| format!("{} was not run, {e}", argv.join(" ")))?;
-    let mut child = std::process::Command::new(&program)
-        .args(&argv[1..])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map_err(|e| format!("{} could not run: {e}", argv[0]))?;
+    let program = service::allowed(argv, &|k| std::env::var(k).unwrap_or_default()).map_err(|e| format!("{} was not run, {e}", argv.join(" ")))?;
+    let mut child = std::process::Command::new(&program).args(&argv[1..]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().map_err(|e| format!("{} could not run: {e}", argv[0]))?;
     let until = Instant::now() + STEP_WAIT;
     loop {
         match child.try_wait().map_err(|e| e.to_string())? {
@@ -436,11 +324,7 @@ fn run(argv: &[String]) -> Result<(), String> {
             None if Instant::now() >= until => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!(
-                    "{} took longer than {} s",
-                    argv.join(" "),
-                    STEP_WAIT.as_secs()
-                ));
+                return Err(format!("{} took longer than {} s", argv.join(" "), STEP_WAIT.as_secs()));
             }
             None => std::thread::sleep(Duration::from_millis(20)),
         }
@@ -456,52 +340,21 @@ fn run(argv: &[String]) -> Result<(), String> {
 /// detached daemon as its `@reboot` line starts it; a started one told to
 /// stay by having no idle window; an on-demand one as `ensure` starts it.
 /// Each step but a service's is started in a session of its own.
-pub fn restart_steps(
-    platform: service::Platform,
-    mode: RunMode,
-    uid: u32,
-    exe: &Path,
-    env: &dyn Fn(&str) -> String,
-) -> Vec<Vec<String>> {
+pub fn restart_steps(platform: service::Platform, mode: RunMode, uid: u32, exe: &Path, env: &dyn Fn(&str) -> String) -> Vec<Vec<String>> {
     let words = |w: &[&str]| w.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     let exe_s = exe.display().to_string();
     match (mode, platform) {
-        (RunMode::Service, service::Platform::Systemd) => vec![
-            words(&["systemctl", "--user", "reset-failed", service::UNIT]),
-            words(&["systemctl", "--user", "restart", service::UNIT]),
-        ],
-        (RunMode::Service, service::Platform::Launchd) => vec![words(&[
-            "launchctl",
-            "kickstart",
-            "-k",
-            &format!("gui/{uid}/{}", service::LABEL),
-        ])],
-        (RunMode::Detached, _) => vec![
-            [
-                vec!["/usr/bin/env".to_string()],
-                service::detached(exe, env),
-            ]
-            .concat(),
-        ],
-        (RunMode::Started, _) => vec![words(&[
-            "/usr/bin/env",
-            "GRUNTAS_HOST_IDLE=0",
-            &exe_s,
-            "host",
-            "serve",
-        ])],
+        (RunMode::Service, service::Platform::Systemd) => vec![words(&["systemctl", "--user", "reset-failed", service::UNIT]), words(&["systemctl", "--user", "restart", service::UNIT])],
+        (RunMode::Service, service::Platform::Launchd) => vec![words(&["launchctl", "kickstart", "-k", &format!("gui/{uid}/{}", service::LABEL)])],
+        (RunMode::Detached, _) => vec![[vec!["/usr/bin/env".to_string()], service::detached(exe, env)].concat()],
+        (RunMode::Started, _) => vec![words(&["/usr/bin/env", "GRUNTAS_HOST_IDLE=0", &exe_s, "host", "serve"])],
         (RunMode::OnDemand, _) => vec![words(&[&exe_s, "host", "serve"])],
     }
 }
 
 /// The daemon started again by `mode` from `exe`; the processes started
 /// on their own, for the caller to reap.
-fn start_daemon(
-    mode: RunMode,
-    exe: &Path,
-    home: &Path,
-    env: &dyn Fn(&str) -> String,
-) -> Result<Vec<std::process::Child>, String> {
+fn start_daemon(mode: RunMode, exe: &Path, home: &Path, env: &dyn Fn(&str) -> String) -> Result<Vec<std::process::Child>, String> {
     // SAFETY: getuid has no preconditions and cannot fail.
     let uid = unsafe { libc::getuid() };
     let mut children = Vec::new();
@@ -519,13 +372,7 @@ fn start_daemon(
 /// `dir` (`gruntas host trial`): it starts the daemon first when `start`
 /// says so, then watches until the trial is confirmed, rolled back, ended
 /// by a deliberate exit, or replaced by another. Answers what happened.
-pub fn watch(
-    dir: &Path,
-    started: &str,
-    start: bool,
-    seams: &Seams,
-    env: &dyn Fn(&str) -> String,
-) -> Result<String, String> {
+pub fn watch(dir: &Path, started: &str, start: bool, seams: &Seams, env: &dyn Fn(&str) -> String) -> Result<String, String> {
     let me = std::process::id();
     let trial = state::modify(dir, |s| match s.trial.as_mut() {
         Some(t) if t.started_at == started => {
@@ -534,36 +381,16 @@ pub fn watch(
         }
         _ => (None, false),
     })?
-    .ok_or_else(|| {
-        format!(
-            "no trial started at {started} is recorded in {}",
-            dir.display()
-        )
-    })?;
-    let at: Timestamp = started
-        .parse()
-        .map_err(|e| format!("{started} is not a time: {e}"))?;
-    let w = Watched {
-        started,
-        version: &trial.version,
-    };
+    .ok_or_else(|| format!("no trial started at {started} is recorded in {}", dir.display()))?;
+    let at: Timestamp = started.parse().map_err(|e| format!("{started} is not a time: {e}"))?;
+    let w = Watched { started, version: &trial.version };
     let home = PathBuf::from(&trial.home);
     let home_s = trial.home.clone();
-    let env_home = move |k: &str| {
-        if k == "GRUNTAS_HOME" {
-            home_s.clone()
-        } else {
-            env(k)
-        }
-    };
+    let env_home = move |k: &str| if k == "GRUNTAS_HOME" { home_s.clone() } else { env(k) };
     let socket = crate::daemon::socket(&env_home)?;
     let mode = RunMode::of(trial.mode.as_deref());
     let live = dir.join("gruntas");
-    let mut children = if start {
-        start_daemon(mode, &live, &home, &env_home)?
-    } else {
-        Vec::new()
-    };
+    let mut children = if start { start_daemon(mode, &live, &home, &env_home)? } else { Vec::new() };
     let began = Instant::now();
     // The daemon's process id, once it is seen listening.
     let mut seen: Option<u32> = None;
@@ -571,12 +398,7 @@ pub fn watch(
         std::thread::sleep(POLL);
         children.retain_mut(|c| !matches!(c.try_wait(), Ok(Some(_)) | Err(_)));
         let s = state::read(dir)?;
-        let Some(t) = s.trial.filter(|t| w.is(t)) else {
-            return Ok(format!(
-                "the trial of {} is no longer this watcher's",
-                trial.version
-            ));
-        };
+        let Some(t) = s.trial.filter(|t| w.is(t)) else { return Ok(format!("the trial of {} is no longer this watcher's", trial.version)) };
         // On its way out on purpose: never confirmed or rolled back from
         // here, as a restart may already have swapped another release in
         // (a machine's first version, replaced inside its trial).
@@ -608,47 +430,23 @@ pub fn watch(
                         // SAFETY: kill only sends a signal.
                         unsafe { libc::kill(p, libc::SIGKILL) };
                     }
-                    return roll_back(
-                        dir,
-                        w,
-                        "it did not open its socket within 30 seconds",
-                        seams,
-                        &home,
-                        &env_home,
-                    );
+                    return roll_back(dir, w, "it did not open its socket within 30 seconds", seams, &home, &env_home);
                 }
                 _ => {}
             },
-            Some(pid) if !alive(pid) => {
-                return roll_back(
-                    dir,
-                    w,
-                    "it was gone within its first 5 minutes, with no deliberate-exit mark",
-                    seams,
-                    &home,
-                    &env_home,
-                );
-            }
+            Some(pid) if !alive(pid) => return roll_back(dir, w, "it was gone within its first 5 minutes, with no deliberate-exit mark", seams, &home, &env_home),
             Some(_) => {}
         }
         if let Some(pid) = seen
             && (elapsed >= TRIAL || began.elapsed() >= WATCH_MOST)
         {
-            if let Some(why) = unannounced(
-                crate::daemon::state::read(&home).as_ref(),
-                pid,
-                &trial.version,
-            ) {
+            if let Some(why) = unannounced(crate::daemon::state::read(&home).as_ref(), pid, &trial.version) {
                 return roll_back_running(dir, w, why, (pid, mode), seams, &home, &env_home);
             }
             return confirm(dir, w);
         }
         if began.elapsed() >= WATCH_MOST {
-            return Err(format!(
-                "gave up watching {} after {} minutes: the daemon never listened and the clock never reached 30 seconds",
-                trial.version,
-                WATCH_MOST.as_secs() / 60
-            ));
+            return Err(format!("gave up watching {} after {} minutes: the daemon never listened and the clock never reached 30 seconds", trial.version, WATCH_MOST.as_secs() / 60));
         }
     }
 }
@@ -675,29 +473,18 @@ impl Watched<'_> {
 /// none when it announced itself since it started; when this machine never
 /// announced (it does not sync, or never has); and when its last refusal
 /// is no release's doing (`state::LastError::not_the_releases`).
-pub fn unannounced(
-    state: Option<&crate::daemon::state::ServerState>,
-    pid: u32,
-    version: &str,
-) -> Option<&'static str> {
-    const SILENT: &str =
-        "it did not announce itself to your other machines within its first 5 minutes";
+pub fn unannounced(state: Option<&crate::daemon::state::ServerState>, pid: u32, version: &str) -> Option<&'static str> {
+    const SILENT: &str = "it did not announce itself to your other machines within its first 5 minutes";
     let s = state?;
     s.last_announce_ms?;
     // What follows is this daemon's own, or it never wrote its record.
     if s.pid != Some(pid) || s.version.as_deref() != Some(version) {
         return Some(SILENT);
     }
-    if s.last_announce_ms
-        .zip(s.started_ms)
-        .is_some_and(|(at, since)| at >= since)
-    {
+    if s.last_announce_ms.zip(s.started_ms).is_some_and(|(at, since)| at >= since) {
         return None;
     }
-    if s.last_error
-        .as_ref()
-        .is_some_and(crate::daemon::state::LastError::not_the_releases)
-    {
+    if s.last_error.as_ref().is_some_and(crate::daemon::state::LastError::not_the_releases) {
         return None;
     }
     Some(SILENT)
@@ -710,15 +497,7 @@ pub fn unannounced(
 /// `STOP_WAIT`). A service's is left to its manager's restart, which stops
 /// it. The record no longer holds the trial by then, so its exit is no
 /// deliberate one of a trial.
-fn roll_back_running(
-    dir: &Path,
-    w: Watched,
-    why: &str,
-    (pid, mode): (u32, RunMode),
-    seams: &Seams,
-    home: &Path,
-    env: &dyn Fn(&str) -> String,
-) -> Result<String, String> {
+fn roll_back_running(dir: &Path, w: Watched, why: &str, (pid, mode): (u32, RunMode), seams: &Seams, home: &Path, env: &dyn Fn(&str) -> String) -> Result<String, String> {
     let version = w.version;
     roll_back_then(dir, w, why, seams, home, env, &|| {
         let until = Instant::now() + BUSY_WAIT;
@@ -751,9 +530,7 @@ const STATUS_WAIT: Duration = Duration::from_secs(10);
 
 /// Whether turns run in the daemon `pid`, as it answers within `STATUS_WAIT`.
 fn turns(env: &dyn Fn(&str) -> String, version: &str, pid: u32) -> Turns {
-    let Ok(rt) = crate::daemon::runtime() else {
-        return Turns::Unknown;
-    };
+    let Ok(rt) = crate::daemon::runtime() else { return Turns::Unknown };
     rt.block_on(async {
         let asked = async {
             match crate::daemon::running(env, version).await {
@@ -783,9 +560,7 @@ const STOP_WAIT: Duration = Duration::from_secs(15);
 /// The process `pid` asked to exit, and killed if it has not within
 /// `STOP_WAIT`.
 fn end(pid: u32) {
-    let Ok(p) = libc::pid_t::try_from(pid) else {
-        return;
-    };
+    let Ok(p) = libc::pid_t::try_from(pid) else { return };
     // SAFETY: kill only sends a signal.
     unsafe { libc::kill(p, libc::SIGTERM) };
     let until = Instant::now() + STOP_WAIT;
@@ -812,9 +587,7 @@ fn end_deliberately(dir: &Path, w: Watched) -> Result<String, String> {
         }
         ((), ours)
     })?;
-    Ok(format!(
-        "{version} exited on purpose during its trial: no failure, and its next start is tried again"
-    ))
+    Ok(format!("{version} exited on purpose during its trial: no failure, and its next start is tried again"))
 }
 
 /// The version on trial confirmed: kept as the last confirmed version under
@@ -825,76 +598,34 @@ fn confirm(dir: &Path, w: Watched) -> Result<String, String> {
     let version = w.version;
     let (said, gone) = state::modify(dir, |s| {
         if !s.trial.as_ref().is_some_and(|t| w.is(t)) {
-            return (
-                Ok((
-                    format!("the trial of {version} is no longer this watcher's"),
-                    Vec::new(),
-                )),
-                false,
-            );
+            return (Ok((format!("the trial of {version} is no longer this watcher's"), Vec::new())), false);
         }
         let files = match keep(dir) {
             Ok(f) => f,
-            Err(e) => {
-                return (
-                    Err(format!(
-                        "{version} ran its trial through, but could not be kept as the last confirmed version: {e}"
-                    )),
-                    false,
-                );
-            }
+            Err(e) => return (Err(format!("{version} ran its trial through, but could not be kept as the last confirmed version: {e}")), false),
         };
         let old = s.confirmed.take().unwrap_or_default();
-        let mut gone: Vec<String> = old
-            .files
-            .iter()
-            .filter(|k| !files.iter().any(|f| f.path == k.path))
-            .map(|k| k.path.clone())
-            .collect();
+        let mut gone: Vec<String> = old.files.iter().filter(|k| !files.iter().any(|f| f.path == k.path)).map(|k| k.path.clone()).collect();
         // The plugin bundles kept for the last confirmed version were the
         // earlier version's: kept with this one they would come back with
         // the wrong binaries. This version's are the ones the swap put in
         // place: the live bundle it recorded (`place::LIVE_PLUGINS`), or
         // the staged one should the record still name it; none otherwise,
         // and a rollback then leaves the plugins as they are.
-        let live = place::live_plugins(s)
-            .filter(|(v, _)| v == version)
-            .map(|(_, k)| k);
-        let plugins = live.or_else(|| {
-            s.staged
-                .as_ref()
-                .filter(|st| st.version == version)
-                .and_then(|st| st.plugins.clone())
-        });
+        let live = place::live_plugins(s).filter(|(v, _)| v == version).map(|(_, k)| k);
+        let plugins = live.or_else(|| s.staged.as_ref().filter(|st| st.version == version).and_then(|st| st.plugins.clone()));
         // The earlier version's bundle goes, unless the record names it
         // for something else.
         if let Some(k) = old.plugins.as_ref().filter(|k| place::is_bundle(&k.path)) {
-            let named = |p: &str| {
-                plugins
-                    .iter()
-                    .chain(s.staged.iter().flat_map(|st| st.plugins.iter()))
-                    .any(|n| n.path == p)
-                    || place::live_plugins(s).is_some_and(|(_, n)| n.path == p)
-            };
+            let named = |p: &str| plugins.iter().chain(s.staged.iter().flat_map(|st| st.plugins.iter())).any(|n| n.path == p) || place::live_plugins(s).is_some_and(|(_, n)| n.path == p);
             if !named(&k.path) {
                 gone.push(k.path.clone());
             }
         }
-        s.confirmed = Some(Binaries {
-            version: version.into(),
-            files,
-            plugins,
-            ..Binaries::default()
-        });
+        s.confirmed = Some(Binaries { version: version.into(), files, plugins, ..Binaries::default() });
         s.failures = 0;
         s.trial = None;
-        (
-            Ok((
-                format!("{version} ran its first 5 minutes: it is the last confirmed version"),
-                gone,
-            )),
-            true,
-        )
+        (Ok((format!("{version} ran its first 5 minutes: it is the last confirmed version"), gone)), true)
     })??;
     remove(dir, &gone);
     Ok(said)
@@ -915,10 +646,7 @@ fn remove(dir: &Path, gone: &[String]) {
 fn keep(dir: &Path) -> Result<Vec<Kept>, String> {
     let me = std::process::id();
     let mut made: Vec<(PathBuf, Kept)> = Vec::new();
-    let undo = |made: &[(PathBuf, Kept)]| {
-        made.iter()
-            .for_each(|(tmp, _)| drop(std::fs::remove_file(tmp)))
-    };
+    let undo = |made: &[(PathBuf, Kept)]| made.iter().for_each(|(tmp, _)| drop(std::fs::remove_file(tmp)));
     for name in BINARIES {
         let live = dir.join(name);
         if std::fs::symlink_metadata(&live).is_err() && name != "gruntas" {
@@ -926,19 +654,9 @@ fn keep(dir: &Path) -> Result<Vec<Kept>, String> {
         }
         let tmp = dir.join(format!(".{name}.confirming-{me}"));
         let _ = std::fs::remove_file(&tmp);
-        let checked = std::fs::hard_link(&live, &tmp)
-            .map_err(|e| format!("{} could not be linked: {e}", live.display()))
-            .and_then(|()| check(&tmp, None));
+        let checked = std::fs::hard_link(&live, &tmp).map_err(|e| format!("{} could not be linked: {e}", live.display())).and_then(|()| check(&tmp, None));
         match checked {
-            Ok((_, sha256)) => made.push((
-                tmp,
-                Kept {
-                    name: name.into(),
-                    path: format!(".{name}.confirmed"),
-                    sha256,
-                    ..Kept::default()
-                },
-            )),
+            Ok((_, sha256)) => made.push((tmp, Kept { name: name.into(), path: format!(".{name}.confirmed"), sha256, ..Kept::default() })),
             Err(e) => {
                 let _ = std::fs::remove_file(&tmp);
                 undo(&made);
@@ -964,45 +682,24 @@ enum Rolled {
     /// Restored, or refused with the reason; then whether the daemon is to
     /// start again, and how, and the last confirmed plugin bundles and
     /// their version, to put back with the binaries.
-    Done {
-        said: String,
-        restart: Option<RunMode>,
-        plugins: Option<(Kept, String)>,
-    },
+    Done { said: String, restart: Option<RunMode>, plugins: Option<(Kept, String)> },
 }
 
 /// The trial failed for `why`: the last confirmed binaries restored once
 /// checked, the release skipped, one more failure in a row (a second
 /// pauses), and the daemon started again by its mode. A copy that does not
 /// check out restores nothing and pauses.
-fn roll_back(
-    dir: &Path,
-    w: Watched,
-    why: &str,
-    seams: &Seams,
-    home: &Path,
-    env: &dyn Fn(&str) -> String,
-) -> Result<String, String> {
+fn roll_back(dir: &Path, w: Watched, why: &str, seams: &Seams, home: &Path, env: &dyn Fn(&str) -> String) -> Result<String, String> {
     roll_back_then(dir, w, why, seams, home, env, &|| {})
 }
 
 /// `roll_back`, with `before` run once the record is rolled back and before
 /// the daemon is started again.
-fn roll_back_then(
-    dir: &Path,
-    w: Watched,
-    why: &str,
-    seams: &Seams,
-    home: &Path,
-    env: &dyn Fn(&str) -> String,
-    before: &dyn Fn(),
-) -> Result<String, String> {
+fn roll_back_then(dir: &Path, w: Watched, why: &str, seams: &Seams, home: &Path, env: &dyn Fn(&str) -> String, before: &dyn Fn()) -> Result<String, String> {
     let now = seams.clock.now();
     let mut gone = Vec::new();
     let rolled = state::modify(dir, |s| {
-        let Some(t) = s.trial.clone().filter(|t| w.is(t)) else {
-            return (Rolled::Gone, false);
-        };
+        let Some(t) = s.trial.clone().filter(|t| w.is(t)) else { return (Rolled::Gone, false) };
         s.trial = None;
         if t.deliberate_exit.is_some() {
             return (Rolled::Deliberate(t.version), true);
@@ -1012,15 +709,8 @@ fn roll_back_then(
         }
         s.failures += 1;
         // What its rollback event tells (R-AUP-18).
-        s.failure = Some(Failure {
-            version: t.version.clone(),
-            reason: why.to_string(),
-            ..Failure::default()
-        });
-        let plugins = s
-            .confirmed
-            .as_ref()
-            .and_then(|c| c.plugins.clone().map(|p| (p, c.version.clone())));
+        s.failure = Some(Failure { version: t.version.clone(), reason: why.to_string(), ..Failure::default() });
+        let plugins = s.confirmed.as_ref().and_then(|c| c.plugins.clone().map(|p| (p, c.version.clone())));
         let restored = match &s.confirmed {
             None => Err("there is no last confirmed version to go back to".to_string()),
             Some(c) => restore(dir, c).map(|()| c.version.clone()),
@@ -1030,36 +720,15 @@ fn roll_back_then(
         }
         let done = match restored {
             Ok(to) if s.failures >= PAUSE_AFTER => {
-                let reason = format!(
-                    "{} failed its first start ({why}), the second new version in a row to fail: rolled back to {to}, and auto-upgrade is paused here until gruntas upgrade runs",
-                    t.version
-                );
+                let reason = format!("{} failed its first start ({why}), the second new version in a row to fail: rolled back to {to}, and auto-upgrade is paused here until gruntas upgrade runs", t.version);
                 s.halt = Some(paused(&reason, now));
-                Rolled::Done {
-                    said: reason,
-                    restart: Some(RunMode::of(t.mode.as_deref())),
-                    plugins,
-                }
+                Rolled::Done { said: reason, restart: Some(RunMode::of(t.mode.as_deref())), plugins }
             }
-            Ok(to) => Rolled::Done {
-                said: format!(
-                    "{} failed its first start ({why}): rolled back to {to}, and {} is skipped",
-                    t.version, t.version
-                ),
-                restart: Some(RunMode::of(t.mode.as_deref())),
-                plugins,
-            },
+            Ok(to) => Rolled::Done { said: format!("{} failed its first start ({why}): rolled back to {to}, and {} is skipped", t.version, t.version), restart: Some(RunMode::of(t.mode.as_deref())), plugins },
             Err(e) => {
-                let reason = format!(
-                    "{} failed its first start ({why}) and was not rolled back: {e}. Auto-upgrade is paused here until gruntas upgrade runs",
-                    t.version
-                );
+                let reason = format!("{} failed its first start ({why}) and was not rolled back: {e}. Auto-upgrade is paused here until gruntas upgrade runs", t.version);
                 s.halt = Some(paused(&reason, now));
-                Rolled::Done {
-                    said: reason,
-                    restart: None,
-                    plugins: None,
-                }
+                Rolled::Done { said: reason, restart: None, plugins: None }
             }
         };
         (done, true)
@@ -1067,46 +736,26 @@ fn roll_back_then(
     remove(dir, &gone);
     match rolled {
         Rolled::Gone => Ok("the trial is no longer this watcher's".into()),
-        Rolled::Deliberate(v) => Ok(format!(
-            "{v} exited on purpose during its trial: no failure, and its next start is tried again"
-        )),
-        Rolled::Done {
-            said,
-            restart: None,
-            ..
-        } => Err(said),
-        Rolled::Done {
-            said,
-            restart: Some(mode),
-            plugins,
-        } => {
+        Rolled::Deliberate(v) => Ok(format!("{v} exited on purpose during its trial: no failure, and its next start is tried again")),
+        Rolled::Done { said, restart: None, .. } => Err(said),
+        Rolled::Done { said, restart: Some(mode), plugins } => {
             eprintln!("auto-upgrade: {said}");
             before();
             // The daemon this starts is the watcher's child no longer once
             // the watcher exits: nothing to reap.
-            let started = start_daemon(mode, &dir.join("gruntas"), home, env)
-                .map_err(|e| format!("{said}; the daemon could not be started again: {e}"));
+            let started = start_daemon(mode, &dir.join("gruntas"), home, env).map_err(|e| format!("{said}; the daemon could not be started again: {e}"));
             // The plugins after the daemon, which they can wait for: the
             // harnesses' own updates take up to their budget (R-AUP-16).
             if let Some((kept, version)) = plugins {
                 match crate::plugins::place(home, dir, &kept, &version) {
                     Ok(placed) => {
                         placed.keep();
-                        for line in crate::plugins::refresh(
-                            &crate::plugins::Here {
-                                env,
-                                note: &|_| {},
-                                on: None,
-                            },
-                            home,
-                        ) {
+                        for line in crate::plugins::refresh(&crate::plugins::Here { env, note: &|_| {}, on: None }, home) {
                             eprintln!("auto-upgrade: {line}");
                         }
                     }
                     Err(e) => {
-                        eprintln!(
-                            "auto-upgrade: the last confirmed plugins were not put back: {e}"
-                        );
+                        eprintln!("auto-upgrade: the last confirmed plugins were not put back: {e}");
                         not_live(dir, &kept);
                     }
                 }
@@ -1126,15 +775,13 @@ fn roll_back_then(
 fn live_again(s: &mut BinaryState, plugins: Option<&(Kept, String)>) -> Vec<String> {
     let was = place::live_plugins(s);
     place::set_live_plugins(s, plugins.map(|(k, v)| (v.as_str(), k)));
-    let Some((_, k)) = was.filter(|(_, k)| place::is_bundle(&k.path)) else {
-        return Vec::new();
-    };
-    let named = [&s.confirmed, &s.staged]
-        .into_iter()
-        .flatten()
-        .filter_map(|b| b.plugins.as_ref())
-        .any(|n| n.path == k.path);
-    if named { Vec::new() } else { vec![k.path] }
+    let Some((_, k)) = was.filter(|(_, k)| place::is_bundle(&k.path)) else { return Vec::new() };
+    let named = [&s.confirmed, &s.staged].into_iter().flatten().filter_map(|b| b.plugins.as_ref()).any(|n| n.path == k.path);
+    if named {
+        Vec::new()
+    } else {
+        vec![k.path]
+    }
 }
 
 /// The last confirmed plugin bundle `kept` could not be put back after a
@@ -1155,26 +802,15 @@ fn not_live(dir: &Path, kept: &Kept) {
 /// live ones a rollback may restore, `gruntas` among them; answers each
 /// binary's file identity.
 fn check_all(dir: &Path, c: &Binaries) -> Result<Vec<(Kept, FileId)>, String> {
-    if let Some(k) = c
-        .files
-        .iter()
-        .find(|k| !BINARIES.contains(&k.name.as_str()))
-    {
-        return Err(format!(
-            "the last confirmed version ({}) keeps {:?}, which is none of gruntas's binaries",
-            c.version, k.name
-        ));
+    if let Some(k) = c.files.iter().find(|k| !BINARIES.contains(&k.name.as_str())) {
+        return Err(format!("the last confirmed version ({}) keeps {:?}, which is none of gruntas's binaries", c.version, k.name));
     }
     if !c.files.iter().any(|k| k.name == "gruntas") {
-        return Err(format!(
-            "the last confirmed version ({}) keeps no gruntas",
-            c.version
-        ));
+        return Err(format!("the last confirmed version ({}) keeps no gruntas", c.version));
     }
     let mut out = Vec::new();
     for k in &c.files {
-        let (id, _) = check(&dir.join(&k.path), Some(&k.sha256))
-            .map_err(|e| format!("the last confirmed {} {e}", k.name))?;
+        let (id, _) = check(&dir.join(&k.path), Some(&k.sha256)).map_err(|e| format!("the last confirmed {} {e}", k.name))?;
         out.push((k.clone(), id));
     }
     // The plugin bundles are checked as they are put back
@@ -1193,24 +829,14 @@ fn restore(dir: &Path, c: &Binaries) -> Result<(), String> {
     let me = std::process::id();
     let checked = check_all(dir, c)?;
     let mut linked: Vec<(PathBuf, String)> = Vec::new();
-    let undo = |linked: &[(PathBuf, String)]| {
-        linked
-            .iter()
-            .for_each(|(tmp, _)| drop(std::fs::remove_file(tmp)))
-    };
+    let undo = |linked: &[(PathBuf, String)]| linked.iter().for_each(|(tmp, _)| drop(std::fs::remove_file(tmp)));
     for (k, id) in &checked {
         let tmp = dir.join(format!(".{}.restore-{me}", k.name));
         let _ = std::fs::remove_file(&tmp);
-        let same = std::fs::hard_link(dir.join(&k.path), &tmp)
-            .map_err(|e| format!("{} could not be linked: {e}", k.path))
-            .and_then(|()| {
-                let m = std::fs::symlink_metadata(&tmp).map_err(|e| e.to_string())?;
-                if (m.dev(), m.ino()) == *id {
-                    Ok(())
-                } else {
-                    Err(format!("{} changed while it was checked", k.path))
-                }
-            });
+        let same = std::fs::hard_link(dir.join(&k.path), &tmp).map_err(|e| format!("{} could not be linked: {e}", k.path)).and_then(|()| {
+            let m = std::fs::symlink_metadata(&tmp).map_err(|e| e.to_string())?;
+            if (m.dev(), m.ino()) == *id { Ok(()) } else { Err(format!("{} changed while it was checked", k.path)) }
+        });
         if let Err(e) = same {
             let _ = std::fs::remove_file(&tmp);
             undo(&linked);
@@ -1232,18 +858,9 @@ fn restore(dir: &Path, c: &Binaries) -> Result<(), String> {
 /// Answers its identity (device, inode) and its SHA-256.
 fn check(path: &Path, sha256: Option<&str>) -> Result<(FileId, String), String> {
     use std::os::unix::fs::OpenOptionsExt;
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let mut f = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(path)
-        .map_err(|e| format!("({name}) could not be opened: {e}"))?;
-    let m = f
-        .metadata()
-        .map_err(|e| format!("({name}) could not be read: {e}"))?;
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let mut f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(path).map_err(|e| format!("({name}) could not be opened: {e}"))?;
+    let m = f.metadata().map_err(|e| format!("({name}) could not be read: {e}"))?;
     if !m.file_type().is_file() {
         return Err(format!("({name}) is not a regular file"));
     }
@@ -1254,23 +871,17 @@ fn check(path: &Path, sha256: Option<&str>) -> Result<(FileId, String), String> 
     let mut h = <sha2::Sha256 as sha2::Digest>::new();
     let mut buf = vec![0u8; 1 << 20];
     loop {
-        let n = std::io::Read::read(&mut f, &mut buf)
-            .map_err(|e| format!("({name}) could not be read: {e}"))?;
+        let n = std::io::Read::read(&mut f, &mut buf).map_err(|e| format!("({name}) could not be read: {e}"))?;
         if n == 0 {
             break;
         }
         sha2::Digest::update(&mut h, &buf[..n]);
     }
-    let got: String = sha2::Digest::finalize(h)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let got: String = sha2::Digest::finalize(h).iter().map(|b| format!("{b:02x}")).collect();
     if let Some(want) = sha256
         && got != want
     {
-        return Err(format!(
-            "({name}) does not match the SHA-256 the record gives it"
-        ));
+        return Err(format!("({name}) does not match the SHA-256 the record gives it"));
     }
     Ok(((m.dev(), m.ino()), got))
 }
@@ -1285,23 +896,11 @@ fn listening(socket: &Path) -> Option<u32> {
 #[cfg(target_os = "linux")]
 fn peer_pid(s: &std::os::unix::net::UnixStream) -> Option<u32> {
     use std::os::fd::AsRawFd;
-    let mut cred = libc::ucred {
-        pid: 0,
-        uid: 0,
-        gid: 0,
-    };
+    let mut cred = libc::ucred { pid: 0, uid: 0, gid: 0 };
     let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
     // SAFETY: `cred` and `len` are valid for getsockopt to fill, and the
     // descriptor is the stream's, open for the call.
-    let r = unsafe {
-        libc::getsockopt(
-            s.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_PEERCRED,
-            (&raw mut cred).cast(),
-            &mut len,
-        )
-    };
+    let r = unsafe { libc::getsockopt(s.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, (&raw mut cred).cast(), &mut len) };
     (r == 0 && cred.pid > 0).then_some(cred.pid as u32)
 }
 
@@ -1316,15 +915,7 @@ fn peer_pid(s: &std::os::unix::net::UnixStream) -> Option<u32> {
     let mut len = std::mem::size_of::<libc::pid_t>() as libc::socklen_t;
     // SAFETY: `pid` and `len` are valid for getsockopt to fill, and the
     // descriptor is the stream's, open for the call.
-    let r = unsafe {
-        libc::getsockopt(
-            s.as_raw_fd(),
-            SOL_LOCAL,
-            LOCAL_PEERPID,
-            (&raw mut pid).cast(),
-            &mut len,
-        )
-    };
+    let r = unsafe { libc::getsockopt(s.as_raw_fd(), SOL_LOCAL, LOCAL_PEERPID, (&raw mut pid).cast(), &mut len) };
     (r == 0 && pid > 0).then_some(pid as u32)
 }
 
@@ -1336,12 +927,9 @@ fn peer_pid(_s: &std::os::unix::net::UnixStream) -> Option<u32> {
 /// Whether process `pid` runs: there, and not a zombie waiting to be
 /// reaped.
 fn alive(pid: u32) -> bool {
-    let Ok(p) = libc::pid_t::try_from(pid) else {
-        return false;
-    };
+    let Ok(p) = libc::pid_t::try_from(pid) else { return false };
     // SAFETY: signal 0 only asks whether the process could be signalled.
-    let there = unsafe { libc::kill(p, 0) } == 0
-        || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
+    let there = unsafe { libc::kill(p, 0) } == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
     if !there {
         return false;
     }
@@ -1362,9 +950,7 @@ fn alive(pid: u32) -> bool {
         let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
         // SAFETY: `info` is `size` bytes for proc_pidinfo to fill, and is
         // read only when it filled all of them.
-        let filled = unsafe {
-            libc::proc_pidinfo(p, libc::PROC_PIDTBSDINFO, 1, info.as_mut_ptr().cast(), size)
-        };
+        let filled = unsafe { libc::proc_pidinfo(p, libc::PROC_PIDTBSDINFO, 1, info.as_mut_ptr().cast(), size) };
         if filled == size {
             // SAFETY: filled whole above; zeroed before, so every field is
             // a valid integer either way.
@@ -1396,31 +982,11 @@ mod tests {
             _ => String::new(),
         };
         let plan = |platform, mode| joined(&restart_steps(platform, mode, 501, exe, &env));
-        assert_eq!(
-            plan(service::Platform::Systemd, RunMode::Service),
-            [
-                "systemctl --user reset-failed gruntas-host.service",
-                "systemctl --user restart gruntas-host.service"
-            ]
-        );
-        assert_eq!(
-            plan(service::Platform::Launchd, RunMode::Service),
-            ["launchctl kickstart -k gui/501/com.gruntas.host"]
-        );
-        assert_eq!(
-            plan(service::Platform::Systemd, RunMode::Detached),
-            [
-                "/usr/bin/env GRUNTAS_HOST_IDLE=0 GRUNTAS_HOST_SERVICE=1 PATH=/usr/bin:/bin /home/ada/.local/bin/gruntas server run"
-            ]
-        );
-        assert_eq!(
-            plan(service::Platform::Launchd, RunMode::Started),
-            ["/usr/bin/env GRUNTAS_HOST_IDLE=0 /home/ada/.local/bin/gruntas host serve"]
-        );
-        assert_eq!(
-            plan(service::Platform::Systemd, RunMode::OnDemand),
-            ["/home/ada/.local/bin/gruntas host serve"]
-        );
+        assert_eq!(plan(service::Platform::Systemd, RunMode::Service), ["systemctl --user reset-failed gruntas-host.service", "systemctl --user restart gruntas-host.service"]);
+        assert_eq!(plan(service::Platform::Launchd, RunMode::Service), ["launchctl kickstart -k gui/501/com.gruntas.host"]);
+        assert_eq!(plan(service::Platform::Systemd, RunMode::Detached), ["/usr/bin/env GRUNTAS_HOST_IDLE=0 GRUNTAS_HOST_SERVICE=1 PATH=/usr/bin:/bin /home/ada/.local/bin/gruntas server run"]);
+        assert_eq!(plan(service::Platform::Launchd, RunMode::Started), ["/usr/bin/env GRUNTAS_HOST_IDLE=0 /home/ada/.local/bin/gruntas host serve"]);
+        assert_eq!(plan(service::Platform::Systemd, RunMode::OnDemand), ["/home/ada/.local/bin/gruntas host serve"]);
     }
 
     /// R-AUP-13: under a systemd service the watcher is a transient user
@@ -1428,56 +994,20 @@ mod tests {
     /// its own session, run from the last confirmed binary either way.
     #[test]
     fn r_aup_13_the_watcher_is_a_transient_unit_under_systemd_and_its_own_session_elsewhere() {
-        assert_eq!(
-            Launch::of(RunMode::Service),
-            if cfg!(target_os = "linux") {
-                Launch::SystemdRun
-            } else {
-                Launch::Setsid
-            }
-        );
+        assert_eq!(Launch::of(RunMode::Service), if cfg!(target_os = "linux") { Launch::SystemdRun } else { Launch::Setsid });
         for mode in [RunMode::Detached, RunMode::Started, RunMode::OnDemand] {
             assert_eq!(Launch::of(mode), Launch::Setsid);
         }
-        let (exe, dir) = (
-            Path::new("/home/ada/.local/bin/.gruntas.confirmed"),
-            Path::new("/home/ada/.local/bin"),
-        );
-        let vars = vec![
-            ("GRUNTAS_HOME".to_string(), "/home/ada/.gruntas".to_string()),
-            ("XDG_RUNTIME_DIR".to_string(), "/run/user/501".to_string()),
-        ];
+        let (exe, dir) = (Path::new("/home/ada/.local/bin/.gruntas.confirmed"), Path::new("/home/ada/.local/bin"));
+        let vars = vec![("GRUNTAS_HOME".to_string(), "/home/ada/.gruntas".to_string()), ("XDG_RUNTIME_DIR".to_string(), "/run/user/501".to_string())];
         let unit = unit_name(Path::new("/home/ada/.gruntas"), "2026-12-12T03:10:00Z");
-        assert!(
-            unit.starts_with("gruntas-trial-") && unit.ends_with("-7f7b0bebd6b9-1797045000000"),
-            "{unit}"
+        assert!(unit.starts_with("gruntas-trial-") && unit.ends_with("-7f7b0bebd6b9-1797045000000"), "{unit}");
+        assert_eq!(
+            watcher_command(Launch::SystemdRun, exe, dir, "2026-12-12T03:10:00Z", false, &vars, &unit).join(" "),
+            format!("systemd-run --user --collect --quiet --no-block --unit={unit} --setenv=GRUNTAS_HOME=/home/ada/.gruntas --setenv=XDG_RUNTIME_DIR=/run/user/501 /home/ada/.local/bin/.gruntas.confirmed host trial /home/ada/.local/bin 2026-12-12T03:10:00Z")
         );
         assert_eq!(
-            watcher_command(
-                Launch::SystemdRun,
-                exe,
-                dir,
-                "2026-12-12T03:10:00Z",
-                false,
-                &vars,
-                &unit
-            )
-            .join(" "),
-            format!(
-                "systemd-run --user --collect --quiet --no-block --unit={unit} --setenv=GRUNTAS_HOME=/home/ada/.gruntas --setenv=XDG_RUNTIME_DIR=/run/user/501 /home/ada/.local/bin/.gruntas.confirmed host trial /home/ada/.local/bin 2026-12-12T03:10:00Z"
-            )
-        );
-        assert_eq!(
-            watcher_command(
-                Launch::Setsid,
-                exe,
-                dir,
-                "2026-12-12T03:10:00Z",
-                true,
-                &vars,
-                ""
-            )
-            .join(" "),
+            watcher_command(Launch::Setsid, exe, dir, "2026-12-12T03:10:00Z", true, &vars, "").join(" "),
             "/usr/bin/env GRUNTAS_HOME=/home/ada/.gruntas XDG_RUNTIME_DIR=/run/user/501 /home/ada/.local/bin/.gruntas.confirmed host trial /home/ada/.local/bin 2026-12-12T03:10:00Z start"
         );
     }
@@ -1487,72 +1017,37 @@ mod tests {
     /// causes, or a machine that never announced, asks nothing of it.
     #[test]
     fn r_onb2_8_a_trial_needs_an_announcement_on_the_new_version() {
-        use crate::daemon::state::{SYNC_OFF, ServerState};
+        use crate::daemon::state::{ServerState, SYNC_OFF};
         let v = "2099.1.2";
-        assert_eq!(
-            unannounced(None, 7, v),
-            None,
-            "no record: it never ran here"
-        );
+        assert_eq!(unannounced(None, 7, v), None, "no record: it never ran here");
         let mut s = ServerState::default();
         s.started(7, v, false, 1_000);
-        assert_eq!(
-            unannounced(Some(&s), 7, v),
-            None,
-            "this machine never announced"
-        );
+        assert_eq!(unannounced(Some(&s), 7, v), None, "this machine never announced");
         s.announced_at(500);
-        assert!(
-            unannounced(Some(&s), 7, v).is_some_and(|w| w.contains("announce")),
-            "announced before, not since"
-        );
+        assert!(unannounced(Some(&s), 7, v).is_some_and(|w| w.contains("announce")), "announced before, not since");
         s.announced_at(2_000);
         assert_eq!(unannounced(Some(&s), 7, v), None);
-        assert!(
-            unannounced(Some(&s), 8, v).is_some(),
-            "another daemon's announcement"
-        );
+        assert!(unannounced(Some(&s), 8, v).is_some(), "another daemon's announcement");
         let mut old = s.clone();
         old.version = Some("2099.1.1".into());
-        assert!(
-            unannounced(Some(&old), 7, v).is_some(),
-            "the old version's announcement"
-        );
+        assert!(unannounced(Some(&old), 7, v).is_some(), "the old version's announcement");
         let mut refused = ServerState::default();
         refused.announced_at(500);
         refused.started(7, v, false, 1_000);
-        refused.refused(
-            "invalid_presence",
-            "the registry could not read the announcement",
-            1_500,
-        );
-        assert!(
-            unannounced(Some(&refused), 7, v).is_some(),
-            "a refusal of what the new version sent"
-        );
+        refused.refused("invalid_presence", "the registry could not read the announcement", 1_500);
+        assert!(unannounced(Some(&refused), 7, v).is_some(), "a refusal of what the new version sent");
         for code in [SYNC_OFF, "network_unreachable", "unauthorized"] {
             refused.refused(code, "…", 1_600);
-            assert_eq!(
-                unannounced(Some(&refused), 7, v),
-                None,
-                "{code} is no release's doing"
-            );
+            assert_eq!(unannounced(Some(&refused), 7, v), None, "{code} is no release's doing");
         }
         // The registry busy or down, by its HTTP status whatever its code:
         // the hosted one says 500 as `internal_server_error`, 429 as
         // `rate_limited`.
         for code in ["internal_server_error", "rate_limited", "http_503"] {
             refused.refused(code, "…", 1_700);
-            assert!(
-                unannounced(Some(&refused), 7, v).is_some(),
-                "{code}, not marked retryable, is the release's"
-            );
+            assert!(unannounced(Some(&refused), 7, v).is_some(), "{code}, not marked retryable, is the release's");
             refused.last_error.as_mut().unwrap().retryable = true;
-            assert_eq!(
-                unannounced(Some(&refused), 7, v),
-                None,
-                "{code}, retryable, is no release's doing"
-            );
+            assert_eq!(unannounced(Some(&refused), 7, v), None, "{code}, retryable, is no release's doing");
         }
     }
 
@@ -1561,20 +1056,8 @@ mod tests {
     #[test]
     fn r_aup_13_a_service_daemon_with_no_manager_is_the_detached_one() {
         let none = |_: &str| String::new();
-        let systemd = |k: &str| {
-            if k == "INVOCATION_ID" {
-                "5f2a".to_string()
-            } else {
-                String::new()
-            }
-        };
-        let launchd = |k: &str| {
-            if k == "XPC_SERVICE_NAME" {
-                service::LABEL.to_string()
-            } else {
-                String::new()
-            }
-        };
+        let systemd = |k: &str| if k == "INVOCATION_ID" { "5f2a".to_string() } else { String::new() };
+        let launchd = |k: &str| if k == "XPC_SERVICE_NAME" { service::LABEL.to_string() } else { String::new() };
         assert_eq!(mode_here(RunMode::Service, &none), RunMode::Detached);
         assert_eq!(mode_here(RunMode::Service, &systemd), RunMode::Service);
         assert_eq!(mode_here(RunMode::Service, &launchd), RunMode::Service);
@@ -1597,42 +1080,14 @@ mod tests {
         std::fs::write(dir.join(".gruntas.confirmed"), b"old").unwrap();
         std::fs::write(dir.join("gruntas"), b"new").unwrap();
         let (_, sha) = check(&dir.join(".gruntas.confirmed"), None).unwrap();
-        let kept = |name: &str, path: &str, sha256: &str| Binaries {
-            version: "2099.1.1".into(),
-            files: vec![Kept {
-                name: name.into(),
-                path: path.into(),
-                sha256: sha256.into(),
-                ..Kept::default()
-            }],
-            ..Binaries::default()
-        };
-        assert!(
-            check_all(
-                &dir,
-                &kept("gruntas", ".gruntas.confirmed", &"0".repeat(64))
-            )
-            .unwrap_err()
-            .contains("does not match the SHA-256")
-        );
-        assert!(
-            check_all(&dir, &kept("bashrc", ".gruntas.confirmed", &sha))
-                .unwrap_err()
-                .contains("none of gruntas's binaries")
-        );
-        std::os::unix::fs::symlink(dir.join(".gruntas.confirmed"), dir.join(".gruntas.link"))
-            .unwrap();
-        assert!(
-            check_all(&dir, &kept("gruntas", ".gruntas.link", &sha))
-                .unwrap_err()
-                .contains("could not be opened")
-        );
+        let kept = |name: &str, path: &str, sha256: &str| Binaries { version: "2099.1.1".into(), files: vec![Kept { name: name.into(), path: path.into(), sha256: sha256.into(), ..Kept::default() }], ..Binaries::default() };
+        assert!(check_all(&dir, &kept("gruntas", ".gruntas.confirmed", &"0".repeat(64))).unwrap_err().contains("does not match the SHA-256"));
+        assert!(check_all(&dir, &kept("bashrc", ".gruntas.confirmed", &sha)).unwrap_err().contains("none of gruntas's binaries"));
+        std::os::unix::fs::symlink(dir.join(".gruntas.confirmed"), dir.join(".gruntas.link")).unwrap();
+        assert!(check_all(&dir, &kept("gruntas", ".gruntas.link", &sha)).unwrap_err().contains("could not be opened"));
         restore(&dir, &kept("gruntas", ".gruntas.confirmed", &sha)).unwrap();
         assert_eq!(std::fs::read(dir.join("gruntas")).unwrap(), b"old");
-        assert!(
-            dir.join(".gruntas.confirmed").exists(),
-            "the kept copy stays for the next rollback"
-        );
+        assert!(dir.join(".gruntas.confirmed").exists(), "the kept copy stays for the next rollback");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1642,31 +1097,15 @@ mod tests {
     #[test]
     fn r_aup_16_plugins_not_put_back_are_not_live() {
         let dir = scratch("not-live");
-        let bundle = |path: &str| Kept {
-            name: place::PLUGINS.into(),
-            path: path.into(),
-            sha256: "a".repeat(64),
-            ..Kept::default()
-        };
-        let (ours, later) = (
-            bundle(".gruntas-plugins.staged-1"),
-            bundle(".gruntas-plugins.staged-2"),
-        );
-        let live = |k: &Kept| {
-            state::modify(&dir, |s| {
-                (place::set_live_plugins(s, Some(("2099.1.1", k))), true)
-            })
-            .unwrap()
-        };
+        let bundle = |path: &str| Kept { name: place::PLUGINS.into(), path: path.into(), sha256: "a".repeat(64), ..Kept::default() };
+        let (ours, later) = (bundle(".gruntas-plugins.staged-1"), bundle(".gruntas-plugins.staged-2"));
+        let live = |k: &Kept| state::modify(&dir, |s| (place::set_live_plugins(s, Some(("2099.1.1", k))), true)).unwrap();
         live(&ours);
         not_live(&dir, &ours);
         assert!(place::live_plugins(&state::read(&dir).unwrap()).is_none());
         live(&later);
         not_live(&dir, &ours);
-        assert_eq!(
-            place::live_plugins(&state::read(&dir).unwrap()).map(|(_, k)| k.path),
-            Some(later.path)
-        );
+        assert_eq!(place::live_plugins(&state::read(&dir).unwrap()).map(|(_, k)| k.path), Some(later.path));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

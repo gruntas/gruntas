@@ -19,14 +19,12 @@
 //! of its own clone (`TaskState::Done` names both).
 
 use super::records::Registry;
+use gruntas_api::state::{conflict_version, Kind as Wire, Put};
 use gruntas_api::Client;
-use gruntas_api::state::{Kind as Wire, Put, conflict_version};
 use gruntas_client::device_chain::Chain;
 use gruntas_client::e2e::{DeviceId, SigningKey};
-use gruntas_client::store::backlog::{BacklogTask, TaskState, open_backlog, seal_backlog};
-use gruntas_client::store::{
-    FIRST_VERSION, IdKey, Kind as StoreKind, Reader, RecordId, Stored, Writer, id_key,
-};
+use gruntas_client::store::backlog::{open_backlog, seal_backlog, BacklogTask, TaskState};
+use gruntas_client::store::{id_key, IdKey, Kind as StoreKind, Reader, RecordId, Stored, Writer, FIRST_VERSION};
 use gruntas_client::user_key::UserKeys;
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -67,25 +65,11 @@ pub trait Store {
 
 impl Store for Client {
     fn put(&self, put: &Put<'_>) -> Result<(), Changed> {
-        self.put_state_record(put).map(|_| ()).map_err(|e| {
-            if conflict_version(&e).is_some() {
-                Changed::Conflict
-            } else {
-                Changed::Failed(super::announce::words(&e))
-            }
-        })
+        self.put_state_record(put).map(|_| ()).map_err(|e| if conflict_version(&e).is_some() { Changed::Conflict } else { Changed::Failed(super::announce::words(&e)) })
     }
 
     fn remove(&self, id: &str, version: u64) -> Result<(), Changed> {
-        self.remove_state_record(id, version)
-            .map(|_| ())
-            .map_err(|e| {
-                if conflict_version(&e).is_some() {
-                    Changed::Conflict
-                } else {
-                    Changed::Failed(super::announce::words(&e))
-                }
-            })
+        self.remove_state_record(id, version).map(|_| ()).map_err(|e| if conflict_version(&e).is_some() { Changed::Conflict } else { Changed::Failed(super::announce::words(&e)) })
     }
 
     fn records(&self) -> Result<Vec<gruntas_api::state::Stored>, String> {
@@ -93,21 +77,9 @@ impl Store for Client {
         let mut by_id: BTreeMap<String, Option<gruntas_api::state::Stored>> = BTreeMap::new();
         let mut since = 0;
         for _ in 0..256 {
-            let page = self
-                .state_feed(since, Duration::ZERO)
-                .map_err(|e| super::announce::words(&e))?;
-            let mut changes: Vec<(u64, String, Option<gruntas_api::state::Stored>)> = page
-                .records
-                .into_iter()
-                .filter(|r| r.kind == Wire::Backlog)
-                .map(|r| (r.seq, r.id.clone(), Some(r)))
-                .collect();
-            changes.extend(
-                page.removed
-                    .into_iter()
-                    .filter(|r| r.kind == Wire::Backlog)
-                    .map(|r| (r.seq, r.id, None)),
-            );
+            let page = self.state_feed(since, Duration::ZERO).map_err(|e| super::announce::words(&e))?;
+            let mut changes: Vec<(u64, String, Option<gruntas_api::state::Stored>)> = page.records.into_iter().filter(|r| r.kind == Wire::Backlog).map(|r| (r.seq, r.id.clone(), Some(r))).collect();
+            changes.extend(page.removed.into_iter().filter(|r| r.kind == Wire::Backlog).map(|r| (r.seq, r.id, None)));
             changes.sort_by_key(|c| c.0);
             for (_, id, r) in changes {
                 by_id.insert(id, r);
@@ -133,51 +105,20 @@ pub struct Backlog<'a> {
 
 impl<'a> Backlog<'a> {
     /// The backlog over the person's registry, its id key established.
-    pub fn open(
-        api: &'a Client,
-        keys: &'a UserKeys,
-        chain: &'a Chain,
-        device: DeviceId,
-        signing: &'a SigningKey,
-    ) -> Result<Backlog<'a>, String> {
+    pub fn open(api: &'a Client, keys: &'a UserKeys, chain: &'a Chain, device: DeviceId, signing: &'a SigningKey) -> Result<Backlog<'a>, String> {
         let person = api.user_id().map_err(|e| super::announce::words(&e))?;
-        let writer = Writer {
-            device,
-            signing,
-            keys,
-            current_generation: chain.generation(),
-        };
-        let (ids, _) = id_key::establish(&Registry(api), &person, &writer, &Reader { keys, chain })
-            .map_err(|e| e.to_string())?;
+        let writer = Writer { device, signing, keys, current_generation: chain.generation() };
+        let (ids, _) = id_key::establish(&Registry(api), &person, &writer, &Reader { keys, chain }).map_err(|e| e.to_string())?;
         Ok(Backlog::with(api, ids, keys, chain, device, signing))
     }
 
     /// The backlog over `store`, under the id key `ids`.
-    pub fn with(
-        store: &'a dyn Store,
-        ids: IdKey,
-        keys: &'a UserKeys,
-        chain: &'a Chain,
-        device: DeviceId,
-        signing: &'a SigningKey,
-    ) -> Backlog<'a> {
-        Backlog {
-            store,
-            ids,
-            keys,
-            chain,
-            device,
-            signing,
-        }
+    pub fn with(store: &'a dyn Store, ids: IdKey, keys: &'a UserKeys, chain: &'a Chain, device: DeviceId, signing: &'a SigningKey) -> Backlog<'a> {
+        Backlog { store, ids, keys, chain, device, signing }
     }
 
     fn writer(&self) -> Writer<'_> {
-        Writer {
-            device: self.device,
-            signing: self.signing,
-            keys: self.keys,
-            current_generation: self.chain.generation(),
-        }
+        Writer { device: self.device, signing: self.signing, keys: self.keys, current_generation: self.chain.generation() }
     }
 
     /// This device, hex.
@@ -190,73 +131,32 @@ impl<'a> Backlog<'a> {
         self.write(task, FIRST_VERSION, None)
     }
 
-    fn write(
-        &self,
-        task: &BacklogTask,
-        version: u64,
-        previous: Option<&[u8]>,
-    ) -> Result<Entry, Changed> {
-        let (id, sealed) = seal_backlog(task, version, previous, &self.ids, &self.writer())
-            .map_err(|e| Changed::Failed(e.to_string()))?;
+    fn write(&self, task: &BacklogTask, version: u64, previous: Option<&[u8]>) -> Result<Entry, Changed> {
+        let (id, sealed) = seal_backlog(task, version, previous, &self.ids, &self.writer()).map_err(|e| Changed::Failed(e.to_string()))?;
         // A task that finished rings as finished work does (FL20): the push
         // says only that an agent finished.
-        let hint = if matches!(
-            task.state,
-            TaskState::Done { .. } | TaskState::Failed { .. }
-        ) {
-            gruntas_api::state::Hint::Finished
-        } else {
-            gruntas_api::state::Hint::None
-        };
-        let put = Put {
-            id: &id.to_string(),
-            kind: Wire::Backlog,
-            version,
-            replaces: version - 1,
-            hint,
-            sealed: &sealed.bytes,
-        };
+        let hint = if matches!(task.state, TaskState::Done { .. } | TaskState::Failed { .. }) { gruntas_api::state::Hint::Finished } else { gruntas_api::state::Hint::None };
+        let put = Put { id: &id.to_string(), kind: Wire::Backlog, version, replaces: version - 1, hint, sealed: &sealed.bytes };
         self.store.put(&put)?;
-        Ok(Entry {
-            task: task.clone(),
-            version,
-            sealed: sealed.bytes,
-        })
+        Ok(Entry { task: task.clone(), version, sealed: sealed.bytes })
     }
 
     /// Every task that opens, oldest queued first. One that does not open
     /// (another device's forgery, a record this build cannot read) is left
     /// out.
     pub fn all(&self) -> Result<Vec<Entry>, String> {
-        let reader = Reader {
-            keys: self.keys,
-            chain: self.chain,
-        };
+        let reader = Reader { keys: self.keys, chain: self.chain };
         let mut out: Vec<Entry> = self
             .store
             .records()?
             .into_iter()
             .filter_map(|r| {
-                let stored = Stored {
-                    id: RecordId::parse(&r.id)?,
-                    kind: StoreKind::Backlog,
-                    version: r.version,
-                    sealed: r.sealed.clone(),
-                };
+                let stored = Stored { id: RecordId::parse(&r.id)?, kind: StoreKind::Backlog, version: r.version, sealed: r.sealed.clone() };
                 let (opened, task) = open_backlog(&stored, &self.ids, &reader).ok()?;
-                Some(Entry {
-                    task,
-                    version: opened.version,
-                    sealed: r.sealed,
-                })
+                Some(Entry { task, version: opened.version, sealed: r.sealed })
             })
             .collect();
-        out.sort_by(|a, b| {
-            a.task
-                .queued_at_ms
-                .cmp(&b.task.queued_at_ms)
-                .then_with(|| a.task.task.cmp(&b.task.task))
-        });
+        out.sort_by(|a, b| a.task.queued_at_ms.cmp(&b.task.queued_at_ms).then_with(|| a.task.task.cmp(&b.task.task)));
         Ok(out)
     }
 
@@ -266,26 +166,16 @@ impl<'a> Backlog<'a> {
         if let Some(e) = all.iter().find(|e| e.task.task == id) {
             return Ok(e.clone());
         }
-        let mut matching = all
-            .into_iter()
-            .filter(|e| !id.is_empty() && e.task.task.starts_with(id));
+        let mut matching = all.into_iter().filter(|e| !id.is_empty() && e.task.task.starts_with(id));
         match (matching.next(), matching.next()) {
             (Some(e), None) => Ok(e),
-            (Some(_), Some(_)) => Err(format!(
-                "more than one backlog task starts with {id}: give more of its id"
-            )),
-            _ => Err(format!(
-                "no backlog task {id}. See them with gruntas backlog"
-            )),
+            (Some(_), Some(_)) => Err(format!("more than one backlog task starts with {id}: give more of its id")),
+            _ => Err(format!("no backlog task {id}. See them with gruntas backlog")),
         }
     }
 
     /// `e` changed by `change`, written over the version it was read at.
-    pub fn change(
-        &self,
-        e: &Entry,
-        change: impl FnOnce(&mut BacklogTask),
-    ) -> Result<Entry, Changed> {
+    pub fn change(&self, e: &Entry, change: impl FnOnce(&mut BacklogTask)) -> Result<Entry, Changed> {
         let mut task = e.task.clone();
         change(&mut task);
         if task.state.ended() {
@@ -306,8 +196,7 @@ impl<'a> Backlog<'a> {
 
     /// `e` taken out of the backlog.
     pub fn remove(&self, e: &Entry) -> Result<(), Changed> {
-        self.store
-            .remove(&self.ids.backlog(&e.task.task).to_string(), e.version)
+        self.store.remove(&self.ids.backlog(&e.task.task).to_string(), e.version)
     }
 
     /// Cancels `e`: a waiting or ended task is removed; a running one is
@@ -321,9 +210,7 @@ impl<'a> Backlog<'a> {
             }
             // Asked before and still not stopped (its machine gone, or its
             // runner): taken out, so the person is never stuck with it.
-            TaskState::Stopping { .. } => self
-                .remove(e)
-                .map(|()| "removed, though its machine never said it stopped"),
+            TaskState::Stopping { .. } => self.remove(e).map(|()| "removed, though its machine never said it stopped"),
             _ => self.remove(e).map(|()| "removed"),
         }
     }
@@ -348,16 +235,7 @@ pub(crate) mod tests {
             if have != put.replaces {
                 return Err(Changed::Conflict);
             }
-            rows.insert(
-                put.id.into(),
-                gruntas_api::state::Stored {
-                    id: put.id.into(),
-                    kind: put.kind,
-                    version: put.version,
-                    sealed: put.sealed.to_vec(),
-                    ..Default::default()
-                },
-            );
+            rows.insert(put.id.into(), gruntas_api::state::Stored { id: put.id.into(), kind: put.kind, version: put.version, sealed: put.sealed.to_vec(), ..Default::default() });
             Ok(())
         }
         fn remove(&self, id: &str, version: u64) -> Result<(), Changed> {
@@ -377,20 +255,7 @@ pub(crate) mod tests {
     use gruntas_client::store::backlog::Priority;
 
     pub fn task(id: &str, priority: Priority, queued_at_ms: i64) -> BacklogTask {
-        BacklogTask {
-            task: id.into(),
-            description: "tidy the docs".into(),
-            prompt: format!("secret prompt {id}"),
-            origin: "github.com/acme/app".into(),
-            clone_url: "https://github.com/acme/app.git".into(),
-            model: None,
-            needs: Vec::new(),
-            priority,
-            queued_at_ms,
-            queued_by: "aa".repeat(16),
-            job: "am9i".into(),
-            state: TaskState::Waiting,
-        }
+        BacklogTask { task: id.into(), description: "tidy the docs".into(), prompt: format!("secret prompt {id}"), origin: "github.com/acme/app".into(), clone_url: "https://github.com/acme/app.git".into(), model: None, needs: Vec::new(), priority, queued_at_ms, queued_by: "aa".repeat(16), job: "am9i".into(), state: TaskState::Waiting }
     }
 
     /// FL19: a task queued on one machine is in the backlog another reads;
@@ -408,59 +273,21 @@ pub(crate) mod tests {
         let (laptop, desk, mini) = (at("laptop"), at("desk"), at("mini"));
         laptop.queue(&task("t-1", Priority::Idle, 2)).unwrap();
         laptop.queue(&task("t-0", Priority::Now, 1)).unwrap();
-        let seen: Vec<String> = desk
-            .all()
-            .unwrap()
-            .into_iter()
-            .map(|e| e.task.task)
-            .collect();
+        let seen: Vec<String> = desk.all().unwrap().into_iter().map(|e| e.task.task).collect();
         assert_eq!(seen, ["t-0", "t-1"], "oldest first, on another machine");
         assert_eq!(desk.find("t-1").unwrap().task.prompt, "secret prompt t-1");
 
         let read = desk.find("t-1").unwrap();
         let won = desk.claim(&read, 10).unwrap();
-        assert_eq!(
-            mini.claim(&read, 11),
-            Err(Changed::Conflict),
-            "the second claim conflicts"
-        );
-        assert_eq!(
-            mini.claim(&mini.find("t-1").unwrap(), 12),
-            Err(Changed::Conflict),
-            "a running task is not claimed again"
-        );
-        assert_eq!(
-            won.task.state,
-            TaskState::Running {
-                by: desk.me(),
-                at_ms: 10
-            }
-        );
+        assert_eq!(mini.claim(&read, 11), Err(Changed::Conflict), "the second claim conflicts");
+        assert_eq!(mini.claim(&mini.find("t-1").unwrap(), 12), Err(Changed::Conflict), "a running task is not claimed again");
+        assert_eq!(won.task.state, TaskState::Running { by: desk.me(), at_ms: 10 });
 
-        assert_eq!(
-            laptop.cancel(&laptop.find("t-1").unwrap(), 20).unwrap(),
-            "asked to stop: the machine running it stops it"
-        );
-        assert!(matches!(
-            desk.find("t-1").unwrap().task.state,
-            TaskState::Stopping { .. }
-        ));
-        assert_eq!(
-            laptop.cancel(&laptop.find("t-0").unwrap(), 21).unwrap(),
-            "removed"
-        );
-        assert!(
-            desk.find("t-0").is_err(),
-            "a waiting task is gone once cancelled"
-        );
-        let done = desk
-            .change(&desk.find("t-1").unwrap(), |t| {
-                t.state = TaskState::Canceled {
-                    by: "d".into(),
-                    at_ms: 30,
-                }
-            })
-            .unwrap();
+        assert_eq!(laptop.cancel(&laptop.find("t-1").unwrap(), 20).unwrap(), "asked to stop: the machine running it stops it");
+        assert!(matches!(desk.find("t-1").unwrap().task.state, TaskState::Stopping { .. }));
+        assert_eq!(laptop.cancel(&laptop.find("t-0").unwrap(), 21).unwrap(), "removed");
+        assert!(desk.find("t-0").is_err(), "a waiting task is gone once cancelled");
+        let done = desk.change(&desk.find("t-1").unwrap(), |t| t.state = TaskState::Canceled { by: "d".into(), at_ms: 30 }).unwrap();
         assert!(done.task.job.is_empty(), "an ended task's job is let go");
     }
 
@@ -477,19 +304,10 @@ pub(crate) mod tests {
         laptop.queue(&task("t-2", Priority::Idle, 2)).unwrap();
         let rows = store.rows.lock().unwrap().clone();
         for r in rows.values() {
-            assert!(
-                !r.sealed.windows(13).any(|w| w == b"secret prompt"),
-                "no prompt in the clear"
-            );
-            assert!(
-                !r.sealed.windows(6).any(|w| w == b"github"),
-                "no origin in the clear"
-            );
+            assert!(!r.sealed.windows(13).any(|w| w == b"secret prompt"), "no prompt in the clear");
+            assert!(!r.sealed.windows(6).any(|w| w == b"github"), "no origin in the clear");
         }
-        let (one, two) = (
-            ids.backlog("t-1").to_string(),
-            ids.backlog("t-2").to_string(),
-        );
+        let (one, two) = (ids.backlog("t-1").to_string(), ids.backlog("t-2").to_string());
         // Moved: t-2's bytes served as t-1.
         store.rows.lock().unwrap().get_mut(&one).unwrap().sealed = rows[&two].sealed.clone();
         // Altered: a byte of t-2 flipped.
@@ -497,14 +315,7 @@ pub(crate) mod tests {
         assert_eq!(laptop.all().unwrap(), Vec::new(), "neither opens");
         // A browser device's task is not one to run.
         let phone = p.device("phone");
-        let from_phone = Backlog::with(
-            &store,
-            ids.clone(),
-            &p.keys,
-            &p.chain,
-            phone.id(),
-            &phone.signing,
-        );
+        let from_phone = Backlog::with(&store, ids.clone(), &p.keys, &p.chain, phone.id(), &phone.signing);
         store.rows.lock().unwrap().clear();
         from_phone.queue(&task("t-3", Priority::Now, 3)).unwrap();
         assert_eq!(laptop.all().unwrap(), Vec::new(), "not signed by a machine");

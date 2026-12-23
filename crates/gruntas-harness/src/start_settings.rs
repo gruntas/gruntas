@@ -58,10 +58,7 @@ impl Dial {
         match s.trim() {
             "ask" => Ok(Dial::Ask),
             "go" => Ok(Dial::Go),
-            other => Err(format!(
-                "{:?} is not a start setting. Use ask or go",
-                other.escape_debug().to_string()
-            )),
+            other => Err(format!("{:?} is not a start setting. Use ask or go", other.escape_debug().to_string())),
         }
     }
 
@@ -69,20 +66,14 @@ impl Dial {
     /// `go`; anything else, a value this build does not read included, is
     /// Ask first.
     pub fn of(raw: &serde_json::Map<String, Value>) -> Dial {
-        if raw.get(KEY).and_then(Value::as_str) == Some("go") {
-            Dial::Go
-        } else {
-            Dial::Ask
-        }
+        if raw.get(KEY).and_then(Value::as_str) == Some("go") { Dial::Go } else { Dial::Ask }
     }
 }
 
 /// The dial, read from `home`'s global config. A file that does not read
 /// is Ask first.
 pub fn dial(home: &Path) -> Dial {
-    crate::connect::read_config(&home.join(gruntas_api::home::CONFIG))
-        .map(|raw| Dial::of(&raw))
-        .unwrap_or_default()
+    crate::connect::read_config(&home.join(gruntas_api::home::CONFIG)).map(|raw| Dial::of(&raw)).unwrap_or_default()
 }
 
 /// Sets the dial in `home`'s global config. Go ahead takes a person at a
@@ -94,8 +85,7 @@ pub fn set_dial(home: &Path, dial: Dial, at: Option<AtTerminal>) -> Result<(), S
     let path = home.join(gruntas_api::home::CONFIG);
     let mut raw = crate::connect::read_config(&path)?;
     raw.insert(KEY.into(), Value::String(dial.name().into()));
-    crate::connect::write_config(&path, &raw)
-        .map_err(|e| format!("could not write {}: {e}", path.display()))
+    crate::connect::write_config(&path, &raw).map_err(|e| format!("could not write {}: {e}", path.display()))
 }
 
 /// One repository opted in.
@@ -123,11 +113,7 @@ fn identity(root: &Path) -> Option<String> {
     {
         use std::os::unix::fs::MetadataExt;
         let m = std::fs::symlink_metadata(root.join(".git")).ok()?;
-        let born = m
-            .created()
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map_or_else(String::new, |d| format!(":{}", d.as_nanos()));
+        let born = m.created().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or_else(String::new, |d| format!(":{}", d.as_nanos()));
         Some(format!("{}:{}{born}", m.dev(), m.ino()))
     }
     #[cfg(not(unix))]
@@ -146,22 +132,16 @@ pub struct ChatOptIns {
 impl ChatOptIns {
     /// The opt-in file in gruntas's home `home`.
     pub fn new(home: &Path) -> ChatOptIns {
-        ChatOptIns {
-            path: home.join(OPT_IN_FILE),
-        }
+        ChatOptIns { path: home.join(OPT_IN_FILE) }
     }
 
     fn read(&self) -> Result<OptIns, String> {
         // A file swapped for a link could be a repository's own.
         if std::fs::symlink_metadata(&self.path).is_ok_and(|m| m.file_type().is_symlink()) {
-            return Err(format!(
-                "{} is a link, so it opts nothing in",
-                self.path.display()
-            ));
+            return Err(format!("{} is a link, so it opts nothing in", self.path.display()));
         }
         match std::fs::read(&self.path) {
-            Ok(raw) => serde_json::from_slice(&raw)
-                .map_err(|e| format!("{} is not valid JSON: {e}", self.path.display())),
+            Ok(raw) => serde_json::from_slice(&raw).map_err(|e| format!("{} is not valid JSON: {e}", self.path.display())),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(OptIns::default()),
             Err(e) => Err(format!("reading {}: {e}", self.path.display())),
         }
@@ -172,12 +152,8 @@ impl ChatOptIns {
     /// could write, and it opts nothing in. A home that does not resolve is
     /// read as inside.
     fn inside(&self, root: &Path) -> bool {
-        let Some(dir) = self.path.parent() else {
-            return true;
-        };
-        let Ok(canonical) = dir.canonicalize() else {
-            return true;
-        };
+        let Some(dir) = self.path.parent() else { return true };
+        let Ok(canonical) = dir.canonicalize() else { return true };
         let given = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
         canonical.starts_with(root) || given.starts_with(root)
     }
@@ -191,45 +167,28 @@ impl ChatOptIns {
         if self.inside(&root) {
             return false;
         }
-        let (Ok(listed), Some(git)) = (self.read(), identity(&root)) else {
-            return false;
-        };
+        let (Ok(listed), Some(git)) = (self.read(), identity(&root)) else { return false };
         // Kept inside any repository it lists, a session there could have
         // written every entry: none counts.
-        if listed
-            .repositories
-            .iter()
-            .any(|r| self.inside(Path::new(&r.root)))
-        {
+        if listed.repositories.iter().any(|r| self.inside(Path::new(&r.root))) {
             return false;
         }
         let key = root.display().to_string();
-        listed
-            .repositories
-            .iter()
-            .any(|r| r.root == key && r.git == git)
+        listed.repositories.iter().any(|r| r.root == key && r.git == git)
     }
 
     /// Opts `root` in, at a terminal (`at`).
     pub fn opt_in(&self, root: &Path, at: AtTerminal) -> Result<(), String> {
         let _ = at;
-        let root = root
-            .canonicalize()
-            .map_err(|e| format!("{}: {e}", root.display()))?;
+        let root = root.canonicalize().map_err(|e| format!("{}: {e}", root.display()))?;
         if self.inside(&root) {
-            return Err(format!(
-                "gruntas's home is inside {}, so a session there could opt it in. Set GRUNTAS_HOME outside it",
-                root.display()
-            ));
+            return Err(format!("gruntas's home is inside {}, so a session there could opt it in. Set GRUNTAS_HOME outside it", root.display()));
         }
-        let git = identity(&root)
-            .ok_or_else(|| format!("{} is not a repository's root", root.display()))?;
+        let git = identity(&root).ok_or_else(|| format!("{} is not a repository's root", root.display()))?;
         let _disk = self.lock()?;
         let mut listed = self.read()?;
         let key = root.display().to_string();
-        listed
-            .repositories
-            .retain(|r| r.root != key && Path::new(&r.root).exists());
+        listed.repositories.retain(|r| r.root != key && Path::new(&r.root).exists());
         listed.repositories.push(OptedIn { root: key, git });
         listed.repositories.sort_by(|a, b| a.root.cmp(&b.root));
         self.write(&listed)
@@ -237,11 +196,7 @@ impl ChatOptIns {
 
     /// Opts `root` out: whether it was in. From anywhere: it only narrows.
     pub fn opt_out(&self, root: &Path) -> Result<bool, String> {
-        let key = root
-            .canonicalize()
-            .unwrap_or_else(|_| root.to_path_buf())
-            .display()
-            .to_string();
+        let key = root.canonicalize().unwrap_or_else(|_| root.to_path_buf()).display().to_string();
         let _disk = self.lock()?;
         let mut listed = self.read()?;
         let before = listed.repositories.len();
@@ -254,14 +209,7 @@ impl ChatOptIns {
 
     /// Every root opted in, as written.
     pub fn roots(&self) -> Vec<PathBuf> {
-        self.read()
-            .map(|l| {
-                l.repositories
-                    .into_iter()
-                    .map(|r| PathBuf::from(r.root))
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.read().map(|l| l.repositories.into_iter().map(|r| PathBuf::from(r.root)).collect()).unwrap_or_default()
     }
 
     /// The file's lock on the disk, so a revoke racing an opt-in of
@@ -271,31 +219,20 @@ impl ChatOptIns {
     }
 
     fn write(&self, listed: &OptIns) -> Result<(), String> {
-        write_private(
-            &self.path,
-            &serde_json::to_vec_pretty(listed).expect("the opt-in serializes"),
-        )
+        write_private(&self.path, &serde_json::to_vec_pretty(listed).expect("the opt-in serializes"))
     }
 }
 
 /// `body` written to `path`, `0600`, replaced by rename.
 fn write_private(path: &Path, body: &[u8]) -> Result<(), String> {
-    let dir = path
-        .parent()
-        .ok_or_else(|| format!("{} has no directory", path.display()))?;
+    let dir = path.parent().ok_or_else(|| format!("{} has no directory", path.display()))?;
     crate::log::private_dir(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
     let tmp = path.with_extension(format!("tmp{}", std::process::id()));
     let mut o = std::fs::OpenOptions::new();
     o.write(true).create(true).truncate(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
-    std::io::Write::write_all(
-        &mut o
-            .open(&tmp)
-            .map_err(|e| format!("write {}: {e}", tmp.display()))?,
-        body,
-    )
-    .map_err(|e| format!("write {}: {e}", tmp.display()))?;
+    std::io::Write::write_all(&mut o.open(&tmp).map_err(|e| format!("write {}: {e}", tmp.display()))?, body).map_err(|e| format!("write {}: {e}", tmp.display()))?;
     std::fs::rename(&tmp, path).map_err(|e| format!("replace {}: {e}", path.display()))
 }
 
@@ -317,23 +254,12 @@ pub struct Count {
 impl Count {
     pub fn new(home: &Path) -> Count {
         let tz = jiff::tz::TimeZone::system();
-        Count {
-            path: home.join(COUNT_FILE),
-            today: Box::new(move || {
-                jiff::Timestamp::now()
-                    .to_zoned(tz.clone())
-                    .date()
-                    .to_string()
-            }),
-        }
+        Count { path: home.join(COUNT_FILE), today: Box::new(move || jiff::Timestamp::now().to_zoned(tz.clone()).date().to_string()) }
     }
 
     /// As `new`, on a clock the caller sets.
     pub fn on(home: &Path, today: impl Fn() -> String + Send + Sync + 'static) -> Count {
-        Count {
-            path: home.join(COUNT_FILE),
-            today: Box::new(today),
-        }
+        Count { path: home.join(COUNT_FILE), today: Box::new(today) }
     }
 }
 
@@ -345,8 +271,7 @@ impl ChatStarts for Count {
         // replaced), by a lock on the disk.
         static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _one = ONE.lock().unwrap_or_else(|p| p.into_inner());
-        let _disk = crate::usage::lock(&self.path.with_extension("lock"))
-            .map_err(|_| policy::uncounted())?;
+        let _disk = crate::usage::lock(&self.path.with_extension("lock")).map_err(|_| policy::uncounted())?;
         let mut d: Day = match std::fs::read(&self.path) {
             Ok(raw) => serde_json::from_slice(&raw).map_err(|_| policy::uncounted())?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Day::default(),
@@ -354,20 +279,13 @@ impl ChatStarts for Count {
         };
         let today = (self.today)();
         if today > d.day {
-            d = Day {
-                day: today,
-                count: 0,
-            };
+            d = Day { day: today, count: 0 };
         }
         if d.count >= cap {
             return Err(failure::at_cap(cap, ""));
         }
         d.count += 1;
-        write_private(
-            &self.path,
-            &serde_json::to_vec(&d).expect("the count serializes"),
-        )
-        .map_err(|_| policy::uncounted())
+        write_private(&self.path, &serde_json::to_vec(&d).expect("the count serializes")).map_err(|_| policy::uncounted())
     }
 }
 
@@ -380,17 +298,11 @@ pub fn sandboxed() -> bool {
 /// The start policy on this machine: its held sessions (`held`, its own
 /// store), the dial's home `home`, and `root_of`, the root of the clone a
 /// start in a project (by its name) would run in here, if any.
-pub fn policy<'a>(
-    home: &Path,
-    held: Arc<dyn HeldSessions>,
-    root_of: impl Fn(&str) -> Option<PathBuf> + Send + Sync + 'a,
-) -> Policy<'a> {
+pub fn policy<'a>(home: &Path, held: Arc<dyn HeldSessions>, root_of: impl Fn(&str) -> Option<PathBuf> + Send + Sync + 'a) -> Policy<'a> {
     let opt_ins = ChatOptIns::new(home);
     Policy {
         held: Box::new(move |s| held.get(s)),
-        opted_in: Box::new(move |project| {
-            root_of(project).is_some_and(|root| opt_ins.opted_in(&root))
-        }),
+        opted_in: Box::new(move |project| root_of(project).is_some_and(|root| opt_ins.opted_in(&root))),
         sandboxed: sandboxed(),
         starts: Box::new(Count::new(home)),
     }
@@ -399,16 +311,11 @@ pub fn policy<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gruntas_client::direction::hooks::{
-        PolicyAnswer, PolicyAsk, Profile, StartPolicy, StartedBy, Turn,
-    };
+    use gruntas_client::direction::hooks::{PolicyAnswer, PolicyAsk, Profile, StartPolicy, StartedBy, Turn};
     use gruntas_client::direction::{Entrance, Harness};
 
     fn base(name: &str) -> PathBuf {
-        let b = std::env::temp_dir().join(format!(
-            "gruntas-start-settings-{name}-{}",
-            std::process::id()
-        ));
+        let b = std::env::temp_dir().join(format!("gruntas-start-settings-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&b);
         std::fs::create_dir_all(&b).unwrap();
         b.canonicalize().unwrap()
@@ -435,18 +342,10 @@ mod tests {
         assert_eq!(dial(&home), Dial::Go);
         set_dial(&home, Dial::Ask, None).unwrap();
         assert_eq!(dial(&home), Dial::Ask);
-        std::fs::write(
-            home.join(gruntas_api::home::CONFIG),
-            r#"{"start": "GO", "rollover": "off"}"#,
-        )
-        .unwrap();
+        std::fs::write(home.join(gruntas_api::home::CONFIG), r#"{"start": "GO", "rollover": "off"}"#).unwrap();
         assert_eq!(dial(&home), Dial::Ask, "only go is Go ahead");
         set_dial(&home, Dial::Ask, None).unwrap();
-        assert_eq!(
-            crate::connect::read_config(&home.join(gruntas_api::home::CONFIG)).unwrap()["rollover"],
-            "off",
-            "the rest kept"
-        );
+        assert_eq!(crate::connect::read_config(&home.join(gruntas_api::home::CONFIG)).unwrap()["rollover"], "off", "the rest kept");
         assert!(Dial::parse("always").is_err());
         let _ = std::fs::remove_dir_all(&home);
     }
@@ -477,36 +376,11 @@ mod tests {
         // An opt-in written inside the repository, as a session there
         // could: none is read from the repository.
         std::fs::create_dir_all(clone.join(".gruntas")).unwrap();
-        std::fs::write(
-            clone.join(".gruntas/config.json"),
-            r#"{"start": "go", "chat": true}"#,
-        )
-        .unwrap();
-        std::fs::write(
-            clone.join(".gruntas").join(OPT_IN_FILE),
-            serde_json::to_vec(&OptIns {
-                repositories: vec![OptedIn {
-                    root: clone.display().to_string(),
-                    git: identity(&clone).unwrap(),
-                }],
-            })
-            .unwrap(),
-        )
-        .unwrap();
-        assert!(
-            !ChatOptIns::new(&clone.join(".gruntas")).opted_in(&clone),
-            "a home inside the tree opts nothing in"
-        );
-        assert!(
-            ChatOptIns::new(&clone.join(".gruntas"))
-                .opt_in(&clone, at())
-                .is_err()
-        );
-        assert_eq!(
-            dial(&clone),
-            Dial::Ask,
-            "the dial is not the repository's either"
-        );
+        std::fs::write(clone.join(".gruntas/config.json"), r#"{"start": "go", "chat": true}"#).unwrap();
+        std::fs::write(clone.join(".gruntas").join(OPT_IN_FILE), serde_json::to_vec(&OptIns { repositories: vec![OptedIn { root: clone.display().to_string(), git: identity(&clone).unwrap() }] }).unwrap()).unwrap();
+        assert!(!ChatOptIns::new(&clone.join(".gruntas")).opted_in(&clone), "a home inside the tree opts nothing in");
+        assert!(ChatOptIns::new(&clone.join(".gruntas")).opt_in(&clone, at()).is_err());
+        assert_eq!(dial(&clone), Dial::Ask, "the dial is not the repository's either");
         // Out, from anywhere.
         assert!(ins.opt_out(&again).unwrap());
         assert!(!ins.opted_in(&again));
@@ -524,23 +398,8 @@ mod tests {
         // included (a session there could have written them all).
         let inner = again.join("nested-home");
         std::fs::create_dir_all(&inner).unwrap();
-        let listed = OptIns {
-            repositories: vec![
-                OptedIn {
-                    root: again.display().to_string(),
-                    git: identity(&again).unwrap(),
-                },
-                OptedIn {
-                    root: clone.display().to_string(),
-                    git: identity(&clone).unwrap(),
-                },
-            ],
-        };
-        std::fs::write(
-            inner.join(OPT_IN_FILE),
-            serde_json::to_vec(&listed).unwrap(),
-        )
-        .unwrap();
+        let listed = OptIns { repositories: vec![OptedIn { root: again.display().to_string(), git: identity(&again).unwrap() }, OptedIn { root: clone.display().to_string(), git: identity(&clone).unwrap() }] };
+        std::fs::write(inner.join(OPT_IN_FILE), serde_json::to_vec(&listed).unwrap()).unwrap();
         assert!(!ChatOptIns::new(&inner).opted_in(&clone));
         // A file that does not read opts nothing in.
         std::fs::write(home.join(OPT_IN_FILE), "{").unwrap();
@@ -563,23 +422,13 @@ mod tests {
         assert_eq!(r.failure(), Some(failure::Failure::AtCap));
         // Another process, the same count.
         let d = day.clone();
-        assert!(
-            Count::on(&home, move || d.lock().unwrap().clone())
-                .take(failure::CHAT_STARTS_A_DAY)
-                .is_err()
-        );
+        assert!(Count::on(&home, move || d.lock().unwrap().clone()).take(failure::CHAT_STARTS_A_DAY).is_err());
         *day.lock().unwrap() = "2026-12-18".into();
-        assert!(
-            count.take(failure::CHAT_STARTS_A_DAY).is_err(),
-            "a clock set back keeps the count"
-        );
+        assert!(count.take(failure::CHAT_STARTS_A_DAY).is_err(), "a clock set back keeps the count");
         *day.lock().unwrap() = "2026-12-20".into();
         count.take(failure::CHAT_STARTS_A_DAY).unwrap();
         std::fs::write(home.join(COUNT_FILE), "nope").unwrap();
-        assert_eq!(
-            count.take(failure::CHAT_STARTS_A_DAY).unwrap_err().code,
-            policy::UNCOUNTED
-        );
+        assert_eq!(count.take(failure::CHAT_STARTS_A_DAY).unwrap_err().code, policy::UNCOUNTED);
         let _ = std::fs::remove_dir_all(&home);
     }
 
@@ -591,45 +440,20 @@ mod tests {
         let home = b.join("home");
         std::fs::create_dir_all(&home).unwrap();
         let shop = repo(&b.join("shop"));
-        let held: Arc<dyn HeldSessions> =
-            Arc::new(gruntas_client::direction::fake::FakeHeld::default());
+        let held: Arc<dyn HeldSessions> = Arc::new(gruntas_client::direction::fake::FakeHeld::default());
         let s = shop.clone();
-        let p = policy(&home, held.clone(), move |project| {
-            (project == "shop").then(|| s.clone())
-        });
-        let ask = |project: &str| PolicyAsk {
-            turn: Turn::Start,
-            project: project.into(),
-            entrance: Entrance::Chat,
-            started_by: StartedBy::Chat,
-            harness: Harness::Claude,
-            session: None,
-            origin: None,
-            from_here: true,
-        };
+        let p = policy(&home, held.clone(), move |project| (project == "shop").then(|| s.clone()));
+        let ask = |project: &str| PolicyAsk { turn: Turn::Start, project: project.into(), entrance: Entrance::Chat, started_by: StartedBy::Chat, harness: Harness::Claude, session: None, origin: None, from_here: true };
         // A machine with no sandbox (a CI runner's macOS, where
         // sandbox-exec can't nest) says so first, opted in or not: opting
         // in can't fix it (`policy`'s order).
-        let fix = if sandboxed() {
-            failure::OPT_IN_COMMAND.to_string()
-        } else {
-            policy::no_sandbox().fix.command
-        };
-        let PolicyAnswer::Refuse(r) = p.may(&ask("shop")) else {
-            panic!("not opted in")
-        };
+        let fix = if sandboxed() { failure::OPT_IN_COMMAND.to_string() } else { policy::no_sandbox().fix.command };
+        let PolicyAnswer::Refuse(r) = p.may(&ask("shop")) else { panic!("not opted in") };
         assert_eq!(r.fix.command, fix);
         ChatOptIns::new(&home).opt_in(&shop, at()).unwrap();
-        let want = if sandboxed() {
-            PolicyAnswer::Allow(Profile::Chat)
-        } else {
-            PolicyAnswer::Refuse(policy::no_sandbox())
-        };
+        let want = if sandboxed() { PolicyAnswer::Allow(Profile::Chat) } else { PolicyAnswer::Refuse(policy::no_sandbox()) };
         assert_eq!(p.may(&ask("shop")), want);
-        assert!(
-            matches!(p.may(&ask("cloud")), PolicyAnswer::Refuse(r) if r.fix.command == fix),
-            "no clone here, no opt-in"
-        );
+        assert!(matches!(p.may(&ask("cloud")), PolicyAnswer::Refuse(r) if r.fix.command == fix), "no clone here, no opt-in");
         let _ = std::fs::remove_dir_all(&b);
     }
 }

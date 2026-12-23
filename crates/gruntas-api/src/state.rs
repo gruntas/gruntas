@@ -53,11 +53,11 @@
 //! Every call is signed by a device of the person that is not revoked or
 //! removed; any other is refused as the person records are.
 
-use crate::client::{Client, slug_path};
+use crate::client::{slug_path, Client};
 use crate::error::Error;
 use crate::sync::{hex_bytes, nullable};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::time::Duration;
 
 /// The most sealed bytes a record takes (R-CST-4).
@@ -209,22 +209,12 @@ pub fn push(hint: Hint, before: Option<Hint>, id: &str) -> Option<Push> {
         Hint::Finished => "An agent finished",
         Hint::None | Hint::Unknown => return None,
     };
-    (before != Some(hint)).then(|| Push {
-        text,
-        link: format!("{PUSH_INBOX}{id}"),
-    })
+    (before != Some(hint)).then(|| Push { text, link: format!("{PUSH_INBOX}{id}") })
 }
 
 /// The stored version a `record_conflict` names.
 pub fn conflict_version(e: &Error) -> Option<u64> {
-    (e.code() == CONFLICT)
-        .then(|| {
-            e.body
-                .get("details")
-                .and_then(|d| d.get("version"))
-                .and_then(Value::as_u64)
-        })
-        .flatten()
+    (e.code() == CONFLICT).then(|| e.body.get("details").and_then(|d| d.get("version")).and_then(Value::as_u64)).flatten()
 }
 
 impl Client {
@@ -237,8 +227,7 @@ impl Client {
             "sealed": crate::client::hex(put.sealed),
         } });
         let path = format!("{}/state/records/{}", self.state_path()?, slug_path(put.id));
-        let (answer, _): (StoredAnswer, u16) =
-            self.call_as_device("PUT", &path, Some(body), 1, None)?;
+        let (answer, _): (StoredAnswer, u16) = self.call_as_device("PUT", &path, Some(body), 1, None)?;
         Ok(answer.record)
     }
 
@@ -247,8 +236,7 @@ impl Client {
     pub fn remove_state_record(&self, id: &str, version: u64) -> Result<Stored, Error> {
         let body = json!({ "record": { "version": version } });
         let path = format!("{}/state/records/{}", self.state_path()?, slug_path(id));
-        let (answer, _): (StoredAnswer, u16) =
-            self.call_as_device("DELETE", &path, Some(body), 1, None)?;
+        let (answer, _): (StoredAnswer, u16) = self.call_as_device("DELETE", &path, Some(body), 1, None)?;
         Ok(answer.record)
     }
 
@@ -258,10 +246,7 @@ impl Client {
     /// Signed by this device.
     pub fn state_feed(&self, since: u64, wait: Duration) -> Result<Feed, Error> {
         let wait = wait.min(LONGEST_WAIT).as_millis().div_ceil(1000);
-        let path = format!(
-            "{}/state/feed?since={since}&wait={wait}",
-            self.state_path()?
-        );
+        let path = format!("{}/state/feed?since={since}&wait={wait}", self.state_path()?);
         Ok(self.call_as_device("GET", &path, None, 3, None)?.0)
     }
 }

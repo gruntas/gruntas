@@ -27,14 +27,14 @@
 //! written while the store was not reached waits here (`pending`) and is
 //! written at the next read that reaches it.
 
-use super::shared_lists::{ATTEMPTS, Shared};
+use super::shared_lists::{Shared, ATTEMPTS};
 use crate::daemon::lists::Store;
 use gruntas_client::e2e;
 use gruntas_client::lists::clean;
 use gruntas_client::project::catalog::{Catalog, Known};
 use gruntas_client::project::{self, Resolution, Resolver};
-use gruntas_client::store::Pin;
 use gruntas_client::store::project::{ProjectRecord, Repo, Scope};
+use gruntas_client::store::Pin;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
@@ -70,11 +70,7 @@ const MOST_SEEN: usize = 4096;
 fn identity(common: &Path) -> String {
     use std::os::unix::fs::MetadataExt;
     let meta = std::fs::metadata(common).ok();
-    let born = meta
-        .as_ref()
-        .and_then(|m| m.created().ok())
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_nanos());
+    let born = meta.as_ref().and_then(|m| m.created().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
     let (dev, ino) = meta.map_or((0, 0), |m| (m.dev(), m.ino()));
     format!("{}\0{dev}:{ino}:{born}", common.to_string_lossy())
 }
@@ -139,31 +135,19 @@ impl Kept {
 }
 
 fn load(dir: &Path) -> Cache {
-    std::fs::read(dir.join(CACHE))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+    std::fs::read(dir.join(CACHE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
 /// `f` made to the cache under its lock, and the cache saved.
 fn locked<T>(dir: &Path, f: impl FnOnce(&mut Cache) -> T) -> std::io::Result<T> {
     use std::io::Write as _;
     use std::os::unix::fs::OpenOptionsExt;
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .mode(0o600)
-        .open(dir.join(LOCK))?;
+    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).open(dir.join(LOCK))?;
     lock.lock()?;
     let mut c = load(dir);
     let t = f(&mut c);
     let tmp = dir.join(format!(".{CACHE}.{}", e2e::hex(&e2e::random::<6>())));
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&tmp)?;
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
     file.write_all(&serde_json::to_vec_pretty(&c).expect("the cache encodes"))?;
     std::fs::rename(&tmp, dir.join(CACHE))?;
     Ok(t)
@@ -195,24 +179,11 @@ fn record_id(sh: &Shared, r: &ProjectRecord) -> Option<String> {
 /// written there.
 fn refresh(c: &mut Cache, sh: &Shared) {
     let ids = sh.ids();
-    let pins: HashMap<String, Pin> = c
-        .records
-        .iter()
-        .filter(|k| k.version > 0)
-        .filter_map(|k| {
-            Some((
-                record_id(sh, &k.record)?,
-                Pin::of(k.version, &e2e::unhex(&k.sealed)?),
-            ))
-        })
-        .collect();
+    let pins: HashMap<String, Pin> = c.records.iter().filter(|k| k.version > 0).filter_map(|k| Some((record_id(sh, &k.record)?, Pin::of(k.version, &e2e::unhex(&k.sealed)?)))).collect();
     let read = match sh.project_records(&pins) {
         Ok(r) => r,
         Err(why) => {
-            eprintln!(
-                "gruntas: the store's project records could not be read ({}); the ones kept on this machine stand",
-                clean(&why)
-            );
+            eprintln!("gruntas: the store's project records could not be read ({}); the ones kept on this machine stand", clean(&why));
             return;
         }
     };
@@ -222,51 +193,22 @@ fn refresh(c: &mut Cache, sh: &Shared) {
             continue;
         }
         let Some(p) = record.project() else { continue };
-        let Some(id_origin) = record
-            .origins()
-            .find(|o| ids.canonical_project(o) == p)
-            .map(str::to_string)
-        else {
-            continue;
-        };
-        let at = c.records.iter().position(|k| {
-            record_id(sh, &k.record).as_deref() == Some(&rid.to_string()[..])
-                || (k.version == 0 && k.id_origin == id_origin)
-        });
-        let fresh = Kept {
-            record,
-            id_origin,
-            version,
-            sealed: e2e::hex(&sealed),
-            pending: false,
-            refused: None,
-            over: None,
-        };
+        let Some(id_origin) = record.origins().find(|o| ids.canonical_project(o) == p).map(str::to_string) else { continue };
+        let at = c.records.iter().position(|k| record_id(sh, &k.record).as_deref() == Some(&rid.to_string()[..]) || (k.version == 0 && k.id_origin == id_origin));
+        let fresh = Kept { record, id_origin, version, sealed: e2e::hex(&sealed), pending: false, refused: None, over: None };
         match at {
             // What waits here goes over the store's version it changed.
-            Some(i) if c.records[i].pending && c.records[i].version == version => {
-                c.records[i].refused = None
-            }
+            Some(i) if c.records[i].pending && c.records[i].version == version => c.records[i].refused = None,
             // The store moved on under what waits here: what waits is made
             // again over the store's version, never dropped.
             Some(i) if c.records[i].pending && c.records[i].version < version => {
                 let (mine, over) = (c.records[i].record.clone(), c.records[i].over.clone());
                 // A first write's base is the defaults it was made from.
                 let over = over.or_else(|| {
-                    let d =
-                        Known::implicit(&fresh.id_origin, project::default_alias(&fresh.id_origin));
-                    Some(ProjectRecord {
-                        alias: d.alias,
-                        name: d.name,
-                        ..mine.clone()
-                    })
+                    let d = Known::implicit(&fresh.id_origin, project::default_alias(&fresh.id_origin));
+                    Some(ProjectRecord { alias: d.alias, name: d.name, ..mine.clone() })
                 });
-                c.records[i] = Kept {
-                    record: merged(&fresh.record, &mine, over.as_ref()),
-                    pending: true,
-                    over: Some(fresh.record.clone()),
-                    ..fresh
-                };
+                c.records[i] = Kept { record: merged(&fresh.record, &mine, over.as_ref()), pending: true, over: Some(fresh.record.clone()), ..fresh };
             }
             Some(i) if c.records[i].version <= version => c.records[i] = fresh,
             Some(_) => {}
@@ -274,42 +216,23 @@ fn refresh(c: &mut Cache, sh: &Shared) {
         }
     }
     for (rid, why) in read.refused {
-        match c
-            .records
-            .iter_mut()
-            .find(|k| record_id(sh, &k.record).as_deref() == Some(&rid.to_string()[..]))
-        {
+        match c.records.iter_mut().find(|k| record_id(sh, &k.record).as_deref() == Some(&rid.to_string()[..])) {
             Some(k) => {
                 if k.refused.is_none() {
-                    eprintln!(
-                        "gruntas: the store's copy of project {}'s record is refused ({}); the last good one is kept, and not written over",
-                        k.record.alias,
-                        clean(&why)
-                    );
+                    eprintln!("gruntas: the store's copy of project {}'s record is refused ({}); the last good one is kept, and not written over", k.record.alias, clean(&why));
                 }
                 k.refused = Some(why);
             }
-            None => eprintln!(
-                "gruntas: project record {rid} in the store is refused: {}",
-                clean(&why)
-            ),
+            None => eprintln!("gruntas: project record {rid} in the store is refused: {}", clean(&why)),
         }
     }
     // Written while the store was not reached: written now, over the
     // version it changed (none for a first write), its id the one the id
     // key gives.
-    for k in c
-        .records
-        .iter_mut()
-        .filter(|k| k.pending && k.refused.is_none() && !project::is_local(&k.id_origin))
-    {
+    for k in c.records.iter_mut().filter(|k| k.pending && k.refused.is_none() && !project::is_local(&k.id_origin)) {
         k.record.id = e2e::hex(&ids.canonical_project(&k.id_origin).0);
         let previous = e2e::unhex(&k.sealed);
-        match sh.put_project(
-            &k.record,
-            k.version + 1,
-            (k.version > 0).then(|| previous.as_deref().unwrap_or_default()),
-        ) {
+        match sh.put_project(&k.record, k.version + 1, (k.version > 0).then(|| previous.as_deref().unwrap_or_default())) {
             Ok(Some(sealed)) => {
                 k.version += 1;
                 k.sealed = e2e::hex(&sealed);
@@ -318,11 +241,7 @@ fn refresh(c: &mut Cache, sh: &Shared) {
             }
             // Moved on by another writer: made again over it at the next read.
             Ok(None) => {}
-            Err(why) => eprintln!(
-                "gruntas: project {}'s record could not be written to the store ({}); it is kept on this machine, to send later",
-                k.record.alias,
-                clean(&why)
-            ),
+            Err(why) => eprintln!("gruntas: project {}'s record could not be written to the store ({}); it is kept on this machine, to send later", k.record.alias, clean(&why)),
         }
     }
 }
@@ -332,21 +251,11 @@ fn refresh(c: &mut Cache, sh: &Shared) {
 /// joined, the current one taken from `mine` where it differs (a rename
 /// made here), the alias, name and cluster `mine`'s where it changed them
 /// from the version `over` it was changed over.
-fn merged(
-    theirs: &ProjectRecord,
-    mine: &ProjectRecord,
-    over: Option<&ProjectRecord>,
-) -> ProjectRecord {
+fn merged(theirs: &ProjectRecord, mine: &ProjectRecord, over: Option<&ProjectRecord>) -> ProjectRecord {
     let mut r = theirs.clone();
     for repo in &mine.repos {
-        let Some(current) = repo.origins.first() else {
-            continue;
-        };
-        let i = match r
-            .repos
-            .iter()
-            .position(|x| x.origins.iter().any(|o| repo.origins.contains(o)))
-        {
+        let Some(current) = repo.origins.first() else { continue };
+        let i = match r.repos.iter().position(|x| x.origins.iter().any(|o| repo.origins.contains(o))) {
             Some(i) => i,
             None => {
                 r.repos.push(repo.clone());
@@ -381,40 +290,20 @@ fn merged(
 fn new_record(base: &Known, shared: Option<&Shared>) -> ProjectRecord {
     let id = match shared.filter(|_| !project::is_local(&base.id_origin)) {
         Some(sh) => sh.ids().canonical_project(&base.id_origin).0,
-        None => e2e::labelled_hash(
-            b"gruntas project record kept here",
-            base.id_origin.as_bytes(),
-        ),
+        None => e2e::labelled_hash(b"gruntas project record kept here", base.id_origin.as_bytes()),
     };
     let mut origins = base.origins.clone();
     if !origins.contains(&base.id_origin) {
         origins.push(base.id_origin.clone());
     }
-    ProjectRecord {
-        id: e2e::hex(&id),
-        name: base.name.clone(),
-        alias: base.alias.clone(),
-        cluster: None,
-        scope: Scope::personal(),
-        repos: vec![Repo {
-            origins,
-            path: None,
-            extra: Default::default(),
-        }],
-        extra: Default::default(),
-    }
+    ProjectRecord { id: e2e::hex(&id), name: base.name.clone(), alias: base.alias.clone(), cluster: None, scope: Scope::personal(), repos: vec![Repo { origins, path: None, extra: Default::default() }], extra: Default::default() }
 }
 
 /// `f` made to the record of `base`'s project (the one holding one of its
 /// origins, or a new one), written to the store by compare-and-swap and
 /// kept here: the record as it stands after. A local project's is kept
 /// here alone; one whose store copy is refused is never written over.
-pub fn change(
-    dir: &Path,
-    shared: Option<&Shared>,
-    base: &Known,
-    mut f: impl FnMut(&mut ProjectRecord),
-) -> Result<ProjectRecord, String> {
+pub fn change(dir: &Path, shared: Option<&Shared>, base: &Known, mut f: impl FnMut(&mut ProjectRecord)) -> Result<ProjectRecord, String> {
     for _ in 0..ATTEMPTS {
         let done = locked(dir, |c| -> Result<Option<ProjectRecord>, String> {
             if let Some(sh) = shared {
@@ -469,17 +358,13 @@ pub fn change(
             return Ok(r);
         }
     }
-    Err(format!(
-        "the project's record kept changing in the store over {ATTEMPTS} tries; try again"
-    ))
+    Err(format!("the project's record kept changing in the store over {ATTEMPTS} tries; try again"))
 }
 
 /// The keys work is filed under that this machine sees: its lists', and
 /// the store's lists' when `shared` reaches it.
 pub fn keys(dir: &Path, shared: Option<&Shared>) -> Vec<String> {
-    let mut keys: Vec<String> = Store::read(dir, jiff::Timestamp::now())
-        .map(|s| s.lists().iter().map(|l| l.project.clone()).collect())
-        .unwrap_or_default();
+    let mut keys: Vec<String> = Store::read(dir, jiff::Timestamp::now()).map(|s| s.lists().iter().map(|l| l.project.clone()).collect()).unwrap_or_default();
     if let Some(sh) = shared
         && let Ok(held) = sh.lists(None)
     {
@@ -493,12 +378,7 @@ pub fn keys(dir: &Path, shared: Option<&Shared>) -> Vec<String> {
 /// The person's projects (D10, D11): the records, then every key work is
 /// filed under here and in the store and `more` (status lines'), each
 /// old spelling among the lists' first mapped by a record (D7).
-pub fn catalog(
-    dir: &Path,
-    shared: Option<&Shared>,
-    resolver: &Resolver,
-    more: impl IntoIterator<Item = String>,
-) -> Catalog {
+pub fn catalog(dir: &Path, shared: Option<&Shared>, resolver: &Resolver, more: impl IntoIterator<Item = String>) -> Catalog {
     let mut keys = keys(dir, shared);
     map_spellings(dir, shared, resolver, &keys);
     keys.extend(more);
@@ -525,42 +405,25 @@ fn built(dir: &Path, shared: Option<&Shared>, keys: Vec<String>) -> Catalog {
 pub fn map_spellings(dir: &Path, shared: Option<&Shared>, resolver: &Resolver, keys: &[String]) {
     let recs = records(dir, shared);
     for key in keys.iter().filter(|k| project::syncs(k)) {
-        let Some(canonical) = resolver.canonical_name(key).filter(|c| c != key) else {
-            continue;
-        };
+        let Some(canonical) = resolver.canonical_name(key).filter(|c| c != key) else { continue };
         if recs.iter().any(|k| k.record.origins().any(|o| o == key)) {
             continue;
         }
-        let catalog = built(
-            dir,
-            shared,
-            keys.iter().filter(|k| *k != key).cloned().collect(),
-        );
-        let base = catalog
-            .of(&canonical)
-            .cloned()
-            .unwrap_or_else(|| Known::implicit(&canonical, catalog.free_alias(&canonical)));
+        let catalog = built(dir, shared, keys.iter().filter(|k| *k != key).cloned().collect());
+        let base = catalog.of(&canonical).cloned().unwrap_or_else(|| Known::implicit(&canonical, catalog.free_alias(&canonical)));
         let spelling = key.clone();
         if let Err(why) = change(dir, shared, &base, |r| {
             if r.origins().any(|o| o == spelling) {
                 return;
             }
-            let i = r
-                .repos
-                .iter()
-                .position(|repo| repo.origins.contains(&canonical))
-                .unwrap_or(0);
+            let i = r.repos.iter().position(|repo| repo.origins.contains(&canonical)).unwrap_or(0);
             // A repository keeps at most MAX_ORIGINS: a spelling past them
             // stays unmapped rather than the record refused.
             if r.repos[i].origins.len() < gruntas_client::store::project::MAX_ORIGINS {
                 r.repos[i].origins.push(spelling.clone());
             }
         }) {
-            eprintln!(
-                "gruntas: the lists filed under {} could not be mapped to {canonical}'s project: {}",
-                clean(key),
-                clean(&why)
-            );
+            eprintln!("gruntas: the lists filed under {} could not be mapped to {canonical}'s project: {}", clean(key), clean(&why));
         }
     }
 }
@@ -577,19 +440,14 @@ pub fn reconcile(dir: &Path, shared: Option<&Shared>, resolution: Resolution) ->
         Resolution::Project(p) => p,
         Resolution::Local(mut l) => {
             let key = format!("{}{}", project::LOCAL_PREFIX, l.id);
-            if let Some(k) = standing(kept(dir))
-                .iter()
-                .find(|k| k.record.origins().any(|o| o == key))
-            {
+            if let Some(k) = standing(kept(dir)).iter().find(|k| k.record.origins().any(|o| o == key)) {
                 l.alias = k.record.alias.clone();
             }
             return Resolution::Local(l);
         }
         other => return other,
     };
-    let was = (!p.common_dir.as_os_str().is_empty())
-        .then(|| seen(dir, &p.common_dir))
-        .flatten();
+    let was = (!p.common_dir.as_os_str().is_empty()).then(|| seen(dir, &p.common_dir)).flatten();
     // Seen under this origin before, its rename and alias settled then:
     // the records kept here say the rest, the store not read.
     if was.as_deref() == Some(p.origin.as_str()) {
@@ -598,10 +456,7 @@ pub fn reconcile(dir: &Path, shared: Option<&Shared>, resolution: Resolution) ->
         {
             join_upstream(dir, shared, &p.origin, &up);
         }
-        if let Some(k) = standing(kept(dir))
-            .iter()
-            .find(|k| k.record.origins().any(|o| o == p.origin))
-        {
+        if let Some(k) = standing(kept(dir)).iter().find(|k| k.record.origins().any(|o| o == p.origin)) {
             p.alias = k.record.alias.clone();
             p.id_origin = k.id_origin.clone();
         }
@@ -613,17 +468,12 @@ pub fn reconcile(dir: &Path, shared: Option<&Shared>, resolution: Resolution) ->
     let with_new = built(dir, shared, all);
     let mut settled = true;
     if let Some(was) = was.as_deref() {
-        let from = catalog
-            .of(was)
-            .cloned()
-            .unwrap_or_else(|| Known::implicit(was, catalog.free_alias(was)));
+        let from = catalog.of(was).cloned().unwrap_or_else(|| Known::implicit(was, catalog.free_alias(was)));
         // The new origin another project's record holds stays that one's
         // (D14): the repository is that project's now, nothing joined.
         // (Picking another remote is no rename: `project remote` remembers
         // its choice.)
-        let taken = with_new
-            .of(&p.origin)
-            .is_some_and(|k| k.recorded && k.id_origin != from.id_origin);
+        let taken = with_new.of(&p.origin).is_some_and(|k| k.recorded && k.id_origin != from.id_origin);
         if !taken && from.origin != p.origin {
             let new = p.origin.clone();
             // A shared project's rename is its admin's to answer (D8, D33):
@@ -631,18 +481,9 @@ pub fn reconcile(dir: &Path, shared: Option<&Shared>, resolution: Resolution) ->
             let shared_project = super::project_share::renamed(was, &new);
             match change(dir, shared, &from, |r| join(r, was, &new)) {
                 Ok(_) if shared_project => {}
-                Ok(_) => notice(
-                    dir,
-                    format!(
-                        "{} now follows {new} (was {was}). Lists and rules stay with it.",
-                        clean(&from.alias)
-                    ),
-                ),
+                Ok(_) => notice(dir, format!("{} now follows {new} (was {was}). Lists and rules stay with it.", clean(&from.alias))),
                 Err(why) => {
-                    eprintln!(
-                        "gruntas: {was} moved to {new}, but its project's record could not be written: {}",
-                        clean(&why)
-                    );
+                    eprintln!("gruntas: {was} moved to {new}, but its project's record could not be written: {}", clean(&why));
                     settled = false;
                 }
             }
@@ -658,19 +499,13 @@ pub fn reconcile(dir: &Path, shared: Option<&Shared>, resolution: Resolution) ->
             let base = Known::implicit(&p.origin, alias);
             match change(dir, shared, &base, |_| {}) {
                 Ok(_) => catalog = built(dir, shared, keys.clone()),
-                Err(why) => eprintln!(
-                    "gruntas: {}'s alias could not be recorded: {}",
-                    p.origin,
-                    clean(&why)
-                ),
+                Err(why) => eprintln!("gruntas: {}'s alias could not be recorded: {}", p.origin, clean(&why)),
             }
         }
     }
     // Remembered once what there was to record reached the store (or
     // there is no store): a change still waiting is made again next time.
-    let waiting = kept(dir)
-        .iter()
-        .any(|k| k.pending && k.record.origins().any(|o| o == p.origin) && shared.is_some());
+    let waiting = kept(dir).iter().any(|k| k.pending && k.record.origins().any(|o| o == p.origin) && shared.is_some());
     if settled && !waiting && !p.common_dir.as_os_str().is_empty() {
         remember(dir, &p.common_dir, &p.origin);
     }
@@ -699,41 +534,22 @@ fn join_upstream(dir: &Path, shared: Option<&Shared>, origin: &str, up: &str) ->
     let recs = standing(kept(dir));
     // A shared project's repos are its admins' (D17): never joined here,
     // nor where this process can't tell.
-    if recs.iter().any(|k| k.record.origins().any(|o| o == up))
-        || !super::project_share::judged()
-        || shared_either(up, origin)
-    {
+    if recs.iter().any(|k| k.record.origins().any(|o| o == up)) || !super::project_share::judged() || shared_either(up, origin) {
         return false;
     }
     let all = keys(dir, None);
     let catalog = built(dir, None, all);
-    let target = catalog
-        .of(origin)
-        .cloned()
-        .unwrap_or_else(|| Known::implicit(origin, catalog.free_alias(origin)));
-    if recs
-        .iter()
-        .find(|k| k.id_origin == target.id_origin)
-        .is_some_and(|k| ignored(&k.record).iter().any(|o| o == up))
-    {
+    let target = catalog.of(origin).cloned().unwrap_or_else(|| Known::implicit(origin, catalog.free_alias(origin)));
+    if recs.iter().find(|k| k.id_origin == target.id_origin).is_some_and(|k| ignored(&k.record).iter().any(|o| o == up)) {
         return false;
     }
     match add_repo(dir, shared, &target, &catalog, up) {
         Ok(r) => {
-            notice(
-                dir,
-                format!(
-                    "{up}, this fork's upstream, is part of {} now: their lists show together. To split it out: gruntas project remove-repo {up}",
-                    r.alias
-                ),
-            );
+            notice(dir, format!("{up}, this fork's upstream, is part of {} now: their lists show together. To split it out: gruntas project remove-repo {up}", r.alias));
             true
         }
         Err(why) => {
-            eprintln!(
-                "gruntas: this fork's upstream {up} could not join its project: {}",
-                clean(&why)
-            );
+            eprintln!("gruntas: this fork's upstream {up} could not join its project: {}", clean(&why));
             false
         }
     }
@@ -749,34 +565,21 @@ pub(crate) fn join(r: &mut ProjectRecord, was: &str, new: &str) {
     if r.repos.is_empty() {
         return;
     }
-    let i = r
-        .repos
-        .iter()
-        .position(|repo| repo.origins.iter().any(|o| o == was))
-        .unwrap_or(0);
+    let i = r.repos.iter().position(|repo| repo.origins.iter().any(|o| o == was)).unwrap_or(0);
     r.repos[i].origins.insert(0, new.to_string());
 }
 
 /// A rename answered "a different project" (D8): `new` taken out of the
 /// record holding `was`, so it is a project of its own. Best effort.
 pub fn split(dir: &Path, shared: Option<&Shared>, was: &str, new: &str) {
-    let Some(base) = kept(dir)
-        .iter()
-        .find(|k| k.record.origins().any(|o| o == was) && k.record.origins().any(|o| o == new))
-        .map(Kept::known)
-    else {
-        return;
-    };
+    let Some(base) = kept(dir).iter().find(|k| k.record.origins().any(|o| o == was) && k.record.origins().any(|o| o == new)).map(Kept::known) else { return };
     let apart = |r: &mut ProjectRecord| {
         for repo in &mut r.repos {
             repo.origins.retain(|o| o != new);
         }
     };
     if let Err(why) = change(dir, shared, &base, apart) {
-        eprintln!(
-            "gruntas: {new} could not be made a project of its own: {}",
-            clean(&why)
-        );
+        eprintln!("gruntas: {new} could not be made a project of its own: {}", clean(&why));
     }
 }
 
@@ -813,26 +616,16 @@ pub fn take_notices(dir: &Path) -> Vec<String> {
 /// (D14) never takes it: a list's storage identity is its own repository's
 /// (origin, key).
 pub fn filing(dir: &Path, shared: Option<&Shared>, origin: &str, key: &str) -> String {
-    let others: Vec<String> = standing(kept(dir))
-        .iter()
-        .find_map(|k| k.record.repo_of(origin))
-        .map(|r| r.origins.iter().filter(|o| *o != origin).cloned().collect())
-        .unwrap_or_default();
+    let others: Vec<String> = standing(kept(dir)).iter().find_map(|k| k.record.repo_of(origin)).map(|r| r.origins.iter().filter(|o| *o != origin).cloned().collect()).unwrap_or_default();
     if others.is_empty() {
         return origin.to_string();
     }
     let local = Store::read(dir, jiff::Timestamp::now()).ok();
-    let filed = |o: &str| {
-        local.as_ref().is_some_and(|s| s.list(o, key).is_some())
-            || shared.is_some_and(|sh| sh.list(o, key).ok().flatten().is_some())
-    };
+    let filed = |o: &str| local.as_ref().is_some_and(|s| s.list(o, key).is_some()) || shared.is_some_and(|sh| sh.list(o, key).ok().flatten().is_some());
     if filed(origin) {
         return origin.to_string();
     }
-    others
-        .into_iter()
-        .find(|o| filed(o))
-        .unwrap_or_else(|| origin.to_string())
+    others.into_iter().find(|o| filed(o)).unwrap_or_else(|| origin.to_string())
 }
 
 /// Whether `a` and `b` (two keys work is filed under) are one
@@ -840,60 +633,30 @@ pub fn filing(dir: &Path, shared: Option<&Shared>, origin: &str, key: &str) -> S
 /// spelling of it (D7, D8). Two repositories grouped into one project
 /// (D14) are not: each keeps its own rules.
 pub fn same_project(dir: &Path, a: &str, b: &str) -> bool {
-    a == b
-        || standing(kept(dir)).iter().any(|k| {
-            k.record
-                .repos
-                .iter()
-                .any(|r| r.origins.iter().any(|o| o == a) && r.origins.iter().any(|o| o == b))
-        })
+    a == b || standing(kept(dir)).iter().any(|k| k.record.repos.iter().any(|r| r.origins.iter().any(|o| o == a) && r.origins.iter().any(|o| o == b)))
 }
 
 /// On a clone still on a former origin of its project (D8): what it says,
 /// and the `git remote set-url` line that points it at the current one;
 /// none when the repository at `repo` is on its project's current origin.
 pub fn moved(dir: &Path, shared: Option<&Shared>, repo: &Path) -> Option<(String, String)> {
-    let Resolution::Project(p) = project::cached(repo) else {
-        return None;
-    };
-    let k = standing(records(dir, shared))
-        .into_iter()
-        .find(|k| k.record.origins().any(|o| o == p.origin))?;
+    let Resolution::Project(p) = project::cached(repo) else { return None };
+    let k = standing(records(dir, shared)).into_iter().find(|k| k.record.origins().any(|o| o == p.origin))?;
     let now = k.record.repo_of(&p.origin)?.current().to_string();
     if now == p.origin {
         return None;
     }
     let (_, url) = project::remote_url(repo)?;
-    let line = clean(&gruntas_client::project::catalog::set_url_line(
-        &p.remote, &url, &p.origin, &now,
-    ));
-    Some((
-        format!(
-            "This repo's remote names {}, a former origin of project {}, which follows {now} now",
-            p.origin, k.record.alias
-        ),
-        line,
-    ))
+    let line = clean(&gruntas_client::project::catalog::set_url_line(&p.remote, &url, &p.origin, &now));
+    Some((format!("This repo's remote names {}, a former origin of project {}, which follows {now} now", p.origin, k.record.alias), line))
 }
 
 /// `alias` set on `known`'s project (D11), as typed already held to the
 /// alias's rules (`catalog::alias_typed`): refused when another project
 /// in `catalog` holds it, naming the holder.
-pub fn set_alias(
-    dir: &Path,
-    shared: Option<&Shared>,
-    known: &Known,
-    catalog: &Catalog,
-    alias: &str,
-) -> Result<ProjectRecord, String> {
-    if let Some(holder) = catalog
-        .holder(alias)
-        .filter(|h| h.id_origin != known.id_origin && !h.origins.iter().any(|o| known.holds(o)))
-    {
-        return Err(format!(
-            "The alias {alias} is taken by {}. Pick another: gruntas project alias <name>",
-            holder.shown()
-        ));
+pub fn set_alias(dir: &Path, shared: Option<&Shared>, known: &Known, catalog: &Catalog, alias: &str) -> Result<ProjectRecord, String> {
+    if let Some(holder) = catalog.holder(alias).filter(|h| h.id_origin != known.id_origin && !h.origins.iter().any(|o| known.holds(o))) {
+        return Err(format!("The alias {alias} is taken by {}. Pick another: gruntas project alias <name>", holder.shown()));
     }
     change(dir, shared, known, |r| r.alias = alias.to_string())
 }
@@ -919,9 +682,7 @@ pub fn named_here(dir: &Path, name: &str) -> Result<(String, Vec<String>), Strin
     match catalog.name(name, canonical.as_deref()) {
         Ok(k) => Ok((k.origin.clone(), k.also())),
         // An origin this machine has nothing of yet: another's may.
-        Err(line) => typed_origin(name, canonical.as_deref(), &line)
-            .map(|o| (o, Vec::new()))
-            .ok_or(line),
+        Err(line) => typed_origin(name, canonical.as_deref(), &line).map(|o| (o, Vec::new())).ok_or(line),
     }
 }
 
@@ -931,19 +692,8 @@ pub fn named_here(dir: &Path, name: &str) -> Result<(String, Vec<String>), Strin
 /// nor came close to any project (a typo stays D10's error).
 pub fn typed_origin(name: &str, canonical: Option<&str>, line: &str) -> Option<String> {
     let c = canonical?;
-    let dotted = c
-        .split_once('/')
-        .is_some_and(|(host, path)| host.contains('.') && !path.is_empty());
-    (line.starts_with("No project")
-        && !line.contains("Did you mean")
-        && dotted
-        && (name.contains("://")
-            || name.contains(':')
-            || name
-                .trim()
-                .split_once('/')
-                .is_some_and(|(h, _)| h.contains('.'))))
-    .then(|| c.to_string())
+    let dotted = c.split_once('/').is_some_and(|(host, path)| host.contains('.') && !path.is_empty());
+    (line.starts_with("No project") && !line.contains("Did you mean") && dotted && (name.contains("://") || name.contains(':') || name.trim().split_once('/').is_some_and(|(h, _)| h.contains('.')))).then(|| c.to_string())
 }
 
 // ------------------------------------------------------- grouping (D14, D15)
@@ -961,21 +711,15 @@ pub(crate) fn shared_either(a: &str, b: &str) -> bool {
 fn joined_elsewhere(k: &Kept, all: &[Kept]) -> bool {
     // Two records holding each other's (two machines grouped each into the
     // other at once): the one whose id origin sorts first stands.
-    let mutual =
-        |o: &Kept| k.record.origins().any(|x| x == o.id_origin) && k.id_origin < o.id_origin;
-    all.iter().any(|o| {
-        o.id_origin != k.id_origin && o.record.origins().any(|x| x == k.id_origin) && !mutual(o)
-    })
+    let mutual = |o: &Kept| k.record.origins().any(|x| x == o.id_origin) && k.id_origin < o.id_origin;
+    all.iter().any(|o| o.id_origin != k.id_origin && o.record.origins().any(|x| x == k.id_origin) && !mutual(o))
 }
 
 /// The records that stand for a project: every one but those of a
 /// repository joined to another project (`joined_elsewhere`).
 pub fn standing(all: Vec<Kept>) -> Vec<Kept> {
     let keep: Vec<bool> = all.iter().map(|k| !joined_elsewhere(k, &all)).collect();
-    all.into_iter()
-        .zip(keep)
-        .filter_map(|(k, keep)| keep.then_some(k))
-        .collect()
+    all.into_iter().zip(keep).filter_map(|(k, keep)| keep.then_some(k)).collect()
 }
 
 /// The key under a record's `extra` of the origins its project is never
@@ -986,16 +730,7 @@ pub const MOST_IGNORED: usize = 64;
 
 /// The origins `r`'s project never groups with by suggestion (D15).
 pub fn ignored(r: &ProjectRecord) -> Vec<String> {
-    r.extra
-        .get(IGNORED)
-        .and_then(|v| v.as_array())
-        .map(|a| {
-            a.iter()
-                .filter_map(|o| o.as_str())
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default()
+    r.extra.get(IGNORED).and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|o| o.as_str()).map(str::to_string).collect()).unwrap_or_default()
 }
 
 /// `origin` (the repository the command runs in, canonical) joined to the
@@ -1006,74 +741,35 @@ pub fn ignored(r: &ProjectRecord) -> Vec<String> {
 /// nor is joined (its work never leaves this machine). No list is
 /// rewritten: each stays filed under its own (origin, key), and is told to
 /// be the project's when read.
-pub fn add_repo(
-    dir: &Path,
-    shared: Option<&Shared>,
-    target: &Known,
-    catalog: &Catalog,
-    origin: &str,
-) -> Result<ProjectRecord, String> {
+pub fn add_repo(dir: &Path, shared: Option<&Shared>, target: &Known, catalog: &Catalog, origin: &str) -> Result<ProjectRecord, String> {
     if project::is_local(origin) {
         return Err("This repo has no remote, so its work stays on this machine and joins no project. Add an origin first: git remote add origin <url>".into());
     }
     if target.is_local() {
-        return Err(format!(
-            "{} has no remote, so no other repo joins it. Add an origin there first: git remote add origin <url>",
-            target.shown()
-        ));
+        return Err(format!("{} has no remote, so no other repo joins it. Add an origin there first: git remote add origin <url>", target.shown()));
     }
     if target.holds(origin) {
         return Err(format!("This repo is part of {} already", target.shown()));
     }
     // A shared project's repos are set when it is shared, by an admin (D17).
     if shared_either(&target.origin, origin) {
-        return Err(format!(
-            "{} or this repo is shared with your workspace: its repos are set when an admin shares it (gruntas project share offers them). Or your workspace could not be read just now: try again once online",
-            target.shown()
-        ));
+        return Err(format!("{} or this repo is shared with your workspace: its repos are set when an admin shares it (gruntas project share offers them). Or your workspace could not be read just now: try again once online", target.shown()));
     }
     let recs = standing(records(dir, shared));
-    let own = recs
-        .iter()
-        .find(|k| k.record.origins().any(|o| o == origin));
+    let own = recs.iter().find(|k| k.record.origins().any(|o| o == origin));
     let origins: Vec<String> = match own {
-        Some(k)
-            if k.id_origin != origin
-                && !k
-                    .record
-                    .repo_of(origin)
-                    .is_some_and(|r| r.origins.contains(&k.id_origin)) =>
-        {
-            return Err(format!(
-                "This repo is part of {}. Split it out first, in this repo: gruntas project remove-repo",
-                k.known().shown()
-            ));
+        Some(k) if k.id_origin != origin && !k.record.repo_of(origin).is_some_and(|r| r.origins.contains(&k.id_origin)) => {
+            return Err(format!("This repo is part of {}. Split it out first, in this repo: gruntas project remove-repo", k.known().shown()));
         }
         Some(k) if k.record.repos.len() > 1 => {
-            return Err(format!(
-                "This repo is the first of {}, which holds other repos too. Join that project's others instead, or split them out first: gruntas project remove-repo, in each",
-                k.known().shown()
-            ));
+            return Err(format!("This repo is the first of {}, which holds other repos too. Join that project's others instead, or split them out first: gruntas project remove-repo, in each", k.known().shown()));
         }
-        Some(k) => k
-            .record
-            .repo_of(origin)
-            .map(|r| r.origins.clone())
-            .unwrap_or_else(|| vec![origin.to_string()]),
-        None => catalog
-            .of(origin)
-            .map_or_else(|| vec![origin.to_string()], |k| k.origins.clone()),
+        Some(k) => k.record.repo_of(origin).map(|r| r.origins.clone()).unwrap_or_else(|| vec![origin.to_string()]),
+        None => catalog.of(origin).map_or_else(|| vec![origin.to_string()], |k| k.origins.clone()),
     };
     // Any of them another project holds: that one's, never taken.
-    if let Some(holder) = recs.iter().find(|k| {
-        k.id_origin != target.id_origin
-            && Some(&k.id_origin) != own.map(|o| &o.id_origin)
-            && origins.iter().any(|o| k.record.origins().any(|x| x == o))
-    }) {
-        return Err(format!(
-            "This repo is part of {}. Split it out first, in this repo: gruntas project remove-repo",
-            holder.known().shown()
-        ));
+    if let Some(holder) = recs.iter().find(|k| k.id_origin != target.id_origin && Some(&k.id_origin) != own.map(|o| &o.id_origin) && origins.iter().any(|o| k.record.origins().any(|x| x == o))) {
+        return Err(format!("This repo is part of {}. Split it out first, in this repo: gruntas project remove-repo", holder.known().shown()));
     }
     let mut full = false;
     let record = change(dir, shared, target, |r| {
@@ -1081,11 +777,7 @@ pub fn add_repo(
         if full || origins.iter().any(|o| r.origins().any(|x| x == o)) {
             return;
         }
-        r.repos.push(Repo {
-            origins: origins.clone(),
-            path: None,
-            extra: Default::default(),
-        });
+        r.repos.push(Repo { origins: origins.clone(), path: None, extra: Default::default() });
         // Joined by hand: no longer ignored.
         let mut list = ignored(r);
         if list.iter().any(|o| origins.contains(o)) {
@@ -1094,11 +786,7 @@ pub fn add_repo(
         }
     })?;
     if full {
-        return Err(format!(
-            "{} holds {} repos, the most one project holds",
-            target.shown(),
-            gruntas_client::store::project::MAX_REPOS
-        ));
+        return Err(format!("{} holds {} repos, the most one project holds", target.shown(), gruntas_client::store::project::MAX_REPOS));
     }
     Ok(record)
 }
@@ -1108,43 +796,20 @@ pub fn add_repo(
 /// project's again, and a record it had before joining stands again.
 /// Refused when it is the only repo of its project, or the one the
 /// project's id derives from (the others split out instead).
-pub fn remove_repo(
-    dir: &Path,
-    shared: Option<&Shared>,
-    origin: &str,
-) -> Result<(ProjectRecord, Known), String> {
+pub fn remove_repo(dir: &Path, shared: Option<&Shared>, origin: &str) -> Result<(ProjectRecord, Known), String> {
     let recs = standing(records(dir, shared));
-    let Some(k) = recs
-        .iter()
-        .find(|k| k.record.origins().any(|o| o == origin))
-        .filter(|k| k.record.repos.len() > 1)
-    else {
-        return Err(format!(
-            "{origin} is a project of its own, so there is nothing to split out. To join it to another: gruntas project add-repo <project>"
-        ));
+    let Some(k) = recs.iter().find(|k| k.record.origins().any(|o| o == origin)).filter(|k| k.record.repos.len() > 1) else {
+        return Err(format!("{origin} is a project of its own, so there is nothing to split out. To join it to another: gruntas project add-repo <project>"));
     };
     let known = k.known();
     let repo = k.record.repo_of(origin).cloned().expect("found by it");
     if repo.origins.contains(&k.id_origin) {
-        let others: Vec<&str> = k
-            .record
-            .repos
-            .iter()
-            .filter(|r| !r.origins.contains(&k.id_origin))
-            .map(Repo::current)
-            .collect();
-        return Err(format!(
-            "{origin} is the first repo of {}, so it stays. Split the others out instead: gruntas project remove-repo <origin> ({})",
-            known.shown(),
-            others.join(", ")
-        ));
+        let others: Vec<&str> = k.record.repos.iter().filter(|r| !r.origins.contains(&k.id_origin)).map(Repo::current).collect();
+        return Err(format!("{origin} is the first repo of {}, so it stays. Split the others out instead: gruntas project remove-repo <origin> ({})", known.shown(), others.join(", ")));
     }
     // A shared project's repos are set by an admin's share (D17).
     if shared_either(&k.id_origin, origin) {
-        return Err(format!(
-            "{} is shared with your workspace: its repos are set when an admin shares it. Or your workspace could not be read just now: try again once online",
-            known.shown()
-        ));
+        return Err(format!("{} is shared with your workspace: its repos are set when an admin shares it. Or your workspace could not be read just now: try again once online", known.shown()));
     }
     // Split out by hand: never suggested, nor joined as an upstream, again.
     let record = change(dir, shared, &known, |r| {
@@ -1157,12 +822,7 @@ pub fn remove_repo(
 /// `origin` never again suggested to group with `known`'s project (D15:
 /// `gruntas project ignore`), kept in its record so every machine of the
 /// person's holds to it.
-pub fn ignore(
-    dir: &Path,
-    shared: Option<&Shared>,
-    known: &Known,
-    origin: &str,
-) -> Result<ProjectRecord, String> {
+pub fn ignore(dir: &Path, shared: Option<&Shared>, known: &Known, origin: &str) -> Result<ProjectRecord, String> {
     change(dir, shared, known, |r| add_ignored(r, origin))
 }
 
@@ -1183,9 +843,5 @@ fn add_ignored(r: &mut ProjectRecord, origin: &str) {
 /// lists of one key whose keys give the same answer into one row.
 pub fn grouping(dir: &Path) -> impl Fn(&str) -> String + use<> {
     let recs = standing(kept(dir));
-    move |key: &str| {
-        recs.iter()
-            .find(|k| k.record.origins().any(|o| o == key))
-            .map_or_else(|| key.to_string(), |k| k.id_origin.clone())
-    }
+    move |key: &str| recs.iter().find(|k| k.record.origins().any(|o| o == key)).map_or_else(|| key.to_string(), |k| k.id_origin.clone())
 }

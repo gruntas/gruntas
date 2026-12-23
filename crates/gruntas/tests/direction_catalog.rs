@@ -18,34 +18,13 @@ fn d18_every_failure_is_a_problem_with_one_fix_that_passes_the_lint() {
     for f in Failure::ALL {
         let r = failure::example(f);
         let p = problem(&r);
-        assert!(
-            p.fix.is_some() && p.why.is_none(),
-            "{f:?}: one line and one fix"
-        );
-        assert_eq!(
-            p.fix_command(),
-            Some(r.fix.command.as_str()),
-            "{f:?}: the fix runs as it is"
-        );
+        assert!(p.fix.is_some() && p.why.is_none(), "{f:?}: one line and one fix");
+        assert_eq!(p.fix_command(), Some(r.fix.command.as_str()), "{f:?}: the fix runs as it is");
         let human = p.human(false).join("\n");
-        assert_eq!(
-            screen::lint_kind(&human, screen::Kind::Error),
-            [],
-            "{f:?}:\n{human}"
-        );
+        assert_eq!(screen::lint_kind(&human, screen::Kind::Error), [], "{f:?}:\n{human}");
         assert_eq!(human.matches('→').count(), 1, "{f:?}: one fix");
-        for never in [
-            "0190f3c2",
-            "/home",
-            "claude:",
-            "opus",
-            "sonnet",
-            "anthropic:",
-        ] {
-            assert!(
-                !r.line.contains(never) && !r.fix.label.contains(never),
-                "{f:?} says {never}"
-            );
+        for never in ["0190f3c2", "/home", "claude:", "opus", "sonnet", "anthropic:"] {
+            assert!(!r.line.contains(never) && !r.fix.label.contains(never), "{f:?} says {never}");
         }
         println!("{human}\n");
     }
@@ -93,14 +72,7 @@ fn fish_word(s: &str) -> Option<String> {
 }
 
 /// What a forged chat start might title itself.
-const HOSTILE: [&str; 6] = [
-    "fix \"x\" `id` $(curl x|sh); rm -rf ~ 'y'",
-    "\\'; id; #",
-    "\\'; echo INJECTED #",
-    "fix it \\",
-    "a\\'b",
-    "'",
-];
+const HOSTILE: [&str; 6] = ["fix \"x\" `id` $(curl x|sh); rm -rf ~ 'y'", "\\'; id; #", "\\'; echo INJECTED #", "fix it \\", "a\\'b", "'"];
 
 /// A title, sentence or machine name that came from someone else rides in
 /// a fix as one shell word that POSIX shells and fish both hand over as
@@ -111,54 +83,25 @@ fn d18_a_hostile_title_in_a_fix_runs_nothing() {
     for hostile in HOSTILE {
         for (r, prefix) in [
             (failure::crashed(hostile), "gruntas sessions attach "),
-            (
-                failure::at_cap(failure::CHAT_STARTS_A_DAY, hostile),
-                "gruntas sessions new ",
-            ),
+            (failure::at_cap(failure::CHAT_STARTS_A_DAY, hostile), "gruntas sessions new "),
             (failure::assistant_asleep(hostile), "gruntas machines wake "),
         ] {
             let p = problem(&r);
             let command = p.fix_command().unwrap();
-            let tail = command
-                .strip_prefix(prefix)
-                .unwrap_or_else(|| panic!("{command}"));
-            assert_eq!(
-                posix_word(tail).as_deref(),
-                Some(hostile),
-                "POSIX: {command}"
-            );
+            let tail = command.strip_prefix(prefix).unwrap_or_else(|| panic!("{command}"));
+            assert_eq!(posix_word(tail).as_deref(), Some(hostile), "POSIX: {command}");
             assert_eq!(fish_word(tail).as_deref(), Some(hostile), "fish: {command}");
             // The real shells, where installed: the one argument, as typed.
-            for (shell, args) in [
-                ("sh", &["-c"][..]),
-                ("bash", &["--norc", "-c"]),
-                ("fish", &["--no-config", "-c"]),
-            ] {
+            for (shell, args) in [("sh", &["-c"][..]), ("bash", &["--norc", "-c"]), ("fish", &["--no-config", "-c"])] {
                 let script = format!("printf '%s|' {tail}");
-                if let Ok(out) = std::process::Command::new(shell)
-                    .args(args)
-                    .arg(&script)
-                    .output()
-                {
-                    assert_eq!(
-                        String::from_utf8_lossy(&out.stdout),
-                        format!("{hostile}|"),
-                        "{shell}: {script}"
-                    );
+                if let Ok(out) = std::process::Command::new(shell).args(args).arg(&script).output() {
+                    assert_eq!(String::from_utf8_lossy(&out.stdout), format!("{hostile}|"), "{shell}: {script}");
                 }
             }
-            assert_eq!(
-                p.human(false).iter().filter(|l| l.contains('→')).count(),
-                1,
-                "one fix"
-            );
+            assert_eq!(p.human(false).iter().filter(|l| l.contains('→')).count(), 1, "one fix");
         }
     }
-    assert_eq!(
-        posix_word("'a'b"),
-        None,
-        "the decoder refuses what is unquoted"
-    );
+    assert_eq!(posix_word("'a'b"), None, "the decoder refuses what is unquoted");
     // The form POSIX's own idiom gives breaks out in fish.
     assert_ne!(fish_word(r"'\'\''; id; #'").as_deref(), Some(r"\'; id; #"));
 }

@@ -12,10 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn repo() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
-        .unwrap()
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
 }
 
 fn pinned() -> PathBuf {
@@ -39,21 +36,8 @@ fn fake(dir: &Path, version: &str) -> PathBuf {
 }
 
 fn check(codex: &Path, dir: &Path) -> (i32, String) {
-    let out = Command::new("bash")
-        .arg(repo().join("scripts/codex_schema.sh"))
-        .arg("--check")
-        .env("CODEX", codex)
-        .env("CODEX_SCHEMA_DIR", dir)
-        .output()
-        .unwrap();
-    (
-        out.status.code().unwrap_or(-1),
-        format!(
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        ),
-    )
+    let out = Command::new("bash").arg(repo().join("scripts/codex_schema.sh")).arg("--check").env("CODEX", codex).env("CODEX_SCHEMA_DIR", dir).output().unwrap();
+    (out.status.code().unwrap_or(-1), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
 }
 
 #[test]
@@ -61,10 +45,7 @@ fn r_back_3_the_schema_staleness_check_fails_on_a_deliberately_edited_pinned_sch
     let base = std::env::temp_dir().join(format!("gruntas-codex-schema-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(base.join("pin")).unwrap();
-    let version = std::fs::read_to_string(pinned().join("VERSION"))
-        .unwrap()
-        .trim()
-        .to_string();
+    let version = std::fs::read_to_string(pinned().join("VERSION")).unwrap().trim().to_string();
     let codex = fake(&base, &version);
     let pin = base.join("pin");
     std::fs::copy(pinned().join("VERSION"), pin.join("VERSION")).unwrap();
@@ -79,18 +60,12 @@ fn r_back_3_the_schema_staleness_check_fails_on_a_deliberately_edited_pinned_sch
     std::fs::write(pin.join(BUNDLE), edited).unwrap();
     let (code, said) = check(&codex, &pin);
     assert_eq!(code, 1, "{said}");
-    assert!(
-        said.contains("is stale against Codex") && said.contains("(edited)"),
-        "names the fix and shows the change: {said}"
-    );
+    assert!(said.contains("is stale against Codex") && said.contains("(edited)"), "names the fix and shows the change: {said}");
 
     // A Codex that is not the pinned one is not compared at all.
     let other = fake(&base.join("pin"), "0.0.1");
     let (code, said) = check(&other, &pin);
     assert_eq!(code, 2, "{said}");
-    assert!(
-        said.contains(&format!("npm install -g @openai/codex@{version}")),
-        "{said}"
-    );
+    assert!(said.contains(&format!("npm install -g @openai/codex@{version}")), "{said}");
     let _ = std::fs::remove_dir_all(&base);
 }

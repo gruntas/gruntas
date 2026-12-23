@@ -67,14 +67,7 @@ pub fn peak_rss(pid: u32) -> Option<u64> {
 /// `VmHWM:   123456 kB` in a `/proc/<pid>/status`, in bytes.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn vm_hwm(status: &str) -> Option<u64> {
-    let kb = status
-        .lines()
-        .find_map(|l| l.strip_prefix("VmHWM:"))?
-        .trim()
-        .strip_suffix("kB")?
-        .trim()
-        .parse::<u64>()
-        .ok()?;
+    let kb = status.lines().find_map(|l| l.strip_prefix("VmHWM:"))?.trim().strip_suffix("kB")?.trim().parse::<u64>().ok()?;
     Some(kb * 1024)
 }
 
@@ -85,16 +78,10 @@ mod tests {
     /// FL05: the peak resident set, from `/proc/<pid>/status`.
     #[test]
     fn fl05_peak_rss_reads_vm_hwm() {
-        assert_eq!(
-            vm_hwm("Name:\tclaude\nVmPeak:\t  900 kB\nVmHWM:\t   3072 kB\nVmRSS:\t 1024 kB\n"),
-            Some(3 * 1024 * 1024)
-        );
+        assert_eq!(vm_hwm("Name:\tclaude\nVmPeak:\t  900 kB\nVmHWM:\t   3072 kB\nVmRSS:\t 1024 kB\n"), Some(3 * 1024 * 1024));
         assert_eq!(vm_hwm("Name:\tzombie\n"), None);
         assert_eq!(peak_rss(0), None);
         #[cfg(target_os = "linux")]
-        assert!(
-            peak_rss(std::process::id()).is_some_and(|b| b > 0),
-            "this process has a peak"
-        );
+        assert!(peak_rss(std::process::id()).is_some_and(|b| b > 0), "this process has a peak");
     }
 }

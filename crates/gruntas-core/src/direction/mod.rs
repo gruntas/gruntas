@@ -83,9 +83,7 @@ pub mod words;
 
 pub use failure::{Failure, Fix, Refusal};
 pub use hooks::{
-    Action, Candidate, End, HeldQuestion, HeldSession, HeldSessions, Named, Namer, Outcome,
-    Outcomes, PolicyAnswer, PolicyAsk, Pr, PrOpener, Profile, QuestionHold, Route, Routed, Router,
-    SessionEnded, StartPolicy, StartedBy, Starter, Turn,
+    Action, Candidate, End, HeldQuestion, HeldSession, HeldSessions, Named, Namer, Outcome, Outcomes, PolicyAnswer, PolicyAsk, Pr, PrOpener, Profile, QuestionHold, Route, Routed, Router, SessionEnded, StartPolicy, StartedBy, Starter, Turn,
 };
 
 use schemars::JsonSchema;
@@ -105,22 +103,7 @@ pub const MAX_CHAT: usize = 32;
 
 /// The fields this side knows, as a request's `needs` names them: a
 /// `needs` entry outside these is refused as needing an update.
-pub const KNOWN_FIELDS: [&str; 14] = [
-    "sentence",
-    "entrance",
-    "replyTo",
-    "project",
-    "harness",
-    "folder",
-    "wait",
-    "answers",
-    "not",
-    "origin",
-    "intent",
-    "needs",
-    "sentAtMs",
-    "attendance",
-];
+pub const KNOWN_FIELDS: [&str; 14] = ["sentence", "entrance", "replyTo", "project", "harness", "folder", "wait", "answers", "not", "origin", "intent", "needs", "sentAtMs", "attendance"];
 
 /// Where a sentence came in (D1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -195,15 +178,9 @@ impl Harness {
 /// What a sentence answers, when the entrance knows: a reply, in a chat or
 /// a session's own terminal, to one session (D5, rule 1).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(
-    tag = "kind",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum ReplyTo {
-    Session {
-        session: String,
-    },
+    Session { session: String },
     /// One a newer side added: the request is refused as needing an update
     /// (`Request::newer`), never read as no reply-to.
     #[serde(other)]
@@ -217,11 +194,7 @@ pub enum ReplyTo {
 /// `PolicyAsk`. Asserted by the sending device, as `entrance` is: never a
 /// reason to widen anything.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(
-    tag = "kind",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Origin {
     /// Any request made from inside the session `session`: an agent's MCP
     /// call, or `gruntas sessions new` run in that session's own shell
@@ -345,11 +318,7 @@ pub struct Not {
 
 /// What an undo takes back.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(
-    tag = "kind",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Undo {
     /// The start of `session`: stop it.
     Start,
@@ -363,11 +332,7 @@ pub enum Undo {
 /// What the entrance's command already settled, where it did (D5, D11):
 /// absent, routing places the sentence by its rules alone.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(
-    tag = "kind",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Intent {
     /// New work, whatever the words say: `gruntas sessions new` (D5, rule
     /// 4), MCP's `gruntas_start`. Never a message or a stop.
@@ -389,11 +354,7 @@ pub enum Intent {
 /// sessions`, the MCP tools) on the daemon's action, over its unix socket
 /// (`protocol::ClientFrame::Direction`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(
-    tag = "call",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
+#[serde(tag = "call", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum LocalCall {
     /// `request`, run by the action as this machine's own: never `remote`,
     /// and signed by no other device.
@@ -405,11 +366,7 @@ pub enum LocalCall {
 
 /// The daemon's answer to a `LocalCall`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(
-    tag = "reply",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
+#[serde(tag = "reply", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum LocalReply {
     Decided { decision: Box<Decision> },
     Held { held: Vec<hooks::HeldSession> },
@@ -499,32 +456,12 @@ pub struct Request {
 
 impl Request {
     pub fn new(sentence: impl Into<String>, entrance: Entrance) -> Request {
-        Request {
-            sentence: sentence.into(),
-            entrance,
-            reply_to: None,
-            project: None,
-            harness: None,
-            folder: None,
-            wait: false,
-            answers: Vec::new(),
-            not: None,
-            origin: None,
-            intent: None,
-            needs: Vec::new(),
-            sent_at_ms: None,
-            attendance: None,
-            remote: false,
-            sent_from: None,
-        }
+        Request { sentence: sentence.into(), entrance, reply_to: None, project: None, harness: None, folder: None, wait: false, answers: Vec::new(), not: None, origin: None, intent: None, needs: Vec::new(), sent_at_ms: None, attendance: None, remote: false, sent_from: None }
     }
 
     /// The answer to a question of `kind`, when the request carries one.
     pub fn answer(&self, kind: AskKind) -> Option<&str> {
-        self.answers
-            .iter()
-            .find(|a| a.kind == kind)
-            .map(|a| a.choice.as_str())
+        self.answers.iter().find(|a| a.kind == kind).map(|a| a.choice.as_str())
     }
 
     /// Who a session started on this request is started by, read as the
@@ -563,20 +500,10 @@ impl Request {
         if matches!(self.intent, Some(Intent::Unknown)) {
             return Some("this kind of command");
         }
-        if matches!(
-            self.not,
-            Some(Not {
-                undo: Undo::Unknown,
-                ..
-            })
-        ) {
+        if matches!(self.not, Some(Not { undo: Undo::Unknown, .. })) {
             return Some("this kind of undo");
         }
-        if self
-            .needs
-            .iter()
-            .any(|n| !KNOWN_FIELDS.contains(&n.as_str()))
-        {
+        if self.needs.iter().any(|n| !KNOWN_FIELDS.contains(&n.as_str())) {
             return Some("everything this request needs");
         }
         None
@@ -589,20 +516,11 @@ impl Request {
     pub fn unfit(&self) -> Option<String> {
         use crate::host_command::session_id_shaped;
         let printable = |s: &str| !s.chars().any(char::is_control);
-        let not_id = |s: &str| {
-            Some(format!(
-                "{:?} is not a session id",
-                s.escape_debug().to_string()
-            ))
-        };
+        let not_id = |s: &str| Some(format!("{:?} is not a session id", s.escape_debug().to_string()));
         // A stop names the focus with no words, and stop --all needs none.
         let wordless = matches!(self.intent, Some(Intent::Stop | Intent::StopAll));
-        if self.sentence.len() > MAX_SENTENCE
-            || (!wordless && crate::lists::clean(&self.sentence).is_empty())
-        {
-            return Some(format!(
-                "the sentence is empty or longer than {MAX_SENTENCE} bytes"
-            ));
+        if self.sentence.len() > MAX_SENTENCE || (!wordless && crate::lists::clean(&self.sentence).is_empty()) {
+            return Some(format!("the sentence is empty or longer than {MAX_SENTENCE} bytes"));
         }
         if let Some(ReplyTo::Session { session }) = &self.reply_to
             && !session_id_shaped(session)
@@ -616,90 +534,48 @@ impl Request {
             if let Undo::Message { message } = undo
                 && (message.is_empty() || message.len() > MAX_ANSWER || !printable(message))
             {
-                return Some(format!(
-                    "the undone message is empty, longer than {MAX_ANSWER} bytes or not printable"
-                ));
+                return Some(format!("the undone message is empty, longer than {MAX_ANSWER} bytes or not printable"));
             }
         }
         if let Some(Intent::Message { to }) = &self.intent
             && (crate::lists::clean(to).is_empty() || to.len() > MAX_ANSWER || !printable(to))
         {
-            return Some(format!(
-                "the session a message is for is empty, longer than {MAX_ANSWER} bytes or not printable"
-            ));
+            return Some(format!("the session a message is for is empty, longer than {MAX_ANSWER} bytes or not printable"));
         }
-        if self.needs.len() > KNOWN_FIELDS.len() * 2
-            || self
-                .needs
-                .iter()
-                .any(|n| n.is_empty() || n.len() > 64 || !printable(n))
-        {
+        if self.needs.len() > KNOWN_FIELDS.len() * 2 || self.needs.iter().any(|n| n.is_empty() || n.len() > 64 || !printable(n)) {
             return Some("the request's needs are not field names".into());
         }
         match &self.origin {
-            Some(Origin::Session { session }) if !session_id_shaped(session) => {
-                return not_id(session);
-            }
-            Some(Origin::Terminal { .. }) => {
-                return Some(
-                    "a terminal's origin is set by the machine that runs the session, never sent"
-                        .into(),
-                );
-            }
-            Some(Origin::Chat { chat, .. })
-                if chat.is_empty()
-                    || chat.len() > MAX_CHAT
-                    || !chat
-                        .bytes()
-                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') =>
-            {
-                return Some(format!(
-                    "the chat is not named as a chat adapter is: 1 to {MAX_CHAT} of a-z, 0-9 and -"
-                ));
+            Some(Origin::Session { session }) if !session_id_shaped(session) => return not_id(session),
+            Some(Origin::Terminal { .. }) => return Some("a terminal's origin is set by the machine that runs the session, never sent".into()),
+            Some(Origin::Chat { chat, .. }) if chat.is_empty() || chat.len() > MAX_CHAT || !chat.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') => {
+                return Some(format!("the chat is not named as a chat adapter is: 1 to {MAX_CHAT} of a-z, 0-9 and -"));
             }
             _ => {}
         }
         if let Some(p) = &self.project
-            && (p.is_empty()
-                || p.chars().count() > crate::lists::MAX_NOTE
-                || crate::lists::clean(p) != *p)
+            && (p.is_empty() || p.chars().count() > crate::lists::MAX_NOTE || crate::lists::clean(p) != *p)
         {
             return Some("the project is empty, too long or not printable as given".into());
         }
         if let Some(f) = &self.folder
             && (f.is_empty() || f.len() > MAX_FOLDER || !printable(f))
         {
-            return Some(format!(
-                "the folder is empty, longer than {MAX_FOLDER} bytes or not printable"
-            ));
+            return Some(format!("the folder is empty, longer than {MAX_FOLDER} bytes or not printable"));
         }
         if self.answers.len() > MAX_ANSWERS {
-            return Some(format!(
-                "the request carries more than {MAX_ANSWERS} answers"
-            ));
+            return Some(format!("the request carries more than {MAX_ANSWERS} answers"));
         }
-        if self
-            .answers
-            .iter()
-            .any(|a| a.choice.is_empty() || a.choice.len() > MAX_ANSWER || !printable(&a.choice))
-        {
-            return Some(format!(
-                "an answer is empty, longer than {MAX_ANSWER} bytes or not printable"
-            ));
+        if self.answers.iter().any(|a| a.choice.is_empty() || a.choice.len() > MAX_ANSWER || !printable(&a.choice)) {
+            return Some(format!("an answer is empty, longer than {MAX_ANSWER} bytes or not printable"));
         }
-        if self
-            .answers
-            .iter()
-            .enumerate()
-            .any(|(i, a)| self.answers[..i].iter().any(|b| b.kind == a.kind))
-        {
+        if self.answers.iter().enumerate().any(|(i, a)| self.answers[..i].iter().any(|b| b.kind == a.kind)) {
             return Some("the request answers one question twice".into());
         }
         // Go ahead is set only by a person at a terminal (D3): never from
         // another entrance, nor from inside a session (an agent running
         // `gruntas sessions new` in its shell).
-        let at_terminal = self.entrance.or_narrowest() == Entrance::Terminal
-            && !matches!(self.origin, Some(Origin::Session { .. }));
+        let at_terminal = self.entrance.or_narrowest() == Entrance::Terminal && !matches!(self.origin, Some(Origin::Session { .. }));
         if !at_terminal && self.answer(AskKind::ConfirmStart) == Some(choice::ALWAYS) {
             return Some("only a terminal turns on Go ahead".into());
         }
@@ -950,10 +826,6 @@ pub struct RoutesChatsFlag {
 impl RoutesChatsFlag {
     /// Shaped as the assistant's flag is (`chat::AssistantFlag::check`).
     pub fn check(&self) -> Result<(), String> {
-        crate::chat::AssistantFlag {
-            account: self.account.clone(),
-            runs: self.routes,
-        }
-        .check()
+        crate::chat::AssistantFlag { account: self.account.clone(), runs: self.routes }.check()
     }
 }

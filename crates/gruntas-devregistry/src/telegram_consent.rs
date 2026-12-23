@@ -27,15 +27,12 @@
 use crate::encode::Json;
 use crate::errors::{error, invalid};
 use crate::http::{Req, Resp};
-use crate::store::{App, rfc3339_nano};
+use crate::store::{rfc3339_nano, App};
 use crate::sync::SyncStore;
 use jiff::Timestamp;
 
 /// The consent texts' versions the stand-in knows, as the registry does.
-pub const VERSIONS: [&str; 2] = [
-    "telegram-transfer/2026-12-14",
-    "telegram-transfer/2026-12-20",
-];
+pub const VERSIONS: [&str; 2] = ["telegram-transfer/2026-12-14", "telegram-transfer/2026-12-20"];
 
 /// The person's consent as recorded: the latest yes, and its withdrawal.
 #[derive(Clone, Debug, Default)]
@@ -64,20 +61,12 @@ pub fn is_telegram(d: &crate::devices::Listed) -> bool {
 
 /// Given, and not withdrawn since.
 pub fn active(s: &SyncStore, person: &str) -> bool {
-    s.telegram_consents
-        .by_person
-        .get(person)
-        .is_some_and(|c| c.given_at.is_some() && c.withdrawn_at.is_none())
+    s.telegram_consents.by_person.get(person).is_some_and(|c| c.given_at.is_some() && c.withdrawn_at.is_none())
 }
 
 /// The refusal of a binding without active consent.
 pub fn required() -> Resp {
-    error(
-        409,
-        "telegram_consent_required",
-        "Say yes to going through Telegram first: run `gruntas telegram` on one of your machines (gruntas 2026.12.25 or later).",
-        None,
-    )
+    error(409, "telegram_consent_required", "Say yes to going through Telegram first: run `gruntas telegram` on one of your machines (gruntas 2026.12.25 or later).", None)
 }
 
 /// Marks the person's consent withdrawn, once, keeping the record.
@@ -92,11 +81,7 @@ pub fn withdraw(s: &mut SyncStore, person: &str, now: Timestamp) {
 fn serialize(c: &Consent) -> Json {
     Json::map([
         ("version", Json::str(&c.version)),
-        (
-            "given_at",
-            c.given_at
-                .map_or(Json::Null, |t| Json::str(rfc3339_nano(t))),
-        ),
+        ("given_at", c.given_at.map_or(Json::Null, |t| Json::str(rfc3339_nano(t)))),
         ("device", Json::str(&c.device)),
     ])
 }
@@ -104,58 +89,24 @@ fn serialize(c: &Consent) -> Json {
 /// PUT /v1/users/:user_id/telegram_consent, signed by `by`.
 pub fn put(app: &App, req: &mut Req, by: &str) -> Resp {
     let mut run = || -> Result<Resp, Resp> {
-        let body = req
-            .read_body(1 << 14)
-            .map_err(|_| error(400, "bad_request", "the body could not be read", None))?;
+        let body = req.read_body(1 << 14).map_err(|_| error(400, "bad_request", "the body could not be read", None))?;
         let mut s = app.lock();
         if s.sync.telegram_consents.gone {
             return Err(crate::no_such_endpoint());
         }
         let now = s.now();
         let who = crate::devices::caller_of(&s.sync, req)?;
-        let kind = s
-            .sync
-            .people
-            .get(&who.person)
-            .and_then(|p| p.device(by))
-            .map(|d| d.kind);
+        let kind = s.sync.people.get(&who.person).and_then(|p| p.device(by)).map(|d| d.kind);
         if kind != Some("device") {
-            return Err(error(
-                403,
-                "telegram_consent_machine_only",
-                "consent to going through Telegram is given at a terminal: run `gruntas telegram` on one of your machines",
-                None,
-            ));
+            return Err(error(403, "telegram_consent_machine_only", "consent to going through Telegram is given at a terminal: run `gruntas telegram` on one of your machines", None));
         }
-        let v: serde_json::Value =
-            serde_json::from_slice(&body).map_err(|_| crate::errors::bad_request())?;
-        let version = v
-            .get("telegram_consent")
-            .and_then(|c| c.get("version"))
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| invalid("telegram_consent", "must be an object with a version"))?;
-        let known = if s.sync.telegram_consents.first_only {
-            &VERSIONS[..1]
-        } else {
-            &VERSIONS[..]
-        };
+        let v: serde_json::Value = serde_json::from_slice(&body).map_err(|_| crate::errors::bad_request())?;
+        let version = v.get("telegram_consent").and_then(|c| c.get("version")).and_then(|v| v.as_str()).ok_or_else(|| invalid("telegram_consent", "must be an object with a version"))?;
+        let known = if s.sync.telegram_consents.first_only { &VERSIONS[..1] } else { &VERSIONS[..] };
         if !known.contains(&version) {
-            return Err(error(
-                422,
-                "telegram_consent_version",
-                &format!(
-                    "the consent text {:?} is not one this registry knows — update gruntas and run `gruntas telegram` again",
-                    version.chars().take(64).collect::<String>()
-                ),
-                None,
-            ));
+            return Err(error(422, "telegram_consent_version", &format!("the consent text {:?} is not one this registry knows — update gruntas and run `gruntas telegram` again", version.chars().take(64).collect::<String>()), None));
         }
-        let c = Consent {
-            version: version.to_owned(),
-            given_at: Some(now),
-            device: by.to_owned(),
-            withdrawn_at: None,
-        };
+        let c = Consent { version: version.to_owned(), given_at: Some(now), device: by.to_owned(), withdrawn_at: None };
         let answer = serialize(&c);
         s.sync.telegram_consents.by_person.insert(who.person, c);
         Ok(Resp::json(200, &Json::map([("telegram_consent", answer)])))
@@ -172,15 +123,9 @@ pub fn seen(app: &App) -> Resp {
     let records = people
         .into_iter()
         .map(|(person, c)| {
-            let Json::Obj(mut fields) = serialize(c) else {
-                unreachable!("a consent serializes to an object")
-            };
+            let Json::Obj(mut fields) = serialize(c) else { unreachable!("a consent serializes to an object") };
             fields.insert(0, ("person".into(), Json::str(person)));
-            fields.push((
-                "withdrawn_at".into(),
-                c.withdrawn_at
-                    .map_or(Json::Null, |t| Json::str(rfc3339_nano(t))),
-            ));
+            fields.push(("withdrawn_at".into(), c.withdrawn_at.map_or(Json::Null, |t| Json::str(rfc3339_nano(t)))));
             Json::Obj(fields)
         })
         .collect();
@@ -190,17 +135,9 @@ pub fn seen(app: &App) -> Resp {
 /// `PUT /_telegram_consent/outage` with `{"gone": bool, "first_only":
 /// bool}`. Stand-in only.
 pub fn outage(app: &App, req: &mut Req) -> Resp {
-    let Ok(body) = req.read_body(1 << 10) else {
-        return crate::errors::bad_request();
-    };
-    let Ok(v) = serde_json::from_slice::<serde_json::Value>(&body) else {
-        return crate::errors::bad_request();
-    };
-    let flag = |k: &str| {
-        v.get(k)
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false)
-    };
+    let Ok(body) = req.read_body(1 << 10) else { return crate::errors::bad_request() };
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(&body) else { return crate::errors::bad_request() };
+    let flag = |k: &str| v.get(k).and_then(serde_json::Value::as_bool).unwrap_or(false);
     let mut s = app.lock();
     s.sync.telegram_consents.gone = flag("gone");
     s.sync.telegram_consents.first_only = flag("first_only");

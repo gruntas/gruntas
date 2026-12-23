@@ -17,28 +17,21 @@
 pub const MAX_TITLE: usize = 40;
 
 /// The words that mean a session in any input (D6), singular and plural.
-pub const SESSION_WORDS: [&str; 8] = [
-    "session", "sessions", "work", "works", "task", "tasks", "agent", "agents",
-];
+pub const SESSION_WORDS: [&str; 8] = ["session", "sessions", "work", "works", "task", "tasks", "agent", "agents"];
 
 /// The words that name nothing in a sentence: articles, pronouns,
 /// prepositions and the politeness around a request.
 pub const STOP_WORDS: [&str; 52] = [
-    "a", "an", "the", "this", "that", "these", "those", "it", "its", "my", "our", "your", "me",
-    "us", "i", "we", "you", "in", "on", "at", "to", "for", "of", "with", "from", "into", "onto",
-    "about", "and", "or", "then", "so", "just", "please", "pls", "can", "could", "would", "will",
-    "should", "let", "lets", "let's", "is", "are", "be", "do", "some", "one", "there", "here",
-    "now",
+    "a", "an", "the", "this", "that", "these", "those", "it", "its", "my", "our", "your", "me", "us", "i", "we", "you", "in", "on", "at", "to", "for", "of",
+    "with", "from", "into", "onto", "about", "and", "or", "then", "so", "just", "please", "pls", "can", "could", "would", "will", "should", "let", "lets",
+    "let's", "is", "are", "be", "do", "some", "one", "there", "here", "now",
 ];
 
 /// Whether `word` means a session (D6), in any case, and as a possessive
 /// ("agent's", "task’s").
 pub fn is_session_word(word: &str) -> bool {
     let w = word.to_lowercase();
-    let w = w
-        .strip_suffix("'s")
-        .or_else(|| w.strip_suffix("\u{2019}s"))
-        .unwrap_or(&w);
+    let w = w.strip_suffix("'s").or_else(|| w.strip_suffix("\u{2019}s")).unwrap_or(&w);
     SESSION_WORDS.contains(&w)
 }
 
@@ -66,10 +59,7 @@ pub fn in_word(c: char) -> bool {
 pub fn content_words(sentence: &str) -> Vec<String> {
     clean(sentence)
         .split(|c: char| !in_word(c))
-        .map(|w| {
-            w.trim_matches(|c: char| matches!(c, '-' | '_' | '.' | '\'') || JOINERS.contains(&c))
-                .to_lowercase()
-        })
+        .map(|w| w.trim_matches(|c: char| matches!(c, '-' | '_' | '.' | '\'') || JOINERS.contains(&c)).to_lowercase())
         .filter(|w| !w.is_empty() && !is_stop_word(w) && !is_session_word(w))
         .collect()
 }
@@ -116,17 +106,11 @@ pub fn content_words(sentence: &str) -> Vec<String> {
 /// refuses.
 pub fn title(sentence: &str, project_span: Option<std::ops::Range<usize>>) -> String {
     let whole = || clean(sentence);
-    let less = project_span
-        .filter(|r| removable(sentence, r))
-        .map(|r| joined(clean(&sentence[..r.start]), clean(&sentence[r.end..])));
-    let base = less
-        .filter(|s| s.chars().any(char::is_alphanumeric))
-        .unwrap_or_else(whole);
+    let less = project_span.filter(|r| removable(sentence, r)).map(|r| joined(clean(&sentence[..r.start]), clean(&sentence[r.end..])));
+    let base = less.filter(|s| s.chars().any(char::is_alphanumeric)).unwrap_or_else(whole);
     let t = cut(&capitalised(&base), MAX_TITLE);
     match base.find(char::is_alphanumeric) {
-        Some(at) if !t.chars().any(char::is_alphanumeric) => {
-            cut(&capitalised(&base[at..]), MAX_TITLE)
-        }
+        Some(at) if !t.chars().any(char::is_alphanumeric) => cut(&capitalised(&base[at..]), MAX_TITLE),
         _ => t,
     }
 }
@@ -150,12 +134,8 @@ fn joined(mut left: String, mut right: String) -> String {
         left.pop();
     }
     match (left.is_empty(), right.is_empty()) {
-        (true, _) => right
-            .trim_start_matches(|c: char| LEAD.contains(&c) || c == ' ')
-            .to_string(),
-        (false, true) => left
-            .trim_end_matches(|c: char| TAIL.contains(&c) || c == ' ')
-            .to_string(),
+        (true, _) => right.trim_start_matches(|c: char| LEAD.contains(&c) || c == ' ').to_string(),
+        (false, true) => left.trim_end_matches(|c: char| TAIL.contains(&c) || c == ' ').to_string(),
         (false, false) if right.starts_with(GLUE) => format!("{left}{right}"),
         (false, false) => format!("{left} {right}"),
     }
@@ -190,9 +170,7 @@ fn emoji_symbol(c: char) -> bool {
 /// U+FE0F beside the joiner) loses its joiner and shows as two glyphs:
 /// cosmetic, no word is changed.
 fn joins(a: char, b: char) -> bool {
-    (joining_script(a) && joining_script(b))
-        || (emoji(a) && (emoji(b) || emoji_symbol(b)))
-        || (emoji_symbol(a) && emoji(b))
+    (joining_script(a) && joining_script(b)) || (emoji(a) && (emoji(b) || emoji_symbol(b))) || (emoji_symbol(a) && emoji(b))
 }
 
 /// `s` on one line, as `lists::clean` cleans it, keeping a joiner only
@@ -208,9 +186,7 @@ pub(crate) fn clean(s: &str) -> String {
         if matches!(c, '\n' | '\r' | '\t' | '\u{85}' | '\u{2028}' | '\u{2029}') {
             out.push(' ');
         } else if JOINERS.contains(&c) {
-            if let (Some(a), Some(&b)) = (out.chars().next_back(), chars.get(i + 1))
-                && joinable(a, b)
-            {
+            if let (Some(a), Some(&b)) = (out.chars().next_back(), chars.get(i + 1)) && joinable(a, b) {
                 out.push(c);
             }
         } else if !refused(c) {
@@ -238,12 +214,7 @@ fn removable(sentence: &str, range: &std::ops::Range<usize>) -> bool {
         Some(c) if in_word(c) => side.next().is_some_and(char::is_alphanumeric),
         _ => false,
     };
-    a < b
-        && b <= sentence.len()
-        && sentence.is_char_boundary(a)
-        && sentence.is_char_boundary(b)
-        && !joins(Box::new(sentence[..a].chars().rev()))
-        && !joins(Box::new(sentence[b..].chars()))
+    a < b && b <= sentence.len() && sentence.is_char_boundary(a) && sentence.is_char_boundary(b) && !joins(Box::new(sentence[..a].chars().rev())) && !joins(Box::new(sentence[b..].chars()))
 }
 
 /// `s` with each run of whitespace one space, trimmed.
@@ -269,8 +240,7 @@ fn capitalised(s: &str) -> String {
 /// Whether `c` belongs to the character before it: a combining mark, a
 /// variation selector, or an emoji skin-tone modifier.
 fn attaches(c: char) -> bool {
-    unicode_normalization::char::is_combining_mark(c)
-        || matches!(c, '\u{FE00}'..='\u{FE0F}' | '\u{1F3FB}'..='\u{1F3FF}' | '\u{E0100}'..='\u{E01EF}')
+    unicode_normalization::char::is_combining_mark(c) || matches!(c, '\u{FE00}'..='\u{FE0F}' | '\u{1F3FB}'..='\u{1F3FF}' | '\u{E0100}'..='\u{E01EF}')
 }
 
 /// `s` cut to at most `most` characters on a word: the whole words that
@@ -291,10 +261,7 @@ fn cut(s: &str, most: usize) -> String {
         }
         out.push_str(word);
     }
-    let tidy = |t: &str| {
-        t.trim_end_matches(|c: char| TAIL.contains(&c) || c == ' ')
-            .to_string()
-    };
+    let tidy = |t: &str| t.trim_end_matches(|c: char| TAIL.contains(&c) || c == ' ').to_string();
     let words = tidy(&out);
     if words.chars().any(char::is_alphanumeric) {
         return words;
@@ -304,9 +271,7 @@ fn cut(s: &str, most: usize) -> String {
     // parts.
     let chars: Vec<char> = s.chars().collect();
     let mut n = most;
-    while n > 1
-        && (attaches(chars[n]) || JOINERS.contains(&chars[n]) || JOINERS.contains(&chars[n - 1]))
-    {
+    while n > 1 && (attaches(chars[n]) || JOINERS.contains(&chars[n]) || JOINERS.contains(&chars[n - 1])) {
         n -= 1;
     }
     let first: String = chars[..n].iter().collect();
@@ -333,28 +298,12 @@ mod tests {
     /// D7: the person's own words, less the project phrase, capitalised.
     #[test]
     fn d7_a_title_is_the_sentence_less_the_project_phrase_capitalised() {
-        assert_eq!(
-            t("fix the flaky login test in gruntas", "in gruntas"),
-            "Fix the flaky login test"
-        );
-        assert_eq!(
-            t("in gruntas, fix the flaky login test", "in gruntas"),
-            "Fix the flaky login test"
-        );
-        assert_eq!(
-            t("fix the bug in Gruntas, then ship it", "in Gruntas"),
-            "Fix the bug, then ship it"
-        );
-        assert_eq!(
-            t("on the cloud repo add a health check", "on the cloud repo"),
-            "Add a health check"
-        );
+        assert_eq!(t("fix the flaky login test in gruntas", "in gruntas"), "Fix the flaky login test");
+        assert_eq!(t("in gruntas, fix the flaky login test", "in gruntas"), "Fix the flaky login test");
+        assert_eq!(t("fix the bug in Gruntas, then ship it", "in Gruntas"), "Fix the bug, then ship it");
+        assert_eq!(t("on the cloud repo add a health check", "on the cloud repo"), "Add a health check");
         assert_eq!(title("add a health check", None), "Add a health check");
-        assert_eq!(
-            t("add a health check", "in gruntas"),
-            "Add a health check",
-            "a phrase not there takes nothing"
-        );
+        assert_eq!(t("add a health check", "in gruntas"), "Add a health check", "a phrase not there takes nothing");
         assert_eq!(t("In gruntas. Fix the test", "In gruntas"), "Fix the test");
         assert_eq!(t("in gruntas - fix the test", "in gruntas"), "Fix the test");
     }
@@ -363,24 +312,15 @@ mod tests {
     /// separator doubled across the join.
     #[test]
     fn d7_a_removal_leaves_no_debris() {
-        assert_eq!(
-            t("fix the bug (in gruntas) now", "in gruntas"),
-            "Fix the bug now"
-        );
-        assert_eq!(
-            t("fix the bug [in gruntas] now", "in gruntas"),
-            "Fix the bug now"
-        );
+        assert_eq!(t("fix the bug (in gruntas) now", "in gruntas"), "Fix the bug now");
+        assert_eq!(t("fix the bug [in gruntas] now", "in gruntas"), "Fix the bug now");
         assert_eq!(t("fix it, in gruntas, now", "in gruntas"), "Fix it, now");
         assert_eq!(t("fix it; in gruntas: now", "in gruntas"), "Fix it; now");
         assert_eq!(t("fix it, in gruntas.", "in gruntas"), "Fix it.");
         assert_eq!(t("(in gruntas) fix it", "in gruntas"), "Fix it");
         assert_eq!(t("fix it (in gruntas)", "in gruntas"), "Fix it");
         // The sentence's own brackets stay.
-        assert_eq!(
-            t("fix the bug (the flaky one) in gruntas", "in gruntas"),
-            "Fix the bug (the flaky one)"
-        );
+        assert_eq!(t("fix the bug (the flaky one) in gruntas", "in gruntas"), "Fix the bug (the flaky one)");
     }
 
     /// D7: only the range routing matched goes, and only on word
@@ -388,27 +328,15 @@ mod tests {
     #[test]
     fn d7_only_the_matched_range_goes() {
         // The router matched the last "in gruntas", not "in gruntas-web".
-        assert_eq!(
-            t("fix sign in gruntas-web flow in gruntas", "in gruntas"),
-            "Fix sign in gruntas-web flow"
-        );
+        assert_eq!(t("fix sign in gruntas-web flow in gruntas", "in gruntas"), "Fix sign in gruntas-web flow");
         // "gruntas.dev" is one word: a range inside it removes nothing.
         let s = "fix it in gruntas.dev please";
         assert_eq!(title(s, Some(7..17)), "Fix it in gruntas.dev please");
         assert_eq!(title(s, Some(7..21)), "Fix it please");
         // Glue only before , . ; : ! ? ): a ( or ` keeps its space.
-        assert_eq!(
-            t("fix the bug in gruntas (the flaky one)", "in gruntas"),
-            "Fix the bug (the flaky one)"
-        );
-        assert_eq!(
-            t("bump the deps in gruntas `serde` first", "in gruntas"),
-            "Bump the deps `serde` first"
-        );
-        assert_eq!(
-            t("fix the bug in gruntas; then ship", "in gruntas"),
-            "Fix the bug; then ship"
-        );
+        assert_eq!(t("fix the bug in gruntas (the flaky one)", "in gruntas"), "Fix the bug (the flaky one)");
+        assert_eq!(t("bump the deps in gruntas `serde` first", "in gruntas"), "Bump the deps `serde` first");
+        assert_eq!(t("fix the bug in gruntas; then ship", "in gruntas"), "Fix the bug; then ship");
         // A range out of bounds, off a boundary, or empty removes nothing.
         assert_eq!(title("fix it", Some(3..99)), "Fix it");
         assert_eq!(title("éclair it", Some(1..3)), "Éclair it");
@@ -422,27 +350,12 @@ mod tests {
     /// edge a removal or the cut left is tidied.
     #[test]
     fn d7_a_title_is_never_rewritten() {
-        assert_eq!(
-            title("pls fix teh bug in the API!!", None),
-            "Pls fix teh bug in the API!!"
-        );
-        assert_eq!(
-            title("Make `gruntas status` faster", None),
-            "Make `gruntas status` faster"
-        );
+        assert_eq!(title("pls fix teh bug in the API!!", None), "Pls fix teh bug in the API!!");
+        assert_eq!(title("Make `gruntas status` faster", None), "Make `gruntas status` faster");
         assert_eq!(title("éclair the cache", None), "Éclair the cache");
-        assert_eq!(
-            title("--no-verify is being used in hooks", None),
-            "--no-verify is being used in hooks"
-        );
-        assert_eq!(
-            title("-1 exit code from make", None),
-            "-1 exit code from make"
-        );
-        assert_eq!(
-            title("--dry-run flag is broken", None),
-            "--dry-run flag is broken"
-        );
+        assert_eq!(title("--no-verify is being used in hooks", None), "--no-verify is being used in hooks");
+        assert_eq!(title("-1 exit code from make", None), "-1 exit code from make");
+        assert_eq!(title("--dry-run flag is broken", None), "--dry-run flag is broken");
         assert_eq!(title(": odd start", None), ": odd start");
         // No one-letter capital: as typed.
         assert_eq!(title("ßtraße sorting", None), "ßtraße sorting");
@@ -466,112 +379,60 @@ mod tests {
     #[test]
     fn d7_a_title_holds_no_control_or_format_character() {
         assert_eq!(title("fix \u{1b}[2Jthe bug", None), "Fix [2Jthe bug");
-        assert_eq!(
-            title("fix the \u{202e}gub\u{202c} now", None),
-            "Fix the gub now"
-        );
+        assert_eq!(title("fix the \u{202e}gub\u{202c} now", None), "Fix the gub now");
         assert_eq!(title("fix\u{200b}it", None), "Fixit");
         // A joiner between letters or emoji is part of the word.
         assert_eq!(title("می\u{200c}خواهم fix", None), "می\u{200c}خواهم fix");
         let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
-        assert_eq!(
-            title(&format!("{family} fix the avatar"), None),
-            format!("{family} fix the avatar")
-        );
+        assert_eq!(title(&format!("{family} fix the avatar"), None), format!("{family} fix the avatar"));
         // A head shaking: an emoji joined to an arrow stays one emoji.
         let shake = "\u{1f642}\u{200d}\u{2194}\u{fe0f}";
-        assert_eq!(
-            title(&format!("{shake} fix the avatar"), None),
-            format!("{shake} fix the avatar")
-        );
+        assert_eq!(title(&format!("{shake} fix the avatar"), None), format!("{shake} fix the avatar"));
         // Two plain arrows are not an emoji: no joiner kept.
-        assert_eq!(
-            title("\u{2192}\u{200d}\u{2192} fix", None),
-            "\u{2192}\u{2192} fix"
-        );
+        assert_eq!(title("\u{2192}\u{200d}\u{2192} fix", None), "\u{2192}\u{2192} fix");
         assert_eq!(title("a\u{200d}\u{2192} fix", None), "A\u{2192} fix");
         // A flag drawn from a symbol: an emoji, its selector, then a symbol.
         let trans = "\u{1f3f3}\u{fe0f}\u{200d}\u{26a7}\u{fe0f}";
         assert_eq!(title(&format!("{trans} fix"), None), format!("{trans} fix"));
         // Arabic Extended-B is a script that joins.
-        assert_eq!(
-            title("\u{0870}\u{200c}\u{0871} fix", None),
-            "\u{0870}\u{200c}\u{0871} fix"
-        );
+        assert_eq!(title("\u{0870}\u{200c}\u{0871} fix", None), "\u{0870}\u{200c}\u{0871} fix");
         // Anywhere else it goes, between ASCII letters too: no look-alike.
         assert_eq!(title("\u{200d}fix \u{200c} it\u{200d}", None), "Fix it");
         assert_eq!(title("check\u{200c}out totals", None), "Checkout totals");
-        assert_eq!(
-            content_words(&title("check\u{200c}out totals", None)),
-            ["checkout", "totals"]
-        );
+        assert_eq!(content_words(&title("check\u{200c}out totals", None)), ["checkout", "totals"]);
         // A kept joiner is inside a word for naming too: the title's word
         // is one word, as typed.
         assert_eq!(content_words("می\u{200c}خواهم"), ["می\u{200c}خواهم"]);
         // Typed words are cleaned as the title is: the raw sentence names
         // the title's `checkout`.
-        assert_eq!(
-            content_words("check\u{200c}out totals"),
-            ["checkout", "totals"]
-        );
+        assert_eq!(content_words("check\u{200c}out totals"), ["checkout", "totals"]);
         // A script with no use for a joiner, or punctuation, keeps none.
-        for (raw, want) in [
-            ("при\u{200c}вет", "Привет"),
-            ("αβ\u{200d}γ", "Αβγ"),
-            ("修\u{200c}复", "修复"),
-            ("«\u{200c}»", "«»"),
-        ] {
+        for (raw, want) in [("при\u{200c}вет", "Привет"), ("αβ\u{200d}γ", "Αβγ"), ("修\u{200c}复", "修复"), ("«\u{200c}»", "«»")] {
             assert_eq!(title(raw, None), want, "{raw:?}");
         }
         // Devanagari: a joiner after a virama (a mark) is part of the word.
         assert_eq!(title("क्\u{200d}ष fix", None), "क्\u{200d}ष fix");
-        assert_eq!(
-            t("fix the bug\u{200d} in gruntas", "in gruntas"),
-            "Fix the bug"
-        );
+        assert_eq!(t("fix the bug\u{200d} in gruntas", "in gruntas"), "Fix the bug");
         let s = "\u{1b}]0;x\u{7} fix it in gruntas";
         let tt = t(s, "in gruntas");
-        assert!(
-            !tt.chars()
-                .any(|c| c.is_control() || crate::device_chain::refused_in_name(c)),
-            "{tt:?}"
-        );
+        assert!(!tt.chars().any(|c| c.is_control() || crate::device_chain::refused_in_name(c)), "{tt:?}");
     }
 
     /// D7: at most 40 characters, cut on a word.
     #[test]
     fn d7_a_title_is_at_most_40_characters_cut_on_a_word() {
-        let t = title(
-            "refactor the session store so every write goes through one lock",
-            None,
-        );
+        let t = title("refactor the session store so every write goes through one lock", None);
         assert_eq!(t, "Refactor the session store so every");
         assert!(t.chars().count() <= MAX_TITLE);
         let exactly = "abcdefghij abcdefghij abcdefghij abcdefg";
         assert_eq!(exactly.chars().count(), 40);
-        assert_eq!(
-            title(exactly, None),
-            "Abcdefghij abcdefghij abcdefghij abcdefg"
-        );
-        assert_eq!(
-            title(&format!("{exactly} x"), None),
-            "Abcdefghij abcdefghij abcdefghij abcdefg"
-        );
-        assert_eq!(
-            title(&format!("{exactly}h"), None),
-            "Abcdefghij abcdefghij abcdefghij",
-            "a word over the 40th character goes whole"
-        );
+        assert_eq!(title(exactly, None), "Abcdefghij abcdefghij abcdefghij abcdefg");
+        assert_eq!(title(&format!("{exactly} x"), None), "Abcdefghij abcdefghij abcdefghij abcdefg");
+        assert_eq!(title(&format!("{exactly}h"), None), "Abcdefghij abcdefghij abcdefghij", "a word over the 40th character goes whole");
         // One word longer than a title: its first 40 characters.
         assert_eq!(title(&"x".repeat(50), None), format!("X{}", "x".repeat(39)));
         // The separator the cut leaves at the end goes with it.
-        assert_eq!(
-            title(
-                "fix the login page and the signup page, then the rest",
-                None
-            ),
-            "Fix the login page and the signup page"
-        );
+        assert_eq!(title("fix the login page and the signup page, then the rest", None), "Fix the login page and the signup page");
         // Characters, not bytes.
         let wide = "ünïcödé wörds ärë cöüntëd äs chärs nöt bÿtës";
         assert!(title(wide, None).chars().count() <= MAX_TITLE);
@@ -582,28 +443,15 @@ mod tests {
         let tone = format!("{}\u{1f44d}\u{1f3fd}", "x".repeat(39));
         assert_eq!(title(&tone, None), format!("X{}", "x".repeat(38)));
         let family = format!("{}\u{1f468}\u{200d}\u{1f469}", "x".repeat(38));
-        assert_eq!(
-            title(&family, None),
-            format!("X{}", "x".repeat(37)),
-            "no emoji sequence is cut"
-        );
+        assert_eq!(title(&family, None), format!("X{}", "x".repeat(37)), "no emoji sequence is cut");
         // Whole words that leave nothing to read: the first characters.
         let long = "a".repeat(45);
-        assert_eq!(
-            title(&format!("- {long}"), None),
-            format!("- {}", "a".repeat(38))
-        );
-        assert_eq!(
-            title(&format!("( {long}"), None),
-            format!("( {}", "a".repeat(38))
-        );
+        assert_eq!(title(&format!("- {long}"), None), format!("- {}", "a".repeat(38)));
+        assert_eq!(title(&format!("( {long}"), None), format!("( {}", "a".repeat(38)));
         assert!(!title(&format!("-- , {long}"), None).is_empty());
         // The first 40 characters all separators: from the first letter.
         assert_eq!(title(&format!("{}fix", "- ".repeat(21)), None), "Fix");
-        assert_eq!(
-            title(&format!("{} add the health check", "-".repeat(46)), None),
-            "Add the health check"
-        );
+        assert_eq!(title(&format!("{} add the health check", "-".repeat(46)), None), "Add the health check");
         // Nothing but separators: as typed, never empty.
         assert_eq!(title(&"-".repeat(45), None), "-".repeat(40));
     }
@@ -619,22 +467,10 @@ mod tests {
     /// and as a possessive.
     #[test]
     fn d6_work_task_agent_and_session_are_one_word() {
-        for w in [
-            "session",
-            "Sessions",
-            "WORK",
-            "task",
-            "Tasks",
-            "agent",
-            "agents",
-            "agent's",
-            "Task\u{2019}s",
-        ] {
+        for w in ["session", "Sessions", "WORK", "task", "Tasks", "agent", "agents", "agent's", "Task\u{2019}s"] {
             assert!(is_session_word(w), "{w}");
         }
-        for w in [
-            "project", "machine", "worker", "agentic", "tasking", "agent'",
-        ] {
+        for w in ["project", "machine", "worker", "agentic", "tasking", "agent'"] {
             assert!(!is_session_word(w), "{w}");
         }
     }
@@ -648,22 +484,10 @@ mod tests {
         for w in ["login", "gruntas", "codex", "fix", "test", "session"] {
             assert!(!is_stop_word(w), "{w}");
         }
-        assert_eq!(
-            content_words("Please continue the login task on gruntas"),
-            ["continue", "login", "gruntas"]
-        );
-        assert_eq!(
-            content_words("check my agent's work, then the auth-flow session"),
-            ["check", "auth-flow"]
-        );
-        assert_eq!(
-            content_words("bump serde_json to 1.0.140."),
-            ["bump", "serde_json", "1.0.140"]
-        );
+        assert_eq!(content_words("Please continue the login task on gruntas"), ["continue", "login", "gruntas"]);
+        assert_eq!(content_words("check my agent's work, then the auth-flow session"), ["check", "auth-flow"]);
+        assert_eq!(content_words("bump serde_json to 1.0.140."), ["bump", "serde_json", "1.0.140"]);
         assert!(content_words("the work on this").is_empty());
-        assert!(
-            content_words("Do it").is_empty(),
-            "named by a reply, the focus or a pick-one"
-        );
+        assert!(content_words("Do it").is_empty(), "named by a reply, the focus or a pick-one");
     }
 }

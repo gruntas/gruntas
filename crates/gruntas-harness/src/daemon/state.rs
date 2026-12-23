@@ -61,16 +61,7 @@ pub const NOT_SET_UP: &str = "not_set_up";
 /// `lastError`'s codes that no release causes: the person's choice, a
 /// machine not set up, a workspace with no paid plan, a network that is
 /// down, a key the registry refuses, a device taken off the list.
-const NOT_THE_RELEASES: [&str; 8] = [
-    SYNC_OFF,
-    NOT_SET_UP,
-    "sync_requires_paid_plan",
-    "network_unreachable",
-    "unauthorized",
-    "device_revoked",
-    "device_removed",
-    "device_list_reset",
-];
+const NOT_THE_RELEASES: [&str; 8] = [SYNC_OFF, NOT_SET_UP, "sync_requires_paid_plan", "network_unreachable", "unauthorized", "device_revoked", "device_removed", "device_list_reset"];
 
 impl LastError {
     /// Whether this refusal is no release's doing: the registry busy or
@@ -240,12 +231,7 @@ impl ServerState {
     /// The daemon read its accounts, from `began_ms` on, knowing of the
     /// person's change `changed_ms`: not kept when there was another since.
     /// Told apart by value, not order, as the clock may step.
-    pub fn accounts_read(
-        &mut self,
-        accounts: Vec<Account>,
-        began_ms: i64,
-        changed_ms: Option<i64>,
-    ) {
+    pub fn accounts_read(&mut self, accounts: Vec<Account>, began_ms: i64, changed_ms: Option<i64>) {
         if self.accounts_changed_ms != changed_ms {
             return;
         }
@@ -265,9 +251,7 @@ impl ServerState {
     /// another daemon read them, when it read none, and once what it read
     /// is older than `ACCOUNTS_FRESH_MS`.
     pub fn accounts_seen(&self, pid: u32, now_ms: i64) -> Option<&[Account]> {
-        let fresh = self
-            .accounts_read_ms
-            .is_some_and(|at| now_ms - at < ACCOUNTS_FRESH_MS);
+        let fresh = self.accounts_read_ms.is_some_and(|at| now_ms - at < ACCOUNTS_FRESH_MS);
         (self.pid == Some(pid) && fresh && !self.accounts.is_empty()).then_some(&self.accounts[..])
     }
 
@@ -293,12 +277,7 @@ impl ServerState {
     /// An announcement was refused at `now_ms`. What was put before stays
     /// up until its TTL.
     pub fn refused(&mut self, code: &str, message: &str, now_ms: i64) {
-        self.last_error = Some(LastError {
-            code: code.to_string(),
-            message: message.to_string(),
-            at_ms: now_ms,
-            retryable: false,
-        });
+        self.last_error = Some(LastError { code: code.to_string(), message: message.to_string(), at_ms: now_ms, retryable: false });
     }
 
     /// The announcement was taken down.
@@ -332,10 +311,7 @@ impl ServerState {
         if !self.answering || self.sync_off() {
             return None;
         }
-        let fresh = self.announced
-            && self
-                .last_announce_ms
-                .is_some_and(|at| now_ms - at < FRESH_MS);
+        let fresh = self.announced && self.last_announce_ms.is_some_and(|at| now_ms - at < FRESH_MS);
         if fresh || self.started_ms.is_some_and(|at| now_ms - at < GRACE_MS) {
             return None;
         }
@@ -356,16 +332,12 @@ pub fn path(home: &Path) -> PathBuf {
 
 /// This process's pid namespace, as Linux names it; none elsewhere.
 pub fn pid_namespace() -> Option<String> {
-    std::fs::read_link("/proc/self/ns/pid")
-        .ok()
-        .map(|l| l.display().to_string())
+    std::fs::read_link("/proc/self/ns/pid").ok().map(|l| l.display().to_string())
 }
 
 /// The file as it is: none when it is absent or cannot be read.
 pub fn read(home: &Path) -> Option<ServerState> {
-    std::fs::read(path(home))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
+    std::fs::read(path(home)).ok().and_then(|b| serde_json::from_slice(&b).ok())
 }
 
 /// `f` made to the file under its lock, stamped `now_ms` and written whole
@@ -373,12 +345,7 @@ pub fn read(home: &Path) -> Option<ServerState> {
 /// the other's fields. One that cannot be read starts over.
 pub fn update(home: &Path, now_ms: i64, f: impl FnOnce(&mut ServerState)) -> std::io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .mode(0o600)
-        .open(home.join(LOCK))?;
+    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).open(home.join(LOCK))?;
     lock.lock()?;
     let mut s = read(home).unwrap_or_default();
     f(&mut s);
@@ -410,17 +377,7 @@ mod tests {
         s.started(4242, "2026.12.27", true, 1_000);
         s.refused("unauthorized", "the registry refused this key", 2_000);
         s.accounts_changed(2_400);
-        s.accounts_read(
-            vec![Account {
-                name: "claude".into(),
-                ready: true,
-                state: "ready".into(),
-                home: Some("/u/.claude".into()),
-                ..Default::default()
-            }],
-            2_500,
-            Some(2_400),
-        );
+        s.accounts_read(vec![Account { name: "claude".into(), ready: true, state: "ready".into(), home: Some("/u/.claude".into()), ..Default::default() }], 2_500, Some(2_400));
         s.off = Some(Off::Declined);
         s.restarts = vec![3_000];
         s.manager_stopped = true;
@@ -452,13 +409,8 @@ mod tests {
         assert_eq!(serde_json::to_value(Off::Stopped).unwrap(), "stopped");
         // Every field has a default, and an unknown one is ignored: a file
         // an older or a newer gruntas wrote still reads.
-        assert_eq!(
-            serde_json::from_value::<ServerState>(json!({})).unwrap(),
-            ServerState::default()
-        );
-        let newer: ServerState =
-            serde_json::from_value(json!({ "schema": 2, "answering": true, "somethingNew": 1 }))
-                .unwrap();
+        assert_eq!(serde_json::from_value::<ServerState>(json!({})).unwrap(), ServerState::default());
+        let newer: ServerState = serde_json::from_value(json!({ "schema": 2, "answering": true, "somethingNew": 1 })).unwrap();
         assert!(newer.answering);
     }
 
@@ -471,15 +423,9 @@ mod tests {
         update(home, 10, |s| s.off = Some(Off::Stopped)).unwrap();
         update(home, 20, |s| s.started(1, "v", false, 20)).unwrap();
         let s = read(home).unwrap();
-        assert_eq!(
-            (s.off, s.answering, s.loaded, s.updated_ms, s.schema),
-            (Some(Off::Stopped), true, None, 20, SCHEMA)
-        );
+        assert_eq!((s.off, s.answering, s.loaded, s.updated_ms, s.schema), (Some(Off::Stopped), true, None, 20, SCHEMA));
         use std::os::unix::fs::PermissionsExt;
-        assert_eq!(
-            std::fs::metadata(path(home)).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
+        assert_eq!(std::fs::metadata(path(home)).unwrap().permissions().mode() & 0o777, 0o600);
         // One that cannot be read starts over.
         std::fs::write(path(home), "{not json").unwrap();
         assert_eq!(read(home), None);
@@ -510,14 +456,7 @@ mod tests {
         s.stopped_by_manager();
         assert!(s.down(|_| false));
         assert!(!s.crashed(|_| false));
-        assert!(
-            !serde_json::to_value(ServerState::default())
-                .unwrap()
-                .as_object()
-                .unwrap()
-                .contains_key("managerStopped"),
-            "written only when true"
-        );
+        assert!(!serde_json::to_value(ServerState::default()).unwrap().as_object().unwrap().contains_key("managerStopped"), "written only when true");
         s.started(8, "v", true, 10);
         assert!(!s.down(|pid| pid == 8));
         assert!(!s.manager_stopped);
@@ -526,26 +465,14 @@ mod tests {
     /// A14: the accounts are the answering daemon's own, and fresh.
     #[test]
     fn a14_the_accounts_are_this_daemons_and_fresh() {
-        let claude = || {
-            vec![Account {
-                name: "claude".into(),
-                ready: true,
-                state: "ready".into(),
-                home: None,
-                ..Default::default()
-            }]
-        };
+        let claude = || vec![Account { name: "claude".into(), ready: true, state: "ready".into(), home: None, ..Default::default() }];
         let mut s = ServerState::default();
         s.started(7, "v", true, 1_000);
         assert_eq!(s.accounts_seen(7, 1_000), None, "none read yet");
         s.accounts_read(claude(), 2_000, None);
         assert_eq!(s.accounts_seen(7, 2_000), Some(&claude()[..]));
         assert_eq!(s.accounts_seen(8, 2_000), None, "another daemon's");
-        assert_eq!(
-            s.accounts_seen(7, 2_000 + ACCOUNTS_FRESH_MS),
-            None,
-            "it stopped reading"
-        );
+        assert_eq!(s.accounts_seen(7, 2_000 + ACCOUNTS_FRESH_MS), None, "it stopped reading");
         // Read before the socket was bound, kept; an older daemon's, dropped.
         s.started(7, "v", true, 1_500);
         assert!(s.accounts_seen(7, 2_000).is_some());
@@ -574,9 +501,7 @@ mod tests {
         assert_eq!(s.unseen(40_000 + FRESH_MS - 1), None);
         assert_eq!(s.unseen(40_000 + FRESH_MS), Some(Unseen::Lapsed));
         s.refused("unauthorized", "refused", 50_000);
-        let Some(Unseen::Refused(e)) = s.unseen(50_000 + FRESH_MS) else {
-            panic!("{:?}", s.unseen(50_000 + FRESH_MS))
-        };
+        let Some(Unseen::Refused(e)) = s.unseen(50_000 + FRESH_MS) else { panic!("{:?}", s.unseen(50_000 + FRESH_MS)) };
         assert_eq!(e.code, "unauthorized");
         // A refusal within the grace may be a moment's: not yet said.
         let mut fresh = ServerState::default();

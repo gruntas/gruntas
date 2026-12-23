@@ -5,7 +5,7 @@
 //! binaries in, and comes back as its mode says; read through its log, its
 //! exit, and the daemon answering afterwards.
 
-use super::daemon::{Machine, exited, install, machine};
+use super::daemon::{exited, install, machine, Machine};
 use super::fixture;
 use gruntas_api::autoupgrade::place;
 use std::path::Path;
@@ -17,8 +17,7 @@ const NIGHT: &str = "2099-02-01T03:10:00Z";
 /// A machine on 2099.1.2 with the healthy 2099.1.3, long published.
 fn with_release(name: &str) -> Machine {
     let m = machine(name, "2099.1.2", true, NIGHT);
-    m.releases
-        .healthy("2099.1.3", "2099-01-02T00:00:00Z", false);
+    m.releases.healthy("2099.1.3", "2099-01-02T00:00:00Z", false);
     m
 }
 
@@ -30,9 +29,7 @@ fn with_release(name: &str) -> Machine {
 /// 30 seconds by this clock, which a move made while it starts under load
 /// would be. Answers its exit code.
 fn restart_when_staged(m: &Machine, d: &mut Child) -> Option<i32> {
-    m.wait("2099.1.3 staged", 60, |m| {
-        m.record().staged.is_some_and(|s| s.version == "2099.1.3")
-    });
+    m.wait("2099.1.3 staged", 60, |m| m.record().staged.is_some_and(|s| s.version == "2099.1.3"));
     let swapped = |m: &Machine| m.log().contains("auto-upgrade: swapped in 2099.1.3");
     let mut at: jiff::Timestamp = NIGHT.parse().unwrap();
     for _ in 0..15 {
@@ -58,24 +55,12 @@ fn restart_when_staged(m: &Machine, d: &mut Child) -> Option<i32> {
 #[test]
 fn r_aup_11_a_service_daemon_exits_with_the_restart_code() {
     let m = with_release("service");
-    let mut d = m.serve(&[
-        ("GRUNTAS_HOST_IDLE", "0"),
-        ("GRUNTAS_HOST_SERVICE", "1"),
-        ("INVOCATION_ID", "0123456789abcdef"),
-    ]);
-    assert_eq!(
-        restart_when_staged(&m, &mut d),
-        Some(gruntas_harness::daemon::upgrade::RESTART_CODE),
-        "{}",
-        m.log()
-    );
+    let mut d = m.serve(&[("GRUNTAS_HOST_IDLE", "0"), ("GRUNTAS_HOST_SERVICE", "1"), ("INVOCATION_ID", "0123456789abcdef")]);
+    assert_eq!(restart_when_staged(&m, &mut d), Some(gruntas_harness::daemon::upgrade::RESTART_CODE), "{}", m.log());
     assert_eq!(m.live_version(), "2099.1.3");
     assert!(m.log().contains("auto-upgrade: swapped in 2099.1.3 (idle inside the window), restarting as a service daemon"), "{}", m.log());
     assert_eq!(m.record().staged, None, "{}", m.log());
-    assert!(
-        m.status().is_none(),
-        "the service manager starts it again, not the daemon"
-    );
+    assert!(m.status().is_none(), "the service manager starts it again, not the daemon");
 }
 
 /// R-AUP-11: a detached daemon (a service's variables, no service manager)
@@ -89,16 +74,7 @@ fn r_aup_11_a_detached_daemon_is_spawned_again_on_the_new_binary() {
     assert_eq!(restart_when_staged(&m, &mut d), Some(0), "{}", m.log());
     m.said("gruntas server 2099.1.3 listening on", 30);
     let s = m.status().expect("the daemon is back");
-    assert_eq!(
-        (
-            s.gruntas_version.as_str(),
-            s.mode.as_deref(),
-            s.idle_exit_ms
-        ),
-        ("2099.1.3", Some("service"), None),
-        "{}",
-        m.log()
-    );
+    assert_eq!((s.gruntas_version.as_str(), s.mode.as_deref(), s.idle_exit_ms), ("2099.1.3", Some("service"), None), "{}", m.log());
     assert_ne!(s.pid, first);
     m.pids.borrow_mut().push(s.pid);
     assert_eq!(m.live_version(), "2099.1.3");
@@ -113,32 +89,14 @@ fn r_aup_11_a_started_daemon_comes_back_still_told_to_stay() {
     let mut d = m.serve(&[("GRUNTAS_HOST_IDLE", "600")]);
     m.said("listening on", 30);
     let out = m.client(&["server", "start"]);
-    assert!(
-        out.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&out.stderr),
-        m.log()
-    );
+    assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stderr), m.log());
     m.said("asked to stay up", 30);
     assert_eq!(restart_when_staged(&m, &mut d), Some(0), "{}", m.log());
     m.said("gruntas server 2099.1.3 listening on", 30);
     let s = m.status().expect("the daemon is back");
     m.pids.borrow_mut().push(s.pid);
-    assert_eq!(
-        (
-            s.gruntas_version.as_str(),
-            s.mode.as_deref(),
-            s.idle_exit_ms
-        ),
-        ("2099.1.3", Some("started"), None),
-        "{}",
-        m.log()
-    );
-    assert!(
-        m.log().contains("restarting as a started daemon"),
-        "{}",
-        m.log()
-    );
+    assert_eq!((s.gruntas_version.as_str(), s.mode.as_deref(), s.idle_exit_ms), ("2099.1.3", Some("started"), None), "{}", m.log());
+    assert!(m.log().contains("restarting as a started daemon"), "{}", m.log());
 }
 
 /// R-AUP-10: an on-demand daemon's idle exit swaps the staged release in,
@@ -150,31 +108,19 @@ fn r_aup_10_an_on_demand_daemons_idle_exit_swaps_in_the_staged_release() {
     // Staged before it starts: its idle exit comes in a few seconds, a
     // minute later by the clock, so the trial its own start began and the
     // one its exit begins are two.
-    let archive = m
-        .releases
-        .healthy("2099.1.3", "2099-01-02T00:00:00Z", false);
+    let archive = m.releases.healthy("2099.1.3", "2099-01-02T00:00:00Z", false);
     place::stage(&m.bin, "2099.1.3", &fixture::unpack(&archive), None).unwrap();
     let mut d = m.serve(&[("GRUNTAS_HOST_IDLE", "4")]);
     m.said("listening on", 30);
     m.releases.clock("2099-02-01T12:01:00Z");
     assert_eq!(exited(&mut d, 60, &m), Some(0), "{}", m.log());
-    assert!(
-        m.log()
-            .contains("auto-upgrade: swapped in 2099.1.3 as the daemon exits idle"),
-        "{}",
-        m.log()
-    );
+    assert!(m.log().contains("auto-upgrade: swapped in 2099.1.3 as the daemon exits idle"), "{}", m.log());
     assert_eq!(m.live_version(), "2099.1.3");
     m.said("auto-upgrade: 2099.1.3 is on trial from", 30);
     m.said("gruntas server 2099.1.3 listening on", 30);
 
     // A daemon told to stop, rather than idle, swaps nothing.
-    let stopped = machine(
-        "on-demand-stopped",
-        "2099.1.2",
-        true,
-        "2099-02-01T12:00:00Z",
-    );
+    let stopped = machine("on-demand-stopped", "2099.1.2", true, "2099-02-01T12:00:00Z");
     place::stage(&stopped.bin, "2099.1.3", &fixture::unpack(&archive), None).unwrap();
     let mut d = stopped.serve(&[("GRUNTAS_HOST_IDLE", "600")]);
     stopped.said("listening on", 30);
@@ -193,13 +139,7 @@ fn r_aup_10_an_on_demand_daemons_idle_exit_swaps_in_the_staged_release() {
 #[test]
 fn r_aup_11_the_daemon_runs_the_path_it_captured_at_start_after_a_swap() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    let allowed = [
-        "gruntas-harness/src/daemon/mod.rs",
-        "gruntas-harness/src/slots.rs",
-        "gruntas-harness/src/worktree/template.rs",
-        "gruntas/src/cli/upgrade.rs",
-        "gruntas/src/cli/way_a.rs",
-    ];
+    let allowed = ["gruntas-harness/src/daemon/mod.rs", "gruntas-harness/src/slots.rs", "gruntas-harness/src/worktree/template.rs", "gruntas/src/cli/upgrade.rs", "gruntas/src/cli/way_a.rs"];
     let mut found = Vec::new();
     let mut dirs = vec![root.join("gruntas-harness/src"), root.join("gruntas/src")];
     while let Some(dir) = dirs.pop() {
@@ -221,11 +161,7 @@ fn r_aup_11_the_daemon_runs_the_path_it_captured_at_start_after_a_swap() {
             }
         }
     }
-    assert!(
-        found.is_empty(),
-        "the daemon's path is `daemon::own_exe()`, captured once:\n{}",
-        found.join("\n")
-    );
+    assert!(found.is_empty(), "the daemon's path is `daemon::own_exe()`, captured once:\n{}", found.join("\n"));
 }
 
 /// A19: a person's `gruntas upgrade` replaces the binary of a daemon that
@@ -260,10 +196,5 @@ fn a19_a_daemon_whose_binary_was_replaced_restarts_onto_it_when_idle() {
     m.said("gruntas server 2099.1.3 listening on", 30);
     let s = m.status().expect("the daemon is back");
     m.pids.borrow_mut().push(s.pid);
-    assert_eq!(
-        (s.gruntas_version.as_str(), s.mode.as_deref()),
-        ("2099.1.3", Some("started")),
-        "{}",
-        m.log()
-    );
+    assert_eq!((s.gruntas_version.as_str(), s.mode.as_deref()), ("2099.1.3", Some("started")), "{}", m.log());
 }

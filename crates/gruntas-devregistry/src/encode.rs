@@ -110,10 +110,7 @@ pub fn compact(raw: &[u8]) -> String {
         let c = raw[i];
         if matches!(c, b'<' | b'>' | b'&') {
             out.extend_from_slice(format!("\\u00{c:02x}").as_bytes());
-        } else if c == 0xE2
-            && raw.get(i + 1) == Some(&0x80)
-            && raw.get(i + 2).is_some_and(|b| b & !1 == 0xA8)
-        {
+        } else if c == 0xE2 && raw.get(i + 1) == Some(&0x80) && raw.get(i + 2).is_some_and(|b| b & !1 == 0xA8) {
             out.extend_from_slice(format!("\\u202{:x}", raw[i + 2] & 0xF).as_bytes());
             i += 3;
             continue;
@@ -223,11 +220,7 @@ mod tests {
 
     #[test]
     fn output_is_indented_sorted_and_html_escaped() {
-        let v = Json::map([
-            ("b", Json::Arr(vec![])),
-            ("a", Json::str("<&>")),
-            ("c", Json::Raw(compact(b"{ \"x\" : [1, 2.0] }"))),
-        ]);
+        let v = Json::map([("b", Json::Arr(vec![])), ("a", Json::str("<&>")), ("c", Json::Raw(compact(b"{ \"x\" : [1, 2.0] }")))]);
         assert_eq!(
             v.encode(),
             "{\n  \"a\": \"\\u003c\\u0026\\u003e\",\n  \"b\": [],\n  \"c\": {\n    \"x\": [\n      1,\n      2.0\n    ]\n  }\n}\n"

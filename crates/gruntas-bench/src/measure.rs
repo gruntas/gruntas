@@ -11,10 +11,7 @@ use std::time::Instant;
 
 pub fn size(bin: &Path) -> Outcome {
     match std::fs::metadata(bin) {
-        Ok(m) => Outcome::Measured {
-            value: m.len() as f64,
-            note: format!("{} bytes", m.len()),
-        },
+        Ok(m) => Outcome::Measured { value: m.len() as f64, note: format!("{} bytes", m.len()) },
         Err(e) => Outcome::Error(format!("{}: {e}", bin.display())),
     }
 }
@@ -23,28 +20,14 @@ pub fn size(bin: &Path) -> Outcome {
 /// scripts/lean_deps_check.sh holds to crates/gruntas/lean-deps.txt by name.
 pub fn lean_deps() -> Outcome {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-    let out = Command::new(cargo)
-        .args([
-            "tree", "-p", "gruntas", "-e", "normal", "--prefix", "none", "--locked", "--target",
-            "all",
-        ])
-        .output();
+    let out = Command::new(cargo).args(["tree", "-p", "gruntas", "-e", "normal", "--prefix", "none", "--locked", "--target", "all"]).output();
     match out {
         Ok(o) if o.status.success() => {
             let text = String::from_utf8_lossy(&o.stdout);
-            let crates: std::collections::BTreeSet<&str> = text
-                .lines()
-                .filter_map(|l| l.split_whitespace().next())
-                .collect();
-            Outcome::Measured {
-                value: crates.len() as f64,
-                note: String::new(),
-            }
+            let crates: std::collections::BTreeSet<&str> = text.lines().filter_map(|l| l.split_whitespace().next()).collect();
+            Outcome::Measured { value: crates.len() as f64, note: String::new() }
         }
-        Ok(o) => Outcome::Error(format!(
-            "cargo tree: {}",
-            String::from_utf8_lossy(&o.stderr).trim()
-        )),
+        Ok(o) => Outcome::Error(format!("cargo tree: {}", String::from_utf8_lossy(&o.stderr).trim())),
         Err(e) => Outcome::Error(format!("cargo tree: {e}")),
     }
 }
@@ -76,31 +59,28 @@ fn bare_path(home: &Path) -> std::ffi::OsString {
         let path = std::env::var_os("PATH").unwrap_or_default();
         let work = home.parent().unwrap_or(home).join("path");
         let _ = std::fs::remove_dir_all(&work);
-        let dirs = std::env::split_paths(&path)
-            .enumerate()
-            .filter_map(|(i, d)| {
-                // A relative entry means nothing to the measured gruntas, nor to
-                // the daemon it starts (which runs in `/`, where `usr/bin`
-                // would find a CLI): left out.
-                if !d.is_absolute() {
-                    return None;
+        let dirs = std::env::split_paths(&path).enumerate().filter_map(|(i, d)| {
+            // A relative entry means nothing to the measured gruntas, nor to
+            // the daemon it starts (which runs in `/`, where `usr/bin`
+            // would find a CLI): left out.
+            if !d.is_absolute() {
+                return None;
+            }
+            if cfg!(not(unix)) || !AGENT_CLIS.iter().any(|b| d.join(b).exists()) {
+                return Some(d);
+            }
+            let stand_in = work.join(i.to_string());
+            let _ = std::fs::create_dir_all(&stand_in);
+            for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+                #[cfg(unix)]
+                if !AGENT_CLIS.iter().any(|b| e.file_name() == *b) {
+                    let _ = std::os::unix::fs::symlink(e.path(), stand_in.join(e.file_name()));
                 }
-                if cfg!(not(unix)) || !AGENT_CLIS.iter().any(|b| d.join(b).exists()) {
-                    return Some(d);
-                }
-                let stand_in = work.join(i.to_string());
-                let _ = std::fs::create_dir_all(&stand_in);
-                for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
-                    #[cfg(unix)]
-                    if !AGENT_CLIS.iter().any(|b| e.file_name() == *b) {
-                        let _ = std::os::unix::fs::symlink(e.path(), stand_in.join(e.file_name()));
-                    }
-                }
-                Some(stand_in)
-            });
+            }
+            Some(stand_in)
+        });
         // Never the caller's PATH instead: that measures nothing again.
-        std::env::join_paths(dirs.collect::<Vec<_>>())
-            .unwrap_or_else(|e| panic!("{} cannot stand in PATH entries: {e}", work.display()))
+        std::env::join_paths(dirs.collect::<Vec<_>>()).unwrap_or_else(|e| panic!("{} cannot stand in PATH entries: {e}", work.display()))
     })
     .clone()
 }
@@ -116,12 +96,7 @@ pub fn startup(bin: &Path, args: &[&str], runs: usize, home: &Path) -> Outcome {
     }
     let once = || -> Result<f64, String> {
         let t = Instant::now();
-        let st = sandboxed(bin, home)
-            .args(args)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map_err(|e| format!("{}: {e}", bin.display()))?;
+        let st = sandboxed(bin, home).args(args).stdout(Stdio::null()).stderr(Stdio::null()).status().map_err(|e| format!("{}: {e}", bin.display()))?;
         let ms = t.elapsed().as_secs_f64() * 1000.0;
         if !st.success() {
             return Err(format!("`gruntas {}` exited {st}", args.join(" ")));
@@ -139,10 +114,7 @@ pub fn startup(bin: &Path, args: &[&str], runs: usize, home: &Path) -> Outcome {
         }
     }
     let (lo, hi) = spread(&mut xs);
-    Outcome::Measured {
-        value: median(&mut xs),
-        note: format!("{} runs, {lo:.1}–{hi:.1}", xs.len()),
-    }
+    Outcome::Measured { value: median(&mut xs), note: format!("{} runs, {lo:.1}–{hi:.1}", xs.len()) }
 }
 
 fn spread(xs: &mut [f64]) -> (f64, f64) {
@@ -164,11 +136,7 @@ pub fn log_append(work: &Path, runs: usize) -> Outcome {
     let text = "The quick brown fox jumps over the lazy dog. ".repeat(23);
     let mut xs = Vec::with_capacity(runs);
     for i in 0..runs.max(1) {
-        let body = LogBody::ItemCompleted {
-            turn_id: "turn-bench".into(),
-            item_id: format!("item-{i}"),
-            item: Item::AssistantText { text: text.clone() },
-        };
+        let body = LogBody::ItemCompleted { turn_id: "turn-bench".into(), item_id: format!("item-{i}"), item: Item::AssistantText { text: text.clone() } };
         let t = Instant::now();
         if let Err(e) = log.append(body) {
             return Outcome::Error(e.message().to_string());
@@ -177,10 +145,7 @@ pub fn log_append(work: &Path, runs: usize) -> Outcome {
     }
     xs.sort_by(f64::total_cmp);
     let p99 = xs[(xs.len() * 99 / 100).min(xs.len() - 1)];
-    Outcome::Measured {
-        value: median(&mut xs),
-        note: format!("{} events, p99 {p99:.1} µs", xs.len()),
-    }
+    Outcome::Measured { value: median(&mut xs), note: format!("{} events, p99 {p99:.1} µs", xs.len()) }
 }
 
 /// What a process did while it sat idle for the window.
@@ -217,51 +182,24 @@ pub fn remote_attach(runs: usize, resume: bool) -> Outcome {
     use gruntas_client::device_chain::{Chain, Kind, Subject};
     use gruntas_client::e2e::{self, DeviceKey, SessionKey, SessionKeys};
     use gruntas_harness::sync::store;
-    let reg = match gruntas_devregistry::start(
-        std::net::TcpListener::bind("127.0.0.1:0").expect("loopback"),
-        Default::default(),
-    ) {
+    let reg = match gruntas_devregistry::start(std::net::TcpListener::bind("127.0.0.1:0").expect("loopback"), Default::default()) {
         Ok(r) => r,
         Err(e) => return Outcome::Error(e.to_string()),
     };
     let device = DeviceKey::generate();
     let signing = e2e::SigningKey::generate();
-    let signer = e2e::DeviceSigner::new(
-        device.id(),
-        e2e::SigningKey::from_secret(&*signing.secret_bytes()).expect("a key"),
-    )
-    .shared();
-    let api = std::sync::Arc::new(
-        gruntas_api::Client::new(
-            &format!("{}/v1", reg.url()),
-            "krowk_sk_bench_remote_attach_000000000",
-        )
-        .signed_by(signer),
-    );
+    let signer = e2e::DeviceSigner::new(device.id(), e2e::SigningKey::from_secret(&*signing.secret_bytes()).expect("a key")).shared();
+    let api = std::sync::Arc::new(gruntas_api::Client::new(&format!("{}/v1", reg.url()), "krowk_sk_bench_remote_attach_000000000").signed_by(signer));
     let setup = || -> Result<(String, SessionKeys, Option<store::ReadPlace>), String> {
         // The device alone on a device list, as `gruntas sync init` posts it,
         // which binds the key to it.
-        let subject = Subject {
-            kind: Kind::Device,
-            name: "bench".into(),
-            os: "linux".into(),
-            device: device.public(),
-            signing: signing.public(),
-        };
+        let subject = Subject { kind: Kind::Device, name: "bench".into(), os: "linux".into(), device: device.public(), signing: signing.public() };
         let (_, start) = Chain::start(subject, &signing, None, 1_790_000_000).map_err(|e| e.0)?;
         let user = start.newest;
         let post = gruntas_api::sync::ListPost {
-            entries: start
-                .entries
-                .iter()
-                .map(|e| (e2e::hex(&e.bytes), e2e::hex(&e.signatures_bytes())))
-                .collect(),
+            entries: start.entries.iter().map(|e| (e2e::hex(&e.bytes), e2e::hex(&e.signatures_bytes()))).collect(),
             links: Vec::new(),
-            wraps: start
-                .wraps
-                .iter()
-                .map(|(d, w)| (d.to_string(), e2e::hex(w)))
-                .collect(),
+            wraps: start.wraps.iter().map(|(d, w)| (d.to_string(), e2e::hex(w))).collect(),
             start_over: false,
         };
         api.init_device_list(&post).map_err(|e| e.to_string())?;
@@ -269,33 +207,16 @@ pub fn remote_attach(runs: usize, resume: bool) -> Outcome {
         let raw = gruntas_harness::daemon::ws::uuid(&id);
         let key = SessionKeys::from(SessionKey::generate());
         let wrapped = e2e::hex(&e2e::wrap_session_keys(&key, &raw, &user));
-        let index = store::Index {
-            title: "bench".into(),
-            ..Default::default()
-        };
-        let sealed = e2e::hex(&e2e::seal_session_index(
-            key.current(),
-            &raw,
-            &serde_json::to_vec(&index).map_err(|e| e.to_string())?,
-        ));
-        api.put_sync_session(&id, &wrapped, None, Some(&sealed), None)
-            .map_err(|e| e.to_string())?;
-        let lease = api
-            .acquire_lease(&id, &device.id().to_string(), 60, "development")
-            .map_err(|e| e.to_string())?;
-        let mut w =
-            store::Writer::take_up(api.clone(), key.clone(), &id, wrapped, index, lease.fence)?;
+        let index = store::Index { title: "bench".into(), ..Default::default() };
+        let sealed = e2e::hex(&e2e::seal_session_index(key.current(), &raw, &serde_json::to_vec(&index).map_err(|e| e.to_string())?));
+        api.put_sync_session(&id, &wrapped, None, Some(&sealed), None).map_err(|e| e.to_string())?;
+        let lease = api.acquire_lease(&id, &device.id().to_string(), 60, "development").map_err(|e| e.to_string())?;
+        let mut w = store::Writer::take_up(api.clone(), key.clone(), &id, wrapped, index, lease.fence)?;
         let text = "The quick brown fox jumps over the lazy dog. ".repeat(40);
         let mut place = None;
         for turn in 0..40 {
             if turn == 35 {
-                let index = store::open_index(
-                    &key,
-                    &id,
-                    &api.show_sync_session(&id)
-                        .map_err(|e| e.to_string())?
-                        .sealed_index,
-                )?;
+                let index = store::open_index(&key, &id, &api.show_sync_session(&id).map_err(|e| e.to_string())?.sealed_index)?;
                 place = store::attach(&api, &key, &id, index, None)?.place();
             }
             for i in 0..6 {
@@ -316,32 +237,19 @@ pub fn remote_attach(runs: usize, resume: bool) -> Outcome {
     let mut events = 0;
     for _ in 0..runs.max(1) {
         let t = Instant::now();
-        let got = api
-            .show_sync_session(&id)
-            .map_err(|e| e.to_string())
-            .and_then(|s| store::open_index(&key, &id, &s.sealed_index))
-            .and_then(|index| match (resume, place) {
-                (true, Some(p)) => {
-                    store::resume(&api, &key, &id, index, p, None).map_err(String::from)
-                }
-                (true, None) => Err("the reading after turn 35 kept no place".into()),
-                (false, _) => store::attach(&api, &key, &id, index, None).map_err(String::from),
-            });
+        let got = api.show_sync_session(&id).map_err(|e| e.to_string()).and_then(|s| store::open_index(&key, &id, &s.sealed_index)).and_then(|index| match (resume, place) {
+            (true, Some(p)) => store::resume(&api, &key, &id, index, p, None).map_err(String::from),
+            (true, None) => Err("the reading after turn 35 kept no place".into()),
+            (false, _) => store::attach(&api, &key, &id, index, None).map_err(String::from),
+        });
         match got {
             Ok(a) => events = a.events.len(),
             Err(e) => return Outcome::Error(e),
         }
         xs.push(t.elapsed().as_secs_f64() * 1e3);
     }
-    let from = if resume {
-        "from a kept place, 5 chunks"
-    } else {
-        "from a checkpoint and 10 chunks of tail"
-    };
-    Outcome::Measured {
-        value: median(&mut xs),
-        note: format!("{} runs, {events} events {from}", xs.len()),
-    }
+    let from = if resume { "from a kept place, 5 chunks" } else { "from a checkpoint and 10 chunks of tail" };
+    Outcome::Measured { value: median(&mut xs), note: format!("{} runs, {events} events {from}", xs.len()) }
 }
 
 #[cfg(test)]
@@ -353,24 +261,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("gruntas-bench-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let Outcome::Measured { value, note } = log_append(&dir, 50) else {
-            panic!("the log append was not measured")
-        };
-        assert!(
-            value > 0.0 && note.starts_with("50 events"),
-            "{value} {note}"
-        );
+        let Outcome::Measured { value, note } = log_append(&dir, 50) else { panic!("the log append was not measured") };
+        assert!(value > 0.0 && note.starts_with("50 events"), "{value} {note}");
         let sessions = dir.join("log-append");
-        let session = std::fs::read_dir(&sessions)
-            .unwrap()
-            .next()
-            .unwrap()
-            .unwrap()
-            .path();
-        let lines = std::fs::read_to_string(session.join("events.jsonl"))
-            .unwrap()
-            .lines()
-            .count();
+        let session = std::fs::read_dir(&sessions).unwrap().next().unwrap().unwrap().path();
+        let lines = std::fs::read_to_string(session.join("events.jsonl")).unwrap().lines().count();
         assert_eq!(lines, 51, "the root and fifty appends");
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -50,10 +50,7 @@ impl Default for Caps {
     /// typing flat out: a client that is that far behind is caught up from
     /// its cursor faster than it would read the backlog.
     fn default() -> Caps {
-        Caps {
-            session_bytes: 4 << 20,
-            control_bytes: 1 << 20,
-        }
+        Caps { session_bytes: 4 << 20, control_bytes: 1 << 20 }
     }
 }
 
@@ -85,23 +82,11 @@ pub struct Slot(&'static str, String);
 /// The slot `line` overwrites, when it is a progress frame.
 pub fn slot_of(line: &StreamLine) -> Option<Slot> {
     match line {
-        StreamLine::Live(LiveEvent::Cost { session_id, .. }) => {
-            Some(Slot("cost", session_id.clone()))
-        }
-        StreamLine::Live(LiveEvent::Limits {
-            session_id,
-            instance,
-            ..
-        }) => Some(Slot("limits", format!("{session_id}\u{0}{instance}"))),
-        StreamLine::Live(LiveEvent::BackendAgents { session_id, .. }) => {
-            Some(Slot("agents", session_id.clone()))
-        }
-        StreamLine::Live(LiveEvent::Background { session_id, .. }) => {
-            Some(Slot("background", session_id.clone()))
-        }
-        StreamLine::Live(LiveEvent::SubagentStatus { session_id, .. }) => {
-            Some(Slot("subagent.status", session_id.clone()))
-        }
+        StreamLine::Live(LiveEvent::Cost { session_id, .. }) => Some(Slot("cost", session_id.clone())),
+        StreamLine::Live(LiveEvent::Limits { session_id, instance, .. }) => Some(Slot("limits", format!("{session_id}\u{0}{instance}"))),
+        StreamLine::Live(LiveEvent::BackendAgents { session_id, .. }) => Some(Slot("agents", session_id.clone())),
+        StreamLine::Live(LiveEvent::Background { session_id, .. }) => Some(Slot("background", session_id.clone())),
+        StreamLine::Live(LiveEvent::SubagentStatus { session_id, .. }) => Some(Slot("subagent.status", session_id.clone())),
         _ => None,
     }
 }
@@ -165,11 +150,7 @@ impl Queue {
 
     /// The next frame by place, from the fifo or a slot.
     fn pop(&mut self) -> Option<Out> {
-        let slot = self
-            .slots
-            .iter()
-            .min_by_key(|(_, (ord, _))| *ord)
-            .map(|(k, (ord, _))| (k.clone(), *ord));
+        let slot = self.slots.iter().min_by_key(|(_, (ord, _))| *ord).map(|(k, (ord, _))| (k.clone(), *ord));
         let out = match (self.fifo.front().map(|(o, _)| *o), slot) {
             (Some(f), Some((_, s))) if f < s => self.fifo.pop_front().map(|(_, o)| o),
             (_, Some((k, _))) => self.slots.remove(&k).map(|(_, o)| o),
@@ -209,11 +190,7 @@ pub struct Outbox {
 
 impl Outbox {
     pub fn new(caps: Caps) -> Outbox {
-        Outbox {
-            inner: RefCell::default(),
-            ready: Notify::new(),
-            caps,
-        }
+        Outbox { inner: RefCell::default(), ready: Notify::new(), caps }
     }
 
     /// Queues `out` for `session` (`""`: none).
@@ -240,25 +217,11 @@ impl Outbox {
         } else {
             q.push(out);
         }
-        let control = |q: &Queue| {
-            q.fifo
-                .iter()
-                .filter(|(_, o)| !o.line)
-                .chain(q.slots.values())
-                .filter(|(_, o)| !o.line)
-                .map(|(_, o)| o.bytes.len())
-                .sum::<usize>()
-                + q.held.iter().map(|o| o.bytes.len()).sum::<usize>()
-        };
+        let control = |q: &Queue| q.fifo.iter().filter(|(_, o)| !o.line).chain(q.slots.values()).filter(|(_, o)| !o.line).map(|(_, o)| o.bytes.len()).sum::<usize>() + q.held.iter().map(|o| o.bytes.len()).sum::<usize>();
         let pushed = if line && !q.behind && q.bytes > self.caps.session_bytes {
             // The lines go; the control frames are held, to go back in at
             // their places among the catching up.
-            let mut held: Vec<Out> = q
-                .fifo
-                .drain(..)
-                .map(|(_, o)| o)
-                .filter(|o| !o.line)
-                .collect();
+            let mut held: Vec<Out> = q.fifo.drain(..).map(|(_, o)| o).filter(|o| !o.line).collect();
             held.append(&mut q.held);
             q.held = held;
             q.slots.clear();
@@ -294,12 +257,7 @@ impl Outbox {
             q.attach = Some(old.max(attach));
         }
         if !q.behind {
-            let mut held: Vec<Out> = q
-                .fifo
-                .drain(..)
-                .map(|(_, o)| o)
-                .filter(|o| !o.line)
-                .collect();
+            let mut held: Vec<Out> = q.fifo.drain(..).map(|(_, o)| o).filter(|o| !o.line).collect();
             held.append(&mut q.held);
             q.held = held;
             q.slots.clear();
@@ -315,20 +273,14 @@ impl Outbox {
     /// Whether `session` is being caught up and waits for its next page:
     /// a client that left it (`forget`) is not given one.
     pub fn expects(&self, session: &str) -> bool {
-        self.inner
-            .borrow()
-            .queues
-            .iter()
-            .any(|(s, q)| s == session && q.behind && q.resyncing)
+        self.inner.borrow().queues.iter().any(|(s, q)| s == session && q.behind && q.resyncing)
     }
 
     /// The control frames `session` holds while behind, taken to be placed
     /// among a page (`resynced` gives back those that belong after it).
     pub fn held(&self, session: &str) -> Vec<Out> {
         let mut inner = self.inner.borrow_mut();
-        let Some((_, q)) = inner.queues.iter_mut().find(|(s, _)| s == session) else {
-            return Vec::new();
-        };
+        let Some((_, q)) = inner.queues.iter_mut().find(|(s, _)| s == session) else { return Vec::new() };
         let held = std::mem::take(&mut q.held);
         q.bytes -= held.iter().map(|o| o.bytes.len()).sum::<usize>();
         held
@@ -338,13 +290,7 @@ impl Outbox {
     /// it; `rest` are those that belong after it. The last page (`last`)
     /// ends the catching up: live lines are queued again from here, and the
     /// `attach` it answered, if any, is handed back to be answered after it.
-    pub fn resynced(
-        &self,
-        session: &str,
-        page: Vec<Out>,
-        rest: Vec<Out>,
-        last: bool,
-    ) -> Option<u64> {
+    pub fn resynced(&self, session: &str, page: Vec<Out>, rest: Vec<Out>, last: bool) -> Option<u64> {
         let mut inner = self.inner.borrow_mut();
         let (_, q) = inner.queues.iter_mut().find(|(s, _)| s == session)?;
         for o in page {
@@ -369,11 +315,7 @@ impl Outbox {
 
     /// Whether `session` waits to be caught up.
     pub fn behind(&self, session: &str) -> bool {
-        self.inner
-            .borrow()
-            .queues
-            .iter()
-            .any(|(s, q)| s == session && q.behind)
+        self.inner.borrow().queues.iter().any(|(s, q)| s == session && q.behind)
     }
 
     /// The sessions behind whose catching up is due, each with its cursor:
@@ -400,11 +342,7 @@ impl Outbox {
         loop {
             {
                 let inner = self.inner.borrow();
-                if inner
-                    .queues
-                    .iter()
-                    .any(|(_, q)| !q.is_empty() || (q.behind && !q.resyncing))
-                {
+                if inner.queues.iter().any(|(_, q)| !q.is_empty() || (q.behind && !q.resyncing)) {
                     return true;
                 }
                 if inner.closed {
@@ -417,12 +355,7 @@ impl Outbox {
 
     /// Bytes waiting, over every session.
     pub fn bytes(&self) -> usize {
-        self.inner
-            .borrow()
-            .queues
-            .iter()
-            .map(|(_, q)| q.bytes)
-            .sum()
+        self.inner.borrow().queues.iter().map(|(_, q)| q.bytes).sum()
     }
 
     /// Up to about `max` bytes of what waits, per session, taken round
@@ -488,57 +421,21 @@ mod tests {
     use crate::protocol::{Delta, LiveEvent};
 
     fn delta(session: &str, seq: u64, text: &str) -> Out {
-        let line = StreamLine::Live(LiveEvent::ItemDelta {
-            session_id: session.into(),
-            turn_id: "t".into(),
-            item_id: "i".into(),
-            delta: Delta::Text { text: text.into() },
-        });
-        Out {
-            bytes: Rc::from(serde_json::to_vec(&line).unwrap()),
-            seq,
-            log: None,
-            line: true,
-            slot: None,
-            mark: Cursor::default(),
-        }
+        let line = StreamLine::Live(LiveEvent::ItemDelta { session_id: session.into(), turn_id: "t".into(), item_id: "i".into(), delta: Delta::Text { text: text.into() } });
+        Out { bytes: Rc::from(serde_json::to_vec(&line).unwrap()), seq, log: None, line: true, slot: None, mark: Cursor::default() }
     }
 
     fn cost(session: &str, seq: u64, usd: f64) -> Out {
-        let line = StreamLine::Live(LiveEvent::Cost {
-            session_id: session.into(),
-            turn_id: "t".into(),
-            cost_usd: Some(usd),
-            turn_cost_usd: None,
-            generated_tokens: 0,
-        });
-        Out {
-            bytes: Rc::from(serde_json::to_vec(&line).unwrap()),
-            seq,
-            log: None,
-            line: true,
-            slot: slot_of(&line),
-            mark: Cursor::default(),
-        }
+        let line = StreamLine::Live(LiveEvent::Cost { session_id: session.into(), turn_id: "t".into(), cost_usd: Some(usd), turn_cost_usd: None, generated_tokens: 0 });
+        Out { bytes: Rc::from(serde_json::to_vec(&line).unwrap()), seq, log: None, line: true, slot: slot_of(&line), mark: Cursor::default() }
     }
 
     fn control(text: &str) -> Out {
-        Out {
-            bytes: Rc::from(text.as_bytes()),
-            seq: 0,
-            log: None,
-            line: false,
-            slot: None,
-            mark: Cursor::default(),
-        }
+        Out { bytes: Rc::from(text.as_bytes()), seq: 0, log: None, line: false, slot: None, mark: Cursor::default() }
     }
 
     fn seqs(batch: &[(String, Vec<Out>)], session: &str) -> Vec<u64> {
-        batch
-            .iter()
-            .filter(|(s, _)| s == session)
-            .flat_map(|(_, v)| v.iter().map(|o| o.seq))
-            .collect()
+        batch.iter().filter(|(s, _)| s == session).flat_map(|(_, v)| v.iter().map(|o| o.seq)).collect()
     }
 
     /// R-LAG-2: a subagent flooding its spend costs one queued frame, which
@@ -564,11 +461,7 @@ mod tests {
         }
         o.push("quiet", delta("quiet", 1, "hi"));
         let batch = o.take(20 * 1024);
-        assert_eq!(
-            seqs(&batch, "quiet"),
-            vec![1],
-            "the quiet session is in the first batch"
-        );
+        assert_eq!(seqs(&batch, "quiet"), vec![1], "the quiet session is in the first batch");
     }
 
     /// R-SUB-9: a child's `subagent.status` is progress — a newer one for
@@ -577,22 +470,8 @@ mod tests {
     #[test]
     fn r_sub_9_a_newer_status_replaces_the_one_queued_for_its_child_alone() {
         let status = |child: &str, seq: u64, tokens: i64| {
-            let line = StreamLine::Live(LiveEvent::SubagentStatus {
-                session_id: child.into(),
-                status: crate::protocol::ChildState::Running,
-                tool: None,
-                last_event_ms: 1,
-                waiting: None,
-                tokens,
-            });
-            Out {
-                bytes: Rc::from(serde_json::to_vec(&line).unwrap()),
-                seq,
-                log: None,
-                line: true,
-                slot: slot_of(&line),
-                mark: Cursor::default(),
-            }
+            let line = StreamLine::Live(LiveEvent::SubagentStatus { session_id: child.into(), status: crate::protocol::ChildState::Running, tool: None, last_event_ms: 1, waiting: None, tokens });
+            Out { bytes: Rc::from(serde_json::to_vec(&line).unwrap()), seq, log: None, line: true, slot: slot_of(&line), mark: Cursor::default() }
         };
         let o = Outbox::new(Caps::default());
         o.push("p", status("k1", 1, 10));
@@ -600,18 +479,8 @@ mod tests {
         o.push("p", delta("p", 3, "x"));
         o.push("p", status("k1", 4, 30));
         let batch = o.take(1 << 20);
-        let sent: Vec<(u64, String)> = batch
-            .iter()
-            .flat_map(|(_, v)| {
-                v.iter()
-                    .map(|o| (o.seq, String::from_utf8_lossy(&o.bytes).into_owned()))
-            })
-            .collect();
-        assert_eq!(
-            sent.iter().map(|(s, _)| *s).collect::<Vec<_>>(),
-            vec![2, 3, 4],
-            "k1's first frame gave way to its newer one"
-        );
+        let sent: Vec<(u64, String)> = batch.iter().flat_map(|(_, v)| v.iter().map(|o| (o.seq, String::from_utf8_lossy(&o.bytes).into_owned()))).collect();
+        assert_eq!(sent.iter().map(|(s, _)| *s).collect::<Vec<_>>(), vec![2, 3, 4], "k1's first frame gave way to its newer one");
         assert!(sent[2].1.contains("\"tokens\":30"), "{}", sent[2].1);
     }
 
@@ -620,10 +489,7 @@ mod tests {
     /// held, and catching up puts the backlog back ahead of them.
     #[test]
     fn r_lag_4_a_client_past_its_cap_falls_behind_to_its_cursor() {
-        let o = Outbox::new(Caps {
-            session_bytes: 4096,
-            control_bytes: 4096,
-        });
+        let o = Outbox::new(Caps { session_bytes: 4096, control_bytes: 4096 });
         o.push("a", delta("a", 1, "first"));
         assert_eq!(seqs(&o.take(1 << 20), "a"), vec![1]);
         let mut fell = None;
@@ -645,10 +511,7 @@ mod tests {
         // Held while behind; the catching up is asked for once, and again
         // only once its page has been read.
         o.push("a", control("{\"type\":\"done\"}\n"));
-        assert!(
-            o.take(1 << 20).is_empty(),
-            "nothing of a session behind goes out"
-        );
+        assert!(o.take(1 << 20).is_empty(), "nothing of a session behind goes out");
         assert_eq!(o.due(), vec![("a".to_string(), cursor.clone())]);
         assert!(o.due().is_empty());
         let held = o.held("a");
@@ -660,29 +523,13 @@ mod tests {
         let (_, next) = o.due().pop().expect("the next page is due once it is read");
         assert_eq!(next.seq, 9_990, "from where the page left the cursor");
         let held = o.held("a");
-        o.resynced(
-            "a",
-            vec![delta("a", 9_998, "caught"), delta("a", 9_999, "up")],
-            held,
-            true,
-        );
-        let expected: usize = [delta("a", 9_998, "caught"), delta("a", 9_999, "up")]
-            .iter()
-            .map(|o| o.bytes.len())
-            .sum::<usize>()
-            + "{\"type\":\"done\"}\n".len();
+        o.resynced("a", vec![delta("a", 9_998, "caught"), delta("a", 9_999, "up")], held, true);
+        let expected: usize = [delta("a", 9_998, "caught"), delta("a", 9_999, "up")].iter().map(|o| o.bytes.len()).sum::<usize>() + "{\"type\":\"done\"}\n".len();
         assert_eq!(o.bytes(), expected, "every frame counted once");
         o.push("a", delta("a", 10_000, "live"));
         let batch = o.take(1 << 20);
-        let a: Vec<&Out> = batch
-            .iter()
-            .filter(|(s, _)| s == "a")
-            .flat_map(|(_, v)| v)
-            .collect();
-        assert_eq!(
-            a.iter().map(|o| o.seq).collect::<Vec<_>>(),
-            vec![9_998, 9_999, 0, 10_000]
-        );
+        let a: Vec<&Out> = batch.iter().filter(|(s, _)| s == "a").flat_map(|(_, v)| v).collect();
+        assert_eq!(a.iter().map(|o| o.seq).collect::<Vec<_>>(), vec![9_998, 9_999, 0, 10_000]);
         assert!(!a[2].line);
         // A session the client left is not caught up.
         for i in 0..1000 {
@@ -696,10 +543,7 @@ mod tests {
 
     #[test]
     fn r_lag_10_control_frames_nobody_reads_let_the_client_go() {
-        let o = Outbox::new(Caps {
-            session_bytes: 4096,
-            control_bytes: 1024,
-        });
+        let o = Outbox::new(Caps { session_bytes: 4096, control_bytes: 1024 });
         let mut over = false;
         for _ in 0..100 {
             over |= o.push("", control(&"x".repeat(100))) == Pushed::Overflow;

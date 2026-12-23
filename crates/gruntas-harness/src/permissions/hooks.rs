@@ -84,66 +84,36 @@ impl Hooks {
 /// than `command` are skipped: a file written for a newer Claude Code still
 /// loads.
 pub fn parse(v: &Value, source: &str) -> Result<Hooks, String> {
-    let map = v
-        .as_object()
-        .ok_or_else(|| format!("{source}: \"hooks\" must be an object of events"))?;
+    let map = v.as_object().ok_or_else(|| format!("{source}: \"hooks\" must be an object of events"))?;
     let mut out = Hooks::default();
     for (name, groups) in map {
-        let Some(event) = Event::parse(name) else {
-            continue;
-        };
-        let groups = groups
-            .as_array()
-            .ok_or_else(|| format!("{source}: hooks.{name} must be a list"))?;
+        let Some(event) = Event::parse(name) else { continue };
+        let groups = groups.as_array().ok_or_else(|| format!("{source}: hooks.{name} must be a list"))?;
         for g in groups {
-            let matcher = g
-                .get("matcher")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|m| !m.is_empty() && *m != "*")
-                .map(String::from);
-            let list = g.get("hooks").and_then(Value::as_array).ok_or_else(|| {
-                format!("{source}: every hooks.{name} entry needs a \"hooks\" list")
-            })?;
+            let matcher = g.get("matcher").and_then(Value::as_str).map(str::trim).filter(|m| !m.is_empty() && *m != "*").map(String::from);
+            let list = g.get("hooks").and_then(Value::as_array).ok_or_else(|| format!("{source}: every hooks.{name} entry needs a \"hooks\" list"))?;
             let mut commands = Vec::new();
             for h in list {
                 if h.get("type").and_then(Value::as_str).unwrap_or("command") != "command" {
                     continue;
                 }
-                let command = h
-                    .get("command")
-                    .and_then(Value::as_str)
-                    .filter(|c| !c.trim().is_empty())
-                    .ok_or_else(|| {
-                        format!("{source}: a hooks.{name} command hook needs a \"command\"")
-                    })?;
+                let command = h.get("command").and_then(Value::as_str).filter(|c| !c.trim().is_empty()).ok_or_else(|| format!("{source}: a hooks.{name} command hook needs a \"command\""))?;
                 let timeout = match h.get("timeout") {
                     None | Some(Value::Null) => DEFAULT_TIMEOUT,
                     Some(t) => match t.as_f64().filter(|t| t.is_finite() && *t > 0.0) {
                         // A day is more than any hook needs; what is longer
                         // is held to it rather than overflowing a clock.
                         Some(t) => Duration::from_secs_f64(t.min(MAX_TIMEOUT.as_secs_f64())),
-                        None => {
-                            return Err(format!(
-                                "{source}: a hooks.{name} hook's \"timeout\" must be a positive number of seconds, not {t}"
-                            ));
-                        }
+                        None => return Err(format!("{source}: a hooks.{name} hook's \"timeout\" must be a positive number of seconds, not {t}")),
                     },
                 };
-                commands.push(Command {
-                    command: command.to_string(),
-                    timeout,
-                });
+                commands.push(Command { command: command.to_string(), timeout });
             }
             if !commands.is_empty() {
-                out.groups.push(Group {
-                    event,
-                    matcher,
-                    commands,
-                    source: source.to_string(),
-                });
+                out.groups.push(Group { event, matcher, commands, source: source.to_string() });
             }
         }
     }
     Ok(out)
 }
+

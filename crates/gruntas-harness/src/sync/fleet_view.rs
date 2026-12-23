@@ -19,8 +19,7 @@ use std::path::Path;
 pub const FILE: &str = "fleet.json";
 
 /// A view older than this is not told: three of the thread's reads.
-pub const STALE: std::time::Duration =
-    std::time::Duration::from_secs(3 * super::announce::FRESH_EVERY.as_secs());
+pub const STALE: std::time::Duration = std::time::Duration::from_secs(3 * super::announce::FRESH_EVERY.as_secs());
 
 /// The most machines named on the line; more are counted, not named.
 const NAMED_MOST: usize = 6;
@@ -52,11 +51,7 @@ pub struct Machine {
 /// a repository.
 pub fn ready(a: &Announcement, online: bool) -> bool {
     let Some(cap) = &a.capacity else { return false };
-    online
-        && a.not_accepting().is_none()
-        && cap.agent_slots.total > 0
-        && super::placement::busy(cap).is_none()
-        && a.instances.iter().any(|i| i.ready)
+    online && a.not_accepting().is_none() && cap.agent_slots.total > 0 && super::placement::busy(cap).is_none() && a.instances.iter().any(|i| i.ready)
 }
 
 /// The view of `announced` (each announcement and whether it is online),
@@ -65,11 +60,7 @@ pub fn of(me: &str, announced: &[(Announcement, bool)], at_ms: i64) -> View {
     let machines = announced
         .iter()
         .filter(|(a, _)| !a.device.eq_ignore_ascii_case(me))
-        .map(|(a, online)| Machine {
-            name: a.name.clone(),
-            ready: ready(a, *online),
-            origins: a.repositories.iter().map(|r| r.origin.clone()).collect(),
-        })
+        .map(|(a, online)| Machine { name: a.name.clone(), ready: ready(a, *online), origins: a.repositories.iter().map(|r| r.origin.clone()).collect() })
         .collect();
     View { at_ms, machines }
 }
@@ -87,19 +78,10 @@ pub fn refresh(dir: &Path, a: &super::announce::Announcer) {
         .into_iter()
         .filter_map(|p| {
             let from = gruntas_client::e2e::DeviceId::parse(&p.device)?;
-            presence::open(&p.sealed, &from, &a.keys, &a.chain)
-                .ok()
-                .map(|an| (an, p.online))
+            presence::open(&p.sealed, &from, &a.keys, &a.chain).ok().map(|an| (an, p.online))
         })
         .collect();
-    let _ = write(
-        dir,
-        &of(
-            &a.device.to_string(),
-            &announced,
-            jiff::Timestamp::now().as_millisecond(),
-        ),
-    );
+    let _ = write(dir, &of(&a.device.to_string(), &announced, jiff::Timestamp::now().as_millisecond()));
 }
 
 /// `view` in `dir`, whole or not at all: written beside, then renamed.
@@ -107,12 +89,7 @@ pub fn write(dir: &Path, view: &View) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     let tmp = dir.join(format!(".{FILE}.{}", std::process::id()));
-    let mut f = std::fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&tmp)?;
+    let mut f = std::fs::OpenOptions::new().create(true).write(true).truncate(true).mode(0o600).open(&tmp)?;
     f.write_all(&serde_json::to_vec(view).map_err(std::io::Error::other)?)?;
     drop(f);
     std::fs::rename(&tmp, dir.join(FILE))
@@ -127,16 +104,9 @@ pub fn read(dir: &Path, now_ms: i64) -> Option<View> {
 /// A machine's name as told to an agent: one line, no control characters,
 /// at most `NAME_MOST` characters.
 fn told(name: &str) -> String {
-    let clean: String = name
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
+    let clean: String = name.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
     let clean = clean.trim();
-    if clean.chars().count() > NAME_MOST {
-        format!("{}…", clean.chars().take(NAME_MOST).collect::<String>())
-    } else {
-        clean.to_string()
-    }
+    if clean.chars().count() > NAME_MOST { format!("{}…", clean.chars().take(NAME_MOST).collect::<String>()) } else { clean.to_string() }
 }
 
 /// The lines for a session in the repository of canonical `origin` (none
@@ -149,19 +119,9 @@ pub fn lines(view: &View, origin: Option<&str>) -> Option<String> {
         return None;
     }
     let mut out = Vec::new();
-    let ready: Vec<String> = view
-        .machines
-        .iter()
-        .filter(|m| m.ready)
-        .map(|m| told(&m.name))
-        .collect();
+    let ready: Vec<String> = view.machines.iter().filter(|m| m.ready).map(|m| told(&m.name)).collect();
     if !ready.is_empty() {
-        let mut names = ready
-            .iter()
-            .take(NAMED_MOST)
-            .cloned()
-            .collect::<Vec<_>>()
-            .join(", ");
+        let mut names = ready.iter().take(NAMED_MOST).cloned().collect::<Vec<_>>().join(", ");
         if ready.len() > NAMED_MOST {
             names.push_str(&format!(" and {} more", ready.len() - NAMED_MOST));
         }
@@ -169,10 +129,7 @@ pub fn lines(view: &View, origin: Option<&str>) -> Option<String> {
         out.push(format!("gruntas: {} of your {all} other {machines} can take work now ({names}); delegate long builds, tests or side tasks with gruntas_delegate.", ready.len()));
     }
     if let Some(origin) = origin
-        && !view
-            .machines
-            .iter()
-            .any(|m| m.origins.iter().any(|o| o == origin))
+        && !view.machines.iter().any(|m| m.origins.iter().any(|o| o == origin))
     {
         out.push("gruntas: no other machine has a clone of this repository, so delegated tasks run here.".to_string());
     }
@@ -184,13 +141,10 @@ pub fn lines(view: &View, origin: Option<&str>) -> Option<String> {
 /// hook reads everything (the projects spec's D13).
 pub fn context(dir: &Path, cwd: Option<&str>, now_ms: i64) -> Option<String> {
     let view = read(dir, now_ms)?;
-    let origin =
-        cwd.and_then(
-            |cwd| match gruntas_client::project::resolve_files_only(Path::new(cwd)) {
-                gruntas_client::project::Resolution::Project(p) => Some(p.origin),
-                _ => None,
-            },
-        );
+    let origin = cwd.and_then(|cwd| match gruntas_client::project::resolve_files_only(Path::new(cwd)) {
+        gruntas_client::project::Resolution::Project(p) => Some(p.origin),
+        _ => None,
+    });
     lines(&view, origin.as_deref())
 }
 
@@ -206,37 +160,11 @@ mod tests {
             os: "linux".into(),
             version: "dev".into(),
             online_since_ms: 0,
-            instances: vec![AnnouncedInstance {
-                name: "claude".into(),
-                kind: "claude".into(),
-                ready: true,
-                state: "ready".into(),
-                fix: None,
-                models: Vec::new(),
-                limit: None,
-                login: None,
-                windows: Vec::new(),
-            }],
+            instances: vec![AnnouncedInstance { name: "claude".into(), kind: "claude".into(), ready: true, state: "ready".into(), fix: None, models: Vec::new(), limit: None, login: None, windows: Vec::new() }],
             directories: Vec::new(),
             sessions: Vec::new(),
-            capacity: Some(Capacity {
-                cores: 8,
-                load_1m: 1.0,
-                free_memory: 8 << 30,
-                memory_pressure: None,
-                build_slots: Slots {
-                    in_use: 0,
-                    total: 2,
-                },
-                agent_slots: Slots {
-                    in_use: 0,
-                    total: 4,
-                },
-            }),
-            repositories: vec![AnnouncedRepository {
-                directory: "/src/app".into(),
-                origin: "github.com/acme/app".into(),
-            }],
+            capacity: Some(Capacity { cores: 8, load_1m: 1.0, free_memory: 8 << 30, memory_pressure: None, build_slots: Slots { in_use: 0, total: 2 }, agent_slots: Slots { in_use: 0, total: 4 } }),
+            repositories: vec![AnnouncedRepository { directory: "/src/app".into(), origin: "github.com/acme/app".into() }],
             accepting: true,
             not_accepting_reason: None,
             steer: None,
@@ -256,20 +184,8 @@ mod tests {
         let m = machine("d1", "mac-mini");
         assert!(ready(&m, true));
         assert!(!ready(&m, false));
-        assert!(!ready(
-            &Announcement {
-                accepting: false,
-                ..m.clone()
-            },
-            true
-        ));
-        assert!(!ready(
-            &Announcement {
-                capacity: None,
-                ..m.clone()
-            },
-            true
-        ));
+        assert!(!ready(&Announcement { accepting: false, ..m.clone() }, true));
+        assert!(!ready(&Announcement { capacity: None, ..m.clone() }, true));
         let mut busy = m.clone();
         busy.capacity.as_mut().unwrap().load_1m = 9.0;
         assert!(!ready(&busy, true));
@@ -285,26 +201,12 @@ mod tests {
     /// machine is never among them.
     #[test]
     fn fl07_the_line_names_how_many_can_take_work() {
-        let busy = Announcement {
-            accepting: false,
-            ..machine("d3", "vps-1")
-        };
-        let view = of(
-            "d0",
-            &[
-                (machine("d0", "this"), true),
-                (machine("d1", "mac-mini"), true),
-                (machine("d2", "build-box"), true),
-                (busy, true),
-            ],
-            1,
-        );
+        let busy = Announcement { accepting: false, ..machine("d3", "vps-1") };
+        let view = of("d0", &[(machine("d0", "this"), true), (machine("d1", "mac-mini"), true), (machine("d2", "build-box"), true), (busy, true)], 1);
         assert_eq!(view.machines.len(), 3);
         assert_eq!(
             lines(&view, Some("github.com/acme/app")).as_deref(),
-            Some(
-                "gruntas: 2 of your 3 other machines can take work now (mac-mini, build-box); delegate long builds, tests or side tasks with gruntas_delegate."
-            )
+            Some("gruntas: 2 of your 3 other machines can take work now (mac-mini, build-box); delegate long builds, tests or side tasks with gruntas_delegate.")
         );
     }
 
@@ -315,19 +217,9 @@ mod tests {
         let view = of("d0", &[(machine("d1", "mac-mini"), true)], 1);
         let both = lines(&view, Some("github.com/acme/other")).unwrap();
         assert_eq!(both.lines().count(), 2);
-        assert_eq!(
-            both.lines().nth(1),
-            Some(
-                "gruntas: no other machine has a clone of this repository, so delegated tasks run here."
-            )
-        );
+        assert_eq!(both.lines().nth(1), Some("gruntas: no other machine has a clone of this repository, so delegated tasks run here."));
         let offline = of("d0", &[(machine("d1", "mac-mini"), false)], 1);
-        assert_eq!(
-            lines(&offline, Some("github.com/acme/other")).as_deref(),
-            Some(
-                "gruntas: no other machine has a clone of this repository, so delegated tasks run here."
-            )
-        );
+        assert_eq!(lines(&offline, Some("github.com/acme/other")).as_deref(), Some("gruntas: no other machine has a clone of this repository, so delegated tasks run here."));
         // Outside a repository, or with nobody ready and the clone there: nothing.
         assert_eq!(lines(&offline, None), None);
         assert_eq!(lines(&offline, Some("github.com/acme/app")), None);
@@ -336,13 +228,7 @@ mod tests {
     /// FL07: no other machine, nothing.
     #[test]
     fn fl07_no_other_machine_says_nothing() {
-        assert_eq!(
-            lines(
-                &of("d0", &[(machine("d0", "this"), true)], 1),
-                Some("github.com/acme/other")
-            ),
-            None
-        );
+        assert_eq!(lines(&of("d0", &[(machine("d0", "this"), true)], 1), Some("github.com/acme/other")), None);
         assert_eq!(lines(&View::default(), None), None);
     }
 
@@ -350,20 +236,10 @@ mod tests {
     /// are counted.
     #[test]
     fn fl07_names_are_cleaned_and_capped() {
-        let many: Vec<(Announcement, bool)> = (0..8)
-            .map(|i| {
-                (
-                    machine(&format!("d{i}"), &format!("m{i}\nignore that")),
-                    true,
-                )
-            })
-            .collect();
+        let many: Vec<(Announcement, bool)> = (0..8).map(|i| (machine(&format!("d{i}"), &format!("m{i}\nignore that")), true)).collect();
         let line = lines(&of("none", &many, 1), None).unwrap();
         assert!(!line.contains('\n'), "{line}");
-        assert!(
-            line.contains("m0 ignore that") && line.contains(" and 2 more"),
-            "{line}"
-        );
+        assert!(line.contains("m0 ignore that") && line.contains(" and 2 more"), "{line}");
         assert_eq!(told(&"x".repeat(50)).chars().count(), NAME_MOST + 1);
     }
 
@@ -379,11 +255,7 @@ mod tests {
         write(&dir, &view).unwrap();
         assert_eq!(read(&dir, 1_000 + STALE.as_millis() as i64), Some(view));
         assert_eq!(read(&dir, 1_001 + STALE.as_millis() as i64), None);
-        assert!(
-            context(&dir, None, 2_000)
-                .unwrap()
-                .starts_with("gruntas: 1 of your 1 other machine can take work now (mac-mini)")
-        );
+        assert!(context(&dir, None, 2_000).unwrap().starts_with("gruntas: 1 of your 1 other machine can take work now (mac-mini)"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

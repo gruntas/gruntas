@@ -35,10 +35,8 @@
 //! (`registry::write_private`); one that cannot be read is started over.
 
 use crate::protocol::{Activity, PluginHarness, Registration};
+use gruntas_client::status::{Field, Health, Message, Provenance, Task, TaskMetadata, TaskState, TaskStatus, MAX_TASKS};
 use gruntas_client::status::Turn as Published;
-use gruntas_client::status::{
-    Field, Health, MAX_TASKS, Message, Provenance, Task, TaskMetadata, TaskState, TaskStatus,
-};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -156,9 +154,7 @@ pub struct Git {
 
 /// Now, RFC 3339 to the second: a Task's times.
 pub fn now() -> String {
-    jiff::Timestamp::from_second(jiff::Timestamp::now().as_second())
-        .unwrap_or(jiff::Timestamp::UNIX_EPOCH)
-        .to_string()
+    jiff::Timestamp::from_second(jiff::Timestamp::now().as_second()).unwrap_or(jiff::Timestamp::UNIX_EPOCH).to_string()
 }
 
 impl Tasks {
@@ -180,10 +176,7 @@ impl Tasks {
         match std::fs::read(&path) {
             Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|e| {
                 if say {
-                    eprintln!(
-                        "{} cannot be read ({e}): starting with no status",
-                        path.display()
-                    );
+                    eprintln!("{} cannot be read ({e}): starting with no status", path.display());
                 }
                 Tasks::default()
             }),
@@ -254,169 +247,103 @@ impl Tasks {
                 set_state(&mut e.task, TaskState::Working, Provenance::Harness, now);
             }
         }
-        going
-            | match a {
-                Activity::Register(r) if r.session_id.len() > MOST_NAME => false,
-                Activity::Register(r) => {
-                    self.make_room(&r.session_id);
-                    let e = self
-                        .tasks
-                        .entry(r.session_id.clone())
-                        .or_insert_with(|| Entry {
-                            task: blank(&r.session_id, now),
-                            agent_state: None,
-                            turn: Turn::Going,
-                            capped: false,
-                            continued_on: None,
-                            fresh: true,
-                        });
-                    let before = e.clone();
-                    e.continued_on = None;
-                    if let Some(k) = self
-                        .continued
-                        .keys()
-                        .find(|k| names(&r.session_id, k))
-                        .cloned()
-                    {
-                        let from = self.continued.remove(&k).unwrap_or_default();
-                        e.task.metadata.gruntas.continued_from = Some(Field::harness(from));
-                    }
-                    // A session resumed is at work again, whatever its agent said
-                    // as it ended.
-                    e.agent_state = e.agent_state.filter(|s| !s.is_terminal());
-                    // A session that ended and came back was moved on; one
-                    // registering while it serves (a compaction) was not.
-                    if e.capped
-                        && e.task
-                            .metadata
-                            .gruntas
-                            .health
-                            .as_ref()
-                            .is_some_and(|h| h.value == Health::NotServing)
-                    {
-                        e.capped = false;
-                        e.task.status.message = None;
-                    }
+        going | match a {
+            Activity::Register(r) if r.session_id.len() > MOST_NAME => false,
+            Activity::Register(r) => {
+                self.make_room(&r.session_id);
+                let e = self.tasks.entry(r.session_id.clone()).or_insert_with(|| Entry { task: blank(&r.session_id, now), agent_state: None, turn: Turn::Going, capped: false, continued_on: None, fresh: true });
+                let before = e.clone();
+                e.continued_on = None;
+                if let Some(k) = self.continued.keys().find(|k| names(&r.session_id, k)).cloned() {
+                    let from = self.continued.remove(&k).unwrap_or_default();
+                    e.task.metadata.gruntas.continued_from = Some(Field::harness(from));
+                }
+                // A session resumed is at work again, whatever its agent said
+                // as it ended.
+                e.agent_state = e.agent_state.filter(|s| !s.is_terminal());
+                // A session that ended and came back was moved on; one
+                // registering while it serves (a compaction) was not.
+                if e.capped && e.task.metadata.gruntas.health.as_ref().is_some_and(|h| h.value == Health::NotServing) {
+                    e.capped = false;
+                    e.task.status.message = None;
+                }
+                let (state, source) = e.last_state();
+                set_state(&mut e.task, state, source, now);
+                registered(&mut e.task, r);
+                publish_turn(e, now);
+                touch(&mut e.task, now);
+                *e != before
+            }
+            Activity::Deregister { session_id } => self.change(session_id, now, |e| {
+                e.task.metadata.gruntas.health = Some(Field::harness(Health::NotServing));
+                if e.continued_on.is_some() {
+                    return;
+                }
+                let (state, source) = match e.agent_state {
+                    _ if e.capped => (TaskState::InputRequired, Provenance::Harness),
+                    Some(s) if s.is_terminal() => (s, Provenance::Agent),
+                    _ => (TaskState::Completed, Provenance::Harness),
+                };
+                set_state(&mut e.task, state, source, now);
+            }),
+            Activity::PermissionRequest { session_id, tool_name, tool_input } => self.change(session_id, now, |e| {
+                if !e.task.status.state.is_terminal() {
+                    set_state(&mut e.task, TaskState::InputRequired, Provenance::Harness, now);
+                    e.task.metadata.gruntas.waiting_on = tool_name.as_deref().map(|t| Field::harness(permission(t, tool_input.as_ref())));
+                }
+            }),
+            // A report (SL03's `gruntas_report`) is the agent's own state:
+            // the one it names, else the one it last named, else working.
+            Activity::Report { session_id, report, .. } => self.change(session_id, now, |e| {
+                let state = report.state.filter(|s| *s != TaskState::Unspecified).or(e.agent_state).unwrap_or(TaskState::Working);
+                e.agent_state = Some(state);
+                if !e.capped {
+                    set_state(&mut e.task, state, Provenance::Agent, now);
+                }
+            }),
+            Activity::Active { session_id } | Activity::ToolEnd { session_id, .. } | Activity::HeavyStart { session_id, .. } | Activity::HeavyEnd { session_id, .. } | Activity::TurnEnd { session_id } => self.change(session_id, now, |e| {
+                if e.task.status.state == TaskState::InputRequired && e.task.metadata.gruntas.state_source == Some(Provenance::Harness) && !e.capped {
                     let (state, source) = e.last_state();
                     set_state(&mut e.task, state, source, now);
-                    registered(&mut e.task, r);
-                    publish_turn(e, now);
-                    touch(&mut e.task, now);
-                    *e != before
                 }
-                Activity::Deregister { session_id } => self.change(session_id, now, |e| {
-                    e.task.metadata.gruntas.health = Some(Field::harness(Health::NotServing));
-                    if e.continued_on.is_some() {
-                        return;
+            }),
+            Activity::Launched { id, .. } if id.is_empty() || id.len() > MOST_NAME => false,
+            Activity::Launched { id, program, config_home, args } => {
+                if self.launched.len() >= MOST_LAUNCHED && !self.launched.contains_key(id) {
+                    let first = self.launched.keys().next().cloned();
+                    if let Some(k) = first {
+                        self.launched.remove(&k);
                     }
-                    let (state, source) = match e.agent_state {
-                        _ if e.capped => (TaskState::InputRequired, Provenance::Harness),
-                        Some(s) if s.is_terminal() => (s, Provenance::Agent),
-                        _ => (TaskState::Completed, Provenance::Harness),
-                    };
-                    set_state(&mut e.task, state, source, now);
-                }),
-                Activity::PermissionRequest {
-                    session_id,
-                    tool_name,
-                    tool_input,
-                } => self.change(session_id, now, |e| {
-                    if !e.task.status.state.is_terminal() {
-                        set_state(
-                            &mut e.task,
-                            TaskState::InputRequired,
-                            Provenance::Harness,
-                            now,
-                        );
-                        e.task.metadata.gruntas.waiting_on = tool_name
-                            .as_deref()
-                            .map(|t| Field::harness(permission(t, tool_input.as_ref())));
-                    }
-                }),
-                // A report (SL03's `gruntas_report`) is the agent's own state:
-                // the one it names, else the one it last named, else working.
-                Activity::Report {
-                    session_id, report, ..
-                } => self.change(session_id, now, |e| {
-                    let state = report
-                        .state
-                        .filter(|s| *s != TaskState::Unspecified)
-                        .or(e.agent_state)
-                        .unwrap_or(TaskState::Working);
-                    e.agent_state = Some(state);
-                    if !e.capped {
-                        set_state(&mut e.task, state, Provenance::Agent, now);
-                    }
-                }),
-                Activity::Active { session_id }
-                | Activity::ToolEnd { session_id, .. }
-                | Activity::HeavyStart { session_id, .. }
-                | Activity::HeavyEnd { session_id, .. }
-                | Activity::TurnEnd { session_id } => self.change(session_id, now, |e| {
-                    if e.task.status.state == TaskState::InputRequired
-                        && e.task.metadata.gruntas.state_source == Some(Provenance::Harness)
-                        && !e.capped
-                    {
-                        let (state, source) = e.last_state();
-                        set_state(&mut e.task, state, source, now);
-                    }
-                }),
-                Activity::Launched { id, .. } if id.is_empty() || id.len() > MOST_NAME => false,
-                Activity::Launched {
-                    id,
-                    program,
-                    config_home,
-                    args,
-                } => {
-                    if self.launched.len() >= MOST_LAUNCHED && !self.launched.contains_key(id) {
-                        let first = self.launched.keys().next().cloned();
-                        if let Some(k) = first {
-                            self.launched.remove(&k);
-                        }
-                    }
-                    let l = Launch {
-                        program: program.clone(),
-                        config_home: config_home.clone(),
-                        args: args.clone(),
-                    };
-                    self.launched.insert(id.clone(), l.clone()) != Some(l)
                 }
-                Activity::Continued { from, to }
-                    if to.is_empty() || to.len() > MOST_NAME || from.len() > MOST_NAME =>
-                {
-                    false
-                }
-                Activity::Continued { from, to } => {
-                    let old = self.change(from, now, |e| {
-                        e.continued_on = Some(to.clone());
-                        set_state(&mut e.task, TaskState::Canceled, Provenance::Harness, now);
-                        e.task.status.message =
-                            Some(Message::text("continued", format!("continued on {to}")));
-                    });
-                    let new = match self.tasks.iter_mut().find(|(id, _)| names(id, to)) {
-                        Some((_, e)) => {
-                            let link = Some(Field::harness(from.clone()));
-                            std::mem::replace(
-                                &mut e.task.metadata.gruntas.continued_from,
-                                link.clone(),
-                            ) != link
-                        }
-                        None => {
-                            if self.continued.len() >= MOST_LAUNCHED
-                                && !self.continued.contains_key(to)
-                            {
-                                let first = self.continued.keys().next().cloned();
-                                if let Some(k) = first {
-                                    self.continued.remove(&k);
-                                }
-                            }
-                            self.continued.insert(to.clone(), from.clone()) != Some(from.clone())
-                        }
-                    };
-                    old | new
-                }
-                Activity::Usage { .. } | Activity::List { .. } | Activity::ListTask { .. } => false,
+                let l = Launch { program: program.clone(), config_home: config_home.clone(), args: args.clone() };
+                self.launched.insert(id.clone(), l.clone()) != Some(l)
             }
+            Activity::Continued { from, to } if to.is_empty() || to.len() > MOST_NAME || from.len() > MOST_NAME => false,
+            Activity::Continued { from, to } => {
+                let old = self.change(from, now, |e| {
+                    e.continued_on = Some(to.clone());
+                    set_state(&mut e.task, TaskState::Canceled, Provenance::Harness, now);
+                    e.task.status.message = Some(Message::text("continued", format!("continued on {to}")));
+                });
+                let new = match self.tasks.iter_mut().find(|(id, _)| names(id, to)) {
+                    Some((_, e)) => {
+                        let link = Some(Field::harness(from.clone()));
+                        std::mem::replace(&mut e.task.metadata.gruntas.continued_from, link.clone()) != link
+                    }
+                    None => {
+                        if self.continued.len() >= MOST_LAUNCHED && !self.continued.contains_key(to) {
+                            let first = self.continued.keys().next().cloned();
+                            if let Some(k) = first {
+                                self.continued.remove(&k);
+                            }
+                        }
+                        self.continued.insert(to.clone(), from.clone()) != Some(from.clone())
+                    }
+                };
+                old | new
+            }
+            Activity::Usage { .. } | Activity::List { .. } | Activity::ListTask { .. } => false,
+        }
     }
 
     /// A turn's end (`TurnEnd`), as the daemon answered it: with
@@ -426,9 +353,7 @@ impl Tasks {
     /// Its published turn (W1 D3) says ended only for the end itself, never
     /// for the reminder.
     pub fn turn_end(&mut self, session_id: &str, report_due: bool, now: &str) -> bool {
-        let Some(e) = self.tasks.get_mut(session_id) else {
-            return false;
-        };
+        let Some(e) = self.tasks.get_mut(session_id) else { return false };
         let turn = match (report_due, e.turn) {
             (true, Turn::Going) => Turn::Reminded,
             _ => Turn::Ended,
@@ -441,15 +366,8 @@ impl Tasks {
     /// from its transcript: its first line, cut to `board::TITLE_CHARS`.
     /// Set once: a later prompt never changes it. Whether it changed.
     pub fn set_title(&mut self, session_id: &str, first_prompt: Option<&str>) -> bool {
-        let Some(e) = self.tasks.get_mut(session_id) else {
-            return false;
-        };
-        let Some(title) = first_prompt
-            .map(gruntas_client::board::first_line)
-            .filter(|t| !t.is_empty())
-        else {
-            return false;
-        };
+        let Some(e) = self.tasks.get_mut(session_id) else { return false };
+        let Some(title) = first_prompt.map(gruntas_client::board::first_line).filter(|t| !t.is_empty()) else { return false };
         if e.task.metadata.gruntas.title.is_some() {
             return false;
         }
@@ -460,9 +378,7 @@ impl Tasks {
     /// Whether `session_id` has a Task with no title yet: its transcript
     /// is read for one.
     pub fn untitled(&self, session_id: &str) -> bool {
-        self.tasks
-            .get(session_id)
-            .is_some_and(|e| e.task.metadata.gruntas.title.is_none())
+        self.tasks.get(session_id).is_some_and(|e| e.task.metadata.gruntas.title.is_none())
     }
 
     /// Every serving session whose registration names no harness process
@@ -472,38 +388,21 @@ impl Tasks {
     /// `UNKNOWN`: its process may be gone, so the board reads it Quiet, not
     /// Running (W1 D7). Its next hook, or its transcript written again,
     /// makes it `SERVING`. Whether any changed.
-    pub fn quiet_unwatched(
-        &mut self,
-        unwatched: impl Fn(&str) -> bool,
-        written: impl Fn(&str) -> Option<jiff::Timestamp>,
-        now: jiff::Timestamp,
-    ) -> bool {
+    pub fn quiet_unwatched(&mut self, unwatched: impl Fn(&str) -> bool, written: impl Fn(&str) -> Option<jiff::Timestamp>, now: jiff::Timestamp) -> bool {
         let mut changed = false;
-        let quiet = |at: Option<jiff::Timestamp>| {
-            at.is_none_or(|at| now.duration_since(at).as_secs() >= UNWATCHED_QUIET.as_secs() as i64)
-        };
+        let quiet = |at: Option<jiff::Timestamp>| at.is_none_or(|at| now.duration_since(at).as_secs() >= UNWATCHED_QUIET.as_secs() as i64);
         for (id, e) in &mut self.tasks {
             let g = &e.task.metadata.gruntas;
             let health = g.health.as_ref().map(|h| h.value);
             // A turn ended waits on the person: quiet is what it should be,
             // unless it waits on an answer, which a gone process never gives.
-            let waiting = matches!(
-                e.task.status.state,
-                TaskState::InputRequired | TaskState::AuthRequired
-            );
-            if !matches!(health, Some(Health::Serving | Health::Unknown))
-                || ((e.turn == Turn::Ended || e.fresh) && !waiting)
-                || !unwatched(id)
-            {
+            let waiting = matches!(e.task.status.state, TaskState::InputRequired | TaskState::AuthRequired);
+            if !matches!(health, Some(Health::Serving | Health::Unknown)) || ((e.turn == Turn::Ended || e.fresh) && !waiting) || !unwatched(id) {
                 continue;
             }
             let hooked = g.last_activity.as_ref().and_then(|l| l.value.parse().ok());
             let silent = quiet(hooked) && quiet(written(id));
-            let now_health = if silent {
-                Health::Unknown
-            } else {
-                Health::Serving
-            };
+            let now_health = if silent { Health::Unknown } else { Health::Serving };
             if health != Some(now_health) {
                 e.task.metadata.gruntas.health = Some(Field::harness(now_health));
                 changed = true;
@@ -514,9 +413,7 @@ impl Tasks {
 
     /// Whether `session_id`'s turn is over: it waits on a prompt.
     pub fn idle(&self, session_id: &str) -> bool {
-        self.tasks
-            .get(session_id)
-            .is_some_and(|e| e.turn == Turn::Ended)
+        self.tasks.get(session_id).is_some_and(|e| e.turn == Turn::Ended)
     }
 
     /// The launched sessions that are done, taken out to be stopped: their
@@ -527,32 +424,20 @@ impl Tasks {
     /// One rollover is moving (`moving` says whether the move is still
     /// under way) is never forgotten: it ends on the old account and goes
     /// on, registered again, on the new; nor stopped until it is there.
-    pub fn to_stop(
-        &mut self,
-        moving: impl Fn(&str) -> Option<bool>,
-    ) -> (Vec<(String, Launch)>, bool) {
+    pub fn to_stop(&mut self, moving: impl Fn(&str) -> Option<bool>) -> (Vec<(String, Launch)>, bool) {
         let mut due = Vec::new();
         let mut changed = false;
         let tasks = &self.tasks;
         self.launched.retain(|id, l| {
-            let Some(e) = launched_entry(tasks, id) else {
-                return true;
-            };
+            let Some(e) = launched_entry(tasks, id) else { return true };
             let under_way = moving(id);
             if under_way == Some(true) {
                 return true;
             }
             let moving = under_way.is_some();
             // Quiet for its silence (`quiet_unwatched`) is not gone.
-            let serving = e
-                .task
-                .metadata
-                .gruntas
-                .health
-                .as_ref()
-                .is_none_or(|h| h.value != Health::NotServing);
-            let done =
-                serving && (e.task.status.state.is_terminal() || e.capped) && e.turn == Turn::Ended;
+            let serving = e.task.metadata.gruntas.health.as_ref().is_none_or(|h| h.value != Health::NotServing);
+            let done = serving && (e.task.status.state.is_terminal() || e.capped) && e.turn == Turn::Ended;
             if done {
                 due.push((id.clone(), l.clone()));
             }
@@ -570,12 +455,7 @@ impl Tasks {
             .filter_map(|(id, l)| {
                 let (session_id, e) = launched_key(&self.tasks, id)?;
                 let s = e.task.status.state;
-                (!s.is_terminal() && s != TaskState::InputRequired).then(|| Worker {
-                    id: id.clone(),
-                    launch: l.clone(),
-                    session_id: session_id.clone(),
-                    mid_turn: e.turn != Turn::Ended && !e.fresh,
-                })
+                (!s.is_terminal() && s != TaskState::InputRequired).then(|| Worker { id: id.clone(), launch: l.clone(), session_id: session_id.clone(), mid_turn: e.turn != Turn::Ended && !e.fresh })
             })
             .collect()
     }
@@ -588,15 +468,7 @@ impl Tasks {
         self.launched
             .keys()
             .filter_map(|id| launched_entry(&self.tasks, id))
-            .filter(|e| {
-                !e.task.status.state.is_terminal()
-                    && e.task
-                        .metadata
-                        .gruntas
-                        .health
-                        .as_ref()
-                        .is_none_or(|h| h.value != Health::NotServing)
-            })
+            .filter(|e| !e.task.status.state.is_terminal() && e.task.metadata.gruntas.health.as_ref().is_none_or(|h| h.value != Health::NotServing))
             .count()
     }
 
@@ -614,12 +486,7 @@ impl Tasks {
     /// A session rollover could not move (D4): input-required, saying why.
     pub fn held(&mut self, session_id: &str, why: &str, now: &str) -> bool {
         self.change(session_id, now, |e| {
-            set_state(
-                &mut e.task,
-                TaskState::InputRequired,
-                Provenance::Harness,
-                now,
-            );
+            set_state(&mut e.task, TaskState::InputRequired, Provenance::Harness, now);
             e.task.status.message = Some(gruntas_client::status::Message::text("rollover", why));
         })
     }
@@ -638,16 +505,8 @@ impl Tasks {
     pub fn capped(&mut self, session_id: &str, reason: &str, now: &str) -> bool {
         self.change(session_id, now, |e| {
             e.capped = true;
-            set_state(
-                &mut e.task,
-                TaskState::InputRequired,
-                Provenance::Harness,
-                now,
-            );
-            e.task.status.message = Some(gruntas_client::status::Message::text(
-                format!("capped-{now}"),
-                reason,
-            ));
+            set_state(&mut e.task, TaskState::InputRequired, Provenance::Harness, now);
+            e.task.status.message = Some(gruntas_client::status::Message::text(format!("capped-{now}"), reason));
         })
     }
 
@@ -662,14 +521,7 @@ impl Tasks {
     pub fn vanished(&mut self, live: impl Fn(&str) -> bool, now: &str) -> bool {
         let mut changed = false;
         for (id, e) in &mut self.tasks {
-            if e.task
-                .metadata
-                .gruntas
-                .health
-                .as_ref()
-                .is_some_and(|h| h.value == Health::NotServing)
-                || live(id)
-            {
+            if e.task.metadata.gruntas.health.as_ref().is_some_and(|h| h.value == Health::NotServing) || live(id) {
                 continue;
             }
             e.task.metadata.gruntas.health = Some(Field::harness(Health::NotServing));
@@ -686,9 +538,7 @@ impl Tasks {
     /// the session's registration and stay on the board once it ends.
     /// Whether it changed.
     pub fn take_reported(&mut self, reported: &Task) -> bool {
-        let Some(e) = self.tasks.get_mut(&reported.id) else {
-            return false;
-        };
+        let Some(e) = self.tasks.get_mut(&reported.id) else { return false };
         let before = e.clone();
         let (t, g) = (&mut e.task, &reported.metadata.gruntas);
         // Capped or continued elsewhere, its summary says why or where.
@@ -704,44 +554,21 @@ impl Tasks {
     /// A session's git context, as the daemon read it: none outside a
     /// repository, which clears it. Whether it changed.
     pub fn set_git(&mut self, session_id: &str, git: Option<Git>) -> bool {
-        let Some(e) = self.tasks.get_mut(session_id) else {
-            return false;
-        };
+        let Some(e) = self.tasks.get_mut(session_id) else { return false };
         let g = &mut e.task.metadata.gruntas;
-        let before = (
-            g.branch.clone(),
-            g.head.clone(),
-            g.worktree.clone(),
-            g.dirty.clone(),
-        );
-        g.branch = git
-            .as_ref()
-            .and_then(|x| x.branch.as_deref())
-            .map(|b| Field::harness(cap(b, MOST_NAME)));
-        g.head = git
-            .as_ref()
-            .and_then(|x| x.head.as_deref())
-            .map(|h| Field::harness(cap(h, MOST_NAME)));
-        g.worktree = git
-            .as_ref()
-            .map(|x| Field::harness(cap(&x.worktree, MOST_PATH)));
+        let before = (g.branch.clone(), g.head.clone(), g.worktree.clone(), g.dirty.clone());
+        g.branch = git.as_ref().and_then(|x| x.branch.as_deref()).map(|b| Field::harness(cap(b, MOST_NAME)));
+        g.head = git.as_ref().and_then(|x| x.head.as_deref()).map(|h| Field::harness(cap(h, MOST_NAME)));
+        g.worktree = git.as_ref().map(|x| Field::harness(cap(&x.worktree, MOST_PATH)));
         g.dirty = git.as_ref().map(|x| Field::harness(x.dirty));
-        before
-            != (
-                g.branch.clone(),
-                g.head.clone(),
-                g.worktree.clone(),
-                g.dirty.clone(),
-            )
+        before != (g.branch.clone(), g.head.clone(), g.worktree.clone(), g.dirty.clone())
     }
 
     /// The monorepo member a session's directory is in (projects D16): a
     /// label on its status line, none outside a workspace. Whether it
     /// changed.
     pub fn set_package(&mut self, session_id: &str, label: Option<String>) -> bool {
-        let Some(e) = self.tasks.get_mut(session_id) else {
-            return false;
-        };
+        let Some(e) = self.tasks.get_mut(session_id) else { return false };
         let label = label.map(|l| Field::harness(cap(&l, MOST_NAME)));
         let g = &mut e.task.metadata.gruntas;
         if g.package.as_ref().map(|f| &f.value) == label.as_ref().map(|f| &f.value) {
@@ -755,9 +582,7 @@ impl Tasks {
     /// a remote changed mid-session is filed under its new origin. Whether
     /// it changed.
     pub fn set_project(&mut self, session_id: &str, project: Option<String>) -> bool {
-        let Some(e) = self.tasks.get_mut(session_id) else {
-            return false;
-        };
+        let Some(e) = self.tasks.get_mut(session_id) else { return false };
         let project = project.map(|p| Field::harness(cap(&p, MOST_PATH)));
         let g = &mut e.task.metadata.gruntas;
         if g.project.as_ref().map(|f| &f.value) == project.as_ref().map(|f| &f.value) {
@@ -770,9 +595,7 @@ impl Tasks {
     /// Changes `session_id`'s Task with `f`, its last activity moved to
     /// `now`; whether it changed. Nothing for a session with none.
     fn change(&mut self, session_id: &str, now: &str, f: impl FnOnce(&mut Entry)) -> bool {
-        let Some(e) = self.tasks.get_mut(session_id) else {
-            return false;
-        };
+        let Some(e) = self.tasks.get_mut(session_id) else { return false };
         let before = e.clone();
         f(e);
         touch(&mut e.task, now);
@@ -786,21 +609,8 @@ impl Tasks {
         if self.tasks.len() < MAX_TASKS || self.tasks.contains_key(session_id) {
             return;
         }
-        let gone = |e: &Entry| {
-            e.task
-                .metadata
-                .gruntas
-                .health
-                .as_ref()
-                .is_some_and(|h| h.value == Health::NotServing)
-        };
-        let victim = self
-            .tasks
-            .iter()
-            .filter(|(_, e)| gone(e))
-            .min_by(|a, b| a.1.task.status.timestamp.cmp(&b.1.task.status.timestamp))
-            .map(|(k, _)| k.clone())
-            .or_else(|| self.tasks.keys().next().cloned());
+        let gone = |e: &Entry| e.task.metadata.gruntas.health.as_ref().is_some_and(|h| h.value == Health::NotServing);
+        let victim = self.tasks.iter().filter(|(_, e)| gone(e)).min_by(|a, b| a.1.task.status.timestamp.cmp(&b.1.task.status.timestamp)).map(|(k, _)| k.clone()).or_else(|| self.tasks.keys().next().cloned());
         if let Some(k) = victim {
             self.tasks.remove(&k);
         }
@@ -813,16 +623,8 @@ fn launched_entry<'t>(tasks: &'t BTreeMap<String, Entry>, id: &str) -> Option<&'
     launched_key(tasks, id).map(|(_, e)| e)
 }
 
-fn launched_key<'t>(
-    tasks: &'t BTreeMap<String, Entry>,
-    id: &str,
-) -> Option<(&'t String, &'t Entry)> {
-    tasks.get_key_value(id).or_else(|| {
-        tasks
-            .range(id.to_string()..)
-            .take_while(|(k, _)| k.starts_with(id))
-            .find(|(k, _)| k.as_bytes().get(id.len()) == Some(&b'-'))
-    })
+fn launched_key<'t>(tasks: &'t BTreeMap<String, Entry>, id: &str) -> Option<(&'t String, &'t Entry)> {
+    tasks.get_key_value(id).or_else(|| tasks.range(id.to_string()..).take_while(|(k, _)| k.starts_with(id)).find(|(k, _)| k.as_bytes().get(id.len()) == Some(&b'-')))
 }
 
 /// Whether session `id` is the one `short` names: the whole id, or its
@@ -855,18 +657,13 @@ pub fn activity_session(a: &Activity) -> Option<&str> {
 // blocking: the daemon runs it on the blocking pool.
 pub fn stop(id: &str, l: &Launch) -> Result<(), String> {
     let mut cmd = std::process::Command::new(&l.program);
-    cmd.args(["stop", id])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped());
+    cmd.args(["stop", id]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
     crate::claude::shared_login::clear(&mut cmd);
     match &l.config_home {
         Some(h) => cmd.env("CLAUDE_CONFIG_DIR", h),
         None => cmd.env_remove("CLAUDE_CONFIG_DIR"),
     };
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("{} could not be run: {e}", l.program))?;
+    let mut child = cmd.spawn().map_err(|e| format!("{} could not be run: {e}", l.program))?;
     let deadline = std::time::Instant::now() + STOP_WAIT;
     loop {
         match child.try_wait() {
@@ -876,23 +673,13 @@ pub fn stop(id: &str, l: &Launch) -> Result<(), String> {
                 if let Some(mut e) = child.stderr.take() {
                     let _ = std::io::Read::read_to_string(&mut e, &mut err);
                 }
-                return Err(format!(
-                    "{} stop {id} failed ({s}): {}",
-                    l.program,
-                    err.trim()
-                ));
+                return Err(format!("{} stop {id} failed ({s}): {}", l.program, err.trim()));
             }
-            Ok(None) if std::time::Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(20))
-            }
+            Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
             Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!(
-                    "{} stop {id} did not finish within {}s",
-                    l.program,
-                    STOP_WAIT.as_secs()
-                ));
+                return Err(format!("{} stop {id} did not finish within {}s", l.program, STOP_WAIT.as_secs()));
             }
             Err(e) => return Err(format!("{} stop {id}: {e}", l.program)),
         }
@@ -917,16 +704,7 @@ impl Entry {
 }
 
 fn blank(session_id: &str, now: &str) -> Task {
-    Task {
-        id: session_id.to_string(),
-        status: TaskStatus {
-            state: TaskState::Working,
-            message: None,
-            timestamp: now.to_string(),
-        },
-        history: Vec::new(),
-        metadata: TaskMetadata::default(),
-    }
+    Task { id: session_id.to_string(), status: TaskStatus { state: TaskState::Working, message: None, timestamp: now.to_string() }, history: Vec::new(), metadata: TaskMetadata::default() }
 }
 
 fn set_state(t: &mut Task, state: TaskState, source: Provenance, now: &str) {
@@ -945,13 +723,7 @@ fn set_state(t: &mut Task, state: TaskState, source: Provenance, now: &str) {
 /// for its quiet (`quiet_unwatched`) serving again.
 fn touch(t: &mut Task, now: &str) {
     t.metadata.gruntas.last_activity = Some(Field::harness(now.to_string()));
-    if let Some(h) = t
-        .metadata
-        .gruntas
-        .health
-        .as_mut()
-        .filter(|h| h.value == Health::Unknown)
-    {
+    if let Some(h) = t.metadata.gruntas.health.as_mut().filter(|h| h.value == Health::Unknown) {
         h.value = Health::Serving;
     }
 }
@@ -970,10 +742,7 @@ fn publish_turn(e: &mut Entry, now: &str) -> bool {
     if t.as_ref().is_some_and(|f| f.value.ended == ended) {
         return false;
     }
-    *t = Some(Field::harness(Published {
-        ended,
-        since: now.to_string(),
-    }));
+    *t = Some(Field::harness(Published { ended, since: now.to_string() }));
     true
 }
 
@@ -983,11 +752,7 @@ const MOST_PERMISSION: usize = 120;
 /// A permission prompt as the board says it: the tool and what it would
 /// run, `Bash(cargo test)`, cut to `MOST_PERMISSION` characters.
 fn permission(tool: &str, input: Option<&serde_json::Value>) -> String {
-    let detail = input.and_then(|i| {
-        ["command", "file_path", "path", "url", "pattern"]
-            .iter()
-            .find_map(|k| i[*k].as_str())
-    });
+    let detail = input.and_then(|i| ["command", "file_path", "path", "url", "pattern"].iter().find_map(|k| i[*k].as_str()));
     let text = match detail {
         Some(d) => format!("{tool}({})", d.lines().next().unwrap_or_default()),
         None => tool.to_string(),
@@ -1008,13 +773,8 @@ fn registered(t: &mut Task, r: &Registration) {
         }
         .to_string(),
     ));
-    g.account = r
-        .config_home
-        .as_deref()
-        .map(|h| Field::harness(cap(h, MOST_PATH)));
-    g.project = super::registry::project_of(r)
-        .key()
-        .map(|p| Field::harness(cap(&p, MOST_PATH)));
+    g.account = r.config_home.as_deref().map(|h| Field::harness(cap(h, MOST_PATH)));
+    g.project = super::registry::project_of(r).key().map(|p| Field::harness(cap(&p, MOST_PATH)));
 }
 
 fn cap(s: &str, most: usize) -> String {
@@ -1061,9 +821,7 @@ pub fn git(cwd: &Path) -> Option<Option<Git>> {
     let mut top = query()?;
     top.args(["rev-parse", "--show-toplevel"]);
     let (out, code) = bounded(top, deadline)?;
-    let worktree = String::from_utf8_lossy(&out)
-        .trim_end_matches(['\n', '\r'])
-        .to_string();
+    let worktree = String::from_utf8_lossy(&out).trim_end_matches(['\n', '\r']).to_string();
     match code {
         // git's own "not a git repository" (and a repository it refuses).
         Some(128) => return Some(None),
@@ -1071,12 +829,7 @@ pub fn git(cwd: &Path) -> Option<Option<Git>> {
         _ => return None,
     }
     let mut status = query()?;
-    status.args([
-        "status",
-        "--porcelain=v2",
-        "--branch",
-        "--ignore-submodules=all",
-    ]);
+    status.args(["status", "--porcelain=v2", "--branch", "--ignore-submodules=all"]);
     let (out, code) = bounded(status, deadline)?;
     // Cut off at `MOST_GIT_OUT`, it fails for the pipe closed: what it said
     // is still so, and dirty.
@@ -1094,22 +847,14 @@ pub fn git(cwd: &Path) -> Option<Option<Git>> {
             break;
         }
     }
-    Some(Some(Git {
-        branch,
-        head,
-        worktree,
-        dirty,
-    }))
+    Some(Some(Git { branch, head, worktree, dirty }))
 }
 
 /// What `cmd` prints on stdout, at most `MOST_GIT_OUT` of it, before
 /// `deadline`, and its exit code: none when a signal ended it, this one's
 /// kill past the deadline included. None when it could not start or its
 /// output did not end in time.
-fn bounded(
-    mut cmd: std::process::Command,
-    deadline: std::time::Instant,
-) -> Option<(Vec<u8>, Option<i32>)> {
+fn bounded(mut cmd: std::process::Command, deadline: std::time::Instant) -> Option<(Vec<u8>, Option<i32>)> {
     use std::io::Read;
     let mut child = cmd.stdout(Stdio::piped()).spawn().ok()?;
     let out = child.stdout.take()?;
@@ -1119,17 +864,13 @@ fn bounded(
         let _ = out.take(MOST_GIT_OUT).read_to_end(&mut b);
         let _ = tx.send(b);
     });
-    let got = rx
-        .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
-        .ok();
+    let got = rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())).ok();
     // Once its output is read it is given until the deadline to exit, and
     // its own status counts; past that, or with nothing read, it is killed.
     let code = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status.code(),
-            Ok(None) if got.is_some() && std::time::Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(2))
-            }
+            Ok(None) if got.is_some() && std::time::Instant::now() < deadline => std::thread::sleep(Duration::from_millis(2)),
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -1168,141 +909,57 @@ mod tests {
     }
 
     fn health(t: &Tasks, id: &str) -> Health {
-        t.get(id)
-            .unwrap()
-            .metadata
-            .gruntas
-            .health
-            .as_ref()
-            .unwrap()
-            .value
+        t.get(id).unwrap().metadata.gruntas.health.as_ref().unwrap().value
     }
 
     #[test]
     fn sl04_a_registration_is_serving_and_working_with_its_fields() {
         let mut t = Tasks::default();
         assert!(t.apply(&reg("s"), T0));
-        assert_eq!(
-            state(&t, "s"),
-            (TaskState::Working, Some(Provenance::Harness))
-        );
+        assert_eq!(state(&t, "s"), (TaskState::Working, Some(Provenance::Harness)));
         assert_eq!(health(&t, "s"), Health::Serving);
         let g = &t.get("s").unwrap().metadata.gruntas;
-        assert_eq!(
-            g.project,
-            Some(Field::harness("github.com/acme/app".into())),
-            "canonical: github.com folds case (projects D5)"
-        );
+        assert_eq!(g.project, Some(Field::harness("github.com/acme/app".into())), "canonical: github.com folds case (projects D5)");
         assert_eq!(g.harness, Some(Field::harness("claude".into())));
         assert_eq!(g.account, Some(Field::harness("/h/.claude".into())));
         assert_eq!(g.last_activity, Some(Field::harness(T0.into())));
         assert!(!t.apply(&reg("s"), T0), "the same again changes nothing");
-        assert!(
-            !t.apply(
-                &Activity::Active {
-                    session_id: "unregistered".into()
-                },
-                T1
-            ),
-            "no Task without a registration"
-        );
+        assert!(!t.apply(&Activity::Active { session_id: "unregistered".into() }, T1), "no Task without a registration");
         assert!(t.get("unregistered").is_none());
     }
 
     #[test]
     fn sl04_a_permission_request_is_input_required_until_the_next_activity() {
-        for clearing in [
-            Activity::Active {
-                session_id: "s".into(),
-            },
-            Activity::HeavyEnd {
-                session_id: "s".into(),
-                tool_call_id: "t".into(),
-                prompt: None,
-            },
-            Activity::TurnEnd {
-                session_id: "s".into(),
-            },
-        ] {
+        for clearing in [Activity::Active { session_id: "s".into() }, Activity::HeavyEnd { session_id: "s".into(), tool_call_id: "t".into(), prompt: None }, Activity::TurnEnd { session_id: "s".into() }] {
             let mut t = Tasks::default();
             t.apply(&reg("s"), T0);
             assert!(t.agent_state("s", TaskState::Working, T0));
-            assert!(t.apply(
-                &Activity::PermissionRequest {
-                    session_id: "s".into(),
-                    tool_name: None,
-                    tool_input: None
-                },
-                T1
-            ));
-            assert_eq!(
-                state(&t, "s"),
-                (TaskState::InputRequired, Some(Provenance::Harness))
-            );
+            assert!(t.apply(&Activity::PermissionRequest { session_id: "s".into(), tool_name: None, tool_input: None }, T1));
+            assert_eq!(state(&t, "s"), (TaskState::InputRequired, Some(Provenance::Harness)));
             assert_eq!(t.get("s").unwrap().status.timestamp, T1);
             assert!(t.apply(&clearing, T2));
-            assert_eq!(
-                state(&t, "s"),
-                (TaskState::Working, Some(Provenance::Agent)),
-                "back to the agent's last state after {clearing:?}"
-            );
+            assert_eq!(state(&t, "s"), (TaskState::Working, Some(Provenance::Agent)), "back to the agent's last state after {clearing:?}");
         }
         // With no report, back to working as the harness sees it.
         let mut t = Tasks::default();
         t.apply(&reg("s"), T0);
-        t.apply(
-            &Activity::PermissionRequest {
-                session_id: "s".into(),
-                tool_name: None,
-                tool_input: None,
-            },
-            T1,
-        );
-        t.apply(
-            &Activity::Active {
-                session_id: "s".into(),
-            },
-            T2,
-        );
-        assert_eq!(
-            state(&t, "s"),
-            (TaskState::Working, Some(Provenance::Harness))
-        );
+        t.apply(&Activity::PermissionRequest { session_id: "s".into(), tool_name: None, tool_input: None }, T1);
+        t.apply(&Activity::Active { session_id: "s".into() }, T2);
+        assert_eq!(state(&t, "s"), (TaskState::Working, Some(Provenance::Harness)));
     }
 
     fn report(id: &str, state: TaskState) -> Activity {
-        let report = gruntas_client::status::Report {
-            state: Some(state),
-            phase: None,
-            blocked_on: None,
-            pr: None,
-            next: None,
-            timestamp: T1.into(),
-        };
-        Activity::Report {
-            session_id: id.into(),
-            summary: "s".into(),
-            report,
-        }
+        let report = gruntas_client::status::Report { state: Some(state), phase: None, blocked_on: None, pr: None, next: None, timestamp: T1.into() };
+        Activity::Report { session_id: id.into(), summary: "s".into(), report }
     }
 
     fn launched(id: &str) -> Activity {
-        Activity::Launched {
-            id: id.into(),
-            program: "/bin/claude".into(),
-            config_home: Some("/h/work".into()),
-            args: Vec::new(),
-        }
+        Activity::Launched { id: id.into(), program: "/bin/claude".into(), config_home: Some("/h/work".into()), args: Vec::new() }
     }
 
     /// A turn's end as the daemon takes it: the activity, then its answer.
     fn turn_end(t: &mut Tasks, id: &str, report_due: bool) {
-        t.apply(
-            &Activity::TurnEnd {
-                session_id: id.into(),
-            },
-            T1,
-        );
+        t.apply(&Activity::TurnEnd { session_id: id.into() }, T1);
         t.turn_end(id, report_due, T1);
     }
 
@@ -1311,84 +968,37 @@ mod tests {
     /// forgotten. `claude --bg` names it by its session id's first part.
     #[test]
     fn ln03_a_finished_task_with_an_ended_turn_stops_its_session() {
-        let (done, working, mid_turn, reminded, gone) = (
-            "aaaa0001-1111",
-            "aaaa0002-2222",
-            "aaaa0003-3333",
-            "aaaa0005-5555",
-            "aaaa0004-4444",
-        );
+        let (done, working, mid_turn, reminded, gone) = ("aaaa0001-1111", "aaaa0002-2222", "aaaa0003-3333", "aaaa0005-5555", "aaaa0004-4444");
         let mut t = Tasks::default();
         for id in [done, working, mid_turn, reminded, gone] {
             assert!(t.apply(&launched(&id[..8]), T0));
             t.apply(&reg(id), T0);
         }
-        assert!(
-            !t.apply(&launched(&done[..8]), T0),
-            "the same again changes nothing"
-        );
-        for a in [
-            report(done, TaskState::Completed),
-            report(mid_turn, TaskState::Completed),
-            report(reminded, TaskState::Completed),
-            Activity::Deregister {
-                session_id: gone.into(),
-            },
-        ] {
+        assert!(!t.apply(&launched(&done[..8]), T0), "the same again changes nothing");
+        for a in [report(done, TaskState::Completed), report(mid_turn, TaskState::Completed), report(reminded, TaskState::Completed), Activity::Deregister { session_id: gone.into() }] {
             t.apply(&a, T1);
         }
         turn_end(&mut t, done, false);
         turn_end(&mut t, working, false);
         turn_end(&mut t, mid_turn, false);
-        t.apply(
-            &Activity::Active {
-                session_id: mid_turn.into(),
-            },
-            T1,
-        );
+        t.apply(&Activity::Active { session_id: mid_turn.into() }, T1);
         // Work after its report: its Stop hook blocks the end to remind it.
         turn_end(&mut t, reminded, true);
-        let launch = Launch {
-            program: "/bin/claude".into(),
-            config_home: Some("/h/work".into()),
-            args: Vec::new(),
-        };
-        assert_eq!(
-            t.to_stop(|_| None),
-            (vec![("aaaa0001".to_string(), launch)], true),
-            "only the finished one, its turn over"
-        );
+        let launch = Launch { program: "/bin/claude".into(), config_home: Some("/h/work".into()), args: Vec::new() };
+        assert_eq!(t.to_stop(|_| None), (vec![("aaaa0001".to_string(), launch)], true), "only the finished one, its turn over");
         assert_eq!(t.to_stop(|_| None), (vec![], false), "taken once");
         // The working one stays until its agent says it is done.
         t.apply(&report(working, TaskState::Failed), T2);
-        assert!(
-            t.to_stop(|_| None).0.is_empty(),
-            "its turn is under way again"
-        );
+        assert!(t.to_stop(|_| None).0.is_empty(), "its turn is under way again");
         turn_end(&mut t, working, false);
         turn_end(&mut t, mid_turn, false);
         // The reminded turn's next end is its end, after more work and
         // reminded again or not.
-        t.apply(
-            &Activity::ToolEnd {
-                session_id: reminded.into(),
-                prompt: None,
-                dir: None,
-            },
-            T2,
-        );
+        t.apply(&Activity::ToolEnd { session_id: reminded.into(), prompt: None, dir: None }, T2);
         turn_end(&mut t, reminded, true);
-        let stopped: Vec<String> = t
-            .to_stop(|_| None)
-            .0
-            .into_iter()
-            .map(|(id, _)| id)
-            .collect();
+        let stopped: Vec<String> = t.to_stop(|_| None).0.into_iter().map(|(id, _)| id).collect();
         assert_eq!(stopped, ["aaaa0002", "aaaa0003", "aaaa0005"]);
-        assert!(
-            t.launched.is_empty(),
-            "the one that ended by itself is forgotten"
-        );
+        assert!(t.launched.is_empty(), "the one that ended by itself is forgotten");
         // Kept across a restart: in the status file.
         let mut t = Tasks::default();
         t.apply(&launched("bbbb"), T0);
@@ -1401,12 +1011,7 @@ mod tests {
     /// ended by itself, nor when its Task never came.
     #[test]
     fn r_aup_8_launched_sessions_at_work_hold_a_restart() {
-        let (working, waiting, done, gone) = (
-            "cccc0001-1111",
-            "cccc0002-2222",
-            "cccc0003-3333",
-            "cccc0004-4444",
-        );
+        let (working, waiting, done, gone) = ("cccc0001-1111", "cccc0002-2222", "cccc0003-3333", "cccc0004-4444");
         let mut t = Tasks::default();
         for id in [working, waiting, done, gone] {
             t.apply(&launched(&id[..8]), T0);
@@ -1415,17 +1020,8 @@ mod tests {
         t.apply(&launched("cccc0005"), T0);
         t.apply(&report(waiting, TaskState::InputRequired), T1);
         t.apply(&report(done, TaskState::Completed), T1);
-        t.apply(
-            &Activity::Deregister {
-                session_id: gone.into(),
-            },
-            T1,
-        );
-        assert_eq!(
-            t.at_work(),
-            2,
-            "the working one and the one waiting on the person"
-        );
+        t.apply(&Activity::Deregister { session_id: gone.into() }, T1);
+        assert_eq!(t.at_work(), 2, "the working one and the one waiting on the person");
     }
 
     #[test]
@@ -1433,21 +1029,9 @@ mod tests {
         let mut t = Tasks::default();
         t.apply(&reg("s"), T0);
         t.agent_state("s", TaskState::InputRequired, T0);
-        assert!(t.apply(
-            &Activity::Active {
-                session_id: "s".into()
-            },
-            T1
-        ));
-        assert_eq!(
-            state(&t, "s"),
-            (TaskState::InputRequired, Some(Provenance::Agent)),
-            "the agent's own input-required stands"
-        );
-        assert_eq!(
-            t.get("s").unwrap().metadata.gruntas.last_activity,
-            Some(Field::harness(T1.into()))
-        );
+        assert!(t.apply(&Activity::Active { session_id: "s".into() }, T1));
+        assert_eq!(state(&t, "s"), (TaskState::InputRequired, Some(Provenance::Agent)), "the agent's own input-required stands");
+        assert_eq!(t.get("s").unwrap().metadata.gruntas.last_activity, Some(Field::harness(T1.into())));
     }
 
     #[test]
@@ -1459,32 +1043,14 @@ mod tests {
         // A compaction or resume registers again: no answer.
         t.apply(&reg("s"), T1);
         turn_end(&mut t, "s", false);
-        assert_eq!(
-            state(&t, "s"),
-            (TaskState::InputRequired, Some(Provenance::Agent))
-        );
+        assert_eq!(state(&t, "s"), (TaskState::InputRequired, Some(Provenance::Agent)));
         // The person's next prompt starts a turn: its first activity.
-        assert!(t.apply(
-            &Activity::ToolEnd {
-                session_id: "s".into(),
-                prompt: None,
-                dir: None
-            },
-            T2
-        ));
-        assert_eq!(
-            state(&t, "s"),
-            (TaskState::Working, Some(Provenance::Harness))
-        );
+        assert!(t.apply(&Activity::ToolEnd { session_id: "s".into(), prompt: None, dir: None }, T2));
+        assert_eq!(state(&t, "s"), (TaskState::Working, Some(Provenance::Harness)));
         assert_eq!(t.get("s").unwrap().status.timestamp, T2);
         // And it stays working through the turn's end, as an unreported session.
         turn_end(&mut t, "s", false);
-        t.apply(
-            &Activity::Active {
-                session_id: "s".into(),
-            },
-            T2,
-        );
+        t.apply(&Activity::Active { session_id: "s".into() }, T2);
         assert_eq!(state(&t, "s").0, TaskState::Working);
     }
 
@@ -1495,18 +1061,8 @@ mod tests {
         t.apply(&report("s", TaskState::InputRequired), T0);
         t.capped("s", "at the cap", T0);
         turn_end(&mut t, "s", false);
-        t.apply(
-            &Activity::ToolEnd {
-                session_id: "s".into(),
-                prompt: None,
-                dir: None,
-            },
-            T1,
-        );
-        assert_eq!(
-            state(&t, "s"),
-            (TaskState::InputRequired, Some(Provenance::Harness))
-        );
+        t.apply(&Activity::ToolEnd { session_id: "s".into(), prompt: None, dir: None }, T1);
+        assert_eq!(state(&t, "s"), (TaskState::InputRequired, Some(Provenance::Harness)));
     }
 
     #[test]
@@ -1516,39 +1072,16 @@ mod tests {
         t.apply(&reg("b"), T0);
         t.agent_state("a", TaskState::Working, T0);
         t.agent_state("b", TaskState::Failed, T0);
-        t.apply(
-            &Activity::Deregister {
-                session_id: "a".into(),
-            },
-            T1,
-        );
-        t.apply(
-            &Activity::Deregister {
-                session_id: "b".into(),
-            },
-            T1,
-        );
-        assert_eq!(
-            state(&t, "a"),
-            (TaskState::Completed, Some(Provenance::Harness))
-        );
+        t.apply(&Activity::Deregister { session_id: "a".into() }, T1);
+        t.apply(&Activity::Deregister { session_id: "b".into() }, T1);
+        assert_eq!(state(&t, "a"), (TaskState::Completed, Some(Provenance::Harness)));
         assert_eq!(state(&t, "b"), (TaskState::Failed, Some(Provenance::Agent)));
         assert_eq!(health(&t, "a"), Health::NotServing);
         // A permission prompt changes nothing once it is over; a resume
         // starts it again.
-        assert!(!t.apply(
-            &Activity::PermissionRequest {
-                session_id: "a".into(),
-                tool_name: None,
-                tool_input: None
-            },
-            T1
-        ));
+        assert!(!t.apply(&Activity::PermissionRequest { session_id: "a".into(), tool_name: None, tool_input: None }, T1));
         t.apply(&reg("b"), T2);
-        assert_eq!(
-            state(&t, "b"),
-            (TaskState::Working, Some(Provenance::Harness))
-        );
+        assert_eq!(state(&t, "b"), (TaskState::Working, Some(Provenance::Harness)));
         assert_eq!(health(&t, "b"), Health::Serving);
     }
 
@@ -1560,32 +1093,20 @@ mod tests {
         let mut t = Tasks::default();
         r.apply(&reg("s"));
         t.apply(&reg("s"), T0);
-        let report = gruntas_client::status::Report {
-            state: Some(TaskState::Completed),
-            pr: Some("https://github.com/o/r/pull/1".into()),
-            ..Default::default()
-        };
+        let report = gruntas_client::status::Report { state: Some(TaskState::Completed), pr: Some("https://github.com/o/r/pull/1".into()), ..Default::default() };
         r.report("s", "done", &report, jiff::Timestamp::now());
         t.agent_state("s", TaskState::Completed, T1);
         assert!(t.take_reported(r.task("s").unwrap()));
         assert!(!t.take_reported(r.task("s").unwrap()), "once");
-        let end = Activity::Deregister {
-            session_id: "s".into(),
-        };
+        let end = Activity::Deregister { session_id: "s".into() };
         r.apply(&end);
         t.apply(&end, T2);
         assert!(r.task("s").is_none(), "the registry forgot it");
         let k = t.get("s").unwrap();
         assert_eq!(k.status.state, TaskState::Completed);
-        assert_eq!(
-            k.status.message.as_ref().map(|m| m.summary()).as_deref(),
-            Some("done")
-        );
+        assert_eq!(k.status.message.as_ref().map(|m| m.summary()).as_deref(), Some("done"));
         assert_eq!(k.history.len(), 1);
-        assert_eq!(
-            k.metadata.gruntas.pr.as_ref().map(|f| f.value.as_str()),
-            Some("https://github.com/o/r/pull/1")
-        );
+        assert_eq!(k.metadata.gruntas.pr.as_ref().map(|f| f.value.as_str()), Some("https://github.com/o/r/pull/1"));
     }
 
     #[test]
@@ -1594,40 +1115,14 @@ mod tests {
         for id in ["live", "gone", "done"] {
             t.apply(&reg(id), T0);
         }
-        t.apply(
-            &Activity::PermissionRequest {
-                session_id: "gone".into(),
-                tool_name: None,
-                tool_input: None,
-            },
-            T0,
-        );
+        t.apply(&Activity::PermissionRequest { session_id: "gone".into(), tool_name: None, tool_input: None }, T0);
         t.agent_state("done", TaskState::Completed, T0);
         assert!(t.vanished(|id| id == "live", T1));
         assert!(!t.vanished(|id| id == "live", T2), "once");
-        assert_eq!(
-            (state(&t, "live"), health(&t, "live")),
-            (
-                (TaskState::Working, Some(Provenance::Harness)),
-                Health::Serving
-            )
-        );
-        assert_eq!(
-            (state(&t, "gone"), health(&t, "gone")),
-            (
-                (TaskState::Canceled, Some(Provenance::Harness)),
-                Health::NotServing
-            )
-        );
+        assert_eq!((state(&t, "live"), health(&t, "live")), ((TaskState::Working, Some(Provenance::Harness)), Health::Serving));
+        assert_eq!((state(&t, "gone"), health(&t, "gone")), ((TaskState::Canceled, Some(Provenance::Harness)), Health::NotServing));
         assert_eq!(t.get("gone").unwrap().status.timestamp, T1);
-        assert_eq!(
-            (state(&t, "done"), health(&t, "done")),
-            (
-                (TaskState::Completed, Some(Provenance::Agent)),
-                Health::NotServing
-            ),
-            "the agent's terminal report stands"
-        );
+        assert_eq!((state(&t, "done"), health(&t, "done")), ((TaskState::Completed, Some(Provenance::Agent)), Health::NotServing), "the agent's terminal report stands");
     }
 
     #[test]
@@ -1636,18 +1131,8 @@ mod tests {
         for n in 0..MAX_TASKS {
             t.apply(&reg(&format!("s{n:05}")), T1);
         }
-        t.apply(
-            &Activity::Deregister {
-                session_id: "s00500".into(),
-            },
-            T2,
-        );
-        t.apply(
-            &Activity::Deregister {
-                session_id: "s00700".into(),
-            },
-            T1,
-        );
+        t.apply(&Activity::Deregister { session_id: "s00500".into() }, T2);
+        t.apply(&Activity::Deregister { session_id: "s00700".into() }, T1);
         t.apply(&reg("new"), T2);
         assert_eq!(t.tasks().count(), MAX_TASKS);
         assert!(t.get("s00700").is_none() && t.get("s00500").is_some() && t.get("new").is_some());
@@ -1659,36 +1144,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("sub")).unwrap();
         let root = root.canonicalize().unwrap();
-        let git_ = |args: &[&str]| {
-            assert!(
-                std::process::Command::new("git")
-                    .args([
-                        "-c",
-                        "user.name=t",
-                        "-c",
-                        "user.email=t@t",
-                        "-c",
-                        "commit.gpgSign=false"
-                    ])
-                    .args(args)
-                    .current_dir(&root)
-                    .stdout(Stdio::null())
-                    .status()
-                    .unwrap()
-                    .success()
-            )
-        };
+        let git_ = |args: &[&str]| assert!(std::process::Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgSign=false"]).args(args).current_dir(&root).stdout(Stdio::null()).status().unwrap().success());
         git_(&["init", "-q", "-b", "trunk"]);
         let g = git(&root.join("sub")).unwrap().unwrap();
-        assert_eq!(
-            (
-                g.branch.as_deref(),
-                g.head.as_deref(),
-                g.worktree.as_str(),
-                g.dirty
-            ),
-            (Some("trunk"), None, root.to_str().unwrap(), false)
-        );
+        assert_eq!((g.branch.as_deref(), g.head.as_deref(), g.worktree.as_str(), g.dirty), (Some("trunk"), None, root.to_str().unwrap(), false));
         std::fs::write(root.join("f"), "x").unwrap();
         assert!(git(&root).unwrap().unwrap().dirty, "untracked counts");
         git_(&["add", "f"]);
@@ -1702,10 +1161,7 @@ mod tests {
         t.apply(&reg("s"), T0);
         assert!(t.set_git("s", Some(g.clone())));
         assert!(!t.set_git("s", Some(g)));
-        assert_eq!(
-            t.get("s").unwrap().metadata.gruntas.worktree,
-            Some(Field::harness(root.display().to_string()))
-        );
+        assert_eq!(t.get("s").unwrap().metadata.gruntas.worktree, Some(Field::harness(root.display().to_string())));
         assert!(t.set_git("s", None));
         assert_eq!(t.get("s").unwrap().metadata.gruntas.branch, None);
         assert_eq!(git(Path::new("/")), Some(None));
@@ -1723,14 +1179,7 @@ mod tests {
         t.agent_state("s", TaskState::Working, T1);
         t.save(&dir).unwrap();
         use std::os::unix::fs::PermissionsExt;
-        assert_eq!(
-            std::fs::metadata(dir.join(FILE))
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777,
-            0o600
-        );
+        assert_eq!(std::fs::metadata(dir.join(FILE)).unwrap().permissions().mode() & 0o777, 0o600);
         assert_eq!(Tasks::load(&dir), t);
         std::fs::write(dir.join(FILE), b"{nope").unwrap();
         assert_eq!(Tasks::load(&dir), Tasks::default());
@@ -1743,28 +1192,12 @@ mod tests {
         let mut t = Tasks::default();
         t.apply(&launched(&id[..8]), T0);
         t.apply(&reg(id), T0);
-        let k = crate::ladder::KeySpend {
-            account: "claude:key".into(),
-            baseline_usd: 4.0,
-            cap_usd: 10.0,
-        };
+        let k = crate::ladder::KeySpend { account: "claude:key".into(), baseline_usd: 4.0, cap_usd: 10.0 };
         assert_eq!(k.capped(13.9), None);
         let reason = k.capped(14.0).unwrap();
         assert!(t.capped(id, &reason, T1));
-        assert_eq!(
-            state(&t, id),
-            (TaskState::InputRequired, Some(Provenance::Harness))
-        );
-        assert_eq!(
-            t.get(id)
-                .unwrap()
-                .status
-                .message
-                .as_ref()
-                .unwrap()
-                .summary(),
-            reason
-        );
+        assert_eq!(state(&t, id), (TaskState::InputRequired, Some(Provenance::Harness)));
+        assert_eq!(t.get(id).unwrap().status.message.as_ref().unwrap().summary(), reason);
         assert!(t.is_capped(id));
         // Nor does its agent's report, a compaction, or the report's summary.
         t.apply(&report(id, TaskState::Completed), T1);
@@ -1772,51 +1205,17 @@ mod tests {
         let mut said = t.get(id).unwrap().clone();
         said.status.message = Some(gruntas_client::status::Message::text("m", "all done"));
         t.take_reported(&said);
-        assert_eq!(
-            (
-                state(&t, id).0,
-                t.get(id)
-                    .unwrap()
-                    .status
-                    .message
-                    .as_ref()
-                    .unwrap()
-                    .summary()
-            ),
-            (TaskState::InputRequired, reason.clone())
-        );
+        assert_eq!((state(&t, id).0, t.get(id).unwrap().status.message.as_ref().unwrap().summary()), (TaskState::InputRequired, reason.clone()));
         // No activity clears it, and once its turn ends its background
         // session is stopped.
-        t.apply(
-            &Activity::ToolEnd {
-                session_id: id.into(),
-                prompt: None,
-                dir: None,
-            },
-            T1,
-        );
+        t.apply(&Activity::ToolEnd { session_id: id.into(), prompt: None, dir: None }, T1);
         assert!(t.to_stop(|_| None).0.is_empty(), "mid-turn");
         turn_end(&mut t, id, false);
         assert_eq!(state(&t, id).0, TaskState::InputRequired);
-        assert_eq!(
-            t.to_stop(|_| None)
-                .0
-                .into_iter()
-                .map(|(i, _)| i)
-                .collect::<Vec<_>>(),
-            ["cccc0001"]
-        );
+        assert_eq!(t.to_stop(|_| None).0.into_iter().map(|(i, _)| i).collect::<Vec<_>>(), ["cccc0001"]);
         // Its end, or its process gone, leaves it input-required.
-        t.apply(
-            &Activity::Deregister {
-                session_id: id.into(),
-            },
-            T2,
-        );
-        assert_eq!(
-            (state(&t, id).0, health(&t, id)),
-            (TaskState::InputRequired, Health::NotServing)
-        );
+        t.apply(&Activity::Deregister { session_id: id.into() }, T2);
+        assert_eq!((state(&t, id).0, health(&t, id)), (TaskState::InputRequired, Health::NotServing));
         let mut gone = Tasks::default();
         gone.apply(&reg("g"), T0);
         gone.capped("g", &reason, T1);
@@ -1825,11 +1224,7 @@ mod tests {
         // Resumed (moved on by the person): at work again.
         gone.apply(&reg("g"), T2);
         assert_eq!(state(&gone, "g").0, TaskState::Working);
-        assert_eq!(
-            gone.get("g").unwrap().status.message,
-            None,
-            "the cap's reason goes with it"
-        );
+        assert_eq!(gone.get("g").unwrap().status.message, None, "the cap's reason goes with it");
         let back: Tasks = serde_json::from_slice(&t.to_json()).unwrap();
         assert_eq!(back, t, "kept across a restart");
     }
@@ -1842,60 +1237,24 @@ mod tests {
     fn rl04_a_continued_session_cancels_the_old_task_and_links_the_new() {
         let mut t = Tasks::default();
         t.apply(&reg("old"), T0);
-        let continued = Activity::Continued {
-            from: "old".into(),
-            to: "075bf2a9".into(),
-        };
+        let continued = Activity::Continued { from: "old".into(), to: "075bf2a9".into() };
         assert!(t.apply(&continued, T1));
         let old = t.get("old").unwrap();
-        assert_eq!(
-            (
-                old.status.state,
-                old.status.message.as_ref().map(Message::summary)
-            ),
-            (TaskState::Canceled, Some("continued on 075bf2a9".into()))
-        );
-        t.apply(
-            &Activity::Deregister {
-                session_id: "old".into(),
-            },
-            T2,
-        );
-        assert_eq!(
-            (state(&t, "old").0, health(&t, "old")),
-            (TaskState::Canceled, Health::NotServing),
-            "its end leaves it canceled"
-        );
+        assert_eq!((old.status.state, old.status.message.as_ref().map(Message::summary)), (TaskState::Canceled, Some("continued on 075bf2a9".into())));
+        t.apply(&Activity::Deregister { session_id: "old".into() }, T2);
+        assert_eq!((state(&t, "old").0, health(&t, "old")), (TaskState::Canceled, Health::NotServing), "its end leaves it canceled");
         t.apply(&reg("075bf2a9-1111-4222-8333-444455556666"), T2);
         let new = t.get("075bf2a9-1111-4222-8333-444455556666").unwrap();
-        assert_eq!(
-            new.metadata.gruntas.continued_from,
-            Some(Field::harness("old".into()))
-        );
+        assert_eq!(new.metadata.gruntas.continued_from, Some(Field::harness("old".into())));
         assert!(t.continued.is_empty(), "the link is taken once");
 
         t.apply(&reg("already"), T0);
-        t.apply(
-            &Activity::Continued {
-                from: "old".into(),
-                to: "already".into(),
-            },
-            T1,
-        );
-        assert_eq!(
-            t.get("already").unwrap().metadata.gruntas.continued_from,
-            Some(Field::harness("old".into()))
-        );
+        t.apply(&Activity::Continued { from: "old".into(), to: "already".into() }, T1);
+        assert_eq!(t.get("already").unwrap().metadata.gruntas.continued_from, Some(Field::harness("old".into())));
     }
 
     fn turn(t: &Tasks, id: &str) -> Option<(bool, String)> {
-        t.get(id)
-            .unwrap()
-            .metadata
-            .gruntas
-            .turn
-            .as_ref()
-            .map(|f| (f.value.ended, f.value.since.clone()))
+        t.get(id).unwrap().metadata.gruntas.turn.as_ref().map(|f| (f.value.ended, f.value.since.clone()))
     }
 
     /// W1-02 (D3, R-BRD-4): the published turn is set at the turn's end,
@@ -1904,41 +1263,14 @@ mod tests {
     fn w1_02_the_turn_is_published_ended_at_its_end_and_cleared_on_the_next_prompt() {
         let mut t = Tasks::default();
         t.apply(&reg("s"), T0);
-        assert_eq!(
-            turn(&t, "s"),
-            Some((true, T0.into())),
-            "registered, it waits at its first prompt"
-        );
-        t.apply(
-            &Activity::Active {
-                session_id: "s".into(),
-            },
-            T0,
-        );
-        assert_eq!(
-            turn(&t, "s"),
-            Some((false, T0.into())),
-            "its first prompt starts its turn"
-        );
-        t.apply(
-            &Activity::TurnEnd {
-                session_id: "s".into(),
-            },
-            T1,
-        );
+        assert_eq!(turn(&t, "s"), Some((true, T0.into())), "registered, it waits at its first prompt");
+        t.apply(&Activity::Active { session_id: "s".into() }, T0);
+        assert_eq!(turn(&t, "s"), Some((false, T0.into())), "its first prompt starts its turn");
+        t.apply(&Activity::TurnEnd { session_id: "s".into() }, T1);
         assert!(t.turn_end("s", false, T1));
         assert_eq!(turn(&t, "s"), Some((true, T1.into())));
-        assert!(t.apply(
-            &Activity::Active {
-                session_id: "s".into()
-            },
-            T2
-        ));
-        assert_eq!(
-            turn(&t, "s"),
-            Some((false, T2.into())),
-            "the next prompt clears it"
-        );
+        assert!(t.apply(&Activity::Active { session_id: "s".into() }, T2));
+        assert_eq!(turn(&t, "s"), Some((false, T2.into())), "the next prompt clears it");
         // The A2A state is not what moves.
         assert_eq!(state(&t, "s").0, TaskState::Working);
     }
@@ -1950,34 +1282,15 @@ mod tests {
     fn w1_02_a_resumed_session_waits_at_its_prompt() {
         let mut t = Tasks::default();
         t.apply(&reg("s"), T0);
-        t.apply(
-            &Activity::Active {
-                session_id: "s".into(),
-            },
-            T0,
-        );
-        t.apply(
-            &Activity::TurnEnd {
-                session_id: "s".into(),
-            },
-            T1,
-        );
+        t.apply(&Activity::Active { session_id: "s".into() }, T0);
+        t.apply(&Activity::TurnEnd { session_id: "s".into() }, T1);
         t.turn_end("s", false, T1);
         t.apply(&reg("s"), T2);
         assert_eq!(turn(&t, "s").map(|x| x.0), Some(true), "resumed, it waits");
-        t.apply(
-            &Activity::Active {
-                session_id: "s".into(),
-            },
-            T2,
-        );
+        t.apply(&Activity::Active { session_id: "s".into() }, T2);
         assert_eq!(turn(&t, "s").map(|x| x.0), Some(false));
         t.apply(&reg("s"), T2);
-        assert_eq!(
-            turn(&t, "s").map(|x| x.0),
-            Some(false),
-            "compacted mid-turn, it works on"
-        );
+        assert_eq!(turn(&t, "s").map(|x| x.0), Some(false), "compacted mid-turn, it works on");
     }
 
     /// W1-02: the Stop hook's reminder block is no end; the end after it is.
@@ -1985,62 +1298,28 @@ mod tests {
     fn w1_02_the_report_reminder_leaves_the_turn_going() {
         let mut t = Tasks::default();
         t.apply(&reg("s"), T0);
-        t.apply(
-            &Activity::TurnEnd {
-                session_id: "s".into(),
-            },
-            T1,
-        );
+        t.apply(&Activity::TurnEnd { session_id: "s".into() }, T1);
         t.turn_end("s", true, T1);
         assert_eq!(turn(&t, "s").map(|x| x.0), Some(false));
-        t.apply(
-            &Activity::TurnEnd {
-                session_id: "s".into(),
-            },
-            T2,
-        );
+        t.apply(&Activity::TurnEnd { session_id: "s".into() }, T2);
         t.turn_end("s", true, T2);
-        assert_eq!(
-            turn(&t, "s").map(|x| x.0),
-            Some(true),
-            "the end after the reminder is the end"
-        );
+        assert_eq!(turn(&t, "s").map(|x| x.0), Some(true), "the end after the reminder is the end");
     }
 
     /// W1-02 with D2: an agent's own input-required still wins over an
     /// ended turn on the board.
     #[test]
     fn w1_02_an_agent_reported_input_required_still_wins() {
-        use gruntas_client::board::{Group, Session, group_of};
+        use gruntas_client::board::{group_of, Group, Session};
         let mut t = Tasks::default();
         t.apply(&reg("s"), T0);
         t.apply(&report("s", TaskState::InputRequired), T1);
-        t.apply(
-            &Activity::TurnEnd {
-                session_id: "s".into(),
-            },
-            T1,
-        );
+        t.apply(&Activity::TurnEnd { session_id: "s".into() }, T1);
         t.turn_end("s", false, T1);
         let task = t.get("s").unwrap();
-        assert_eq!(
-            task.metadata.gruntas.turn.as_ref().map(|f| f.value.ended),
-            Some(true)
-        );
+        assert_eq!(task.metadata.gruntas.turn.as_ref().map(|f| f.value.ended), Some(true));
         let now: jiff::Timestamp = T2.parse().unwrap();
-        assert_eq!(
-            group_of(
-                &Session::of_task(
-                    task,
-                    "m",
-                    "m",
-                    Some(jiff::SignedDuration::from_secs(1)),
-                    now
-                ),
-                now
-            ),
-            Some(Group::NeedsYou)
-        );
+        assert_eq!(group_of(&Session::of_task(task, "m", "m", Some(jiff::SignedDuration::from_secs(1)), now), now), Some(Group::NeedsYou));
     }
 
     /// W1-02 (D6): the title is the transcript's first prompt, its first
@@ -2058,15 +1337,7 @@ mod tests {
         t.apply(&reg("s"), T0);
         assert!(t.untitled("s"));
         assert!(t.set_title("s", first.as_deref()));
-        let title = t
-            .get("s")
-            .unwrap()
-            .metadata
-            .gruntas
-            .title
-            .clone()
-            .unwrap()
-            .value;
+        let title = t.get("s").unwrap().metadata.gruntas.title.clone().unwrap().value;
         assert_eq!(title, "x".repeat(gruntas_client::board::TITLE_CHARS));
         assert!(!t.set_title("s", Some("a later prompt")), "set once");
         assert!(!t.untitled("s"));
@@ -2082,24 +1353,9 @@ mod tests {
     fn w1_02_a_permission_prompt_says_what_it_asks() {
         let mut t = Tasks::default();
         t.apply(&reg("s"), T0);
-        t.apply(
-            &Activity::PermissionRequest {
-                session_id: "s".into(),
-                tool_name: Some("Bash".into()),
-                tool_input: Some(serde_json::json!({"command": "cargo test\nrm -rf /"})),
-            },
-            T1,
-        );
-        assert_eq!(
-            t.get("s").unwrap().metadata.gruntas.waiting_on,
-            Some(Field::harness("Bash(cargo test)".into()))
-        );
-        t.apply(
-            &Activity::Active {
-                session_id: "s".into(),
-            },
-            T2,
-        );
+        t.apply(&Activity::PermissionRequest { session_id: "s".into(), tool_name: Some("Bash".into()), tool_input: Some(serde_json::json!({"command": "cargo test\nrm -rf /"})) }, T1);
+        assert_eq!(t.get("s").unwrap().metadata.gruntas.waiting_on, Some(Field::harness("Bash(cargo test)".into())));
+        t.apply(&Activity::Active { session_id: "s".into() }, T2);
         assert_eq!(t.get("s").unwrap().metadata.gruntas.waiting_on, None);
     }
 
@@ -2111,32 +1367,13 @@ mod tests {
         let mut t = Tasks::default();
         t.apply(&reg("s"), T0);
         t.set_title("s", Some("a secret first prompt"));
-        t.apply(
-            &Activity::PermissionRequest {
-                session_id: "s".into(),
-                tool_name: Some("Bash".into()),
-                tool_input: Some(serde_json::json!({"command": "secret-cmd"})),
-            },
-            T1,
-        );
+        t.apply(&Activity::PermissionRequest { session_id: "s".into(), tool_name: Some("Bash".into()), tool_input: Some(serde_json::json!({"command": "secret-cmd"})) }, T1);
         let task = t.get("s").unwrap().clone();
-        let board = gruntas_client::status::Board {
-            device: "d".into(),
-            published_at: T1.into(),
-            sessions: vec!["s".into()],
-            tasks: vec![task.clone()],
-            load_history: Vec::new(),
-        };
+        let board = gruntas_client::status::Board { device: "d".into(), published_at: T1.into(), sessions: vec!["s".into()], tasks: vec![task.clone()], load_history: Vec::new() };
         let counts = serde_json::to_string(&gruntas_client::status::Counts::of(&board)).unwrap();
-        let shared =
-            serde_json::to_string(&crate::sync::project_share::status_line(&task)).unwrap();
+        let shared = serde_json::to_string(&crate::sync::project_share::status_line(&task)).unwrap();
         for clear in [counts, shared] {
-            assert!(
-                !clear.contains("secret")
-                    && !clear.contains("\"turn\"")
-                    && !clear.contains("title"),
-                "{clear}"
-            );
+            assert!(!clear.contains("secret") && !clear.contains("\"turn\"") && !clear.contains("title"), "{clear}");
         }
     }
 
@@ -2150,18 +1387,8 @@ mod tests {
         let mut published = 0;
         for i in 0..20u64 {
             let now = format!("2026-11-23T12:00:0{}Z", i / 10);
-            t.apply(
-                &Activity::Active {
-                    session_id: "s".into(),
-                },
-                &now,
-            );
-            t.apply(
-                &Activity::TurnEnd {
-                    session_id: "s".into(),
-                },
-                &now,
-            );
+            t.apply(&Activity::Active { session_id: "s".into() }, &now);
+            t.apply(&Activity::TurnEnd { session_id: "s".into() }, &now);
             t.turn_end("s", false, &now);
             let tasks: Vec<Task> = t.tasks().cloned().collect();
             let at = start + std::time::Duration::from_millis(i * 50);
@@ -2177,44 +1404,20 @@ mod tests {
     /// two hours of silence, and back to Running on new activity.
     #[test]
     fn w1_03_a_registration_without_a_process_goes_quiet_after_two_hours() {
-        use gruntas_client::board::{Group, Session, group_of};
+        use gruntas_client::board::{group_of, Group, Session};
         let mut t = Tasks::default();
         t.apply(&reg("s"), T0);
-        t.apply(
-            &Activity::Active {
-                session_id: "s".into(),
-            },
-            T0,
-        );
-        let at = |secs: i64| {
-            T0.parse::<jiff::Timestamp>().unwrap() + jiff::SignedDuration::from_secs(secs)
-        };
+        t.apply(&Activity::Active { session_id: "s".into() }, T0);
+        let at = |secs: i64| T0.parse::<jiff::Timestamp>().unwrap() + jiff::SignedDuration::from_secs(secs);
         let group = |t: &Tasks, now: jiff::Timestamp| {
             let task = t.get("s").unwrap();
-            let last: jiff::Timestamp = task
-                .metadata
-                .gruntas
-                .last_activity
-                .as_ref()
-                .unwrap()
-                .value
-                .parse()
-                .unwrap();
-            group_of(
-                &Session::of_task(task, "m", "m", Some(now.duration_since(last)), now),
-                now,
-            )
+            let last: jiff::Timestamp = task.metadata.gruntas.last_activity.as_ref().unwrap().value.parse().unwrap();
+            group_of(&Session::of_task(task, "m", "m", Some(now.duration_since(last)), now), now)
         };
         let two_hours = UNWATCHED_QUIET.as_secs() as i64;
         assert!(!t.quiet_unwatched(|_| true, |_| None, at(two_hours - 1)));
-        assert!(
-            !t.quiet_unwatched(|_| true, |_| Some(at(two_hours)), at(two_hours)),
-            "its transcript was written"
-        );
-        assert!(
-            !t.quiet_unwatched(|_| false, |_| None, at(two_hours)),
-            "a watched process is the prune's"
-        );
+        assert!(!t.quiet_unwatched(|_| true, |_| Some(at(two_hours)), at(two_hours)), "its transcript was written");
+        assert!(!t.quiet_unwatched(|_| false, |_| None, at(two_hours)), "a watched process is the prune's");
         assert_eq!(group(&t, at(two_hours)), Some(Group::Running));
         assert!(t.quiet_unwatched(|_| true, |_| None, at(two_hours)));
         assert_eq!(group(&t, at(two_hours)), Some(Group::Quiet));
@@ -2223,12 +1426,7 @@ mod tests {
         assert_eq!(health(&t, "s"), Health::Serving);
         assert!(t.quiet_unwatched(|_| true, |_| None, at(2 * two_hours)));
         let later = at(2 * two_hours + 60).to_string();
-        t.apply(
-            &Activity::Active {
-                session_id: "s".into(),
-            },
-            &later,
-        );
+        t.apply(&Activity::Active { session_id: "s".into() }, &later);
         assert_eq!(health(&t, "s"), Health::Serving, "a hook brings it back");
         assert_eq!(group(&t, at(2 * two_hours + 60)), Some(Group::Running));
     }
@@ -2239,8 +1437,7 @@ mod tests {
     fn w1_03_a_fresh_session_without_a_process_stays_ready() {
         let mut t = Tasks::default();
         t.apply(&reg("s"), T0);
-        let late = T0.parse::<jiff::Timestamp>().unwrap()
-            + jiff::SignedDuration::from_secs(UNWATCHED_QUIET.as_secs() as i64);
+        let late = T0.parse::<jiff::Timestamp>().unwrap() + jiff::SignedDuration::from_secs(UNWATCHED_QUIET.as_secs() as i64);
         assert!(!t.quiet_unwatched(|_| true, |_| None, late));
         assert_eq!(health(&t, "s"), Health::Serving);
     }
@@ -2252,26 +1449,15 @@ mod tests {
         let mut t = Tasks::default();
         t.apply(&reg("s"), T0);
         t.apply(&report("s", TaskState::InputRequired), T0);
-        t.apply(
-            &Activity::TurnEnd {
-                session_id: "s".into(),
-            },
-            T0,
-        );
+        t.apply(&Activity::TurnEnd { session_id: "s".into() }, T0);
         t.turn_end("s", false, T0);
-        let late = T0.parse::<jiff::Timestamp>().unwrap()
-            + jiff::SignedDuration::from_secs(UNWATCHED_QUIET.as_secs() as i64);
+        let late = T0.parse::<jiff::Timestamp>().unwrap() + jiff::SignedDuration::from_secs(UNWATCHED_QUIET.as_secs() as i64);
         assert!(t.quiet_unwatched(|_| true, |_| None, late));
         assert_eq!(health(&t, "s"), Health::Unknown);
         // One merely Ready stays as it is.
         let mut r = Tasks::default();
         r.apply(&reg("r"), T0);
-        r.apply(
-            &Activity::TurnEnd {
-                session_id: "r".into(),
-            },
-            T0,
-        );
+        r.apply(&Activity::TurnEnd { session_id: "r".into() }, T0);
         r.turn_end("r", false, T0);
         assert!(!r.quiet_unwatched(|_| true, |_| None, late));
     }
@@ -2284,14 +1470,8 @@ mod tests {
         let mut t = Tasks::default();
         t.apply(&launched(&id[..8]), T0);
         t.apply(&reg(id), T0);
-        t.apply(
-            &Activity::Active {
-                session_id: id.into(),
-            },
-            T0,
-        );
-        let late = T0.parse::<jiff::Timestamp>().unwrap()
-            + jiff::SignedDuration::from_secs(UNWATCHED_QUIET.as_secs() as i64);
+        t.apply(&Activity::Active { session_id: id.into() }, T0);
+        let late = T0.parse::<jiff::Timestamp>().unwrap() + jiff::SignedDuration::from_secs(UNWATCHED_QUIET.as_secs() as i64);
         assert!(t.quiet_unwatched(|_| true, |_| None, late));
         assert_eq!(t.at_work(), 1, "it still holds a restart");
         t.apply(&report(id, TaskState::Completed), T1);

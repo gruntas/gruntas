@@ -13,8 +13,8 @@
 
 use super::Ctx;
 use crate::output::Format;
-use gruntas_api::{Error, fail};
-use serde_json::{Value, json};
+use gruntas_api::{fail, Error};
+use serde_json::{json, Value};
 
 pub(super) fn accept(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let on = switch(args, "gruntas server accept")?;
@@ -43,10 +43,7 @@ fn switch(args: &[String], command: &str) -> Result<bool, Error> {
     match args {
         [a] if a == "on" => Ok(true),
         [a] if a == "off" => Ok(false),
-        _ => Err(fail(
-            "bad_argument",
-            format!("Say on or off after {command}"),
-        )),
+        _ => Err(fail("bad_argument", format!("Say on or off after {command}"))),
     }
 }
 
@@ -67,12 +64,7 @@ fn write(key: &str, on: bool) -> Result<(), Error> {
             raw.insert("sync".into(), Value::Object(sync));
         }
     })
-    .map_err(|e| {
-        fail(
-            "config_unwritable",
-            format!("could not write {}: {e}", path.display()),
-        )
-    })
+    .map_err(|e| fail("config_unwritable", format!("could not write {}: {e}", path.display())))
 }
 
 fn said(ctx: &mut Ctx, data: Value, summary: &str) -> Result<(), Error> {

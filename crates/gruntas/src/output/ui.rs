@@ -6,8 +6,8 @@
 //! Each primitive is a [`Block`] with a human form ([`Block::human`]) and a
 //! JSON form ([`Block::json`]); a screen is blocks, rendered by [`render`].
 
-use super::{BOLD, DIM, GREEN, RED, YELLOW, paint};
-use serde_json::{Value, json};
+use super::{paint, BOLD, DIM, GREEN, RED, YELLOW};
+use serde_json::{json, Value};
 
 /// Blue, for `?`: a question waiting for the person.
 pub(crate) const BLUE: &str = "34";
@@ -68,12 +68,7 @@ pub fn dot(colour: bool) -> String {
 
 /// Facts joined by ` · `.
 pub fn facts<S: AsRef<str>>(colour: bool, parts: &[S]) -> String {
-    parts
-        .iter()
-        .map(AsRef::as_ref)
-        .filter(|p| !p.is_empty())
-        .collect::<Vec<_>>()
-        .join(&format!(" {} ", dot(colour)))
+    parts.iter().map(AsRef::as_ref).filter(|p| !p.is_empty()).collect::<Vec<_>>().join(&format!(" {} ", dot(colour)))
 }
 
 /// How a column's cells line up.
@@ -92,10 +87,7 @@ pub struct Row {
 
 impl Row {
     pub fn new<S: Into<String>>(glyph: Option<Glyph>, cells: impl IntoIterator<Item = S>) -> Row {
-        Row {
-            glyph,
-            cells: cells.into_iter().map(Into::into).collect(),
-        }
+        Row { glyph, cells: cells.into_iter().map(Into::into).collect() }
     }
 }
 
@@ -114,30 +106,14 @@ pub struct Table {
 
 impl Table {
     pub fn new(columns: &[(&str, Align)], rows: Vec<Row>) -> Table {
-        assert!(
-            columns.len() <= COLUMNS,
-            "a table has at most {COLUMNS} columns"
-        );
-        Table {
-            columns: columns.iter().map(|(n, a)| (n.to_string(), *a)).collect(),
-            rows,
-            cap: ROWS,
-            more: None,
-        }
+        assert!(columns.len() <= COLUMNS, "a table has at most {COLUMNS} columns");
+        Table { columns: columns.iter().map(|(n, a)| (n.to_string(), *a)).collect(), rows, cap: ROWS, more: None }
     }
 
     /// No header row: rows alone, as status's groups show them.
     pub fn bare(aligns: &[Align], rows: Vec<Row>) -> Table {
-        assert!(
-            aligns.len() <= COLUMNS,
-            "a table has at most {COLUMNS} columns"
-        );
-        Table {
-            columns: aligns.iter().map(|a| (String::new(), *a)).collect(),
-            rows,
-            cap: ROWS,
-            more: None,
-        }
+        assert!(aligns.len() <= COLUMNS, "a table has at most {COLUMNS} columns");
+        Table { columns: aligns.iter().map(|a| (String::new(), *a)).collect(), rows, cap: ROWS, more: None }
     }
 
     pub fn cap(mut self, cap: usize) -> Table {
@@ -159,11 +135,7 @@ impl Table {
         let n = self.columns.len();
         let mut widths = vec![0; n];
         let header: Vec<String> = self.columns.iter().map(|(c, _)| c.to_uppercase()).collect();
-        for cells in shown
-            .iter()
-            .map(|r| &r.cells)
-            .chain(self.headed().then_some(&header))
-        {
+        for cells in shown.iter().map(|r| &r.cells).chain(self.headed().then_some(&header)) {
             for (i, c) in cells.iter().enumerate().take(n) {
                 widths[i] = widths[i].max(c.chars().count());
             }
@@ -185,28 +157,17 @@ impl Table {
             lines.push(format!("  {}", paint(colour, DIM, &line(&header))));
         }
         for r in shown {
-            let mark = r
-                .glyph
-                .map(|g| g.paint(colour))
-                .unwrap_or_else(|| " ".into());
+            let mark = r.glyph.map(|g| g.paint(colour)).unwrap_or_else(|| " ".into());
             lines.push(format!("{mark} {}", line(&r.cells)));
         }
         if self.rows.len() > shown.len() {
-            lines.push(more_line(
-                colour,
-                self.rows.len() - shown.len(),
-                self.more.as_deref(),
-            ));
+            lines.push(more_line(colour, self.rows.len() - shown.len(), self.more.as_deref()));
         }
         lines
     }
 
     fn json(&self) -> Value {
-        let rows: Vec<Value> = self
-            .rows
-            .iter()
-            .map(|r| json!({ "glyph": r.glyph.map(Glyph::name), "cells": r.cells }))
-            .collect();
+        let rows: Vec<Value> = self.rows.iter().map(|r| json!({ "glyph": r.glyph.map(Glyph::name), "cells": r.cells })).collect();
         let columns: Vec<&str> = self.columns.iter().map(|(c, _)| c.as_str()).collect();
         json!({ "kind": "table", "columns": columns, "rows": rows })
     }
@@ -237,15 +198,9 @@ pub enum Block {
     /// `?` a question waiting for the person.
     Waiting(String),
     /// `→ label:` then the command alone on its own line, in column 4.
-    Hint {
-        label: String,
-        command: String,
-    },
+    Hint { label: String, command: String },
     /// One line: what it waits for, and the time left.
-    Wait {
-        what: String,
-        left_secs: u64,
-    },
+    Wait { what: String, left_secs: u64 },
     /// An error, in four parts (D2).
     Error(Box<super::problem::Problem>),
     /// Dim detail, in column 2.
@@ -256,19 +211,11 @@ pub enum Block {
 
 impl Block {
     pub fn hint(label: impl Into<String>, command: impl Into<String>) -> Block {
-        Block::Hint {
-            label: label.into(),
-            command: command.into(),
-        }
+        Block::Hint { label: label.into(), command: command.into() }
     }
 
     pub fn kv<K: Into<String>, V: Into<String>>(pairs: impl IntoIterator<Item = (K, V)>) -> Block {
-        Block::Kv(
-            pairs
-                .into_iter()
-                .map(|(k, v)| (k.into(), v.into()))
-                .collect(),
-        )
+        Block::Kv(pairs.into_iter().map(|(k, v)| (k.into(), v.into())).collect())
     }
 
     /// The lines a person reads.
@@ -278,24 +225,15 @@ impl Block {
             Block::Header(s) => vec![s.clone()],
             Block::Table(t) => t.human(colour),
             Block::Kv(pairs) => {
-                let w = pairs
-                    .iter()
-                    .map(|(k, _)| k.chars().count())
-                    .max()
-                    .unwrap_or(0);
-                pairs
-                    .iter()
-                    .map(|(k, v)| format!("  {k}{}   {v}", " ".repeat(w - k.chars().count())))
-                    .collect()
+                let w = pairs.iter().map(|(k, _)| k.chars().count()).max().unwrap_or(0);
+                pairs.iter().map(|(k, v)| format!("  {k}{}   {v}", " ".repeat(w - k.chars().count()))).collect()
             }
             Block::Ok(s) => mark(Glyph::Ok, s),
             Block::Warn(s) => mark(Glyph::Warn, s),
             Block::Fail(s) => mark(Glyph::Fail, s),
             Block::Waiting(s) => mark(Glyph::Ask, s),
             Block::Hint { label, command } => hint_lines(colour, label, command),
-            Block::Wait { what, left_secs } => {
-                vec![format!("{what} {} {} left", dot(colour), clock(*left_secs))]
-            }
+            Block::Wait { what, left_secs } => vec![format!("{what} {} {} left", dot(colour), clock(*left_secs))],
             Block::Error(p) => p.human(colour),
             Block::Note(s) => vec![paint(colour, DIM, &format!("  {s}"))],
             Block::Gap => vec![String::new()],
@@ -308,22 +246,15 @@ impl Block {
             Block::Header(s) => json!({ "kind": "header", "text": s }),
             Block::Table(t) => t.json(),
             Block::Kv(pairs) => {
-                let map: serde_json::Map<String, Value> = pairs
-                    .iter()
-                    .map(|(k, v)| (k.clone(), Value::String(v.clone())))
-                    .collect();
+                let map: serde_json::Map<String, Value> = pairs.iter().map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect();
                 json!({ "kind": "kv", "fields": map })
             }
             Block::Ok(s) => json!({ "kind": "ok", "text": s }),
             Block::Warn(s) => json!({ "kind": "warn", "text": s }),
             Block::Fail(s) => json!({ "kind": "fail", "text": s }),
             Block::Waiting(s) => json!({ "kind": "waiting", "text": s }),
-            Block::Hint { label, command } => {
-                json!({ "kind": "hint", "label": label, "command": command })
-            }
-            Block::Wait { what, left_secs } => {
-                json!({ "kind": "wait", "what": what, "left_secs": left_secs })
-            }
+            Block::Hint { label, command } => json!({ "kind": "hint", "label": label, "command": command }),
+            Block::Wait { what, left_secs } => json!({ "kind": "wait", "what": what, "left_secs": left_secs }),
             Block::Error(p) => json!({ "kind": "error", "error": p.body() }),
             Block::Note(s) => json!({ "kind": "note", "text": s }),
             Block::Gap => json!({ "kind": "gap" }),
@@ -334,10 +265,7 @@ impl Block {
 /// `→ label:` and, under it in column 4, the command alone (bold).
 pub fn hint_lines(colour: bool, label: &str, command: &str) -> Vec<String> {
     let label = label.trim_end_matches(':');
-    vec![
-        format!("{} {label}:", paint(colour, BOLD, "→")),
-        format!("    {}", paint(colour, BOLD, command)),
-    ]
+    vec![format!("{} {label}:", paint(colour, BOLD, "→")), format!("    {}", paint(colour, BOLD, command))]
 }
 
 /// A time left, the way a wait line says it: `9:41`, or `1h 05m`.
@@ -386,11 +314,7 @@ pub fn visible(s: &str) -> usize {
 
 /// A screen, for a person.
 pub fn render(blocks: &[Block], colour: bool) -> String {
-    blocks
-        .iter()
-        .flat_map(|b| b.human(colour))
-        .collect::<Vec<_>>()
-        .join("\n")
+    blocks.iter().flat_map(|b| b.human(colour)).collect::<Vec<_>>().join("\n")
 }
 
 /// A screen, as data.
@@ -422,9 +346,7 @@ impl Kind {
 /// phone is a client, everything else a machine.
 pub fn kind_of(platform: &str) -> Kind {
     let p = platform.to_ascii_lowercase();
-    const CLIENT: [&str; 8] = [
-        "browser", "web", "ios", "iphone", "ipad", "android", "phone", "telegram",
-    ];
+    const CLIENT: [&str; 8] = ["browser", "web", "ios", "iphone", "ipad", "android", "phone", "telegram"];
     if CLIENT.iter().any(|c| p.contains(c)) {
         Kind::Client
     } else {
@@ -442,10 +364,7 @@ pub fn counts(colour: bool, machines: usize, clients: usize) -> String {
     if clients == 0 {
         return count(machines, Kind::Machine);
     }
-    facts(
-        colour,
-        &[count(machines, Kind::Machine), count(clients, Kind::Client)],
-    )
+    facts(colour, &[count(machines, Kind::Machine), count(clients, Kind::Client)])
 }
 
 #[cfg(test)]
@@ -472,28 +391,15 @@ mod tests {
         let (plain, painted) = both(&Block::Header("3 machines · all online".into()));
         assert_eq!(plain, "3 machines · all online");
         assert_eq!(painted, plain);
-        assert_eq!(
-            Block::Header("x".into()).json(),
-            json!({ "kind": "header", "text": "x" })
-        );
+        assert_eq!(Block::Header("x".into()).json(), json!({ "kind": "header", "text": "x" }));
     }
 
     #[test]
     fn r_cli_1_marks_put_colour_on_the_glyph_only() {
         for (b, glyph, code, kind) in [
             (Block::Ok("Server running".into()), "✓", GREEN, "ok"),
-            (
-                Block::Fail("Cancelled, nothing changed".into()),
-                "✗",
-                RED,
-                "fail",
-            ),
-            (
-                Block::Warn("mbp-m3 has no free memory".into()),
-                "!",
-                YELLOW,
-                "warn",
-            ),
+            (Block::Fail("Cancelled, nothing changed".into()), "✗", RED, "fail"),
+            (Block::Warn("mbp-m3 has no free memory".into()), "!", YELLOW, "warn"),
             (Block::Waiting("6 need you".into()), "?", BLUE, "waiting"),
         ] {
             let (plain, painted) = both(&b);
@@ -509,32 +415,20 @@ mod tests {
         let b = Block::hint("Fix it", "gruntas doctor --fix");
         let (plain, painted) = both(&b);
         assert_eq!(plain, "→ Fix it:\n    gruntas doctor --fix");
-        assert_eq!(
-            painted,
-            "\x1b[1m→\x1b[0m Fix it:\n    \x1b[1mgruntas doctor --fix\x1b[0m"
-        );
+        assert_eq!(painted, "\x1b[1m→\x1b[0m Fix it:\n    \x1b[1mgruntas doctor --fix\x1b[0m");
         // A label already ending in a colon gets one.
         assert_eq!(Block::hint("Fix it:", "x").human(false)[0], "→ Fix it:");
-        assert_eq!(
-            b.json(),
-            json!({ "kind": "hint", "label": "Fix it", "command": "gruntas doctor --fix" })
-        );
+        assert_eq!(b.json(), json!({ "kind": "hint", "label": "Fix it", "command": "gruntas doctor --fix" }));
     }
 
     #[test]
     fn r_cli_1_wait_is_one_line_with_the_time_left() {
-        let b = Block::Wait {
-            what: "Waiting for approval".into(),
-            left_secs: 581,
-        };
+        let b = Block::Wait { what: "Waiting for approval".into(), left_secs: 581 };
         let (plain, painted) = both(&b);
         assert_eq!(plain, "Waiting for approval · 9:41 left");
         assert!(painted.contains("\x1b[2m·\x1b[0m"));
         assert_eq!(clock(3900), "1h 05m");
-        assert_eq!(
-            b.json(),
-            json!({ "kind": "wait", "what": "Waiting for approval", "left_secs": 581 })
-        );
+        assert_eq!(b.json(), json!({ "kind": "wait", "what": "Waiting for approval", "left_secs": 581 }));
     }
 
     #[test]
@@ -543,10 +437,7 @@ mod tests {
         let (plain, painted) = both(&b);
         assert_eq!(plain, "  Machine   primevise-arch\n  Up        4h 27m");
         assert_eq!(painted, plain);
-        assert_eq!(
-            b.json(),
-            json!({ "kind": "kv", "fields": { "Machine": "primevise-arch", "Up": "4h 27m" } })
-        );
+        assert_eq!(b.json(), json!({ "kind": "kv", "fields": { "Machine": "primevise-arch", "Up": "4h 27m" } }));
     }
 
     #[test]
@@ -556,34 +447,18 @@ mod tests {
             Row::new(Some(Glyph::Warn), ["mbp-m3", "5/22", "0 B"]),
             Row::new(None, ["mbp-x86", "1/16", "17 GB"]),
         ];
-        let t = Table::new(
-            &[
-                ("name", Align::Left),
-                ("agents", Align::Right),
-                ("free", Align::Right),
-            ],
-            rows,
-        );
+        let t = Table::new(&[("name", Align::Left), ("agents", Align::Right), ("free", Align::Right)], rows);
         let (plain, painted) = both(&Block::Table(t.clone()));
-        assert_eq!(
-            plain,
-            "  NAME     AGENTS   FREE\n✓ arch *     0/32  14 GB\n! mbp-m3     5/22    0 B\n  mbp-x86    1/16  17 GB"
-        );
+        assert_eq!(plain, "  NAME     AGENTS   FREE\n✓ arch *     0/32  14 GB\n! mbp-m3     5/22    0 B\n  mbp-x86    1/16  17 GB");
         assert!(painted.starts_with("  \x1b[2mNAME"));
         let capped = t.clone().cap(2).more("gruntas machines --detail");
         let (plain, _) = both(&Block::Table(capped.clone()));
-        assert_eq!(
-            plain.lines().last(),
-            Some("  + 1 more: gruntas machines --detail")
-        );
+        assert_eq!(plain.lines().last(), Some("  + 1 more: gruntas machines --detail"));
         assert_eq!(plain.lines().count(), 4);
         let j = Block::Table(capped).json();
         assert_eq!(j["columns"], json!(["name", "agents", "free"]));
         assert_eq!(j["rows"].as_array().unwrap().len(), 3, "JSON has every row");
-        assert_eq!(
-            j["rows"][0],
-            json!({ "glyph": "ok", "cells": ["arch *", "0/32", "14 GB"] })
-        );
+        assert_eq!(j["rows"][0], json!({ "glyph": "ok", "cells": ["arch *", "0/32", "14 GB"] }));
     }
 
     #[test]
@@ -595,24 +470,13 @@ mod tests {
 
     #[test]
     fn r_cli_1_a_bare_table_has_no_header() {
-        let t = Table::bare(
-            &[Align::Left, Align::Left],
-            vec![
-                Row::new(Some(Glyph::Ask), ["8m", "gruntas"]),
-                Row::new(Some(Glyph::Ask), ["12m", "trip1"]),
-            ],
-        );
-        assert_eq!(
-            Block::Table(t).human(false).join("\n"),
-            "? 8m   gruntas\n? 12m  trip1"
-        );
+        let t = Table::bare(&[Align::Left, Align::Left], vec![Row::new(Some(Glyph::Ask), ["8m", "gruntas"]), Row::new(Some(Glyph::Ask), ["12m", "trip1"])]);
+        assert_eq!(Block::Table(t).human(false).join("\n"), "? 8m   gruntas\n? 12m  trip1");
     }
 
     #[test]
     fn r_cli_2_error_block_renders_the_problem() {
-        let p = Problem::new("not_announced", "Not visible to your other machines")
-            .why("The server is running but hasn't announced")
-            .fix("Fix it", "gruntas doctor --fix");
+        let p = Problem::new("not_announced", "Not visible to your other machines").why("The server is running but hasn't announced").fix("Fix it", "gruntas doctor --fix");
         let b = Block::Error(Box::new(p.clone()));
         let (plain, _) = both(&b);
         assert_eq!(plain, p.human(false).join("\n"));
@@ -621,19 +485,10 @@ mod tests {
 
     #[test]
     fn r_cli_1_note_and_gap() {
-        assert_eq!(
-            both(&Block::Note("* this machine".into())).0,
-            "  * this machine"
-        );
+        assert_eq!(both(&Block::Note("* this machine".into())).0, "  * this machine");
         assert_eq!(Block::Note("x".into()).human(true)[0], "\x1b[2m  x\x1b[0m");
         assert_eq!(both(&Block::Gap).0, "");
-        assert_eq!(
-            render(
-                &[Block::Header("a".into()), Block::Gap, Block::Ok("b".into())],
-                false
-            ),
-            "a\n\n✓ b"
-        );
+        assert_eq!(render(&[Block::Header("a".into()), Block::Gap, Block::Ok("b".into())], false), "a\n\n✓ b");
         assert_eq!(render_json(&[Block::Gap]), json!([{ "kind": "gap" }]));
     }
 
@@ -642,13 +497,7 @@ mod tests {
         for p in ["linux", "macOS", "windows", "Darwin"] {
             assert_eq!(kind_of(p), Kind::Machine, "{p}");
         }
-        for p in [
-            "browser",
-            "Brave on macOS (web)",
-            "iOS",
-            "Telegram on iPhone",
-            "android",
-        ] {
+        for p in ["browser", "Brave on macOS (web)", "iOS", "Telegram on iPhone", "android"] {
             assert_eq!(kind_of(p), Kind::Client, "{p}");
         }
         assert_eq!(counts(false, 4, 3), "4 machines · 3 clients");
@@ -669,26 +518,15 @@ mod tests {
                 format!("{} A question waiting for you", Glyph::Ask.paint(colour)),
                 format!("{} Separates facts on one line", dot(colour)),
             ];
-            lines.extend(hint_lines(
-                colour,
-                "The one next action, its command alone below it",
-                "gruntas doctor --fix",
-            ));
+            lines.extend(hint_lines(colour, "The one next action, its command alone below it", "gruntas doctor --fix"));
             lines.join("\n") + "\n"
         };
         for (name, colour) in [("legend", false), ("legend.colour", true)] {
-            let file = std::path::PathBuf::from(format!(
-                "{}/tests/fixtures/screens/{name}.txt",
-                env!("CARGO_MANIFEST_DIR")
-            ));
+            let file = std::path::PathBuf::from(format!("{}/tests/fixtures/screens/{name}.txt", env!("CARGO_MANIFEST_DIR")));
             if std::env::var_os("GRUNTAS_BLESS").is_some() {
                 std::fs::write(&file, legend(colour)).unwrap();
             }
-            assert_eq!(
-                legend(colour),
-                std::fs::read_to_string(&file).unwrap_or_default(),
-                "{name} changed (GRUNTAS_BLESS=1 rewrites it)"
-            );
+            assert_eq!(legend(colour), std::fs::read_to_string(&file).unwrap_or_default(), "{name} changed (GRUNTAS_BLESS=1 rewrites it)");
         }
     }
 }

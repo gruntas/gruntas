@@ -380,19 +380,10 @@ pub fn sort(sessions: &[Session], scope: Scope, now: jiff::Timestamp) -> View {
         let kids = children.remove(&top.id).unwrap_or_default();
         // A row's activity is its freshest, its children's included: a top
         // whose subagent works is not silent.
-        let freshest = kids
-            .iter()
-            .filter_map(|c| c.last_activity)
-            .chain(top.last_activity)
-            .max();
-        let s = &Session {
-            last_activity: freshest,
-            ..top.clone()
-        };
+        let freshest = kids.iter().filter_map(|c| c.last_activity).chain(top.last_activity).max();
+        let s = &Session { last_activity: freshest, ..top.clone() };
         // Only a child that needs the person raises the row (D2).
-        let needy = kids
-            .iter()
-            .find(|c| group_of(c, now) == Some(Group::NeedsYou));
+        let needy = kids.iter().find(|c| group_of(c, now) == Some(Group::NeedsYou));
         let (group, why) = match (group_of(s, now), needy) {
             (Some(Group::NeedsYou), _) => (Group::NeedsYou, reason(s, Group::NeedsYou)),
             (_, Some(c)) => (Group::NeedsYou, reason(c, Group::NeedsYou)),
@@ -419,10 +410,7 @@ pub fn sort(sessions: &[Session], scope: Scope, now: jiff::Timestamp) -> View {
             machine_id: s.machine_id.clone(),
             machine_name: s.machine_name.clone(),
             lapsed: s.machine_lapsed,
-            last_known_seconds: s
-                .machine_last_known
-                .filter(|_| s.machine_lapsed)
-                .map(|d| d.as_secs()),
+            last_known_seconds: s.machine_last_known.filter(|_| s.machine_lapsed).map(|d| d.as_secs()),
             this_machine: s.this_machine,
             discovered: s.discovered,
             steerable: s.steerable,
@@ -488,9 +476,7 @@ fn reason(s: &Session, g: Group) -> String {
     match g {
         Group::NeedsYou => match (s.waiting_on.as_deref(), summary) {
             // The harness saw a permission prompt; the agent asked.
-            (Some(w), _) if s.state_source == Some(Provenance::Harness) => {
-                format!("permission: {w}")
-            }
+            (Some(w), _) if s.state_source == Some(Provenance::Harness) => format!("permission: {w}"),
             (Some(w), _) => format!("asks: {w}"),
             (None, Some(m)) => m.to_string(),
             (None, None) => "waiting for you".into(),

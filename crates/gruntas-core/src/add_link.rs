@@ -47,12 +47,7 @@ impl Route {
     /// random byte's low five bits, so every symbol is equally likely.
     pub fn generate() -> Route {
         let bytes: [u8; ROUTE_LEN] = e2e::random();
-        Route(
-            bytes
-                .iter()
-                .map(|b| ALPHABET[usize::from(b & 31)] as char)
-                .collect(),
-        )
+        Route(bytes.iter().map(|b| ALPHABET[usize::from(b & 31)] as char).collect())
     }
 
     /// Exactly 13 symbols of [`ALPHABET`], lowercase; anything else is refused.
@@ -102,15 +97,8 @@ pub fn key_hash(device: &DevicePublic, signing: &SigningPublic) -> KeyHash {
     keys[..32].copy_from_slice(&device.0);
     keys[32..].copy_from_slice(&signing.0);
     let h = e2e::labelled_hash(LABEL_ADD_LINK_KEY_V1, &keys);
-    let bits = h[..10]
-        .iter()
-        .fold(0u128, |acc, b| acc << 8 | u128::from(*b));
-    KeyHash(
-        (0..KEY_HASH_LEN)
-            .rev()
-            .map(|i| ALPHABET[((bits >> (5 * i)) & 31) as usize] as char)
-            .collect(),
-    )
+    let bits = h[..10].iter().fold(0u128, |acc, b| acc << 8 | u128::from(*b));
+    KeyHash((0..KEY_HASH_LEN).rev().map(|i| ALPHABET[((bits >> (5 * i)) & 31) as usize] as char).collect())
 }
 
 /// A link's fragment, read. Holds the code, so it is neither `Clone` nor
@@ -136,37 +124,23 @@ impl Fragment {
         if !in_alphabet(code, CODE_LEN, &lower) {
             return None;
         }
-        Some(Fragment {
-            route: Route::parse(route)?,
-            code: PairingCode::parse(code)?,
-            key_hash: KeyHash::parse(key)?,
-        })
+        Some(Fragment { route: Route::parse(route)?, code: PairingCode::parse(code)?, key_hash: KeyHash::parse(key)? })
     }
 }
 
 impl std::fmt::Debug for Fragment {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "Fragment {{ route: {}, code: …, key_hash: {} }}",
-            self.route, self.key_hash
-        )
+        write!(f, "Fragment {{ route: {}, code: …, key_hash: {} }}", self.route, self.key_hash)
     }
 }
 
 /// The fragment B prints, without the `#`. Wiped when dropped: it holds
 /// the code.
 pub fn fragment(route: &Route, code: &PairingCode, key_hash: &KeyHash) -> Zeroizing<String> {
-    let mut s = Zeroizing::new(String::with_capacity(
-        ROUTE_LEN + CODE_LEN + KEY_HASH_LEN + 2,
-    ));
+    let mut s = Zeroizing::new(String::with_capacity(ROUTE_LEN + CODE_LEN + KEY_HASH_LEN + 2));
     s.push_str(route.as_str());
     s.push('-');
-    s.extend(
-        code.as_bytes()
-            .iter()
-            .map(|b| b.to_ascii_lowercase() as char),
-    );
+    s.extend(code.as_bytes().iter().map(|b| b.to_ascii_lowercase() as char));
     s.push('-');
     s.push_str(key_hash.as_str());
     s

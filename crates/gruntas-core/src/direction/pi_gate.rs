@@ -57,11 +57,7 @@ pub const SOCKET_ENV: &str = "GRUNTAS_PI_GATE_SOCKET";
 
 /// What the gate sends the daemon.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(
-    tag = "type",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum GateMessage {
     /// The gate loaded, echoing the nonce it was started with.
     Loaded { nonce: String },
@@ -94,17 +90,11 @@ pub struct GateAnswer {
 
 /// Whether a call runs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(
-    tag = "kind",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Verdict {
     Allow,
     /// Refused, with the line the agent is told.
-    Deny {
-        reason: String,
-    },
+    Deny { reason: String },
     /// One a newer side added: refuses.
     #[serde(other)]
     Unknown,
@@ -134,10 +124,7 @@ mod tests {
     use super::*;
 
     fn allow(ask: &str) -> GateAnswer {
-        GateAnswer {
-            ask: ask.into(),
-            verdict: Verdict::Allow,
-        }
+        GateAnswer { ask: ask.into(), verdict: Verdict::Allow }
     }
 
     /// Only the nonce the engine started the gate with proves it loaded.
@@ -147,18 +134,8 @@ mod tests {
         assert!(proves_loaded(Some(&loaded), "n1"));
         assert!(!proves_loaded(Some(&loaded), "n2"));
         assert!(!proves_loaded(None, "n1"));
-        assert!(!proves_loaded(
-            Some(&GateMessage::Loaded {
-                nonce: String::new()
-            }),
-            ""
-        ));
-        let ask = GateMessage::Ask(CallAsk {
-            ask: "a1".into(),
-            call: "c1".into(),
-            tool: "bash".into(),
-            input: serde_json::json!({"command": "ls"}),
-        });
+        assert!(!proves_loaded(Some(&GateMessage::Loaded { nonce: String::new() }), ""));
+        let ask = GateMessage::Ask(CallAsk { ask: "a1".into(), call: "c1".into(), tool: "bash".into(), input: serde_json::json!({"command": "ls"}) });
         assert!(!proves_loaded(Some(&ask), "n1"));
     }
 
@@ -170,18 +147,8 @@ mod tests {
         assert!(!allows(None, "a1"));
         assert!(!allows(Some(&allow("a2")), "a1"));
         assert!(!allows(Some(&allow("")), ""));
-        assert!(!allows(
-            Some(&GateAnswer {
-                ask: "a1".into(),
-                verdict: Verdict::Deny {
-                    reason: "not in the profile".into()
-                }
-            }),
-            "a1"
-        ));
-        let newer: GateAnswer =
-            serde_json::from_str(r#"{"ask":"a1","verdict":{"kind":"allowOnce","until":3}}"#)
-                .unwrap();
+        assert!(!allows(Some(&GateAnswer { ask: "a1".into(), verdict: Verdict::Deny { reason: "not in the profile".into() } }), "a1"));
+        let newer: GateAnswer = serde_json::from_str(r#"{"ask":"a1","verdict":{"kind":"allowOnce","until":3}}"#).unwrap();
         assert_eq!(newer.verdict, Verdict::Unknown);
         assert!(!allows(Some(&newer), "a1"));
     }
@@ -192,18 +159,7 @@ mod tests {
         let loaded = serde_json::to_value(GateMessage::Loaded { nonce: "n1".into() }).unwrap();
         assert_eq!(loaded, serde_json::json!({"type": "loaded", "nonce": "n1"}));
         let ask: GateMessage = serde_json::from_str(r#"{"type":"ask","ask":"a1","call":"c1","tool":"edit","input":{"path":"a"},"extra":true}"#).unwrap();
-        assert_eq!(
-            ask,
-            GateMessage::Ask(CallAsk {
-                ask: "a1".into(),
-                call: "c1".into(),
-                tool: "edit".into(),
-                input: serde_json::json!({"path": "a"})
-            })
-        );
-        assert_eq!(
-            serde_json::to_value(allow("a1")).unwrap(),
-            serde_json::json!({"ask": "a1", "verdict": {"kind": "allow"}})
-        );
+        assert_eq!(ask, GateMessage::Ask(CallAsk { ask: "a1".into(), call: "c1".into(), tool: "edit".into(), input: serde_json::json!({"path": "a"}) }));
+        assert_eq!(serde_json::to_value(allow("a1")).unwrap(), serde_json::json!({"ask": "a1", "verdict": {"kind": "allow"}}));
     }
 }

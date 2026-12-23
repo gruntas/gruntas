@@ -61,12 +61,7 @@ fn js(e: String) -> JsError {
 /// value reads as it was written; a missing value as `null`; bytes as a
 /// `Uint8Array` (not `json_compatible`'s array of numbers).
 fn out<T: serde::Serialize>(v: &T) -> Result<JsValue, JsError> {
-    v.serialize(
-        &serde_wasm_bindgen::Serializer::new()
-            .serialize_maps_as_objects(true)
-            .serialize_missing_as_null(true),
-    )
-    .map_err(|e| JsError::new(&e.to_string()))
+    v.serialize(&serde_wasm_bindgen::Serializer::new().serialize_maps_as_objects(true).serialize_missing_as_null(true)).map_err(|e| JsError::new(&e.to_string()))
 }
 
 fn from<T: serde::de::DeserializeOwned>(v: JsValue) -> Result<T, JsError> {
@@ -82,19 +77,13 @@ impl BrowserDevice {
     /// A device signing for the registry at `apiOrigin`, which the key
     /// origin fixes itself.
     #[wasm_bindgen(constructor)]
-    pub fn new(
-        #[wasm_bindgen(js_name = apiOrigin)] api_origin: &str,
-    ) -> Result<BrowserDevice, JsError> {
+    pub fn new(#[wasm_bindgen(js_name = apiOrigin)] api_origin: &str) -> Result<BrowserDevice, JsError> {
         Browser::new(api_origin).map(BrowserDevice).map_err(js)
     }
 
     /// Puts a slot's bytes, as `takeWrites` gave them, back in memory.
     #[wasm_bindgen(js_name = loadSlot)]
-    pub fn load_slot(
-        &mut self,
-        #[wasm_bindgen(unchecked_param_type = "SlotName")] slot: &str,
-        bytes: &[u8],
-    ) -> Result<(), JsError> {
+    pub fn load_slot(&mut self, #[wasm_bindgen(unchecked_param_type = "SlotName")] slot: &str, bytes: &[u8]) -> Result<(), JsError> {
         self.0.load_slot(slot, bytes).map_err(js)
     }
 
@@ -124,16 +113,7 @@ impl BrowserDevice {
         #[wasm_bindgen(js_name = approvalSeed)] approval_seed: Option<Vec<u8>>,
     ) -> Result<Vec<u8>, JsError> {
         let seed = approval_seed.map(gruntas_core::Zeroizing::new);
-        self.0
-            .pair_start(
-                name,
-                os,
-                user_id,
-                a_device,
-                code,
-                seed.as_deref().map(|s| s.as_slice()),
-            )
-            .map_err(js)
+        self.0.pair_start(name, os, user_id, a_device, code, seed.as_deref().map(|s| s.as_slice())).map_err(js)
     }
 
     /// A's SPAKE2 message in, B's confirmation out.
@@ -165,40 +145,16 @@ impl BrowserDevice {
     /// credential id (D11), signed, with the module's own body; null when
     /// the pairing sealed none.
     #[wasm_bindgen(js_name = signRestoreBlob, unchecked_return_type = "SignedRequest | null")]
-    pub fn sign_restore_blob(
-        &mut self,
-        #[wasm_bindgen(js_name = credentialId)] credential_id: &str,
-        #[wasm_bindgen(js_name = nowMs)] now_ms: f64,
-    ) -> Result<JsValue, JsError> {
-        out(&self
-            .0
-            .sign_restore_blob(credential_id, millis(now_ms)?)
-            .map_err(js)?)
+    pub fn sign_restore_blob(&mut self, #[wasm_bindgen(js_name = credentialId)] credential_id: &str, #[wasm_bindgen(js_name = nowMs)] now_ms: f64) -> Result<JsValue, JsError> {
+        out(&self.0.sign_restore_blob(credential_id, millis(now_ms)?).map_err(js)?)
     }
 
     /// The restore blob sealed again over what this browser holds now,
     /// under the key from an add ceremony's approval seed (wiped by the
     /// call), as the PUT that keeps it under the passkey's credential id.
     #[wasm_bindgen(js_name = signRestoreReseal, unchecked_return_type = "SignedRequest")]
-    pub fn sign_restore_reseal(
-        &mut self,
-        #[wasm_bindgen(js_name = userId)] user_id: &str,
-        account: Option<String>,
-        #[wasm_bindgen(js_name = approvalSeed)] approval_seed: &mut [u8],
-        #[wasm_bindgen(js_name = credentialId)] credential_id: &str,
-        #[wasm_bindgen(js_name = nowMs)] now_ms: f64,
-    ) -> Result<JsValue, JsError> {
-        let put = millis(now_ms).and_then(|now| {
-            self.0
-                .sign_restore_reseal(
-                    user_id,
-                    account.as_deref(),
-                    approval_seed,
-                    credential_id,
-                    now,
-                )
-                .map_err(js)
-        });
+    pub fn sign_restore_reseal(&mut self, #[wasm_bindgen(js_name = userId)] user_id: &str, account: Option<String>, #[wasm_bindgen(js_name = approvalSeed)] approval_seed: &mut [u8], #[wasm_bindgen(js_name = credentialId)] credential_id: &str, #[wasm_bindgen(js_name = nowMs)] now_ms: f64) -> Result<JsValue, JsError> {
+        let put = millis(now_ms).and_then(|now| self.0.sign_restore_reseal(user_id, account.as_deref(), approval_seed, credential_id, now).map_err(js));
         approval_seed.fill(0);
         out(&put?)
     }
@@ -207,11 +163,7 @@ impl BrowserDevice {
     /// that found it (wiped by the call): who it says this browser is.
     /// Nothing is kept until `restoreFinish`.
     #[wasm_bindgen(js_name = restoreOpen, unchecked_return_type = "Restored")]
-    pub fn restore_open(
-        &mut self,
-        #[wasm_bindgen(js_name = approvalSeed)] approval_seed: &mut [u8],
-        sealed: &[u8],
-    ) -> Result<JsValue, JsError> {
+    pub fn restore_open(&mut self, #[wasm_bindgen(js_name = approvalSeed)] approval_seed: &mut [u8], sealed: &[u8]) -> Result<JsValue, JsError> {
         let opened = self.0.restore_open(approval_seed, sealed).map_err(js);
         approval_seed.fill(0);
         out(&opened?)
@@ -222,35 +174,22 @@ impl BrowserDevice {
     /// browser's wrap (`wraps`, from its own `…/key`; null when the list
     /// names the generation the blob holds); only then the keys kept.
     #[wasm_bindgen(js_name = restoreFinish, unchecked_return_type = "State")]
-    pub fn restore_finish(
-        &mut self,
-        #[wasm_bindgen(unchecked_param_type = "ListEntry[]")] entries: JsValue,
-        #[wasm_bindgen(unchecked_param_type = "KeyWraps | null")] wraps: JsValue,
-    ) -> Result<JsValue, JsError> {
+    pub fn restore_finish(&mut self, #[wasm_bindgen(unchecked_param_type = "ListEntry[]")] entries: JsValue, #[wasm_bindgen(unchecked_param_type = "KeyWraps | null")] wraps: JsValue) -> Result<JsValue, JsError> {
         let entries: Vec<ListEntry> = from(entries)?;
         let wraps: Option<KeyWraps> = from(wraps)?;
-        out(&self
-            .0
-            .restore_finish(&entries, wraps.as_ref())
-            .map_err(js)?)
+        out(&self.0.restore_finish(&entries, wraps.as_ref()).map_err(js)?)
     }
 
     /// The registry's device list, verified and kept.
     #[wasm_bindgen(js_name = adoptDeviceList, unchecked_return_type = "State")]
-    pub fn adopt_device_list(
-        &mut self,
-        #[wasm_bindgen(unchecked_param_type = "ListEntry[]")] entries: JsValue,
-    ) -> Result<JsValue, JsError> {
+    pub fn adopt_device_list(&mut self, #[wasm_bindgen(unchecked_param_type = "ListEntry[]")] entries: JsValue) -> Result<JsValue, JsError> {
         let entries: Vec<ListEntry> = from(entries)?;
         out(&self.0.adopt_device_list(&entries).map_err(js)?)
     }
 
     /// A rotated user key generation, verified and kept.
     #[wasm_bindgen(js_name = adoptKeyGeneration, unchecked_return_type = "State")]
-    pub fn adopt_key_generation(
-        &mut self,
-        #[wasm_bindgen(unchecked_param_type = "KeyWraps")] wraps: JsValue,
-    ) -> Result<JsValue, JsError> {
+    pub fn adopt_key_generation(&mut self, #[wasm_bindgen(unchecked_param_type = "KeyWraps")] wraps: JsValue) -> Result<JsValue, JsError> {
         let wraps: KeyWraps = from(wraps)?;
         out(&self.0.adopt_key_generation(&wraps).map_err(js)?)
     }
@@ -269,60 +208,30 @@ impl BrowserDevice {
 
     /// A host's answer to one of this browser's commands, opened.
     #[wasm_bindgen(js_name = openAnswer, unchecked_return_type = "HostAnswer")]
-    pub fn open_answer(
-        &mut self,
-        command: &str,
-        host: &str,
-        sealed: &[u8],
-    ) -> Result<JsValue, JsError> {
+    pub fn open_answer(&mut self, command: &str, host: &str, sealed: &[u8]) -> Result<JsValue, JsError> {
         out(&self.0.open_answer(command, host, sealed).map_err(js)?)
     }
 
     /// A command's answer record, opened.
     #[wasm_bindgen(js_name = openAnswerRecord, unchecked_return_type = "HostAnswer")]
-    pub fn open_answer_record(
-        &mut self,
-        command: &str,
-        host: &str,
-        sealed: &[u8],
-    ) -> Result<JsValue, JsError> {
-        out(&self
-            .0
-            .open_answer_record(command, host, sealed)
-            .map_err(js)?)
+    pub fn open_answer_record(&mut self, command: &str, host: &str, sealed: &[u8]) -> Result<JsValue, JsError> {
+        out(&self.0.open_answer_record(command, host, sealed).map_err(js)?)
     }
 
     /// Signs a GET of the device list, this browser's own wrapped key, a
     /// command's answer or answer record, or an add link's request, or the
     /// POST that claims that request; refuses any other request.
     #[wasm_bindgen(js_name = signRequest, unchecked_return_type = "SignedRequest")]
-    pub fn sign_request(
-        &mut self,
-        method: &str,
-        target: &str,
-        #[wasm_bindgen(js_name = nowMs)] now_ms: f64,
-    ) -> Result<JsValue, JsError> {
-        out(&self
-            .0
-            .sign_request(method, target, millis(now_ms)?)
-            .map_err(js)?)
+    pub fn sign_request(&mut self, method: &str, target: &str, #[wasm_bindgen(js_name = nowMs)] now_ms: f64) -> Result<JsValue, JsError> {
+        out(&self.0.sign_request(method, target, millis(now_ms)?).map_err(js)?)
     }
 
     /// Builds, seals and signs a host command from typed fields, with the
     /// person as its origin.
     #[wasm_bindgen(js_name = sealHostCommand, unchecked_return_type = "CommandPost")]
-    pub fn seal_host_command(
-        &mut self,
-        #[wasm_bindgen(js_name = userId)] user_id: &str,
-        to: &str,
-        #[wasm_bindgen(unchecked_param_type = "CommandRequest")] command: JsValue,
-        #[wasm_bindgen(js_name = nowMs)] now_ms: f64,
-    ) -> Result<JsValue, JsError> {
+    pub fn seal_host_command(&mut self, #[wasm_bindgen(js_name = userId)] user_id: &str, to: &str, #[wasm_bindgen(unchecked_param_type = "CommandRequest")] command: JsValue, #[wasm_bindgen(js_name = nowMs)] now_ms: f64) -> Result<JsValue, JsError> {
         let command: CommandRequest = from(command)?;
-        out(&self
-            .0
-            .seal_host_command(user_id, to, &command, millis(now_ms)?)
-            .map_err(js)?)
+        out(&self.0.seal_host_command(user_id, to, &command, millis(now_ms)?).map_err(js)?)
     }
 
     /// A step-up act approved under `epoch` with the approval key its own
@@ -330,20 +239,13 @@ impl BrowserDevice {
     /// module and in the caller's array alike): the key and its signature,
     /// over the act's typed fields.
     #[wasm_bindgen(unchecked_return_type = "Approval")]
-    pub fn approve(
-        &mut self,
-        #[wasm_bindgen(js_name = approvalSeed)] approval_seed: &mut [u8],
-        #[wasm_bindgen(unchecked_param_type = "Act")] act: JsValue,
-        epoch: f64,
-    ) -> Result<JsValue, JsError> {
+    pub fn approve(&mut self, #[wasm_bindgen(js_name = approvalSeed)] approval_seed: &mut [u8], #[wasm_bindgen(unchecked_param_type = "Act")] act: JsValue, epoch: f64) -> Result<JsValue, JsError> {
         let approved = (|| {
             let act: gruntas_core::approval::Act = from(act)?;
             if epoch.fract() != 0.0 || !(0.0..=9_007_199_254_740_991.0).contains(&epoch) {
                 return Err(JsError::new("the epoch is not a whole number"));
             }
-            self.0
-                .approve(approval_seed, &act, epoch as u64)
-                .map_err(js)
+            self.0.approve(approval_seed, &act, epoch as u64).map_err(js)
         })();
         approval_seed.fill(0);
         out(&approved?)
@@ -354,17 +256,10 @@ impl BrowserDevice {
     /// by the call as `approve` wipes it): refused unless it lapses after
     /// `nowMs` and at most 10 minutes past it.
     #[wasm_bindgen(js_name = approveAddMachine, unchecked_return_type = "Approval")]
-    pub fn approve_add_machine(
-        &mut self,
-        #[wasm_bindgen(js_name = approvalSeed)] approval_seed: &mut [u8],
-        #[wasm_bindgen(unchecked_param_type = "AddMachine")] act: JsValue,
-        #[wasm_bindgen(js_name = nowMs)] now_ms: f64,
-    ) -> Result<JsValue, JsError> {
+    pub fn approve_add_machine(&mut self, #[wasm_bindgen(js_name = approvalSeed)] approval_seed: &mut [u8], #[wasm_bindgen(unchecked_param_type = "AddMachine")] act: JsValue, #[wasm_bindgen(js_name = nowMs)] now_ms: f64) -> Result<JsValue, JsError> {
         let approved = (|| {
             let act: gruntas_core::add_machine::AddMachine = from(act)?;
-            self.0
-                .approve_add_machine(approval_seed, &act, millis(now_ms)?)
-                .map_err(js)
+            self.0.approve_add_machine(approval_seed, &act, millis(now_ms)?).map_err(js)
         })();
         approval_seed.fill(0);
         out(&approved?)
@@ -375,36 +270,18 @@ impl BrowserDevice {
     /// signed as the POST that carries it (D7 step 4): to a machine on the
     /// verified list only.
     #[wasm_bindgen(js_name = sealAddMachine, unchecked_return_type = "CommandPost")]
-    pub fn seal_add_machine(
-        &mut self,
-        #[wasm_bindgen(js_name = userId)] user_id: &str,
-        to: &str,
-        #[wasm_bindgen(unchecked_param_type = "AddMachine")] act: JsValue,
-        #[wasm_bindgen(unchecked_param_type = "Approval")] approval: JsValue,
-        code: &str,
-        #[wasm_bindgen(js_name = nowMs)] now_ms: f64,
-    ) -> Result<JsValue, JsError> {
+    pub fn seal_add_machine(&mut self, #[wasm_bindgen(js_name = userId)] user_id: &str, to: &str, #[wasm_bindgen(unchecked_param_type = "AddMachine")] act: JsValue, #[wasm_bindgen(unchecked_param_type = "Approval")] approval: JsValue, code: &str, #[wasm_bindgen(js_name = nowMs)] now_ms: f64) -> Result<JsValue, JsError> {
         let act: gruntas_core::add_machine::AddMachine = from(act)?;
         let approval: gruntas_core::approval::Approval = from(approval)?;
-        out(&self
-            .0
-            .seal_add_machine(user_id, to, &act, &approval, code, millis(now_ms)?)
-            .map_err(js)?)
+        out(&self.0.seal_add_machine(user_id, to, &act, &approval, code, millis(now_ms)?).map_err(js)?)
     }
 
     /// The approval key from `approvalSeed`, published: its public half
     /// signed by this browser's device key for `userId`, and its fingerprint.
     /// The seed is wiped by the call, as `approve` wipes it.
     #[wasm_bindgen(js_name = publishApprovalKey, unchecked_return_type = "ApprovalPublication")]
-    pub fn publish_approval_key(
-        &mut self,
-        #[wasm_bindgen(js_name = userId)] user_id: &str,
-        #[wasm_bindgen(js_name = approvalSeed)] approval_seed: &mut [u8],
-    ) -> Result<JsValue, JsError> {
-        let published = self
-            .0
-            .publish_approval_key(user_id, approval_seed)
-            .map_err(js);
+    pub fn publish_approval_key(&mut self, #[wasm_bindgen(js_name = userId)] user_id: &str, #[wasm_bindgen(js_name = approvalSeed)] approval_seed: &mut [u8]) -> Result<JsValue, JsError> {
+        let published = self.0.publish_approval_key(user_id, approval_seed).map_err(js);
         approval_seed.fill(0);
         out(&published?)
     }
@@ -416,26 +293,8 @@ impl BrowserDevice {
     /// signed as the PUT that replaces exactly that one; and the key's
     /// fingerprint. The seed is wiped by the call.
     #[wasm_bindgen(js_name = approvalKeyPut, unchecked_return_type = "ApprovalRecordPut")]
-    pub fn approval_key_put(
-        &mut self,
-        #[wasm_bindgen(js_name = userId)] user_id: &str,
-        #[wasm_bindgen(js_name = approvalSeed)] approval_seed: &mut [u8],
-        record: Option<Vec<u8>>,
-        #[wasm_bindgen(js_name = recordRevision)] record_revision: f64,
-        #[wasm_bindgen(js_name = nowMs)] now_ms: f64,
-    ) -> Result<JsValue, JsError> {
-        let put = whole(record_revision)
-            .and_then(|r| millis(now_ms).map(|now| (r, now)))
-            .and_then(|(r, now)| {
-                self.0
-                    .approval_key_put(
-                        user_id,
-                        approval_seed,
-                        record.as_deref().map(|b| (b, r)),
-                        now,
-                    )
-                    .map_err(js)
-            });
+    pub fn approval_key_put(&mut self, #[wasm_bindgen(js_name = userId)] user_id: &str, #[wasm_bindgen(js_name = approvalSeed)] approval_seed: &mut [u8], record: Option<Vec<u8>>, #[wasm_bindgen(js_name = recordRevision)] record_revision: f64, #[wasm_bindgen(js_name = nowMs)] now_ms: f64) -> Result<JsValue, JsError> {
+        let put = whole(record_revision).and_then(|r| millis(now_ms).map(|now| (r, now))).and_then(|(r, now)| self.0.approval_key_put(user_id, approval_seed, record.as_deref().map(|b| (b, r)), now).map_err(js));
         approval_seed.fill(0);
         out(&put?)
     }
@@ -448,31 +307,14 @@ impl BrowserDevice {
     /// renewed, resume) takes `approvalSeed`, wiped by the call as `approve`
     /// wipes it; the rest take an empty one.
     #[wasm_bindgen(js_name = recordWrite, unchecked_return_type = "RecordPut")]
-    pub fn record_write(
-        &mut self,
-        #[wasm_bindgen(js_name = userId)] user_id: &str,
-        sealed: Option<Vec<u8>>,
-        revision: f64,
-        #[wasm_bindgen(unchecked_param_type = "RecordWrite")] write: JsValue,
-        #[wasm_bindgen(js_name = approvalSeed)] approval_seed: &mut [u8],
-        #[wasm_bindgen(js_name = nowMs)] now_ms: f64,
-    ) -> Result<JsValue, JsError> {
+    pub fn record_write(&mut self, #[wasm_bindgen(js_name = userId)] user_id: &str, sealed: Option<Vec<u8>>, revision: f64, #[wasm_bindgen(unchecked_param_type = "RecordWrite")] write: JsValue, #[wasm_bindgen(js_name = approvalSeed)] approval_seed: &mut [u8], #[wasm_bindgen(js_name = nowMs)] now_ms: f64) -> Result<JsValue, JsError> {
         let put = (|| {
             let write: device::BrowserWrite = from(write)?;
             if revision.fract() != 0.0 || !(0.0..=9_007_199_254_740_991.0).contains(&revision) {
                 return Err(JsError::new("the revision is not a whole number"));
             }
             let seed = (!approval_seed.is_empty()).then_some(&approval_seed[..]);
-            self.0
-                .record_write(
-                    user_id,
-                    sealed.as_deref(),
-                    revision as u64,
-                    &write,
-                    seed,
-                    millis(now_ms)?,
-                )
-                .map_err(js)
+            self.0.record_write(user_id, sealed.as_deref(), revision as u64, &write, seed, millis(now_ms)?).map_err(js)
         })();
         approval_seed.fill(0);
         out(&put?)
@@ -484,56 +326,24 @@ impl BrowserDevice {
     /// writers checked; the notebook's plans with their steps' hashes, and
     /// its recommendations for open decisions (the inbox's Needs you).
     #[wasm_bindgen(js_name = openAssistant, unchecked_return_type = "AssistantView")]
-    pub fn open_assistant(
-        &mut self,
-        #[wasm_bindgen(js_name = userId)] user_id: &str,
-        record: Option<Vec<u8>>,
-        #[wasm_bindgen(js_name = recordRevision)] record_revision: f64,
-        notebook: Option<Vec<u8>>,
-        #[wasm_bindgen(js_name = notebookRevision)] notebook_revision: f64,
-        #[wasm_bindgen(js_name = nowMs)] now_ms: f64,
-    ) -> Result<JsValue, JsError> {
+    pub fn open_assistant(&mut self, #[wasm_bindgen(js_name = userId)] user_id: &str, record: Option<Vec<u8>>, #[wasm_bindgen(js_name = recordRevision)] record_revision: f64, notebook: Option<Vec<u8>>, #[wasm_bindgen(js_name = notebookRevision)] notebook_revision: f64, #[wasm_bindgen(js_name = nowMs)] now_ms: f64) -> Result<JsValue, JsError> {
         let (r, n) = (whole(record_revision)?, whole(notebook_revision)?);
-        out(&self
-            .0
-            .open_assistant(
-                user_id,
-                record.as_deref().map(|b| (b, r)),
-                notebook.as_deref().map(|b| (b, n)),
-                millis(now_ms)?,
-            )
-            .map_err(js)?)
+        out(&self.0.open_assistant(user_id, record.as_deref().map(|b| (b, r)), notebook.as_deref().map(|b| (b, n)), millis(now_ms)?).map_err(js)?)
     }
 
     /// The person's ring preferences (Telegram spec D8), checked and signed
     /// as the PUT that writes them to the registry.
     #[wasm_bindgen(js_name = signPreferences, unchecked_return_type = "SignedRequest")]
-    pub fn sign_preferences(
-        &mut self,
-        #[wasm_bindgen(js_name = userId)] user_id: &str,
-        #[wasm_bindgen(unchecked_param_type = "RingPreferences")] preferences: JsValue,
-        #[wasm_bindgen(js_name = nowMs)] now_ms: f64,
-    ) -> Result<JsValue, JsError> {
+    pub fn sign_preferences(&mut self, #[wasm_bindgen(js_name = userId)] user_id: &str, #[wasm_bindgen(unchecked_param_type = "RingPreferences")] preferences: JsValue, #[wasm_bindgen(js_name = nowMs)] now_ms: f64) -> Result<JsValue, JsError> {
         let preferences: gruntas_core::ring::Preferences = from(preferences)?;
-        out(&self
-            .0
-            .sign_preferences(user_id, &preferences, millis(now_ms)?)
-            .map_err(js)?)
+        out(&self.0.sign_preferences(user_id, &preferences, millis(now_ms)?).map_err(js)?)
     }
 
     /// This Telegram account bound to the person (Telegram spec D15):
     /// Telegram's launch data, signed as the PUT that binds it.
     #[wasm_bindgen(js_name = signTelegramBinding, unchecked_return_type = "SignedRequest")]
-    pub fn sign_telegram_binding(
-        &mut self,
-        #[wasm_bindgen(js_name = userId)] user_id: &str,
-        #[wasm_bindgen(js_name = initData)] init_data: &str,
-        #[wasm_bindgen(js_name = nowMs)] now_ms: f64,
-    ) -> Result<JsValue, JsError> {
-        out(&self
-            .0
-            .sign_telegram_binding(user_id, init_data, millis(now_ms)?)
-            .map_err(js)?)
+    pub fn sign_telegram_binding(&mut self, #[wasm_bindgen(js_name = userId)] user_id: &str, #[wasm_bindgen(js_name = initData)] init_data: &str, #[wasm_bindgen(js_name = nowMs)] now_ms: f64) -> Result<JsValue, JsError> {
+        out(&self.0.sign_telegram_binding(user_id, init_data, millis(now_ms)?).map_err(js)?)
     }
 
     /// A permission prompt's input hash (Telegram spec D12): SHA-256 over
@@ -542,12 +352,7 @@ impl BrowserDevice {
     /// with `{ type: "permission", inputHash }`): computed here from the
     /// prompt shown, never taken from the machine.
     #[wasm_bindgen(js_name = permissionInputHash)]
-    pub fn permission_input_hash(
-        &self,
-        session: &str,
-        tool: &str,
-        input: JsValue,
-    ) -> Result<String, JsError> {
+    pub fn permission_input_hash(&self, session: &str, tool: &str, input: JsValue) -> Result<String, JsError> {
         let input: serde_json::Value = from(input)?;
         gruntas_core::permission::input_hash(session, tool, &input).map_err(js)
     }
@@ -556,63 +361,30 @@ impl BrowserDevice {
     /// (none: a first read), and what it shows: the inbox draws it before
     /// the network answers (central state D20).
     #[wasm_bindgen(js_name = storeOpen, unchecked_return_type = "StoreView")]
-    pub fn store_open(
-        &mut self,
-        #[wasm_bindgen(js_name = userId)] user_id: &str,
-        cache: Option<Vec<u8>>,
-        #[wasm_bindgen(js_name = nowMs)] now_ms: f64,
-    ) -> Result<JsValue, JsError> {
-        out(&self
-            .0
-            .store_open(user_id, cache.as_deref(), millis(now_ms)?)
-            .map_err(js)?)
+    pub fn store_open(&mut self, #[wasm_bindgen(js_name = userId)] user_id: &str, cache: Option<Vec<u8>>, #[wasm_bindgen(js_name = nowMs)] now_ms: f64) -> Result<JsValue, JsError> {
+        out(&self.0.store_open(user_id, cache.as_deref(), millis(now_ms)?).map_err(js)?)
     }
 
     /// The store's id key record and the approval keys record as the
     /// registry holds them, each at its revision (none: not read), opened
     /// and kept; and the view.
     #[wasm_bindgen(js_name = storeKeys, unchecked_return_type = "StoreView")]
-    pub fn store_keys(
-        &mut self,
-        #[wasm_bindgen(js_name = idKey)] id_key: Option<Vec<u8>>,
-        #[wasm_bindgen(js_name = idKeyRevision)] id_key_revision: f64,
-        #[wasm_bindgen(js_name = approvalKeys)] approval_keys: Option<Vec<u8>>,
-        #[wasm_bindgen(js_name = approvalRevision)] approval_revision: f64,
-        #[wasm_bindgen(js_name = nowMs)] now_ms: f64,
-    ) -> Result<JsValue, JsError> {
+    pub fn store_keys(&mut self, #[wasm_bindgen(js_name = idKey)] id_key: Option<Vec<u8>>, #[wasm_bindgen(js_name = idKeyRevision)] id_key_revision: f64, #[wasm_bindgen(js_name = approvalKeys)] approval_keys: Option<Vec<u8>>, #[wasm_bindgen(js_name = approvalRevision)] approval_revision: f64, #[wasm_bindgen(js_name = nowMs)] now_ms: f64) -> Result<JsValue, JsError> {
         let (i, a) = (whole(id_key_revision)?, whole(approval_revision)?);
-        out(&self
-            .0
-            .store_keys(
-                id_key.as_deref().map(|b| (b, i)),
-                approval_keys.as_deref().map(|b| (b, a)),
-                millis(now_ms)?,
-            )
-            .map_err(js)?)
+        out(&self.0.store_keys(id_key.as_deref().map(|b| (b, i)), approval_keys.as_deref().map(|b| (b, a)), millis(now_ms)?).map_err(js)?)
     }
 
     /// A page of the store's feed as the registry answered it, asked
     /// `since` (the view's cursor; 0 starts again), applied; and the view.
     #[wasm_bindgen(js_name = storeFeed, unchecked_return_type = "StoreView")]
-    pub fn store_feed(
-        &mut self,
-        since: f64,
-        body: &[u8],
-        #[wasm_bindgen(js_name = nowMs)] now_ms: f64,
-    ) -> Result<JsValue, JsError> {
-        out(&self
-            .0
-            .store_feed(whole(since)?, body, millis(now_ms)?)
-            .map_err(js)?)
+    pub fn store_feed(&mut self, since: f64, body: &[u8], #[wasm_bindgen(js_name = nowMs)] now_ms: f64) -> Result<JsValue, JsError> {
+        out(&self.0.store_feed(whole(since)?, body, millis(now_ms)?).map_err(js)?)
     }
 
     /// The store as it shows now: a holder's machine goes offline with
     /// time alone.
     #[wasm_bindgen(js_name = storeView, unchecked_return_type = "StoreView")]
-    pub fn store_view(
-        &mut self,
-        #[wasm_bindgen(js_name = nowMs)] now_ms: f64,
-    ) -> Result<JsValue, JsError> {
+    pub fn store_view(&mut self, #[wasm_bindgen(js_name = nowMs)] now_ms: f64) -> Result<JsValue, JsError> {
         out(&self.0.store_view(millis(now_ms)?).map_err(js)?)
     }
 
@@ -628,23 +400,11 @@ impl BrowserDevice {
     /// D12, D15), signed as the PUT that writes it.
     #[wasm_bindgen(js_name = storeAnswer, unchecked_return_type = "AnswerPut")]
     #[allow(clippy::too_many_arguments)]
-    pub fn store_answer(
-        &mut self,
-        #[wasm_bindgen(js_name = userId)] user_id: &str,
-        list: &str,
-        decision: &str,
-        #[wasm_bindgen(unchecked_param_type = "{ option: string } | { text: string }")]
-        choice: JsValue,
-        #[wasm_bindgen(js_name = approvalSeed)] approval_seed: &mut [u8],
-        via: Option<String>,
-        #[wasm_bindgen(js_name = nowMs)] now_ms: f64,
-    ) -> Result<JsValue, JsError> {
+    pub fn store_answer(&mut self, #[wasm_bindgen(js_name = userId)] user_id: &str, list: &str, decision: &str, #[wasm_bindgen(unchecked_param_type = "{ option: string } | { text: string }")] choice: JsValue, #[wasm_bindgen(js_name = approvalSeed)] approval_seed: &mut [u8], via: Option<String>, #[wasm_bindgen(js_name = nowMs)] now_ms: f64) -> Result<JsValue, JsError> {
         let put = (|| {
             let choice: gruntas_core::lists::Choice = from(choice)?;
             let seed = (!approval_seed.is_empty()).then_some(&approval_seed[..]);
-            self.0
-                .store_answer(user_id, list, decision, &choice, seed, via, millis(now_ms)?)
-                .map_err(js)
+            self.0.store_answer(user_id, list, decision, &choice, seed, via, millis(now_ms)?).map_err(js)
         })();
         approval_seed.fill(0);
         out(&put?)
@@ -666,33 +426,10 @@ impl BrowserDevice {
     /// the last good one only when the view's `refused` is null.
     #[wasm_bindgen(js_name = namesOpen, unchecked_return_type = "NamesView")]
     #[allow(clippy::too_many_arguments)]
-    pub fn names_open(
-        &mut self,
-        #[wasm_bindgen(js_name = userId)] user_id: &str,
-        kept: Option<Vec<u8>>,
-        #[wasm_bindgen(js_name = keptRevision)] kept_revision: f64,
-        record: Option<Vec<u8>>,
-        #[wasm_bindgen(js_name = recordRevision)] record_revision: f64,
-        #[wasm_bindgen(unchecked_param_type = "Record<string, string> | undefined")]
-        tailscale: JsValue,
-        #[wasm_bindgen(js_name = nowMs)] now_ms: f64,
-    ) -> Result<JsValue, JsError> {
+    pub fn names_open(&mut self, #[wasm_bindgen(js_name = userId)] user_id: &str, kept: Option<Vec<u8>>, #[wasm_bindgen(js_name = keptRevision)] kept_revision: f64, record: Option<Vec<u8>>, #[wasm_bindgen(js_name = recordRevision)] record_revision: f64, #[wasm_bindgen(unchecked_param_type = "Record<string, string> | undefined")] tailscale: JsValue, #[wasm_bindgen(js_name = nowMs)] now_ms: f64) -> Result<JsValue, JsError> {
         let (k, r) = (whole(kept_revision)?, whole(record_revision)?);
-        let tailscale: std::collections::BTreeMap<String, String> = if tailscale.is_undefined() {
-            Default::default()
-        } else {
-            from(tailscale)?
-        };
-        out(&self
-            .0
-            .names_open(
-                user_id,
-                kept.as_deref().map(|b| (b, k)),
-                record.as_deref().map(|b| (b, r)),
-                &tailscale,
-                millis(now_ms)?,
-            )
-            .map_err(js)?)
+        let tailscale: std::collections::BTreeMap<String, String> = if tailscale.is_undefined() { Default::default() } else { from(tailscale)? };
+        out(&self.0.names_open(user_id, kept.as_deref().map(|b| (b, k)), record.as_deref().map(|b| (b, r)), &tailscale, millis(now_ms)?).map_err(js)?)
     }
 
     /// A rename, clear, undo or alias change to the machine `device`, made
@@ -700,29 +437,16 @@ impl BrowserDevice {
     /// the record `namesOpen` opened last: signed as the PUT that replaces
     /// exactly that revision, or refused with the CLI's code and words.
     #[wasm_bindgen(js_name = namesWrite, unchecked_return_type = "NamesOutcome")]
-    pub fn names_write(
-        &mut self,
-        #[wasm_bindgen(js_name = userId)] user_id: &str,
-        device: &str,
-        #[wasm_bindgen(unchecked_param_type = "NamesChange")] change: JsValue,
-        #[wasm_bindgen(js_name = nowMs)] now_ms: f64,
-    ) -> Result<JsValue, JsError> {
+    pub fn names_write(&mut self, #[wasm_bindgen(js_name = userId)] user_id: &str, device: &str, #[wasm_bindgen(unchecked_param_type = "NamesChange")] change: JsValue, #[wasm_bindgen(js_name = nowMs)] now_ms: f64) -> Result<JsValue, JsError> {
         let change: gruntas_core::machine_names::Change = from(change)?;
-        out(&self
-            .0
-            .names_write(user_id, device, change, millis(now_ms)?)
-            .map_err(js)?)
+        out(&self.0.names_write(user_id, device, change, millis(now_ms)?).map_err(js)?)
     }
 
     /// The registry refused the last `namesWrite` as a conflict: the same
     /// change made again, once, on the record `namesOpen` read since
     /// (R-NAME-3); a second conflict is refused as `conflict`.
     #[wasm_bindgen(js_name = namesRetry, unchecked_return_type = "NamesOutcome")]
-    pub fn names_retry(
-        &mut self,
-        #[wasm_bindgen(js_name = userId)] user_id: &str,
-        #[wasm_bindgen(js_name = nowMs)] now_ms: f64,
-    ) -> Result<JsValue, JsError> {
+    pub fn names_retry(&mut self, #[wasm_bindgen(js_name = userId)] user_id: &str, #[wasm_bindgen(js_name = nowMs)] now_ms: f64) -> Result<JsValue, JsError> {
         out(&self.0.names_retry(user_id, millis(now_ms)?).map_err(js)?)
     }
 

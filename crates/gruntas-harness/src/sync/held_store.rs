@@ -17,8 +17,8 @@
 //! ones were in memory), so its chat mark is cleared, as U01 says of an
 //! idle session (`HeldSession::chat_turn`).
 
-use gruntas_client::direction::SessionState;
 use gruntas_client::direction::hooks::{HeldSession, HeldSessions};
+use gruntas_client::direction::SessionState;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -37,18 +37,9 @@ impl HeldStore {
     pub fn open(dir: &Path) -> HeldStore {
         let file = dir.join(FILE);
         let unreadable = |e: String| {
-            let aside = dir.join(format!(
-                "{FILE}.unread.{}",
-                jiff::Timestamp::now().as_nanosecond()
-            ));
-            let kept = std::fs::rename(&file, &aside).map_or_else(
-                |e| format!("and could not be kept aside: {e}"),
-                |()| format!("kept at {}", aside.display()),
-            );
-            eprintln!(
-                "gruntas: the held sessions in {} could not be read ({e}), {kept}. Starting over",
-                file.display()
-            );
+            let aside = dir.join(format!("{FILE}.unread.{}", jiff::Timestamp::now().as_nanosecond()));
+            let kept = std::fs::rename(&file, &aside).map_or_else(|e| format!("and could not be kept aside: {e}"), |()| format!("kept at {}", aside.display()));
+            eprintln!("gruntas: the held sessions in {} could not be read ({e}), {kept}. Starting over", file.display());
             Vec::new()
         };
         let mut held: Vec<HeldSession> = match std::fs::read(&file) {
@@ -59,9 +50,7 @@ impl HeldStore {
         for h in &mut held {
             h.state = match h.state {
                 SessionState::Queued | SessionState::Cloning => SessionState::Failed,
-                SessionState::Running | SessionState::Waiting if h.worktree.is_empty() => {
-                    SessionState::Failed
-                }
+                SessionState::Running | SessionState::Waiting if h.worktree.is_empty() => SessionState::Failed,
                 SessionState::Running | SessionState::Waiting => SessionState::Idle,
                 s => s,
             };
@@ -69,10 +58,7 @@ impl HeldStore {
                 h.chat_turn = false;
             }
         }
-        HeldStore {
-            dir: dir.to_path_buf(),
-            held: Mutex::new(held),
-        }
+        HeldStore { dir: dir.to_path_buf(), held: Mutex::new(held) }
     }
 
     fn write(&self, held: &[HeldSession]) {
@@ -94,9 +80,7 @@ impl HeldStore {
 pub fn read(dir: &Path) -> Result<Vec<HeldSession>, String> {
     let file = dir.join(FILE);
     match std::fs::read(&file) {
-        Ok(b) => {
-            serde_json::from_slice(&b).map_err(|e| format!("{} does not read: {e}", file.display()))
-        }
+        Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("{} does not read: {e}", file.display())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(e) => Err(format!("{} cannot be read: {e}", file.display())),
     }
@@ -108,15 +92,7 @@ pub fn read(dir: &Path) -> Result<Vec<HeldSession>, String> {
 /// (`start_engine::started_in`).
 pub fn unread_aside(dir: &Path) -> Option<PathBuf> {
     let prefix = format!("{FILE}.unread.");
-    std::fs::read_dir(dir)
-        .ok()?
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|p| {
-            p.file_name()
-                .is_some_and(|n| n.to_string_lossy().starts_with(&prefix))
-        })
-        .min()
+    std::fs::read_dir(dir).ok()?.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(&prefix))).min()
 }
 
 impl HeldSessions for HeldStore {
@@ -143,10 +119,7 @@ impl HeldSessions for HeldStore {
         }
         self.write(&all);
         // Its pin goes with it, unless another held there keeps it.
-        for h in gone
-            .iter()
-            .filter(|g| !g.worktree.is_empty() && !all.iter().any(|h| h.worktree == g.worktree))
-        {
+        for h in gone.iter().filter(|g| !g.worktree.is_empty() && !all.iter().any(|h| h.worktree == g.worktree)) {
             super::start_engine::unpin_started(&self.dir, Path::new(&h.worktree));
         }
     }
@@ -171,28 +144,11 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let s = HeldStore::open(&dir);
         s.put(fake::held_session());
-        s.put(HeldSession {
-            session: fake::OTHER.into(),
-            state: SessionState::Queued,
-            ..fake::held_session()
-        });
-        s.put(HeldSession {
-            title: "Renamed".into(),
-            ..fake::held_session()
-        });
-        s.put(HeldSession {
-            session: "waiting".into(),
-            state: SessionState::Waiting,
-            chat_turn: true,
-            ..fake::held_session()
-        });
+        s.put(HeldSession { session: fake::OTHER.into(), state: SessionState::Queued, ..fake::held_session() });
+        s.put(HeldSession { title: "Renamed".into(), ..fake::held_session() });
+        s.put(HeldSession { session: "waiting".into(), state: SessionState::Waiting, chat_turn: true, ..fake::held_session() });
         // Held running before its harness's session existed: no worktree.
-        s.put(HeldSession {
-            session: "unbegun".into(),
-            state: SessionState::Running,
-            worktree: String::new(),
-            ..fake::held_session()
-        });
+        s.put(HeldSession { session: "unbegun".into(), state: SessionState::Running, worktree: String::new(), ..fake::held_session() });
         assert_eq!(s.get(fake::SESSION).unwrap().state, SessionState::Running);
         let again = HeldStore::open(&dir);
         assert_eq!(again.get(fake::SESSION).unwrap().title, "Renamed");
@@ -200,39 +156,15 @@ mod tests {
         // A turn the daemon's end ended: idle, never a slot taken forever.
         assert_eq!(again.get(fake::SESSION).unwrap().state, SessionState::Idle);
         let w = again.get("waiting").unwrap();
-        assert_eq!(
-            (w.state, w.chat_turn),
-            (SessionState::Idle, false),
-            "idle with nothing chat-held unread: its mark cleared"
-        );
-        assert_eq!(
-            again.get("unbegun").unwrap().state,
-            SessionState::Failed,
-            "never idle: no session takes its messages"
-        );
-        assert!(
-            !again
-                .list()
-                .iter()
-                .any(|h| matches!(h.state, SessionState::Running | SessionState::Waiting))
-        );
+        assert_eq!((w.state, w.chat_turn), (SessionState::Idle, false), "idle with nothing chat-held unread: its mark cleared");
+        assert_eq!(again.get("unbegun").unwrap().state, SessionState::Failed, "never idle: no session takes its messages");
+        assert!(!again.list().iter().any(|h| matches!(h.state, SessionState::Running | SessionState::Waiting)));
         assert_eq!(again.list().len(), 4);
         again.remove(fake::SESSION);
         assert!(HeldStore::open(&dir).get(fake::SESSION).is_none());
         // One that cannot be read is kept aside, not lost; a second one
         // beside it, not over it.
-        let asides = || {
-            std::fs::read_dir(&dir)
-                .unwrap()
-                .filter_map(|e| e.ok())
-                .filter(|e| {
-                    e.file_name()
-                        .to_string_lossy()
-                        .starts_with(&format!("{FILE}.unread."))
-                })
-                .map(|e| std::fs::read(e.path()).unwrap())
-                .collect::<Vec<_>>()
-        };
+        let asides = || std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().starts_with(&format!("{FILE}.unread."))).map(|e| std::fs::read(e.path()).unwrap()).collect::<Vec<_>>();
         std::fs::write(dir.join(FILE), b"{not json").unwrap();
         assert!(HeldStore::open(&dir).list().is_empty());
         assert_eq!(asides(), [b"{not json".to_vec()]);

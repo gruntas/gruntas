@@ -9,9 +9,7 @@ use super::handoff::{self, Bundle};
 use super::placement::{Fleet, JobStore, LocalRun, TaskSpec};
 use gruntas_client::device_chain::Kind;
 use gruntas_client::e2e::{self, DeviceId, SessionKey, SessionKeys, SigningKey};
-use gruntas_client::host_command::{
-    self, ExecTask, HostAnswer, HostCommand, JobRef, ModelChoice, RunTask,
-};
+use gruntas_client::host_command::{self, ExecTask, HostAnswer, HostCommand, JobRef, ModelChoice, RunTask};
 use gruntas_client::presence::{self, AnnouncedInstance, Announcement};
 use gruntas_client::protocol::ModelRef;
 use gruntas_client::session_record::{self, Signer};
@@ -44,24 +42,12 @@ pub(crate) fn command_id() -> String {
     b[6] = (b[6] & 0x0f) | 0x40;
     b[8] = (b[8] & 0x3f) | 0x80;
     let h = e2e::hex(&b);
-    format!(
-        "{}-{}-{}-{}-{}",
-        &h[..8],
-        &h[8..12],
-        &h[12..16],
-        &h[16..20],
-        &h[20..]
-    )
+    format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])
 }
 
 /// This machine's trust list, in gruntas's home `home` (`crate::trust`).
 pub fn trust_store(home: &Path) -> crate::trust::Store {
-    crate::trust::Store::new(
-        Some(home.join(crate::trust::FILE)),
-        std::env::var_os("HOME")
-            .filter(|h| !h.is_empty())
-            .map(PathBuf::from),
-    )
+    crate::trust::Store::new(Some(home.join(crate::trust::FILE)), std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from))
 }
 
 /// How often a `run`'s answer is asked for, and how often a send is tried
@@ -96,62 +82,25 @@ impl Registry {
     /// caller with no config of its own gets.
     pub fn new(announcer: Announcer) -> Registry {
         let env = |k: &str| std::env::var(k).unwrap_or_default();
-        let registry = crate::instances::Registry::resolve(
-            &crate::instances::InstancesConfig::default(),
-            &env,
-        );
-        let builds = registry.builds.pool.clone().unwrap_or_else(|| {
-            crate::slots::Pool::new(crate::slots::runtime_dir(&env), crate::builds::POOL, 1)
-        });
+        let registry = crate::instances::Registry::resolve(&crate::instances::InstancesConfig::default(), &env);
+        let builds = registry.builds.pool.clone().unwrap_or_else(|| crate::slots::Pool::new(crate::slots::runtime_dir(&env), crate::builds::POOL, 1));
         let commands = registry.builds.clone();
-        let agents = registry.agents.clone().unwrap_or_else(|| {
-            crate::slots::Pool::new(
-                crate::slots::runtime_dir(&env),
-                crate::children::AGENT_SLOTS,
-                1,
-            )
-        });
+        let agents = registry.agents.clone().unwrap_or_else(|| crate::slots::Pool::new(crate::slots::runtime_dir(&env), crate::children::AGENT_SLOTS, 1));
         let resolve: Resolver = Box::new(move |c| match (&c.instance, &c.model) {
-            (Some(i), Some(m)) => Ok(ModelRef {
-                instance: i.clone(),
-                model: m.clone(),
-            }),
+            (Some(i), Some(m)) => Ok(ModelRef { instance: i.clone(), model: m.clone() }),
             (None, Some(m)) => registry.parse_model(m),
             (Some(i), None) => {
                 let kind = registry.get(i)?.kind;
-                crate::instances::default_model_of(kind)
-                    .map(|m| ModelRef {
-                        instance: i.clone(),
-                        model: m.to_string(),
-                    })
-                    .ok_or_else(|| format!("name a model for {i}: <instance>/<model>"))
+                crate::instances::default_model_of(kind).map(|m| ModelRef { instance: i.clone(), model: m.to_string() }).ok_or_else(|| format!("name a model for {i}: <instance>/<model>"))
             }
-            (None, None) => {
-                Err("no model was named, and none is chosen for a task from here".to_string())
-            }
+            (None, None) => Err("no model was named, and none is chosen for a task from here".to_string()),
         });
-        Registry {
-            announcer,
-            builds,
-            commands,
-            agents,
-            worktrees: gruntas_api::home::worktrees_root(&env),
-            resolve,
-            local: None,
-            stop: None,
-            signing: None,
-            home: gruntas_api::home::dir(&gruntas_api::home::process_env).ok(),
-            keys: Mutex::default(),
-        }
+        Registry { announcer, builds, commands, agents, worktrees: gruntas_api::home::worktrees_root(&env), resolve, local: None, stop: None, signing: None, home: gruntas_api::home::dir(&gruntas_api::home::process_env).ok(), keys: Mutex::default() }
     }
 
     /// The pools this machine's capacity is read from, when the caller's
     /// config sizes them.
-    pub fn with_pools(
-        mut self,
-        builds: crate::slots::Pool,
-        agents: crate::slots::Pool,
-    ) -> Registry {
+    pub fn with_pools(mut self, builds: crate::slots::Pool, agents: crate::slots::Pool) -> Registry {
         self.builds = builds;
         self.agents = agents;
         self
@@ -193,22 +142,9 @@ impl Registry {
         let id = gruntas_store::new_id();
         let raw = crate::daemon::ws::uuid(&id);
         let keys = SessionKeys::from(SessionKey::generate());
-        let wrapped = e2e::seal_session_keys(&keys, &raw, &a.keys, a.chain.generation())
-            .map_err(|e| e.to_string())?;
-        let signature = session_record::sign(
-            &raw,
-            &wrapped,
-            session_record::SEAL_USER,
-            a.keys.newest(),
-            signing,
-        )
-        .map_err(|e| e.to_string())?;
-        Ok(SessionGrant {
-            session: id,
-            key: e2e::hex(keys.current().as_bytes()),
-            wrapped: e2e::hex(&wrapped),
-            signature: e2e::hex(&signature),
-        })
+        let wrapped = e2e::seal_session_keys(&keys, &raw, &a.keys, a.chain.generation()).map_err(|e| e.to_string())?;
+        let signature = session_record::sign(&raw, &wrapped, session_record::SEAL_USER, a.keys.newest(), signing).map_err(|e| e.to_string())?;
+        Ok(SessionGrant { session: id, key: e2e::hex(keys.current().as_bytes()), wrapped: e2e::hex(&wrapped), signature: e2e::hex(&signature) })
     }
 
     pub fn with_signing(mut self, signing: SigningKey) -> Registry {
@@ -227,65 +163,26 @@ impl Registry {
 
     fn named(&self) -> (String, String) {
         let id = self.announcer.device;
-        self.announcer
-            .chain
-            .devices()
-            .iter()
-            .find(|d| d.kind == Kind::Device && d.id() == id)
-            .map_or_else(
-                || ("this machine".to_string(), std::env::consts::OS.to_string()),
-                |d| (d.name.clone(), d.os.clone()),
-            )
+        self.announcer.chain.devices().iter().find(|d| d.kind == Kind::Device && d.id() == id).map_or_else(|| ("this machine".to_string(), std::env::consts::OS.to_string()), |d| (d.name.clone(), d.os.clone()))
     }
 
     fn session_keys(&self, child: &str) -> Result<SessionKeys, String> {
-        if let Some(k) = self
-            .keys
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(child)
-        {
+        if let Some(k) = self.keys.lock().unwrap_or_else(|e| e.into_inner()).get(child) {
             return Ok(k.clone());
         }
-        let s = self
-            .announcer
-            .api
-            .show_sync_session(child)
-            .map_err(|e| e.to_string())?;
-        let keys = store::open_session_key(
-            &s,
-            child,
-            &self.announcer.keys,
-            &self.announcer.chain,
-            Signer::EverHeld,
-        )?;
-        self.keys
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(child.to_string(), keys.clone());
+        let s = self.announcer.api.show_sync_session(child).map_err(|e| e.to_string())?;
+        let keys = store::open_session_key(&s, child, &self.announcer.keys, &self.announcer.chain, Signer::EverHeld)?;
+        self.keys.lock().unwrap_or_else(|e| e.into_inner()).insert(child.to_string(), keys.clone());
         Ok(keys)
     }
 
     /// `command` sent to the machine, and its answer waited for up to
     /// `wait`: none when it did not answer.
-    pub(crate) fn send(
-        &self,
-        to: &Announcement,
-        command: &HostCommand,
-        wait: Duration,
-    ) -> Result<Option<HostAnswer>, String> {
+    pub(crate) fn send(&self, to: &Announcement, command: &HostCommand, wait: Duration) -> Result<Option<HostAnswer>, String> {
         let a = &self.announcer;
-        let target = DeviceId::parse(&to.device)
-            .ok_or_else(|| format!("{} announces no device id this gruntas reads", to.name))?;
+        let target = DeviceId::parse(&to.device).ok_or_else(|| format!("{} announces no device id this gruntas reads", to.name))?;
         let id = command_id();
-        let sealed = host_command::seal_command(
-            command,
-            &id,
-            &a.device,
-            &target,
-            &a.keys,
-            a.chain.generation(),
-        )?;
+        let sealed = host_command::seal_command(command, &id, &a.device, &target, &a.keys, a.chain.generation())?;
         let mut tries = 0;
         loop {
             match a.api.send_host_command(&target.to_string(), &id, &sealed) {
@@ -294,26 +191,15 @@ impl Registry {
                     tries += 1;
                     std::thread::sleep(ANSWER_EVERY * tries);
                 }
-                Err(e) => {
-                    return Err(format!(
-                        "it could not be reached ({}): {}",
-                        e.code(),
-                        e.fix()
-                    ));
-                }
+                Err(e) => return Err(format!("it could not be reached ({}): {}", e.code(), e.fix())),
             }
         }
         let deadline = Instant::now() + wait;
         loop {
             match a.api.host_command(&target.to_string(), &id) {
                 Ok(s) if s.answered => {
-                    let sealed = s.answer.ok_or_else(|| {
-                        format!("{} answered with nothing this gruntas reads", to.name)
-                    })?;
-                    return host_command::open_answer(
-                        &sealed, &id, &target, &a.device, &a.keys, &a.chain,
-                    )
-                    .map(Some);
+                    let sealed = s.answer.ok_or_else(|| format!("{} answered with nothing this gruntas reads", to.name))?;
+                    return host_command::open_answer(&sealed, &id, &target, &a.device, &a.keys, &a.chain).map(Some);
                 }
                 _ => {}
             }
@@ -339,36 +225,10 @@ impl Fleet for Registry {
         let attended = crate::keyboard::attended_now();
         // Less the person's reserve while they are at it (FL14).
         let daemon = crate::daemon::socket(&|k| std::env::var(k).unwrap_or_default()).ok();
-        let capacity = Some(announce::capacity(
-            &self.builds,
-            &self.agents,
-            daemon.as_deref().and_then(Path::parent),
-        ))
-        .map(|c| {
-            if attended {
-                crate::keyboard::reserved(c)
-            } else {
-                c
-            }
-        });
+        let capacity = Some(announce::capacity(&self.builds, &self.agents, daemon.as_deref().and_then(Path::parent))).map(|c| if attended { crate::keyboard::reserved(c) } else { c });
         // What a task can book here now (FL17), as the daemon announces it.
-        let bookable_memory = self
-            .home
-            .as_deref()
-            .map(|h| crate::sizes::booked(h, &crate::daemon::registry::alive))
-            .zip(capacity)
-            .map(|(booked, c)| c.free_memory.saturating_sub(booked));
-        let instance = AnnouncedInstance {
-            name: model.instance.clone(),
-            kind: String::new(),
-            ready: true,
-            state: "ready".into(),
-            fix: None,
-            models: vec![model.model.clone()],
-            limit: None,
-            login: None,
-            windows: Vec::new(),
-        };
+        let bookable_memory = self.home.as_deref().map(|h| crate::sizes::booked(h, &crate::daemon::registry::alive)).zip(capacity).map(|(booked, c)| c.free_memory.saturating_sub(booked));
+        let instance = AnnouncedInstance { name: model.instance.clone(), kind: String::new(), ready: true, state: "ready".into(), fix: None, models: vec![model.model.clone()], limit: None, login: None, windows: Vec::new() };
         let announcement = Announcement {
             device: self.me(),
             name,
@@ -383,8 +243,7 @@ impl Fleet for Registry {
             accepting: true,
             not_accepting_reason: None,
             steer: None,
-            form: None,
-            capabilities: Vec::new(),
+            form: None, capabilities: Vec::new(),
             assistant_record: 0,
             teammates: None,
             auto_upgrade: None,
@@ -395,14 +254,7 @@ impl Fleet for Registry {
             bookable_memory,
             ..Default::default()
         };
-        super::placement::Candidate {
-            announcement,
-            online: true,
-            here: true,
-            placed_recently: 0,
-            teammate: None,
-            chain_name: None,
-        }
+        super::placement::Candidate { announcement, online: true, here: true, placed_recently: 0, teammate: None, chain_name: None }
     }
 
     fn others(&self) -> Result<Vec<super::placement::Candidate>, String> {
@@ -419,23 +271,14 @@ impl Fleet for Registry {
             .filter_map(|p| {
                 let from = DeviceId::parse(&p.device)?;
                 let announcement = presence::open(&p.sealed, &from, &a.keys, &a.chain).ok()?;
-                Some(super::placement::Candidate {
-                    announcement,
-                    online: p.online,
-                    here: false,
-                    placed_recently: 0,
-                    teammate: None,
-                    chain_name: None,
-                })
+                Some(super::placement::Candidate { announcement, online: p.online, here: false, placed_recently: 0, teammate: None, chain_name: None })
             })
             .collect())
     }
 
     fn team(&self, cwd: &Path) -> (super::placement::Team, Vec<super::placement::Candidate>) {
         let a = &self.announcer;
-        let Some(home) = self.home.as_deref() else {
-            return Default::default();
-        };
+        let Some(home) = self.home.as_deref() else { return Default::default() };
         super::team::team(&a.api, &a.chain, &a.keys, a.device, home, cwd, false)
     }
 
@@ -449,44 +292,23 @@ impl Fleet for Registry {
         let home = self.home.as_deref()?;
         let user = a.api.user_id().ok()?;
         let env = |k: &str| std::env::var(k).unwrap_or_default();
-        let status = super::tailscale::status(&super::tailscale::socket(&env))
-            .ok()
-            .filter(super::tailscale::Status::running);
+        let status = super::tailscale::status(&super::tailscale::socket(&env)).ok().filter(super::tailscale::Status::running);
         let store = super::records::Registry(&a.api);
-        Some(super::machine_names::Named::read(
-            &store,
-            &user,
-            &a.keys,
-            &a.chain,
-            &self.me(),
-            home,
-            status.as_ref(),
-        ))
+        Some(super::machine_names::Named::read(&store, &user, &a.keys, &a.chain, &self.me(), home, status.as_ref()))
     }
 
     fn shown(&self) -> Option<super::machine_names::Named> {
         let home = self.home.as_deref()?;
         let user = self.announcer.api.user_id().ok()?;
-        Some(super::machine_names::Named::kept(
-            home,
-            &user,
-            &self.announcer.chain,
-            &self.me(),
-            None,
-        ))
+        Some(super::machine_names::Named::kept(home, &user, &self.announcer.chain, &self.me(), None))
     }
 
     fn repository(&self, cwd: &Path) -> Option<(String, String)> {
         // A repository with no origin is still one: its history goes to the
         // target from here (FL22), named by its local project id.
-        gruntas_client::project::remote_url(cwd).or_else(|| {
-            match gruntas_client::project::cached(cwd) {
-                gruntas_client::project::Resolution::Local(l) => Some((
-                    format!("{}{}", gruntas_client::project::LOCAL_PREFIX, l.id),
-                    String::new(),
-                )),
-                _ => None,
-            }
+        gruntas_client::project::remote_url(cwd).or_else(|| match gruntas_client::project::cached(cwd) {
+            gruntas_client::project::Resolution::Local(l) => Some((format!("{}{}", gruntas_client::project::LOCAL_PREFIX, l.id), String::new())),
+            _ => None,
         })
     }
 
@@ -495,48 +317,21 @@ impl Fleet for Registry {
             return Ok(s.clone());
         }
         let a = &self.announcer;
-        let signing = self
-            .signing
-            .as_ref()
-            .ok_or("this machine has no signing key to register the job's session with")?;
-        let made = register(a, signing, "task")
-            .map_err(|e| format!("the job could not be registered: {e}"))?;
+        let signing = self.signing.as_ref().ok_or("this machine has no signing key to register the job's session with")?;
+        let made = register(a, signing, "task").map_err(|e| format!("the job could not be registered: {e}"))?;
         let env = |k: &str| std::env::var(k).unwrap_or_default();
-        let lease = a
-            .api
-            .acquire_lease(
-                &made.id,
-                &self.me(),
-                JOB_LEASE,
-                gruntas_api::relay_env(&a.api.base_url, &env),
-            )
-            .map_err(|e| format!("the job could not be stored ({}): {}", e.code(), e.fix()))?;
-        Ok(JobStore {
-            session: made.id,
-            lease_token: lease.token,
-        })
+        let lease = a.api.acquire_lease(&made.id, &self.me(), JOB_LEASE, gruntas_api::relay_env(&a.api.base_url, &env)).map_err(|e| format!("the job could not be stored ({}): {}", e.code(), e.fix()))?;
+        Ok(JobStore { session: made.id, lease_token: lease.token })
     }
 
     fn close_store(&self, store: &JobStore) {
-        let _ = self
-            .announcer
-            .api
-            .release_lease(&store.session, &store.lease_token);
+        let _ = self.announcer.api.release_lease(&store.session, &store.lease_token);
     }
 
-    fn pack_job(
-        &self,
-        cwd: &Path,
-        session: &str,
-        prompt: &str,
-        direct: bool,
-    ) -> Result<Bundle, String> {
+    fn pack_job(&self, cwd: &Path, session: &str, prompt: &str, direct: bool) -> Result<Bundle, String> {
         let mut b = handoff::pack_job_for(cwd, session, prompt, direct)?;
         // What this machine trusts there travels with the task (FL21).
-        b.trust = self
-            .home
-            .as_ref()
-            .and_then(|h| trust_store(h).print_of(&crate::trust::root(cwd)));
+        b.trust = self.home.as_ref().and_then(|h| trust_store(h).print_of(&crate::trust::root(cwd)));
         Ok(b)
     }
 
@@ -551,42 +346,20 @@ impl Fleet for Registry {
 
     fn put_job(&self, store: &JobStore, job: &Bundle) -> Result<JobRef, String> {
         let key: [u8; 32] = e2e::random();
-        let sealed = e2e::seal_transport(
-            &key,
-            &crate::daemon::ws::uuid(&store.session),
-            &job.encode(),
-        );
-        let t = self
-            .announcer
-            .api
-            .put_transport(&store.session, &sealed, &store.lease_token)
-            .map_err(|e| format!("the job could not be stored ({}): {}", e.code(), e.fix()))?;
-        Ok(JobRef {
-            session: store.session.clone(),
-            transport: t.slug,
-            key: handoff::key_hex(&key),
-        })
+        let sealed = e2e::seal_transport(&key, &crate::daemon::ws::uuid(&store.session), &job.encode());
+        let t = self.announcer.api.put_transport(&store.session, &sealed, &store.lease_token).map_err(|e| format!("the job could not be stored ({}): {}", e.code(), e.fix()))?;
+        Ok(JobRef { session: store.session.clone(), transport: t.slug, key: handoff::key_hex(&key) })
     }
 
     fn spend_job(&self, job: &JobRef) {
         let _ = self.announcer.api.spend_transport(&job.transport);
     }
 
-    fn send_run(
-        &self,
-        to: &Announcement,
-        task: &RunTask,
-        wait: Duration,
-    ) -> Result<Option<HostAnswer>, String> {
+    fn send_run(&self, to: &Announcement, task: &RunTask, wait: Duration) -> Result<Option<HostAnswer>, String> {
         self.send(to, &HostCommand::Run(task.clone()), wait)
     }
 
-    fn send_exec(
-        &self,
-        to: &Announcement,
-        task: &ExecTask,
-        wait: Duration,
-    ) -> Result<Option<HostAnswer>, String> {
+    fn send_exec(&self, to: &Announcement, task: &ExecTask, wait: Duration) -> Result<Option<HostAnswer>, String> {
         self.send(to, &HostCommand::Exec(task.clone()), wait)
     }
 
@@ -596,108 +369,39 @@ impl Fleet for Registry {
         true
     }
 
-    fn send_teammate_run(
-        &self,
-        to: &super::placement::Candidate,
-        task: &RunTask,
-        wait: Duration,
-    ) -> Result<Option<HostAnswer>, String> {
+    fn send_teammate_run(&self, to: &super::placement::Candidate, task: &RunTask, wait: Duration) -> Result<Option<HostAnswer>, String> {
         let a = &self.announcer;
         let name = &to.announcement.name;
-        let tm = to
-            .teammate
-            .as_ref()
-            .ok_or_else(|| format!("{name} is not a teammate's machine"))?;
-        let home = self
-            .home
-            .as_deref()
-            .ok_or("gruntas found no home directory: set HOME")?;
+        let tm = to.teammate.as_ref().ok_or_else(|| format!("{name} is not a teammate's machine"))?;
+        let home = self.home.as_deref().ok_or("gruntas found no home directory: set HOME")?;
         let store = gruntas_client::keystore::Keystore::new(home);
         let (device_key, signing) = match (store.device_key(), store.signing_key()) {
             (Ok(d), Ok(s)) => (d, s),
-            (Err(e), _) | (_, Err(e)) => {
-                return Err(format!("this machine's keys could not be read: {e}"));
-            }
+            (Err(e), _) | (_, Err(e)) => return Err(format!("this machine's keys could not be read: {e}")),
         };
         // The machine's key from its owner's device list, held to the root
         // the pinned people list has for them (`team::read` did the same).
         // Never a cut below the list's floor for them, nor older than one
         // this device verified: either could bring back a removed device.
-        let owner = super::people::member_chain(&a.api, &tm.workspace, &tm.user)
-            .filter(|c| {
-                c.root() == tm.root
-                    && c.head().seq >= tm.device_seq
-                    && super::teammates::seen_head(home, c).is_ok()
-            })
-            .ok_or_else(|| {
-                format!(
-                    "{}'s device list could not be read as the people list has it",
-                    tm.owner
-                )
-            })?;
-        let target = owner
-            .devices()
-            .iter()
-            .find(|d| {
-                d.kind == Kind::Device
-                    && d.id()
-                        .to_string()
-                        .eq_ignore_ascii_case(&to.announcement.device)
-            })
-            .cloned()
-            .ok_or_else(|| format!("{name} is not on {}'s device list", tm.owner))?;
+        let owner = super::people::member_chain(&a.api, &tm.workspace, &tm.user).filter(|c| c.root() == tm.root && c.head().seq >= tm.device_seq && super::teammates::seen_head(home, c).is_ok()).ok_or_else(|| format!("{}'s device list could not be read as the people list has it", tm.owner))?;
+        let target = owner.devices().iter().find(|d| d.kind == Kind::Device && d.id().to_string().eq_ignore_ascii_case(&to.announcement.device)).cloned().ok_or_else(|| format!("{name} is not on {}'s device list", tm.owner))?;
         // The harness of an instance it shares serving the model: the
         // machine picks the instance, never the teammate (R-CLU-12).
-        let shared = to
-            .announcement
-            .teammates
-            .as_ref()
-            .map_or(&[][..], |t| &t.shareable[..]);
-        let harness = to
-            .announcement
-            .instances
-            .iter()
-            .find(|i| i.ready && shared.contains(&i.name) && i.models.contains(&task.model.model))
-            .map(|i| i.kind.clone())
-            .ok_or_else(|| format!("{name} shares no account serving {}", task.model.model))?;
-        let run = TeammateRun {
-            workspace: tm.workspace.clone(),
-            origin: task.origin.clone(),
-            harness,
-            model: task.model.model.clone(),
-            job: task.job.clone(),
-            budget: task.budget,
-            not_after_ms: task.not_after_ms,
-            grant: self.grant(&signing)?,
-        };
+        let shared = to.announcement.teammates.as_ref().map_or(&[][..], |t| &t.shareable[..]);
+        let harness = to.announcement.instances.iter().find(|i| i.ready && shared.contains(&i.name) && i.models.contains(&task.model.model)).map(|i| i.kind.clone()).ok_or_else(|| format!("{name} shares no account serving {}", task.model.model))?;
+        let run = TeammateRun { workspace: tm.workspace.clone(), origin: task.origin.clone(), harness, model: task.model.model.clone(), job: task.job.clone(), budget: task.budget, not_after_ms: task.not_after_ms, grant: self.grant(&signing)? };
         let id = command_id();
-        let sealed = teammate::seal_request(
-            &Request::Run(Box::new(run)),
-            &tm.workspace,
-            &id,
-            &a.device,
-            &signing,
-            &target.device,
-        )?;
+        let sealed = teammate::seal_request(&Request::Run(Box::new(run)), &tm.workspace, &id, &a.device, &signing, &target.device)?;
         let device = target.id().to_string();
         let mut tries = 0;
         loop {
-            match a
-                .api
-                .send_teammate_command(&tm.workspace, &device, &id, &sealed)
-            {
+            match a.api.send_teammate_command(&tm.workspace, &device, &id, &sealed) {
                 Ok(_) => break,
                 Err(e) if e.status == 0 && tries < SEND_RETRIES => {
                     tries += 1;
                     std::thread::sleep(ANSWER_EVERY * tries);
                 }
-                Err(e) => {
-                    return Err(format!(
-                        "it could not be reached ({}): {}",
-                        e.code(),
-                        e.fix()
-                    ));
-                }
+                Err(e) => return Err(format!("it could not be reached ({}): {}", e.code(), e.fix())),
             }
         }
         let deadline = Instant::now() + wait;
@@ -705,18 +409,8 @@ impl Fleet for Registry {
             if let Ok(s) = a.api.host_command(&device, &id)
                 && s.answered
             {
-                let sealed = s
-                    .answer
-                    .ok_or_else(|| format!("{name} answered with nothing this gruntas reads"))?;
-                return teammate::open_answer(
-                    &sealed,
-                    &tm.workspace,
-                    &id,
-                    &target.id(),
-                    &device_key,
-                    &owner,
-                )
-                .map(Some);
+                let sealed = s.answer.ok_or_else(|| format!("{name} answered with nothing this gruntas reads"))?;
+                return teammate::open_answer(&sealed, &tm.workspace, &id, &target.id(), &device_key, &owner).map(Some);
             }
             if Instant::now() >= deadline {
                 return Ok(None);
@@ -732,9 +426,7 @@ impl Fleet for Registry {
 
     fn seen(&self, device: &str) -> Option<i64> {
         let presences = self.announcer.api.list_presences().ok()?;
-        let p = presences
-            .into_iter()
-            .find(|p| p.device.eq_ignore_ascii_case(device))?;
+        let p = presences.into_iter().find(|p| p.device.eq_ignore_ascii_case(device))?;
         crate::http::rfc3339_ms(&p.updated_at)
     }
 
@@ -744,70 +436,31 @@ impl Fleet for Registry {
 
     fn asleep(&self, device: &str) -> bool {
         let a = &self.announcer;
-        let Ok(presences) = a.api.list_presences() else {
-            return false;
-        };
-        let Some(p) = presences
-            .into_iter()
-            .find(|p| p.device.eq_ignore_ascii_case(device))
-        else {
-            return false;
-        };
-        DeviceId::parse(&p.device)
-            .and_then(|from| presence::open(&p.sealed, &from, &a.keys, &a.chain).ok())
-            .is_some_and(|a| a.asleep)
+        let Ok(presences) = a.api.list_presences() else { return false };
+        let Some(p) = presences.into_iter().find(|p| p.device.eq_ignore_ascii_case(device)) else { return false };
+        DeviceId::parse(&p.device).and_then(|from| presence::open(&p.sealed, &from, &a.keys, &a.chain).ok()).is_some_and(|a| a.asleep)
     }
 
-    fn wake(
-        &self,
-        target: &Announcement,
-        all: &[super::placement::Candidate],
-    ) -> Result<String, String> {
+    fn wake(&self, target: &Announcement, all: &[super::placement::Candidate]) -> Result<String, String> {
         let a = &self.announcer;
         // The person's own machines online now, other than this one, whose
         // subnets this machine's own come first of (FL23).
-        let peers: Vec<&Announcement> = all
-            .iter()
-            .filter(|c| {
-                !c.here
-                    && c.online
-                    && c.teammate.is_none()
-                    && c.announcement.device != target.device
-            })
-            .map(|c| &c.announcement)
-            .collect();
+        let peers: Vec<&Announcement> = all.iter().filter(|c| !c.here && c.online && c.teammate.is_none() && c.announcement.device != target.device).map(|c| &c.announcement).collect();
         let here = crate::wake::subnets(&crate::wake::System);
         let route = super::wake::route(target, &here, &peers).map_err(|e| e.says(&target.name))?;
-        let reach = super::wake::Reach {
-            api: &a.api,
-            keys: &a.keys,
-            chain: &a.chain,
-            device: &a.device,
-        };
+        let reach = super::wake::Reach { api: &a.api, keys: &a.keys, chain: &a.chain, device: &a.device };
         super::wake::send(&reach, &crate::wake::System, &route).map_err(|(_, message)| message)
     }
 
     fn read_result(&self, child: &str, transport: &str, key: &str) -> Result<Bundle, String> {
         let key = handoff::key_from_hex(key).ok_or("the result's key is not one gruntas reads")?;
-        let sealed = self
-            .announcer
-            .api
-            .read_transport(transport)
-            .map_err(|e| format!("{} ({})", e.fix(), e.code()))?;
-        let plain = e2e::open_transport(&sealed, &crate::daemon::ws::uuid(child), &key)
-            .map_err(|e| e.to_string())?;
+        let sealed = self.announcer.api.read_transport(transport).map_err(|e| format!("{} ({})", e.fix(), e.code()))?;
+        let plain = e2e::open_transport(&sealed, &crate::daemon::ws::uuid(child), &key).map_err(|e| e.to_string())?;
         Bundle::decode(&plain, child)
     }
 
-    fn land(
-        &self,
-        job: &Bundle,
-        result: &Bundle,
-        to: &Path,
-    ) -> Result<(crate::worktree::Worktree, crate::worktree::apply::Applied), String> {
-        let root = self.worktrees.as_deref().ok_or(
-            "gruntas found no home directory to make worktrees under: set HOME or XDG_DATA_HOME",
-        )?;
+    fn land(&self, job: &Bundle, result: &Bundle, to: &Path) -> Result<(crate::worktree::Worktree, crate::worktree::apply::Applied), String> {
+        let root = self.worktrees.as_deref().ok_or("gruntas found no home directory to make worktrees under: set HOME or XDG_DATA_HOME")?;
         handoff::apply_result(job, result, to, root)
     }
 
@@ -826,22 +479,9 @@ impl Fleet for Registry {
     }
 
     fn run_exec_local(&self, spec: &TaskSpec) -> Result<super::exec::Local, String> {
-        let root = self.worktrees.as_deref().ok_or(
-            "gruntas found no home directory to make worktrees under: set HOME or XDG_DATA_HOME",
-        )?;
-        let artifacts = spec
-            .exec
-            .as_ref()
-            .map(|e| e.artifacts.clone())
-            .unwrap_or_default();
-        super::exec::local(
-            &spec.cwd,
-            &spec.prompt,
-            &artifacts,
-            root,
-            Some(&self.commands),
-            self.home.as_deref(),
-        )
+        let root = self.worktrees.as_deref().ok_or("gruntas found no home directory to make worktrees under: set HOME or XDG_DATA_HOME")?;
+        let artifacts = spec.exec.as_ref().map(|e| e.artifacts.clone()).unwrap_or_default();
+        super::exec::local(&spec.cwd, &spec.prompt, &artifacts, root, Some(&self.commands), self.home.as_deref())
     }
 }
 
@@ -858,47 +498,15 @@ pub(crate) struct Registered {
 /// A new synced session titled `title`, registered with its record signed
 /// by this device as a bridge signs a session it makes: the registry makes
 /// none without its record, and a reader opens none without it.
-pub(crate) fn register(
-    a: &Announcer,
-    signing: &SigningKey,
-    title: &str,
-) -> Result<Registered, String> {
+pub(crate) fn register(a: &Announcer, signing: &SigningKey, title: &str) -> Result<Registered, String> {
     let id = gruntas_store::new_id();
     let raw = crate::daemon::ws::uuid(&id);
     let keys = SessionKeys::from(SessionKey::generate());
-    let sealed_key = e2e::seal_session_keys(&keys, &raw, &a.keys, a.chain.generation())
-        .map_err(|e| e.to_string())?;
-    let signature = session_record::sign(
-        &raw,
-        &sealed_key,
-        session_record::SEAL_USER,
-        a.keys.newest(),
-        signing,
-    )
-    .map_err(|e| e.to_string())?;
-    let index = store::Index {
-        title: title.into(),
-        ..store::Index::default()
-    };
-    let sealed_index = e2e::hex(&e2e::seal_session_index(
-        keys.current(),
-        &raw,
-        &serde_json::to_vec(&index).map_err(|e| e.to_string())?,
-    ));
+    let sealed_key = e2e::seal_session_keys(&keys, &raw, &a.keys, a.chain.generation()).map_err(|e| e.to_string())?;
+    let signature = session_record::sign(&raw, &sealed_key, session_record::SEAL_USER, a.keys.newest(), signing).map_err(|e| e.to_string())?;
+    let index = store::Index { title: title.into(), ..store::Index::default() };
+    let sealed_index = e2e::hex(&e2e::seal_session_index(keys.current(), &raw, &serde_json::to_vec(&index).map_err(|e| e.to_string())?));
     let wrapped = e2e::hex(&sealed_key);
-    a.api
-        .put_sync_session(
-            &id,
-            &wrapped,
-            Some((&e2e::hex(&signature), &a.device.to_string())),
-            Some(&sealed_index),
-            None,
-        )
-        .map_err(|e| format!("{}: {}", e.code(), e.fix()))?;
-    Ok(Registered {
-        id,
-        keys,
-        wrapped,
-        index,
-    })
+    a.api.put_sync_session(&id, &wrapped, Some((&e2e::hex(&signature), &a.device.to_string())), Some(&sealed_index), None).map_err(|e| format!("{}: {}", e.code(), e.fix()))?;
+    Ok(Registered { id, keys, wrapped, index })
 }

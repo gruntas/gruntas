@@ -12,19 +12,19 @@
 
 #![cfg(unix)]
 
-use gruntas_api::Client;
 use gruntas_api::sync::ListPost;
+use gruntas_api::Client;
 use gruntas_client::device_chain::{Chain, Change, Kind as DeviceKind, Subject};
-use gruntas_client::e2e::{DeviceId, DeviceKey, DeviceSigner, SigningKey, hex};
-use gruntas_client::host_command::{self, HostAnswer, HostCommand, admit, refusal};
+use gruntas_client::e2e::{hex, DeviceId, DeviceKey, DeviceSigner, SigningKey};
+use gruntas_client::host_command::{self, admit, refusal, HostAnswer, HostCommand};
 use gruntas_client::logins::{self as format, Answer, Entry, Kind, Login};
 use gruntas_client::user_key::{UserKey, UserKeys};
 use gruntas_harness::connect::ProviderAuth;
-use gruntas_harness::logins::copy::{Copy, TEST_WAIT, copy, not_holding};
+use gruntas_harness::logins::copy::{copy, not_holding, Copy, TEST_WAIT};
 use gruntas_harness::logins::holder;
 use gruntas_harness::logins::{Copied, CopiedAccount, CopyError, NotCopied};
 use gruntas_harness::sync::announce::Announcer;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
@@ -93,18 +93,9 @@ impl Machine {
         }
         for (bin, text) in [("claude", fake_claude(world)), ("codex", fake_codex(world))] {
             std::fs::write(root.join("bin").join(bin), text).unwrap();
-            std::fs::set_permissions(
-                root.join("bin").join(bin),
-                std::fs::Permissions::from_mode(0o755),
-            )
-            .unwrap();
+            std::fs::set_permissions(root.join("bin").join(bin), std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        Machine {
-            device: DeviceKey::generate(),
-            signing: *SigningKey::generate().secret_bytes(),
-            key: format!("krowk_sk_logins#{name}"),
-            root,
-        }
+        Machine { device: DeviceKey::generate(), signing: *SigningKey::generate().secret_bytes(), key: format!("krowk_sk_logins#{name}"), root }
     }
 
     fn signing(&self) -> SigningKey {
@@ -112,31 +103,15 @@ impl Machine {
     }
 
     fn subject(&self, name: &str, kind: DeviceKind) -> Subject {
-        Subject {
-            kind,
-            name: name.into(),
-            os: if kind == DeviceKind::Device {
-                "linux".into()
-            } else {
-                String::new()
-            },
-            device: self.device.public(),
-            signing: self.signing().public(),
-        }
+        Subject { kind, name: name.into(), os: if kind == DeviceKind::Device { "linux".into() } else { String::new() }, device: self.device.public(), signing: self.signing().public() }
     }
 
     fn client(&self, url: &str) -> Client {
-        Client::new(url, &self.key)
-            .signed_by(DeviceSigner::new(self.device.id(), self.signing()).shared())
+        Client::new(url, &self.key).signed_by(DeviceSigner::new(self.device.id(), self.signing()).shared())
     }
 
     fn announcer(&self, url: &str, chain: &Chain, user: &UserKey) -> Announcer {
-        Announcer {
-            api: Arc::new(self.client(url)),
-            keys: UserKeys::new(user.clone(), []).unwrap(),
-            chain: chain.clone(),
-            device: self.device.id(),
-        }
+        Announcer { api: Arc::new(self.client(url)), keys: UserKeys::new(user.clone(), []).unwrap(), chain: chain.clone(), device: self.device.id() }
     }
 
     fn gruntas(&self) -> PathBuf {
@@ -155,6 +130,8 @@ impl Machine {
         env_of(self.root.clone(), wait)
     }
 
+
+
     /// An account's own directory, made by the test.
     fn dir(&self, name: &str) -> PathBuf {
         let d = self.root.join("dirs").join(name.replace(':', "-"));
@@ -167,55 +144,24 @@ impl Machine {
         let defs: serde_json::Map<String, Value> = accounts
             .iter()
             .map(|(name, claude, dir)| {
-                let def = if *claude {
-                    json!({ "kind": "claude-code", "configDir": dir })
-                } else {
-                    json!({ "kind": "codex-app-server", "codexHome": dir })
-                };
+                let def = if *claude { json!({ "kind": "claude-code", "configDir": dir }) } else { json!({ "kind": "codex-app-server", "codexHome": dir }) };
                 (name.to_string(), def)
             })
             .collect();
-        std::fs::write(
-            self.config(),
-            serde_json::to_string_pretty(&json!({ "instances": defs })).unwrap(),
-        )
-        .unwrap();
+        std::fs::write(self.config(), serde_json::to_string_pretty(&json!({ "instances": defs })).unwrap()).unwrap();
     }
 
     /// Keeps `token` as `account`'s shared Claude token, as share keeps it.
     fn share(&self, account: &str, token: &str) {
-        gruntas_harness::oauth::Store::new(self.credentials())
-            .save_login(
-                account,
-                &Login::new(token.into()),
-                gruntas_harness::oauth::LoginOrigin::Made,
-            )
-            .unwrap();
+        gruntas_harness::oauth::Store::new(self.credentials()).save_login(account, &Login::new(token.into()), gruntas_harness::oauth::LoginOrigin::Made).unwrap();
     }
 
     fn kept(&self) -> BTreeMap<String, (String, gruntas_harness::oauth::LoginOrigin)> {
-        gruntas_harness::oauth::Store::new(self.credentials())
-            .logins()
-            .unwrap()
-            .into_iter()
-            .map(|(a, k)| {
-                (
-                    a,
-                    (
-                        String::from_utf8(k.login.expose().to_vec()).unwrap(),
-                        k.origin,
-                    ),
-                )
-            })
-            .collect()
+        gruntas_harness::oauth::Store::new(self.credentials()).logins().unwrap().into_iter().map(|(a, k)| (a, (String::from_utf8(k.login.expose().to_vec()).unwrap(), k.origin))).collect()
     }
 
     fn definitions(&self) -> Value {
-        std::fs::read_to_string(self.config())
-            .ok()
-            .map_or(Value::Null, |t| {
-                serde_json::from_str::<Value>(&t).unwrap()["instances"].clone()
-            })
+        std::fs::read_to_string(self.config()).ok().map_or(Value::Null, |t| serde_json::from_str::<Value>(&t).unwrap()["instances"].clone())
     }
 
     fn accounts_dir(&self) -> PathBuf {
@@ -239,90 +185,24 @@ struct World {
 
 impl World {
     fn new(name: &str) -> World {
-        let dir =
-            std::env::temp_dir().join(format!("gruntas-logins-copy-{}-{name}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("gruntas-logins-copy-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let registry = gruntas_devregistry::start(
-            TcpListener::bind("127.0.0.1:0").unwrap(),
-            gruntas_devregistry::Config::default(),
-        )
-        .unwrap();
+        let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), gruntas_devregistry::Config::default()).unwrap();
         let url = format!("{}/v1", registry.url());
-        let (holder, target, browser, removed) = (
-            Machine::new(&dir, "arch"),
-            Machine::new(&dir, "x86"),
-            Machine::new(&dir, "browser"),
-            Machine::new(&dir, "old-mini"),
-        );
-        let (chain, start) = Chain::start(
-            holder.subject("arch", DeviceKind::Device),
-            &holder.signing(),
-            None,
-            T0,
-        )
-        .unwrap();
-        let entries = |b: &[gruntas_client::device_chain::SignedEntry]| {
-            b.iter()
-                .map(|e| (hex(&e.bytes), hex(&e.signatures_bytes())))
-                .collect()
-        };
-        let init = ListPost {
-            entries: entries(&start.entries),
-            links: Vec::new(),
-            wraps: vec![(
-                holder.device.id().to_string(),
-                hex(&start.newest.wrap_to(&holder.device.public()).unwrap()),
-            )],
-            start_over: false,
-        };
+        let (holder, target, browser, removed) = (Machine::new(&dir, "arch"), Machine::new(&dir, "x86"), Machine::new(&dir, "browser"), Machine::new(&dir, "old-mini"));
+        let (chain, start) = Chain::start(holder.subject("arch", DeviceKind::Device), &holder.signing(), None, T0).unwrap();
+        let entries = |b: &[gruntas_client::device_chain::SignedEntry]| b.iter().map(|e| (hex(&e.bytes), hex(&e.signatures_bytes()))).collect();
+        let init = ListPost { entries: entries(&start.entries), links: Vec::new(), wraps: vec![(holder.device.id().to_string(), hex(&start.newest.wrap_to(&holder.device.public()).unwrap()))], start_over: false };
         holder.client(&url).init_device_list(&init).unwrap();
-        let adds = vec![
-            Change::Add(target.subject("x86", DeviceKind::Device)),
-            Change::Add(browser.subject("Chrome on macOS", DeviceKind::Browser)),
-            Change::Add(removed.subject("old-mini", DeviceKind::Device)),
-        ];
-        let (chain, added) = chain
-            .batch(
-                &start.newest,
-                adds,
-                holder.device.id(),
-                &holder.signing(),
-                T0 + 1,
-            )
-            .unwrap();
-        let wraps = [&target, &browser, &removed]
-            .iter()
-            .map(|m| {
-                (
-                    m.device.id().to_string(),
-                    hex(&added.newest.wrap_to(&m.device.public()).unwrap()),
-                )
-            })
-            .collect();
-        holder
-            .client(&url)
-            .append_device_list(&ListPost {
-                entries: entries(&added.entries),
-                links: Vec::new(),
-                wraps,
-                start_over: false,
-            })
-            .unwrap();
+        let adds = vec![Change::Add(target.subject("x86", DeviceKind::Device)), Change::Add(browser.subject("Chrome on macOS", DeviceKind::Browser)), Change::Add(removed.subject("old-mini", DeviceKind::Device))];
+        let (chain, added) = chain.batch(&start.newest, adds, holder.device.id(), &holder.signing(), T0 + 1).unwrap();
+        let wraps = [&target, &browser, &removed].iter().map(|m| (m.device.id().to_string(), hex(&added.newest.wrap_to(&m.device.public()).unwrap()))).collect();
+        holder.client(&url).append_device_list(&ListPost { entries: entries(&added.entries), links: Vec::new(), wraps, start_over: false }).unwrap();
         for m in [&target, &browser] {
             m.client(&url).claim_key_device().unwrap();
         }
-        World {
-            _registry: registry,
-            url,
-            dir,
-            holder,
-            target,
-            browser,
-            removed,
-            chain,
-            user: added.newest,
-        }
+        World { _registry: registry, url, dir, holder, target, browser, removed, chain, user: added.newest }
     }
 
     fn announcer(&self, m: &Machine) -> Announcer {
@@ -339,55 +219,22 @@ impl World {
     /// `everything`, whatever the request leaves out.
     fn serve_as(&self, n: usize, reply: Reply, everything: bool) -> std::thread::JoinHandle<()> {
         let a = self.announcer(&self.holder);
-        let (signing, root, config, credentials) = (
-            self.holder.signing(),
-            self.holder.root.clone(),
-            self.holder.config(),
-            self.holder.credentials(),
-        );
+        let (signing, root, config, credentials) = (self.holder.signing(), self.holder.root.clone(), self.holder.config(), self.holder.credentials());
         std::thread::spawn(move || {
             let env = env_of(root, None);
-            let provider = ProviderAuth {
-                config,
-                credentials,
-                env: &env,
-            };
+            let provider = ProviderAuth { config, credentials, env: &env };
             let mut answered = 0;
             for _ in 0..600 {
                 for c in a.api.put_presence(b"announcement", 30).unwrap().commands {
                     let from = DeviceId::parse(&c.from).unwrap();
-                    let opened = host_command::open_command(
-                        &c.sealed,
-                        &c.id,
-                        &from,
-                        &a.device,
-                        &a.keys,
-                        &a.chain,
-                        gruntas_client::remote::Remote::Steer,
-                    )
-                    .unwrap();
+                    let opened = host_command::open_command(&c.sealed, &c.id, &from, &a.device, &a.keys, &a.chain, gruntas_client::remote::Remote::Steer).unwrap();
                     let own = match &opened {
-                        Ok(HostCommand::Logins { have }) => holder::answer(
-                            &provider,
-                            &a,
-                            &signing,
-                            &c.id,
-                            &from,
-                            if everything { &[] } else { have },
-                        ),
+                        Ok(HostCommand::Logins { have }) => holder::answer(&provider, &a, &signing, &c.id, &from, if everything { &[] } else { have }),
                         Ok(other) => panic!("not a logins command: {other:?}"),
                         Err(refused) => refused.clone(),
                     };
                     let answer = reply(&c.id, opened, own);
-                    let (sealed, record) = host_command::seal_answer_or_record(
-                        &answer,
-                        &c.id,
-                        &a.device,
-                        &from,
-                        &a.keys,
-                        a.chain.generation(),
-                    )
-                    .unwrap();
+                    let (sealed, record) = host_command::seal_answer_or_record(&answer, &c.id, &a.device, &from, &a.keys, a.chain.generation()).unwrap();
                     if let Some(record) = record {
                         a.api.put_answer_record(&c.id, &record).unwrap();
                     }
@@ -407,19 +254,9 @@ impl World {
     /// seconds at most when given.
     fn copy(&self, wait: Option<u64>) -> Result<Copied, CopyError> {
         let env = self.target.env(wait);
-        let provider = ProviderAuth {
-            config: self.target.config(),
-            credentials: self.target.credentials(),
-            env: &env,
-        };
+        let provider = ProviderAuth { config: self.target.config(), credentials: self.target.credentials(), env: &env };
         let asker = self.announcer(&self.target);
-        copy(&Copy {
-            asker: &asker,
-            key: &self.target.device,
-            holder: self.holder.device.id(),
-            holder_name: "arch",
-            provider: &provider,
-        })
+        copy(&Copy { asker: &asker, key: &self.target.device, holder: self.holder.device.id(), holder_name: "arch", provider: &provider })
     }
 
     /// Every file on either host, but the two a login rests in.
@@ -429,10 +266,7 @@ impl World {
                 let p = e.path();
                 if p.is_dir() {
                     walk(&p, out);
-                } else if !matches!(
-                    p.file_name().and_then(|n| n.to_str()),
-                    Some("credentials.json" | LOGIN_FILE)
-                ) {
+                } else if !matches!(p.file_name().and_then(|n| n.to_str()), Some("credentials.json" | LOGIN_FILE)) {
                     out.push((p.clone(), std::fs::read(&p).unwrap_or_default()));
                 }
             }
@@ -472,46 +306,21 @@ fn names(c: &[CopiedAccount]) -> Vec<String> {
 fn spec_world(name: &str) -> World {
     let w = World::new(name);
     let h = &w.holder;
-    let (herder, primevise, trip1, signed) = (
-        h.dir("claude:herder"),
-        h.dir("claude:primevise"),
-        h.dir("claude:trip1"),
-        h.dir("claude:signed"),
-    );
+    let (herder, primevise, trip1, signed) = (h.dir("claude:herder"), h.dir("claude:primevise"), h.dir("claude:trip1"), h.dir("claude:signed"));
     let (work, store, odd) = (h.dir("codex:work"), h.dir("codex:store"), h.dir("odd"));
     std::fs::write(work.join(LOGIN_FILE), CODEX_LOGIN).unwrap();
     // Signed in, with its login in the system credential store.
     std::fs::write(store.join("fake-store"), "").unwrap();
     // Names the answer format takes and `providers add` never gives: no
     // name after the colon, two colons, and a Codex name on a Claude account.
-    h.define(&[
-        ("claude:herder", true, &herder),
-        ("claude:primevise", true, &primevise),
-        ("claude:trip1", true, &trip1),
-        ("claude:signed", true, &signed),
-        ("codex:work", false, &work),
-        ("codex:store", false, &store),
-        ("claude:", true, &odd),
-        ("claude:a:b", true, &odd),
-        ("codex:mixed", true, &odd),
-    ]);
-    for a in [
-        "claude:herder",
-        "claude:primevise",
-        "claude:signed",
-        "claude:",
-        "claude:a:b",
-        "codex:mixed",
-    ] {
+    h.define(&[("claude:herder", true, &herder), ("claude:primevise", true, &primevise), ("claude:trip1", true, &trip1), ("claude:signed", true, &signed), ("codex:work", false, &work), ("codex:store", false, &store), ("claude:", true, &odd), ("claude:a:b", true, &odd), ("codex:mixed", true, &odd)]);
+    for a in ["claude:herder", "claude:primevise", "claude:signed", "claude:", "claude:a:b", "codex:mixed"] {
         h.share(a, CLAUDE_LOGIN);
     }
     let t = &w.target;
     let (primevise, signed) = (t.dir("claude:primevise"), t.dir("claude:signed"));
     std::fs::write(signed.join("fake-login"), "").unwrap();
-    t.define(&[
-        ("claude:primevise", true, &primevise),
-        ("claude:signed", true, &signed),
-    ]);
+    t.define(&[("claude:primevise", true, &primevise), ("claude:signed", true, &signed)]);
     w
 }
 
@@ -523,30 +332,12 @@ fn spec_world(name: &str) -> World {
 fn lc04_until_it_is_built_a_holder_refuses_as_an_older_one_does() {
     let answer = not_holding();
     assert!(answer.needs_updating(), "{answer:?}");
-    let HostAnswer::Refused { code, message } = answer else {
-        panic!("not a refusal")
-    };
+    let HostAnswer::Refused { code, message } = answer else { panic!("not a refusal") };
     assert_eq!(code, refusal::UNKNOWN_COMMAND);
     // What a holder that has never heard of the command answers.
     let from = DeviceId([7; 16]);
-    let Err(HostAnswer::Refused {
-        code: older,
-        message: said,
-    }) = admit(
-        serde_json::json!({ "type": "a-command-from-later" }),
-        &from,
-        None,
-    )
-    else {
-        panic!("an unknown command was taken")
-    };
-    assert_eq!(
-        (code.as_str(), message),
-        (
-            older.as_str(),
-            said.replace("a-command-from-later", "logins")
-        )
-    );
+    let Err(HostAnswer::Refused { code: older, message: said }) = admit(serde_json::json!({ "type": "a-command-from-later" }), &from, None) else { panic!("an unknown command was taken") };
+    assert_eq!((code.as_str(), message), (older.as_str(), said.replace("a-command-from-later", "logins")));
 }
 
 /// R-LOGIN-5, R-LOGIN-7, R-LOGIN-10, D8: copy creates an account the
@@ -565,10 +356,7 @@ fn lc04_copy_creates_fills_refreshes_and_skips() {
     let signed_login = w.target.root.join("dirs/claude-signed/fake-login");
     let done = w.copy(None).unwrap();
     println!("first copy: {done:#?}");
-    assert_eq!(
-        names(&done.copied),
-        copied(&["claude:herder", "claude:primevise", "codex:work"])
-    );
+    assert_eq!(names(&done.copied), copied(&["claude:herder", "claude:primevise", "codex:work"]));
     // The vendor signed `claude`, `codex` and claude:signed in here: the
     // holder was told to leave them out, and the summary names them kept
     // (the Screens' "Kept (already signed in here)").
@@ -577,98 +365,39 @@ fn lc04_copy_creates_fills_refreshes_and_skips() {
     assert_eq!(
         done.not_copied,
         [
-            (
-                "claude:".to_string(),
-                refused("its name is not one a claude account takes here")
-            ),
-            (
-                "claude:a:b".to_string(),
-                refused("its name is not one a claude account takes here")
-            ),
+            ("claude:".to_string(), refused("its name is not one a claude account takes here")),
+            ("claude:a:b".to_string(), refused("its name is not one a claude account takes here")),
             ("claude:trip1".to_string(), NotCopied::NotShared),
-            (
-                "codex:mixed".to_string(),
-                refused("its name is not one a claude account takes here")
-            ),
+            ("codex:mixed".to_string(), refused("its name is not one a claude account takes here")),
             ("codex:store".to_string(), NotCopied::NotFile),
         ]
     );
-    assert_eq!(
-        done.copied
-            .iter()
-            .find(|c| c.account == "codex:work")
-            .unwrap()
-            .fix,
-        None,
-        "ready at once"
-    );
+    assert_eq!(done.copied.iter().find(|c| c.account == "codex:work").unwrap().fix, None, "ready at once");
     // A copied Claude account runs on its received token. This machine's
     // fake Claude Code takes no token, so its check says it is not signed
     // in: Claude refused the token, and the line says to share it again on
     // the holder, never to sign in with Claude's own login here, which
     // would put a vendor login in place of the copy.
     assert_eq!(
-        done.copied
-            .iter()
-            .find(|c| c.account == "claude:herder")
-            .unwrap()
-            .fix
-            .as_deref(),
-        Some(
-            "its copied token was refused: run gruntas providers share claude:herder on arch, then gruntas providers copy --from arch"
-        )
+        done.copied.iter().find(|c| c.account == "claude:herder").unwrap().fix.as_deref(),
+        Some("its copied token was refused: run gruntas providers share claude:herder on arch, then gruntas providers copy --from arch")
     );
 
     // On disk: the Claude logins received, the new accounts made as
     // providers add makes them, the Codex login 0600 in its own home.
     let t = &w.target;
-    assert_eq!(
-        t.kept(),
-        BTreeMap::from([
-            (
-                "claude:herder".to_string(),
-                (CLAUDE_LOGIN.to_string(), Received)
-            ),
-            (
-                "claude:primevise".to_string(),
-                (CLAUDE_LOGIN.to_string(), Received)
-            )
-        ])
-    );
+    assert_eq!(t.kept(), BTreeMap::from([("claude:herder".to_string(), (CLAUDE_LOGIN.to_string(), Received)), ("claude:primevise".to_string(), (CLAUDE_LOGIN.to_string(), Received))]));
     let defs = t.definitions();
     let accounts = t.accounts_dir();
-    assert_eq!(
-        defs["claude:herder"],
-        json!({ "kind": "claude-code", "configDir": accounts.join("claude-herder") })
-    );
-    assert_eq!(
-        defs["codex:work"],
-        json!({ "kind": "codex-app-server", "codexHome": accounts.join("codex-work") })
-    );
-    assert_eq!(
-        defs["claude:primevise"]["configDir"],
-        json!(t.root.join("dirs/claude-primevise")),
-        "a filled account keeps its definition"
-    );
+    assert_eq!(defs["claude:herder"], json!({ "kind": "claude-code", "configDir": accounts.join("claude-herder") }));
+    assert_eq!(defs["codex:work"], json!({ "kind": "codex-app-server", "codexHome": accounts.join("codex-work") }));
+    assert_eq!(defs["claude:primevise"]["configDir"], json!(t.root.join("dirs/claude-primevise")), "a filled account keeps its definition");
     let login = accounts.join("codex-work").join(LOGIN_FILE);
     assert_eq!(std::fs::read_to_string(&login).unwrap(), CODEX_LOGIN);
-    assert_eq!(
-        std::fs::metadata(&login).unwrap().permissions().mode() & 0o777,
-        0o600
-    );
+    assert_eq!(std::fs::metadata(&login).unwrap().permissions().mode() & 0o777, 0o600);
     // A refused name made nothing.
-    let made: Vec<String> = std::fs::read_dir(&accounts)
-        .unwrap()
-        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .collect();
-    assert_eq!(
-        {
-            let mut m = made;
-            m.sort();
-            m
-        },
-        ["claude-herder", "codex-work"]
-    );
+    let made: Vec<String> = std::fs::read_dir(&accounts).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    assert_eq!({ let mut m = made; m.sort(); m }, ["claude-herder", "codex-work"]);
     for gone in ["claude:", "claude:a:b", "codex:mixed"] {
         assert!(defs.get(gone).is_none(), "{gone} was defined");
     }
@@ -679,25 +408,12 @@ fn lc04_copy_creates_fills_refreshes_and_skips() {
     let again = w.copy(None).unwrap();
     served.join().unwrap();
     println!("second copy: {again:#?}");
-    assert_eq!(
-        names(&again.copied),
-        copied(&["claude:herder", "claude:primevise"])
-    );
+    assert_eq!(names(&again.copied), copied(&["claude:herder", "claude:primevise"]));
     // codex:work reads as signed in now, so it was left out of the request
     // too: not refreshed, and kept as signed in here.
-    assert_eq!(
-        again.kept,
-        copied(&["claude", "claude:signed", "codex", "codex:work"])
-    );
-    assert_eq!(
-        t.kept()["claude:herder"],
-        (CLAUDE_LOGIN_AGAIN.to_string(), Received)
-    );
-    assert_eq!(
-        w.holder.kept()["claude:herder"],
-        (CLAUDE_LOGIN_AGAIN.to_string(), Made),
-        "the holder's own is as it was"
-    );
+    assert_eq!(again.kept, copied(&["claude", "claude:signed", "codex", "codex:work"]));
+    assert_eq!(t.kept()["claude:herder"], (CLAUDE_LOGIN_AGAIN.to_string(), Received));
+    assert_eq!(w.holder.kept()["claude:herder"], (CLAUDE_LOGIN_AGAIN.to_string(), Made), "the holder's own is as it was");
 
     // A holder that sends what it was told to leave out: the accounts it
     // sent that the vendor signed in here are kept as they are.
@@ -705,19 +421,9 @@ fn lc04_copy_creates_fills_refreshes_and_skips() {
     let third = w.copy(None).unwrap();
     everything.join().unwrap();
     println!("third copy: {third:#?}");
-    assert_eq!(
-        third.kept,
-        copied(&["claude", "claude:signed", "codex", "codex:work"])
-    );
-    assert_eq!(
-        std::fs::read(&signed_login).unwrap(),
-        b"",
-        "the vendor's own login is as it was"
-    );
-    assert_eq!(
-        std::fs::read_to_string(accounts.join("codex-work").join(LOGIN_FILE)).unwrap(),
-        CODEX_LOGIN
-    );
+    assert_eq!(third.kept, copied(&["claude", "claude:signed", "codex", "codex:work"]));
+    assert_eq!(std::fs::read(&signed_login).unwrap(), b"", "the vendor's own login is as it was");
+    assert_eq!(std::fs::read_to_string(accounts.join("codex-work").join(LOGIN_FILE)).unwrap(), CODEX_LOGIN);
 }
 
 /// D8: an account whose vendor CLI is not found here says nothing about
@@ -743,20 +449,8 @@ fn lc04_an_account_whose_vendor_cli_is_missing_is_left_as_it_is() {
     println!("{done:#?}");
     assert!(done.copied.is_empty(), "{done:?}");
     // (The holder's own `codex` keeps its login in its credential store.)
-    assert_eq!(
-        done.not_copied
-            .iter()
-            .find(|(a, _)| a == "codex:work")
-            .map(|(_, why)| why.clone()),
-        Some(NotCopied::NotInstalled(
-            "its vendor CLI wasn't found here, so it is left as it is".into()
-        ))
-    );
-    assert_eq!(
-        std::fs::read_to_string(own.join(LOGIN_FILE)).unwrap(),
-        vendor,
-        "the bytes are as they were"
-    );
+    assert_eq!(done.not_copied.iter().find(|(a, _)| a == "codex:work").map(|(_, why)| why.clone()), Some(NotCopied::NotInstalled("its vendor CLI wasn't found here, so it is left as it is".into())));
+    assert_eq!(std::fs::read_to_string(own.join(LOGIN_FILE)).unwrap(), vendor, "the bytes are as they were");
 }
 
 /// R-LOGIN-10: an account that fails to install leaves nothing behind (no
@@ -783,52 +477,20 @@ fn lc04_an_account_that_fails_to_install_leaves_nothing_behind() {
     }
     let served = w.serve(1, as_is);
     let env = t.env(None);
-    let provider = ProviderAuth {
-        config: config.join("config.json"),
-        credentials: t.credentials(),
-        env: &env,
-    };
+    let provider = ProviderAuth { config: config.join("config.json"), credentials: t.credentials(), env: &env };
     let asker = w.announcer(t);
-    let done = copy(&Copy {
-        asker: &asker,
-        key: &t.device,
-        holder: h.device.id(),
-        holder_name: "arch",
-        provider: &provider,
-    })
-    .unwrap();
+    let done = copy(&Copy { asker: &asker, key: &t.device, holder: h.device.id(), holder_name: "arch", provider: &provider }).unwrap();
     served.join().unwrap();
     std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o755)).unwrap();
     println!("{done:#?}");
     assert!(done.copied.is_empty());
-    assert_eq!(
-        done.not_copied
-            .iter()
-            .map(|(a, _)| a.as_str())
-            .collect::<Vec<_>>(),
-        ["claude:new", "codex:new"]
-    );
+    assert_eq!(done.not_copied.iter().map(|(a, _)| a.as_str()).collect::<Vec<_>>(), ["claude:new", "codex:new"]);
     for (account, why) in &done.not_copied {
-        assert!(
-            matches!(why, NotCopied::NotInstalled(w) if w.starts_with("its definition could not be written")),
-            "{account}: {why:?}"
-        );
+        assert!(matches!(why, NotCopied::NotInstalled(w) if w.starts_with("its definition could not be written")), "{account}: {why:?}");
     }
-    assert!(
-        t.kept().is_empty(),
-        "no login is kept for an account that is not there"
-    );
-    assert_eq!(
-        std::fs::read_dir(t.accounts_dir())
-            .map(|d| d.count())
-            .unwrap_or(0),
-        0,
-        "no directory is left"
-    );
-    assert_eq!(
-        std::fs::read_to_string(config.join("config.json")).unwrap(),
-        "{}"
-    );
+    assert!(t.kept().is_empty(), "no login is kept for an account that is not there");
+    assert_eq!(std::fs::read_dir(t.accounts_dir()).map(|d| d.count()).unwrap_or(0), 0, "no directory is left");
+    assert_eq!(std::fs::read_to_string(config.join("config.json")).unwrap(), "{}");
 }
 
 /// R-LOGIN-6: the holder answers only an active machine on its own
@@ -840,106 +502,26 @@ fn lc04_a_browser_and_a_removed_device_are_refused() {
     let w = spec_world("refused");
     let a = w.announcer(&w.holder);
     let env = w.holder.env(None);
-    let provider = ProviderAuth {
-        config: w.holder.config(),
-        credentials: w.holder.credentials(),
-        env: &env,
-    };
+    let provider = ProviderAuth { config: w.holder.config(), credentials: w.holder.credentials(), env: &env };
     let command = HostCommand::Logins { have: Vec::new() };
     // The browser holds the person's user key, so it can seal the command.
     let id = "cmd_browser_logins";
-    let sealed = host_command::seal_command(
-        &command,
-        id,
-        &w.browser.device.id(),
-        &w.holder.device.id(),
-        &a.keys,
-        w.chain.generation(),
-    )
-    .unwrap();
-    let opened = host_command::open_command(
-        &sealed,
-        id,
-        &w.browser.device.id(),
-        &a.device,
-        &a.keys,
-        &a.chain,
-        gruntas_client::remote::Remote::Steer,
-    )
-    .unwrap();
-    assert!(
-        matches!(&opened, Err(HostAnswer::Refused { code, .. }) if code == refusal::NOT_FOR_BROWSER),
-        "{opened:?}"
-    );
-    let refused = holder::answer(
-        &provider,
-        &a,
-        &w.holder.signing(),
-        id,
-        &w.browser.device.id(),
-        &[],
-    );
-    assert!(
-        matches!(&refused, HostAnswer::Refused { code, .. } if code == refusal::NOT_FOR_BROWSER),
-        "{refused:?}"
-    );
+    let sealed = host_command::seal_command(&command, id, &w.browser.device.id(), &w.holder.device.id(), &a.keys, w.chain.generation()).unwrap();
+    let opened = host_command::open_command(&sealed, id, &w.browser.device.id(), &a.device, &a.keys, &a.chain, gruntas_client::remote::Remote::Steer).unwrap();
+    assert!(matches!(&opened, Err(HostAnswer::Refused { code, .. }) if code == refusal::NOT_FOR_BROWSER), "{opened:?}");
+    let refused = holder::answer(&provider, &a, &w.holder.signing(), id, &w.browser.device.id(), &[]);
+    assert!(matches!(&refused, HostAnswer::Refused { code, .. } if code == refusal::NOT_FOR_BROWSER), "{refused:?}");
     // The holder's list once the machine is removed from it: its command
     // is from a device not on the list.
-    let (chain, _) = w
-        .chain
-        .batch(
-            &w.user,
-            vec![Change::Remove(
-                w.removed.subject("old-mini", DeviceKind::Device),
-            )],
-            w.holder.device.id(),
-            &w.holder.signing(),
-            T0 + 2,
-        )
-        .unwrap();
-    assert!(
-        w.chain
-            .devices()
-            .iter()
-            .any(|d| d.id() == w.removed.device.id())
-            && !chain
-                .devices()
-                .iter()
-                .any(|d| d.id() == w.removed.device.id())
-    );
+    let (chain, _) = w.chain.batch(&w.user, vec![Change::Remove(w.removed.subject("old-mini", DeviceKind::Device))], w.holder.device.id(), &w.holder.signing(), T0 + 2).unwrap();
+    assert!(w.chain.devices().iter().any(|d| d.id() == w.removed.device.id()) && !chain.devices().iter().any(|d| d.id() == w.removed.device.id()));
     let a = Announcer { chain, ..a };
     let id = "cmd_removed_logins";
-    let sealed = host_command::seal_command(
-        &command,
-        id,
-        &w.removed.device.id(),
-        &w.holder.device.id(),
-        &a.keys,
-        w.chain.generation(),
-    )
-    .unwrap();
-    assert!(
-        host_command::open_command(
-            &sealed,
-            id,
-            &w.removed.device.id(),
-            &a.device,
-            &a.keys,
-            &a.chain,
-            gruntas_client::remote::Remote::Steer
-        )
-        .is_err()
-    );
-    for (who, from) in [
-        ("the removed machine", w.removed.device.id()),
-        ("the holder itself", w.holder.device.id()),
-        ("a device nobody listed", DeviceId([9; 16])),
-    ] {
+    let sealed = host_command::seal_command(&command, id, &w.removed.device.id(), &w.holder.device.id(), &a.keys, w.chain.generation()).unwrap();
+    assert!(host_command::open_command(&sealed, id, &w.removed.device.id(), &a.device, &a.keys, &a.chain, gruntas_client::remote::Remote::Steer).is_err());
+    for (who, from) in [("the removed machine", w.removed.device.id()), ("the holder itself", w.holder.device.id()), ("a device nobody listed", DeviceId([9; 16]))] {
         let refused = holder::answer(&provider, &a, &w.holder.signing(), id, &from, &[]);
-        assert!(
-            matches!(&refused, HostAnswer::Refused { code, .. } if code == "not_your_machine"),
-            "{who}: {refused:?}"
-        );
+        assert!(matches!(&refused, HostAnswer::Refused { code, .. } if code == "not_your_machine"), "{who}: {refused:?}");
         assert!(!format!("{refused:?}").contains(CLAUDE_LOGIN), "{who}");
     }
 }
@@ -950,55 +532,27 @@ fn lc04_a_browser_and_a_removed_device_are_refused() {
 fn lc04_an_answer_that_does_not_check_out_writes_nothing() {
     fn misbound(_: &str, _: Result<HostCommand, HostAnswer>, own: HostAnswer) -> HostAnswer {
         // The holder's answer to another command, moved to this one.
-        let HostAnswer::Logins { .. } = own else {
-            panic!("{own:?}")
-        };
+        let HostAnswer::Logins { .. } = own else { panic!("{own:?}") };
         let w = WORLD_KEYS.lock().unwrap();
         let (signing, me, to, chain) = w.as_ref().unwrap();
-        let answer = Answer {
-            entries: vec![Entry::Login {
-                account: "claude:moved".into(),
-                kind: Kind::Claude,
-                login: Login::new(CLAUDE_LOGIN.into()),
-            }],
-        };
-        HostAnswer::Logins {
-            sealed: hex(&format::seal(
-                &answer,
-                "cmd_another",
-                (*me, &SigningKey::from_secret(signing).unwrap()),
-                to,
-                chain,
-            )
-            .unwrap()),
-        }
+        let answer = Answer { entries: vec![Entry::Login { account: "claude:moved".into(), kind: Kind::Claude, login: Login::new(CLAUDE_LOGIN.into()) }] };
+        HostAnswer::Logins { sealed: hex(&format::seal(&answer, "cmd_another", (*me, &SigningKey::from_secret(signing).unwrap()), to, chain).unwrap()) }
     }
     fn tampered(_: &str, _: Result<HostCommand, HostAnswer>, own: HostAnswer) -> HostAnswer {
-        let HostAnswer::Logins { sealed } = own else {
-            panic!("{own:?}")
-        };
+        let HostAnswer::Logins { sealed } = own else { panic!("{own:?}") };
         let mut b = gruntas_client::e2e::unhex(&sealed).unwrap();
         let last = b.len() - 1;
         b[last] ^= 1;
         HostAnswer::Logins { sealed: hex(&b) }
     }
     let w = spec_world("bad-answer");
-    *WORLD_KEYS.lock().unwrap() = Some((
-        w.holder.signing,
-        w.holder.device.id(),
-        w.target.device.id(),
-        w.chain.clone(),
-    ));
+    *WORLD_KEYS.lock().unwrap() = Some((w.holder.signing, w.holder.device.id(), w.target.device.id(), w.chain.clone()));
     let before = (w.target.definitions(), w.target.kept());
     for reply in [misbound as Reply, tampered] {
         let served = w.serve(1, reply);
         assert_eq!(w.copy(None), Err(CopyError::BadAnswer));
         served.join().unwrap();
-        assert_eq!(
-            (w.target.definitions(), w.target.kept()),
-            before,
-            "nothing was written"
-        );
+        assert_eq!((w.target.definitions(), w.target.kept()), before, "nothing was written");
         assert!(!w.target.accounts_dir().exists());
     }
 }
@@ -1018,24 +572,12 @@ fn lc04_a_late_answer_is_dropped_and_one_copy_runs_at_a_time() {
     std::thread::scope(|s| {
         let first = s.spawn(|| w.copy(Some(3)));
         std::thread::sleep(Duration::from_millis(1500));
-        assert_eq!(
-            w.copy(Some(3)),
-            Err(CopyError::Busy),
-            "a second copy while one runs"
-        );
-        assert_eq!(
-            first.join().unwrap(),
-            Err(CopyError::Silent),
-            "nobody answered"
-        );
+        assert_eq!(w.copy(Some(3)), Err(CopyError::Busy), "a second copy while one runs");
+        assert_eq!(first.join().unwrap(), Err(CopyError::Silent), "nobody answered");
     });
     // The holder answers now, after the target stopped waiting.
     w.serve(1, as_is).join().unwrap();
-    assert_eq!(
-        (w.target.definitions(), w.target.kept()),
-        before,
-        "nothing was written"
-    );
+    assert_eq!((w.target.definitions(), w.target.kept()), before, "nothing was written");
     assert!(!w.target.accounts_dir().exists());
 }
 
@@ -1046,22 +588,13 @@ fn lc04_a_late_answer_is_dropped_and_one_copy_runs_at_a_time() {
 #[test]
 fn lc04_logins_over_one_answer_are_fetched_by_a_second_copy() {
     for claude in [false, true] {
-        let w = World::new(if claude {
-            "too-large-claude"
-        } else {
-            "too-large-codex"
-        });
+        let w = World::new(if claude { "too-large-claude" } else { "too-large-codex" });
         let h = &w.holder;
         // Five logins of 8 KB: four do not fit in one answer with the first.
         let vendor = if claude { "claude" } else { "codex" };
         let accounts: Vec<String> = (1..=5).map(|i| format!("{vendor}:big{i}")).collect();
         let dirs: Vec<PathBuf> = accounts.iter().map(|a| h.dir(a)).collect();
-        let login = |i: usize| {
-            format!(
-                "{{\"placeholder\":\"{}\"}}",
-                char::from(b'a' + i as u8).to_string().repeat(8 * 1024)
-            )
-        };
+        let login = |i: usize| format!("{{\"placeholder\":\"{}\"}}", char::from(b'a' + i as u8).to_string().repeat(8 * 1024));
         for (i, (a, d)) in accounts.iter().zip(&dirs).enumerate() {
             if claude {
                 h.share(a, &login(i));
@@ -1069,22 +602,11 @@ fn lc04_logins_over_one_answer_are_fetched_by_a_second_copy() {
                 std::fs::write(d.join(LOGIN_FILE), login(i)).unwrap();
             }
         }
-        h.define(
-            &accounts
-                .iter()
-                .zip(&dirs)
-                .map(|(a, d)| (a.as_str(), claude, d.as_path()))
-                .collect::<Vec<_>>(),
-        );
+        h.define(&accounts.iter().zip(&dirs).map(|(a, d)| (a.as_str(), claude, d.as_path())).collect::<Vec<_>>());
         let served = w.serve(2, as_is);
         let first = w.copy(None).unwrap();
         println!("{vendor}, first copy: {first:#?}");
-        let later: Vec<&str> = first
-            .not_copied
-            .iter()
-            .filter(|(_, why)| *why == NotCopied::TooLarge)
-            .map(|(a, _)| a.as_str())
-            .collect();
+        let later: Vec<&str> = first.not_copied.iter().filter(|(_, why)| *why == NotCopied::TooLarge).map(|(a, _)| a.as_str()).collect();
         assert!(!first.copied.is_empty() && !later.is_empty(), "{first:?}");
         assert_eq!(first.copied.len() + later.len(), 5);
         let second = w.copy(None).unwrap();
@@ -1093,17 +615,7 @@ fn lc04_logins_over_one_answer_are_fetched_by_a_second_copy() {
         assert_eq!(names(&second.copied), later, "{vendor}: the rest, fetched");
         assert!(second.not_copied.is_empty(), "{second:?}");
         for (i, a) in accounts.iter().enumerate() {
-            let here = if claude {
-                w.target.kept()[a].0.clone()
-            } else {
-                std::fs::read_to_string(
-                    w.target
-                        .accounts_dir()
-                        .join(a.replace(':', "-"))
-                        .join(LOGIN_FILE),
-                )
-                .unwrap()
-            };
+            let here = if claude { w.target.kept()[a].0.clone() } else { std::fs::read_to_string(w.target.accounts_dir().join(a.replace(':', "-")).join(LOGIN_FILE)).unwrap() };
             assert!(here == login(i), "{a}");
         }
     }
@@ -1120,24 +632,13 @@ fn followup_a_login_that_never_fits_does_not_hold_back_a_refresh() {
     let h = &w.holder;
     let (herder, huge) = (h.dir("claude:herder"), h.dir("codex:huge"));
     std::fs::write(huge.join(LOGIN_FILE), "x".repeat(format::MAX_SEALED + 1)).unwrap();
-    h.define(&[
-        ("claude:herder", true, &herder),
-        ("codex:huge", false, &huge),
-    ]);
+    h.define(&[("claude:herder", true, &herder), ("codex:huge", false, &huge)]);
     h.share("claude:herder", CLAUDE_LOGIN);
-    let too_large = |c: &Copied| {
-        c.not_copied
-            .iter()
-            .any(|(a, why)| a == "codex:huge" && *why == NotCopied::TooLarge)
-    };
+    let too_large = |c: &Copied| c.not_copied.iter().any(|(a, why)| a == "codex:huge" && *why == NotCopied::TooLarge);
     let served = w.serve(3, as_is);
     // Installs the Claude login: the mark is set.
     let first = w.copy(None).unwrap();
-    assert_eq!(
-        names(&first.copied),
-        copied(&["claude:herder"]),
-        "{first:?}"
-    );
+    assert_eq!(names(&first.copied), copied(&["claude:herder"]), "{first:?}");
     assert!(too_large(&first), "{first:?}");
     // Leaves claude:herder out and installs nothing: the mark is dropped.
     let second = w.copy(None).unwrap();
@@ -1147,11 +648,7 @@ fn followup_a_login_that_never_fits_does_not_hold_back_a_refresh() {
     w.holder.share("claude:herder", CLAUDE_LOGIN_AGAIN);
     let third = w.copy(None).unwrap();
     served.join().unwrap();
-    assert_eq!(
-        names(&third.copied),
-        copied(&["claude:herder"]),
-        "{third:?}"
-    );
+    assert_eq!(names(&third.copied), copied(&["claude:herder"]), "{third:?}");
     assert_eq!(w.target.kept()["claude:herder"].0, CLAUDE_LOGIN_AGAIN);
 }
 
@@ -1162,18 +659,10 @@ fn followup_a_login_that_never_fits_does_not_hold_back_a_refresh() {
 fn followup_a_codex_account_filled_on_every_copy_does_not_hold_back_a_refresh() {
     let w = World::new("never-signed-in");
     let h = &w.holder;
-    let (herder, work, huge) = (
-        h.dir("claude:herder"),
-        h.dir("codex:work"),
-        h.dir("codex:huge"),
-    );
+    let (herder, work, huge) = (h.dir("claude:herder"), h.dir("codex:work"), h.dir("codex:huge"));
     std::fs::write(work.join(LOGIN_FILE), CODEX_LOGIN).unwrap();
     std::fs::write(huge.join(LOGIN_FILE), "x".repeat(format::MAX_SEALED + 1)).unwrap();
-    h.define(&[
-        ("claude:herder", true, &herder),
-        ("codex:work", false, &work),
-        ("codex:huge", false, &huge),
-    ]);
+    h.define(&[("claude:herder", true, &herder), ("codex:work", false, &work), ("codex:huge", false, &huge)]);
     h.share("claude:herder", CLAUDE_LOGIN);
     // On the target, Codex never says it is signed in.
     let never = w.target.root.join("bin").join("codex");
@@ -1181,21 +670,14 @@ fn followup_a_codex_account_filled_on_every_copy_does_not_hold_back_a_refresh() 
     std::fs::set_permissions(&never, std::fs::Permissions::from_mode(0o755)).unwrap();
     let served = w.serve(3, as_is);
     let first = w.copy(None).unwrap();
-    assert_eq!(
-        names(&first.copied),
-        copied(&["claude:herder", "codex:work"]),
-        "{first:?}"
-    );
+    assert_eq!(names(&first.copied), copied(&["claude:herder", "codex:work"]), "{first:?}");
     // The mark leaves claude:herder out; codex:work is filled again.
     let second = w.copy(None).unwrap();
     assert_eq!(names(&second.copied), copied(&["codex:work"]), "{second:?}");
     w.holder.share("claude:herder", CLAUDE_LOGIN_AGAIN);
     let third = w.copy(None).unwrap();
     served.join().unwrap();
-    assert!(
-        names(&third.copied).contains(&"claude:herder".to_string()),
-        "{third:?}"
-    );
+    assert!(names(&third.copied).contains(&"claude:herder".to_string()), "{third:?}");
     assert_eq!(w.target.kept()["claude:herder"].0, CLAUDE_LOGIN_AGAIN);
 }
 
@@ -1207,21 +689,13 @@ fn followup_a_codex_account_filled_on_every_copy_does_not_hold_back_a_refresh() 
 #[test]
 fn lc04_an_older_holder_needs_updating() {
     fn older(_: &str, _: Result<HostCommand, HostAnswer>, _: HostAnswer) -> HostAnswer {
-        admit(
-            json!({ "type": "a-command-from-later" }),
-            &DeviceId([7; 16]),
-            None,
-        )
-        .unwrap_err()
+        admit(json!({ "type": "a-command-from-later" }), &DeviceId([7; 16]), None).unwrap_err()
     }
     fn between(_: &str, _: Result<HostCommand, HostAnswer>, _: HostAnswer) -> HostAnswer {
         not_holding()
     }
     fn other(_: &str, _: Result<HostCommand, HostAnswer>, _: HostAnswer) -> HostAnswer {
-        HostAnswer::refused(
-            "host_failed",
-            "this machine could not read its accounts: \u{1b}[2Jbroken",
-        )
+        HostAnswer::refused("host_failed", "this machine could not read its accounts: \u{1b}[2Jbroken")
     }
     let w = spec_world("older");
     for reply in [older as Reply, between] {
@@ -1231,16 +705,10 @@ fn lc04_an_older_holder_needs_updating() {
     }
     // Any other refusal is said as itself, with nothing that moves a cursor.
     let served = w.serve(1, other);
-    let Err(CopyError::Other(e)) = w.copy(None) else {
-        panic!("not said as itself")
-    };
+    let Err(CopyError::Other(e)) = w.copy(None) else { panic!("not said as itself") };
     served.join().unwrap();
     assert_eq!(e.code, "host_failed");
-    assert!(
-        e.message.starts_with("arch refused: ") && !e.message.chars().any(char::is_control),
-        "{}",
-        e.message
-    );
+    assert!(e.message.starts_with("arch refused: ") && !e.message.chars().any(char::is_control), "{}", e.message);
 }
 
 /// R-LOGIN-11: no login byte reaches what either machine returns or says,
@@ -1256,11 +724,7 @@ fn lc04_the_bytes_are_never_logged_on_either_machine() {
     let served = w.serve(1, seen);
     let done = w.copy(None);
     served.join().unwrap();
-    let said = [
-        format!("{done:?}"),
-        format!("{done:#?}"),
-        SEEN.lock().unwrap().join("\n"),
-    ];
+    let said = [format!("{done:?}"), format!("{done:#?}"), SEEN.lock().unwrap().join("\n")];
     // What the registry carried: the command's answer as sealed, read back.
     let secrets = [CLAUDE_LOGIN, CODEX_LOGIN, "codex-login-0001"];
     for s in secrets {
@@ -1268,20 +732,13 @@ fn lc04_the_bytes_are_never_logged_on_either_machine() {
             assert!(!text.contains(s), "a login in what was said: {text}");
         }
         for (path, bytes) in w.files() {
-            assert!(
-                !String::from_utf8_lossy(&bytes).contains(s),
-                "a login in {}",
-                path.display()
-            );
+            assert!(!String::from_utf8_lossy(&bytes).contains(s), "a login in {}", path.display());
         }
     }
     let answer = &SEEN.lock().unwrap()[0];
     assert!(answer.contains("Logins { sealed: "), "{answer}");
     for s in secrets {
-        assert!(
-            !answer.contains(&hex(s.as_bytes())),
-            "the answer carries a login in the clear"
-        );
+        assert!(!answer.contains(&hex(s.as_bytes())), "the answer carries a login in the clear");
     }
     assert!(done.is_ok(), "{done:?}");
 }

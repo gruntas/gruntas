@@ -36,18 +36,8 @@ pub struct Machine {
 impl Drop for Machine {
     fn drop(&mut self) {
         // The daemon answering now, and a trial's watcher.
-        let watcher = state::read(&self.bin)
-            .ok()
-            .and_then(|s| s.trial)
-            .and_then(|t| t.watcher);
-        for pid in self
-            .pids
-            .borrow()
-            .iter()
-            .copied()
-            .chain(self.daemon_pid())
-            .chain(watcher)
-        {
+        let watcher = state::read(&self.bin).ok().and_then(|s| s.trial).and_then(|t| t.watcher);
+        for pid in self.pids.borrow().iter().copied().chain(self.daemon_pid()).chain(watcher) {
             // SAFETY: kill with a pid this test started has no preconditions.
             unsafe { libc::kill(pid as i32, libc::SIGKILL) };
         }
@@ -74,8 +64,7 @@ pub fn stamped(version: &str) -> PathBuf {
 /// A machine running release `installed`, its record carrying a receipt
 /// when `receipt`, the releases' clock at `at`.
 pub fn machine(name: &str, installed: &str, receipt: bool, at: &str) -> Machine {
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("au-daemon-{name}-{}", std::process::id()));
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("au-daemon-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let (home, bin) = (root.join("home"), root.join("bin"));
     let run = PathBuf::from(format!("/tmp/gruntas-au-{name}-{}", std::process::id()));
@@ -87,28 +76,14 @@ pub fn machine(name: &str, installed: &str, receipt: bool, at: &str) -> Machine 
     install(&bin, installed);
     if receipt {
         state::modify(&bin, |s| {
-            s.receipt = Some(Receipt {
-                by: Installer::Installer,
-                version: installed.into(),
-                at: at.into(),
-                ..Receipt::default()
-            });
+            s.receipt = Some(Receipt { by: Installer::Installer, version: installed.into(), at: at.into(), ..Receipt::default() });
             ((), true)
         })
         .unwrap();
     }
     let releases = Releases::new(&root.join("releases"));
     releases.clock(at);
-    Machine {
-        root,
-        home,
-        bin,
-        run,
-        releases,
-        path: "/usr/bin:/bin".into(),
-        pids: Default::default(),
-        children: Default::default(),
-    }
+    Machine { root, home, bin, run, releases, path: "/usr/bin:/bin".into(), pids: Default::default(), children: Default::default() }
 }
 
 /// Release `version`'s binaries in `bin`: the stamped `gruntas`, linked,
@@ -116,34 +91,16 @@ pub fn machine(name: &str, installed: &str, receipt: bool, at: &str) -> Machine 
 pub fn install(bin: &Path, version: &str) {
     let gruntas = bin.join("gruntas");
     let _ = std::fs::remove_file(&gruntas);
-    std::fs::hard_link(stamped(version), &gruntas)
-        .or_else(|_| std::fs::copy(stamped(version), &gruntas).map(drop))
-        .unwrap();
-    std::fs::write(
-        bin.join("gruntas-mcp"),
-        format!("#!/bin/sh\necho {version}\n"),
-    )
-    .unwrap();
-    std::fs::set_permissions(
-        bin.join("gruntas-mcp"),
-        std::fs::Permissions::from_mode(0o755),
-    )
-    .unwrap();
+    std::fs::hard_link(stamped(version), &gruntas).or_else(|_| std::fs::copy(stamped(version), &gruntas).map(drop)).unwrap();
+    std::fs::write(bin.join("gruntas-mcp"), format!("#!/bin/sh\necho {version}\n")).unwrap();
+    std::fs::set_permissions(bin.join("gruntas-mcp"), std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 /// A release whose binaries are small scripts: what staging needs, without
 /// a debug build's size.
 pub fn small(releases: &Releases, version: &str, published_at: &str, security: bool) {
     let script = format!("#!/bin/sh\necho {version}\n").into_bytes();
-    releases.publish(
-        version,
-        published_at,
-        security,
-        vec![
-            ("gruntas".into(), script.clone(), 0o755),
-            ("gruntas-mcp".into(), script, 0o755),
-        ],
-    );
+    releases.publish(version, published_at, security, vec![("gruntas".into(), script.clone(), 0o755), ("gruntas-mcp".into(), script, 0o755)]);
 }
 
 impl Machine {
@@ -156,17 +113,9 @@ impl Machine {
             ("TZ".into(), "UTC".into()),
             ("GRUNTAS_TEST_POWER".into(), "ac".into()),
             ("GRUNTAS_RELAY_URL".into(), "ws://127.0.0.1:9".into()),
-            (
-                "GRUNTAS_TAILSCALE_SOCKET".into(),
-                self.run.join("no-tailscaled.sock").display().to_string(),
-            ),
+            ("GRUNTAS_TAILSCALE_SOCKET".into(), self.run.join("no-tailscaled.sock").display().to_string()),
         ];
-        env.extend(
-            self.releases
-                .env()
-                .into_iter()
-                .map(|(k, v)| (k.to_string(), v)),
-        );
+        env.extend(self.releases.env().into_iter().map(|(k, v)| (k.to_string(), v)));
         env
     }
 
@@ -189,47 +138,24 @@ impl Machine {
     }
 
     pub fn serve_from(&self, exe: &Path, extra: &[(&str, &str)]) -> Child {
-        let log = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(self.root.join("serve.log"))
-            .unwrap();
+        let log = std::fs::OpenOptions::new().create(true).append(true).open(self.root.join("serve.log")).unwrap();
         let mut c = Command::new(exe);
-        c.args(["host", "serve"])
-            .env_clear()
-            .envs(self.env())
-            .envs(extra.iter().copied())
-            .current_dir(&self.home);
-        let child = c
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(log)
-            .spawn()
-            .unwrap();
+        c.args(["host", "serve"]).env_clear().envs(self.env()).envs(extra.iter().copied()).current_dir(&self.home);
+        let child = c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(log).spawn().unwrap();
         self.pids.borrow_mut().push(child.id());
         child
     }
 
     /// A gruntas command run by this test build, as a client.
     pub fn client(&self, args: &[&str]) -> std::process::Output {
-        Command::new(env!("CARGO_BIN_EXE_gruntas"))
-            .args(args)
-            .env_clear()
-            .envs(self.env())
-            .current_dir(&self.home)
-            .output()
-            .unwrap()
+        Command::new(env!("CARGO_BIN_EXE_gruntas")).args(args).env_clear().envs(self.env()).current_dir(&self.home).output().unwrap()
     }
 
     /// What the daemons said: the first's stderr, and `host.log`, where a
     /// daemon spawned again writes.
     pub fn log(&self) -> String {
         let read = |p: PathBuf| std::fs::read_to_string(p).unwrap_or_default();
-        format!(
-            "{}{}",
-            read(self.root.join("serve.log")),
-            read(self.home.join(".gruntas/host.log"))
-        )
+        format!("{}{}", read(self.root.join("serve.log")), read(self.home.join(".gruntas/host.log")))
     }
 
     pub fn record(&self) -> BinaryState {
@@ -252,30 +178,19 @@ impl Machine {
     pub fn wait(&self, what: &str, secs: u64, done: impl Fn(&Machine) -> bool) {
         let until = Instant::now() + Duration::from_secs(secs);
         while !done(self) {
-            assert!(
-                Instant::now() < until,
-                "{what} never happened:\n{}",
-                self.log()
-            );
+            assert!(Instant::now() < until, "{what} never happened:\n{}", self.log());
             std::thread::sleep(Duration::from_millis(100));
         }
     }
 
     /// Waits for the log to say `line`.
     pub fn said(&self, line: &str, secs: u64) {
-        self.wait(&format!("the log saying {line:?}"), secs, |m| {
-            m.log().contains(line)
-        });
+        self.wait(&format!("the log saying {line:?}"), secs, |m| m.log().contains(line));
     }
 
     /// The version of `<bin>/gruntas`.
     pub fn live_version(&self) -> String {
-        let out = Command::new(self.bin.join("gruntas"))
-            .arg("--version")
-            .env_clear()
-            .env("GRUNTAS_NO_UPDATE_CHECK", "1")
-            .output()
-            .unwrap();
+        let out = Command::new(self.bin.join("gruntas")).arg("--version").env_clear().env("GRUNTAS_NO_UPDATE_CHECK", "1").output().unwrap();
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
 
@@ -283,12 +198,7 @@ impl Machine {
     /// itself: its version, process id and mode. None when none answers.
     pub fn status(&self) -> Option<gruntas_harness::protocol::HostStatus> {
         let env = self.env();
-        let get = move |k: &str| {
-            env.iter()
-                .find(|(n, _)| n == k)
-                .map(|(_, v)| v.clone())
-                .unwrap_or_default()
-        };
+        let get = move |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).unwrap_or_default();
         gruntas_harness::daemon::status(&get, "dev").ok().flatten()
     }
 
@@ -304,11 +214,7 @@ pub fn exited(child: &mut Child, secs: u64, m: &Machine) -> Option<i32> {
         if let Some(status) = child.try_wait().unwrap() {
             return status.code();
         }
-        assert!(
-            Instant::now() < until,
-            "the daemon never exited:\n{}",
-            m.log()
-        );
+        assert!(Instant::now() < until, "the daemon never exited:\n{}", m.log());
         std::thread::sleep(Duration::from_millis(100));
     }
 }

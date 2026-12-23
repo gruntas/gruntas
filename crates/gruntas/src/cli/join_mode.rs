@@ -10,12 +10,12 @@
 //! can read it. A machine that removes this one carries its open locks
 //! (`devices::carry_out`).
 
-use super::Ctx;
 use super::origin::{self, Origin};
-use crate::output::Format;
+use super::Ctx;
 use crate::output::problem::Problem;
 use crate::output::ui::{self, Block};
-use gruntas_api::{Error, fail};
+use crate::output::Format;
+use gruntas_api::{fail, Error};
 use gruntas_client::add_machine::AtTerminal;
 use gruntas_harness::sync::add_link::{self, Writer};
 use serde_json::json;
@@ -28,50 +28,26 @@ pub(super) fn set(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
             return Err(Problem::new("missing_argument", "Say code or link")
                 .why("With code, only a code or your ssh adds a machine")
                 .fix("Like this", "gruntas config set join code")
-                .into());
+                .into())
         }
     };
     let value = if on { "code" } else { "link" };
     // D9: a person at this machine's terminal, never an agent or a script.
     let person = origin::of(ctx) == Origin::Person;
-    let at = AtTerminal::confirm(ctx.io.stdin_tty, ctx.io.err_tty, !ctx.env("CI").is_empty())
-        .filter(|_| person);
+    let at = AtTerminal::confirm(ctx.io.stdin_tty, ctx.io.err_tty, !ctx.env("CI").is_empty()).filter(|_| person);
     let Some(at) = at else {
-        return Err(Problem::new(
-            "needs_a_person",
-            "How machines join is set at a terminal only",
-        )
-        .fix(
-            "In a terminal, run",
-            format!("gruntas config set join {value}"),
-        )
-        .into());
+        return Err(Problem::new("needs_a_person", "How machines join is set at a terminal only")
+            .fix("In a terminal, run", format!("gruntas config set join {value}"))
+            .into());
     };
     let a = super::pairing::adder(ctx)?;
     let user = a.client.user_id()?;
     let home = gruntas_api::home::dir(ctx.io.env)?;
-    let w = Writer {
-        api: &a.client,
-        person: &user,
-        keys: &a.keys,
-        chain: &a.chain,
-        device: a.device.id(),
-        signing: &a.signing,
-    };
-    let locked = add_link::set_lock_mode(&w, &home, on, at)
-        .map_err(|e| fail("join_mode_failed", gruntas_client::board::sanitise(&e, 200)))?;
+    let w = Writer { api: &a.client, person: &user, keys: &a.keys, chain: &a.chain, device: a.device.id(), signing: &a.signing };
+    let locked = add_link::set_lock_mode(&w, &home, on, at).map_err(|e| fail("join_mode_failed", gruntas_client::board::sanitise(&e, 200)))?;
     let (blocks, summary) = if locked {
         let line = "Links can't add machines now. A code or your ssh can.";
-        (
-            vec![
-                Block::Ok(line.into()),
-                Block::Hint {
-                    label: "To let links add them again".into(),
-                    command: "gruntas config set join link".into(),
-                },
-            ],
-            line,
-        )
+        (vec![Block::Ok(line.into()), Block::Hint { label: "To let links add them again".into(), command: "gruntas config set join link".into() }], line)
     } else {
         let line = "An approved link adds a machine again.";
         (vec![Block::Ok(line.into())], line)
@@ -80,9 +56,5 @@ pub(super) fn set(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         let _ = writeln!(ctx.io.stdout, "{}", ui::render(&blocks, ctx.colour));
         return Ok(());
     }
-    super::sessions::emit_data(
-        ctx,
-        json!({ "join": if locked { "code" } else { "link" }, "locked": locked }),
-        summary.into(),
-    )
+    super::sessions::emit_data(ctx, json!({ "join": if locked { "code" } else { "link" }, "locked": locked }), summary.into())
 }

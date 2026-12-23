@@ -27,15 +27,13 @@
 //! Remove it:` and the command alone on its line (`link_toast`).
 
 use super::records::Registry;
-use gruntas_api::Client;
 use gruntas_api::state::{Kind as Wire, Put, WRITTEN};
+use gruntas_api::Client;
 use gruntas_client::assistant::{Fetched, RecordKind, RecordStore};
 use gruntas_client::device_chain::{Chain, Device, Kind};
 use gruntas_client::e2e::{DeviceId, SigningKey};
-use gruntas_client::store::joined::{
-    By, How, MachineAdded, open_machine_added_by, seal_machine_added,
-};
-use gruntas_client::store::{IdKey, Kind as StoreKind, Reader, RecordId, Stored, Writer, id_key};
+use gruntas_client::store::joined::{open_machine_added_by, seal_machine_added, By, How, MachineAdded};
+use gruntas_client::store::{id_key, IdKey, Kind as StoreKind, Reader, RecordId, Stored, Writer};
 use gruntas_client::user_key::UserKeys;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -55,41 +53,14 @@ const UNSEEN: usize = 32;
 /// `added` (the new device and its add entry's seq), announced by the
 /// writer as added `how`, `by`. A record already written is done.
 #[allow(clippy::too_many_arguments)]
-pub fn announce(
-    api: &Client,
-    keys: &UserKeys,
-    chain: &Chain,
-    device: DeviceId,
-    signing: &SigningKey,
-    added: (DeviceId, u64),
-    how: How,
-    by: By,
-) -> Result<(), String> {
+pub fn announce(api: &Client, keys: &UserKeys, chain: &Chain, device: DeviceId, signing: &SigningKey, added: (DeviceId, u64), how: How, by: By) -> Result<(), String> {
     let person = api.user_id().map_err(|e| super::announce::words(&e))?;
-    let writer = Writer {
-        device,
-        signing,
-        keys,
-        current_generation: chain.generation(),
-    };
+    let writer = Writer { device, signing, keys, current_generation: chain.generation() };
     let reader = Reader { keys, chain };
-    let (ids, _) =
-        id_key::establish(&Registry(api), &person, &writer, &reader).map_err(|e| e.to_string())?;
-    let body = MachineAdded {
-        device: added.0.to_string(),
-        added: added.1,
-        how,
-        by,
-    };
+    let (ids, _) = id_key::establish(&Registry(api), &person, &writer, &reader).map_err(|e| e.to_string())?;
+    let body = MachineAdded { device: added.0.to_string(), added: added.1, how, by };
     let (id, sealed) = seal_machine_added(&body, &ids, &writer).map_err(|e| e.to_string())?;
-    let put = Put {
-        id: &id.to_string(),
-        kind: Wire::MachineAdded,
-        version: 1,
-        replaces: 0,
-        hint: gruntas_api::state::Hint::None,
-        sealed: &sealed.bytes,
-    };
+    let put = Put { id: &id.to_string(), kind: Wire::MachineAdded, version: 1, replaces: 0, hint: gruntas_api::state::Hint::None, sealed: &sealed.bytes };
     match api.put_state_record(&put) {
         Ok(_) => Ok(()),
         Err(e) if e.code() == WRITTEN => Ok(()),
@@ -100,20 +71,11 @@ pub fn announce(
 /// The line for `name`, as its announcement says it was added.
 pub fn line(name: &str, added: Option<&MachineAdded>) -> String {
     // A notifier must never read the line as an option.
-    let name = if name.starts_with('-') {
-        format!("'{name}'")
-    } else {
-        name.to_string()
-    };
+    let name = if name.starts_with('-') { format!("'{name}'") } else { name.to_string() };
     let how = match added {
         None => "how unknown".to_string(),
         Some(a) => match &a.by {
-            By::Agent { harness, session } => format!(
-                "{}, by {} in session {}",
-                a.how.word(),
-                harness_shown(harness),
-                session_shown(session)
-            ),
+            By::Agent { harness, session } => format!("{}, by {} in session {}", a.how.word(), harness_shown(harness), session_shown(session)),
             By::Person | By::Unknown | By::Browser { .. } => a.how.word().to_string(),
         },
     };
@@ -137,36 +99,21 @@ const REMOVE: &str = "    gruntas machines remove ";
 /// longest name cut first. The command names `name` whole, or, when it
 /// would not fit `WIDTH`, the list the person removes it from.
 pub fn link_toast(name: &str, client: &str, machine: &str) -> String {
-    let mut cut = [
-        name.chars().count(),
-        client.chars().count(),
-        machine.chars().count(),
-    ];
+    let mut cut = [name.chars().count(), client.chars().count(), machine.chars().count()];
     let names = [name, client, machine];
     let line = |cut: &[usize; 3]| {
         let w: Vec<String> = names.iter().zip(cut).map(|(n, c)| shown(n, *c)).collect();
         format!("{LINE_ONE}{}{JOINED}{}{ON}{}", w[0], w[1], w[2])
     };
     while gruntas_client::board::width(&line(&cut)) > WIDTH {
-        let widest = (0..3)
-            .max_by_key(|i| {
-                (
-                    gruntas_client::board::width(&shown(names[*i], cut[*i])),
-                    usize::MAX - i,
-                )
-            })
-            .unwrap_or(0);
+        let widest = (0..3).max_by_key(|i| (gruntas_client::board::width(&shown(names[*i], cut[*i])), usize::MAX - i)).unwrap_or(0);
         if cut[widest] <= 1 {
             break;
         }
         cut[widest] -= 1;
     }
     let command = format!("{REMOVE}{}", shell_word(name));
-    let action = if gruntas_client::board::width(&command) <= WIDTH {
-        format!("→ Not you? Remove it:\n{command}")
-    } else {
-        "→ Not you? Remove it from your machines:\n    gruntas machines".to_string()
-    };
+    let action = if gruntas_client::board::width(&command) <= WIDTH { format!("→ Not you? Remove it:\n{command}") } else { "→ Not you? Remove it from your machines:\n    gruntas machines".to_string() };
     format!("{}\n{action}", line(&cut))
 }
 
@@ -175,11 +122,7 @@ pub fn link_toast(name: &str, client: &str, machine: &str) -> String {
 fn shown(name: &str, chars: usize) -> String {
     let all = name.chars().count();
     let kept: String = name.chars().take(chars.min(all)).collect();
-    if chars < all {
-        shell_word(&format!("{kept}…"))
-    } else {
-        shell_word(&kept)
-    }
+    if chars < all { shell_word(&format!("{kept}…")) } else { shell_word(&kept) }
 }
 
 /// A name as one shell word: as it is when every character is plain, else
@@ -187,12 +130,7 @@ fn shown(name: &str, chars: usize) -> String {
 /// chose never runs as a command when the line is pasted. The command
 /// line's rule (`machines_view::shell_word`), which this crate cannot reach.
 fn shell_word(name: &str) -> String {
-    if !name.is_empty()
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "._:/@+=-".contains(c))
-        && !name.starts_with('-')
-    {
+    if !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || "._:/@+=-".contains(c)) && !name.starts_with('-') {
         return name.to_string();
     }
     format!("'{}'", name.replace('\'', "'\\''"))
@@ -203,27 +141,14 @@ fn shell_word(name: &str) -> String {
 /// approved it, on the list. The remove command names `d` as the list
 /// does, untrimmed, so it reaches this machine and no other.
 fn line_for(d: &Device, added: Option<&(MachineAdded, DeviceId)>, chain: &Chain) -> String {
-    let name = if d.name.chars().any(char::is_control) {
-        super::introduce::printable(&d.name)
-    } else {
-        d.name.clone()
-    };
+    let name = if d.name.chars().any(char::is_control) { super::introduce::printable(&d.name) } else { d.name.clone() };
     if let Some((a, signer)) = added
         && let (How::Link, By::Browser { device }) = (a.how, &a.by)
     {
         // The client named must be a browser, and the machine a machine: a
         // listed machine cannot word a toast that blames another kind.
-        let named = |id: &str, kind: Kind| {
-            chain
-                .devices()
-                .iter()
-                .find(|x| x.id().to_string() == *id && x.kind == kind)
-                .map(|x| super::introduce::printable(&x.name))
-        };
-        if let (Some(client), Some(machine)) = (
-            named(device, Kind::Browser),
-            named(&signer.to_string(), Kind::Device),
-        ) {
+        let named = |id: &str, kind: Kind| chain.devices().iter().find(|x| x.id().to_string() == *id && x.kind == kind).map(|x| super::introduce::printable(&x.name));
+        if let (Some(client), Some(machine)) = (named(device, Kind::Browser), named(&signer.to_string(), Kind::Device)) {
             return link_toast(&name, &client, &machine);
         }
     }
@@ -242,11 +167,7 @@ fn harness_shown(h: &str) -> &'static str {
 /// A session id as signed by one of the person's machines: shown short,
 /// and only in characters a session id has.
 fn session_shown(s: &str) -> String {
-    let s: String = s
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-        .take(36)
-        .collect();
+    let s: String = s.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').take(36).collect();
     if s.is_empty() { "unknown".into() } else { s }
 }
 
@@ -271,8 +192,7 @@ fn read(home: &std::path::Path) -> Option<Kept> {
 /// `gruntas status` each change only their own part of what is there now.
 fn update(home: &std::path::Path, change: impl FnOnce(&mut Kept)) {
     // Held from the read to the write, so neither loses the other's change.
-    let _held = crate::usage::lock(&home.join(LOCK))
-        .map_err(|e| eprintln!("gruntas: the machines that joined are kept unlocked: {e}"));
+    let _held = crate::usage::lock(&home.join(LOCK)).map_err(|e| eprintln!("gruntas: the machines that joined are kept unlocked: {e}"));
     let mut kept = read(home).unwrap_or_default();
     change(&mut kept);
     let over = kept.unseen.len().saturating_sub(UNSEEN);
@@ -318,16 +238,7 @@ pub struct Watcher {
 impl Watcher {
     /// Keeping what it announced under `home` (none: in memory only).
     pub fn new(home: Option<PathBuf>, notify: Notify) -> Watcher {
-        Watcher {
-            home,
-            notify,
-            grace: GRACE,
-            known: None,
-            waiting: HashMap::new(),
-            ids: None,
-            records: HashMap::new(),
-            since: 0,
-        }
+        Watcher { home, notify, grace: GRACE, known: None, waiting: HashMap::new(), ids: None, records: HashMap::new(), since: 0 }
     }
 
     /// With `grace` in place of `GRACE` (a test's).
@@ -339,17 +250,11 @@ impl Watcher {
     /// One look at `chain`, verified and current, as `me` reads it with
     /// `api` and `keys`. Calls the registry only while a machine is new.
     pub fn look(&mut self, api: &Client, keys: &UserKeys, chain: &Chain, me: DeviceId) {
-        let known = match self.known.take().or_else(|| {
-            self.home
-                .as_deref()
-                .and_then(read)
-                .map(|k| k.known.into_iter().collect())
-        }) {
+        let known = match self.known.take().or_else(|| self.home.as_deref().and_then(read).map(|k| k.known.into_iter().collect())) {
             Some(k) => k,
             // The first look: the list as it is is known.
             None => {
-                let all: HashSet<String> =
-                    chain.devices().iter().map(|d| d.id().to_string()).collect();
+                let all: HashSet<String> = chain.devices().iter().map(|d| d.id().to_string()).collect();
                 if let Some(home) = &self.home {
                     update(home, |k| k.known.extend(all.iter().cloned()));
                 }
@@ -358,15 +263,8 @@ impl Watcher {
             }
         };
         let mut known = known;
-        let new: Vec<&Device> = chain
-            .devices()
-            .iter()
-            .filter(|d| {
-                d.kind == Kind::Device && d.id() != me && !known.contains(&d.id().to_string())
-            })
-            .collect();
-        self.waiting
-            .retain(|id, _| new.iter().any(|d| d.id().to_string() == *id));
+        let new: Vec<&Device> = chain.devices().iter().filter(|d| d.kind == Kind::Device && d.id() != me && !known.contains(&d.id().to_string())).collect();
+        self.waiting.retain(|id, _| new.iter().any(|d| d.id().to_string() == *id));
         let mut lines = Vec::new();
         if !new.is_empty() {
             let reader = Reader { keys, chain };
@@ -379,12 +277,7 @@ impl Watcher {
                 let since = *self.waiting.entry(id.clone()).or_insert_with(Instant::now);
                 let added = self.ids.as_ref().and_then(|ids| {
                     let r = self.records.get(&ids.machine_added(&d.id()).to_string())?;
-                    let stored = Stored {
-                        id: RecordId::parse(&r.id)?,
-                        kind: StoreKind::MachineAdded,
-                        version: r.version,
-                        sealed: r.sealed.clone(),
-                    };
+                    let stored = Stored { id: RecordId::parse(&r.id)?, kind: StoreKind::MachineAdded, version: r.version, sealed: r.sealed.clone() };
                     open_machine_added_by(&stored, ids, &reader, d).ok()
                 });
                 if added.is_none() && since.elapsed() < wait {
@@ -401,13 +294,7 @@ impl Watcher {
             && let Some(home) = &self.home
         {
             update(home, |k| {
-                k.known.extend(
-                    known
-                        .iter()
-                        .filter(|id| !k.known.contains(id))
-                        .cloned()
-                        .collect::<Vec<_>>(),
-                );
+                k.known.extend(known.iter().filter(|id| !k.known.contains(id)).cloned().collect::<Vec<_>>());
                 k.unseen.extend(lines);
             });
         }
@@ -418,9 +305,7 @@ impl Watcher {
     /// feed's end: whether it got there.
     fn read_store(&mut self, api: &Client, reader: &Reader<'_>) -> bool {
         if self.ids.is_none() {
-            let Ok(person) = api.user_id() else {
-                return false;
-            };
+            let Ok(person) = api.user_id() else { return false };
             match id_key(api, &person, reader) {
                 Ok(Some(ids)) => self.ids = Some(ids),
                 // No id key: nothing was ever written to the store.
@@ -438,11 +323,7 @@ impl Watcher {
                 }
                 Err(_) => return false,
             };
-            for r in page
-                .records
-                .into_iter()
-                .filter(|r| r.kind == Wire::MachineAdded)
-            {
+            for r in page.records.into_iter().filter(|r| r.kind == Wire::MachineAdded) {
                 self.records.insert(r.id.clone(), r);
             }
             if page.next > self.since {
@@ -460,9 +341,7 @@ impl Watcher {
 /// be read or does not open.
 fn id_key(api: &Client, person: &str, reader: &Reader<'_>) -> Result<Option<IdKey>, ()> {
     match Registry(api).get(RecordKind::StoreIdKey, 0) {
-        Ok(Fetched::Record(row)) => id_key::open(&row.sealed, row.revision, person, reader)
-            .map(Some)
-            .map_err(|_| ()),
+        Ok(Fetched::Record(row)) => id_key::open(&row.sealed, row.revision, person, reader).map(Some).map_err(|_| ()),
         Ok(Fetched::Absent) => Ok(None),
         _ => Err(()),
     }
@@ -474,32 +353,12 @@ mod tests {
 
     #[test]
     fn the_line_says_how_and_by_whom_or_that_it_is_unknown() {
-        let a = |how, by| MachineAdded {
-            device: String::new(),
-            added: 3,
-            how,
-            by,
-        };
-        assert_eq!(
-            line("studio", None),
-            "studio joined (how unknown). Not you? gruntas machines remove studio"
-        );
-        assert_eq!(
-            line("studio", Some(&a(How::Code, By::Unknown))),
-            "studio joined (code). Not you? gruntas machines remove studio"
-        );
-        assert_eq!(
-            line("studio", Some(&a(How::Ssh, By::Person))),
-            "studio joined (ssh). Not you? gruntas machines remove studio"
-        );
-        let agent = By::Agent {
-            harness: "claude".into(),
-            session: "ab-1\u{202e}; rm".into(),
-        };
-        assert_eq!(
-            line("studio", Some(&a(How::Ssh, agent))),
-            "studio joined (ssh, by Claude Code in session ab-1rm). Not you? gruntas machines remove studio"
-        );
+        let a = |how, by| MachineAdded { device: String::new(), added: 3, how, by };
+        assert_eq!(line("studio", None), "studio joined (how unknown). Not you? gruntas machines remove studio");
+        assert_eq!(line("studio", Some(&a(How::Code, By::Unknown))), "studio joined (code). Not you? gruntas machines remove studio");
+        assert_eq!(line("studio", Some(&a(How::Ssh, By::Person))), "studio joined (ssh). Not you? gruntas machines remove studio");
+        let agent = By::Agent { harness: "claude".into(), session: "ab-1\u{202e}; rm".into() };
+        assert_eq!(line("studio", Some(&a(How::Ssh, agent))), "studio joined (ssh, by Claude Code in session ab-1rm). Not you? gruntas machines remove studio");
         assert!(line("-x", None).starts_with("'-x' joined"));
     }
 
@@ -510,27 +369,13 @@ mod tests {
     #[test]
     fn the_toast_quotes_and_fits_every_name() {
         let fits = |t: &str| t.lines().all(|l| gruntas_client::board::width(l) <= WIDTH);
-        assert_eq!(
-            link_toast("studio", "Safari", "laptop"),
-            "! studio joined · approved in Safari on laptop\n→ Not you? Remove it:\n    gruntas machines remove studio"
-        );
-        let spoof = link_toast(
-            "x joined · approved in Chrome on desk",
-            "Chrome on arch",
-            "laptop",
-        );
+        assert_eq!(link_toast("studio", "Safari", "laptop"), "! studio joined · approved in Safari on laptop\n→ Not you? Remove it:\n    gruntas machines remove studio");
+        let spoof = link_toast("x joined · approved in Chrome on desk", "Chrome on arch", "laptop");
         let first = spoof.lines().next().unwrap();
-        assert!(
-            first == "! 'x joined · approved…' joined · approved in 'Chrome on arch' on laptop",
-            "{first}"
-        );
+        assert!(first == "! 'x joined · approved…' joined · approved in 'Chrome on arch' on laptop", "{first}");
         assert!(fits(&spoof), "{spoof}");
         let long = "m".repeat(64);
-        for (n, c, m) in [
-            (long.as_str(), "Safari", "laptop"),
-            ("studio", long.as_str(), long.as_str()),
-            (long.as_str(), long.as_str(), long.as_str()),
-        ] {
+        for (n, c, m) in [(long.as_str(), "Safari", "laptop"), ("studio", long.as_str(), long.as_str()), (long.as_str(), long.as_str(), long.as_str())] {
             let t = link_toast(n, c, m);
             assert!(fits(&t), "{t}");
             assert_eq!(t.lines().count(), 3, "{t}");
@@ -542,31 +387,17 @@ mod tests {
         assert!(link_toast(&edge, "Safari", "laptop").ends_with(&format!("remove {edge}")));
         let over = format!("{edge}e");
         let t = link_toast(&over, "Safari", "laptop");
-        assert!(
-            t.ends_with("Remove it from your machines:\n    gruntas machines")
-                && !t.contains("remove e"),
-            "{t}"
-        );
+        assert!(t.ends_with("Remove it from your machines:\n    gruntas machines") && !t.contains("remove e"), "{t}");
         // The cut is marked, inside the quotes.
         assert!(link_toast(&long, &long, &long).contains("…'"));
     }
 
     #[test]
     fn a_hostile_name_stays_one_word_in_the_toast() {
-        let removal = |name| {
-            link_toast(name, "Safari", "laptop")
-                .lines()
-                .last()
-                .unwrap()
-                .trim()
-                .to_string()
-        };
+        let removal = |name| link_toast(name, "Safari", "laptop").lines().last().unwrap().trim().to_string();
         assert_eq!(removal("studio-2"), "gruntas machines remove studio-2");
         assert_eq!(removal("a b"), "gruntas machines remove 'a b'");
-        assert_eq!(
-            removal("x$(reboot)"),
-            "gruntas machines remove 'x$(reboot)'"
-        );
+        assert_eq!(removal("x$(reboot)"), "gruntas machines remove 'x$(reboot)'");
         assert_eq!(removal("x;reboot"), "gruntas machines remove 'x;reboot'");
         assert_eq!(removal("it's"), "gruntas machines remove 'it'\\''s'");
     }

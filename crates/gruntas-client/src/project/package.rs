@@ -17,14 +17,9 @@ pub fn label(dir: &Path) -> Option<String> {
     let mut at = Some(dir);
     while let Some(root) = at {
         if let Ok(rel) = dir.strip_prefix(root) {
-            let rel: Vec<String> = rel
-                .components()
-                .map(|c| c.as_os_str().to_string_lossy().into_owned())
-                .collect();
+            let rel: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
             if let Some(found) = member(root, &rel) {
-                return Some(found).filter(|l| {
-                    !l.is_empty() && l.len() <= MAX_LABEL && !l.chars().any(char::is_control)
-                });
+                return Some(found).filter(|l| !l.is_empty() && l.len() <= MAX_LABEL && !l.chars().any(char::is_control));
             }
         }
         // A repository's top is as far as a workspace root can be.
@@ -44,32 +39,16 @@ fn member(root: &Path, rel: &[String]) -> Option<String> {
     if globs.is_empty() {
         // nx alone: the nearest directory under the root with a project.
         if root.join("nx.json").is_file() {
-            let rel = &rel[..rel
-                .iter()
-                .position(|s| s == "node_modules")
-                .unwrap_or(rel.len())];
-            return (1..=rel.len())
-                .rev()
-                .map(|n| &rel[..n])
-                .find(|m| has_project(&root.join(m.iter().collect::<PathBuf>())))
-                .and_then(|m| m.last().cloned());
+            let rel = &rel[..rel.iter().position(|s| s == "node_modules").unwrap_or(rel.len())];
+            return (1..=rel.len()).rev().map(|n| &rel[..n]).find(|m| has_project(&root.join(m.iter().collect::<PathBuf>()))).and_then(|m| m.last().cloned());
         }
         return None;
     }
     // Never a dependency's directory.
-    let rel = &rel[..rel
-        .iter()
-        .position(|s| s == "node_modules")
-        .unwrap_or(rel.len())];
-    let (out, keep): (Vec<&String>, Vec<&String>) = globs
-        .iter()
-        .take(MOST_GLOBS)
-        .partition(|g| g.starts_with('!'));
+    let rel = &rel[..rel.iter().position(|s| s == "node_modules").unwrap_or(rel.len())];
+    let (out, keep): (Vec<&String>, Vec<&String>) = globs.iter().take(MOST_GLOBS).partition(|g| g.starts_with('!'));
     let n = keep.iter().filter_map(|g| depth(root, g, rel)).max()?;
-    if out
-        .iter()
-        .any(|g| depth(root, &g[1..], rel).is_some_and(|m| m >= n))
-    {
+    if out.iter().any(|g| depth(root, &g[1..], rel).is_some_and(|m| m >= n)) {
         return None;
     }
     rel[..n].last().cloned()
@@ -88,24 +67,9 @@ fn depth(root: &Path, g: &str, rel: &[String]) -> Option<usize> {
     if !g.iter().any(|s| s == "**") {
         return matches(&g, rel);
     }
-    let whole: Vec<usize> = (1..=rel.len())
-        .filter(|n| matches(&g, &rel[..*n]) == Some(*n))
-        .collect();
-    let manifest = |n: &usize| {
-        ["package.json", "Cargo.toml", "go.mod", "project.json"]
-            .iter()
-            .any(|m| {
-                root.join(rel[..*n].iter().collect::<PathBuf>())
-                    .join(m)
-                    .is_file()
-            })
-    };
-    whole
-        .iter()
-        .rev()
-        .find(|n| manifest(n))
-        .or(whole.first())
-        .copied()
+    let whole: Vec<usize> = (1..=rel.len()).filter(|n| matches(&g, &rel[..*n]) == Some(*n)).collect();
+    let manifest = |n: &usize| ["package.json", "Cargo.toml", "go.mod", "project.json"].iter().any(|m| root.join(rel[..*n].iter().collect::<PathBuf>()).join(m).is_file());
+    whole.iter().rev().find(|n| manifest(n)).or(whole.first()).copied()
 }
 
 fn has_project(dir: &Path) -> bool {
@@ -121,19 +85,10 @@ fn globs(root: &Path) -> Vec<String> {
     if let Some(y) = read("pnpm-workspace.yaml") {
         v.extend(pnpm(&y));
     }
-    if let Some(j) =
-        read("package.json").and_then(|j| serde_json::from_str::<serde_json::Value>(&j).ok())
-    {
+    if let Some(j) = read("package.json").and_then(|j| serde_json::from_str::<serde_json::Value>(&j).ok()) {
         let w = j.get("workspaces");
-        let list = w
-            .and_then(|w| w.as_array())
-            .or_else(|| w.and_then(|w| w.get("packages")).and_then(|p| p.as_array()));
-        v.extend(
-            list.into_iter()
-                .flatten()
-                .filter_map(|g| g.as_str())
-                .map(str::to_string),
-        );
+        let list = w.and_then(|w| w.as_array()).or_else(|| w.and_then(|w| w.get("packages")).and_then(|p| p.as_array()));
+        v.extend(list.into_iter().flatten().filter_map(|g| g.as_str()).map(str::to_string));
     }
     if let Some(t) = read("Cargo.toml") {
         v.extend(cargo(&t));
@@ -161,11 +116,7 @@ fn bounded(path: &Path) -> Option<String> {
         return None;
     }
     let mut s = String::new();
-    std::fs::File::open(path)
-        .ok()?
-        .take(MOST_BYTES)
-        .read_to_string(&mut s)
-        .ok()?;
+    std::fs::File::open(path).ok()?.take(MOST_BYTES).read_to_string(&mut s).ok()?;
     Some(s)
 }
 
@@ -218,13 +169,7 @@ fn cargo(toml: &str) -> Vec<String> {
             None => (rest, false),
         };
         let bang = key.unwrap_or("");
-        v.extend(
-            items
-                .split(',')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(|s| format!("{bang}{}", unquote(s))),
-        );
+        v.extend(items.split(',').map(str::trim).filter(|s| !s.is_empty()).map(|s| format!("{bang}{}", unquote(s))));
         if end {
             key = None;
         }
@@ -262,13 +207,7 @@ fn unquote(s: &str) -> String {
 
 /// A glob's segments, `./` and trailing slashes gone.
 fn segments(glob: &str) -> Vec<String> {
-    glob.trim()
-        .trim_start_matches("./")
-        .trim_end_matches('/')
-        .split('/')
-        .filter(|s| !s.is_empty() && *s != ".")
-        .map(str::to_string)
-        .collect()
+    glob.trim().trim_start_matches("./").trim_end_matches('/').split('/').filter(|s| !s.is_empty() && *s != ".").map(str::to_string).collect()
 }
 
 /// How many of `rel`'s first segments the glob `g` matches whole (its
@@ -276,10 +215,7 @@ fn segments(glob: &str) -> Vec<String> {
 fn matches(g: &[String], rel: &[String]) -> Option<usize> {
     match g.split_first() {
         None => Some(0),
-        Some((first, rest)) if first == "**" => (0..=rel.len())
-            .rev()
-            .find_map(|skip| matches(rest, &rel[skip..]).map(|n| n + skip))
-            .filter(|n| *n > 0),
+        Some((first, rest)) if first == "**" => (0..=rel.len()).rev().find_map(|skip| matches(rest, &rel[skip..]).map(|n| n + skip)).filter(|n| *n > 0),
         Some((first, rest)) => {
             let (head, tail) = rel.split_first()?;
             if !segment(first, head) {
@@ -298,10 +234,7 @@ fn segment(p: &str, name: &str) -> bool {
         return p == name;
     }
     let (first, last) = (parts[0], parts[parts.len() - 1]);
-    if !name.starts_with(first)
-        || !name[first.len()..].ends_with(last)
-        || name.len() < first.len() + last.len()
-    {
+    if !name.starts_with(first) || !name[first.len()..].ends_with(last) || name.len() < first.len() + last.len() {
         return false;
     }
     let mut rest = &name[first.len()..name.len() - last.len()];
@@ -324,11 +257,7 @@ mod tests {
     impl Temp {
         fn new() -> Temp {
             static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-            let p = std::env::temp_dir().join(format!(
-                "gruntas-package-{}-{}",
-                std::process::id(),
-                N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-            ));
+            let p = std::env::temp_dir().join(format!("gruntas-package-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
             let _ = std::fs::remove_dir_all(&p);
             std::fs::create_dir_all(&p).unwrap();
             Temp(p)
@@ -359,111 +288,46 @@ mod tests {
     #[test]
     fn each_workspace_kind_names_its_member() {
         let t = tree(&[
-            (
-                "pnpm-workspace.yaml",
-                "packages:\n  - 'packages/*'\n  - \"apps/**\"\n  - '!packages/skip'\nonlyBuiltDependencies:\n  - esbuild\n",
-            ),
+            ("pnpm-workspace.yaml", "packages:\n  - 'packages/*'\n  - \"apps/**\"\n  - '!packages/skip'\nonlyBuiltDependencies:\n  - esbuild\n"),
             ("packages/web/src/x.ts", ""),
             ("packages/skip/a", ""),
             ("apps/admin/site/a", ""),
             ("apps/admin/package.json", "{}"),
             ("apps/tools/cli/src/a", ""),
         ]);
-        assert_eq!(
-            label(&t.path().join("packages/web/src")).as_deref(),
-            Some("web")
-        );
-        assert_eq!(
-            label(&t.path().join("packages/web")).as_deref(),
-            Some("web")
-        );
-        assert_eq!(
-            label(&t.path().join("apps/admin/site")).as_deref(),
-            Some("admin"),
-            "under **, the member is the one with a manifest"
-        );
-        assert_eq!(
-            label(&t.path().join("apps/tools/cli/src")).as_deref(),
-            Some("tools"),
-            "else the shallowest"
-        );
-        assert_eq!(
-            label(&t.path().join("packages/web/node_modules/dep")).as_deref(),
-            Some("web"),
-            "a dependency's directory is its dependent's"
-        );
+        assert_eq!(label(&t.path().join("packages/web/src")).as_deref(), Some("web"));
+        assert_eq!(label(&t.path().join("packages/web")).as_deref(), Some("web"));
+        assert_eq!(label(&t.path().join("apps/admin/site")).as_deref(), Some("admin"), "under **, the member is the one with a manifest");
+        assert_eq!(label(&t.path().join("apps/tools/cli/src")).as_deref(), Some("tools"), "else the shallowest");
+        assert_eq!(label(&t.path().join("packages/web/node_modules/dep")).as_deref(), Some("web"), "a dependency's directory is its dependent's");
         assert_eq!(label(&t.path().join("packages/skip")), None, "excluded");
         assert_eq!(label(t.path()), None, "the root is no member");
         assert_eq!(label(&t.path().join("packages")), None);
 
-        let t = tree(&[
-            (
-                "package.json",
-                r#"{"workspaces": {"packages": ["services/*"]}}"#,
-            ),
-            ("turbo.json", "{}"),
-            ("services/api/src/a", ""),
-        ]);
-        assert_eq!(
-            label(&t.path().join("services/api/src")).as_deref(),
-            Some("api")
-        );
+        let t = tree(&[("package.json", r#"{"workspaces": {"packages": ["services/*"]}}"#), ("turbo.json", "{}"), ("services/api/src/a", "")]);
+        assert_eq!(label(&t.path().join("services/api/src")).as_deref(), Some("api"));
 
-        let t = tree(&[
-            (
-                "Cargo.toml",
-                "[package]\nname = \"x\"\n\n[workspace]\nmembers = [\n  \"crates/*\", # all\n  \"tools/gen\",\n]\nexclude = [\"crates/old\"]\n",
-            ),
-            ("crates/core/src/a.rs", ""),
-            ("crates/old/a", ""),
-            ("tools/gen/a", ""),
-        ]);
-        assert_eq!(
-            label(&t.path().join("crates/core/src")).as_deref(),
-            Some("core")
-        );
+        let t = tree(&[("Cargo.toml", "[package]\nname = \"x\"\n\n[workspace]\nmembers = [\n  \"crates/*\", # all\n  \"tools/gen\",\n]\nexclude = [\"crates/old\"]\n"), ("crates/core/src/a.rs", ""), ("crates/old/a", ""), ("tools/gen/a", "")]);
+        assert_eq!(label(&t.path().join("crates/core/src")).as_deref(), Some("core"));
         assert_eq!(label(&t.path().join("tools/gen")).as_deref(), Some("gen"));
         assert_eq!(label(&t.path().join("crates/old")), None);
 
-        let t = tree(&[
-            (
-                "go.work",
-                "go 1.22\n\nuse (\n\t./cmd/server // the API\n\t./lib\n)\nuse ./extra\n",
-            ),
-            ("cmd/server/a.go", ""),
-            ("lib/x/a.go", ""),
-            ("extra/a", ""),
-        ]);
-        assert_eq!(
-            label(&t.path().join("cmd/server")).as_deref(),
-            Some("server")
-        );
+        let t = tree(&[("go.work", "go 1.22\n\nuse (\n\t./cmd/server // the API\n\t./lib\n)\nuse ./extra\n"), ("cmd/server/a.go", ""), ("lib/x/a.go", ""), ("extra/a", "")]);
+        assert_eq!(label(&t.path().join("cmd/server")).as_deref(), Some("server"));
         assert_eq!(label(&t.path().join("lib/x")).as_deref(), Some("lib"));
         assert_eq!(label(&t.path().join("extra")).as_deref(), Some("extra"));
 
-        let t = tree(&[
-            ("nx.json", "{}"),
-            ("libs/ui/project.json", "{}"),
-            ("libs/ui/src/a", ""),
-        ]);
+        let t = tree(&[("nx.json", "{}"), ("libs/ui/project.json", "{}"), ("libs/ui/src/a", "")]);
         assert_eq!(label(&t.path().join("libs/ui/src")).as_deref(), Some("ui"));
     }
 
     #[test]
     fn no_workspace_no_label_and_the_walk_stops_at_the_repo() {
         let outer = Temp::new();
-        std::fs::write(
-            outer.path().join("pnpm-workspace.yaml"),
-            "packages:\n  - '*'\n",
-        )
-        .unwrap();
+        std::fs::write(outer.path().join("pnpm-workspace.yaml"), "packages:\n  - '*'\n").unwrap();
         let repo = outer.path().join("repo");
         std::fs::create_dir_all(repo.join(".git")).unwrap();
         std::fs::create_dir_all(repo.join("src")).unwrap();
-        assert_eq!(
-            label(&repo.join("src")),
-            None,
-            "a workspace above the repository is not its"
-        );
+        assert_eq!(label(&repo.join("src")), None, "a workspace above the repository is not its");
     }
 }

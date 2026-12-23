@@ -15,24 +15,13 @@ pub(super) fn name(ctx: &Ctx) -> String {
     let given = ctx.f.name.clone();
     #[cfg(not(feature = "harness"))]
     let given = String::new();
-    let chosen = if given.is_empty() {
-        ctx.env("GRUNTAS_DEVICE_NAME")
-    } else {
-        given
-    };
+    let chosen = if given.is_empty() { ctx.env("GRUNTAS_DEVICE_NAME") } else { given };
     let name = if chosen.trim().is_empty() {
         let host = host_name();
         // The model only matters to a generic name: `sysctl` runs for none
         // other.
-        let model = if generic(&bare(&host)) {
-            mac_model()
-        } else {
-            None
-        };
-        let user = [ctx.env("USER"), ctx.env("LOGNAME")]
-            .into_iter()
-            .find(|u| !u.trim().is_empty())
-            .unwrap_or_default();
+        let model = if generic(&bare(&host)) { mac_model() } else { None };
+        let user = [ctx.env("USER"), ctx.env("LOGNAME")].into_iter().find(|u| !u.trim().is_empty()).unwrap_or_default();
         proposed(&host, &user, model.as_deref())
     } else {
         chosen
@@ -64,18 +53,9 @@ pub(super) fn proposed(host: &str, user: &str, mac_model: Option<&str>) -> Strin
     }
     // As a handle: ASCII letters and digits, the rest `-` (the lean build
     // has no `machine_names::handle`).
-    let user: String = user
-        .trim()
-        .to_lowercase()
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect();
+    let user: String = user.trim().to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
     let user = user.trim_matches('-');
-    let user = if user.is_empty() || GENERIC_USERS.contains(&user) {
-        "gruntas"
-    } else {
-        user
-    };
+    let user = if user.is_empty() || GENERIC_USERS.contains(&user) { "gruntas" } else { user };
     let form = match mac_model {
         None => "linux",
         Some(m) if m.starts_with("MacBookPro") => "mbp",
@@ -98,9 +78,7 @@ fn bare(host: &str) -> String {
 
 /// Whether a bare host name is on D4's closed generic list.
 fn generic(bare: &str) -> bool {
-    bare.is_empty()
-        || GENERIC_NAMES.contains(&bare)
-        || GENERIC_PREFIXES.iter().any(|p| bare.starts_with(p))
+    bare.is_empty() || GENERIC_NAMES.contains(&bare) || GENERIC_PREFIXES.iter().any(|p| bare.starts_with(p))
 }
 
 /// This Mac's model id (`MacBookPro18,1`): `Some("")` on a Mac that won't
@@ -109,27 +87,14 @@ fn mac_model() -> Option<String> {
     if !cfg!(target_os = "macos") {
         return None;
     }
-    let out = std::process::Command::new("/usr/sbin/sysctl")
-        .args(["-n", "hw.model"])
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok();
-    Some(
-        out.filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-            .unwrap_or_default(),
-    )
+    let out = std::process::Command::new("/usr/sbin/sysctl").args(["-n", "hw.model"]).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok();
+    Some(out.filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default())
 }
 
 /// `s` without control characters: what a registry sends back is printed
 /// here, and an escape sequence in a name must not reach the terminal.
 pub(super) fn printable(s: &str) -> String {
-    s.chars()
-        .filter(|c| !c.is_control())
-        .collect::<String>()
-        .trim()
-        .to_string()
+    s.chars().filter(|c| !c.is_control()).collect::<String>().trim().to_string()
 }
 
 pub(super) fn host_name() -> String {
@@ -158,42 +123,18 @@ mod tests {
     /// and `.localdomain` come off, lowercased; a generic user is `gruntas`.
     #[test]
     fn r_onb2_7_a_joining_machine_proposes_a_clean_name() {
-        assert_eq!(
-            proposed(
-                "DESKTOP-RC87616.localdomain",
-                "elvinas",
-                Some("MacBookPro18,1")
-            ),
-            "elvinas-mbp"
-        );
-        assert_eq!(
-            proposed("studio.local", "elvinas", Some("Mac14,13")),
-            "studio"
-        );
+        assert_eq!(proposed("DESKTOP-RC87616.localdomain", "elvinas", Some("MacBookPro18,1")), "elvinas-mbp");
+        assert_eq!(proposed("studio.local", "elvinas", Some("Mac14,13")), "studio");
         assert_eq!(proposed("ubuntu", "root", None), "gruntas-linux");
-        assert_eq!(
-            proposed("MacBook-Air-3.local", "ada", Some("MacBookAir10,1")),
-            "ada-mba"
-        );
+        assert_eq!(proposed("MacBook-Air-3.local", "ada", Some("MacBookAir10,1")), "ada-mba");
         assert_eq!(proposed("iMac.local", "ada", Some("iMac21,1")), "ada-imac");
-        assert_eq!(
-            proposed("Mac-mini.local", "ada", Some("Macmini9,1")),
-            "ada-mini"
-        );
-        assert_eq!(
-            proposed("MacBook-Pro.local", "ada", Some("Mac14,3")),
-            "ada-mac",
-            "a model id with no form is mac"
-        );
+        assert_eq!(proposed("Mac-mini.local", "ada", Some("Macmini9,1")), "ada-mini");
+        assert_eq!(proposed("MacBook-Pro.local", "ada", Some("Mac14,3")), "ada-mac", "a model id with no form is mac");
         for user in ["root", "ubuntu", "runner", "admin", "user"] {
             assert_eq!(proposed("localhost", user, None), "gruntas-linux", "{user}");
         }
         assert_eq!(proposed("raspberrypi", "pi", None), "pi-linux");
-        assert_eq!(
-            proposed("Build-Box", "ada", None),
-            "build-box",
-            "not generic: only lowercased"
-        );
+        assert_eq!(proposed("Build-Box", "ada", None), "build-box", "not generic: only lowercased");
     }
 
     /// The lean build's copy of D4's generic list is core's, which hides a
@@ -202,16 +143,8 @@ mod tests {
     #[test]
     fn the_generic_host_lists_are_cores() {
         use gruntas_client::machine_names as names;
-        assert_eq!(
-            (GENERIC_PREFIXES, GENERIC_NAMES),
-            (names::GENERIC_HOST_PREFIXES, names::GENERIC_HOST_NAMES)
-        );
-        for host in [
-            "DESKTOP-RC87616.localdomain",
-            "studio.local",
-            "localhost",
-            "Build-Box",
-        ] {
+        assert_eq!((GENERIC_PREFIXES, GENERIC_NAMES), (names::GENERIC_HOST_PREFIXES, names::GENERIC_HOST_NAMES));
+        for host in ["DESKTOP-RC87616.localdomain", "studio.local", "localhost", "Build-Box"] {
             assert_eq!(generic(&bare(host)), names::generic_host(host), "{host}");
         }
     }

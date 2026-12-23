@@ -10,10 +10,10 @@
 
 use crate::output::{self, Paste};
 use crate::runctx::{self, Link, Overrides};
-use gruntas_api::slug::{KIND_ARTIFACT, KIND_RUN, parse_slug};
-use gruntas_api::{Artifact, Client, Error, Run, VISIBILITY_PRIVATE, fail};
+use gruntas_api::slug::{parse_slug, KIND_ARTIFACT, KIND_RUN};
+use gruntas_api::{fail, Artifact, Client, Error, Run, VISIBILITY_PRIVATE};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -97,22 +97,8 @@ let the human move it.",
 /// Names that hold credentials wherever they sit: nobody publishes these on
 /// purpose, and the cost of refusing is an error message.
 const SECRET_NAMES: &[&str] = &[
-    ".ssh",
-    ".aws",
-    ".gnupg",
-    ".kube",
-    ".docker",
-    ".env",
-    ".netrc",
-    ".npmrc",
-    ".pypirc",
-    ".git-credentials",
-    "credentials.json",
-    ".gruntas",
-    ".krowk",
-    "id_rsa",
-    "id_ed25519",
-    "id_ecdsa",
+    ".ssh", ".aws", ".gnupg", ".kube", ".docker", ".env", ".netrc", ".npmrc", ".pypirc", ".git-credentials",
+    "credentials.json", ".gruntas", ".krowk", "id_rsa", "id_ed25519", "id_ecdsa",
 ];
 
 /// gruntas's home, wherever `GRUNTAS_HOME` put it, the default `~/.gruntas`,
@@ -120,18 +106,14 @@ const SECRET_NAMES: &[&str] = &[
 /// each: their keys, logins and sessions are never published, whatever the
 /// path is called.
 fn in_gruntas_home(real: &Path) -> bool {
-    gruntas_api::home::fenced(&gruntas_api::home::process_env)
-        .iter()
-        .any(|h| gruntas_api::home::holds(h, real))
+    gruntas_api::home::fenced(&gruntas_api::home::process_env).iter().any(|h| gruntas_api::home::holds(h, real))
 }
 
 fn secret_component(path: &Path) -> Option<String> {
-    path.components()
-        .map(|c| c.as_os_str().to_string_lossy().into_owned())
-        .find(|part| {
-            let lower = part.to_lowercase();
-            SECRET_NAMES.contains(&lower.as_str()) || lower.starts_with(".env.")
-        })
+    path.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).find(|part| {
+        let lower = part.to_lowercase();
+        SECRET_NAMES.contains(&lower.as_str()) || lower.starts_with(".env.")
+    })
 }
 
 impl Server<'_> {
@@ -139,31 +121,16 @@ impl Server<'_> {
     /// credential directory are refused: `~/.ssh` sits inside a root that broad.
     fn resolve_root(&self) -> Result<PathBuf, Error> {
         let root = if self.root.is_empty() {
-            std::env::current_dir().map_err(|e| {
-                fail(
-                    "no_working_directory",
-                    format!("cannot determine the working directory: {e}"),
-                )
-            })?
+            std::env::current_dir().map_err(|e| fail("no_working_directory", format!("cannot determine the working directory: {e}")))?
         } else {
             PathBuf::from(&self.root)
         };
-        let abs = std::path::absolute(&root).map_err(|e| {
-            fail(
-                "bad_root",
-                format!("cannot resolve {}: {e}", root.display()),
-            )
-        })?;
+        let abs = std::path::absolute(&root).map_err(|e| fail("bad_root", format!("cannot resolve {}: {e}", root.display())))?;
         let abs = abs.canonicalize().unwrap_or(abs);
         if abs == Path::new("/") {
-            return Err(fail(
-                "root_too_broad",
-                "the upload root is / — start the server in a project directory, or pass --root",
-            ));
+            return Err(fail("root_too_broad", "the upload root is / — start the server in a project directory, or pass --root"));
         }
-        if let Some(home) = std::env::var_os("HOME")
-            .filter(|h| !h.is_empty())
-            .map(PathBuf::from)
+        if let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from)
             && abs == home.canonicalize().unwrap_or(home)
         {
             return Err(fail(
@@ -172,17 +139,12 @@ impl Server<'_> {
             ));
         }
         if in_gruntas_home(&abs) {
-            return Err(fail(
-                "root_too_broad",
-                "the upload root is inside gruntas's home, which holds its keys and logins — start the server in a project directory, or pass --root",
-            ));
+            return Err(fail("root_too_broad", "the upload root is inside gruntas's home, which holds its keys and logins — start the server in a project directory, or pass --root"));
         }
         if let Some(name) = secret_component(&abs) {
             return Err(fail(
                 "root_too_broad",
-                format!(
-                    "the upload root is inside {name}, which holds credentials — start the server in a project directory, or pass --root"
-                ),
+                format!("the upload root is inside {name}, which holds credentials — start the server in a project directory, or pass --root"),
             ));
         }
         Ok(abs)
@@ -195,36 +157,19 @@ impl Server<'_> {
 /// A relative path resolves from `base`: the working directory when it is
 /// empty, the session's for the harness's `publish`.
 fn permit(root: &Path, base: &Path, path: &str) -> Result<String, Error> {
-    let real = std::fs::canonicalize(base.join(path)).map_err(|_| {
-        fail(
-            "file_unreadable",
-            format!("cannot read `{path}` — paths resolve from the working directory"),
-        )
-    })?;
+    let real = std::fs::canonicalize(base.join(path))
+        .map_err(|_| fail("file_unreadable", format!("cannot read `{path}` — paths resolve from the working directory")))?;
     let Ok(rel) = real.strip_prefix(root) else {
         return Err(fail(
             "outside_root",
-            format!(
-                "`{path}` is outside {} — gruntas_push only uploads files from the working directory",
-                root.display()
-            ),
+            format!("`{path}` is outside {} — gruntas_push only uploads files from the working directory", root.display()),
         ));
     };
     if let Some(name) = secret_component(rel) {
-        return Err(fail(
-            "secret_path",
-            format!(
-                "`{path}` is a credential file (`{name}`) — refusing to publish it at a public URL"
-            ),
-        ));
+        return Err(fail("secret_path", format!("`{path}` is a credential file (`{name}`) — refusing to publish it at a public URL")));
     }
     if in_gruntas_home(&real) {
-        return Err(fail(
-            "secret_path",
-            format!(
-                "`{path}` is inside gruntas's home, which holds its keys and logins — refusing to publish it at a public URL"
-            ),
-        ));
+        return Err(fail("secret_path", format!("`{path}` is inside gruntas's home, which holds its keys and logins — refusing to publish it at a public URL")));
     }
     #[cfg(unix)]
     if let Ok(meta) = std::fs::metadata(&real) {
@@ -265,8 +210,7 @@ impl Server<'_> {
             // Bounded before it is buffered: a peer that never sends a
             // newline costs MAX_LINE bytes, not whatever it sends.
             let mut line = Vec::new();
-            let n = std::io::Read::take(&mut input, MAX_LINE as u64 + 1)
-                .read_until(b'\n', &mut line)?;
+            let n = std::io::Read::take(&mut input, MAX_LINE as u64 + 1).read_until(b'\n', &mut line)?;
             if n == 0 {
                 break;
             }
@@ -274,9 +218,7 @@ impl Server<'_> {
                 line.pop();
             }
             if line.len() > MAX_LINE {
-                return Err(std::io::Error::other(format!(
-                    "mcp: message longer than {MAX_LINE} bytes"
-                )));
+                return Err(std::io::Error::other(format!("mcp: message longer than {MAX_LINE} bytes")));
             }
             if line.iter().all(u8::is_ascii_whitespace) {
                 continue;
@@ -317,29 +259,12 @@ impl Server<'_> {
     fn dispatch(&self, req: &Request, notify: &mut dyn FnMut(Value)) -> Result<Value, Value> {
         match req.method.as_str() {
             "initialize" => {
-                let requested = req
-                    .params
-                    .as_ref()
-                    .and_then(|p| p.get("protocolVersion"))
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                let bad_version = req
-                    .params
-                    .as_ref()
-                    .and_then(|p| p.get("protocolVersion"))
-                    .is_some_and(|v| !v.is_string() && !v.is_null());
-                if bad_version
-                    || req
-                        .params
-                        .as_ref()
-                        .is_some_and(|p| !p.is_object() && !p.is_null())
-                {
+                let requested = req.params.as_ref().and_then(|p| p.get("protocolVersion")).and_then(Value::as_str).unwrap_or_default();
+                let bad_version = req.params.as_ref().and_then(|p| p.get("protocolVersion")).is_some_and(|v| !v.is_string() && !v.is_null());
+                if bad_version || req.params.as_ref().is_some_and(|p| !p.is_object() && !p.is_null()) {
                     return Err(rpc_error(-32602, "initialize params are not an object"));
                 }
-                let version = PROTOCOLS
-                    .iter()
-                    .find(|v| **v == requested)
-                    .unwrap_or(&PROTOCOLS[0]);
+                let version = PROTOCOLS.iter().find(|v| **v == requested).unwrap_or(&PROTOCOLS[0]);
                 Ok(json!({
                     "protocolVersion": version,
                     "capabilities": { "tools": {} },
@@ -356,14 +281,8 @@ impl Server<'_> {
     }
 
     fn call(&self, params: Option<&Value>, notify: &mut dyn FnMut(Value)) -> Result<Value, Value> {
-        let name = params
-            .and_then(|p| p.get("name"))
-            .and_then(Value::as_str)
-            .ok_or_else(|| rpc_error(-32602, "tools/call needs a name and arguments"))?;
-        let args = params
-            .and_then(|p| p.get("arguments"))
-            .cloned()
-            .unwrap_or(Value::Null);
+        let name = params.and_then(|p| p.get("name")).and_then(Value::as_str).ok_or_else(|| rpc_error(-32602, "tools/call needs a name and arguments"))?;
+        let args = params.and_then(|p| p.get("arguments")).cloned().unwrap_or(Value::Null);
         // Only gruntas_collect waits long enough to say how it goes.
         #[cfg(not(all(feature = "harness", unix)))]
         let _ = notify;
@@ -378,19 +297,9 @@ impl Server<'_> {
             #[cfg(all(feature = "harness", unix))]
             "gruntas_delegate" => delegate(&args),
             #[cfg(all(feature = "harness", unix))]
-            "gruntas_collect" => collect(
-                &args,
-                progress_sink(params, notify)
-                    .as_mut()
-                    .map(|s| s as &mut dyn FnMut(f64, u64, String)),
-            ),
+            "gruntas_collect" => collect(&args, progress_sink(params, notify).as_mut().map(|s| s as &mut dyn FnMut(f64, u64, String))),
             #[cfg(all(feature = "harness", unix))]
-            "gruntas_run" => run(
-                &args,
-                progress_sink(params, notify)
-                    .as_mut()
-                    .map(|s| s as &mut dyn FnMut(f64, u64, String)),
-            ),
+            "gruntas_run" => run(&args, progress_sink(params, notify).as_mut().map(|s| s as &mut dyn FnMut(f64, u64, String))),
             #[cfg(all(feature = "harness", unix))]
             "gruntas_machines" => machines(),
             #[cfg(all(feature = "harness", unix))]
@@ -411,10 +320,7 @@ impl Server<'_> {
             "gruntas_report" => report(self.env, &self.version, &args),
             other => {
                 #[cfg(all(feature = "harness", unix))]
-                let god = god::call(other, &args)
-                    .or_else(|| lists::call(other, &args, self.env, &self.version))
-                    .or_else(|| projects::call(other, &args, self.env))
-                    .or_else(|| start::call(other, &args, self.env));
+                let god = god::call(other, &args).or_else(|| lists::call(other, &args, self.env, &self.version)).or_else(|| projects::call(other, &args, self.env)).or_else(|| start::call(other, &args, self.env));
                 #[cfg(not(all(feature = "harness", unix)))]
                 let god: Option<Outcome> = None;
                 match god {
@@ -440,17 +346,11 @@ impl Server<'_> {
 /// look.
 #[cfg(feature = "harness")]
 impl Server<'_> {
-    pub fn publish(
-        &self,
-        req: &gruntas_harness::evidence::PublishRequest,
-    ) -> Result<gruntas_harness::evidence::Published, String> {
+    pub fn publish(&self, req: &gruntas_harness::evidence::PublishRequest) -> Result<gruntas_harness::evidence::Published, String> {
         self.publish_session(req).map_err(|e| describe_error(&e))
     }
 
-    fn publish_session(
-        &self,
-        req: &gruntas_harness::evidence::PublishRequest,
-    ) -> Result<gruntas_harness::evidence::Published, Error> {
+    fn publish_session(&self, req: &gruntas_harness::evidence::PublishRequest) -> Result<gruntas_harness::evidence::Published, Error> {
         let keyed = self.authenticated() && self.workspace_err.is_none();
         let mut run = req.run.clone();
         if run.is_none() && keyed {
@@ -461,19 +361,10 @@ impl Server<'_> {
             }
             let meta = runctx::resolve_in(
                 self.env,
-                Overrides {
-                    session: req.session_id.clone(),
-                    agent: "gruntas".into(),
-                    client: format!("gruntas/{}", self.version),
-                    ..Overrides::default()
-                },
+                Overrides { session: req.session_id.clone(), agent: "gruntas".into(), client: format!("gruntas/{}", self.version), ..Overrides::default() },
                 Some(&req.root),
             );
-            run = Some(
-                self.client
-                    .create_run(&serde_json::to_value(&meta).expect("metadata serializes"))?
-                    .slug,
-            );
+            run = Some(self.client.create_run(&serde_json::to_value(&meta).expect("metadata serializes"))?.slug);
         }
         let mut metadata = BTreeMap::new();
         if keyed {
@@ -483,11 +374,7 @@ impl Server<'_> {
             // ever reading the session: a synced session is sealed, and the
             // card shows what the artifact carries and nothing else.
             let p = &req.producer;
-            for (key, value) in [
-                (runctx::ENGINE_KEY, &p.engine),
-                ("gen_ai.request.model", &p.model),
-                ("gen_ai.system", &p.provider),
-            ] {
+            for (key, value) in [(runctx::ENGINE_KEY, &p.engine), ("gen_ai.request.model", &p.model), ("gen_ai.system", &p.provider)] {
                 if !value.is_empty() {
                     metadata.insert(key, value.clone());
                 }
@@ -507,15 +394,9 @@ impl Server<'_> {
         // what the model reads is logged, sent to the provider on every
         // later call and printed by stream-json, so it never carries one.
         // The claim command goes to the person alone.
-        let mut artifacts: Vec<Artifact> =
-            serde_json::from_value(pushed["artifacts"].clone()).unwrap_or_default();
-        let opened: Option<Run> = pushed
-            .get("run")
-            .and_then(|r| serde_json::from_value(r.clone()).ok());
-        let notes: Vec<String> = pushed
-            .get("notes")
-            .and_then(|n| serde_json::from_value(n.clone()).ok())
-            .unwrap_or_default();
+        let mut artifacts: Vec<Artifact> = serde_json::from_value(pushed["artifacts"].clone()).unwrap_or_default();
+        let opened: Option<Run> = pushed.get("run").and_then(|r| serde_json::from_value(r.clone()).ok());
+        let notes: Vec<String> = pushed.get("notes").and_then(|n| serde_json::from_value(n.clone()).ok()).unwrap_or_default();
         let for_person: Vec<String> = artifacts
             .iter()
             .filter(|a| !a.claim_token.is_empty())
@@ -530,15 +411,9 @@ impl Server<'_> {
         }
         match &run {
             Some(r) => text += &format!("\n\nGrouped under run {r}, this gruntas session's run."),
-            None => {
-                text += "\n\nNo API key was found, so this upload is anonymous and belongs to no run — `gruntas doctor` shows where gruntas looks for one."
-            }
+            None => text += "\n\nNo API key was found, so this upload is anonymous and belongs to no run — `gruntas doctor` shows where gruntas looks for one.",
         }
-        Ok(gruntas_harness::evidence::Published {
-            text,
-            run,
-            for_person,
-        })
+        Ok(gruntas_harness::evidence::Published { text, run, for_person })
     }
 }
 
@@ -568,11 +443,7 @@ fn describe_error(e: &Error) -> String {
 }
 
 fn workspace_reason(e: &Error) -> String {
-    if e.fix().is_empty() {
-        e.code()
-    } else {
-        format!("{} — {}", e.code(), e.fix())
-    }
+    if e.fix().is_empty() { e.code() } else { format!("{} — {}", e.code(), e.fix()) }
 }
 
 type Outcome = Result<(String, Value), Error>;
@@ -581,38 +452,23 @@ type Outcome = Result<(String, Value), Error>;
 /// told (`_meta.progressToken`): each `(done, total, message)` becomes an
 /// MCP `notifications/progress` for that token. None when it did not ask.
 #[cfg_attr(not(all(feature = "harness", unix)), allow(dead_code))]
-fn progress_sink<'a>(
-    params: Option<&Value>,
-    notify: &'a mut dyn FnMut(Value),
-) -> Option<impl FnMut(f64, u64, String) + 'a> {
-    let token = params?
-        .get("_meta")?
-        .get("progressToken")
-        .filter(|t| t.is_string() || t.is_number())?
-        .clone();
+fn progress_sink<'a>(params: Option<&Value>, notify: &'a mut dyn FnMut(Value)) -> Option<impl FnMut(f64, u64, String) + 'a> {
+    let token = params?.get("_meta")?.get("progressToken").filter(|t| t.is_string() || t.is_number())?.clone();
     Some(move |done: f64, total: u64, message: String| {
-        notify(
-            json!({ "jsonrpc": "2.0", "method": "notifications/progress", "params": { "progressToken": token, "progress": done, "total": total, "message": message } }),
-        );
+        notify(json!({ "jsonrpc": "2.0", "method": "notifications/progress", "params": { "progressToken": token, "progress": done, "total": total, "message": message } }));
     })
 }
 
 /// Arguments in the shape a tool's schema names, and nothing else: an
 /// unexpected field is a misunderstanding, not something to drop silently.
-fn arguments<T: for<'de> Deserialize<'de> + Default>(
-    args: &Value,
-    shape: &str,
-) -> Result<T, Error> {
+fn arguments<T: for<'de> Deserialize<'de> + Default>(args: &Value, shape: &str) -> Result<T, Error> {
     if args.is_null() {
         return Ok(T::default());
     }
     serde_json::from_value(args.clone()).map_err(|e| {
         let msg = e.to_string();
         let why = if msg.contains("unknown field") {
-            format!(
-                "{} — this tool takes only the arguments in its schema",
-                msg.split(" at line").next().unwrap_or(&msg)
-            )
+            format!("{} — this tool takes only the arguments in its schema", msg.split(" at line").next().unwrap_or(&msg))
         } else {
             shape.to_string()
         };
@@ -667,17 +523,8 @@ impl Server<'_> {
         if a.files.is_empty() {
             return Err(fail("no_file", "pass at least one path in `files`"));
         }
-        let links: Vec<Link> = a
-            .links
-            .iter()
-            .map(|l| Link {
-                url: l.url.clone(),
-                title: l.title.clone(),
-                rel: l.rel.clone(),
-            })
-            .collect();
-        runctx::validate_links(&links)
-            .map_err(|e| fail("bad_arguments", format!("`links`: {e}")))?;
+        let links: Vec<Link> = a.links.iter().map(|l| Link { url: l.url.clone(), title: l.title.clone(), rel: l.rel.clone() }).collect();
+        runctx::validate_links(&links).map_err(|e| fail("bad_arguments", format!("`links`: {e}")))?;
         if let Some(e) = &self.workspace_err {
             return Err(e.clone());
         }
@@ -687,24 +534,11 @@ impl Server<'_> {
         let note = a.note.trim().to_string();
         // Before anything is measured or sent: more than one file never
         // uploads the first.
-        let revises = gruntas_api::spec::revision_target(
-            a.files.len(),
-            a.revises.as_deref().map(str::trim),
-            &note,
-            a.private,
-            self.authenticated(),
-        )?;
+        let revises = gruntas_api::spec::revision_target(a.files.len(), a.revises.as_deref().map(str::trim), &note, a.private, self.authenticated())?;
         let named_run = parse_slug(KIND_RUN, &a.run)?;
         let root = self.resolve_root()?;
-        let files = a
-            .files
-            .iter()
-            .map(|p| permit(&root, base, p))
-            .collect::<Result<Vec<_>, _>>()?;
-        let specs = files
-            .iter()
-            .map(|p| gruntas_api::spec::inspect(p))
-            .collect::<Result<Vec<_>, _>>()?;
+        let files = a.files.iter().map(|p| permit(&root, base, p)).collect::<Result<Vec<_>, _>>()?;
+        let specs = files.iter().map(|p| gruntas_api::spec::inspect(p)).collect::<Result<Vec<_>, _>>()?;
 
         let resolved = runctx::resolve_in(
             self.env,
@@ -721,12 +555,9 @@ impl Server<'_> {
             },
             (!base.as_os_str().is_empty()).then_some(base),
         );
-        let (mut run, mut run_slug, mut own_run): (Option<Run>, String, bool) =
-            (None, named_run.clone(), false);
+        let (mut run, mut run_slug, mut own_run): (Option<Run>, String, bool) = (None, named_run.clone(), false);
         if run_slug.is_empty() && self.authenticated() {
-            let created = self
-                .client
-                .create_run(&serde_json::to_value(&resolved).expect("metadata serializes"))?;
+            let created = self.client.create_run(&serde_json::to_value(&resolved).expect("metadata serializes"))?;
             run_slug = created.slug.clone();
             run = Some(created);
             own_run = true;
@@ -758,9 +589,7 @@ impl Server<'_> {
         }
 
         let extras: Vec<(String, String)> = a.metadata.into_iter().collect();
-        let stamp = self
-            .authenticated()
-            .then(|| resolved.artifact().with_extras(&extras));
+        let stamp = self.authenticated().then(|| resolved.artifact().with_extras(&extras));
         let mut artifacts: Vec<Artifact> = Vec::new();
         for mut spec in specs {
             spec.run = run_slug.clone();
@@ -772,30 +601,15 @@ impl Server<'_> {
             spec.metadata = stamp.clone();
             match self.client.push(&spec) {
                 Ok(artifact) => artifacts.push(artifact),
-                Err(e)
-                    if !revises.is_empty()
-                        && own_run
-                        && self.client.finish_run(&run_slug).is_ok() =>
-                {
-                    return Err(e);
-                }
+                Err(e) if !revises.is_empty() && own_run && self.client.finish_run(&run_slug).is_ok() => return Err(e),
                 Err(mut e) => {
                     if !artifacts.is_empty() {
-                        e.body.insert(
-                            "uploaded_before_failure".into(),
-                            json!(artifacts.iter().map(|x| x.url.clone()).collect::<Vec<_>>()),
-                        );
+                        e.body.insert("uploaded_before_failure".into(), json!(artifacts.iter().map(|x| x.url.clone()).collect::<Vec<_>>()));
                     }
                     if own_run {
                         e.body.insert("run".into(), json!(run_slug));
-                        let finish = format!(
-                            "the run is still open — close it with `gruntas runs finish {run_slug}`"
-                        );
-                        let fix = if e.fix().is_empty() {
-                            finish
-                        } else {
-                            format!("{}; {finish}", e.fix())
-                        };
+                        let finish = format!("the run is still open — close it with `gruntas runs finish {run_slug}`");
+                        let fix = if e.fix().is_empty() { finish } else { format!("{}; {finish}", e.fix()) };
                         e.body.insert("fix".into(), json!(fix));
                     }
                     return Err(e);
@@ -805,9 +619,7 @@ impl Server<'_> {
         if own_run {
             match self.client.finish_run(&run_slug) {
                 Ok(finished) => run = Some(finished),
-                Err(_) => notes.push(format!(
-                    "run {run_slug} could not be finished — retry `gruntas runs finish {run_slug}`"
-                )),
+                Err(_) => notes.push(format!("run {run_slug} could not be finished — retry `gruntas runs finish {run_slug}`")),
             }
         }
         Ok(render_push(&artifacts, run.as_ref(), &notes))
@@ -830,28 +642,16 @@ impl Server<'_> {
             lines.push("No artifacts in this workspace yet.".to_string());
         }
         for x in &page.artifacts {
-            let mut line = format!(
-                "{}  {}  {}  {}",
-                x.slug,
-                x.filename,
-                output::human_bytes(x.byte_size),
-                x.url
-            );
+            let mut line = format!("{}  {}  {}  {}", x.slug, x.filename, output::human_bytes(x.byte_size), x.url);
             if x.state != "ready" {
                 line += &format!("  ({})", x.state);
             }
             lines.push(line);
         }
         if !page.next.is_empty() {
-            lines.extend([
-                String::new(),
-                format!("More: pass before={} for the next page.", page.next),
-            ]);
+            lines.extend([String::new(), format!("More: pass before={} for the next page.", page.next)]);
         }
-        Ok((
-            lines.join("\n"),
-            serde_json::to_value(&page).expect("page serializes"),
-        ))
+        Ok((lines.join("\n"), serde_json::to_value(&page).expect("page serializes")))
     }
 
     fn get_artifact(&self, args: &Value) -> Outcome {
@@ -864,9 +664,7 @@ impl Server<'_> {
         if a.slug.trim().is_empty() {
             return Err(fail("missing_slug", "pass the artifact slug, e.g. art_..."));
         }
-        let artifact = self
-            .client
-            .show_artifact(&parse_slug(KIND_ARTIFACT, &a.slug)?)?;
+        let artifact = self.client.show_artifact(&parse_slug(KIND_ARTIFACT, &a.slug)?)?;
         Ok(render(&artifact))
     }
 
@@ -882,9 +680,7 @@ impl Server<'_> {
         if a.slug.trim().is_empty() {
             return Err(fail("missing_slug", "pass the artifact slug, e.g. art_..."));
         }
-        let export = self
-            .client
-            .revisions(&parse_slug(KIND_ARTIFACT, &a.slug)?)?;
+        let export = self.client.revisions(&parse_slug(KIND_ARTIFACT, &a.slug)?)?;
         Ok((crate::output::history::lines(&export).join("\n"), export))
     }
 
@@ -901,10 +697,7 @@ impl Server<'_> {
             return Err(fail("no_artifact", "pass the artifact slug, e.g. art_..."));
         }
         if a.claim_token.trim().is_empty() {
-            return Err(fail(
-                "missing_claim",
-                "pass the claim_token the anonymous push returned",
-            ));
+            return Err(fail("missing_claim", "pass the claim_token the anonymous push returned"));
         }
         if let Some(e) = &self.workspace_err {
             return Err(e.clone());
@@ -933,21 +726,9 @@ impl Server<'_> {
     }
 
     fn get_run(&self) -> Outcome {
-        let m = runctx::resolve(
-            self.env,
-            Overrides {
-                client: format!("gruntas-mcp/{}", self.version),
-                ..Overrides::default()
-            },
-        );
+        let m = runctx::resolve(self.env, Overrides { client: format!("gruntas-mcp/{}", self.version), ..Overrides::default() });
         let mut lines = vec!["Run context detected for this working directory:".to_string()];
-        for (label, value) in [
-            ("repo", &m.repo_name),
-            ("commit", &m.commit),
-            ("branch", &m.branch),
-            ("agent", &m.harness),
-            ("pull request", &m.change_url),
-        ] {
+        for (label, value) in [("repo", &m.repo_name), ("commit", &m.commit), ("branch", &m.branch), ("agent", &m.harness), ("pull request", &m.change_url)] {
             if !value.is_empty() {
                 lines.push(format!("  {label:<12} {value}"));
             }
@@ -955,15 +736,8 @@ impl Server<'_> {
         if lines.len() == 1 {
             lines.push("  nothing detected — not a git checkout, or no remote".into());
         }
-        lines.extend([
-            String::new(),
-            "Every push attaches this automatically; pass repo, commit or agent to override."
-                .into(),
-        ]);
-        Ok((
-            lines.join("\n"),
-            serde_json::to_value(&m).expect("metadata serializes"),
-        ))
+        lines.extend([String::new(), "Every push attaches this automatically; pass repo, commit or agent to override.".into()]);
+        Ok((lines.join("\n"), serde_json::to_value(&m).expect("metadata serializes")))
     }
 
     fn verify_key(&self) -> Outcome {
@@ -987,20 +761,14 @@ impl Server<'_> {
             ));
         }
         let key = self.client.verify_key()?;
-        let mut lines = vec![
-            format!("Key {} is valid.", key.key_id),
-            format!("  workspace  {}", key.workspace),
-        ];
+        let mut lines = vec![format!("Key {} is valid.", key.key_id), format!("  workspace  {}", key.workspace)];
         if !key.name.is_empty() {
             lines.push(format!("  name       {}", key.name));
         }
         if !key.expires_at.is_empty() {
             lines.push(format!("  expires    {}", key.expires_at));
         }
-        Ok((
-            lines.join("\n"),
-            serde_json::to_value(&key).expect("key serializes"),
-        ))
+        Ok((lines.join("\n"), serde_json::to_value(&key).expect("key serializes")))
     }
 }
 
@@ -1008,11 +776,7 @@ fn paste_of(a: &Artifact) -> Paste {
     Paste {
         markdown: output::block_for(a),
         url: output::card_for(a),
-        destinations: a
-            .paste
-            .as_ref()
-            .map(|p| p.destinations.clone())
-            .unwrap_or_default(),
+        destinations: a.paste.as_ref().map(|p| p.destinations.clone()).unwrap_or_default(),
     }
 }
 
@@ -1020,12 +784,7 @@ fn paste_of(a: &Artifact) -> Paste {
 /// reads better than "tomorrow" here), both paste forms labelled honestly,
 /// and the claim command when there is one.
 fn artifact_lines(a: &Artifact, paste: &Paste) -> Vec<String> {
-    let mut lines = vec![format!(
-        "Artifact {} — {}, {}",
-        a.slug,
-        a.filename,
-        output::human_bytes(a.byte_size)
-    )];
+    let mut lines = vec![format!("Artifact {} — {}, {}", a.slug, a.filename, output::human_bytes(a.byte_size))];
     let expiry = output::relative_expiry(&a.expires_at, jiff::Timestamp::now());
     if !expiry.is_empty() {
         lines.push(expiry);
@@ -1042,8 +801,7 @@ fn artifact_lines(a: &Artifact, paste: &Paste) -> Vec<String> {
         lines.extend([
             String::new(),
             "This upload is anonymous and nobody owns it yet. The command below adopts it —".into(),
-            "the token is a secret, so hand it to the human and do not paste it anywhere public:"
-                .into(),
+            "the token is a secret, so hand it to the human and do not paste it anywhere public:".into(),
             output::claim_crumb(a).cmd,
         ]);
     }
@@ -1052,10 +810,7 @@ fn artifact_lines(a: &Artifact, paste: &Paste) -> Vec<String> {
 
 fn render(a: &Artifact) -> (String, Value) {
     let paste = paste_of(a);
-    (
-        artifact_lines(a, &paste).join("\n"),
-        json!({ "artifact": a, "paste": paste }),
-    )
+    (artifact_lines(a, &paste).join("\n"), json!({ "artifact": a, "paste": paste }))
 }
 
 fn render_push(artifacts: &[Artifact], run: Option<&Run>, notes: &[String]) -> (String, Value) {
@@ -1067,33 +822,20 @@ fn render_push(artifacts: &[Artifact], run: Option<&Run>, notes: &[String]) -> (
         }
         let paste = paste_of(a);
         if let Some(rev) = &a.revision {
-            lines.push(format!(
-                "Pushed v{} of {} (head {}).",
-                rev.n, rev.chain, rev.head
-            ));
+            lines.push(format!("Pushed v{} of {} (head {}).", rev.n, rev.chain, rev.head));
         }
         lines.extend(artifact_lines(a, &paste));
         pastes.push(paste);
     }
     if let Some(run) = run {
-        lines.extend([
-            String::new(),
-            format!("Grouped under run {} ({}).", run.slug, run.status),
-        ]);
+        lines.extend([String::new(), format!("Grouped under run {} ({}).", run.slug, run.status)]);
     }
     for note in notes {
         lines.extend([String::new(), format!("Note: {note}")]);
     }
     let mut structured = json!({ "artifacts": artifacts, "pastes": pastes });
-    if let [
-        Artifact {
-            revision: Some(rev),
-            ..
-        },
-    ] = artifacts
-    {
-        structured["revision"] =
-            json!({ "n": rev.n, "of": rev.of, "chain": rev.chain, "head": rev.head });
+    if let [Artifact { revision: Some(rev), .. }] = artifacts {
+        structured["revision"] = json!({ "n": rev.n, "of": rev.of, "chain": rev.chain, "head": rev.head });
     }
     if let Some(run) = run {
         structured["run"] = json!(run);
@@ -1113,8 +855,8 @@ fn render_push(artifacts: &[Artifact], run: Option<&Run>, notes: &[String]) -> (
 #[cfg(all(feature = "harness", unix))]
 mod delegation {
     use super::*;
-    use gruntas_harness::protocol::PermissionMode;
     use gruntas_harness::sync::placement::{self, Failure, Handle, HostPin, Progress};
+    use gruntas_harness::protocol::PermissionMode;
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
 
@@ -1168,202 +910,74 @@ mod delegation {
     fn backlog_answer(t: &gruntas_client::store::backlog::BacklogTask) -> (String, Value) {
         let mut data = crate::cli::backlog::row(t, false);
         data["status"] = json!(t.state.word());
-        (
-            format!("Backlog task {}: {}", t.task, crate::cli::backlog::told(t)),
-            data,
-        )
+        (format!("Backlog task {}: {}", t.task, crate::cli::backlog::told(t)), data)
     }
 
     pub fn backlog(args: &Value) -> Outcome {
-        let id = args
-            .get("task_id")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .trim()
-            .to_string();
+        let id = args.get("task_id").and_then(Value::as_str).unwrap_or_default().trim().to_string();
         if !id.is_empty() {
-            let t = crate::cli::backlog::here(|ctx| crate::cli::backlog::find(ctx, &id))
-                .ok_or_else(|| {
-                    fail(
-                        "unknown_task",
-                        format!(
-                            "no backlog task {id}: gruntas_backlog without a task_id lists them"
-                        ),
-                    )
-                })?;
+            let t = crate::cli::backlog::here(|ctx| crate::cli::backlog::find(ctx, &id)).ok_or_else(|| fail("unknown_task", format!("no backlog task {id}: gruntas_backlog without a task_id lists them")))?;
             let (text, mut data) = backlog_answer(&t);
             data["prompt"] = json!(t.prompt);
             return Ok((text, data));
         }
-        let all = crate::cli::backlog::here(crate::cli::backlog::all)
-            .map_err(|e| fail(&e.code(), e.fix()))?;
-        let rows: Vec<Value> = all
-            .iter()
-            .map(|t| crate::cli::backlog::row(t, false))
-            .collect();
-        let text = if all.is_empty() {
-            "The backlog is empty.".to_string()
-        } else {
-            all.iter()
-                .map(|t| {
-                    format!(
-                        "{}  {:?}  {}  {}",
-                        t.task,
-                        t.priority,
-                        t.state.word(),
-                        t.description
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join("\n")
-        };
+        let all = crate::cli::backlog::here(crate::cli::backlog::all).map_err(|e| fail(&e.code(), e.fix()))?;
+        let rows: Vec<Value> = all.iter().map(|t| crate::cli::backlog::row(t, false)).collect();
+        let text = if all.is_empty() { "The backlog is empty.".to_string() } else { all.iter().map(|t| format!("{}  {:?}  {}  {}", t.task, t.priority, t.state.word(), t.description)).collect::<Vec<_>>().join("\n") };
         Ok((text, json!({ "tasks": rows })))
     }
 
     fn handle(id: &str) -> Result<Handle, Error> {
-        let cwd = std::env::current_dir().map_err(|e| {
-            fail(
-                "no_working_directory",
-                format!("the working directory is not readable: {e}"),
-            )
-        })?;
-        Ok(Handle {
-            id: id.to_string(),
-            cwd,
-        })
+        let cwd = std::env::current_dir().map_err(|e| fail("no_working_directory", format!("the working directory is not readable: {e}")))?;
+        Ok(Handle { id: id.to_string(), cwd })
     }
 
     fn no_sync() -> Error {
-        fail(
-            "no_machines",
-            "gruntas is not set up to sync on this machine, so there is nowhere else to run a task: `gruntas` on this machine, then on each of your others",
-        )
+        fail("no_machines", "gruntas is not set up to sync on this machine, so there is nowhere else to run a task: `gruntas` on this machine, then on each of your others")
     }
 
     pub fn delegate(args: &Value) -> Outcome {
-        let a: DelegateArgs = arguments(
-            args,
-            "gruntas_delegate takes a task, and optionally a host and a model",
-        )?;
+        let a: DelegateArgs = arguments(args, "gruntas_delegate takes a task, and optionally a host and a model")?;
         if a.task.trim().is_empty() {
-            return Err(fail(
-                "bad_arguments",
-                "gruntas_delegate needs a task: what the other agent should do, in full, since it starts with none of this conversation",
-            ));
+            return Err(fail("bad_arguments", "gruntas_delegate needs a task: what the other agent should do, in full, since it starts with none of this conversation"));
         }
         let host = match a.host.trim() {
             "" => None,
-            h => Some(
-                HostPin::parse(h)
-                    .map_err(|e| fail("bad_arguments", format!("invalid host: {e}")))?,
-            ),
+            h => Some(HostPin::parse(h).map_err(|e| fail("bad_arguments", format!("invalid host: {e}")))?),
         };
         // What it needs of its machine (FL13): a tag gruntas does not know
         // is refused with those it does.
-        let needs: Vec<String> = a
-            .needs
-            .iter()
-            .map(|n| n.trim().to_ascii_lowercase())
-            .filter(|n| !n.is_empty())
-            .collect();
+        let needs: Vec<String> = a.needs.iter().map(|n| n.trim().to_ascii_lowercase()).filter(|n| !n.is_empty()).collect();
         if let Some(why) = gruntas_harness::features::unknown(&needs) {
             return Err(fail("bad_arguments", format!("invalid needs: {why}")));
         }
         let priority = match a.priority.trim() {
             "" | "now" => gruntas_client::store::backlog::Priority::Now,
             "idle" => gruntas_client::store::backlog::Priority::Idle,
-            other => {
-                return Err(fail(
-                    "bad_arguments",
-                    format!("invalid priority {other:?}: now, or idle"),
-                ));
-            }
+            other => return Err(fail("bad_arguments", format!("invalid priority {other:?}: now, or idle"))),
         };
         // FL19: an idle task, or a detached one, goes to the backlog, which
         // outlives this process; it never lands in this working tree.
         if priority == gruntas_client::store::backlog::Priority::Idle || a.detach {
             if host.is_some() {
-                return Err(fail(
-                    "bad_arguments",
-                    "a backlog task takes no host: it runs on whichever of your machines has room, or spare tokens",
-                ));
+                return Err(fail("bad_arguments", "a backlog task takes no host: it runs on whichever of your machines has room, or spare tokens"));
             }
-            let cwd = std::env::current_dir().map_err(|e| {
-                fail(
-                    "no_working_directory",
-                    format!("the working directory is not readable: {e}"),
-                )
-            })?;
-            let q = crate::cli::backlog::Queued {
-                prompt: a.task,
-                cwd,
-                model: Some(a.model.trim().to_string()).filter(|m| !m.is_empty()),
-                needs,
-                priority,
-            };
-            let id = crate::cli::backlog::here(|ctx| crate::cli::backlog::queue(ctx, q))
-                .map_err(|e| fail(&e.code(), e.fix()))?;
-            let when = if priority == gruntas_client::store::backlog::Priority::Idle {
-                "It runs when one of your machines is idle and an account has tokens that would otherwise go unused"
-            } else {
-                "It is placed now, by a process of its own that outlives this one"
-            };
-            return Ok((
-                format!(
-                    "Queued task {id} in the backlog. {when}. Its result is kept as a branch on the machine that runs it, not in this working tree: gruntas_collect or gruntas_backlog with this task_id says where it is, and gruntas_collect with cancel stops it."
-                ),
-                json!({ "task_id": id, "backlog": true, "priority": priority }),
-            ));
+            let cwd = std::env::current_dir().map_err(|e| fail("no_working_directory", format!("the working directory is not readable: {e}")))?;
+            let q = crate::cli::backlog::Queued { prompt: a.task, cwd, model: Some(a.model.trim().to_string()).filter(|m| !m.is_empty()), needs, priority };
+            let id = crate::cli::backlog::here(|ctx| crate::cli::backlog::queue(ctx, q)).map_err(|e| fail(&e.code(), e.fix()))?;
+            let when = if priority == gruntas_client::store::backlog::Priority::Idle { "It runs when one of your machines is idle and an account has tokens that would otherwise go unused" } else { "It is placed now, by a process of its own that outlives this one" };
+            return Ok((format!("Queued task {id} in the backlog. {when}. Its result is kept as a branch on the machine that runs it, not in this working tree: gruntas_collect or gruntas_backlog with this task_id says where it is, and gruntas_collect with cancel stops it."), json!({ "task_id": id, "backlog": true, "priority": priority })));
         }
         let placer = crate::cli::placer().ok_or_else(no_sync)?;
-        let cwd = std::env::current_dir().map_err(|e| {
-            fail(
-                "no_working_directory",
-                format!("the working directory is not readable: {e}"),
-            )
-        })?;
-        let model = gruntas_client::host_command::ModelChoice {
-            instance: None,
-            model: Some(a.model.trim().to_string()).filter(|m| !m.is_empty()),
-        };
-        let description: String = a
-            .task
-            .trim()
-            .lines()
-            .next()
-            .unwrap_or_default()
-            .chars()
-            .take(80)
-            .collect();
-        let sending_session = std::env::var("GRUNTAS_SESSION")
-            .ok()
-            .filter(|s| gruntas_harness::log::valid_id(s));
+        let cwd = std::env::current_dir().map_err(|e| fail("no_working_directory", format!("the working directory is not readable: {e}")))?;
+        let model = gruntas_client::host_command::ModelChoice { instance: None, model: Some(a.model.trim().to_string()).filter(|m| !m.is_empty()) };
+        let description: String = a.task.trim().lines().next().unwrap_or_default().chars().take(80).collect();
+        let sending_session = std::env::var("GRUNTAS_SESSION").ok().filter(|s| gruntas_harness::log::valid_id(s));
         let session_mode = sending_session.as_deref().and_then(session_mode);
-        let spec = gruntas_harness::sync::placement::TaskSpec {
-            description,
-            prompt: a.task,
-            cwd,
-            host,
-            model,
-            budget: Default::default(),
-            permission_mode: None,
-            session_mode,
-            store: None,
-            sending_session,
-            strict: false,
-            needs,
-            job: None,
-            exec: None,
-        };
+        let spec = gruntas_harness::sync::placement::TaskSpec { description, prompt: a.task, cwd, host, model, budget: Default::default(), permission_mode: None, session_mode, store: None, sending_session, strict: false, needs, job: None, exec: None };
         let h = placer.start(spec, gruntas_harness::sync::placement::Here::Worktree);
         started(&h.id);
-        Ok((
-            format!(
-                "Started task {}. It is being placed on a machine with room; call gruntas_collect with this task_id to wait for it. Its changes land in this working tree when it finishes.",
-                h.id
-            ),
-            json!({ "task_id": h.id }),
-        ))
+        Ok((format!("Started task {}. It is being placed on a machine with room; call gruntas_collect with this task_id to wait for it. Its changes land in this working tree when it finishes.", h.id), json!({ "task_id": h.id })))
     }
 
     /// The mode a task delegated by `session` asks another machine for (A17):
@@ -1371,21 +985,12 @@ mod delegation {
     /// and for a session gruntas keeps no log of.
     fn session_mode(session: &str) -> Option<PermissionMode> {
         let env = |k: &str| std::env::var(k).unwrap_or_default();
-        let log = gruntas_harness::log::sessions_dir(&env)
-            .ok()?
-            .join(session)
-            .join(gruntas_harness::log::EVENTS_FILE);
+        let log = gruntas_harness::log::sessions_dir(&env).ok()?.join(session).join(gruntas_harness::log::EVENTS_FILE);
         let events = gruntas_harness::log::read_events(&log).ok()?;
-        events
-            .iter()
-            .rev()
-            .find_map(|e| match &e.body {
-                gruntas_harness::protocol::LogBody::TurnStarted {
-                    permission_mode, ..
-                } => Some(*permission_mode),
-                _ => None,
-            })
-            .filter(|m| *m != PermissionMode::Default)
+        events.iter().rev().find_map(|e| match &e.body {
+            gruntas_harness::protocol::LogBody::TurnStarted { permission_mode, .. } => Some(*permission_mode),
+            _ => None,
+        }).filter(|m| *m != PermissionMode::Default)
     }
 
     /// `id` kept as delegated from this connection, the oldest let go past
@@ -1403,80 +1008,31 @@ mod delegation {
     /// gruntas_collect waits: the answer inline when it ends within the
     /// wait, else its task_id, which gruntas_collect takes.
     pub fn run(args: &Value, progress: Option<&mut dyn FnMut(f64, u64, String)>) -> Outcome {
-        let a: RunArgs = arguments(
-            args,
-            "gruntas_run takes a command, and optionally host, needs, artifacts and wait_seconds",
-        )?;
+        let a: RunArgs = arguments(args, "gruntas_run takes a command, and optionally host, needs, artifacts and wait_seconds")?;
         let command = a.command.trim().to_string();
         if command.is_empty() {
-            return Err(fail(
-                "bad_arguments",
-                "gruntas_run needs a command: the shell line to run, such as `cargo test`",
-            ));
+            return Err(fail("bad_arguments", "gruntas_run needs a command: the shell line to run, such as `cargo test`"));
         }
         if command.len() > gruntas_client::host_command::MAX_PROMPT {
-            return Err(fail(
-                "bad_arguments",
-                format!(
-                    "the command is {} bytes, more than a machine takes ({})",
-                    command.len(),
-                    gruntas_client::host_command::MAX_PROMPT
-                ),
-            ));
+            return Err(fail("bad_arguments", format!("the command is {} bytes, more than a machine takes ({})", command.len(), gruntas_client::host_command::MAX_PROMPT)));
         }
         let host = match a.host.trim() {
             "" => None,
-            h => match HostPin::parse(h)
-                .map_err(|e| fail("bad_arguments", format!("invalid host: {e}")))?
-            {
-                HostPin::Cluster { .. } => {
-                    return Err(fail(
-                        "bad_arguments",
-                        "gruntas_run runs on your own machines: name one, or any, any:macos, any:linux or any:windows",
-                    ));
-                }
+            h => match HostPin::parse(h).map_err(|e| fail("bad_arguments", format!("invalid host: {e}")))? {
+                HostPin::Cluster { .. } => return Err(fail("bad_arguments", "gruntas_run runs on your own machines: name one, or any, any:macos, any:linux or any:windows")),
                 pin => Some(pin),
             },
         };
-        let needs: Vec<String> = a
-            .needs
-            .iter()
-            .map(|n| n.trim().to_ascii_lowercase())
-            .filter(|n| !n.is_empty())
-            .collect();
+        let needs: Vec<String> = a.needs.iter().map(|n| n.trim().to_ascii_lowercase()).filter(|n| !n.is_empty()).collect();
         if let Some(why) = gruntas_harness::features::unknown(&needs) {
             return Err(fail("bad_arguments", format!("invalid needs: {why}")));
         }
         let artifacts: Vec<String> = a.artifacts.iter().map(|g| g.trim().to_string()).collect();
-        gruntas_harness::sync::exec::check_artifacts(&artifacts)
-            .map_err(|why| fail("bad_arguments", format!("invalid artifacts: {why}")))?;
+        gruntas_harness::sync::exec::check_artifacts(&artifacts).map_err(|why| fail("bad_arguments", format!("invalid artifacts: {why}")))?;
         let placer = crate::cli::placer().ok_or_else(no_sync)?;
-        let cwd = std::env::current_dir().map_err(|e| {
-            fail(
-                "no_working_directory",
-                format!("the working directory is not readable: {e}"),
-            )
-        })?;
-        let description: String = format!("run: {}", command.lines().next().unwrap_or_default())
-            .chars()
-            .take(80)
-            .collect();
-        let spec = gruntas_harness::sync::placement::TaskSpec {
-            description,
-            prompt: command,
-            cwd,
-            host,
-            model: Default::default(),
-            budget: Default::default(),
-            permission_mode: None,
-            session_mode: None,
-            store: None,
-            sending_session: None,
-            strict: false,
-            needs,
-            job: None,
-            exec: Some(placement::Exec { artifacts }),
-        };
+        let cwd = std::env::current_dir().map_err(|e| fail("no_working_directory", format!("the working directory is not readable: {e}")))?;
+        let description: String = format!("run: {}", command.lines().next().unwrap_or_default()).chars().take(80).collect();
+        let spec = gruntas_harness::sync::placement::TaskSpec { description, prompt: command, cwd, host, model: Default::default(), budget: Default::default(), permission_mode: None, session_mode: None, store: None, sending_session: None, strict: false, needs, job: None, exec: Some(placement::Exec { artifacts }) };
         let h = placer.start(spec, gruntas_harness::sync::placement::Here::Worktree);
         started(&h.id);
         {
@@ -1486,33 +1042,17 @@ mod delegation {
             }
             runs.push(h.id.clone());
         }
-        collect(
-            &json!({ "task_id": h.id, "wait_seconds": a.wait_seconds }),
-            progress,
-        )
+        collect(&json!({ "task_id": h.id, "wait_seconds": a.wait_seconds }), progress)
     }
 
     /// A finished command's answer (FL25): the result line, how it ended
     /// and its output's last lines, and the artifacts copied back.
-    fn ran_answer(
-        h: &Handle,
-        o: &placement::Outcome,
-        took: Duration,
-        whose: &str,
-        lead: &str,
-    ) -> (String, Value) {
-        let clean = |s: &str| {
-            s.chars()
-                .filter(|c| !c.is_control() || *c == '\n' || *c == '\t')
-                .collect::<String>()
-        };
+    fn ran_answer(h: &Handle, o: &placement::Outcome, took: Duration, whose: &str, lead: &str) -> (String, Value) {
+        let clean = |s: &str| s.chars().filter(|c| !c.is_control() || *c == '\n' || *c == '\t').collect::<String>();
         let summary = clean(&o.summary);
         let mut text = format!("{}\n{lead}{summary}", placement::ran_line(o, took));
         if !o.applied.is_empty() {
-            text.push_str(&format!(
-                "\n\nCopied back into this working tree: {}",
-                clean(&o.applied.join(", "))
-            ));
+            text.push_str(&format!("\n\nCopied back into this working tree: {}", clean(&o.applied.join(", "))));
         }
         if let Some(r) = &o.rerun {
             text.push_str(&format!("\n{}.", clean(r)));
@@ -1546,12 +1086,7 @@ mod delegation {
     /// Up to `most` for the task, `wait`ed on a slice of `every` at a
     /// time; after each slice it is still going, `tick` is told how long
     /// this has waited and where the task is.
-    fn waiting(
-        most: Duration,
-        every: Duration,
-        mut wait: impl FnMut(Duration) -> Result<Progress, Failure>,
-        mut tick: impl FnMut(Duration, &Progress),
-    ) -> Result<Progress, Failure> {
+    fn waiting(most: Duration, every: Duration, mut wait: impl FnMut(Duration) -> Result<Progress, Failure>, mut tick: impl FnMut(Duration, &Progress)) -> Result<Progress, Failure> {
         let start = Instant::now();
         loop {
             let left = most.saturating_sub(start.elapsed());
@@ -1566,184 +1101,76 @@ mod delegation {
 
     /// The newest task this connection delegated that has not finished,
     /// for a collect that names none.
-    fn newest_unfinished(
-        started: &[(String, Instant)],
-        unfinished: impl Fn(&str) -> bool,
-    ) -> Option<String> {
-        started
-            .iter()
-            .rev()
-            .map(|(id, _)| id)
-            .find(|id| unfinished(id))
-            .cloned()
+    fn newest_unfinished(started: &[(String, Instant)], unfinished: impl Fn(&str) -> bool) -> Option<String> {
+        started.iter().rev().map(|(id, _)| id).find(|id| unfinished(id)).cloned()
     }
 
-    pub fn collect(
-        args: &Value,
-        mut progress: Option<&mut dyn FnMut(f64, u64, String)>,
-    ) -> Outcome {
-        let a: CollectArgs = arguments(
-            args,
-            "gruntas_collect takes a task_id, and optionally wait_seconds",
-        )?;
-        let none_running = || {
-            fail(
-                "bad_arguments",
-                "gruntas_collect needs a task_id: no task delegated from this connection is still running. Pass the task_id gruntas_delegate returned.",
-            )
-        };
+    pub fn collect(args: &Value, mut progress: Option<&mut dyn FnMut(f64, u64, String)>) -> Outcome {
+        let a: CollectArgs = arguments(args, "gruntas_collect takes a task_id, and optionally wait_seconds")?;
+        let none_running = || fail("bad_arguments", "gruntas_collect needs a task_id: no task delegated from this connection is still running. Pass the task_id gruntas_delegate returned.");
         let (id, picked) = match a.task_id.trim() {
             "" => {
                 let placer = crate::cli::placer().ok_or_else(none_running)?;
                 let started = DELEGATED.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                let unfinished = |id: &str| {
-                    handle(id).is_ok_and(|h| {
-                        matches!(
-                            placer.wait(&h, Duration::ZERO),
-                            Ok(Progress::Placing
-                                | Progress::Waiting { .. }
-                                | Progress::Running { .. })
-                        )
-                    })
-                };
-                (
-                    newest_unfinished(&started, unfinished).ok_or_else(none_running)?,
-                    true,
-                )
+                let unfinished = |id: &str| handle(id).is_ok_and(|h| matches!(placer.wait(&h, Duration::ZERO), Ok(Progress::Placing | Progress::Waiting { .. } | Progress::Running { .. })));
+                (newest_unfinished(&started, unfinished).ok_or_else(none_running)?, true)
             }
             id => (id.to_string(), false),
         };
         let h = handle(&id)?;
-        let unknown = || {
-            fail(
-                "unknown_task",
-                Failure::Unknown(h.id.clone()).to_string()
-                    + " Tasks live in the gruntas-mcp process that started them, so a restart forgets them (the child keeps running on its machine, and its work stays in that machine's worktree).",
-            )
-        };
+        let unknown = || fail("unknown_task", Failure::Unknown(h.id.clone()).to_string() + " Tasks live in the gruntas-mcp process that started them, so a restart forgets them (the child keeps running on its machine, and its work stays in that machine's worktree).");
         // Not one of this process's: a backlog task (FL19), read or cancelled
         // there.
-        let ours = crate::cli::placer()
-            .is_some_and(|p| !matches!(p.wait(&h, Duration::ZERO), Err(Failure::Unknown(_))));
+        let ours = crate::cli::placer().is_some_and(|p| !matches!(p.wait(&h, Duration::ZERO), Err(Failure::Unknown(_))));
         if !ours {
             if a.cancel {
-                let said =
-                    crate::cli::backlog::here(|ctx| crate::cli::backlog::cancel_task(ctx, &h.id))
-                        .map_err(|_| unknown())?;
+                let said = crate::cli::backlog::here(|ctx| crate::cli::backlog::cancel_task(ctx, &h.id)).map_err(|_| unknown())?;
                 return Ok((said, json!({ "status": "canceled", "task_id": h.id })));
             }
-            return crate::cli::backlog::here(|ctx| crate::cli::backlog::find(ctx, &h.id))
-                .map(|t| backlog_answer(&t))
-                .ok_or_else(unknown);
+            return crate::cli::backlog::here(|ctx| crate::cli::backlog::find(ctx, &h.id)).map(|t| backlog_answer(&t)).ok_or_else(unknown);
         }
         let placer = crate::cli::placer().ok_or_else(unknown)?;
         if a.cancel {
             placer.cancel(&h);
-            return Ok((
-                format!(
-                    "Task {} is cancelled: a child that started is stopped, and its result is not landed.",
-                    h.id
-                ),
-                json!({ "status": "canceled", "task_id": h.id }),
-            ));
+            return Ok((format!("Task {} is cancelled: a child that started is stopped, and its result is not landed.", h.id), json!({ "status": "canceled", "task_id": h.id })));
         }
         let most = how_long(a.wait_seconds);
-        let since = DELEGATED
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .find(|(i, _)| *i == h.id)
-            .map(|(_, at)| *at);
+        let since = DELEGATED.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(i, _)| *i == h.id).map(|(_, at)| *at);
         let begun = Instant::now();
         let tick = |waited: Duration, p: &Progress| {
             let Some(say) = progress.as_mut() else { return };
             let age = minutes(since.unwrap_or(begun).elapsed());
             let message = match p {
-                Progress::Running { machine, .. } => format!(
-                    "running on {}, {age}",
-                    machine
-                        .chars()
-                        .filter(|c| !c.is_control())
-                        .collect::<String>()
-                ),
-                Progress::Waiting { why } => format!(
-                    "waiting for room: {}, {age}",
-                    why.chars().filter(|c| !c.is_control()).collect::<String>()
-                ),
+                Progress::Running { machine, .. } => format!("running on {}, {age}", machine.chars().filter(|c| !c.is_control()).collect::<String>()),
+                Progress::Waiting { why } => format!("waiting for room: {}, {age}", why.chars().filter(|c| !c.is_control()).collect::<String>()),
                 _ => format!("being placed, {age}"),
             };
             say(waited.as_millis() as f64 / 1000.0, most.as_secs(), message);
         };
         // From its start to its end, as the placer kept it (FL05).
-        let took = || {
-            placer
-                .took(&h)
-                .unwrap_or_else(|| since.unwrap_or(begun).elapsed())
-        };
-        let progress = waiting(most, PROGRESS_EVERY, |slice| placer.wait(&h, slice), tick)
-            .map_err(|f| match f {
-                Failure::Unknown(_) => unknown(),
-                // Picked here, so the failure says which task it was.
-                f if picked => fail(
-                    "task_failed",
-                    format!(
-                        "{}\nTask {} (the newest you delegated that had not finished): {f}",
-                        placement::failed_line(&f, took()),
-                        h.id
-                    ),
-                ),
-                f => fail(
-                    "task_failed",
-                    format!("{}\n{f}", placement::failed_line(&f, took())),
-                ),
-            })?;
+        let took = || placer.took(&h).unwrap_or_else(|| since.unwrap_or(begun).elapsed());
+        let progress = waiting(most, PROGRESS_EVERY, |slice| placer.wait(&h, slice), tick).map_err(|f| match f {
+            Failure::Unknown(_) => unknown(),
+            // Picked here, so the failure says which task it was.
+            f if picked => fail("task_failed", format!("{}\nTask {} (the newest you delegated that had not finished): {f}", placement::failed_line(&f, took()), h.id)),
+            f => fail("task_failed", format!("{}\n{f}", placement::failed_line(&f, took()))),
+        })?;
         // Whose machine it ran on (R-CLU-21): "you", or the teammate's name.
         let placed = placer.whose(&h);
         let owner = placed.as_ref().map(|(o, _)| o.clone());
         let whose = owner.as_deref().unwrap_or("you");
         // A teammate's machine new to the person's 30-day set (R-CLU-23).
-        let notice = placer
-            .notice(&h)
-            .map(|n| {
-                format!(
-                    "\n{}",
-                    n.chars().filter(|c| !c.is_control()).collect::<String>()
-                )
-            })
-            .unwrap_or_default();
-        let lead = if picked {
-            format!(
-                "No task_id given: waited for task {}, the newest you delegated that had not finished.\n",
-                h.id
-            )
-        } else {
-            String::new()
-        };
+        let notice = placer.notice(&h).map(|n| format!("\n{}", n.chars().filter(|c| !c.is_control()).collect::<String>())).unwrap_or_default();
+        let lead = if picked { format!("No task_id given: waited for task {}, the newest you delegated that had not finished.\n", h.id) } else { String::new() };
         let answer: Outcome = match progress {
-            Progress::Done(o)
-                if RUNS
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .contains(&h.id) =>
-            {
-                Ok(ran_answer(&h, &o, took(), whose, &lead))
-            }
+            Progress::Done(o) if RUNS.lock().unwrap_or_else(|e| e.into_inner()).contains(&h.id) => Ok(ran_answer(&h, &o, took(), whose, &lead)),
             Progress::Done(o) => {
                 let took = took();
                 // The line first (FL05), then which task was picked.
-                let mut text = format!(
-                    "{}\n{lead}\n{}",
-                    placement::done_line(&o, took),
-                    placement::told(&o)
-                );
+                let mut text = format!("{}\n{lead}\n{}", placement::done_line(&o, took), placement::told(&o));
                 if let Some((teammate, cluster)) = &placed {
                     let clean = |s: &str| s.chars().filter(|c| !c.is_control()).collect::<String>();
-                    text.push_str(&format!(
-                        "\n{} is {}'s machine, in {}, shared with you.",
-                        clean(&o.machine),
-                        clean(teammate),
-                        clean(cluster)
-                    ));
+                    text.push_str(&format!("\n{} is {}'s machine, in {}, shared with you.", clean(&o.machine), clean(teammate), clean(cluster)));
                 }
                 text.push_str(&notice);
                 let u = o.usage;
@@ -1761,56 +1188,23 @@ mod delegation {
                 }
                 Ok((text, data))
             }
-            Progress::Running {
-                machine,
-                chain_name,
-                why,
-                ..
-            } => {
+            Progress::Running { machine, chain_name, why, .. } => {
                 let mut data = json!({ "status": "running", "task_id": h.id, "machine": machine, "owner": whose });
                 // The name the machine joined with, beside its handle (A20).
                 if let Some(chain) = &chain_name {
                     data["chain_name"] = json!(chain);
                 }
-                Ok((
-                    format!(
-                        "Task {} is still running on {machine} ({why}). Call gruntas_collect again to keep waiting.{notice}",
-                        h.id
-                    ),
-                    data,
-                ))
+                Ok((format!("Task {} is still running on {machine} ({why}). Call gruntas_collect again to keep waiting.{notice}", h.id), data))
             }
-            Progress::Waiting { why } => Ok((
-                format!(
-                    "Task {} is waiting for room: {why}. It is placed as soon as a machine has room, and runs here anyway after {} of waiting. Call gruntas_collect again to keep waiting.{notice}",
-                    h.id,
-                    minutes(placement::MAX_WAIT)
-                ),
-                json!({ "status": "waiting", "task_id": h.id, "waiting_for": why }),
-            )),
-            Progress::Placing | Progress::Here { .. } => Ok((
-                format!(
-                    "Task {} is still running: it is still being placed. Call gruntas_collect again to keep waiting.{notice}",
-                    h.id
-                ),
-                json!({ "status": "running", "task_id": h.id }),
-            )),
+            Progress::Waiting { why } => Ok((format!("Task {} is waiting for room: {why}. It is placed as soon as a machine has room, and runs here anyway after {} of waiting. Call gruntas_collect again to keep waiting.{notice}", h.id, minutes(placement::MAX_WAIT)), json!({ "status": "waiting", "task_id": h.id, "waiting_for": why }))),
+            Progress::Placing | Progress::Here { .. } => Ok((format!("Task {} is still running: it is still being placed. Call gruntas_collect again to keep waiting.{notice}", h.id), json!({ "status": "running", "task_id": h.id }))),
         };
-        answer.map(|(text, data)| {
-            if data["status"] == "done" {
-                (text, data)
-            } else {
-                (lead + &text, data)
-            }
-        })
+        answer.map(|(text, data)| if data["status"] == "done" { (text, data) } else { (lead + &text, data) })
     }
 
     pub fn machines() -> Outcome {
         let data = crate::cli::machines().map_err(|why| fail("machines_unavailable", why))?;
-        Ok((
-            serde_json::to_string_pretty(&data).unwrap_or_default(),
-            data,
-        ))
+        Ok((serde_json::to_string_pretty(&data).unwrap_or_default(), data))
     }
 
     /// gruntas_clusters (the clusters spec, R-CLU-21): `gruntas cluster
@@ -1819,19 +1213,10 @@ mod delegation {
         let cluster = match args.get("cluster") {
             None | Some(Value::Null) => None,
             Some(Value::String(c)) => Some(c.clone()),
-            Some(_) => {
-                return Err(fail(
-                    "bad_arguments",
-                    "cluster is a string: default, or a named cluster",
-                ));
-            }
+            Some(_) => return Err(fail("bad_arguments", "cluster is a string: default, or a named cluster")),
         };
-        let data = crate::cli::clusters(cluster.as_deref())
-            .map_err(|why| fail("clusters_unavailable", why))?;
-        Ok((
-            serde_json::to_string_pretty(&data).unwrap_or_default(),
-            data,
-        ))
+        let data = crate::cli::clusters(cluster.as_deref()).map_err(|why| fail("clusters_unavailable", why))?;
+        Ok((serde_json::to_string_pretty(&data).unwrap_or_default(), data))
     }
 
     #[cfg(test)]
@@ -1851,12 +1236,7 @@ mod delegation {
         /// is still going, and not after the last; a task placed here or finished ends it.
         #[test]
         fn fl04_a_long_wait_ticks_each_slice_and_stops_when_done() {
-            let running = || Progress::Running {
-                machine: "mac-mini".into(),
-                chain_name: None,
-                child: "c".into(),
-                why: "w".into(),
-            };
+            let running = || Progress::Running { machine: "mac-mini".into(), chain_name: None, child: "c".into(), why: "w".into() };
             // How many slices fit depends on how far each sleep overshoots
             // (a busy macOS runner's 10 ms sleep has taken over 50), so this
             // holds to what does not: a tick after every slice but the last,
@@ -1866,58 +1246,20 @@ mod delegation {
             let (most, every) = (Duration::from_millis(400), Duration::from_millis(10));
             let (mut slices, mut ticks) = (Vec::new(), Vec::new());
             let start = Instant::now();
-            let p = waiting(
-                most,
-                every,
-                |s| {
-                    slices.push(s);
-                    std::thread::sleep(s);
-                    Ok(running())
-                },
-                |waited, _| ticks.push(waited),
-            )
-            .unwrap();
+            let p = waiting(most, every, |s| { slices.push(s); std::thread::sleep(s); Ok(running()) }, |waited, _| ticks.push(waited)).unwrap();
             assert_eq!(p, running());
             assert!(start.elapsed() >= most);
-            assert!(
-                !ticks.is_empty() && ticks.len() == slices.len() - 1,
-                "{slices:?} {ticks:?}"
-            );
+            assert!(!ticks.is_empty() && ticks.len() == slices.len() - 1, "{slices:?} {ticks:?}");
             assert!(slices.iter().all(|s| *s <= every), "{slices:?}");
-            assert!(
-                ticks.windows(2).all(|w| w[0] < w[1]) && ticks.iter().all(|t| *t < most),
-                "{ticks:?}"
-            );
+            assert!(ticks.windows(2).all(|w| w[0] < w[1]) && ticks.iter().all(|t| *t < most), "{ticks:?}");
             let mut ticks = 0;
             let mut calls = 0;
-            let p = waiting(
-                Duration::from_secs(60),
-                Duration::from_millis(1),
-                |_| {
-                    calls += 1;
-                    Ok(if calls < 3 {
-                        Progress::Placing
-                    } else {
-                        Progress::Here { why: "here".into() }
-                    })
-                },
-                |_, _| ticks += 1,
-            )
-            .unwrap();
+            let p = waiting(Duration::from_secs(60), Duration::from_millis(1), |_| { calls += 1; Ok(if calls < 3 { Progress::Placing } else { Progress::Here { why: "here".into() } }) }, |_, _| ticks += 1).unwrap();
             assert!(matches!(p, Progress::Here { .. }));
             assert_eq!((calls, ticks), (3, 2));
             // 0 only asks where it is.
             let mut asked = Vec::new();
-            waiting(
-                Duration::ZERO,
-                PROGRESS_EVERY,
-                |s| {
-                    asked.push(s);
-                    Ok(Progress::Placing)
-                },
-                |_, _| panic!("no tick"),
-            )
-            .unwrap();
+            waiting(Duration::ZERO, PROGRESS_EVERY, |s| { asked.push(s); Ok(Progress::Placing) }, |_, _| panic!("no tick")).unwrap();
             assert_eq!(asked, [Duration::ZERO]);
         }
 
@@ -1925,15 +1267,8 @@ mod delegation {
         #[test]
         fn fl04_collect_without_a_task_id_picks_the_newest_unfinished() {
             let now = Instant::now();
-            let started = vec![
-                ("a".to_string(), now),
-                ("b".to_string(), now),
-                ("c".to_string(), now),
-            ];
-            assert_eq!(
-                newest_unfinished(&started, |id| id != "c").as_deref(),
-                Some("b")
-            );
+            let started = vec![("a".to_string(), now), ("b".to_string(), now), ("c".to_string(), now)];
+            assert_eq!(newest_unfinished(&started, |id| id != "c").as_deref(), Some("b"));
             assert_eq!(newest_unfinished(&started, |_| true).as_deref(), Some("c"));
             assert_eq!(newest_unfinished(&started, |_| false), None);
             assert_eq!(newest_unfinished(&[], |_| true), None);
@@ -1955,38 +1290,17 @@ const INVITE_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 /// this server for its ten minutes after the code is returned.
 #[cfg(all(feature = "harness", unix))]
 fn invite(env: &dyn Fn(&str) -> String, args: &Value) -> Outcome {
-    let who = args
-        .get("email")
-        .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| {
-            fail(
-                "bad_argument",
-                "gruntas_invite needs the email (or a member's name) of the person to invite",
-            )
-        })?;
-    let attended = this_session(env)
-        .is_some_and(|r| r.attendance != Some(gruntas_client::protocol::Attendance::Unattended));
+    let who = args.get("email").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).ok_or_else(|| fail("bad_argument", "gruntas_invite needs the email (or a member's name) of the person to invite"))?;
+    let attended = this_session(env).is_some_and(|r| r.attendance != Some(gruntas_client::protocol::Attendance::Unattended));
     if !attended {
-        return Err(fail(
-            "unattended",
-            "gruntas_invite works only in a session someone is attending — ask the person to run: gruntas workspace invite <email>",
-        ));
+        return Err(fail("unattended", "gruntas_invite works only in a session someone is attending — ask the person to run: gruntas workspace invite <email>"));
     }
     let (tx, rx) = std::sync::mpsc::channel();
     crate::cli::invite_for_agent(who.trim().to_owned(), tx);
     match rx.recv_timeout(INVITE_WAIT) {
-        Ok(Ok(line)) => Ok((
-            format!(
-                "{line}\nPass the code on to them; it lapses in 10 minutes. This session must stay open until they join."
-            ),
-            json!({ "message": line }),
-        )),
+        Ok(Ok(line)) => Ok((format!("{line}\nPass the code on to them; it lapses in 10 minutes. This session must stay open until they join."), json!({ "message": line }))),
         Ok(Err(why)) => Err(fail("invite_refused", why)),
-        Err(_) => Err(fail(
-            "invite_failed",
-            "no code came back from `gruntas workspace invite` in time",
-        )),
+        Err(_) => Err(fail("invite_failed", "no code came back from `gruntas workspace invite` in time")),
     }
 }
 
@@ -2023,27 +1337,14 @@ mod session {
     /// threads, or a session that ended without its SessionEnd hook), and
     /// the processes looked at.
     fn mine(registry: &Registry) -> (Vec<&gruntas_harness::protocol::Registration>, Vec<u32>) {
-        let line = starters(std::process::id(), parent, |pid| {
-            name(pid).is_some_and(|n| launcher(&n))
-        });
-        let found = line
-            .iter()
-            .map(|pid| {
-                registry
-                    .sessions()
-                    .filter(|r| r.harness_pid == Some(*pid))
-                    .collect::<Vec<_>>()
-            })
-            .find(|m| !m.is_empty())
-            .unwrap_or_default();
+        let line = starters(std::process::id(), parent, |pid| name(pid).is_some_and(|n| launcher(&n)));
+        let found = line.iter().map(|pid| registry.sessions().filter(|r| r.harness_pid == Some(*pid)).collect::<Vec<_>>()).find(|m| !m.is_empty()).unwrap_or_default();
         (found, line)
     }
 
     /// The registration of the session this server runs in, when exactly
     /// one names its harness process: what a steer says it came from.
-    pub fn this_session(
-        env: &dyn Fn(&str) -> String,
-    ) -> Option<gruntas_harness::protocol::Registration> {
+    pub fn this_session(env: &dyn Fn(&str) -> String) -> Option<gruntas_harness::protocol::Registration> {
         let registry = Registry::load(&gruntas_harness::daemon::dir(env).ok()?);
         match mine(&registry).0[..] {
             [one] => Some(one.clone()),
@@ -2056,40 +1357,22 @@ mod session {
     /// `script`, `sudo`): `gruntas decide` run from an agent's session is
     /// that agent's answer, on a pseudo-terminal or not (lists-and-decisions
     /// D9). The nearest such harness wins.
-    pub fn enclosing_session(
-        env: &dyn Fn(&str) -> String,
-    ) -> Option<gruntas_harness::protocol::Registration> {
+    pub fn enclosing_session(env: &dyn Fn(&str) -> String) -> Option<gruntas_harness::protocol::Registration> {
         let registry = Registry::load(&gruntas_harness::daemon::dir(env).ok()?);
         let line = starters(std::process::id(), parent, |_| true);
-        line.iter().find_map(|pid| {
-            registry
-                .sessions()
-                .find(|r| r.harness_pid == Some(*pid))
-                .cloned()
-        })
+        line.iter().find_map(|pid| registry.sessions().find(|r| r.harness_pid == Some(*pid)).cloned())
     }
 
     /// Every registered session whose harness is an ancestor of this
     /// process, nearest first: who started a command (`cli::origin`,
     /// R-ONB-30) takes the most restricted of them.
-    pub fn enclosing_sessions(
-        env: &dyn Fn(&str) -> String,
-    ) -> Vec<gruntas_harness::protocol::Registration> {
-        let Ok(dir) = gruntas_harness::daemon::dir(env) else {
-            return Vec::new();
-        };
+    pub fn enclosing_sessions(env: &dyn Fn(&str) -> String) -> Vec<gruntas_harness::protocol::Registration> {
+        let Ok(dir) = gruntas_harness::daemon::dir(env) else { return Vec::new() };
         // Read quietly: a command's output is not the place to say the
         // daemon's file did not read.
         let registry = Registry::read(&dir);
         let line = starters(std::process::id(), parent, |_| true);
-        line.iter()
-            .flat_map(|pid| {
-                registry
-                    .sessions()
-                    .filter(move |r| r.harness_pid == Some(*pid))
-            })
-            .cloned()
-            .collect()
+        line.iter().flat_map(|pid| registry.sessions().filter(move |r| r.harness_pid == Some(*pid))).cloned().collect()
     }
 
     pub fn session_info(env: &dyn Fn(&str) -> String) -> Outcome {
@@ -2097,42 +1380,19 @@ mod session {
         let registry = Registry::load(&dir);
         let (found, line) = mine(&registry);
         let Some((r, others)) = found.split_first() else {
-            let pids = line
-                .iter()
-                .map(u32::to_string)
-                .collect::<Vec<_>>()
-                .join(", ");
+            let pids = line.iter().map(u32::to_string).collect::<Vec<_>>().join(", ");
             return Ok((
-                format!(
-                    "This session is not registered with gruntas: no registration names the process that started this MCP server (checked: {pids}). The gruntas plugin's SessionStart hook registers a Claude Code or Codex session as it starts; a session started before the plugin was installed, or while `gruntas` was not on the PATH, is not registered."
-                ),
+                format!("This session is not registered with gruntas: no registration names the process that started this MCP server (checked: {pids}). The gruntas plugin's SessionStart hook registers a Claude Code or Codex session as it starts; a session started before the plugin was installed, or while `gruntas` was not on the PATH, is not registered."),
                 json!({ "registered": false }),
             ));
         };
         // Strings a hook was given, read by a model: a newline in one must
         // not read as a field of its own.
-        let clean = |s: &str| {
-            if s.chars().any(char::is_control) {
-                format!("{s:?}")
-            } else {
-                s.to_string()
-            }
-        };
+        let clean = |s: &str| if s.chars().any(char::is_control) { format!("{s:?}") } else { s.to_string() };
         let word = |v: Value| v.as_str().unwrap_or_default().to_string();
-        let attendance = r
-            .attendance
-            .map_or_else(|| "attended".into(), |a| word(json!(a)));
-        let mut lines = vec![
-            format!("session: {}", clean(&r.session_id)),
-            format!("harness: {}", word(json!(r.harness))),
-        ];
-        for (k, v) in [
-            ("harness process", r.harness_pid.map(|p| p.to_string())),
-            ("account (config home)", r.config_home.clone()),
-            ("working directory", r.cwd.clone()),
-            ("repository", r.repository.clone()),
-            ("transcript", r.transcript_path.clone()),
-        ] {
+        let attendance = r.attendance.map_or_else(|| "attended".into(), |a| word(json!(a)));
+        let mut lines = vec![format!("session: {}", clean(&r.session_id)), format!("harness: {}", word(json!(r.harness)))];
+        for (k, v) in [("harness process", r.harness_pid.map(|p| p.to_string())), ("account (config home)", r.config_home.clone()), ("working directory", r.cwd.clone()), ("repository", r.repository.clone()), ("transcript", r.transcript_path.clone())] {
             if let Some(v) = v {
                 lines.push(format!("{k}: {}", clean(&v)));
             }
@@ -2163,48 +1423,28 @@ mod session {
     pub(super) fn task_state(word: &str) -> Option<TaskState> {
         let w = word.trim().to_ascii_uppercase().replace(['-', ' '], "_");
         let w = w.strip_prefix("TASK_STATE_").unwrap_or(&w);
-        serde_json::from_value(json!(format!("TASK_STATE_{w}")))
-            .ok()
-            .filter(|s| *s != TaskState::Unspecified)
+        serde_json::from_value(json!(format!("TASK_STATE_{w}"))).ok().filter(|s| *s != TaskState::Unspecified)
     }
 
     /// `TASK_STATE_INPUT_REQUIRED` as `input-required`.
     pub(super) fn state_word(s: TaskState) -> String {
         let v = json!(s);
-        v.as_str()
-            .unwrap_or_default()
-            .trim_start_matches("TASK_STATE_")
-            .to_ascii_lowercase()
-            .replace('_', "-")
+        v.as_str().unwrap_or_default().trim_start_matches("TASK_STATE_").to_ascii_lowercase().replace('_', "-")
     }
 
     /// The registration of the session this server runs in: refused when
     /// none names its harness process (`so` saying what it then lacks), or
     /// more than one does.
-    pub fn registered(
-        env: &dyn Fn(&str) -> String,
-        so: &str,
-    ) -> Result<gruntas_harness::protocol::Registration, Error> {
+    pub fn registered(env: &dyn Fn(&str) -> String, so: &str) -> Result<gruntas_harness::protocol::Registration, Error> {
         let dir = gruntas_harness::daemon::dir(env).map_err(|why| fail("no_daemon_dir", why))?;
         let registry = Registry::load(&dir);
         let (found, _) = mine(&registry);
         match found.as_slice() {
-            [] => Err(fail(
-                "not_registered",
-                format!(
-                    "this session is not registered with gruntas, so {so}: the gruntas plugin's SessionStart hook registers a Claude Code or Codex session as it starts"
-                ),
-            )),
+            [] => Err(fail("not_registered", format!("this session is not registered with gruntas, so {so}: the gruntas plugin's SessionStart hook registers a Claude Code or Codex session as it starts"))),
             [r] => Ok((*r).clone()),
             // Never a guess: a report on another session's Task misleads
             // whoever reads it.
-            many => Err(fail(
-                "ambiguous_session",
-                format!(
-                    "{} sessions are registered for the process that started this MCP server (a Codex app-server running several threads, or a session ended without its SessionEnd hook), so gruntas cannot tell which one is calling: one that has ended without its SessionEnd hook goes when its harness process does",
-                    many.len()
-                ),
-            )),
+            many => Err(fail("ambiguous_session", format!("{} sessions are registered for the process that started this MCP server (a Codex app-server running several threads, or a session ended without its SessionEnd hook), so gruntas cannot tell which one is calling: one that has ended without its SessionEnd hook goes when its harness process does", many.len()))),
         }
     }
 
@@ -2213,101 +1453,41 @@ mod session {
     /// Task (agent provenance, the last `status::MAX_HISTORY` reports) and
     /// answers it as it now stands.
     pub fn report(env: &dyn Fn(&str) -> String, version: &str, args: &Value) -> Outcome {
-        let a: ReportArgs = arguments(
-            args,
-            "gruntas_report takes a summary, and optionally state, phase, blocked_on, pr and next, all strings",
-        )?;
+        let a: ReportArgs = arguments(args, "gruntas_report takes a summary, and optionally state, phase, blocked_on, pr and next, all strings")?;
         let summary = a.summary.trim();
         if summary.is_empty() {
-            return Err(fail(
-                "bad_arguments",
-                "gruntas_report needs a summary: one line on where the work stands",
-            ));
+            return Err(fail("bad_arguments", "gruntas_report needs a summary: one line on where the work stands"));
         }
         let state = match a.state.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             None => None,
             Some(w) => Some(task_state(w).ok_or_else(|| fail("bad_arguments", format!("`{}` is not an A2A task state: say working, input-required, auth-required, completed, failed, canceled, rejected or submitted", w.escape_debug())))?),
         };
         if let Some(pr) = a.pr.as_deref().map(str::trim).filter(|p| !p.is_empty())
-            && (!gruntas_harness::daemon::registry::is_web_link(pr)
-                || pr.chars().count() > gruntas_harness::daemon::registry::PR_MOST)
+            && (!gruntas_harness::daemon::registry::is_web_link(pr) || pr.chars().count() > gruntas_harness::daemon::registry::PR_MOST)
         {
-            return Err(fail(
-                "bad_arguments",
-                format!(
-                    "pr is the pull request's URL: an http or https link of at most {} characters",
-                    gruntas_harness::daemon::registry::PR_MOST
-                ),
-            ));
+            return Err(fail("bad_arguments", format!("pr is the pull request's URL: an http or https link of at most {} characters", gruntas_harness::daemon::registry::PR_MOST)));
         }
         let r = registered(env, "it has no status to report to")?;
-        let socket =
-            gruntas_harness::daemon::socket(env).map_err(|why| fail("no_daemon_dir", why))?;
-        let report = gruntas_client::status::Report {
-            state,
-            phase: a.phase,
-            blocked_on: a.blocked_on,
-            pr: a.pr,
-            next: a.next,
-            timestamp: String::new(),
-        };
-        let activity = gruntas_harness::protocol::Activity::Report {
-            session_id: r.session_id.clone(),
-            summary: summary.to_string(),
-            report,
-        };
+        let socket = gruntas_harness::daemon::socket(env).map_err(|why| fail("no_daemon_dir", why))?;
+        let report = gruntas_client::status::Report { state, phase: a.phase, blocked_on: a.blocked_on, pr: a.pr, next: a.next, timestamp: String::new() };
+        let activity = gruntas_harness::protocol::Activity::Report { session_id: r.session_id.clone(), summary: summary.to_string(), report };
         let cwd = r.cwd.clone().unwrap_or_else(|| "/".into());
-        let answer =
-            gruntas_harness::hook::send(&socket, &cwd, version, activity).map_err(|why| {
-                fail(
-                    "report_not_taken",
-                    format!("the gruntas daemon did not take the report: {why}"),
-                )
-            })?;
+        let answer = gruntas_harness::hook::send(&socket, &cwd, version, activity).map_err(|why| fail("report_not_taken", format!("the gruntas daemon did not take the report: {why}")))?;
         let task = answer.task.ok_or_else(|| fail("report_not_taken", "the gruntas daemon took the report but answered no status (a gruntas too old to keep one)"))?;
-        let clean = |s: &str| {
-            if s.chars().any(char::is_control) {
-                format!("{s:?}")
-            } else {
-                s.to_string()
-            }
-        };
+        let clean = |s: &str| if s.chars().any(char::is_control) { format!("{s:?}") } else { s.to_string() };
         let g = &task.metadata.gruntas;
-        let mut lines = vec![format!(
-            "Reported. Session {}: {} — {}",
-            clean(&task.id),
-            state_word(task.status.state),
-            clean(
-                &task
-                    .status
-                    .message
-                    .as_ref()
-                    .map(|m| m.summary())
-                    .unwrap_or_default()
-            )
-        )];
+        let mut lines = vec![format!("Reported. Session {}: {} — {}", clean(&task.id), state_word(task.status.state), clean(&task.status.message.as_ref().map(|m| m.summary()).unwrap_or_default()))];
         for (k, v) in [("phase", g.phase.as_ref()), ("pull request", g.pr.as_ref())] {
             if let Some(v) = v {
                 lines.push(format!("{k}: {}", clean(&v.value)));
             }
         }
-        lines.push(format!(
-            "{} report(s) kept, the last {} at most.",
-            task.history.len(),
-            gruntas_client::status::MAX_HISTORY
-        ));
+        lines.push(format!("{} report(s) kept, the last {} at most.", task.history.len(), gruntas_client::status::MAX_HISTORY));
         let mut structured = json!({ "task": task });
         // Waiting on the person with no decision open (lists-and-decisions
         // R-DEC-7): the report stands, and the agent is pointed at a
         // question the person can answer from any device.
-        let asking = || {
-            gruntas_harness::daemon::dir(env)
-                .ok()
-                .and_then(|d| {
-                    gruntas_harness::daemon::lists::Store::read(&d, jiff::Timestamp::now()).ok()
-                })
-                .is_some_and(|s| s.asking(&r.session_id))
-        };
+        let asking = || gruntas_harness::daemon::dir(env).ok().and_then(|d| gruntas_harness::daemon::lists::Store::read(&d, jiff::Timestamp::now()).ok()).is_some_and(|s| s.asking(&r.session_id));
         if state == Some(TaskState::InputRequired) && !asking() {
             lines.push(ASK_HINT.to_string());
             structured["hint"] = json!(ASK_HINT);
@@ -2321,17 +1501,11 @@ mod session {
     /// The processes that could have started `pid`, nearest first: its
     /// parent, and past it only while the one reached is a launcher. Never
     /// pid 1, which is everyone's.
-    pub(super) fn starters(
-        pid: u32,
-        parent: impl Fn(u32) -> Option<u32>,
-        launcher: impl Fn(u32) -> bool,
-    ) -> Vec<u32> {
+    pub(super) fn starters(pid: u32, parent: impl Fn(u32) -> Option<u32>, launcher: impl Fn(u32) -> bool) -> Vec<u32> {
         let mut line = Vec::new();
         let mut at = pid;
         while line.len() < DEPTH {
-            let Some(p) = parent(at).filter(|p| *p > 1 && *p != pid && !line.contains(p)) else {
-                break;
-            };
+            let Some(p) = parent(at).filter(|p| *p > 1 && *p != pid && !line.contains(p)) else { break };
             line.push(p);
             if !launcher(p) {
                 break;
@@ -2346,22 +1520,12 @@ mod session {
         // `pid (comm) state ppid …`; comm may hold spaces and parentheses,
         // so the fields are counted from the last `)`.
         let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-        stat.rsplit_once(')')?
-            .1
-            .split_whitespace()
-            .nth(1)?
-            .parse()
-            .ok()
+        stat.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok()
     }
 
     #[cfg(target_os = "linux")]
     fn name(pid: u32) -> Option<String> {
-        Some(
-            std::fs::read_to_string(format!("/proc/{pid}/comm"))
-                .ok()?
-                .trim_end()
-                .to_string(),
-        )
+        Some(std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?.trim_end().to_string())
     }
 
     /// `struct kinfo_proc` from `sysctl(KERN_PROC_PID)`, not from `ps`: ps
@@ -2386,26 +1550,12 @@ mod session {
         /// None for a process that is gone, or a record that is not the
         /// layout above: its own pid must read back where `PID` says.
         fn read(pid: u32) -> Option<[u8; SIZE]> {
-            let mut mib = [
-                libc::CTL_KERN,
-                libc::KERN_PROC,
-                libc::KERN_PROC_PID,
-                libc::c_int::try_from(pid).ok()?,
-            ];
+            let mut mib = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_PID, libc::c_int::try_from(pid).ok()?];
             let mut buf = [0u8; SIZE];
             let mut size: libc::size_t = SIZE;
             // SAFETY: `mib` holds the four integers named, `buf` is valid
             // for `size` bytes, and the call writes at most that many.
-            let ok = unsafe {
-                libc::sysctl(
-                    mib.as_mut_ptr(),
-                    4,
-                    buf.as_mut_ptr().cast(),
-                    &mut size,
-                    std::ptr::null_mut(),
-                    0,
-                )
-            } == 0;
+            let ok = unsafe { libc::sysctl(mib.as_mut_ptr(), 4, buf.as_mut_ptr().cast(), &mut size, std::ptr::null_mut(), 0) } == 0;
             (ok && size == SIZE && int(&buf, PID) == Some(pid)).then_some(buf)
         }
 
@@ -2427,12 +1577,7 @@ mod session {
 
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     fn ps(pid: u32, field: &str) -> Option<String> {
-        let out = std::process::Command::new("ps")
-            .args(["-o", field, "-p", &pid.to_string()])
-            .stdin(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .output()
-            .ok()?;
+        let out = std::process::Command::new("ps").args(["-o", field, "-p", &pid.to_string()]).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok()?;
         Some(String::from_utf8_lossy(&out.stdout).trim().to_string()).filter(|s| !s.is_empty())
     }
 
@@ -2466,7 +1611,7 @@ mod session {
 
         #[test]
         fn sl03_a_state_reads_as_a_model_writes_it() {
-            use super::{TaskState, state_word, task_state};
+            use super::{state_word, task_state, TaskState};
             for w in ["working", "WORKING", "TASK_STATE_WORKING", " Working "] {
                 assert_eq!(task_state(w), Some(TaskState::Working), "{w}");
             }
@@ -2481,26 +1626,11 @@ mod session {
         #[test]
         fn kt04_the_starters_run_through_launchers_to_the_harness_and_stop_there() {
             let launcher = |p: u32| [20, 30, 50].contains(&p);
-            assert_eq!(
-                starters(10, table, launcher),
-                [20, 30, 40],
-                "past npx and sh to the harness, never into the session around it"
-            );
-            assert_eq!(
-                starters(10, table, |_| false),
-                [20],
-                "a harness that starts the server itself"
-            );
-            assert_eq!(
-                starters(10, table, |_| true),
-                [20, 30, 40, 50, 60],
-                "never pid 1"
-            );
+            assert_eq!(starters(10, table, launcher), [20, 30, 40], "past npx and sh to the harness, never into the session around it");
+            assert_eq!(starters(10, table, |_| false), [20], "a harness that starts the server itself");
+            assert_eq!(starters(10, table, |_| true), [20, 30, 40, 50, 60], "never pid 1");
             assert_eq!(starters(10, |p| Some(p + 1), |_| true).len(), super::DEPTH);
-            assert_eq!(
-                starters(std::process::id(), super::parent, |_| false),
-                [std::os::unix::process::parent_id()]
-            );
+            assert_eq!(starters(std::process::id(), super::parent, |_| false), [std::os::unix::process::parent_id()]);
         }
 
         /// A10 gap 1: on macOS a process's parent and name come from the
@@ -2517,11 +1647,7 @@ mod session {
             let file = exe.file_name().unwrap().to_string_lossy();
             assert_eq!(name(me).as_deref(), Some(&file[..file.len().min(16)]));
             assert_eq!((name(1).as_deref(), parent(1)), (Some("launchd"), Some(0)));
-            assert_eq!(
-                (name(u32::MAX), parent(999_999)),
-                (None, None),
-                "no such process"
-            );
+            assert_eq!((name(u32::MAX), parent(999_999)), (None, None), "no such process");
         }
 
         /// R-T3-3: the Codex plugin's server runs under `codex app-server`
@@ -2684,11 +1810,7 @@ fn doctor_schema() -> Value {
 #[cfg(all(feature = "harness", unix))]
 fn doctor(env: &dyn Fn(&str) -> String, args: &Value) -> Outcome {
     const ARGS: &str = "gruntas_doctor takes only fix: true or false";
-    if args
-        .as_object()
-        .is_some_and(|o| o.keys().any(|k| k != "fix"))
-        || !(args.is_null() || args.is_object())
-    {
+    if args.as_object().is_some_and(|o| o.keys().any(|k| k != "fix")) || !(args.is_null() || args.is_object()) {
         return Err(fail("bad_arguments", ARGS));
     }
     let fix = match args.get("fix") {
@@ -2696,60 +1818,27 @@ fn doctor(env: &dyn Fn(&str) -> String, args: &Value) -> Outcome {
         Some(Value::Bool(b)) => *b,
         Some(_) => return Err(fail("bad_arguments", ARGS)),
     };
-    let session = ["GRUNTAS_SESSION", "CLAUDE_CODE_SESSION_ID"]
-        .iter()
-        .map(|k| env(k))
-        .find(|s| !s.trim().is_empty())
-        .or_else(|| this_session(env).map(|r| r.session_id));
+    let session = ["GRUNTAS_SESSION", "CLAUDE_CODE_SESSION_ID"].iter().map(|k| env(k)).find(|s| !s.trim().is_empty()).or_else(|| this_session(env).map(|r| r.session_id));
     if let Ok(home) = gruntas_api::home::dir(env)
-        && let Ok(mut f) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(home.join("host.log"))
+        && let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(home.join("host.log"))
     {
-        let _ = writeln!(
-            f,
-            "{} gruntas_doctor fix={fix} (session {})",
-            jiff::Timestamp::now(),
-            session.as_deref().unwrap_or("none")
-        );
+        let _ = writeln!(f, "{} gruntas_doctor fix={fix} (session {})", jiff::Timestamp::now(), session.as_deref().unwrap_or("none"));
     }
-    let beside = gruntas_harness::daemon::own_exe()
-        .ok()
-        .map(|e| e.with_file_name("gruntas"))
-        .filter(|p| p.is_file());
+    let beside = gruntas_harness::daemon::own_exe().ok().map(|e| e.with_file_name("gruntas")).filter(|p| p.is_file());
     let bin = beside
         .or_else(|| on_path(&env("PATH")))
         .ok_or_else(|| fail("no_gruntas", "the gruntas command is neither beside gruntas-mcp nor on the PATH: install gruntas, then call this again"))?;
     let mut c = std::process::Command::new(bin);
-    c.args(["doctor", "--json"])
-        .stdin(std::process::Stdio::null());
+    c.args(["doctor", "--json"]).stdin(std::process::Stdio::null());
     if fix {
         c.arg("--fix");
     }
     if let Some(s) = &session {
         c.env("GRUNTAS_SESSION", s);
     }
-    let out = within(c, DOCTOR_WITHIN).map_err(|e| {
-        fail(
-            "doctor_failed",
-            format!("gruntas doctor did not finish: {e}"),
-        )
-    })?;
-    let said: Value = serde_json::from_slice(&out.stdout).map_err(|_| {
-        fail(
-            "doctor_failed",
-            format!(
-                "gruntas doctor said no report: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            ),
-        )
-    })?;
-    let report = said
-        .get("data")
-        .filter(|d| d.get("checks").is_some())
-        .cloned()
-        .unwrap_or(said);
+    let out = within(c, DOCTOR_WITHIN).map_err(|e| fail("doctor_failed", format!("gruntas doctor did not finish: {e}")))?;
+    let said: Value = serde_json::from_slice(&out.stdout).map_err(|_| fail("doctor_failed", format!("gruntas doctor said no report: {}", String::from_utf8_lossy(&out.stderr).trim())))?;
+    let report = said.get("data").filter(|d| d.get("checks").is_some()).cloned().unwrap_or(said);
     Ok((doctor_text(&report), report))
 }
 
@@ -2758,11 +1847,7 @@ fn doctor(env: &dyn Fn(&str) -> String, args: &Value) -> Outcome {
 /// plant for this server to run outside its sandbox.
 #[cfg(all(feature = "harness", unix))]
 fn on_path(path: &str) -> Option<PathBuf> {
-    path.split(':')
-        .map(Path::new)
-        .filter(|d| d.is_absolute())
-        .map(|d| d.join("gruntas"))
-        .find(|p| p.is_file())
+    path.split(':').map(Path::new).filter(|d| d.is_absolute()).map(|d| d.join("gruntas")).find(|p| p.is_file())
 }
 
 /// How long gruntas_doctor waits for `gruntas doctor`: a repair waits up to
@@ -2773,15 +1858,9 @@ const DOCTOR_WITHIN: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// `c`'s output, its stdout and stderr read as it runs; killed past `limit`.
 #[cfg(all(feature = "harness", unix))]
-fn within(
-    mut c: std::process::Command,
-    limit: std::time::Duration,
-) -> std::io::Result<std::process::Output> {
+fn within(mut c: std::process::Command, limit: std::time::Duration) -> std::io::Result<std::process::Output> {
     use std::io::Read;
-    let mut child = c
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()?;
+    let mut child = c.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn()?;
     let read = |p: Option<Box<dyn Read + Send>>| {
         std::thread::spawn(move || {
             let mut b = Vec::new();
@@ -2791,18 +1870,8 @@ fn within(
             b
         })
     };
-    let out = read(
-        child
-            .stdout
-            .take()
-            .map(|p| Box::new(p) as Box<dyn Read + Send>),
-    );
-    let err = read(
-        child
-            .stderr
-            .take()
-            .map(|p| Box::new(p) as Box<dyn Read + Send>),
-    );
+    let out = read(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
+    let err = read(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
     let deadline = std::time::Instant::now() + limit;
     let status = loop {
         if let Some(s) = child.try_wait()? {
@@ -2811,46 +1880,23 @@ fn within(
         if std::time::Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::TimedOut,
-                format!("it took over {} s, and was stopped", limit.as_secs()),
-            ));
+            return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, format!("it took over {} s, and was stopped", limit.as_secs())));
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     };
-    Ok(std::process::Output {
-        status,
-        stdout: out.join().unwrap_or_default(),
-        stderr: err.join().unwrap_or_default(),
-    })
+    Ok(std::process::Output { status, stdout: out.join().unwrap_or_default(), stderr: err.join().unwrap_or_default() })
 }
 
 /// The report in a few lines: what was fixed and left, then each check
 /// that did not pass, with its fix.
 #[cfg(all(feature = "harness", unix))]
 fn doctor_text(report: &Value) -> String {
-    let strs = |k: &str| {
-        report[k]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .map(str::to_string)
-            .collect::<Vec<_>>()
-    };
-    let mut lines: Vec<String> = strs("fixed")
-        .into_iter()
-        .map(|f| format!("Fixed: {f}"))
-        .collect();
+    let strs = |k: &str| report[k].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect::<Vec<_>>();
+    let mut lines: Vec<String> = strs("fixed").into_iter().map(|f| format!("Fixed: {f}")).collect();
     lines.extend(strs("left"));
     lines.extend(report["repair"].as_str().map(str::to_string));
     let mut failing = 0;
-    for c in report["checks"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|c| c["status"] == "fail" || c["status"] == "warn")
-    {
+    for c in report["checks"].as_array().into_iter().flatten().filter(|c| c["status"] == "fail" || c["status"] == "warn") {
         failing += usize::from(c["status"] == "fail");
         let mark = if c["status"] == "fail" { "✗" } else { "!" };
         let message = c["message"].as_str().unwrap_or_default();
@@ -2991,56 +2037,23 @@ mod tests {
         let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
         for n in names.iter().filter(|n| **n != "gruntas_invite") {
             let words: Vec<&str> = n.split('_').collect();
-            for verb in [
-                "repo", "repos", "group", "grouping", "share", "restrict", "reader", "readers",
-                "member", "members", "people", "follow", "mute", "publish", "open", "leave",
-                "approve",
-            ] {
-                assert!(
-                    !words.contains(&verb),
-                    "{n} looks like it changes a project's repos or readers"
-                );
+            for verb in ["repo", "repos", "group", "grouping", "share", "restrict", "reader", "readers", "member", "members", "people", "follow", "mute", "publish", "open", "leave", "approve"] {
+                assert!(!words.contains(&verb), "{n} looks like it changes a project's repos or readers");
             }
         }
         #[cfg(all(feature = "harness", unix))]
         {
-            let projects = tools
-                .iter()
-                .find(|t| t["name"] == "gruntas_projects")
-                .expect("gruntas_projects");
-            let args: Vec<&String> = projects["inputSchema"]["properties"]
-                .as_object()
-                .unwrap()
-                .keys()
-                .collect();
-            assert!(
-                args.iter()
-                    .all(|a| ["project", "all"].contains(&a.as_str())),
-                "gruntas_projects only reads: a project and whether all of them, never a repo or a reader"
-            );
-            let ask = tools
-                .iter()
-                .find(|t| t["name"] == "gruntas_ask")
-                .expect("gruntas_ask");
-            assert!(
-                ask["inputSchema"]["properties"]["group"]["description"]
-                    .as_str()
-                    .unwrap()
-                    .contains("you never group them yourself")
-            );
+            let projects = tools.iter().find(|t| t["name"] == "gruntas_projects").expect("gruntas_projects");
+            let args: Vec<&String> = projects["inputSchema"]["properties"].as_object().unwrap().keys().collect();
+            assert!(args.iter().all(|a| ["project", "all"].contains(&a.as_str())), "gruntas_projects only reads: a project and whether all of them, never a repo or a reader");
+            let ask = tools.iter().find(|t| t["name"] == "gruntas_ask").expect("gruntas_ask");
+            assert!(ask["inputSchema"]["properties"]["group"]["description"].as_str().unwrap().contains("you never group them yourself"));
         }
     }
 
     #[test]
     fn credential_names_are_caught_wherever_they_sit() {
-        for p in [
-            ".env",
-            "a/.env.local",
-            "x/.ssh/id",
-            "credentials.json",
-            ".aws/config",
-            "keys/ID_RSA",
-        ] {
+        for p in [".env", "a/.env.local", "x/.ssh/id", "credentials.json", ".aws/config", "keys/ID_RSA"] {
             assert!(secret_component(Path::new(p)).is_some(), "{p}");
         }
         assert!(secret_component(Path::new("src/env.rs")).is_none());
@@ -3056,37 +2069,20 @@ mod tests {
         let (root, outside) = (base.join("repo"), base.join("elsewhere"));
         std::fs::create_dir_all(root.join(".ssh")).unwrap();
         std::fs::create_dir_all(&outside).unwrap();
-        let (root, outside) = (
-            root.canonicalize().unwrap(),
-            outside.canonicalize().unwrap(),
-        );
+        let (root, outside) = (root.canonicalize().unwrap(), outside.canonicalize().unwrap());
         std::fs::write(root.join("shot.png"), "png").unwrap();
         std::fs::write(root.join(".env"), "KEY=x").unwrap();
         std::fs::write(root.join(".ssh/id_ed25519"), "PRIVATE").unwrap();
         std::fs::write(outside.join("key"), "PRIVATE").unwrap();
-        let code = |path: &str| {
-            permit(&root, &root, path)
-                .map(|_| String::new())
-                .unwrap_or_else(|e| e.code())
-        };
-        assert_eq!(
-            permit(&root, &root, "shot.png").unwrap(),
-            root.join("shot.png").display().to_string()
-        );
+        let code = |path: &str| permit(&root, &root, path).map(|_| String::new()).unwrap_or_else(|e| e.code());
+        assert_eq!(permit(&root, &root, "shot.png").unwrap(), root.join("shot.png").display().to_string());
         assert_eq!(code(".env"), "secret_path");
         assert_eq!(code(".ssh/id_ed25519"), "secret_path");
-        assert_eq!(
-            code(&outside.join("key").display().to_string()),
-            "outside_root"
-        );
+        assert_eq!(code(&outside.join("key").display().to_string()), "outside_root");
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(outside.join("key"), root.join("link.png")).unwrap();
-            assert_eq!(
-                code("link.png"),
-                "outside_root",
-                "a symlink is judged by where it leads"
-            );
+            assert_eq!(code("link.png"), "outside_root", "a symlink is judged by where it leads");
             std::fs::hard_link(outside.join("key"), root.join("hard.png")).unwrap();
             assert_eq!(code("hard.png"), "hard_linked");
         }
@@ -3095,13 +2091,7 @@ mod tests {
 
     fn serve(input: &[u8]) -> (std::io::Result<()>, String) {
         let env = |_: &str| String::new();
-        let server = Server {
-            client: Client::new("http://127.0.0.1:9", ""),
-            env: &env,
-            version: "t".into(),
-            root: String::new(),
-            workspace_err: None,
-        };
+        let server = Server { client: Client::new("http://127.0.0.1:9", ""), env: &env, version: "t".into(), root: String::new(), workspace_err: None };
         let mut out = Vec::new();
         let res = server.serve(input, &mut out);
         (res, String::from_utf8(out).unwrap())
@@ -3112,11 +2102,7 @@ mod tests {
     /// structured fields, and one file only, refused before an upload.
     #[test]
     fn rv04_gruntas_push_revises_carries_the_revision_and_a_conflicts_head() {
-        let registry = gruntas_devregistry::start(
-            std::net::TcpListener::bind("127.0.0.1:0").unwrap(),
-            gruntas_devregistry::Config::default(),
-        )
-        .unwrap();
+        let registry = gruntas_devregistry::start(std::net::TcpListener::bind("127.0.0.1:0").unwrap(), gruntas_devregistry::Config::default()).unwrap();
         let root = std::env::temp_dir().join(format!("gruntas-rv04-mcp-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
@@ -3126,24 +2112,14 @@ mod tests {
         }
         let env = |_: &str| String::new();
         let client = Client::new(&format!("{}/v1", registry.url()), "krowk_sk_test");
-        let server = Server {
-            client,
-            env: &env,
-            version: "t".into(),
-            root: root.display().to_string(),
-            workspace_err: None,
-        };
+        let server = Server { client, env: &env, version: "t".into(), root: root.display().to_string(), workspace_err: None };
         let push = |args: Value| server.push_from(&root, &args);
 
         let (_, v1) = push(json!({ "files": ["a.txt"] })).unwrap();
-        assert!(
-            v1.get("revision").is_none(),
-            "a plain push is not a revision"
-        );
+        assert!(v1.get("revision").is_none(), "a plain push is not a revision");
         let v1 = v1["artifacts"][0]["slug"].as_str().unwrap().to_string();
 
-        let (text, v2) =
-            push(json!({ "files": ["b.txt"], "revises": v1, "note": "Fix the legend" })).unwrap();
+        let (text, v2) = push(json!({ "files": ["b.txt"], "revises": v1, "note": "Fix the legend" })).unwrap();
         let rev = &v2["revision"];
         let v2_slug = v2["artifacts"][0]["slug"].as_str().unwrap().to_string();
         assert_eq!((rev["n"].as_i64(), rev["of"].as_i64()), (Some(2), Some(2)));
@@ -3156,36 +2132,15 @@ mod tests {
         assert_eq!(e.code(), "revision_conflict");
         assert_eq!(e.body["head"], json!({ "slug": v2_slug, "n": 2 }));
         assert_eq!(e.body["chain"], rev["chain"]);
-        assert!(
-            e.fix().contains(&format!("push with --revises {v2_slug}")),
-            "{}",
-            e.fix()
-        );
-        assert!(
-            !e.fix().contains("still open"),
-            "the refused push's run is closed: {}",
-            e.fix()
-        );
+        assert!(e.fix().contains(&format!("push with --revises {v2_slug}")), "{}", e.fix());
+        assert!(!e.fix().contains("still open"), "the refused push's run is closed: {}", e.fix());
 
-        let before = Client::new(&format!("{}/v1", registry.url()), "krowk_sk_test")
-            .list_artifacts("", 0)
-            .unwrap()
-            .artifacts
-            .len();
+        let before = Client::new(&format!("{}/v1", registry.url()), "krowk_sk_test").list_artifacts("", 0).unwrap().artifacts.len();
         let e = push(json!({ "files": ["a.txt", "b.txt"], "revises": v2_slug })).unwrap_err();
         assert_eq!(e.code(), "revise_one_file");
-        let after = Client::new(&format!("{}/v1", registry.url()), "krowk_sk_test")
-            .list_artifacts("", 0)
-            .unwrap()
-            .artifacts
-            .len();
+        let after = Client::new(&format!("{}/v1", registry.url()), "krowk_sk_test").list_artifacts("", 0).unwrap().artifacts.len();
         assert_eq!(before, after, "nothing was uploaded");
-        assert_eq!(
-            push(json!({ "files": ["a.txt"], "note": "x" }))
-                .unwrap_err()
-                .code(),
-            "note_needs_revises"
-        );
+        assert_eq!(push(json!({ "files": ["a.txt"], "note": "x" })).unwrap_err().code(), "note_needs_revises");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -3201,16 +2156,8 @@ mod tests {
             .cloned()
             .unwrap();
         let d = push["description"].as_str().unwrap();
-        assert!(
-            d.contains("Always write `note`")
-                && d.contains("`revises` must be the chain's current head")
-                && d.contains("gruntas_history"),
-            "{d}"
-        );
-        assert!(
-            push["inputSchema"]["properties"]["revises"].is_object()
-                && push["inputSchema"]["properties"]["note"].is_object()
-        );
+        assert!(d.contains("Always write `note`") && d.contains("`revises` must be the chain's current head") && d.contains("gruntas_history"), "{d}");
+        assert!(push["inputSchema"]["properties"]["revises"].is_object() && push["inputSchema"]["properties"]["note"].is_object());
     }
 
     #[test]
@@ -3219,16 +2166,9 @@ mod tests {
         assert!(res.is_err());
         let (res, out) = serve(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":5}}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}");
         assert!(res.is_ok());
-        let lines: Vec<Value> = out
-            .lines()
-            .map(|l| serde_json::from_str(l).unwrap())
-            .collect();
+        let lines: Vec<Value> = out.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
         assert_eq!(lines[0]["error"]["code"], -32602);
-        assert_eq!(
-            lines[1]["result"],
-            json!({}),
-            "a last line without its newline is still answered"
-        );
+        assert_eq!(lines[1]["result"], json!({}), "a last line without its newline is still answered");
     }
 
     /// KT04 (R-KIT-2, D2): the lean toolkit, exactly; no mcp_search or
@@ -3238,50 +2178,9 @@ mod tests {
     fn kt04_the_server_lists_exactly_d2s_tools() {
         let (_, out) = serve(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}\n");
         let listed: Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
-        let mut names: Vec<&str> = listed["result"]["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|t| t["name"].as_str().unwrap())
-            .collect();
+        let mut names: Vec<&str> = listed["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
         names.sort_unstable();
-        let mut want = [
-            "gruntas_push",
-            "gruntas_list_artifacts",
-            "gruntas_get_artifact",
-            "gruntas_history",
-            "gruntas_claim_artifact",
-            "gruntas_get_run",
-            "gruntas_verify_key",
-            "gruntas_session_info",
-            "gruntas_report",
-            "gruntas_delegate",
-            "gruntas_run",
-            "gruntas_collect",
-            "gruntas_backlog",
-            "gruntas_machines",
-            "gruntas_clusters",
-            "gruntas_invite",
-            "gruntas_status",
-            "gruntas_changes",
-            "gruntas_read",
-            "gruntas_ping",
-            "gruntas_message",
-            "gruntas_interrupt",
-            "gruntas_list",
-            "gruntas_list_task",
-            "gruntas_lists",
-            "gruntas_ask",
-            "gruntas_decisions",
-            "gruntas_decide",
-            "gruntas_resolve",
-            "gruntas_projects",
-            "gruntas_start",
-            "gruntas_rename",
-            "gruntas_alias",
-            "gruntas_wake",
-            "gruntas_doctor",
-        ];
+        let mut want = ["gruntas_push", "gruntas_list_artifacts", "gruntas_get_artifact", "gruntas_history", "gruntas_claim_artifact", "gruntas_get_run", "gruntas_verify_key", "gruntas_session_info", "gruntas_report", "gruntas_delegate", "gruntas_run", "gruntas_collect", "gruntas_backlog", "gruntas_machines", "gruntas_clusters", "gruntas_invite", "gruntas_status", "gruntas_changes", "gruntas_read", "gruntas_ping", "gruntas_message", "gruntas_interrupt", "gruntas_list", "gruntas_list_task", "gruntas_lists", "gruntas_ask", "gruntas_decisions", "gruntas_decide", "gruntas_resolve", "gruntas_projects", "gruntas_start", "gruntas_rename", "gruntas_alias", "gruntas_wake", "gruntas_doctor"];
         want.sort_unstable();
         assert_eq!(names, want);
     }
@@ -3293,31 +2192,11 @@ mod tests {
     fn r_onb2_6_gruntas_doctor_takes_only_fix() {
         let (_, out) = serve(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}\n");
         let listed: Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
-        let doctor = listed["result"]["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|t| t["name"] == "gruntas_doctor")
-            .expect("gruntas_doctor is offered")
-            .clone();
-        let props: Vec<&String> = doctor["inputSchema"]["properties"]
-            .as_object()
-            .unwrap()
-            .keys()
-            .collect();
+        let doctor = listed["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "gruntas_doctor").expect("gruntas_doctor is offered").clone();
+        let props: Vec<&String> = doctor["inputSchema"]["properties"].as_object().unwrap().keys().collect();
         assert_eq!(props, ["fix"]);
-        assert_eq!(
-            (
-                doctor["inputSchema"]["properties"]["fix"]["type"].as_str(),
-                doctor["inputSchema"]["properties"]["fix"]["default"].as_bool()
-            ),
-            (Some("boolean"), Some(false))
-        );
-        assert!(
-            doctor["inputSchema"]
-                .get("required")
-                .is_none_or(|r| r == &json!([]))
-        );
+        assert_eq!((doctor["inputSchema"]["properties"]["fix"]["type"].as_str(), doctor["inputSchema"]["properties"]["fix"]["default"].as_bool()), (Some("boolean"), Some(false)));
+        assert!(doctor["inputSchema"].get("required").is_none_or(|r| r == &json!([])));
         assert_eq!(doctor["inputSchema"]["additionalProperties"], false);
     }
 
@@ -3327,20 +2206,8 @@ mod tests {
     #[cfg(all(feature = "harness", unix))]
     fn r_onb2_6_doctor_fix_calls_no_join_approve_sign_or_rename() {
         let src = include_str!("cli/doctor.rs");
-        let repairs = src
-            .split("fn fix(")
-            .nth(1)
-            .expect("doctor.rs holds the repairs as `fn fix(`");
-        for call in [
-            "join",
-            "approve",
-            "pairing::",
-            "rename::",
-            "people::",
-            ".sign(",
-            "sign_on",
-            "enrol",
-        ] {
+        let repairs = src.split("fn fix(").nth(1).expect("doctor.rs holds the repairs as `fn fix(`");
+        for call in ["join", "approve", "pairing::", "rename::", "people::", ".sign(", "sign_on", "enrol"] {
             assert!(!repairs.contains(call), "the repairs call {call}");
         }
     }
@@ -3360,10 +2227,7 @@ mod tests {
         let relative = format!("{up}{}", dir.strip_prefix("/").unwrap().display());
         assert!(Path::new(&relative).join("gruntas").is_file(), "{relative}");
         assert_eq!(on_path(&format!("{relative}:.:bin")), None);
-        assert_eq!(
-            on_path(&format!("{relative}:{}", dir.display())),
-            Some(dir.join("gruntas"))
-        );
+        assert_eq!(on_path(&format!("{relative}:{}", dir.display())), Some(dir.join("gruntas")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3379,22 +2243,12 @@ mod tests {
             "GRUNTAS_SESSION" => "s-doctor".into(),
             _ => String::new(),
         };
-        let server = Server {
-            client: Client::new("http://127.0.0.1:9", ""),
-            env: &env,
-            version: "t".into(),
-            root: String::new(),
-            workspace_err: None,
-        };
+        let server = Server { client: Client::new("http://127.0.0.1:9", ""), env: &env, version: "t".into(), root: String::new(), workspace_err: None };
         let mut out = Vec::new();
         server.serve(&b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"gruntas_doctor\",\"arguments\":{}}}\n"[..], &mut out).unwrap();
         // The server's log, beside the daemon's lines.
         let log = std::fs::read_to_string(home.join("host.log")).unwrap_or_default();
-        assert!(
-            log.lines()
-                .any(|l| l.contains("gruntas_doctor") && l.contains("s-doctor")),
-            "{log}"
-        );
+        assert!(log.lines().any(|l| l.contains("gruntas_doctor") && l.contains("s-doctor")), "{log}");
     }
 
     /// CL02 (R-CLU-21): gruntas_invite draws no code outside a session a
@@ -3403,13 +2257,7 @@ mod tests {
     #[cfg(all(feature = "harness", unix))]
     fn cl02_gruntas_invite_is_refused_with_no_attended_session() {
         let home = std::env::temp_dir().join(format!("gruntas-cl02-mcp-{}", std::process::id()));
-        let env = |k: &str| {
-            if k == "GRUNTAS_HOME" {
-                home.to_string_lossy().into_owned()
-            } else {
-                String::new()
-            }
-        };
+        let env = |k: &str| if k == "GRUNTAS_HOME" { home.to_string_lossy().into_owned() } else { String::new() };
         let refused = invite(&env, &json!({ "email": "dana@acme.test" })).unwrap_err();
         assert_eq!(refused.code(), "unattended");
         assert_eq!(invite(&env, &json!({})).unwrap_err().code(), "bad_argument");
@@ -3427,26 +2275,14 @@ mod tests {
     fn ob13_no_route_to_machines_add_from_mcp_daemon_or_host_commands() {
         let (_, out) = serve(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}\n");
         let listed: Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
-        let tools: Vec<String> = listed["result"]["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|t| t["name"].as_str().unwrap().to_string())
-            .collect();
+        let tools: Vec<String> = listed["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
         // The `type` tags of a schema's variants.
         fn tags(v: &Value, into: &mut Vec<String>) {
             match v {
                 Value::Object(o) => {
                     if let Some(t) = o.get("properties").and_then(|p| p.get("type")) {
                         into.extend(t.get("const").and_then(Value::as_str).map(String::from));
-                        into.extend(
-                            t.get("enum")
-                                .and_then(Value::as_array)
-                                .into_iter()
-                                .flatten()
-                                .filter_map(Value::as_str)
-                                .map(String::from),
-                        );
+                        into.extend(t.get("enum").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(String::from));
                     }
                     o.values().for_each(|v| tags(v, into));
                 }
@@ -3456,27 +2292,16 @@ mod tests {
         }
         let schemas = gruntas_harness::schema::files();
         let schema = |file: &str| {
-            let text = &schemas
-                .iter()
-                .find(|(f, _)| *f == file)
-                .unwrap_or_else(|| panic!("{file}"))
-                .1;
+            let text = &schemas.iter().find(|(f, _)| *f == file).unwrap_or_else(|| panic!("{file}")).1;
             let mut found = Vec::new();
             tags(&serde_json::from_str(text).unwrap(), &mut found);
             found
         };
-        for (what, names) in [
-            ("MCP tool", tools),
-            ("daemon frame", schema("client-frame.schema.json")),
-            ("host command", schema("host-command.schema.json")),
-        ] {
+        for (what, names) in [("MCP tool", tools), ("daemon frame", schema("client-frame.schema.json")), ("host command", schema("host-command.schema.json"))] {
             assert!(names.len() > 5, "{what}s were not all found: {names:?}");
             for name in &names {
                 let n = name.to_ascii_lowercase();
-                assert!(
-                    !["add", "enrol", "ssh"].iter().any(|w| n.contains(w)),
-                    "the {what} {name} looks like a route to `machines add <host>`"
-                );
+                assert!(!["add", "enrol", "ssh"].iter().any(|w| n.contains(w)), "the {what} {name} looks like a route to `machines add <host>`");
             }
         }
 
@@ -3493,39 +2318,22 @@ mod tests {
                 }
             }
         }
-        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap();
+        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let mut files = Vec::new();
         sources(crates, &mut files);
-        assert!(
-            files
-                .iter()
-                .any(|f| f.ends_with("gruntas-harness/src/daemon/server.rs")),
-            "the daemon's sources were not found"
-        );
+        assert!(files.iter().any(|f| f.ends_with("gruntas-harness/src/daemon/server.rs")), "the daemon's sources were not found");
         // Built here so this test's own text matches none of them.
         let routes = [
             (format!("{}::add(", "way_a"), "gruntas/src/cli/pairing.rs"),
             (format!("{}::add(", "pairing"), "gruntas/src/cli/mod.rs"),
-            (
-                format!("\"{}s\", \"add\"", "machine"),
-                "gruntas/src/cli/mod.rs",
-            ),
-            (
-                format!("\"{}s\", \"add\"", "device"),
-                "gruntas/src/cli/mod.rs",
-            ),
+            (format!("\"{}s\", \"add\"", "machine"), "gruntas/src/cli/mod.rs"),
+            (format!("\"{}s\", \"add\"", "device"), "gruntas/src/cli/mod.rs"),
         ];
         for f in &files {
             let text = std::fs::read_to_string(f).unwrap();
             for (needle, only) in &routes {
                 if text.contains(needle.as_str()) {
-                    assert!(
-                        f.ends_with(only),
-                        "{} reaches `machines add` ({needle}); only {only} may",
-                        f.display()
-                    );
+                    assert!(f.ends_with(only), "{} reaches `machines add` ({needle}); only {only} may", f.display());
                 }
             }
         }
@@ -3541,60 +2349,23 @@ mod tests {
         let (_, out) = serve(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}\n");
         let listed: Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
         let tools = listed["result"]["tools"].as_array().unwrap();
-        let tool = |name: &str| {
-            tools
-                .iter()
-                .find(|t| t["name"] == name)
-                .unwrap_or_else(|| panic!("{name} is not offered"))
-                .clone()
-        };
+        let tool = |name: &str| tools.iter().find(|t| t["name"] == name).unwrap_or_else(|| panic!("{name} is not offered")).clone();
         let delegate = tool("gruntas_delegate");
-        assert!(
-            delegate["description"]
-                .as_str()
-                .unwrap()
-                .contains("whichever of your machines has room"),
-            "{}",
-            delegate["description"]
-        );
+        assert!(delegate["description"].as_str().unwrap().contains("whichever of your machines has room"), "{}", delegate["description"]);
         assert_eq!(delegate["inputSchema"]["required"], json!(["task"]));
         for optional in ["host", "model"] {
-            assert!(
-                delegate["inputSchema"]["properties"]
-                    .get(optional)
-                    .is_some(),
-                "{optional}"
-            );
+            assert!(delegate["inputSchema"]["properties"].get(optional).is_some(), "{optional}");
         }
         let collect = tool("gruntas_collect");
-        assert!(
-            collect["inputSchema"].get("required").is_none(),
-            "task_id is optional (FL04)"
-        );
-        assert_eq!(
-            collect["inputSchema"]["properties"]["wait_seconds"]["maximum"], 1500,
-            "how long to wait, bounded; 0 asks where it is"
-        );
+        assert!(collect["inputSchema"].get("required").is_none(), "task_id is optional (FL04)");
+        assert_eq!(collect["inputSchema"]["properties"]["wait_seconds"]["maximum"], 1500, "how long to wait, bounded; 0 asks where it is");
         let said = collect["description"].as_str().unwrap();
-        assert!(
-            said.contains("540") && said.contains("1800") && said.contains("progressToken"),
-            "{said}"
-        );
+        assert!(said.contains("540") && said.contains("1800") && said.contains("progressToken"), "{said}");
         // R-NAME-13: a machine is named by its handle, an alias or its
         // chain name.
         let naming = "by its handle, an alias or the name it joined with";
-        assert!(
-            delegate["inputSchema"]["properties"]["host"]["description"]
-                .as_str()
-                .unwrap()
-                .contains(naming)
-        );
-        assert!(
-            tool("gruntas_machines")["description"]
-                .as_str()
-                .unwrap()
-                .contains(naming)
-        );
+        assert!(delegate["inputSchema"]["properties"]["host"]["description"].as_str().unwrap().contains(naming));
+        assert!(tool("gruntas_machines")["description"].as_str().unwrap().contains(naming));
         let (_, out) = serve(b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"gruntas_collect\",\"arguments\":{\"task_id\":\"0190f3c2-0000-7000-8000-000000000009\"}}}\n");
         let called: Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
         assert_eq!(called["result"]["isError"], true, "{called}");
@@ -3602,13 +2373,7 @@ mod tests {
         let (_, out) = serve(b"{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"gruntas_collect\",\"arguments\":{}}}\n");
         let called: Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
         assert_eq!(called["result"]["isError"], true, "{called}");
-        assert!(
-            called["result"]["content"][0]["text"]
-                .as_str()
-                .unwrap()
-                .contains("needs a task_id"),
-            "{called}"
-        );
+        assert!(called["result"]["content"][0]["text"].as_str().unwrap().contains("needs a task_id"), "{called}");
     }
 
     /// FL04: a request with a progressToken gets `notifications/progress`
@@ -3621,33 +2386,17 @@ mod tests {
         let mut sink = progress_sink(Some(&params), &mut notify).expect("asked");
         sink(30.25, 540, "running on mac-mini, 4m12s".into());
         drop(sink);
-        assert_eq!(
-            sent,
-            [
-                json!({ "jsonrpc": "2.0", "method": "notifications/progress", "params": { "progressToken": 7, "progress": 30.25, "total": 540, "message": "running on mac-mini, 4m12s" } })
-            ]
-        );
+        assert_eq!(sent, [json!({ "jsonrpc": "2.0", "method": "notifications/progress", "params": { "progressToken": 7, "progress": 30.25, "total": 540, "message": "running on mac-mini, 4m12s" } })]);
         let mut notify = |_: Value| panic!("not asked");
         assert!(progress_sink(Some(&json!({ "name": "gruntas_collect" })), &mut notify).is_none());
-        assert!(
-            progress_sink(
-                Some(&json!({ "_meta": { "progressToken": null } })),
-                &mut notify
-            )
-            .is_none()
-        );
+        assert!(progress_sink(Some(&json!({ "_meta": { "progressToken": null } })), &mut notify).is_none());
         assert!(progress_sink(None, &mut notify).is_none());
     }
 
     #[test]
     fn push_ignores_extra_arguments_but_refuses_extra_link_fields() {
         assert!(arguments::<PushArgs>(&json!({"files": ["a.txt"], "bogus": 1}), "").is_ok());
-        let err = arguments::<PushArgs>(
-            &json!({"files": ["a.txt"], "links": [{"url": "https://x.example", "label": "Issue"}]}),
-            "",
-        )
-        .err()
-        .unwrap();
+        let err = arguments::<PushArgs>(&json!({"files": ["a.txt"], "links": [{"url": "https://x.example", "label": "Issue"}]}), "").err().unwrap();
         assert_eq!(err.code(), "bad_arguments");
         assert!(err.fix().contains("unknown field `label`"), "{}", err.fix());
     }

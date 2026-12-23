@@ -46,41 +46,15 @@ pub const LOCK: &str = "lists.lock";
 /// held questions (the Direction spec, D14), kept outside any project
 /// (machine names D10).
 fn uncapped(project: &str, key: &str) -> bool {
-    key.starts_with(permission::LIST_PREFIX)
-        || (project == gruntas_client::project::NOT_A_REPO
-            && (key.starts_with(crate::sync::renames::LIST_PREFIX)
-                || key.starts_with(crate::sync::questions::LIST_PREFIX)
-                || key == crate::sync::task_trust::LIST))
+    key.starts_with(permission::LIST_PREFIX) || (project == gruntas_client::project::NOT_A_REPO && (key.starts_with(crate::sync::renames::LIST_PREFIX) || key.starts_with(crate::sync::questions::LIST_PREFIX) || key == crate::sync::task_trust::LIST))
 }
 
 /// Why an agent may not name a list `key`: its prefix is gruntas's own,
 /// for the permission prompts and questions it holds, or the rename
 /// decisions it asks.
 fn reserved(key: &str) -> Option<String> {
-    let own = |prefix: &str, what: &str| {
-        key.starts_with(prefix).then(|| {
-            format!("list keys starting {prefix:?} are gruntas's own, for {what}: name another")
-        })
-    };
-    own(permission::LIST_PREFIX, "the permission prompts it holds")
-        .or_else(|| {
-            own(
-                crate::sync::renames::LIST_PREFIX,
-                "the changes to machine names it asks the person about",
-            )
-        })
-        .or_else(|| {
-            own(
-                crate::sync::task_trust::LIST,
-                "the trust it asks the person for, for delegated tasks",
-            )
-        })
-        .or_else(|| {
-            own(
-                crate::sync::questions::LIST_PREFIX,
-                "the questions its started sessions ask",
-            )
-        })
+    let own = |prefix: &str, what: &str| key.starts_with(prefix).then(|| format!("list keys starting {prefix:?} are gruntas's own, for {what}: name another"));
+    own(permission::LIST_PREFIX, "the permission prompts it holds").or_else(|| own(crate::sync::renames::LIST_PREFIX, "the changes to machine names it asks the person about")).or_else(|| own(crate::sync::task_trust::LIST, "the trust it asks the person for, for delegated tasks")).or_else(|| own(crate::sync::questions::LIST_PREFIX, "the questions its started sessions ask"))
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
@@ -243,23 +217,17 @@ impl Store {
         // A grouping proposal (projects D17): a person's alone, never a
         // rule's or an agent's, since a yes changes a project.
         if d.group.is_some() && !person {
-            return Err(Refusal::NotPermitted {
-                why: "only a person answers a proposal to group repos into one project".into(),
-            });
+            return Err(Refusal::NotPermitted { why: "only a person answers a proposal to group repos into one project".into() });
         }
         // A change to the machine names an agent asked for (the machine
         // names spec, D10): a person's alone, since a yes renames a machine.
         if d.kind.as_deref() == Some(crate::sync::renames::KIND) && !person {
-            return Err(Refusal::NotPermitted {
-                why: "only a person allows an agent's change to your machines' names".into(),
-            });
+            return Err(Refusal::NotPermitted { why: "only a person allows an agent's change to your machines' names".into() });
         }
         // Trust for delegated tasks (FL21): a person's alone, since a yes
         // runs what a repository configures.
         if d.kind.as_deref() == Some(crate::sync::task_trust::KIND) && !person {
-            return Err(Refusal::NotPermitted {
-                why: "only a person trusts a repository's files for delegated tasks".into(),
-            });
+            return Err(Refusal::NotPermitted { why: "only a person trusts a repository's files for delegated tasks".into() });
         }
         // A permission prompt (the Telegram spec, D12): a person's, and one
         // of its two options.
@@ -319,26 +287,13 @@ impl Store {
     /// `to`, with their decisions, as the repository gained an origin
     /// (projects D6); one whose key `to` already has stays. How many moved.
     pub fn adopt_local(&mut self, from: &str, to: &str) -> usize {
-        let taken: std::collections::HashSet<String> = self
-            .lists
-            .iter()
-            .filter(|l| l.project == to)
-            .map(|l| l.key.clone())
-            .collect();
+        let taken: std::collections::HashSet<String> = self.lists.iter().filter(|l| l.project == to).map(|l| l.key.clone()).collect();
         let mut moved = std::collections::HashSet::new();
-        for l in self
-            .lists
-            .iter_mut()
-            .filter(|l| l.project == from && !l.state.is_finished() && !taken.contains(&l.key))
-        {
+        for l in self.lists.iter_mut().filter(|l| l.project == from && !l.state.is_finished() && !taken.contains(&l.key)) {
             l.project = to.to_string();
             moved.insert(l.key.clone());
         }
-        for d in self
-            .decisions
-            .iter_mut()
-            .filter(|d| d.project == from && moved.contains(&d.list))
-        {
+        for d in self.decisions.iter_mut().filter(|d| d.project == from && moved.contains(&d.list)) {
             d.project = to.to_string();
         }
         moved.len()
@@ -383,9 +338,7 @@ impl Store {
     fn unfinished(&self, project: &str) -> usize {
         self.lists
             .iter()
-            .filter(|l| {
-                l.project == project && !l.state.is_finished() && !uncapped(&l.project, &l.key)
-            })
+            .filter(|l| l.project == project && !l.state.is_finished() && !uncapped(&l.project, &l.key))
             .count()
     }
 
@@ -1022,12 +975,8 @@ impl Store {
 /// are its admins' to change. Called before the store is locked, since
 /// telling may open the workspace, whose reading takes that lock too.
 pub fn refuse_shared(call: &lists::LocalCall, project: Option<&str>) -> Result<(), Refusal> {
-    let lists::LocalCall::Ask { decision, .. } = call else {
-        return Ok(());
-    };
-    let (Some(g), Some(project)) = (&decision.group, project) else {
-        return Ok(());
-    };
+    let lists::LocalCall::Ask { decision, .. } = call else { return Ok(()) };
+    let (Some(g), Some(project)) = (&decision.group, project) else { return Ok(()) };
     let origin = gruntas_client::project::canonicalise_typed(g).unwrap_or_else(|| g.clone());
     if crate::sync::projects::shared_either(project, &origin) {
         return Err(Refusal::NotPermitted { why: "a shared project's repos are its admins' to change, never an agent's proposal, or this machine can't tell yet whether it is shared".into() });
@@ -1067,15 +1016,9 @@ pub fn local(
             if let Some(g) = &decision.group {
                 let origin = gruntas_client::project::canonicalise_typed(g)
                     .filter(|o| gruntas_client::project::syncs(o) && o.contains('/'))
-                    .ok_or_else(|| {
-                        Refusal::Invalid(
-                            "group names a repo by its origin, like github.com/acme/api".into(),
-                        )
-                    })?;
+                    .ok_or_else(|| Refusal::Invalid("group names a repo by its origin, like github.com/acme/api".into()))?;
                 if !gruntas_client::project::syncs(&project) {
-                    return Err(Refusal::Invalid(
-                        "this list's repo has no remote, so no other repo joins its project".into(),
-                    ));
+                    return Err(Refusal::Invalid("this list's repo has no remote, so no other repo joins its project".into()));
                 }
                 // A shared project's (D17) is refused before the store is
                 // locked: telling one may open the workspace (`refuse_shared`).
@@ -1288,9 +1231,7 @@ pub fn take(
     // A list filed under another origin of the project (a former one, an
     // old spelling) is written where it is, keeping its id (projects D7).
     let filed = match a {
-        Activity::List { key, .. } | Activity::ListTask { key, .. } => {
-            crate::sync::projects::filing(dir, shared, &who.project, key)
-        }
+        Activity::List { key, .. } | Activity::ListTask { key, .. } => crate::sync::projects::filing(dir, shared, &who.project, key),
         _ => who.project.clone(),
     };
     let project = &filed;
@@ -1306,113 +1247,108 @@ pub fn take(
                 store.adopt_local(from, project);
             }
             match a {
-                Activity::List { key, .. } if reserved(key).is_some() => {
-                    Err(Refusal::Invalid(reserved(key).unwrap_or_default()))
-                }
-                Activity::List {
-                    key,
-                    title,
-                    reference,
-                    tasks: given,
-                    state,
-                    pr,
-                    ..
-                } => {
-                    let mut holder = (caller.session.clone(), caller.started_by.clone());
-                    let (mut reopens, mut joined, mut title) = (true, false, title.clone());
-                    if let Some(l) = store.list(project, key) {
-                        let live = who.here.contains(&l.holder.session)
-                            || round
-                                .holds(&l.holder.session, who.hosted.contains(&l.holder.session));
-                        match caller.may_claim(&l.holder, live) {
-                            Ok(()) => {}
-                            // Two creates of the key raced and this one lost: it
-                            // joins the winner's list, the holder and its title
-                            // staying (central state D4).
-                            Err(Refusal::LiveHolder { .. }) if round.raced(key) => {
-                                (holder, title, joined) = (
-                                    (l.holder.session.clone(), l.holder.started_by.clone()),
-                                    l.title.clone(),
-                                    true,
-                                );
-                            }
-                            Err(r) => return Err(r),
+            Activity::List { key, .. } if reserved(key).is_some() => Err(Refusal::Invalid(reserved(key).unwrap_or_default())),
+            Activity::List {
+                key,
+                title,
+                reference,
+                tasks: given,
+                state,
+                pr,
+                ..
+            } => {
+                let mut holder = (caller.session.clone(), caller.started_by.clone());
+                let (mut reopens, mut joined, mut title) = (true, false, title.clone());
+                if let Some(l) = store.list(project, key) {
+                    let live = who.here.contains(&l.holder.session)
+                        || round.holds(&l.holder.session, who.hosted.contains(&l.holder.session));
+                    match caller.may_claim(&l.holder, live) {
+                        Ok(()) => {}
+                        // Two creates of the key raced and this one lost: it
+                        // joins the winner's list, the holder and its title
+                        // staying (central state D4).
+                        Err(Refusal::LiveHolder { .. }) if round.raced(key) => {
+                            (holder, title, joined) = (
+                                (l.holder.session.clone(), l.holder.started_by.clone()),
+                                l.title.clone(),
+                                true,
+                            );
                         }
-                        // One the live holder started writes as the holder's own:
-                        // it joins the list, the holder stays (D3).
-                        if live
-                            && caller.session != l.holder.session
-                            && caller.may_write(&l.holder).is_ok()
-                        {
-                            holder = (l.holder.session.clone(), l.holder.started_by.clone());
-                        }
-                        // Finishing it again keeps it finished, and its days.
-                        reopens =
-                            !(l.state.is_finished() && state.is_some_and(ListState::is_finished));
+                        Err(r) => return Err(r),
                     }
-                    if reopens {
-                        let claim = Claim {
-                            title,
-                            reference: reference.clone(),
-                            tasks: given.clone(),
-                            holder: holder.0,
-                            started_by: holder.1,
-                        };
-                        store.put(project, key, claim, now)?;
+                    // One the live holder started writes as the holder's own:
+                    // it joins the list, the holder stays (D3).
+                    if live
+                        && caller.session != l.holder.session
+                        && caller.may_write(&l.holder).is_ok()
+                    {
+                        holder = (l.holder.session.clone(), l.holder.started_by.clone());
                     }
-                    if let Some(pr) = pr.as_ref().filter(|_| !joined) {
-                        store.set_pr(project, key, pr, now)?;
-                    }
-                    if let Some(state) = state.filter(|_| !joined) {
-                        store.set_state(project, key, state, now)?;
-                    }
-                    let l = store
-                        .list(project, key)
-                        .cloned()
-                        .ok_or_else(|| Refusal::UnknownList(key.clone()))?;
-                    // Answers are the holder's to apply, never a joining session's.
-                    let mine = l.holder.session == caller.session;
-                    let answered = store
-                        .decisions
-                        .iter()
-                        .filter(|d| {
-                            mine && d.project == *project
-                                && d.list == *key
-                                && d.state == DecisionState::Answered
-                        })
-                        .cloned()
-                        .collect();
-                    Ok((l, answered))
+                    // Finishing it again keeps it finished, and its days.
+                    reopens = !(l.state.is_finished() && state.is_some_and(ListState::is_finished));
                 }
-                Activity::ListTask {
-                    key,
-                    task,
-                    state,
-                    pr,
-                    note,
-                    evidence,
-                    ..
-                } => {
-                    caller.may_write(
-                        &store
-                            .list(project, key)
-                            .ok_or_else(|| Refusal::UnknownList(key.clone()))?
-                            .holder,
-                    )?;
-                    let u = TaskUpdate {
-                        state: *state,
-                        pr: pr.clone(),
-                        note: note.clone(),
-                        evidence: evidence.clone(),
+                if reopens {
+                    let claim = Claim {
+                        title,
+                        reference: reference.clone(),
+                        tasks: given.clone(),
+                        holder: holder.0,
+                        started_by: holder.1,
                     };
-                    Ok((
-                        store.set_task(project, key, task, u, now)?.clone(),
-                        Vec::new(),
-                    ))
+                    store.put(project, key, claim, now)?;
                 }
-                _ => Err(Refusal::Invalid("not a list's change".into())),
+                if let Some(pr) = pr.as_ref().filter(|_| !joined) {
+                    store.set_pr(project, key, pr, now)?;
+                }
+                if let Some(state) = state.filter(|_| !joined) {
+                    store.set_state(project, key, state, now)?;
+                }
+                let l = store
+                    .list(project, key)
+                    .cloned()
+                    .ok_or_else(|| Refusal::UnknownList(key.clone()))?;
+                // Answers are the holder's to apply, never a joining session's.
+                let mine = l.holder.session == caller.session;
+                let answered = store
+                    .decisions
+                    .iter()
+                    .filter(|d| {
+                        mine && d.project == *project
+                            && d.list == *key
+                            && d.state == DecisionState::Answered
+                    })
+                    .cloned()
+                    .collect();
+                Ok((l, answered))
             }
-        },
+            Activity::ListTask {
+                key,
+                task,
+                state,
+                pr,
+                note,
+                evidence,
+                ..
+            } => {
+                caller.may_write(
+                    &store
+                        .list(project, key)
+                        .ok_or_else(|| Refusal::UnknownList(key.clone()))?
+                        .holder,
+                )?;
+                let u = TaskUpdate {
+                    state: *state,
+                    pr: pr.clone(),
+                    note: note.clone(),
+                    evidence: evidence.clone(),
+                };
+                Ok((
+                    store.set_task(project, key, task, u, now)?.clone(),
+                    Vec::new(),
+                ))
+            }
+            _ => Err(Refusal::Invalid("not a list's change".into())),
+        }},
     );
     changed.map_err(|e| {
         Refusal::Invalid(format!(
@@ -1445,9 +1381,7 @@ pub fn page(
     health: Observe,
 ) -> Result<ListsPage, Refusal> {
     let named = |l: &List| {
-        q.project
-            .as_deref()
-            .is_none_or(|p| l.project == p || q.also.contains(&l.project))
+        q.project.as_deref().is_none_or(|p| l.project == p || q.also.contains(&l.project))
             && q.key.as_deref().is_none_or(|k| l.key == k)
     };
     let lists: Vec<ListSummary> = store
@@ -1618,11 +1552,7 @@ mod tests {
         assert!(reserved(&key).is_some_and(|why| why.contains("machine names")));
         assert!(reserved("permissions/x").is_some() && reserved("build").is_none());
         assert!(uncapped(gruntas_client::project::NOT_A_REPO, &key));
-        assert!(
-            !uncapped(PROJECT, &key)
-                && uncapped(PROJECT, "permissions/x")
-                && !uncapped(PROJECT, "build")
-        );
+        assert!(!uncapped(PROJECT, &key) && uncapped(PROJECT, "permissions/x") && !uncapped(PROJECT, "build"));
     }
 
     fn claim(tasks: Vec<NewTask>) -> Claim {

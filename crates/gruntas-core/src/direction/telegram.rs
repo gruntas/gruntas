@@ -27,7 +27,7 @@
 
 use super::failure::Refusal;
 use super::hooks::{End, HeldSession, Outcome, Pr};
-use super::{Act, Answer, AskKind, Asked, Decision, SessionRef, SessionState, choice};
+use super::{choice, Act, Answer, AskKind, Asked, Decision, SessionRef, SessionState};
 use crate::chat::{MAX_BUTTONS, MAX_REFERENCE, MAX_SHORT};
 
 /// The prefix of every reference a route line's button carries: the chat's
@@ -88,13 +88,7 @@ impl Tap {
             "again" => Tap::TryAgain,
             "pr" => Tap::OpenPr,
             "follow" => Tap::FollowUp,
-            other => Tap::Pick(
-                other
-                    .strip_prefix("pick:")?
-                    .parse()
-                    .ok()
-                    .filter(|i| usize::from(*i) < MAX_BUTTONS)?,
-            ),
+            other => Tap::Pick(other.strip_prefix("pick:")?.parse().ok().filter(|i| usize::from(*i) < MAX_BUTTONS)?),
         })
     }
 }
@@ -115,10 +109,7 @@ pub struct Said {
 
 impl Said {
     fn new(text: impl Into<String>, buttons: Vec<Button>) -> Said {
-        Said {
-            text: text.into(),
-            buttons,
-        }
+        Said { text: text.into(), buttons }
     }
 
     /// The buttons' texts, in order.
@@ -128,10 +119,7 @@ impl Said {
 }
 
 fn button(tap: Tap, text: &str) -> Button {
-    Button {
-        tap,
-        text: cut(&clean(text), MAX_SHORT),
-    }
+    Button { tap, text: cut(&clean(text), MAX_SHORT) }
 }
 
 /// The most characters of a line that carries something from the wire.
@@ -149,14 +137,7 @@ fn clean(s: &str) -> String {
 }
 
 fn cut(s: &str, most: usize) -> String {
-    if s.chars().count() <= most {
-        s.to_string()
-    } else {
-        s.chars()
-            .take(most - 1)
-            .chain(std::iter::once('…'))
-            .collect()
-    }
+    if s.chars().count() <= most { s.to_string() } else { s.chars().take(most - 1).chain(std::iter::once('…')).collect() }
 }
 
 /// A wire string as one line of a message.
@@ -177,11 +158,7 @@ fn project(s: &SessionRef) -> String {
 /// The line under a start's route line that names its machine: only when
 /// queued or cloning (D19).
 fn where_line(s: &SessionRef) -> Option<String> {
-    let machine = s
-        .machine
-        .as_deref()
-        .map(|m| cut(&clean(m), MAX_SHORT))
-        .filter(|m| !m.is_empty());
+    let machine = s.machine.as_deref().map(|m| cut(&clean(m), MAX_SHORT)).filter(|m| !m.is_empty());
     match s.state {
         SessionState::Queued => Some(match (&s.notice, machine) {
             (Some(n), _) => line(&n.line),
@@ -204,34 +181,14 @@ pub fn said(d: &Decision) -> Said {
             if let Some(w) = where_line(s) {
                 text = format!("{text}\n{w}");
             }
-            Said::new(
-                text,
-                vec![
-                    button(Tap::Stop, "Stop"),
-                    button(Tap::WrongPlace, "Wrong place"),
-                ],
-            )
+            Said::new(text, vec![button(Tap::Stop, "Stop"), button(Tap::WrongPlace, "Wrong place")])
         }
         Decision::Sent(s) => match s.act {
-            Act::Message if s.message.is_some() => Said::new(
-                format!("Sent to \"{}\"", title(s)),
-                vec![button(Tap::NotThatOne, "Not that one")],
-            ),
-            Act::Message | Act::Unknown => {
-                Said::new(format!("Sent to \"{}\"", title(s)), Vec::new())
-            }
-            Act::Stop => Said::new(
-                format!("Stopped \"{}\". Its work is kept", title(s)),
-                Vec::new(),
-            ),
-            Act::Withdraw if s.message.is_some() => Said::new(
-                format!("Took back your message to \"{}\"", title(s)),
-                Vec::new(),
-            ),
-            Act::Withdraw => Said::new(
-                format!("Nothing to take back from \"{}\"", title(s)),
-                Vec::new(),
-            ),
+            Act::Message if s.message.is_some() => Said::new(format!("Sent to \"{}\"", title(s)), vec![button(Tap::NotThatOne, "Not that one")]),
+            Act::Message | Act::Unknown => Said::new(format!("Sent to \"{}\"", title(s)), Vec::new()),
+            Act::Stop => Said::new(format!("Stopped \"{}\". Its work is kept", title(s)), Vec::new()),
+            Act::Withdraw if s.message.is_some() => Said::new(format!("Took back your message to \"{}\"", title(s)), Vec::new()),
+            Act::Withdraw => Said::new(format!("Nothing to take back from \"{}\"", title(s)), Vec::new()),
         },
         Decision::StoppedAll(all) => {
             let n = all.stopped.len();
@@ -255,13 +212,7 @@ pub fn said(d: &Decision) -> Said {
 fn asked(a: &Asked) -> Said {
     let question = line(&a.question);
     match a.kind {
-        AskKind::ConfirmStart => Said::new(
-            question,
-            vec![
-                button(Tap::Start, "Start"),
-                button(Tap::Elsewhere, "Somewhere else"),
-            ],
-        ),
+        AskKind::ConfirmStart => Said::new(question, vec![button(Tap::Start, "Start"), button(Tap::Elsewhere, "Somewhere else")]),
         AskKind::Unknown => Said::new("This needs a newer gruntas on that machine", Vec::new()),
         AskKind::Project | AskKind::Session | AskKind::NewOrReply | AskKind::ConfirmStopAll => {
             let buttons: Vec<Button> = a
@@ -282,9 +233,7 @@ fn asked(a: &Asked) -> Said {
             // One choice is a confirm (D5, rule 2): the title, said in full
             // above its button, which may be cut.
             let text = match a.choices.as_slice() {
-                [only] if a.kind == AskKind::Session => {
-                    format!("{question}\n{}", line(&only.label))
-                }
+                [only] if a.kind == AskKind::Session => format!("{question}\n{}", line(&only.label)),
                 [] => format!("{question}\nReply to this message with your answer"),
                 _ => question,
             };
@@ -313,13 +262,8 @@ fn refused(r: &Refusal) -> Said {
 pub fn answer(a: &Asked, tap: Tap) -> Option<Answer> {
     let (kind, choice) = match (a.kind, tap) {
         (AskKind::ConfirmStart, Tap::Start) => (AskKind::ConfirmStart, choice::YES.to_string()),
-        (AskKind::ConfirmStart, Tap::Elsewhere) => {
-            (AskKind::ConfirmStart, choice::ELSEWHERE.to_string())
-        }
-        (
-            AskKind::Project | AskKind::Session | AskKind::NewOrReply | AskKind::ConfirmStopAll,
-            Tap::Pick(i),
-        ) => (a.kind, a.choices.get(usize::from(i))?.id.clone()),
+        (AskKind::ConfirmStart, Tap::Elsewhere) => (AskKind::ConfirmStart, choice::ELSEWHERE.to_string()),
+        (AskKind::Project | AskKind::Session | AskKind::NewOrReply | AskKind::ConfirmStopAll, Tap::Pick(i)) => (a.kind, a.choices.get(usize::from(i))?.id.clone()),
         _ => return None,
     };
     Some(Answer { kind, choice })
@@ -335,10 +279,7 @@ fn pr_number(url: &str) -> Option<u64> {
 /// `title` and `project` are the held session's (`HeldSession`).
 pub fn outcome(o: &Outcome, title: &str, project: &str) -> Said {
     let crashed_title = title;
-    let (title, project) = (
-        cut(&clean(title), super::words::MAX_TITLE),
-        cut(&clean(project), MAX_SHORT),
-    );
+    let (title, project) = (cut(&clean(title), super::words::MAX_TITLE), cut(&clean(project), MAX_SHORT));
     let follow = button(Tap::FollowUp, "Follow up");
     match o.ended.end {
         End::Done => {
@@ -346,51 +287,24 @@ pub fn outcome(o: &Outcome, title: &str, project: &str) -> Said {
             match &o.pr {
                 // Offered only for a link `[Open PR #N]` would say.
                 Pr::Opened { url } if pr_link(o).is_some() => {
-                    let open = pr_number(url)
-                        .map_or_else(|| "Open PR".to_string(), |n| format!("Open PR #{n}"));
+                    let open = pr_number(url).map_or_else(|| "Open PR".to_string(), |n| format!("Open PR #{n}"));
                     Said::new(head, vec![button(Tap::OpenPr, &open), follow])
                 }
                 Pr::Opened { .. } => Said::new(head, vec![follow]),
-                Pr::NoChanges => {
-                    Said::new(format!("{head}\nNothing changed, so no PR"), vec![follow])
-                }
-                Pr::NoSignIn { command, .. } => Said::new(
-                    format!(
-                        "{head}\nPushed. No GitHub sign-in there, so open the PR with:\n{}",
-                        line(command)
-                    ),
-                    vec![follow],
-                ),
-                Pr::Failed(r) => Said::new(
-                    format!("{head}\n{}:\n{}", line(&r.line), line(&r.fix.command)),
-                    vec![follow],
-                ),
+                Pr::NoChanges => Said::new(format!("{head}\nNothing changed, so no PR"), vec![follow]),
+                Pr::NoSignIn { command, .. } => Said::new(format!("{head}\nPushed. No GitHub sign-in there, so open the PR with:\n{}", line(command)), vec![follow]),
+                Pr::Failed(r) => Said::new(format!("{head}\n{}:\n{}", line(&r.line), line(&r.fix.command)), vec![follow]),
                 Pr::NotDone | Pr::Unknown => Said::new(head, vec![follow]),
             }
         }
-        End::Stopped => Said::new(
-            format!("Stopped · {title} · {project}. Its work is kept"),
-            vec![follow],
-        ),
+        End::Stopped => Said::new(format!("Stopped · {title} · {project}. Its work is kept"), vec![follow]),
         End::Crashed => {
             let r = super::failure::crashed(crashed_title);
-            Said::new(
-                format!("{}:\n{}", line(&r.line), line(&r.fix.command)),
-                vec![follow],
-            )
+            Said::new(format!("{}:\n{}", line(&r.line), line(&r.fix.command)), vec![follow])
         }
         // Why, in one line, as the terminal says it (D18).
-        End::Failed | End::Unknown => match o
-            .ended
-            .reason
-            .as_deref()
-            .map(clean)
-            .filter(|r| !r.is_empty())
-        {
-            Some(why) => Said::new(
-                format!("✗ Failed · {title} · {project}\n{}", line(&why)),
-                vec![follow],
-            ),
+        End::Failed | End::Unknown => match o.ended.reason.as_deref().map(clean).filter(|r| !r.is_empty()) {
+            Some(why) => Said::new(format!("✗ Failed · {title} · {project}\n{}", line(&why)), vec![follow]),
             None => Said::new(format!("✗ Failed · {title} · {project}"), vec![follow]),
         },
     }
@@ -401,38 +315,21 @@ pub fn outcome(o: &Outcome, title: &str, project: &str) -> Said {
 /// would be cut or changed by cleaning.
 pub fn pr_link(o: &Outcome) -> Option<String> {
     match &o.pr {
-        Pr::Opened { url }
-            if url.starts_with("https://")
-                && url.chars().count() <= MAX_LINE
-                && clean(url) == *url
-                && url.contains("/pull/")
-                && pr_number(url).is_some() =>
-        {
-            Some(url.clone())
-        }
+        Pr::Opened { url } if url.starts_with("https://") && url.chars().count() <= MAX_LINE && clean(url) == *url && url.contains("/pull/") && pr_number(url).is_some() => Some(url.clone()),
         _ => None,
     }
 }
 
 /// What a press of `[Follow up]` says: a message to reply to.
 pub fn follow_up(held_title: &str) -> String {
-    format!(
-        "What next for \"{}\"? Reply to this message",
-        cut(&clean(held_title), super::words::MAX_TITLE)
-    )
+    format!("What next for \"{}\"? Reply to this message", cut(&clean(held_title), super::words::MAX_TITLE))
 }
 
 /// What unplaced text on a machine that is not the assistant's says (D16):
 /// it waits for the assistant, whose machine is away.
 pub fn waiting(assistant: Option<&str>) -> String {
-    match assistant
-        .map(|m| cut(&clean(m), MAX_SHORT))
-        .filter(|m| !m.is_empty())
-    {
-        Some(m) => format!(
-            "Waiting for the assistant. {}",
-            super::failure::assistant_asleep(&m).line
-        ),
+    match assistant.map(|m| cut(&clean(m), MAX_SHORT)).filter(|m| !m.is_empty()) {
+        Some(m) => format!("Waiting for the assistant. {}", super::failure::assistant_asleep(&m).line),
         None => "Waiting for the assistant. Its machine is away".into(),
     }
 }
@@ -456,10 +353,7 @@ impl Counts {
             match h.state {
                 SessionState::Waiting | SessionState::Failed => c.need_you += 1,
                 SessionState::Idle => c.ready += 1,
-                SessionState::Running
-                | SessionState::Queued
-                | SessionState::Cloning
-                | SessionState::Unknown => c.running += 1,
+                SessionState::Running | SessionState::Queued | SessionState::Cloning | SessionState::Unknown => c.running += 1,
                 SessionState::Ended => {}
             }
         }
@@ -468,20 +362,17 @@ impl Counts {
 
     /// The pinned message: `2 need you · 3 ready · 9 running`.
     pub fn pin(&self) -> String {
-        format!(
-            "{} need you · {} ready · {} running",
-            self.need_you, self.ready, self.running
-        )
+        format!("{} need you · {} ready · {} running", self.need_you, self.ready, self.running)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::direction::Choice;
     use crate::direction::failure::{self, Failure};
     use crate::direction::fake::{self, OTHER, SESSION};
     use crate::direction::hooks::SessionEnded;
+    use crate::direction::Choice;
 
     fn ids_said(s: &Said) -> bool {
         let all = format!("{} {}", s.text, s.labels().join(" "));
@@ -492,70 +383,21 @@ mod tests {
     #[test]
     fn r_dir_14_each_decision_says_its_line_and_buttons() {
         let s = said(&fake::started());
-        assert_eq!(
-            (s.text.as_str(), s.labels()),
-            (
-                "Started in gruntas · Fix the login test",
-                vec!["Stop".to_string(), "Wrong place".into()]
-            )
-        );
+        assert_eq!((s.text.as_str(), s.labels()), ("Started in gruntas · Fix the login test", vec!["Stop".to_string(), "Wrong place".into()]));
         let s = said(&fake::sent());
-        assert_eq!(
-            (s.text.as_str(), s.labels()),
-            (
-                "Sent to \"Fix the login test\"",
-                vec!["Not that one".to_string()]
-            )
-        );
+        assert_eq!((s.text.as_str(), s.labels()), ("Sent to \"Fix the login test\"", vec!["Not that one".to_string()]));
         let s = said(&fake::confirm());
-        assert_eq!(
-            (s.text.as_str(), s.labels()),
-            (
-                "Start \"Fix the login test\" in gruntas?",
-                vec!["Start".to_string(), "Somewhere else".into()]
-            )
-        );
-        assert_eq!(
-            said(&fake::stopped()).text,
-            "Stopped \"Fix the login test\". Its work is kept"
-        );
-        assert_eq!(
-            said(&fake::withdrawn()).text,
-            "Took back your message to \"Fix the login test\""
-        );
-        assert_eq!(
-            said(&fake::stopped_all()).text,
-            "Stopped 1 session\n+ 2 of yours left running"
-        );
+        assert_eq!((s.text.as_str(), s.labels()), ("Start \"Fix the login test\" in gruntas?", vec!["Start".to_string(), "Somewhere else".into()]));
+        assert_eq!(said(&fake::stopped()).text, "Stopped \"Fix the login test\". Its work is kept");
+        assert_eq!(said(&fake::withdrawn()).text, "Took back your message to \"Fix the login test\"");
+        assert_eq!(said(&fake::stopped_all()).text, "Stopped 1 session\n+ 2 of yours left running");
         assert_eq!(said(&fake::asked()).labels(), ["gruntas", "cloud"]);
-        assert_eq!(
-            said(&fake::pick_session()).labels(),
-            [
-                "Checkout totals are off · shop · 2 h",
-                "Checkout totals are off · shop-api · 10 min"
-            ]
-        );
-        for d in [
-            fake::started(),
-            fake::queued(),
-            fake::sent(),
-            fake::stopped(),
-            fake::withdrawn(),
-            fake::stopped_all(),
-            fake::asked(),
-            fake::confirm(),
-            fake::pick_session(),
-            fake::unplaced(),
-            Decision::Unknown,
-        ] {
+        assert_eq!(said(&fake::pick_session()).labels(), ["Checkout totals are off · shop · 2 h", "Checkout totals are off · shop-api · 10 min"]);
+        for d in [fake::started(), fake::queued(), fake::sent(), fake::stopped(), fake::withdrawn(), fake::stopped_all(), fake::asked(), fake::confirm(), fake::pick_session(), fake::unplaced(), Decision::Unknown] {
             let s = said(&d);
             assert!(!ids_said(&s), "D19: {s:?}");
             assert!(s.buttons.len() <= MAX_BUTTONS);
-            assert!(
-                s.buttons
-                    .iter()
-                    .all(|b| !b.text.is_empty() && b.text.chars().count() <= MAX_SHORT)
-            );
+            assert!(s.buttons.iter().all(|b| !b.text.is_empty() && b.text.chars().count() <= MAX_SHORT));
         }
     }
 
@@ -564,115 +406,38 @@ mod tests {
     fn d19_the_machine_is_named_only_when_queued_or_cloning() {
         assert!(!said(&fake::started()).text.contains("studio"));
         assert!(!said(&fake::sent()).text.contains("studio"));
-        assert_eq!(
-            said(&fake::queued()).text,
-            "Started in gruntas · Fix the login test\nQueued on studio until a session there ends"
-        );
-        let Decision::Started(s) = fake::started() else {
-            unreachable!()
-        };
-        assert!(
-            said(&Decision::Started(SessionRef {
-                state: SessionState::Cloning,
-                ..s
-            }))
-            .text
-            .ends_with("Getting the clone on studio first")
-        );
+        assert_eq!(said(&fake::queued()).text, "Started in gruntas · Fix the login test\nQueued on studio until a session there ends");
+        let Decision::Started(s) = fake::started() else { unreachable!() };
+        assert!(said(&Decision::Started(SessionRef { state: SessionState::Cloning, ..s })).text.ends_with("Getting the clone on studio first"));
     }
 
     /// D5 rule 2, R-DIR-14: a session named by words alone is shown by its
     /// title, and confirmed with one tap.
     #[test]
     fn r_dir_14_a_session_named_by_words_is_confirmed_with_one_tap() {
-        let one = Asked {
-            kind: AskKind::Session,
-            question: "Send it to this one?".into(),
-            choices: vec![Choice {
-                id: SESSION.into(),
-                label: "Checkout totals are off".into(),
-                detail: None,
-            }],
-        };
+        let one = Asked { kind: AskKind::Session, question: "Send it to this one?".into(), choices: vec![Choice { id: SESSION.into(), label: "Checkout totals are off".into(), detail: None }] };
         let s = said(&Decision::Asked(one.clone()));
-        assert_eq!(
-            (s.text.as_str(), s.labels()),
-            (
-                "Send it to this one?\nCheckout totals are off",
-                vec!["Checkout totals are off".to_string()]
-            )
-        );
-        assert_eq!(
-            answer(&one, s.buttons[0].tap),
-            Some(Answer {
-                kind: AskKind::Session,
-                choice: SESSION.into()
-            })
-        );
+        assert_eq!((s.text.as_str(), s.labels()), ("Send it to this one?\nCheckout totals are off", vec!["Checkout totals are off".to_string()]));
+        assert_eq!(answer(&one, s.buttons[0].tap), Some(Answer { kind: AskKind::Session, choice: SESSION.into() }));
     }
 
     /// A press answers the question it was under, and nothing else.
     #[test]
     fn a_press_answers_its_own_question() {
-        let Decision::Asked(confirm) = fake::confirm() else {
-            unreachable!()
-        };
-        assert_eq!(
-            answer(&confirm, Tap::Start),
-            Some(Answer {
-                kind: AskKind::ConfirmStart,
-                choice: choice::YES.into()
-            })
-        );
-        assert_eq!(
-            answer(&confirm, Tap::Elsewhere),
-            Some(Answer {
-                kind: AskKind::ConfirmStart,
-                choice: choice::ELSEWHERE.into()
-            })
-        );
+        let Decision::Asked(confirm) = fake::confirm() else { unreachable!() };
+        assert_eq!(answer(&confirm, Tap::Start), Some(Answer { kind: AskKind::ConfirmStart, choice: choice::YES.into() }));
+        assert_eq!(answer(&confirm, Tap::Elsewhere), Some(Answer { kind: AskKind::ConfirmStart, choice: choice::ELSEWHERE.into() }));
         assert_eq!(answer(&confirm, Tap::Pick(0)), None);
-        let Decision::Asked(r#where) = fake::asked() else {
-            unreachable!()
-        };
-        assert_eq!(
-            answer(&r#where, Tap::Pick(1)),
-            Some(Answer {
-                kind: AskKind::Project,
-                choice: "cloud".into()
-            })
-        );
+        let Decision::Asked(r#where) = fake::asked() else { unreachable!() };
+        assert_eq!(answer(&r#where, Tap::Pick(1)), Some(Answer { kind: AskKind::Project, choice: "cloud".into() }));
         assert_eq!(answer(&r#where, Tap::Pick(7)), None);
         assert_eq!(answer(&r#where, Tap::Start), None);
-        for t in [
-            Tap::Start,
-            Tap::Elsewhere,
-            Tap::Stop,
-            Tap::WrongPlace,
-            Tap::NotThatOne,
-            Tap::Pick(0),
-            Tap::Pick(7),
-            Tap::TryAgain,
-            Tap::OpenPr,
-            Tap::FollowUp,
-        ] {
+        for t in [Tap::Start, Tap::Elsewhere, Tap::Stop, Tap::WrongPlace, Tap::NotThatOne, Tap::Pick(0), Tap::Pick(7), Tap::TryAgain, Tap::OpenPr, Tap::FollowUp] {
             assert!(crate::chat::reference_shaped(&t.reference()), "{t:?}");
             assert_eq!(Tap::parse(&t.reference()), Some(t));
-            assert_eq!(
-                crate::chat::Press::parse(&t.reference()),
-                None,
-                "never one of the chat's own presses"
-            );
+            assert_eq!(crate::chat::Press::parse(&t.reference()), None, "never one of the chat's own presses");
         }
-        for r in [
-            "dir:pick:8",
-            "dir:pick:-1",
-            "dir:pick:x",
-            "dir:",
-            "start",
-            "dir:always",
-            "option:a",
-        ] {
+        for r in ["dir:pick:8", "dir:pick:-1", "dir:pick:x", "dir:", "start", "dir:always", "option:a"] {
             assert_eq!(Tap::parse(r), None, "{r}");
         }
     }
@@ -680,17 +445,7 @@ mod tests {
     /// Questions take at most 3 lines (R-DIR-14), whatever the wire says.
     #[test]
     fn r_dir_14_a_question_takes_at_most_three_lines() {
-        let long = Asked {
-            kind: AskKind::Project,
-            question: "Where?\nline two\n\nline three\nline four **bold**".into(),
-            choices: (0..12)
-                .map(|i| Choice {
-                    id: format!("p{i}"),
-                    label: format!("project\n{i}"),
-                    detail: Some("x\ny".into()),
-                })
-                .collect(),
-        };
+        let long = Asked { kind: AskKind::Project, question: "Where?\nline two\n\nline three\nline four **bold**".into(), choices: (0..12).map(|i| Choice { id: format!("p{i}"), label: format!("project\n{i}"), detail: Some("x\ny".into()) }).collect() };
         let s = said(&Decision::Asked(long));
         assert_eq!(s.text.lines().count(), 1, "{s:?}");
         assert!(!s.text.contains("**"));
@@ -712,48 +467,16 @@ mod tests {
             assert_eq!(lines.len(), 2, "{f:?}: {s:?}");
             assert!(lines[0].starts_with(&r.line), "{f:?}");
             assert_eq!(lines[1], r.fix.command, "{f:?}: the command alone");
-            assert_eq!(
-                s.labels(),
-                ["Try again"],
-                "{f:?}: one button, never the fix"
-            );
-            assert_eq!(
-                f == Failure::AssistantAsleep || f == Failure::Queued,
-                s.text.contains("studio"),
-                "{f:?}: D19"
-            );
+            assert_eq!(s.labels(), ["Try again"], "{f:?}: one button, never the fix");
+            assert_eq!(f == Failure::AssistantAsleep || f == Failure::Queued, s.text.contains("studio"), "{f:?}: D19");
         }
         // Hostile wire strings stay on their lines.
-        let r = Refusal {
-            code: "x".into(),
-            line: "bad\nline **x**".into(),
-            fix: failure::Fix {
-                label: "do\nthis".into(),
-                command: "gruntas a\nb".into(),
-            },
-        };
-        assert_eq!(
-            said(&Decision::Refused(r)).text,
-            "bad line x. do this:\ngruntas a b"
-        );
+        let r = Refusal { code: "x".into(), line: "bad\nline **x**".into(), fix: failure::Fix { label: "do\nthis".into(), command: "gruntas a\nb".into() } };
+        assert_eq!(said(&Decision::Refused(r)).text, "bad line x. do this:\ngruntas a b");
         // Bold marks hidden by invisible characters, or split, never form.
-        for hostile in [
-            "*\u{200b}*Allow*\u{200b}*",
-            "*\u{200b}**\u{200b}*x",
-            "***Allow***",
-        ] {
-            let r = Refusal {
-                code: "x".into(),
-                line: hostile.into(),
-                fix: failure::Fix {
-                    label: "f".into(),
-                    command: "c".into(),
-                },
-            };
-            assert!(
-                !said(&Decision::Refused(r)).text.contains("**"),
-                "{hostile:?}"
-            );
+        for hostile in ["*\u{200b}*Allow*\u{200b}*", "*\u{200b}**\u{200b}*x", "***Allow***"] {
+            let r = Refusal { code: "x".into(), line: hostile.into(), fix: failure::Fix { label: "f".into(), command: "c".into() } };
+            assert!(!said(&Decision::Refused(r)).text.contains("**"), "{hostile:?}");
         }
     }
 
@@ -761,144 +484,42 @@ mod tests {
     #[test]
     fn d14_done_says_the_pr_and_follow_up() {
         let h = fake::held_session();
-        let ended = SessionEnded {
-            session: SESSION.into(),
-            branch: h.branch.clone(),
-            changed: true,
-            end: End::Done,
-            reason: None,
-        };
-        let o = Outcome {
-            ended: ended.clone(),
-            pr: Pr::Opened {
-                url: "https://github.com/gruntas/gruntas/pull/42".into(),
-            },
-        };
+        let ended = SessionEnded { session: SESSION.into(), branch: h.branch.clone(), changed: true, end: End::Done, reason: None };
+        let o = Outcome { ended: ended.clone(), pr: Pr::Opened { url: "https://github.com/gruntas/gruntas/pull/42".into() } };
         let s = outcome(&o, &h.title, &h.project);
-        assert_eq!(
-            (s.text.as_str(), s.labels()),
-            (
-                "✓ Done · Fix the login test · gruntas",
-                vec!["Open PR #42".to_string(), "Follow up".into()]
-            )
-        );
-        assert_eq!(
-            pr_link(&o).as_deref(),
-            Some("https://github.com/gruntas/gruntas/pull/42")
-        );
+        assert_eq!((s.text.as_str(), s.labels()), ("✓ Done · Fix the login test · gruntas", vec!["Open PR #42".to_string(), "Follow up".into()]));
+        assert_eq!(pr_link(&o).as_deref(), Some("https://github.com/gruntas/gruntas/pull/42"));
         // Only a pull request's link, by its number, as given: never cut
         // or changed.
-        for url in [
-            format!(
-                "https://github.com/gruntas/gruntas/pull/42?{}",
-                "a".repeat(300)
-            ),
-            "https://evil.example/x".into(),
-            "https://github.com/a/b/pull/7\u{200b}".into(),
-            "http://github.com/a/b/pull/7".into(),
-        ] {
-            let o = Outcome {
-                ended: ended.clone(),
-                pr: Pr::Opened { url: url.clone() },
-            };
+        for url in [format!("https://github.com/gruntas/gruntas/pull/42?{}", "a".repeat(300)), "https://evil.example/x".into(), "https://github.com/a/b/pull/7\u{200b}".into(), "http://github.com/a/b/pull/7".into()] {
+            let o = Outcome { ended: ended.clone(), pr: Pr::Opened { url: url.clone() } };
             assert_eq!(pr_link(&o), None, "{url}");
-            assert_eq!(
-                outcome(&o, &h.title, &h.project).labels(),
-                ["Follow up"],
-                "no button that would open nothing: {url}"
-            );
+            assert_eq!(outcome(&o, &h.title, &h.project).labels(), ["Follow up"], "no button that would open nothing: {url}");
         }
-        let none = outcome(
-            &Outcome {
-                ended: ended.clone(),
-                pr: Pr::NoChanges,
-            },
-            &h.title,
-            &h.project,
-        );
+        let none = outcome(&Outcome { ended: ended.clone(), pr: Pr::NoChanges }, &h.title, &h.project);
         assert_eq!(none.labels(), ["Follow up"]);
-        let no_sign_in = outcome(
-            &Outcome {
-                ended: ended.clone(),
-                pr: Pr::NoSignIn {
-                    branch: h.branch.clone(),
-                    command: "gh pr create --head gruntas/fix".into(),
-                },
-            },
-            &h.title,
-            &h.project,
-        );
-        assert!(
-            no_sign_in
-                .text
-                .ends_with("\ngh pr create --head gruntas/fix"),
-            "{no_sign_in:?}"
-        );
-        let stopped = outcome(
-            &Outcome {
-                ended: SessionEnded {
-                    end: End::Stopped,
-                    ..ended.clone()
-                },
-                pr: Pr::NotDone,
-            },
-            &h.title,
-            &h.project,
-        );
+        let no_sign_in = outcome(&Outcome { ended: ended.clone(), pr: Pr::NoSignIn { branch: h.branch.clone(), command: "gh pr create --head gruntas/fix".into() } }, &h.title, &h.project);
+        assert!(no_sign_in.text.ends_with("\ngh pr create --head gruntas/fix"), "{no_sign_in:?}");
+        let stopped = outcome(&Outcome { ended: SessionEnded { end: End::Stopped, ..ended.clone() }, pr: Pr::NotDone }, &h.title, &h.project);
         assert!(stopped.text.starts_with("Stopped"));
-        for o in [
-            o,
-            Outcome {
-                ended: SessionEnded {
-                    end: End::Crashed,
-                    ..ended
-                },
-                pr: Pr::NotDone,
-            },
-        ] {
+        for o in [o, Outcome { ended: SessionEnded { end: End::Crashed, ..ended }, pr: Pr::NotDone }] {
             let s = outcome(&o, &h.title, &h.project);
-            assert!(
-                !s.text.contains(SESSION)
-                    && !s.text.contains("studio")
-                    && !s.text.contains(&h.worktree),
-                "D19: {s:?}"
-            );
+            assert!(!s.text.contains(SESSION) && !s.text.contains("studio") && !s.text.contains(&h.worktree), "D19: {s:?}");
         }
     }
 
     /// D17: the pinned count.
     #[test]
     fn d17_the_pin_counts_need_you_ready_and_running() {
-        let at = |state| HeldSession {
-            state,
-            ..fake::held_session()
-        };
-        let held: Vec<HeldSession> = [
-            SessionState::Waiting,
-            SessionState::Failed,
-            SessionState::Idle,
-            SessionState::Idle,
-            SessionState::Idle,
-            SessionState::Running,
-            SessionState::Queued,
-            SessionState::Ended,
-        ]
-        .into_iter()
-        .map(at)
-        .collect();
+        let at = |state| HeldSession { state, ..fake::held_session() };
+        let held: Vec<HeldSession> = [SessionState::Waiting, SessionState::Failed, SessionState::Idle, SessionState::Idle, SessionState::Idle, SessionState::Running, SessionState::Queued, SessionState::Ended].into_iter().map(at).collect();
         assert_eq!(Counts::of(&held).pin(), "2 need you · 3 ready · 2 running");
     }
 
     /// D16: unplaced text off the assistant's machine says it waits.
     #[test]
     fn d16_unplaced_text_says_it_waits_for_the_assistant() {
-        assert_eq!(
-            waiting(Some("studio")),
-            "Waiting for the assistant. studio is asleep, and the assistant runs there"
-        );
-        assert_eq!(
-            waiting(None),
-            "Waiting for the assistant. Its machine is away"
-        );
+        assert_eq!(waiting(Some("studio")), "Waiting for the assistant. studio is asleep, and the assistant runs there");
+        assert_eq!(waiting(None), "Waiting for the assistant. Its machine is away");
     }
 }

@@ -14,7 +14,7 @@
 //! its kind (`connect::new_instance`) before anything is made: the holder's
 //! word for its own account is no reason to make a directory here.
 
-use crate::connect::{ProviderAuth, new_instance, private_dir};
+use crate::connect::{new_instance, private_dir, ProviderAuth};
 use crate::instances::{InstanceKind, Registry};
 use crate::oauth::{LoginOrigin, Store};
 use gruntas_client::logins::{Kind, Login};
@@ -34,10 +34,7 @@ pub(crate) enum Install {
     /// keeps its login. `signed_out` is whether its readiness check said
     /// it is not signed in, or its login expired: only then is a Codex
     /// login file already there replaced (D8).
-    Fill {
-        home: Option<PathBuf>,
-        signed_out: bool,
-    },
+    Fill { home: Option<PathBuf>, signed_out: bool },
 }
 
 /// Whether `account` is a name `providers add` gives an account of `kind`:
@@ -51,30 +48,16 @@ pub(crate) fn name_fits(account: &str, kind: Kind) -> bool {
 /// Installs `login` as `account`'s, an account of `kind`, as `how` says.
 /// Whole or not at all: whatever it wrote is removed when a later step
 /// fails. The error is why, in words that never hold the login.
-pub(crate) fn install(
-    provider: &ProviderAuth<'_>,
-    account: &str,
-    kind: Kind,
-    login: &Login,
-    how: &Install,
-) -> Result<(), String> {
+pub(crate) fn install(provider: &ProviderAuth<'_>, account: &str, kind: Kind, login: &Login, how: &Install) -> Result<(), String> {
     if !name_fits(account, kind) {
-        return Err(format!(
-            "its name is not one a {} account takes here",
-            kind.name()
-        ));
+        return Err(format!("its name is not one a {} account takes here", kind.name()));
     }
     let done = match how {
         Install::Create => create(provider, account, kind, login),
         Install::Fill { home, signed_out } => {
             // A second guard on D8: a login file here that no check said is
             // signed out may be the vendor CLI's own, and is never replaced.
-            if kind == Kind::Codex
-                && !signed_out
-                && home
-                    .as_deref()
-                    .is_some_and(|h| std::fs::symlink_metadata(h.join(LOGIN_FILE)).is_ok())
-            {
+            if kind == Kind::Codex && !signed_out && home.as_deref().is_some_and(|h| std::fs::symlink_metadata(h.join(LOGIN_FILE)).is_ok()) {
                 return Err("it has a login here already that its sign-in check did not say is signed out, so it is left as it is".into());
             }
             write_login(provider, account, kind, login, home.as_deref())
@@ -85,49 +68,26 @@ pub(crate) fn install(
 }
 
 /// A new account: its directory, its login, then its definition.
-fn create(
-    provider: &ProviderAuth<'_>,
-    account: &str,
-    kind: Kind,
-    login: &Login,
-) -> Result<(), String> {
-    let known = Registry::resolve(
-        &provider.definitions().map_err(|e| e.message)?,
-        provider.env,
-    );
+fn create(provider: &ProviderAuth<'_>, account: &str, kind: Kind, login: &Login) -> Result<(), String> {
+    let known = Registry::resolve(&provider.definitions().map_err(|e| e.message)?, provider.env);
     // As `providers add` refuses them: a name another account has in
     // another case (one directory on a disk that ignores case), or one an
     // account was renamed from (its sessions lead there).
-    if let Some(other) = known
-        .instances
-        .keys()
-        .find(|k| k.eq_ignore_ascii_case(account))
-    {
+    if let Some(other) = known.instances.keys().find(|k| k.eq_ignore_ascii_case(account)) {
         return Err(format!("{other} is here already"));
     }
     if let Some(other) = known.renamed.get(account) {
         return Err(format!("an account here was renamed from it, to {other}"));
     }
     let home = provider.home().map_err(|e| e.message)?;
-    let dir = home
-        .join(gruntas_api::home::ACCOUNTS)
-        .join(account.replace(':', "-"));
-    if known
-        .instances
-        .values()
-        .any(|r| r.backend.as_ref().and_then(|b| b.home.as_deref()) == Some(dir.as_path()))
-    {
+    let dir = home.join(gruntas_api::home::ACCOUNTS).join(account.replace(':', "-"));
+    if known.instances.values().any(|r| r.backend.as_ref().and_then(|b| b.home.as_deref()) == Some(dir.as_path())) {
         return Err("another account here keeps its login in the directory it would have".into());
     }
     // A directory already there is taken only when it is empty: one with
     // anything in it is not this copy's to write into, or to clean up.
     let made = match std::fs::read_dir(&dir).map(|mut entries| entries.next().is_none()) {
-        Ok(false) => {
-            return Err(format!(
-                "{} is here already and is not empty, so it is left as it is",
-                dir.display()
-            ));
-        }
+        Ok(false) => return Err(format!("{} is here already and is not empty, so it is left as it is", dir.display())),
         Ok(true) => false,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
         Err(e) => return Err(format!("its directory could not be read: {e}")),
@@ -135,11 +95,7 @@ fn create(
     // A login kept under this name before the copy (a stale one an
     // account no longer here left): put back as it was if this one fails.
     let store = Store::new(provider.credentials.clone());
-    let earlier = if kind == Kind::Claude {
-        store.logins().map_err(|e| e.message)?.remove(account)
-    } else {
-        None
-    };
+    let earlier = if kind == Kind::Claude { store.logins().map_err(|e| e.message)?.remove(account) } else { None };
     let undo = |kept: bool| {
         if kept {
             let _ = match &earlier {
@@ -164,22 +120,8 @@ fn create(
     }
     let path = Some(dir.display().to_string());
     let definition = match kind {
-        Kind::Claude => InstanceKind::ClaudeCode {
-            binary: None,
-            config_dir: path,
-            env: Default::default(),
-            args: Vec::new(),
-            api_key_env: None,
-            effort: None,
-        },
-        Kind::Codex => InstanceKind::CodexAppServer {
-            binary: None,
-            codex_home: path,
-            env: Default::default(),
-            args: Vec::new(),
-            api_key_env: None,
-            effort: None,
-        },
+        Kind::Claude => InstanceKind::ClaudeCode { binary: None, config_dir: path, env: Default::default(), args: Vec::new(), api_key_env: None, effort: None },
+        Kind::Codex => InstanceKind::CodexAppServer { binary: None, codex_home: path, env: Default::default(), args: Vec::new(), api_key_env: None, effort: None },
     };
     provider.write(account, Some(&definition)).map_err(|e| {
         undo(kind == Kind::Claude);
@@ -189,17 +131,9 @@ fn create(
 
 /// The login itself: a Claude Code one in `logins`, marked received; a
 /// Codex one as the login file in `home`.
-fn write_login(
-    provider: &ProviderAuth<'_>,
-    account: &str,
-    kind: Kind,
-    login: &Login,
-    home: Option<&Path>,
-) -> Result<(), String> {
+fn write_login(provider: &ProviderAuth<'_>, account: &str, kind: Kind, login: &Login, home: Option<&Path>) -> Result<(), String> {
     match kind {
-        Kind::Claude => Store::new(provider.credentials.clone())
-            .save_login(account, login, LoginOrigin::Received)
-            .map_err(|e| format!("its login could not be kept: {}", e.message)),
+        Kind::Claude => Store::new(provider.credentials.clone()).save_login(account, login, LoginOrigin::Received).map_err(|e| format!("its login could not be kept: {}", e.message)),
         Kind::Codex => {
             let home = home.ok_or("it has no directory to keep its login in")?;
             write_file(home, login).map_err(|e| format!("its login could not be written: {e}"))
@@ -245,34 +179,17 @@ mod tests {
     /// format takes.
     #[test]
     fn lc04_a_name_is_one_providers_add_gives_an_account_of_its_kind() {
-        for (name, kind) in [
-            ("claude", Kind::Claude),
-            ("claude:work", Kind::Claude),
-            ("codex", Kind::Codex),
-            ("codex:team-2", Kind::Codex),
-        ] {
+        for (name, kind) in [("claude", Kind::Claude), ("claude:work", Kind::Claude), ("codex", Kind::Codex), ("codex:team-2", Kind::Codex)] {
             assert!(name_fits(name, kind), "{name}");
         }
-        for (name, kind) in [
-            ("claude:", Kind::Claude),
-            ("claude:a:b", Kind::Claude),
-            ("codex:work", Kind::Claude),
-            ("claude:work", Kind::Codex),
-            ("codex", Kind::Claude),
-            ("work", Kind::Claude),
-            ("claude:a b", Kind::Claude),
-            ("claude:../x", Kind::Claude),
-        ] {
+        for (name, kind) in [("claude:", Kind::Claude), ("claude:a:b", Kind::Claude), ("codex:work", Kind::Claude), ("claude:work", Kind::Codex), ("codex", Kind::Claude), ("work", Kind::Claude), ("claude:a b", Kind::Claude), ("claude:../x", Kind::Claude)] {
             assert!(!name_fits(name, kind), "{name} as {}", kind.name());
         }
     }
 
     /// A scratch gruntas home, HOME beside it.
     fn scratch(name: &str) -> PathBuf {
-        let root = std::env::temp_dir().join(format!(
-            "gruntas-lc04-install-{name}-{}",
-            std::process::id()
-        ));
+        let root = std::env::temp_dir().join(format!("gruntas-lc04-install-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         root
@@ -294,44 +211,15 @@ mod tests {
     fn lc04_a_fill_replaces_a_codex_login_only_when_its_check_said_signed_out() {
         let root = scratch("guard");
         let env = env_at(&root);
-        let p = ProviderAuth {
-            config: root.join("config.json"),
-            credentials: root.join("credentials.json"),
-            env: &env,
-        };
+        let p = ProviderAuth { config: root.join("config.json"), credentials: root.join("credentials.json"), env: &env };
         let home = root.join("codex-home");
         std::fs::create_dir_all(&home).unwrap();
         std::fs::write(home.join(LOGIN_FILE), "the vendor's own").unwrap();
         let login = Login::new(b"copied".to_vec());
-        let refused = install(
-            &p,
-            "codex:work",
-            Kind::Codex,
-            &login,
-            &Install::Fill {
-                home: Some(home.clone()),
-                signed_out: false,
-            },
-        );
-        assert!(
-            refused.as_ref().is_err_and(|e| e.contains("left as it is")),
-            "{refused:?}"
-        );
-        assert_eq!(
-            std::fs::read(home.join(LOGIN_FILE)).unwrap(),
-            b"the vendor's own"
-        );
-        install(
-            &p,
-            "codex:work",
-            Kind::Codex,
-            &login,
-            &Install::Fill {
-                home: Some(home.clone()),
-                signed_out: true,
-            },
-        )
-        .unwrap();
+        let refused = install(&p, "codex:work", Kind::Codex, &login, &Install::Fill { home: Some(home.clone()), signed_out: false });
+        assert!(refused.as_ref().is_err_and(|e| e.contains("left as it is")), "{refused:?}");
+        assert_eq!(std::fs::read(home.join(LOGIN_FILE)).unwrap(), b"the vendor's own");
+        install(&p, "codex:work", Kind::Codex, &login, &Install::Fill { home: Some(home.clone()), signed_out: true }).unwrap();
         assert_eq!(std::fs::read(home.join(LOGIN_FILE)).unwrap(), b"copied");
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -343,35 +231,14 @@ mod tests {
     fn lc04_create_refuses_a_directory_that_is_not_empty() {
         let root = scratch("not-empty");
         let env = env_at(&root);
-        let p = ProviderAuth {
-            config: root.join("config.json"),
-            credentials: root.join("credentials.json"),
-            env: &env,
-        };
+        let p = ProviderAuth { config: root.join("config.json"), credentials: root.join("credentials.json"), env: &env };
         let dir = root.join(gruntas_api::home::ACCOUNTS).join("codex-work");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join(LOGIN_FILE), "someone else's").unwrap();
-        let refused = install(
-            &p,
-            "codex:work",
-            Kind::Codex,
-            &Login::new(b"copied".to_vec()),
-            &Install::Create,
-        );
-        assert!(
-            refused
-                .as_ref()
-                .is_err_and(|e| e.contains("is here already and is not empty")),
-            "{refused:?}"
-        );
-        assert_eq!(
-            std::fs::read(dir.join(LOGIN_FILE)).unwrap(),
-            b"someone else's"
-        );
-        assert!(
-            std::fs::read_to_string(root.join("config.json")).is_err(),
-            "no definition"
-        );
+        let refused = install(&p, "codex:work", Kind::Codex, &Login::new(b"copied".to_vec()), &Install::Create);
+        assert!(refused.as_ref().is_err_and(|e| e.contains("is here already and is not empty")), "{refused:?}");
+        assert_eq!(std::fs::read(dir.join(LOGIN_FILE)).unwrap(), b"someone else's");
+        assert!(std::fs::read_to_string(root.join("config.json")).is_err(), "no definition");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -393,44 +260,15 @@ mod tests {
             let _ = std::fs::remove_dir_all(&root);
             return;
         }
-        let p = ProviderAuth {
-            config: locked.join("config.json"),
-            credentials: root.join("credentials.json"),
-            env: &env,
-        };
+        let p = ProviderAuth { config: locked.join("config.json"), credentials: root.join("credentials.json"), env: &env };
         let store = Store::new(p.credentials.clone());
-        store
-            .save_login(
-                "claude:old",
-                &Login::new(b"stale".to_vec()),
-                LoginOrigin::Received,
-            )
-            .unwrap();
-        let failed = install(
-            &p,
-            "claude:old",
-            Kind::Claude,
-            &Login::new(b"copied".to_vec()),
-            &Install::Create,
-        );
+        store.save_login("claude:old", &Login::new(b"stale".to_vec()), LoginOrigin::Received).unwrap();
+        let failed = install(&p, "claude:old", Kind::Claude, &Login::new(b"copied".to_vec()), &Install::Create);
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(
-            failed
-                .as_ref()
-                .is_err_and(|e| e.starts_with("its definition could not be written")),
-            "{failed:?}"
-        );
+        assert!(failed.as_ref().is_err_and(|e| e.starts_with("its definition could not be written")), "{failed:?}");
         let kept = store.logins().unwrap();
-        assert_eq!(
-            (kept["claude:old"].login.expose(), kept["claude:old"].origin),
-            (&b"stale"[..], LoginOrigin::Received)
-        );
-        assert!(
-            !root
-                .join(gruntas_api::home::ACCOUNTS)
-                .join("claude-old")
-                .exists()
-        );
+        assert_eq!((kept["claude:old"].login.expose(), kept["claude:old"].origin), (&b"stale"[..], LoginOrigin::Received));
+        assert!(!root.join(gruntas_api::home::ACCOUNTS).join("claude-old").exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -67,13 +67,8 @@ pub fn said(held: &HeldSession, outcome: &Outcome) -> Option<String> {
         End::Done => match &outcome.pr {
             Pr::Opened { url } => format!("✓ {title} is done: {url}"),
             Pr::NoChanges => format!("✓ {title} is done, with no changes, so no PR"),
-            Pr::NoSignIn { branch, command } => format!(
-                "✓ {title} is done. {branch} is pushed; GitHub isn't signed in here. Open the PR:\n  {command}"
-            ),
-            Pr::Failed(r) => format!(
-                "✓ {title} is done, with no PR: {}. {}:\n  {}",
-                r.line, r.fix.label, r.fix.command
-            ),
+            Pr::NoSignIn { branch, command } => format!("✓ {title} is done. {branch} is pushed; GitHub isn't signed in here. Open the PR:\n  {command}"),
+            Pr::Failed(r) => format!("✓ {title} is done, with no PR: {}. {}:\n  {}", r.line, r.fix.label, r.fix.command),
             Pr::NotDone | Pr::Unknown => format!("✓ {title} is done"),
         },
         End::Crashed => {
@@ -81,13 +76,7 @@ pub fn said(held: &HeldSession, outcome: &Outcome) -> Option<String> {
             format!("✗ {}. {}:\n  {}", r.line, r.fix.label, r.fix.command)
         }
         End::Failed | End::Unknown => {
-            let why = outcome
-                .ended
-                .reason
-                .as_deref()
-                .map(gruntas_client::lists::clean)
-                .filter(|r| !r.is_empty())
-                .unwrap_or_else(|| "its harness gave no reason".into());
+            let why = outcome.ended.reason.as_deref().map(gruntas_client::lists::clean).filter(|r| !r.is_empty()).unwrap_or_else(|| "its harness gave no reason".into());
             format!("✗ {title} failed: {why}. Pick it up again:\n  {}", attach())
         }
     })
@@ -111,12 +100,7 @@ pub struct Reporter {
 
 impl Reporter {
     pub fn new(held: Arc<dyn HeldSessions>, say: Arc<dyn Say>) -> Reporter {
-        Reporter {
-            held,
-            say,
-            questions: None,
-            chats: None,
-        }
+        Reporter { held, say, questions: None, chats: None }
     }
 
     /// This reporter, withdrawing the questions held in `dir` for each
@@ -141,31 +125,20 @@ impl Reporter {
 impl Outcomes for Reporter {
     fn report(&self, outcome: &Outcome) {
         if let Some(dir) = &self.questions
-            && let Err(e) =
-                super::questions::withdraw(dir, &outcome.ended.session, jiff::Timestamp::now())
+            && let Err(e) = super::questions::withdraw(dir, &outcome.ended.session, jiff::Timestamp::now())
         {
-            eprintln!(
-                "gruntas: session {}'s questions were not withdrawn as it ended: {e}",
-                outcome.ended.session
-            );
+            eprintln!("gruntas: session {}'s questions were not withdrawn as it ended: {e}", outcome.ended.session);
         }
-        let Some(held) = self.held.get(&outcome.ended.session) else {
-            return;
-        };
+        let Some(held) = self.held.get(&outcome.ended.session) else { return };
         if let (Some(dir), Some(Origin::Chat { chat, .. })) = (&self.chats, &held.origin)
             && chat == gruntas_client::chat::VIA
         {
             let now = jiff::Timestamp::now();
-            if outcome.ended.end == End::Stopped
-                && !super::chat_route::has_line(dir, &held.session, now)
-            {
+            if outcome.ended.end == End::Stopped && !super::chat_route::has_line(dir, &held.session, now) {
                 return;
             }
             if let Err(e) = super::chat_route::outcome(dir, outcome, &held, now) {
-                eprintln!(
-                    "gruntas: session {}'s outcome was not said in the chat: {e}",
-                    held.session
-                );
+                eprintln!("gruntas: session {}'s outcome was not said in the chat: {e}", held.session);
             }
             return;
         }
@@ -201,20 +174,14 @@ pub struct Ask {
 }
 
 /// Which machine runs a session: its device and its name, or none.
-pub type Holder =
-    Box<dyn Fn(&str) -> Option<(gruntas_client::e2e::DeviceId, String)> + Send + Sync>;
+pub type Holder = Box<dyn Fn(&str) -> Option<(gruntas_client::e2e::DeviceId, String)> + Send + Sync>;
 
 impl Forward for Ask {
     fn message(&self, session: &str, text: &str, from: &From) -> Result<(), String> {
         use gruntas_client::host_command::{HostAnswer, HostCommand};
-        let (to, name) =
-            (self.holder)(session).ok_or_else(|| "no machine of yours runs it".to_string())?;
+        let (to, name) = (self.holder)(session).ok_or_else(|| "no machine of yours runs it".to_string())?;
         let a = (self.keys)(false).map_err(|r| r.message)?;
-        let command = HostCommand::Message {
-            session: session.to_string(),
-            text: text.to_string(),
-            origin: from.clone(),
-        };
+        let command = HostCommand::Message { session: session.to_string(), text: text.to_string(), origin: from.clone() };
         match super::god::ask(&a, &to, &name, &command, super::god::ASK_WAIT) {
             Ok(HostAnswer::Delivered { .. }) => Ok(()),
             Ok(HostAnswer::Refused { message, .. }) => Err(message),
@@ -225,19 +192,10 @@ impl Forward for Ask {
 
     fn keep_on(&self, device: &str, text: &str) -> Result<(), String> {
         use gruntas_client::host_command::{HostAnswer, HostCommand};
-        let to = gruntas_client::e2e::DeviceId::parse(device)
-            .ok_or_else(|| "its machine is not named by a device id".to_string())?;
+        let to = gruntas_client::e2e::DeviceId::parse(device).ok_or_else(|| "its machine is not named by a device id".to_string())?;
         let a = (self.keys)(false).map_err(|r| r.message)?;
-        let command = HostCommand::Outcome {
-            text: text.to_string(),
-        };
-        match super::god::ask(
-            &a,
-            &to,
-            "the machine it was asked on",
-            &command,
-            super::god::ASK_WAIT,
-        ) {
+        let command = HostCommand::Outcome { text: text.to_string() };
+        match super::god::ask(&a, &to, "the machine it was asked on", &command, super::god::ASK_WAIT) {
             Ok(HostAnswer::Recorded) => Ok(()),
             Ok(HostAnswer::Refused { message, .. }) => Err(message),
             Ok(other) => Err(format!("it answered {other:?}")),
@@ -257,21 +215,8 @@ pub struct Tell {
 /// `text` to `caller`, the agent that asked for `held`: in its inbox when
 /// this daemon runs it, else through `forward`. Kept for this machine's
 /// `status` when neither reaches it, and said so.
-fn to_caller(
-    dir: &Path,
-    forward: Option<&dyn Forward>,
-    held: &HeldSession,
-    caller: &str,
-    text: &str,
-) -> std::io::Result<()> {
-    let from = From {
-        kind: OriginKind::Agent,
-        session_id: Some(held.session.clone()),
-        device: Some(held.machine.clone()),
-        attendance: None,
-        via: None,
-        role: None,
-    };
+fn to_caller(dir: &Path, forward: Option<&dyn Forward>, held: &HeldSession, caller: &str, text: &str) -> std::io::Result<()> {
+    let from = From { kind: OriginKind::Agent, session_id: Some(held.session.clone()), device: Some(held.machine.clone()), attendance: None, via: None, role: None };
     if super::lists::here(dir, caller) {
         return super::god::inbox::nudge(dir, caller, text, from);
     }
@@ -282,10 +227,7 @@ fn to_caller(
         },
         None => "this machine does not run it, and nothing forwards here".to_string(),
     };
-    eprintln!(
-        "gruntas: session {}'s word to the session that asked for it did not reach it ({why}); kept for gruntas status here",
-        held.session
-    );
+    eprintln!("gruntas: session {}'s word to the session that asked for it did not reach it ({why}); kept for gruntas status here", held.session);
     keep(dir, text.strip_prefix("gruntas: ").unwrap_or(text))
 }
 
@@ -294,46 +236,16 @@ impl Say for Tell {
         let now = jiff::Timestamp::now();
         let told = match &held.origin {
             Some(Origin::Chat { .. }) => {
-                let label = Label {
-                    machine: gruntas_client::ring::machine_name(&held.machine),
-                    project: held
-                        .project
-                        .rsplit('/')
-                        .next()
-                        .map(str::to_string)
-                        .filter(|p| !p.is_empty()),
-                    session: None,
-                    kind: "Session".into(),
-                };
-                let send = ChatSend::Message {
-                    id: gruntas_store::new_id(),
-                    label: Some(label),
-                    text: text.to_string(),
-                    buttons: Vec::new(),
-                    item: Some(ChatItem::Session {
-                        session: held.session.clone(),
-                    }),
-                    ring: None,
-                };
+                let label = Label { machine: gruntas_client::ring::machine_name(&held.machine), project: held.project.rsplit('/').next().map(str::to_string).filter(|p| !p.is_empty()), session: None, kind: "Session".into() };
+                let send = ChatSend::Message { id: gruntas_store::new_id(), label: Some(label), text: text.to_string(), buttons: Vec::new(), item: Some(ChatItem::Session { session: held.session.clone() }), ring: None };
                 follow::say(&self.dir, send, now)
             }
-            Some(Origin::Session { session }) => to_caller(
-                &self.dir,
-                self.forward.as_deref(),
-                held,
-                session,
-                &format!("gruntas: {text}"),
-            ),
-            Some(Origin::Terminal { device }) => {
-                to_terminal(&self.dir, self.forward.as_deref(), held, device, text)
-            }
+            Some(Origin::Session { session }) => to_caller(&self.dir, self.forward.as_deref(), held, session, &format!("gruntas: {text}")),
+            Some(Origin::Terminal { device }) => to_terminal(&self.dir, self.forward.as_deref(), held, device, text),
             _ => keep(&self.dir, text),
         };
         if let Err(e) = told {
-            eprintln!(
-                "gruntas: session {}'s outcome was not said: {e}",
-                held.session
-            );
+            eprintln!("gruntas: session {}'s outcome was not said: {e}", held.session);
         }
     }
 }
@@ -341,18 +253,11 @@ impl Say for Tell {
 /// Needs you, said to the agent that asked for `held` (an MCP caller, here
 /// or through `forward`), in its inbox: the chat is rung and the terminal
 /// shows it on `gruntas status`, so they are told nothing here.
-pub fn needs_you(
-    dir: &Path,
-    forward: Option<&dyn Forward>,
-    held: &HeldSession,
-    question: &str,
-) -> std::io::Result<()> {
+pub fn needs_you(dir: &Path, forward: Option<&dyn Forward>, held: &HeldSession, question: &str) -> std::io::Result<()> {
     let question = gruntas_client::lists::clean(question);
     let line = format!("? \"{}\" needs you: {question}", held.title);
     match &held.origin {
-        Some(Origin::Session { session }) => {
-            to_caller(dir, forward, held, session, &format!("gruntas: {line}"))
-        }
+        Some(Origin::Session { session }) => to_caller(dir, forward, held, session, &format!("gruntas: {line}")),
         // A person at another machine's terminal: there, on its status.
         Some(Origin::Terminal { device }) => to_terminal(dir, forward, held, device, &line),
         _ => Ok(()),
@@ -362,13 +267,7 @@ pub fn needs_you(
 /// `text` to the `gruntas status` of `device`, the machine whose terminal
 /// asked for `held` (D14): through `forward`; kept on this machine's
 /// `status` when it does not reach it, and said so.
-fn to_terminal(
-    dir: &Path,
-    forward: Option<&dyn Forward>,
-    held: &HeldSession,
-    device: &str,
-    text: &str,
-) -> std::io::Result<()> {
+fn to_terminal(dir: &Path, forward: Option<&dyn Forward>, held: &HeldSession, device: &str, text: &str) -> std::io::Result<()> {
     let why = match forward {
         Some(f) => match f.keep_on(device, text) {
             Ok(()) => return Ok(()),
@@ -376,10 +275,7 @@ fn to_terminal(
         },
         None => "nothing forwards here".to_string(),
     };
-    eprintln!(
-        "gruntas: session {}'s word to the machine it was asked on did not reach it ({why}); kept for gruntas status here",
-        held.session
-    );
+    eprintln!("gruntas: session {}'s word to the machine it was asked on did not reach it ({why}); kept for gruntas status here", held.session);
     keep(dir, text)
 }
 
@@ -391,10 +287,7 @@ struct Kept {
 }
 
 fn read(dir: &Path) -> Kept {
-    std::fs::read(dir.join(FILE))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+    std::fs::read(dir.join(FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
 /// `text` kept for `gruntas status`.
@@ -404,11 +297,7 @@ pub fn keep(dir: &Path, text: &str) -> std::io::Result<()> {
     k.unseen.push(text.to_string());
     let over = k.unseen.len().saturating_sub(MOST);
     k.unseen.drain(..over);
-    write_private_synced(
-        dir,
-        FILE,
-        &serde_json::to_vec(&k).map_err(std::io::Error::other)?,
-    )
+    write_private_synced(dir, FILE, &serde_json::to_vec(&k).map_err(std::io::Error::other)?)
 }
 
 /// The outcomes `gruntas status` has not shown yet, oldest first.
@@ -422,15 +311,11 @@ pub fn seen(dir: &Path, shown: &[String]) {
     if shown.is_empty() {
         return;
     }
-    let Ok(_held) = super::questions::locked_briefly(dir, LOCK) else {
-        return;
-    };
+    let Ok(_held) = super::questions::locked_briefly(dir, LOCK) else { return };
     let mut k = read(dir);
     // The oldest past `MOST` may have gone meanwhile: what is left of
     // `shown` is where the kept lines start.
-    let from = (0..shown.len())
-        .find(|&i| k.unseen.starts_with(&shown[i..]))
-        .unwrap_or(shown.len());
+    let from = (0..shown.len()).find(|&i| k.unseen.starts_with(&shown[i..])).unwrap_or(shown.len());
     k.unseen.drain(..shown.len() - from);
     if let Ok(b) = serde_json::to_vec(&k) {
         let _ = write_private_synced(dir, FILE, &b);
@@ -440,17 +325,16 @@ pub fn seen(dir: &Path, shown: &[String]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
     use gruntas_client::chat::{ChatInput, ChatUpdate};
     use gruntas_client::direction::fake::{self, FakeHeld, FakeOutcomes, FakePrOpener, SESSION};
     use gruntas_client::direction::{Entrance, SessionEnded};
     use gruntas_client::host_command::HostAnswer;
-    use std::sync::Mutex;
 
     const CALLER: &str = "0190f3c2-0000-7000-8000-00000000ca11";
 
     fn dir(name: &str) -> PathBuf {
-        let home =
-            std::env::temp_dir().join(format!("gruntas-u09-out-{name}-{}", std::process::id()));
+        let home = std::env::temp_dir().join(format!("gruntas-u09-out-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         let dir = home.join("daemon");
         std::fs::create_dir_all(&dir).unwrap();
@@ -459,13 +343,7 @@ mod tests {
     }
 
     fn ended(end: End, changed: bool) -> SessionEnded {
-        SessionEnded {
-            session: SESSION.into(),
-            branch: fake::held_session().branch,
-            changed,
-            end,
-            reason: None,
-        }
+        SessionEnded { session: SESSION.into(), branch: fake::held_session().branch, changed, end, reason: None }
     }
 
     /// What was said, each with the origin it went back to.
@@ -474,10 +352,7 @@ mod tests {
 
     impl Say for Heard {
         fn say(&self, held: &HeldSession, text: &str) {
-            self.0
-                .lock()
-                .unwrap()
-                .push((held.origin.clone(), text.to_string()));
+            self.0.lock().unwrap().push((held.origin.clone(), text.to_string()));
         }
     }
 
@@ -488,26 +363,13 @@ mod tests {
         let h = fake::held_session();
         let heard = Arc::new(Heard::default());
         let outcomes = Reporter::new(Arc::new(FakeHeld::with(vec![h.clone()])), heard.clone());
-        fake::end_session(
-            &ended(End::Done, true),
-            &h,
-            &FakePrOpener::opened(),
-            &outcomes,
-        );
+        fake::end_session(&ended(End::Done, true), &h, &FakePrOpener::opened(), &outcomes);
         let sent = heard.0.lock().unwrap();
         let (to, text) = &sent[0];
         assert_eq!(to, &h.origin, "D14: back to the chat message it came from");
-        assert!(
-            text.contains(&h.title) && !text.contains(SESSION),
-            "D7, D19: {text}"
-        );
+        assert!(text.contains(&h.title) && !text.contains(SESSION), "D7, D19: {text}");
         drop(sent);
-        let o = fake::end_session(
-            &ended(End::Stopped, true),
-            &h,
-            &FakePrOpener::opened(),
-            &FakeOutcomes::default(),
-        );
+        let o = fake::end_session(&ended(End::Stopped, true), &h, &FakePrOpener::opened(), &FakeOutcomes::default());
         assert_eq!(o.pr, Pr::NotDone);
     }
 
@@ -516,76 +378,19 @@ mod tests {
     #[test]
     fn u09_done_carries_the_pr_or_why_there_is_none() {
         let h = fake::held_session();
-        let say = |end, pr| {
-            said(
-                &h,
-                &Outcome {
-                    ended: SessionEnded {
-                        reason: Some("the tests would not build".into()),
-                        ..ended(end, true)
-                    },
-                    pr,
-                },
-            )
-            .unwrap_or_default()
-        };
-        assert_eq!(
-            say(
-                End::Done,
-                Pr::Opened {
-                    url: "https://github.com/acme/shop/pull/7".into()
-                }
-            ),
-            "✓ \"Fix the login test\" is done: https://github.com/acme/shop/pull/7"
-        );
-        assert_eq!(
-            say(End::Done, Pr::NoChanges),
-            "✓ \"Fix the login test\" is done, with no changes, so no PR"
-        );
-        let no_sign_in = say(
-            End::Done,
-            Pr::NoSignIn {
-                branch: h.branch.clone(),
-                command:
-                    "gh pr create --head gruntas/fix-the-login-test --title 'Fix the login test'"
-                        .into(),
-            },
-        );
-        assert_eq!(
-            no_sign_in.lines().last(),
-            Some("  gh pr create --head gruntas/fix-the-login-test --title 'Fix the login test'"),
-            "{no_sign_in}"
-        );
-        assert!(
-            no_sign_in.contains(&h.branch) && no_sign_in.contains("GitHub isn't signed in"),
-            "{no_sign_in}"
-        );
+        let say = |end, pr| said(&h, &Outcome { ended: SessionEnded { reason: Some("the tests would not build".into()), ..ended(end, true) }, pr }).unwrap_or_default();
+        assert_eq!(say(End::Done, Pr::Opened { url: "https://github.com/acme/shop/pull/7".into() }), "✓ \"Fix the login test\" is done: https://github.com/acme/shop/pull/7");
+        assert_eq!(say(End::Done, Pr::NoChanges), "✓ \"Fix the login test\" is done, with no changes, so no PR");
+        let no_sign_in = say(End::Done, Pr::NoSignIn { branch: h.branch.clone(), command: "gh pr create --head gruntas/fix-the-login-test --title 'Fix the login test'".into() });
+        assert_eq!(no_sign_in.lines().last(), Some("  gh pr create --head gruntas/fix-the-login-test --title 'Fix the login test'"), "{no_sign_in}");
+        assert!(no_sign_in.contains(&h.branch) && no_sign_in.contains("GitHub isn't signed in"), "{no_sign_in}");
         let failed_pr = say(End::Done, Pr::Failed(failure::crashed("x")));
-        assert!(
-            failed_pr.starts_with("✓ \"Fix the login test\" is done, with no PR:"),
-            "{failed_pr}"
-        );
-        assert_eq!(
-            say(End::Failed, Pr::NotDone),
-            "✗ \"Fix the login test\" failed: the tests would not build. Pick it up again:\n  gruntas sessions attach 'Fix the login test'"
-        );
+        assert!(failed_pr.starts_with("✓ \"Fix the login test\" is done, with no PR:"), "{failed_pr}");
+        assert_eq!(say(End::Failed, Pr::NotDone), "✗ \"Fix the login test\" failed: the tests would not build. Pick it up again:\n  gruntas sessions attach 'Fix the login test'");
         assert!(say(End::Crashed, Pr::NotDone).contains("Its work is kept"));
-        assert_eq!(
-            said(
-                &h,
-                &Outcome {
-                    ended: ended(End::Stopped, true),
-                    pr: Pr::NotDone
-                }
-            ),
-            None,
-            "a stop is the person's own: nothing said"
-        );
+        assert_eq!(said(&h, &Outcome { ended: ended(End::Stopped, true), pr: Pr::NotDone }), None, "a stop is the person's own: nothing said");
         for text in [no_sign_in, failed_pr] {
-            assert!(
-                !text.contains(SESSION) && !text.contains(&h.worktree),
-                "D19: no ids or paths: {text}"
-            );
+            assert!(!text.contains(SESSION) && !text.contains(&h.worktree), "D19: no ids or paths: {text}");
         }
     }
 
@@ -595,69 +400,30 @@ mod tests {
     fn u09_one_outcome_per_entrance() {
         let dir = dir("entrances");
         let chat = fake::held_session();
-        let caller = HeldSession {
-            entrance: Entrance::Mcp,
-            origin: Some(Origin::Session {
-                session: CALLER.to_string(),
-            }),
-            ..chat.clone()
-        };
-        let terminal = HeldSession {
-            entrance: Entrance::Terminal,
-            origin: None,
-            ..chat.clone()
-        };
+        let caller = HeldSession { entrance: Entrance::Mcp, origin: Some(Origin::Session { session: CALLER.to_string() }), ..chat.clone() };
+        let terminal = HeldSession { entrance: Entrance::Terminal, origin: None, ..chat.clone() };
         // The caller is a session this daemon runs.
         {
             use crate::protocol::{Activity, PluginHarness, Registration};
             let mut r = crate::daemon::registry::Registry::default();
-            r.apply(&Activity::Register(Registration {
-                session_id: CALLER.to_string(),
-                harness: PluginHarness::Claude,
-                harness_pid: None,
-                config_home: None,
-                cwd: None,
-                repository: None,
-                transcript_path: None,
-                attendance: None,
-            }));
+            r.apply(&Activity::Register(Registration { session_id: CALLER.to_string(), harness: PluginHarness::Claude, harness_pid: None, config_home: None, cwd: None, repository: None, transcript_path: None, attendance: None }));
             r.save(&dir).unwrap();
         }
-        let outcome = Outcome {
-            ended: ended(End::Done, true),
-            pr: Pr::Opened {
-                url: "https://github.com/acme/shop/pull/7".into(),
-            },
-        };
+        let outcome = Outcome { ended: ended(End::Done, true), pr: Pr::Opened { url: "https://github.com/acme/shop/pull/7".into() } };
         for held in [&chat, &caller, &terminal] {
-            let outcomes = Reporter::new(
-                Arc::new(FakeHeld::with(vec![held.clone()])),
-                Arc::new(Tell {
-                    dir: dir.clone(),
-                    forward: None,
-                }),
-            );
+            let outcomes = Reporter::new(Arc::new(FakeHeld::with(vec![held.clone()])), Arc::new(Tell { dir: dir.clone(), forward: None }));
             outcomes.report(&outcome);
         }
         // The chat: one message about the session.
-        let follow: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(dir.join(follow::FILE)).unwrap()).unwrap();
+        let follow: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join(follow::FILE)).unwrap()).unwrap();
         let waiting = follow["waiting"].as_array().unwrap();
         assert_eq!(waiting.len(), 1);
         assert_eq!(waiting[0]["send"]["item"]["session"], SESSION);
-        assert!(
-            waiting[0]["send"]["text"]
-                .as_str()
-                .unwrap()
-                .contains("pull/7")
-        );
+        assert!(waiting[0]["send"]["text"].as_str().unwrap().contains("pull/7"));
         // The MCP caller: one line in its inbox.
         let inbox = std::fs::read_to_string(super::super::god::inbox::path(&dir, CALLER)).unwrap();
         assert_eq!(inbox.lines().count(), 1);
-        assert!(
-            inbox.contains("is done: https://github.com/acme/shop/pull/7"),
-            "{inbox}"
-        );
+        assert!(inbox.contains("is done: https://github.com/acme/shop/pull/7"), "{inbox}");
         // Needs you reaches the caller's inbox too; the chat and the
         // terminal hear it from the ring and `status`.
         for held in [&chat, &caller, &terminal] {
@@ -668,18 +434,11 @@ mod tests {
         assert!(inbox.contains("needs you: Merge it?"), "{inbox}");
         // The terminal: once on `status`.
         let lines = unseen(&dir);
-        assert_eq!(
-            lines,
-            ["✓ \"Fix the login test\" is done: https://github.com/acme/shop/pull/7"]
-        );
+        assert_eq!(lines, ["✓ \"Fix the login test\" is done: https://github.com/acme/shop/pull/7"]);
         // The same words kept again before they were marked seen stay.
         keep(&dir, &lines[0]).unwrap();
         seen(&dir, &lines);
-        assert_eq!(
-            unseen(&dir),
-            lines,
-            "the second Done of the same words stays to be shown"
-        );
+        assert_eq!(unseen(&dir), lines, "the second Done of the same words stays to be shown");
         seen(&dir, &lines);
         assert!(unseen(&dir).is_empty(), "shown once");
     }
@@ -692,34 +451,11 @@ mod tests {
         let h = fake::held_session();
         let sessions = Arc::new(FakeHeld::with(vec![h.clone()]));
         let hold = super::super::questions::Hold::new(dir.clone(), sessions.clone());
-        let q = gruntas_client::protocol::Question {
-            id: "q".into(),
-            header: String::new(),
-            question: "Merge it?".into(),
-            options: Vec::new(),
-            multi_select: false,
-            secret: false,
-        };
-        gruntas_client::direction::QuestionHold::hold(
-            &hold,
-            gruntas_client::direction::HeldQuestion {
-                session: SESSION.into(),
-                title: h.title.clone(),
-                request: "r1".into(),
-                question: q,
-            },
-        );
-        assert_eq!(
-            super::super::questions::waiting(&dir, jiff::Timestamp::now()).len(),
-            1
-        );
+        let q = gruntas_client::protocol::Question { id: "q".into(), header: String::new(), question: "Merge it?".into(), options: Vec::new(), multi_select: false, secret: false };
+        gruntas_client::direction::QuestionHold::hold(&hold, gruntas_client::direction::HeldQuestion { session: SESSION.into(), title: h.title.clone(), request: "r1".into(), question: q });
+        assert_eq!(super::super::questions::waiting(&dir, jiff::Timestamp::now()).len(), 1);
         let heard = Arc::new(Heard::default());
-        Reporter::new(sessions, heard.clone())
-            .withdrawing(dir.clone())
-            .report(&Outcome {
-                ended: ended(End::Stopped, false),
-                pr: Pr::NotDone,
-            });
+        Reporter::new(sessions, heard.clone()).withdrawing(dir.clone()).report(&Outcome { ended: ended(End::Stopped, false), pr: Pr::NotDone });
         assert!(super::super::questions::waiting(&dir, jiff::Timestamp::now()).is_empty());
         assert!(heard.0.lock().unwrap().is_empty(), "a stop says nothing");
     }
@@ -730,18 +466,11 @@ mod tests {
 
     impl Forward for Sent {
         fn message(&self, session: &str, text: &str, from: &From) -> Result<(), String> {
-            assert_eq!(
-                (from.kind, from.session_id.as_deref()),
-                (OriginKind::Agent, Some(SESSION)),
-                "from the started session, as an agent"
-            );
+            assert_eq!((from.kind, from.session_id.as_deref()), (OriginKind::Agent, Some(SESSION)), "from the started session, as an agent");
             if self.1 {
                 return Err("laptop is asleep".into());
             }
-            self.0
-                .lock()
-                .unwrap()
-                .push((session.to_string(), text.to_string()));
+            self.0.lock().unwrap().push((session.to_string(), text.to_string()));
             Ok(())
         }
     }
@@ -753,61 +482,21 @@ mod tests {
     #[test]
     fn u09_a_caller_on_another_machine_hears_through_the_sealed_path() {
         let dir = dir("remote-caller");
-        let h = HeldSession {
-            entrance: Entrance::Mcp,
-            origin: Some(Origin::Session {
-                session: CALLER.to_string(),
-            }),
-            ..fake::held_session()
-        };
+        let h = HeldSession { entrance: Entrance::Mcp, origin: Some(Origin::Session { session: CALLER.to_string() }), ..fake::held_session() };
         let sent = Arc::new(Sent::default());
-        let outcome = Outcome {
-            ended: ended(End::Done, true),
-            pr: Pr::Opened {
-                url: "https://github.com/acme/shop/pull/7".into(),
-            },
-        };
-        Reporter::new(
-            Arc::new(FakeHeld::with(vec![h.clone()])),
-            Arc::new(Tell {
-                dir: dir.clone(),
-                forward: Some(sent.clone()),
-            }),
-        )
-        .report(&outcome);
+        let outcome = Outcome { ended: ended(End::Done, true), pr: Pr::Opened { url: "https://github.com/acme/shop/pull/7".into() } };
+        Reporter::new(Arc::new(FakeHeld::with(vec![h.clone()])), Arc::new(Tell { dir: dir.clone(), forward: Some(sent.clone()) })).report(&outcome);
         needs_you(&dir, Some(&*sent), &h, "Merge it?").unwrap();
         let sent_now = sent.0.lock().unwrap().clone();
         assert_eq!(sent_now.len(), 2, "{sent_now:?}");
         assert!(sent_now.iter().all(|(to, _)| to == CALLER));
-        assert!(
-            sent_now[0]
-                .1
-                .contains("is done: https://github.com/acme/shop/pull/7")
-                && sent_now[1].1.contains("needs you: Merge it?"),
-            "{sent_now:?}"
-        );
-        assert!(
-            unseen(&dir).is_empty(),
-            "not kept on the running machine's status"
-        );
-        assert!(
-            !super::super::god::inbox::path(&dir, CALLER).exists(),
-            "nor in a local inbox nobody reads"
-        );
+        assert!(sent_now[0].1.contains("is done: https://github.com/acme/shop/pull/7") && sent_now[1].1.contains("needs you: Merge it?"), "{sent_now:?}");
+        assert!(unseen(&dir).is_empty(), "not kept on the running machine's status");
+        assert!(!super::super::god::inbox::path(&dir, CALLER).exists(), "nor in a local inbox nobody reads");
         // Unreachable: kept here, never lost.
         let asleep = Arc::new(Sent(Mutex::default(), true));
-        Reporter::new(
-            Arc::new(FakeHeld::with(vec![h])),
-            Arc::new(Tell {
-                dir: dir.clone(),
-                forward: Some(asleep),
-            }),
-        )
-        .report(&outcome);
-        assert_eq!(
-            unseen(&dir),
-            ["✓ \"Fix the login test\" is done: https://github.com/acme/shop/pull/7"]
-        );
+        Reporter::new(Arc::new(FakeHeld::with(vec![h])), Arc::new(Tell { dir: dir.clone(), forward: Some(asleep) })).report(&outcome);
+        assert_eq!(unseen(&dir), ["✓ \"Fix the login test\" is done: https://github.com/acme/shop/pull/7"]);
     }
 
     /// U11: a terminal start placed on another machine (D8) has its outcome,
@@ -823,31 +512,10 @@ mod tests {
         const LAPTOP: &str = "0123456789abcdef0123456789abcdef";
         // The `direct` from the laptop's terminal, as this machine's entry
         // marks it: held with the laptop as its origin.
-        let r = Request {
-            remote: true,
-            sent_from: Some(LAPTOP.into()),
-            ..Request::new("fix the login test", Entrance::Terminal)
-        };
-        assert_eq!(
-            super::super::start::held_origin(&r),
-            Some(Origin::Terminal {
-                device: LAPTOP.into()
-            })
-        );
-        assert_eq!(
-            super::super::start::held_origin(&Request {
-                remote: false,
-                ..r.clone()
-            }),
-            None,
-            "typed here: this machine's status"
-        );
-        let sealed = Request {
-            origin: Some(Origin::Terminal {
-                device: LAPTOP.into(),
-            }),
-            ..Request::new("fix it", Entrance::Terminal)
-        };
+        let r = Request { remote: true, sent_from: Some(LAPTOP.into()), ..Request::new("fix the login test", Entrance::Terminal) };
+        assert_eq!(super::super::start::held_origin(&r), Some(Origin::Terminal { device: LAPTOP.into() }));
+        assert_eq!(super::super::start::held_origin(&Request { remote: false, ..r.clone() }), None, "typed here: this machine's status");
+        let sealed = Request { origin: Some(Origin::Terminal { device: LAPTOP.into() }), ..Request::new("fix it", Entrance::Terminal) };
         assert!(sealed.unfit().is_some(), "never carried by a request");
         // The laptop keeps what the sealed command brings for its status.
         struct Laptop(PathBuf, bool);
@@ -864,46 +532,16 @@ mod tests {
             }
         }
         let (studio, laptop) = (dir("typed-elsewhere-studio"), dir("typed-elsewhere-laptop"));
-        let h = HeldSession {
-            entrance: Entrance::Terminal,
-            origin: super::super::start::held_origin(&r),
-            ..fake::held_session()
-        };
+        let h = HeldSession { entrance: Entrance::Terminal, origin: super::super::start::held_origin(&r), ..fake::held_session() };
         let forward = Arc::new(Laptop(laptop.clone(), false));
-        let outcome = Outcome {
-            ended: ended(End::Done, true),
-            pr: Pr::Opened {
-                url: "https://github.com/acme/shop/pull/7".into(),
-            },
-        };
-        Reporter::new(
-            Arc::new(FakeHeld::with(vec![h.clone()])),
-            Arc::new(Tell {
-                dir: studio.clone(),
-                forward: Some(forward.clone()),
-            }),
-        )
-        .report(&outcome);
+        let outcome = Outcome { ended: ended(End::Done, true), pr: Pr::Opened { url: "https://github.com/acme/shop/pull/7".into() } };
+        Reporter::new(Arc::new(FakeHeld::with(vec![h.clone()])), Arc::new(Tell { dir: studio.clone(), forward: Some(forward.clone()) })).report(&outcome);
         needs_you(&studio, Some(&*forward), &h, "Merge it?").unwrap();
-        assert_eq!(
-            unseen(&laptop),
-            [
-                "✓ \"Fix the login test\" is done: https://github.com/acme/shop/pull/7",
-                "? \"Fix the login test\" needs you: Merge it?"
-            ],
-            "on the typing machine's status"
-        );
+        assert_eq!(unseen(&laptop), ["✓ \"Fix the login test\" is done: https://github.com/acme/shop/pull/7", "? \"Fix the login test\" needs you: Merge it?"], "on the typing machine's status");
         assert!(unseen(&studio).is_empty(), "not the running machine's");
         // Unreachable: kept here.
         let asleep = Arc::new(Laptop(laptop, true));
-        Reporter::new(
-            Arc::new(FakeHeld::with(vec![h])),
-            Arc::new(Tell {
-                dir: studio.clone(),
-                forward: Some(asleep),
-            }),
-        )
-        .report(&outcome);
+        Reporter::new(Arc::new(FakeHeld::with(vec![h])), Arc::new(Tell { dir: studio.clone(), forward: Some(asleep) })).report(&outcome);
         assert_eq!(unseen(&studio).len(), 1);
     }
 
@@ -916,60 +554,21 @@ mod tests {
         let dir = dir("reply");
         let h = fake::held_session();
         let store = Arc::new(FakeHeld::with(vec![h.clone()]));
-        Reporter::new(
-            store.clone(),
-            Arc::new(Tell {
-                dir: dir.clone(),
-                forward: None,
-            }),
-        )
-        .report(&Outcome {
-            ended: ended(End::Done, true),
-            pr: Pr::Opened {
-                url: "https://github.com/acme/shop/pull/7".into(),
-            },
-        });
-        let follow: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(dir.join(follow::FILE)).unwrap()).unwrap();
-        let item: ChatItem =
-            serde_json::from_value(follow["waiting"][0]["send"]["item"].clone()).unwrap();
-        let reply = ChatUpdate {
-            id: "0190f3c2-0000-7000-8000-0000000000bb".into(),
-            at: "2026-12-19T09:00:00Z".into(),
-            input: ChatInput::Reply {
-                message: 8,
-                to: 7,
-                text: "Also cover the logout path".into(),
-                item: Some(item),
-                quoted: None,
-            },
-        };
+        Reporter::new(store.clone(), Arc::new(Tell { dir: dir.clone(), forward: None })).report(&Outcome { ended: ended(End::Done, true), pr: Pr::Opened { url: "https://github.com/acme/shop/pull/7".into() } });
+        let follow: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join(follow::FILE)).unwrap()).unwrap();
+        let item: ChatItem = serde_json::from_value(follow["waiting"][0]["send"]["item"].clone()).unwrap();
+        let reply = ChatUpdate { id: "0190f3c2-0000-7000-8000-0000000000bb".into(), at: "2026-12-19T09:00:00Z".into(), input: ChatInput::Reply { message: 8, to: 7, text: "Also cover the logout path".into(), item: Some(item), quoted: None } };
         let to = Mutex::new(Vec::new());
         let deliver = |s: &super::super::god::inbox::Steer| {
             to.lock().unwrap().push(s.clone());
-            HostAnswer::Delivered {
-                session: SESSION.into(),
-            }
+            HostAnswer::Delivered { session: SESSION.into() }
         };
-        let m = follow::Machine {
-            name: "studio",
-            remote: gruntas_client::remote::Remote::Full,
-            tasks: &[],
-        };
-        assert!(
-            follow::reply(&dir, &m, &reply, &deliver, jiff::Timestamp::now()).unwrap(),
-            "a reply to Done is a message to its session"
-        );
+        let m = follow::Machine { name: "studio", remote: gruntas_client::remote::Remote::Full, tasks: &[] };
+        assert!(follow::reply(&dir, &m, &reply, &deliver, jiff::Timestamp::now()).unwrap(), "a reply to Done is a message to its session");
         let to = to.lock().unwrap();
-        assert!(
-            matches!(&to[..], [super::super::god::inbox::Steer::Message { text, .. }] if text.contains("Also cover the logout path")),
-            "{to:?}"
-        );
+        assert!(matches!(&to[..], [super::super::god::inbox::Steer::Message { text, .. }] if text.contains("Also cover the logout path")), "{to:?}");
         // Its branch and worktree are the held session's own: a message to
         // the same session runs there.
-        assert!(
-            store.get(SESSION).is_some(),
-            "the session the reply reached is still held"
-        );
+        assert!(store.get(SESSION).is_some(), "the session the reply reached is still held");
     }
 }

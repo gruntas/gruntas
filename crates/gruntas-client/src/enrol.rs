@@ -27,7 +27,7 @@
 
 pub use gruntas_core::enrol::*;
 
-use crate::device_chain::{Chain, Change, Kind, SignedEntry, Subject};
+use crate::device_chain::{Change, Chain, Kind, SignedEntry, Subject};
 use crate::e2e::{self, DeviceKey, DeviceSigner, SigningKey};
 use crate::keystore::Keystore;
 use crate::pairing::NewDevice;
@@ -56,9 +56,7 @@ fn read(input: &mut dyn BufRead) -> Result<Option<Message>, Failed> {
     if n == 0 {
         return Ok(None);
     }
-    Message::parse(&line).map(Some).ok_or_else(|| {
-        Failed("the other machine sent a line that is not an enrolment message".into())
-    })
+    Message::parse(&line).map(Some).ok_or_else(|| Failed("the other machine sent a line that is not an enrolment message".into()))
 }
 
 fn expect(input: &mut dyn BufRead) -> Result<Message, Failed> {
@@ -74,9 +72,7 @@ fn send(output: &mut dyn Write, m: &Message) -> Result<(), Failed> {
 /// What A prints of B's text: no control characters, so B cannot move
 /// A's cursor or rewrite what A already showed.
 pub fn printable(text: &str) -> String {
-    text.chars()
-        .filter(|c| !c.is_control() && !crate::device_chain::refused_in_name(*c))
-        .collect()
+    text.chars().filter(|c| !c.is_control() && !crate::device_chain::refused_in_name(*c)).collect()
 }
 
 // ------------------------------------------------------------------ B
@@ -112,12 +108,7 @@ pub struct Joined {
 /// B's side. `save` keeps the key the registry handed over — called once,
 /// as soon as it is collected and held to A's person, since the registry
 /// keeps no copy. A machine that already holds a user key is refused.
-pub fn join(
-    side: &JoinSide<'_>,
-    input: &mut dyn BufRead,
-    output: &mut dyn Write,
-    save: &mut dyn FnMut(&CliAuthorization) -> Result<(), String>,
-) -> Result<Joined, Failed> {
+pub fn join(side: &JoinSide<'_>, input: &mut dyn BufRead, output: &mut dyn Write, save: &mut dyn FnMut(&CliAuthorization) -> Result<(), String>) -> Result<Joined, Failed> {
     let store = side.store;
     let device = store.device_key()?;
     let signing = store.signing_key()?;
@@ -125,28 +116,14 @@ pub fn join(
     // one never overwrites keys it did not make. With a sign-in, it is a
     // re-run's (R-ONB-27), held to A's person below.
     if side.signed_in.is_none() && store.user_keys()?.is_some() {
-        return Err(Failed(
-            "this machine already holds a user key, so it is set up already".into(),
-        ));
+        return Err(Failed("this machine already holds a user key, so it is set up already".into()));
     }
-    let state = if side.signed_in.is_some() {
-        "signed_in"
-    } else {
-        "new"
-    };
-    let me = NewDevice {
-        kind: Kind::Device,
-        device: device.public(),
-        signing: signing.public(),
-        name: side.name.clone(),
-        os: side.os.clone(),
-    };
+    let state = if side.signed_in.is_some() { "signed_in" } else { "new" };
+    let me = NewDevice { kind: Kind::Device, device: device.public(), signing: signing.public(), name: side.name.clone(), os: side.os.clone() };
     let (joiner, hi) = hello(me, side.version, state);
     send(output, &hi)?;
     let (accepted, proof) = joiner.receive_accept(&expect(input)?, &device, &signing)?;
-    let signer = || -> Result<_, Failed> {
-        Ok(DeviceSigner::new(device.id(), store.signing_key()?).shared())
-    };
+    let signer = || -> Result<_, Failed> { Ok(DeviceSigner::new(device.id(), store.signing_key()?).shared()) };
     // Signed in already: to A's person, or refused naming the account —
     // before the proof, so A lists nothing and seals nothing to it.
     let keyed = match &side.signed_in {
@@ -154,18 +131,8 @@ pub fn join(
             let keyed = Client::new(side.api, token).signed_by(signer()?);
             let key = keyed.verify_key()?;
             if key.user_id != accepted.user_id {
-                let account = [
-                    key.name.as_str(),
-                    key.workspace_name.as_str(),
-                    key.user_id.as_str(),
-                ]
-                .into_iter()
-                .find(|s| !s.is_empty())
-                .unwrap_or("another person");
-                return Err(Failed(format!(
-                    "this machine is signed in to another account ({}). Sign it out there with gruntas logout, then try again",
-                    printable(account)
-                )));
+                let account = [key.name.as_str(), key.workspace_name.as_str(), key.user_id.as_str()].into_iter().find(|s| !s.is_empty()).unwrap_or("another person");
+                return Err(Failed(format!("this machine is signed in to another account ({}). Sign it out there with gruntas logout, then try again", printable(account))));
             }
             Some(keyed)
         }
@@ -177,24 +144,15 @@ pub fn join(
     // is all the registry hands the key to.
     if let Some(keyed) = keyed {
         keyed.claim_key_device()?;
-        let Message::Payload { payload } = expect(input)? else {
-            return Err(Failed("the other machine sent no payload".into()));
-        };
+        let Message::Payload { payload } = expect(input)? else { return Err(Failed("the other machine sent no payload".into())) };
         return finish(side, output, &accepted, &device, &payload);
     }
     let keyless = Client::new(side.api, "").signed_by(signer()?);
     let auth = keyless.start_cli_authorization(LoginAction::Login, &accepted.me.name)?;
-    send(
-        output,
-        &Message::ConfirmCode {
-            code: auth.code.clone(),
-        },
-    )?;
+    send(output, &Message::ConfirmCode { code: auth.code.clone() })?;
     // A sends the payload only once it has approved the sign-in, so B
     // waits on the channel, not the registry: a drop ends this at once.
-    let Message::Payload { payload } = expect(input)? else {
-        return Err(Failed("the other machine sent no payload".into()));
-    };
+    let Message::Payload { payload } = expect(input)? else { return Err(Failed("the other machine sent no payload".into())) };
     let granted = keyless.collect_cli_authorization(&auth.slug)?;
     if granted.state != "approved" || granted.token.is_empty() {
         return Err(Failed("the sign-in was not approved".into()));
@@ -203,16 +161,12 @@ pub fn join(
     // dropped, and whatever this machine held before stays.
     let keyed = Client::new(side.api, &granted.token).signed_by(signer()?);
     if keyed.user_id()? != accepted.user_id {
-        return Err(Failed(
-            "the key the registry handed over is another person's".into(),
-        ));
+        return Err(Failed("the key the registry handed over is another person's".into()));
     }
     // Checked again before anything is kept: another gruntas run here may
     // have keyed this machine while it waited, and those keys stay.
     if store.user_keys()?.is_some() {
-        return Err(Failed(
-            "this machine was given a user key while it waited, so it is set up already".into(),
-        ));
+        return Err(Failed("this machine was given a user key while it waited, so it is set up already".into()));
     }
     save(&granted).map_err(Failed)?;
     keyed.claim_key_device()?;
@@ -220,21 +174,12 @@ pub fn join(
 }
 
 /// B's last step: the chain and user key A sent, checked and kept.
-fn finish(
-    side: &JoinSide<'_>,
-    output: &mut dyn Write,
-    accepted: &Accepted,
-    device: &DeviceKey,
-    payload: &str,
-) -> Result<Joined, Failed> {
+fn finish(side: &JoinSide<'_>, output: &mut dyn Write, accepted: &Accepted, device: &DeviceKey, payload: &str) -> Result<Joined, Failed> {
     let store = side.store;
     let payload = e2e::unhex(payload).ok_or_else(|| Failed("the payload is not hex".into()))?;
     // The chain that adds this machine; or, on a re-run, the chain that
     // lists it already.
-    let checked = pairing_payload::check(&payload, accepted.a_device, &accepted.me, device)
-        .or_else(|_| {
-            pairing_payload::check_listed(&payload, accepted.a_device, &accepted.me, device)
-        })?;
+    let checked = pairing_payload::check(&payload, accepted.a_device, &accepted.me, device).or_else(|_| pairing_payload::check_listed(&payload, accepted.a_device, &accepted.me, device))?;
     // Lock mode first (D9), before the keys: held to A's person and the
     // chain just checked.
     (side.keep_locks)(&accepted.user_id, &checked.chain, &checked.locks).map_err(Failed)?;
@@ -244,17 +189,8 @@ fn finish(
     store.save_user_keys(&checked.keys)?;
     store.save_device_list(&checked.entries)?;
     let seq = checked.chain.head().seq;
-    send(
-        output,
-        &Message::Joined {
-            seq,
-            name: accepted.me.name.clone(),
-        },
-    )?;
-    Ok(Joined {
-        seq,
-        name: accepted.me.name.clone(),
-    })
+    send(output, &Message::Joined { seq, name: accepted.me.name.clone() })?;
+    Ok(Joined { seq, name: accepted.me.name.clone() })
 }
 
 /// What A asks B to check it can fetch (A15), read once B joined: nothing
@@ -288,8 +224,7 @@ pub struct HostSide<'a> {
 }
 
 /// `HostSide::carried`.
-pub type Carried<'a> = dyn Fn(&Client, &UserKeys, &str, &Chain) -> Result<Vec<crate::add_machine::LockMode>, String>
-    + 'a;
+pub type Carried<'a> = dyn Fn(&Client, &UserKeys, &str, &Chain) -> Result<Vec<crate::add_machine::LockMode>, String> + 'a;
 
 /// A machine `host` added.
 pub struct Enrolled {
@@ -306,44 +241,17 @@ pub struct Enrolled {
 /// A's side. `keep` pins the list once B is on it (the new entry posted,
 /// or found there on a re-run); `on_event`
 /// gets each of B's setup lines, already printable.
-pub fn host(
-    side: HostSide<'_>,
-    input: &mut dyn BufRead,
-    output: &mut dyn Write,
-    keep: &mut dyn FnMut(&[SignedEntry]) -> Result<(), String>,
-    on_event: &mut dyn FnMut(&str),
-) -> Result<Enrolled, Failed> {
-    let HostSide {
-        client,
-        device,
-        signing,
-        mut entries,
-        chain,
-        keys,
-        repositories,
-        carried,
-    } = side;
+pub fn host(side: HostSide<'_>, input: &mut dyn BufRead, output: &mut dyn Write, keep: &mut dyn FnMut(&[SignedEntry]) -> Result<(), String>, on_event: &mut dyn FnMut(&str)) -> Result<Enrolled, Failed> {
+    let HostSide { client, device, signing, mut entries, chain, keys, repositories, carried } = side;
     let a_device = device.id();
     if Chain::verify(&entries, None).map(|c| c.head()).ok() != Some(chain.head()) {
-        return Err(Failed(
-            "the entries are not the chain this machine verified".into(),
-        ));
+        return Err(Failed("the entries are not the chain this machine verified".into()));
     }
-    if !chain
-        .devices()
-        .iter()
-        .any(|d| d.id() == a_device && d.kind == Kind::Device)
-    {
-        return Err(Failed(
-            "this machine is not a machine on your device list".into(),
-        ));
+    if !chain.devices().iter().any(|d| d.id() == a_device && d.kind == Kind::Device) {
+        return Err(Failed("this machine is not a machine on your device list".into()));
     }
     let user_id = client.user_id()?;
-    let listed: Vec<_> = chain
-        .devices()
-        .iter()
-        .map(|d| (d.id(), d.name.clone()))
-        .collect();
+    let listed: Vec<_> = chain.devices().iter().map(|d| (d.id(), d.name.clone())).collect();
     let hello = expect(input)?;
     let signed_in = matches!(&hello, Message::Hello { state, .. } if state == "signed_in");
     let (await_proof, accepted) = accept(&hello, a_device, &user_id, &listed)?;
@@ -353,11 +261,7 @@ pub fn host(
     let already = chain.devices().iter().find(|d| d.id() == b_device).cloned();
     match &already {
         None if chain.signer(b_device).is_some() => return Err(Failed(REMOVED.into())),
-        Some(d) if d.kind != Kind::Device || d.signing != new.signing => {
-            return Err(Failed(
-                "the new machine's key is listed as something other than a machine".into(),
-            ));
-        }
+        Some(d) if d.kind != Kind::Device || d.signing != new.signing => return Err(Failed("the new machine's key is listed as something other than a machine".into())),
         _ => {}
     }
 
@@ -370,40 +274,13 @@ pub fn host(
             (chain, keys.newest().wrap_to(&new.device)?)
         }
         None => {
-            let subject = Subject {
-                kind: Kind::Device,
-                name: new.name.clone(),
-                os: new.os.clone(),
-                device: new.device,
-                signing: new.signing,
-            };
-            let (next, batch) = chain.batch(
-                keys.newest(),
-                vec![Change::Add(subject)],
-                a_device,
-                signing,
-                crate::clock::now(),
-            )?;
-            let wrapped = batch
-                .wraps
-                .iter()
-                .find(|(d, _)| *d == b_device)
-                .map(|(_, w)| w.clone())
-                .ok_or_else(|| {
-                    Failed("the new entry carried no wrap for the new machine".into())
-                })?;
+            let subject = Subject { kind: Kind::Device, name: new.name.clone(), os: new.os.clone(), device: new.device, signing: new.signing };
+            let (next, batch) = chain.batch(keys.newest(), vec![Change::Add(subject)], a_device, signing, crate::clock::now())?;
+            let wrapped = batch.wraps.iter().find(|(d, _)| *d == b_device).map(|(_, w)| w.clone()).ok_or_else(|| Failed("the new entry carried no wrap for the new machine".into()))?;
             client.append_device_list(&ListPost {
-                entries: batch
-                    .entries
-                    .iter()
-                    .map(|e| (e2e::hex(&e.bytes), e2e::hex(&e.signatures_bytes())))
-                    .collect(),
+                entries: batch.entries.iter().map(|e| (e2e::hex(&e.bytes), e2e::hex(&e.signatures_bytes()))).collect(),
                 links: batch.links.iter().map(|l| e2e::hex(l)).collect(),
-                wraps: batch
-                    .wraps
-                    .iter()
-                    .map(|(d, w)| (d.to_string(), e2e::hex(w)))
-                    .collect(),
+                wraps: batch.wraps.iter().map(|(d, w)| (d.to_string(), e2e::hex(w))).collect(),
                 start_over: false,
             })?;
             entries.extend(batch.entries.iter().cloned());
@@ -415,9 +292,7 @@ pub fn host(
     // B's sign-in, approved for B's device alone; a B signed in already
     // (a re-run) holds its own key, which it checked is this person's.
     if !signed_in {
-        let Message::ConfirmCode { code } = expect(input)? else {
-            return Err(Failed("the new machine sent no sign-in code".into()));
-        };
+        let Message::ConfirmCode { code } = expect(input)? else { return Err(Failed("the new machine sent no sign-in code".into())) };
         let workspace = client.verify_key()?.workspace;
         let expires_at = crate::clock::now() + APPROVAL_LIFETIME;
         let signature = sign_approval(signing, &code, b_device, &workspace, expires_at)?;
@@ -428,29 +303,11 @@ pub fn host(
     // restore blob to seal; lock mode travels as the records held here, so
     // B is locked from its first start (D9).
     let locks = carried(client, &keys, &user_id, &next).map_err(Failed)?;
-    let payload = pairing_payload::seal(
-        &entries,
-        &keys,
-        next.generation(),
-        &wrapped,
-        &signing.public(),
-        None,
-        false,
-        &locks,
-    );
-    send(
-        output,
-        &Message::Payload {
-            payload: e2e::hex(&payload),
-        },
-    )?;
-    let Message::Joined { seq, name } = expect(input)? else {
-        return Err(Failed("the new machine did not say it joined".into()));
-    };
+    let payload = pairing_payload::seal(&entries, &keys, next.generation(), &wrapped, &signing.public(), None, false, &locks);
+    send(output, &Message::Payload { payload: e2e::hex(&payload) })?;
+    let Message::Joined { seq, name } = expect(input)? else { return Err(Failed("the new machine did not say it joined".into())) };
     if name != new.name || seq != next.head().seq {
-        return Err(Failed(
-            "the new machine joined a list other than the one sent".into(),
-        ));
+        return Err(Failed("the new machine joined a list other than the one sent".into()));
     }
     if let Some(d) = &already {
         new.name = d.name.clone();
@@ -463,25 +320,14 @@ pub fn host(
         let mut line = String::new();
         match input.take(MAX_LINE).read_line(&mut line) {
             Ok(0) | Err(_) => break,
-            Ok(_) => match Message::parse(&line) {
-                Some(Message::Event { text }) => on_event(&printable(&text)),
-                Some(Message::Ready(r)) => {
-                    ready = Some(Ready {
-                        account: r.account.map(|a| printable(&a)),
-                        reason: printable(&r.reason),
-                        start: printable(&r.start),
-                        on_path: r.on_path,
-                        cant_fetch: r.cant_fetch.iter().map(|o| printable(o)).collect(),
-                    })
+            Ok(_) => {
+                match Message::parse(&line) {
+                    Some(Message::Event { text }) => on_event(&printable(&text)),
+                    Some(Message::Ready(r)) => ready = Some(Ready { account: r.account.map(|a| printable(&a)), reason: printable(&r.reason), start: printable(&r.start), on_path: r.on_path, cant_fetch: r.cant_fetch.iter().map(|o| printable(o)).collect() }),
+                    _ => {}
                 }
-                _ => {}
-            },
+            }
         }
     }
-    Ok(Enrolled {
-        device: new,
-        seq,
-        relisted: already.is_some(),
-        ready,
-    })
+    Ok(Enrolled { device: new, seq, relisted: already.is_some(), ready })
 }

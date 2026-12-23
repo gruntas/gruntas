@@ -10,8 +10,8 @@
 //! the records and keys are the caller's, read from the store and this
 //! machine's files (`gruntas_harness::sync::projects`).
 
-use super::{LOCAL_PREFIX, NOT_A_REPO, UNRESOLVED, default_alias, is_local};
-use crate::store::project::{MAX_ALIAS, MAX_TEXT, ProjectRecord, check_alias};
+use super::{default_alias, is_local, LOCAL_PREFIX, NOT_A_REPO, UNRESOLVED};
+use crate::store::project::{check_alias, ProjectRecord, MAX_ALIAS, MAX_TEXT};
 
 /// One project the person can see.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,41 +38,15 @@ pub struct Known {
 impl Known {
     /// A project no record holds yet, told from the key `key`, with `alias`.
     pub fn implicit(key: &str, alias: String) -> Known {
-        let name = key
-            .strip_prefix(LOCAL_PREFIX)
-            .unwrap_or_else(|| key.rsplit('/').next().unwrap_or(key))
-            .to_string();
-        Known {
-            id: None,
-            id_origin: key.into(),
-            origin: key.into(),
-            origins: vec![key.into()],
-            alias,
-            name,
-            recorded: false,
-        }
+        let name = key.strip_prefix(LOCAL_PREFIX).unwrap_or_else(|| key.rsplit('/').next().unwrap_or(key)).to_string();
+        Known { id: None, id_origin: key.into(), origin: key.into(), origins: vec![key.into()], alias, name, recorded: false }
     }
 
     /// The project a record describes, its id origin told by the caller.
     pub fn of_record(r: &ProjectRecord, id_origin: &str) -> Known {
-        let origins: Vec<String> = r
-            .repos
-            .iter()
-            .flat_map(|repo| repo.origins.iter().cloned())
-            .collect();
-        let origin = r
-            .repos
-            .first()
-            .map_or_else(|| id_origin.to_string(), |repo| repo.current().to_string());
-        Known {
-            id: Some(r.id.clone()),
-            id_origin: id_origin.into(),
-            origin,
-            origins,
-            alias: r.alias.clone(),
-            name: r.name.clone(),
-            recorded: true,
-        }
+        let origins: Vec<String> = r.repos.iter().flat_map(|repo| repo.origins.iter().cloned()).collect();
+        let origin = r.repos.first().map_or_else(|| id_origin.to_string(), |repo| repo.current().to_string());
+        Known { id: Some(r.id.clone()), id_origin: id_origin.into(), origin, origins, alias: r.alias.clone(), name: r.name.clone(), recorded: true }
     }
 
     pub fn is_local(&self) -> bool {
@@ -87,11 +61,7 @@ impl Known {
     /// Its origins other than the current one: what its older work is
     /// filed under.
     pub fn also(&self) -> Vec<String> {
-        self.origins
-            .iter()
-            .filter(|o| **o != self.origin)
-            .cloned()
-            .collect()
+        self.origins.iter().filter(|o| **o != self.origin).cloned().collect()
     }
 
     /// How a line names it (D12): `alias (origin)`, or `alias (local ·
@@ -124,10 +94,7 @@ impl Catalog {
     /// fallback no project holds yet (D11). Records hold their aliases
     /// first, so a recorded alias is never taken from its holder; the keys
     /// take theirs in order, so give them oldest first where that is known.
-    pub fn new(
-        recorded: impl IntoIterator<Item = Known>,
-        keys: impl IntoIterator<Item = String>,
-    ) -> Catalog {
+    pub fn new(recorded: impl IntoIterator<Item = Known>, keys: impl IntoIterator<Item = String>) -> Catalog {
         let mut c = Catalog::default();
         for k in recorded {
             if !c.projects.iter().any(|p| p.id_origin == k.id_origin) {
@@ -138,11 +105,7 @@ impl Catalog {
         keys.dedup();
         for key in keys {
             if c.of(&key).is_none() {
-                let alias = if is_local(&key) {
-                    key[LOCAL_PREFIX.len()..].to_ascii_lowercase()
-                } else {
-                    c.free_alias(&key)
-                };
+                let alias = if is_local(&key) { key[LOCAL_PREFIX.len()..].to_ascii_lowercase() } else { c.free_alias(&key) };
                 c.projects.push(Known::implicit(&key, alias));
             }
         }
@@ -157,9 +120,7 @@ impl Catalog {
 
     /// The project holding `alias` (compared case-insensitively).
     pub fn holder(&self, alias: &str) -> Option<&Known> {
-        self.projects
-            .iter()
-            .find(|p| p.alias.eq_ignore_ascii_case(alias))
+        self.projects.iter().find(|p| p.alias.eq_ignore_ascii_case(alias))
     }
 
     /// The alias a new project at `origin` takes (D11): its default alias,
@@ -197,43 +158,24 @@ impl Catalog {
         if let Some(k) = self.holder(&lower) {
             return Ok(k);
         }
-        let origin = |o: &str| {
-            self.projects
-                .iter()
-                .find(|p| p.origins.iter().any(|x| x.eq_ignore_ascii_case(o)))
-        };
-        if let Some(k) = canonical
-            .and_then(origin)
-            .or_else(|| origin(typed.trim_end_matches('/')))
-        {
+        let origin = |o: &str| self.projects.iter().find(|p| p.origins.iter().any(|x| x.eq_ignore_ascii_case(o)));
+        if let Some(k) = canonical.and_then(origin).or_else(|| origin(typed.trim_end_matches('/'))) {
             return Ok(k);
         }
         if let Some(rest) = lower.strip_prefix(LOCAL_PREFIX)
-            && let Some(k) = self
-                .projects
-                .iter()
-                .find(|p| p.is_local() && (p.alias == rest || p.origin.eq_ignore_ascii_case(typed)))
+            && let Some(k) = self.projects.iter().find(|p| p.is_local() && (p.alias == rest || p.origin.eq_ignore_ascii_case(typed)))
         {
             return Ok(k);
         }
         let segments: Vec<&str> = lower.trim_matches('/').split('/').collect();
         if !segments.iter().any(|s| s.is_empty()) {
-            let hits: Vec<&Known> = self
-                .projects
-                .iter()
-                .filter(|p| !p.is_local() && p.origins.iter().any(|o| ends_with(o, &segments)))
-                .collect();
+            let hits: Vec<&Known> = self.projects.iter().filter(|p| !p.is_local() && p.origins.iter().any(|o| ends_with(o, &segments))).collect();
             match hits.as_slice() {
                 [one] => return Ok(one),
                 [] => {}
                 many => {
                     let listed: Vec<String> = many.iter().map(|k| k.shown()).collect();
-                    return Err(format!(
-                        "\"{}\" matches {} projects: {}. Name one",
-                        crate::lists::clean(typed),
-                        count(many.len()),
-                        listed.join(", ")
-                    ));
+                    return Err(format!("\"{}\" matches {} projects: {}. Name one", crate::lists::clean(typed), count(many.len()), listed.join(", ")));
                 }
             }
         }
@@ -241,13 +183,7 @@ impl Catalog {
         let typed = crate::lists::clean(typed);
         Err(match close.as_slice() {
             [] => format!("No project \"{typed}\". All: gruntas projects"),
-            some => format!(
-                "No project \"{typed}\". Did you mean: {}? All: gruntas projects",
-                some.iter()
-                    .map(|k| k.shown())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
+            some => format!("No project \"{typed}\". Did you mean: {}? All: gruntas projects", some.iter().map(|k| k.shown()).collect::<Vec<_>>().join(", ")),
         })
     }
 
@@ -255,19 +191,8 @@ impl Catalog {
     /// starts with or holds the other, or they are two edits apart. For an
     /// error's suggestions only, never to pick one.
     fn close(&self, name: &str) -> Vec<&Known> {
-        let near = |a: &str| {
-            !a.is_empty() && (a.contains(name) || name.contains(a) || edits(a, name) <= 2)
-        };
-        let mut v: Vec<&Known> = self
-            .projects
-            .iter()
-            .filter(|p| {
-                near(&p.alias)
-                    || p.origins
-                        .iter()
-                        .any(|o| near(&o.rsplit('/').next().unwrap_or(o).to_lowercase()))
-            })
-            .collect();
+        let near = |a: &str| !a.is_empty() && (a.contains(name) || name.contains(a) || edits(a, name) <= 2);
+        let mut v: Vec<&Known> = self.projects.iter().filter(|p| near(&p.alias) || p.origins.iter().any(|o| near(&o.rsplit('/').next().unwrap_or(o).to_lowercase()))).collect();
         v.sort_by(|a, b| a.alias.cmp(&b.alias));
         v.truncate(5);
         v
@@ -278,14 +203,7 @@ impl Catalog {
 /// starts with `/`, `./` or `~/`), which the resolver answers.
 pub fn is_path(name: &str) -> bool {
     let n = name.trim();
-    n.is_empty()
-        || n == "."
-        || n == "~"
-        || n == ".."
-        || n.starts_with('/')
-        || n.starts_with("./")
-        || n.starts_with("../")
-        || n.starts_with("~/")
+    n.is_empty() || n == "." || n == "~" || n == ".." || n.starts_with('/') || n.starts_with("./") || n.starts_with("../") || n.starts_with("~/")
 }
 
 /// An alias a person typed, as it is kept (D11): control characters
@@ -302,9 +220,7 @@ pub fn alias_typed(typed: &str) -> Result<String, String> {
 pub fn name_typed(typed: &str) -> Result<String, String> {
     let name = crate::lists::clean(typed);
     if name.is_empty() || name.len() > MAX_TEXT {
-        return Err(format!(
-            "a project's name is 1 to {MAX_TEXT} bytes of text: gruntas project name \"<text>\""
-        ));
+        return Err(format!("a project's name is 1 to {MAX_TEXT} bytes of text: gruntas project name \"<text>\""));
     }
     Ok(name)
 }
@@ -320,10 +236,7 @@ pub fn alias_candidates(origin: &str) -> Vec<String> {
         parts.pop();
         let parent = parts.pop().unwrap_or_default();
         let with_parent = fit(&format!("{parent}-{repo}"));
-        let host = fit(&format!(
-            "{}-{with_parent}",
-            parts.first().copied().unwrap_or_default()
-        ));
+        let host = fit(&format!("{}-{with_parent}", parts.first().copied().unwrap_or_default()));
         for a in [with_parent, host] {
             if !v.contains(&a) {
                 v.push(a);
@@ -336,17 +249,7 @@ pub fn alias_candidates(origin: &str) -> Vec<String> {
 /// `s` as an alias: lower-cased, anything outside `[a-z0-9._-]` as `-`,
 /// within the alias's length.
 fn fit(s: &str) -> String {
-    let mut a: String = s
-        .to_lowercase()
-        .chars()
-        .map(|c| {
-            if c.is_ascii_lowercase() || c.is_ascii_digit() || "._-".contains(c) {
-                c
-            } else {
-                '-'
-            }
-        })
-        .collect();
+    let mut a: String = s.to_lowercase().chars().map(|c| if c.is_ascii_lowercase() || c.is_ascii_digit() || "._-".contains(c) { c } else { '-' }).collect();
     while a.len() > MAX_ALIAS {
         a.pop();
     }
@@ -357,11 +260,7 @@ fn fit(s: &str) -> String {
 /// segments `tail`, compared case-insensitively.
 fn ends_with(origin: &str, tail: &[&str]) -> bool {
     let path: Vec<String> = origin.split('/').skip(1).map(str::to_lowercase).collect();
-    path.len() >= tail.len()
-        && path[path.len() - tail.len()..]
-            .iter()
-            .zip(tail)
-            .all(|(a, b)| a == b)
+    path.len() >= tail.len() && path[path.len() - tail.len()..].iter().zip(tail).all(|(a, b)| a == b)
 }
 
 fn count(n: usize) -> String {
@@ -383,11 +282,7 @@ fn edits(a: &str, b: &str) -> usize {
     for (i, ca) in a.iter().enumerate() {
         let mut cur = vec![i + 1];
         for (j, cb) in b.iter().enumerate() {
-            cur.push(
-                (prev[j] + usize::from(ca != cb))
-                    .min(prev[j + 1] + 1)
-                    .min(cur[j] + 1),
-            );
+            cur.push((prev[j] + usize::from(ca != cb)).min(prev[j + 1] + 1).min(cur[j] + 1));
         }
         prev = cur;
     }
@@ -403,19 +298,10 @@ pub fn set_url_line(remote: &str, url: &str, was: &str, now: &str) -> String {
     let url = url.trim();
     let (host, path) = now.split_once('/').unwrap_or((now, ""));
     let same_host = was.split_once('/').is_some_and(|(h, _)| h == host);
-    let git = if url.trim_end_matches('/').ends_with(".git") {
-        ".git"
-    } else {
-        ""
-    };
-    let scp = url
-        .find(':')
-        .filter(|c| !url.contains("://") && url.find('/').is_none_or(|s| s > *c));
+    let git = if url.trim_end_matches('/').ends_with(".git") { ".git" } else { "" };
+    let scp = url.find(':').filter(|c| !url.contains("://") && url.find('/').is_none_or(|s| s > *c));
     let new = match (same_host, url.split_once("://"), scp) {
-        (true, Some((scheme, rest)), _) => format!(
-            "{scheme}://{}/{path}{git}",
-            rest.split('/').next().unwrap_or(rest)
-        ),
+        (true, Some((scheme, rest)), _) => format!("{scheme}://{}/{path}{git}", rest.split('/').next().unwrap_or(rest)),
         (true, None, Some(c)) => format!("{}:{path}{git}", &url[..c]),
         _ => format!("https://{host}/{path}"),
     };
@@ -428,29 +314,14 @@ mod tests {
 
     #[test]
     fn aliases_fall_back_to_parent_then_host() {
-        assert_eq!(
-            alias_candidates("github.com/acme/app"),
-            ["app", "acme-app", "github.com-acme-app"]
-        );
-        let c = Catalog::new(
-            [],
-            [
-                "github.com/acme/app".into(),
-                "github.com/trip1/app".into(),
-                "gitlab.com/trip1/app".into(),
-            ],
-        );
+        assert_eq!(alias_candidates("github.com/acme/app"), ["app", "acme-app", "github.com-acme-app"]);
+        let c = Catalog::new([], ["github.com/acme/app".into(), "github.com/trip1/app".into(), "gitlab.com/trip1/app".into()]);
         let aliases: Vec<&str> = c.projects.iter().map(|p| p.alias.as_str()).collect();
         assert_eq!(aliases, ["app", "trip1-app", "gitlab.com-trip1-app"]);
-        assert_eq!(
-            c.free_alias("codeberg.org/trip1/app"),
-            "codeberg.org-trip1-app"
-        );
+        assert_eq!(c.free_alias("codeberg.org/trip1/app"), "codeberg.org-trip1-app");
         // Long names that fill the alias still find a free number.
         let long = "a".repeat(70);
-        let keys: Vec<String> = (0..12)
-            .map(|i| format!("h{i}.example/{long}/{long}"))
-            .collect();
+        let keys: Vec<String> = (0..12).map(|i| format!("h{i}.example/{long}/{long}")).collect();
         let c = Catalog::new([], keys.clone());
         let mut aliases: Vec<&str> = c.projects.iter().map(|p| p.alias.as_str()).collect();
         aliases.sort();
@@ -463,34 +334,13 @@ mod tests {
     fn set_url_keeps_the_clones_form() {
         let (was, now) = ("github.com/trip1/gruntas", "github.com/gruntas/gruntas");
         for (url, want) in [
-            (
-                "git@github.com:trip1/gruntas.git",
-                "git@github.com:gruntas/gruntas.git",
-            ),
-            (
-                "https://github.com/trip1/gruntas",
-                "https://github.com/gruntas/gruntas",
-            ),
+            ("git@github.com:trip1/gruntas.git", "git@github.com:gruntas/gruntas.git"),
+            ("https://github.com/trip1/gruntas", "https://github.com/gruntas/gruntas"),
             ("github-work:trip1/gruntas", "github-work:gruntas/gruntas"),
-            (
-                "ssh://me@ssh.github.com:443/trip1/gruntas.git",
-                "ssh://me@ssh.github.com:443/gruntas/gruntas.git",
-            ),
+            ("ssh://me@ssh.github.com:443/trip1/gruntas.git", "ssh://me@ssh.github.com:443/gruntas/gruntas.git"),
         ] {
-            assert_eq!(
-                set_url_line("origin", url, was, now),
-                format!("git remote set-url origin {want}"),
-                "{url}"
-            );
+            assert_eq!(set_url_line("origin", url, was, now), format!("git remote set-url origin {want}"), "{url}");
         }
-        assert_eq!(
-            set_url_line(
-                "origin",
-                "git@github.com:trip1/gruntas.git",
-                was,
-                "gitlab.com/x/y"
-            ),
-            "git remote set-url origin https://gitlab.com/x/y"
-        );
+        assert_eq!(set_url_line("origin", "git@github.com:trip1/gruntas.git", was, "gitlab.com/x/y"), "git remote set-url origin https://gitlab.com/x/y");
     }
 }

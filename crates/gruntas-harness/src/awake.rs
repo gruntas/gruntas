@@ -44,17 +44,7 @@ const WHO: &str = "gruntas";
 pub fn inhibitor(os: &str, pid: u32) -> Option<Vec<String>> {
     let v = |args: &[&str]| args.iter().map(|s| s.to_string()).collect();
     match os {
-        "linux" => Some(v(&[
-            "systemd-inhibit",
-            "--what=idle",
-            "--mode=block",
-            &format!("--who={WHO}"),
-            "--why=Running a task from another of your machines",
-            "tail",
-            &format!("--pid={pid}"),
-            "-f",
-            "/dev/null",
-        ])),
+        "linux" => Some(v(&["systemd-inhibit", "--what=idle", "--mode=block", &format!("--who={WHO}"), "--why=Running a task from another of your machines", "tail", &format!("--pid={pid}"), "-f", "/dev/null"])),
         "macos" => Some(v(&["caffeinate", "-i", "-w", &pid.to_string()])),
         _ => None,
     }
@@ -63,20 +53,7 @@ pub fn inhibitor(os: &str, pid: u32) -> Option<Vec<String>> {
 /// The command that holds Linux's `delay` inhibitor on sleep, ending with
 /// process `pid`: the time logind gives to announce the sleep first.
 pub fn delay(pid: u32) -> Vec<String> {
-    [
-        "systemd-inhibit",
-        "--what=sleep",
-        "--mode=delay",
-        &format!("--who={WHO}"),
-        "--why=Telling your other machines this one sleeps",
-        "tail",
-        &format!("--pid={pid}"),
-        "-f",
-        "/dev/null",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect()
+    ["systemd-inhibit", "--what=sleep", "--mode=delay", &format!("--who={WHO}"), "--why=Telling your other machines this one sleeps", "tail", &format!("--pid={pid}"), "-f", "/dev/null"].iter().map(|s| s.to_string()).collect()
 }
 
 /// A process holding an inhibitor, ended when dropped.
@@ -94,10 +71,7 @@ impl Drop for Process {
 pub fn spawn(argv: &[String]) -> Option<Process> {
     let (program, args) = argv.split_first()?;
     let mut cmd = Command::new(program);
-    cmd.args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+    cmd.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     guard(&mut cmd, false);
     cmd.spawn().ok().map(Process)
 }
@@ -119,14 +93,7 @@ fn guard(cmd: &mut Command, with_parent: bool) {
         unsafe {
             std::os::unix::process::CommandExt::pre_exec(cmd, move || {
                 if with_parent {
-                    if libc::prctl(
-                        libc::PR_SET_PDEATHSIG,
-                        libc::SIGKILL as libc::c_ulong,
-                        0,
-                        0,
-                        0,
-                    ) != 0
-                    {
+                    if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong, 0, 0, 0) != 0 {
                         return Err(std::io::Error::last_os_error());
                     }
                     // The parent may have gone before the signal was asked for.
@@ -168,10 +135,7 @@ impl Drop for Hold {
 impl Awake {
     /// An inhibitor taken by `start`: a test's seam.
     pub fn with(start: Start) -> Arc<Awake> {
-        Arc::new(Awake {
-            start,
-            held: Mutex::default(),
-        })
+        Arc::new(Awake { start, held: Mutex::default() })
     }
 
     /// This machine's: the OS inhibitor `inhibitor` names for it, ending
@@ -202,11 +166,7 @@ impl Awake {
 
     /// Whether the inhibitor is held now.
     pub fn held(&self) -> bool {
-        self.held
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .1
-            .is_some()
+        self.held.lock().unwrap_or_else(|e| e.into_inner()).1.is_some()
     }
 }
 
@@ -306,9 +266,7 @@ impl Sleep {
 pub fn watch(sleep: Sleep, stop: Arc<AtomicBool>) {
     #[cfg(target_os = "macos")]
     {
-        let _ = std::thread::Builder::new()
-            .name("gruntas-sleep".into())
-            .spawn(move || macos::follow(sleep, &stop));
+        let _ = std::thread::Builder::new().name("gruntas-sleep".into()).spawn(move || macos::follow(sleep, &stop));
     }
     #[cfg(not(target_os = "macos"))]
     linux(sleep, stop);
@@ -320,19 +278,7 @@ fn linux(sleep: Sleep, stop: Arc<AtomicBool>) {
     if std::env::consts::OS != "linux" {
         return;
     }
-    follow_bus(
-        &[
-            "gdbus",
-            "monitor",
-            "--system",
-            "--dest",
-            "org.freedesktop.login1",
-            "--object-path",
-            "/org/freedesktop/login1",
-        ],
-        sleep,
-        stop,
-    );
+    follow_bus(&["gdbus", "monitor", "--system", "--dest", "org.freedesktop.login1", "--object-path", "/org/freedesktop/login1"], sleep, stop);
 }
 
 /// The lines `bus` (a program and its arguments) prints, followed on a
@@ -343,43 +289,34 @@ fn linux(sleep: Sleep, stop: Arc<AtomicBool>) {
 fn follow_bus(bus: &[&str], sleep: Sleep, stop: Arc<AtomicBool>) {
     use std::io::{BufRead, BufReader};
     use std::sync::atomic::Ordering;
-    let Some((program, args)) = bus.split_first() else {
-        return;
-    };
+    let Some((program, args)) = bus.split_first() else { return };
     let mut cmd = Command::new(program);
-    cmd.args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+    cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     // This thread reads the bus until it ends, so the bus may die with it.
     guard(&mut cmd, true);
-    let _ = std::thread::Builder::new()
-        .name("gruntas-sleep".into())
-        .spawn(move || {
-            let mut delay = (sleep.delay)();
-            let Ok(mut bus) = cmd.spawn() else { return };
-            let Some(out) = bus.stdout.take() else { return };
-            let bus = Arc::new(Mutex::new(Process(bus)));
-            // The bus is read blocking: ended from beside it once told to stop.
-            let (ender, stopping) = (bus.clone(), stop.clone());
-            let _ = std::thread::Builder::new()
-                .name("gruntas-sleep-stop".into())
-                .spawn(move || {
-                    while !stopping.load(Ordering::SeqCst) {
-                        std::thread::sleep(Duration::from_secs(1));
-                    }
-                    let mut p = ender.lock().unwrap_or_else(|e| e.into_inner());
-                    let _ = p.0.kill();
-                });
-            for line in BufReader::new(out).lines() {
-                let Ok(line) = line else { break };
-                if stop.load(Ordering::SeqCst) {
-                    break;
-                }
-                sleep.on(&line, &mut delay);
+    let _ = std::thread::Builder::new().name("gruntas-sleep".into()).spawn(move || {
+        let mut delay = (sleep.delay)();
+        let Ok(mut bus) = cmd.spawn() else { return };
+        let Some(out) = bus.stdout.take() else { return };
+        let bus = Arc::new(Mutex::new(Process(bus)));
+        // The bus is read blocking: ended from beside it once told to stop.
+        let (ender, stopping) = (bus.clone(), stop.clone());
+        let _ = std::thread::Builder::new().name("gruntas-sleep-stop".into()).spawn(move || {
+            while !stopping.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_secs(1));
             }
-            drop(bus);
+            let mut p = ender.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = p.0.kill();
         });
+        for line in BufReader::new(out).lines() {
+            let Ok(line) = line else { break };
+            if stop.load(Ordering::SeqCst) {
+                break;
+            }
+            sleep.on(&line, &mut delay);
+        }
+        drop(bus);
+    });
 }
 
 /// The system power messages, through IOKit and CoreFoundation, linked as
@@ -393,17 +330,11 @@ mod macos {
     type IoConnect = u32;
     type IoObject = u32;
     type NotificationPort = *mut c_void;
-    type Callback =
-        extern "C" fn(refcon: *mut c_void, service: IoObject, message: u32, argument: *mut c_void);
+    type Callback = extern "C" fn(refcon: *mut c_void, service: IoObject, message: u32, argument: *mut c_void);
 
     #[link(name = "IOKit", kind = "framework")]
     unsafe extern "C" {
-        fn IORegisterForSystemPower(
-            refcon: *mut c_void,
-            port: *mut NotificationPort,
-            callback: Callback,
-            notifier: *mut IoObject,
-        ) -> IoConnect;
+        fn IORegisterForSystemPower(refcon: *mut c_void, port: *mut NotificationPort, callback: Callback, notifier: *mut IoObject) -> IoConnect;
         fn IODeregisterForSystemPower(notifier: *mut IoObject) -> i32;
         fn IONotificationPortGetRunLoopSource(port: NotificationPort) -> *mut c_void;
         fn IONotificationPortDestroy(port: NotificationPort);
@@ -415,11 +346,7 @@ mod macos {
     unsafe extern "C" {
         fn CFRunLoopGetCurrent() -> *mut c_void;
         fn CFRunLoopAddSource(run_loop: *mut c_void, source: *mut c_void, mode: *const c_void);
-        fn CFRunLoopRunInMode(
-            mode: *const c_void,
-            seconds: f64,
-            return_after_source_handled: u8,
-        ) -> i32;
+        fn CFRunLoopRunInMode(mode: *const c_void, seconds: f64, return_after_source_handled: u8) -> i32;
         static kCFRunLoopDefaultMode: *const c_void;
     }
 
@@ -430,12 +357,7 @@ mod macos {
         sleep: Sleep,
     }
 
-    extern "C" fn callback(
-        refcon: *mut c_void,
-        _service: IoObject,
-        message: u32,
-        argument: *mut c_void,
-    ) {
+    extern "C" fn callback(refcon: *mut c_void, _service: IoObject, message: u32, argument: *mut c_void) {
         // SAFETY: `refcon` is the `Ctx` `registered` keeps alive until it
         // has deregistered, after which no message comes.
         let ctx = unsafe { &*(refcon as *const Ctx) };
@@ -450,10 +372,7 @@ mod macos {
     /// Registered for the system power messages, the run loop turned until
     /// `stop`, then deregistered. Nothing when the registration is refused.
     pub(super) fn follow(sleep: Sleep, stop: &AtomicBool) {
-        let ctx = Box::new(Ctx {
-            root: AtomicU32::new(0),
-            sleep,
-        });
+        let ctx = Box::new(Ctx { root: AtomicU32::new(0), sleep });
         let refcon = &*ctx as *const Ctx as *mut c_void;
         let (mut port, mut notifier): (NotificationPort, IoObject) = (std::ptr::null_mut(), 0);
         // SAFETY: the out-pointers are this frame's; `refcon` outlives the
@@ -466,13 +385,7 @@ mod macos {
         // SAFETY: the port's source added to this thread's run loop, in the
         // mode it is then run in; the run loop and its mode are
         // CoreFoundation's own.
-        unsafe {
-            CFRunLoopAddSource(
-                CFRunLoopGetCurrent(),
-                IONotificationPortGetRunLoopSource(port),
-                kCFRunLoopDefaultMode,
-            )
-        };
+        unsafe { CFRunLoopAddSource(CFRunLoopGetCurrent(), IONotificationPortGetRunLoopSource(port), kCFRunLoopDefaultMode) };
         while !stop.load(Ordering::SeqCst) {
             // SAFETY: runs this thread's run loop for at most a second.
             // kCFRunLoopRunFinished (1): no source left, so no message
@@ -498,33 +411,21 @@ mod macos {
         let stop = std::sync::Arc::new(AtomicBool::new(false));
         let said = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let s = said.clone();
-        let sleep = Sleep {
-            say: Box::new(move |a| s.lock().unwrap().push(a)),
-            delay: Box::new(|| None),
-        };
+        let sleep = Sleep { say: Box::new(move |a| s.lock().unwrap().push(a)), delay: Box::new(|| None) };
         let (st, began) = (stop.clone(), std::time::Instant::now());
         let t = std::thread::spawn(move || follow(sleep, &st));
         std::thread::sleep(std::time::Duration::from_millis(300));
         stop.store(true, Ordering::SeqCst);
         t.join().unwrap();
-        assert!(
-            began.elapsed() < std::time::Duration::from_secs(3),
-            "let go within a turn of its run loop: {:?}",
-            began.elapsed()
-        );
+        assert!(began.elapsed() < std::time::Duration::from_secs(3), "let go within a turn of its run loop: {:?}", began.elapsed());
         assert!(said.lock().unwrap().is_empty(), "nothing said while awake");
         // Registered: a port came back (the same call, checked alone).
         let mut port: NotificationPort = std::ptr::null_mut();
         let mut notifier: IoObject = 0;
         extern "C" fn nothing(_: *mut c_void, _: IoObject, _: u32, _: *mut c_void) {}
         // SAFETY: as in `follow`, undone at once.
-        let root = unsafe {
-            IORegisterForSystemPower(std::ptr::null_mut(), &mut port, nothing, &mut notifier)
-        };
-        assert!(
-            root != 0 && !port.is_null(),
-            "IORegisterForSystemPower refused"
-        );
+        let root = unsafe { IORegisterForSystemPower(std::ptr::null_mut(), &mut port, nothing, &mut notifier) };
+        assert!(root != 0 && !port.is_null(), "IORegisterForSystemPower refused");
         unsafe {
             IODeregisterForSystemPower(&mut notifier);
             IOServiceClose(root);
@@ -544,25 +445,11 @@ mod tests {
     #[test]
     fn fl10_each_os_holds_its_idle_inhibitor_ending_with_the_daemon() {
         let linux = inhibitor("linux", 4242).unwrap();
-        assert_eq!(
-            &linux[..4],
-            [
-                "systemd-inhibit",
-                "--what=idle",
-                "--mode=block",
-                "--who=gruntas"
-            ]
-        );
+        assert_eq!(&linux[..4], ["systemd-inhibit", "--what=idle", "--mode=block", "--who=gruntas"]);
         assert_eq!(&linux[5..], ["tail", "--pid=4242", "-f", "/dev/null"]);
-        assert_eq!(
-            inhibitor("macos", 4242).unwrap(),
-            ["caffeinate", "-i", "-w", "4242"]
-        );
+        assert_eq!(inhibitor("macos", 4242).unwrap(), ["caffeinate", "-i", "-w", "4242"]);
         assert_eq!(inhibitor("windows", 4242), None);
-        assert_eq!(
-            &delay(7)[..3],
-            ["systemd-inhibit", "--what=sleep", "--mode=delay"]
-        );
+        assert_eq!(&delay(7)[..3], ["systemd-inhibit", "--what=sleep", "--mode=delay"]);
     }
 
     /// FL10: the inhibitor is held while any child runs, taken once by the
@@ -587,23 +474,11 @@ mod tests {
         let second = awake.hold();
         assert!(awake.held());
         drop(first);
-        assert_eq!(
-            (live.load(Ordering::SeqCst), awake.held()),
-            (1, true),
-            "still a child running"
-        );
+        assert_eq!((live.load(Ordering::SeqCst), awake.held()), (1, true), "still a child running");
         drop(second);
-        assert_eq!(
-            (live.load(Ordering::SeqCst), awake.held()),
-            (0, false),
-            "let go with the last"
-        );
+        assert_eq!((live.load(Ordering::SeqCst), awake.held()), (0, false), "let go with the last");
         let _again = awake.hold();
-        assert_eq!(
-            taken.load(Ordering::SeqCst),
-            2,
-            "taken again by the next child"
-        );
+        assert_eq!(taken.load(Ordering::SeqCst), 2, "taken again by the next child");
     }
 
     /// FL10: an inhibitor that cannot start (no systemd-inhibit) is no
@@ -621,37 +496,18 @@ mod tests {
     /// is said awake, and any other message asks nothing.
     #[test]
     fn fl10_a_macs_coming_sleep_is_said_before_it_is_allowed() {
-        assert_eq!(
-            (CAN_SYSTEM_SLEEP, SYSTEM_WILL_SLEEP, SYSTEM_HAS_POWERED_ON),
-            (0xE000_0270, 0xE000_0280, 0xE000_0300)
-        );
+        assert_eq!((CAN_SYSTEM_SLEEP, SYSTEM_WILL_SLEEP, SYSTEM_HAS_POWERED_ON), (0xE000_0270, 0xE000_0280, 0xE000_0300));
         let said: Arc<Mutex<Vec<String>>> = Arc::default();
         let s = said.clone();
-        let sleep = Sleep {
-            say: Box::new(move |asleep| s.lock().unwrap().push(format!("said asleep: {asleep}"))),
-            delay: Box::new(|| None),
-        };
+        let sleep = Sleep { say: Box::new(move |asleep| s.lock().unwrap().push(format!("said asleep: {asleep}"))), delay: Box::new(|| None) };
         let allowed = |m: u32| {
             let a = said.clone();
             sleep.on_power(m, move || a.lock().unwrap().push(format!("allowed {m:#x}")));
         };
-        for m in [
-            CAN_SYSTEM_SLEEP,
-            SYSTEM_WILL_SLEEP,
-            0xE000_0320,
-            SYSTEM_HAS_POWERED_ON,
-        ] {
+        for m in [CAN_SYSTEM_SLEEP, SYSTEM_WILL_SLEEP, 0xE000_0320, SYSTEM_HAS_POWERED_ON] {
             allowed(m);
         }
-        assert_eq!(
-            said.lock().unwrap().as_slice(),
-            [
-                "allowed 0xe0000270",
-                "said asleep: true",
-                "allowed 0xe0000280",
-                "said asleep: false"
-            ]
-        );
+        assert_eq!(said.lock().unwrap().as_slice(), ["allowed 0xe0000270", "said asleep: true", "allowed 0xe0000280", "said asleep: false"]);
     }
 
     /// FL10: logind's PrepareForSleep as `gdbus monitor` prints it: asleep
@@ -659,24 +515,9 @@ mod tests {
     /// again.
     #[test]
     fn fl10_prepare_for_sleep_says_asleep_before_the_delay_goes() {
-        assert_eq!(
-            prepare_for_sleep(
-                "/org/freedesktop/login1: org.freedesktop.login1.Manager.PrepareForSleep (true,)"
-            ),
-            Some(true)
-        );
-        assert_eq!(
-            prepare_for_sleep(
-                "/org/freedesktop/login1: org.freedesktop.login1.Manager.PrepareForSleep (false,)"
-            ),
-            Some(false)
-        );
-        assert_eq!(
-            prepare_for_sleep(
-                "/org/freedesktop/login1: org.freedesktop.login1.Manager.SessionNew ('3', objectpath '/x')"
-            ),
-            None
-        );
+        assert_eq!(prepare_for_sleep("/org/freedesktop/login1: org.freedesktop.login1.Manager.PrepareForSleep (true,)"), Some(true));
+        assert_eq!(prepare_for_sleep("/org/freedesktop/login1: org.freedesktop.login1.Manager.PrepareForSleep (false,)"), Some(false));
+        assert_eq!(prepare_for_sleep("/org/freedesktop/login1: org.freedesktop.login1.Manager.SessionNew ('3', objectpath '/x')"), None);
         let said: Arc<Mutex<Vec<String>>> = Arc::default();
         struct Delay(Arc<Mutex<Vec<String>>>);
         impl Drop for Delay {
@@ -693,24 +534,9 @@ mod tests {
             }),
         };
         let mut delay = (sleep.delay)();
-        sleep.on(
-            "/org/freedesktop/login1: org.freedesktop.login1.Manager.PrepareForSleep (true,)",
-            &mut delay,
-        );
-        sleep.on(
-            "/org/freedesktop/login1: org.freedesktop.login1.Manager.PrepareForSleep (false,)",
-            &mut delay,
-        );
-        assert_eq!(
-            said.lock().unwrap().as_slice(),
-            [
-                "delay taken",
-                "said asleep: true",
-                "delay let go",
-                "delay taken",
-                "said asleep: false"
-            ]
-        );
+        sleep.on("/org/freedesktop/login1: org.freedesktop.login1.Manager.PrepareForSleep (true,)", &mut delay);
+        sleep.on("/org/freedesktop/login1: org.freedesktop.login1.Manager.PrepareForSleep (false,)", &mut delay);
+        assert_eq!(said.lock().unwrap().as_slice(), ["delay taken", "said asleep: true", "delay let go", "delay taken", "said asleep: false"]);
     }
     /// The logind watcher's bus (`gdbus monitor`) never outlives the process
     /// that started it, nor holds what that process held open: a test or
@@ -731,18 +557,8 @@ mod tests {
             // SAFETY: a NUL-terminated path this frame owns.
             let fd = unsafe { libc::open(c.as_ptr(), libc::O_RDONLY) };
             assert!(fd > 2);
-            let script = format!(
-                "readlink /proc/$$/fd/* > {d}/fds.tmp; mv {d}/fds.tmp {d}/fds; echo $$ > {d}/pid.tmp; mv {d}/pid.tmp {d}/pid; exec sleep 300",
-                d = dir.display()
-            );
-            follow_bus(
-                &["sh", "-c", &script],
-                Sleep {
-                    say: Box::new(|_| {}),
-                    delay: Box::new(|| None),
-                },
-                Arc::default(),
-            );
+            let script = format!("readlink /proc/$$/fd/* > {d}/fds.tmp; mv {d}/fds.tmp {d}/fds; echo $$ > {d}/pid.tmp; mv {d}/pid.tmp {d}/pid; exec sleep 300", d = dir.display());
+            follow_bus(&["sh", "-c", &script], Sleep { say: Box::new(|_| {}), delay: Box::new(|| None) }, Arc::default());
             let deadline = std::time::Instant::now() + Duration::from_secs(10);
             while !dir.join("pid").exists() && std::time::Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(20));
@@ -750,41 +566,19 @@ mod tests {
             // Ends as a test binary does: the watcher never told to stop.
             std::process::exit(0);
         }
-        let dir = std::env::temp_dir().join(format!(
-            "gruntas-awake-bus-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let dir = std::env::temp_dir().join(format!("gruntas-awake-bus-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         std::fs::create_dir_all(&dir).unwrap();
         let out = Command::new("/proc/self/exe")
             .args(["--exact", "awake::tests::the_sleep_watchers_bus_dies_with_its_process_and_holds_nothing_of_it", "--nocapture", "--test-threads=1"])
             .env(CHILD, &dir)
             .output()
             .unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let pid = std::fs::read_to_string(dir.join("pid"))
-            .expect("the stand-in bus started")
-            .trim()
-            .to_string();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let pid = std::fs::read_to_string(dir.join("pid")).expect("the stand-in bus started").trim().to_string();
         let fds = std::fs::read_to_string(dir.join("fds")).unwrap();
         let held = fds.contains(dir.join("held").to_str().unwrap());
         // Gone, or a zombie its new parent has yet to reap: not running.
-        let running = || {
-            std::fs::read_to_string(format!("/proc/{pid}/stat"))
-                .ok()
-                .and_then(|s| {
-                    s.rsplit_once(')')
-                        .map(|(_, r)| !r.trim_start().starts_with('Z'))
-                })
-                .unwrap_or(false)
-        };
+        let running = || std::fs::read_to_string(format!("/proc/{pid}/stat")).ok().and_then(|s| s.rsplit_once(')').map(|(_, r)| !r.trim_start().starts_with('Z'))).unwrap_or(false);
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while running() && std::time::Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));

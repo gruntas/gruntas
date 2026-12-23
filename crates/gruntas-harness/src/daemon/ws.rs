@@ -73,10 +73,7 @@ const HELLO_WAIT: Duration = Duration::from_secs(5);
 
 /// The envelope's header layout and byte values are the protocol's, so
 /// they live with its types in `gruntas-client` (R-CLIENT-1).
-pub use gruntas_client::protocol::frame::{
-    ENC_NONE, ENC_XCHACHA20_POLY1305, FLAG_ZSTD, HEADER, KIND_ACK, KIND_BATCH, KIND_FRAME,
-    KIND_RELAY, KIND_ROUTED, V,
-};
+pub use gruntas_client::protocol::frame::{ENC_NONE, ENC_XCHACHA20_POLY1305, FLAG_ZSTD, HEADER, KIND_ACK, KIND_BATCH, KIND_FRAME, KIND_RELAY, KIND_ROUTED, V};
 
 /// One WebSocket message of the protocol.
 #[derive(Debug, Clone, PartialEq)]
@@ -102,10 +99,7 @@ impl Envelope {
     /// Reads one; refused when it is short or of another version.
     pub fn decode(b: &[u8]) -> Result<Envelope, String> {
         if b.len() < HEADER {
-            return Err(format!(
-                "a frame of {} bytes is shorter than its {HEADER}-byte header",
-                b.len()
-            ));
+            return Err(format!("a frame of {} bytes is shorter than its {HEADER}-byte header", b.len()));
         }
         if b[0] != V {
             return Err(format!("frame version {} is not {V}", b[0]));
@@ -113,24 +107,14 @@ impl Envelope {
         let mut session = [0u8; 16];
         session.copy_from_slice(&b[4..20]);
         let seq = u64::from_be_bytes(b[20..28].try_into().expect("eight bytes"));
-        Ok(Envelope {
-            kind: b[1],
-            flags: b[2],
-            enc: b[3],
-            session,
-            seq,
-            payload: b[28..].to_vec(),
-        })
+        Ok(Envelope { kind: b[1], flags: b[2], enc: b[3], session, seq, payload: b[28..].to_vec() })
     }
 
     /// The payload, decompressed when it says it is compressed, and never
     /// past `max` bytes however small it came.
     pub fn plain(&self, max: usize) -> Result<Vec<u8>, String> {
         if self.enc != ENC_NONE {
-            return Err(format!(
-                "encryption {} is not one this daemon speaks",
-                self.enc
-            ));
+            return Err(format!("encryption {} is not one this daemon speaks", self.enc));
         }
         if self.flags & FLAG_ZSTD == 0 {
             return Ok(self.payload.clone());
@@ -138,17 +122,9 @@ impl Envelope {
         use std::io::Read;
         // A window no bigger than the most it may decompress to: a frame
         // header asking for more is refused before anything is reserved.
-        let d = ruzstd::decoding::StreamingDecoder::new_with_max_window_size(
-            &self.payload[..],
-            max as u64,
-        )
-        .map_err(|e| {
-            format!("the payload is not zstd, or asks for a window past {max} bytes: {e}")
-        })?;
+        let d = ruzstd::decoding::StreamingDecoder::new_with_max_window_size(&self.payload[..], max as u64).map_err(|e| format!("the payload is not zstd, or asks for a window past {max} bytes: {e}"))?;
         let mut out = Vec::new();
-        d.take(max as u64 + 1)
-            .read_to_end(&mut out)
-            .map_err(|e| format!("the payload does not decompress: {e}"))?;
+        d.take(max as u64 + 1).read_to_end(&mut out).map_err(|e| format!("the payload does not decompress: {e}"))?;
         if out.len() > max {
             return Err(format!("the payload decompresses past {max} bytes"));
         }
@@ -159,21 +135,9 @@ impl Envelope {
 /// A batch of one session's frames: compressed when that makes it smaller
 /// (a lone delta does not), then — from ticket 15 — encrypted.
 pub fn batch(session: &str, seq: u64, frames: &[u8]) -> Envelope {
-    let packed =
-        ruzstd::encoding::compress_to_vec(frames, ruzstd::encoding::CompressionLevel::Fastest);
-    let (flags, payload) = if packed.len() < frames.len() {
-        (FLAG_ZSTD, packed)
-    } else {
-        (0, frames.to_vec())
-    };
-    Envelope {
-        kind: KIND_BATCH,
-        flags,
-        enc: ENC_NONE,
-        session: uuid(session),
-        seq,
-        payload,
-    }
+    let packed = ruzstd::encoding::compress_to_vec(frames, ruzstd::encoding::CompressionLevel::Fastest);
+    let (flags, payload) = if packed.len() < frames.len() { (FLAG_ZSTD, packed) } else { (0, frames.to_vec()) };
+    Envelope { kind: KIND_BATCH, flags, enc: ENC_NONE, session: uuid(session), seq, payload }
 }
 
 /// A session id's sixteen bytes, as every client binds them: in
@@ -184,19 +148,13 @@ pub use gruntas_client::sync::uuid;
 /// a daemon's token dies with it.
 pub(super) async fn bind(addr: SocketAddr, dir: &Path) -> Result<(TcpListener, String), String> {
     if !addr.ip().is_loopback() {
-        return Err(format!(
-            "the WebSocket listener binds only to loopback, and {addr} is not"
-        ));
+        return Err(format!("the WebSocket listener binds only to loopback, and {addr} is not"));
     }
-    let listener = TcpListener::bind(addr)
-        .await
-        .map_err(|e| format!("ws://{addr} cannot be listened on: {e}"))?;
+    let listener = TcpListener::bind(addr).await.map_err(|e| format!("ws://{addr} cannot be listened on: {e}"))?;
     let token = {
         use ring::rand::SecureRandom;
         let mut raw = [0u8; 32];
-        ring::rand::SystemRandom::new()
-            .fill(&mut raw)
-            .map_err(|_| "the system random source failed".to_string())?;
+        ring::rand::SystemRandom::new().fill(&mut raw).map_err(|_| "the system random source failed".to_string())?;
         use base64::Engine;
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw)
     };
@@ -207,14 +165,8 @@ pub(super) async fn bind(addr: SocketAddr, dir: &Path) -> Result<(TcpListener, S
         use std::io::Write;
         use std::os::unix::fs::OpenOptionsExt;
         let _ = std::fs::remove_file(&path);
-        let mut f = std::fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .mode(0o600)
-            .open(&path)
-            .map_err(|e| format!("{} cannot be written: {e}", path.display()))?;
-        f.write_all(written.as_bytes())
-            .map_err(|e| format!("{} cannot be written: {e}", path.display()))
+        let mut f = std::fs::OpenOptions::new().create_new(true).write(true).mode(0o600).open(&path).map_err(|e| format!("{} cannot be written: {e}", path.display()))?;
+        f.write_all(written.as_bytes()).map_err(|e| format!("{} cannot be written: {e}", path.display()))
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -255,9 +207,7 @@ async fn connection(stream: TcpStream, state: Shared) {
     }
     let hello = handshake(stream, &state).await;
     state.borrow_mut().unauthenticated -= 1;
-    let Some((sink, incoming, id, outbox)) = hello else {
-        return;
-    };
+    let Some((sink, incoming, id, outbox)) = hello else { return };
     serve(state, sink, incoming, id, outbox).await;
 }
 
@@ -267,34 +217,21 @@ type Incoming = futures_util::stream::SplitStream<tokio_tungstenite::WebSocketSt
 /// token. A browser's request (one with an `Origin`) is refused outright:
 /// no web page is a client of this listener until the relay (ticket 18)
 /// says which origins are.
-async fn handshake(
-    stream: TcpStream,
-    state: &Shared,
-) -> Option<(Rc<Mutex<Sink>>, Incoming, u64, Rc<Outbox>)> {
+async fn handshake(stream: TcpStream, state: &Shared) -> Option<(Rc<Mutex<Sink>>, Incoming, u64, Rc<Outbox>)> {
     use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
     let _ = stream.set_nodelay(true);
-    let config = WebSocketConfig::default()
-        .max_message_size(Some(MAX_IN))
-        .max_frame_size(Some(MAX_IN));
+    let config = WebSocketConfig::default().max_message_size(Some(MAX_IN)).max_frame_size(Some(MAX_IN));
     // The callback's signature is tungstenite's.
     #[allow(clippy::result_large_err)]
     let no_browsers = |req: &Request, resp: Response| -> Result<Response, ErrorResponse> {
         if req.headers().contains_key("origin") {
-            let mut refused = ErrorResponse::new(Some(
-                "a browser page may not connect to the host daemon".into(),
-            ));
+            let mut refused = ErrorResponse::new(Some("a browser page may not connect to the host daemon".into()));
             *refused.status_mut() = tokio_tungstenite::tungstenite::http::StatusCode::FORBIDDEN;
             return Err(refused);
         }
         Ok(resp)
     };
-    let ws = tokio::time::timeout(
-        HELLO_WAIT,
-        tokio_tungstenite::accept_hdr_async_with_config(stream, no_browsers, Some(config)),
-    )
-    .await
-    .ok()?
-    .ok()?;
+    let ws = tokio::time::timeout(HELLO_WAIT, tokio_tungstenite::accept_hdr_async_with_config(stream, no_browsers, Some(config))).await.ok()?.ok()?;
     let (sink, mut incoming) = ws.split();
     let sink = Rc::new(Mutex::new(sink));
     let hello = match tokio::time::timeout(HELLO_WAIT, incoming.next()).await {
@@ -306,35 +243,18 @@ async fn handshake(
         Ok((id, outbox)) => Some((sink, incoming, id, outbox)),
         Err(refused) => {
             let mut s = sink.lock().await;
-            let _ = s
-                .send(Message::Binary(
-                    batch("", 0, &server::encode(&refused)).encode().into(),
-                ))
-                .await;
+            let _ = s.send(Message::Binary(batch("", 0, &server::encode(&refused)).encode().into())).await;
             let _ = s.close().await;
             None
         }
     }
 }
 
-async fn serve(
-    state: Shared,
-    sink: Rc<Mutex<Sink>>,
-    mut incoming: Incoming,
-    id: u64,
-    outbox: Rc<Outbox>,
-) {
+async fn serve(state: Shared, sink: Rc<Mutex<Sink>>, mut incoming: Incoming, id: u64, outbox: Rc<Outbox>) {
     let heartbeat = state.borrow().opts.heartbeat;
     let acked = Rc::new(Cell::new(0u64));
     let acks = Rc::new(Notify::new());
-    let writer = tokio::task::spawn_local(write(
-        state.clone(),
-        id,
-        outbox.clone(),
-        sink.clone(),
-        acked.clone(),
-        acks.clone(),
-    ));
+    let writer = tokio::task::spawn_local(write(state.clone(), id, outbox.clone(), sink.clone(), acked.clone(), acks.clone()));
     // Its own task: a batch waiting on a window, a host busy with a tool
     // or a session typing flat out never holds a ping back. A beat the
     // writer holds the socket for is skipped rather than waited on: the
@@ -342,8 +262,7 @@ async fn serve(
     let pinger = {
         let sink = sink.clone();
         tokio::task::spawn_local(async move {
-            let mut tick =
-                tokio::time::interval_at(tokio::time::Instant::now() + heartbeat, heartbeat);
+            let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + heartbeat, heartbeat);
             loop {
                 tick.tick().await;
                 if let Ok(mut s) = sink.try_lock()
@@ -363,10 +282,7 @@ async fn serve(
             Ok(Some(Ok(m))) => m,
             Ok(_) => break,
             Err(_) => {
-                eprintln!(
-                    "ws client {id}: nothing heard for {:?}: closing",
-                    heartbeat * 3
-                );
+                eprintln!("ws client {id}: nothing heard for {:?}: closing", heartbeat * 3);
                 gone = true;
                 break;
             }
@@ -377,11 +293,7 @@ async fn serve(
                     acked.set(acked.get().max(e.seq));
                     acks.notify_one();
                 }
-                Ok(e) if e.kind == KIND_FRAME => match e
-                    .plain(MAX_IN)
-                    .ok()
-                    .and_then(|p| serde_json::from_slice::<ClientFrame>(&p).ok())
-                {
+                Ok(e) if e.kind == KIND_FRAME => match e.plain(MAX_IN).ok().and_then(|p| serde_json::from_slice::<ClientFrame>(&p).ok()) {
                     Some(f) => server::dispatch(&state, id, f),
                     None => eprintln!("ws client {id}: a frame that is no ClientFrame"),
                 },
@@ -414,22 +326,13 @@ async fn serve(
 /// The one ClientFrame a hello message carries: plain, since nothing
 /// unauthenticated is decompressed.
 fn client_frame(b: &[u8]) -> Option<ClientFrame> {
-    let e = Envelope::decode(b)
-        .ok()
-        .filter(|e| e.kind == KIND_FRAME && e.flags & FLAG_ZSTD == 0)?;
+    let e = Envelope::decode(b).ok().filter(|e| e.kind == KIND_FRAME && e.flags & FLAG_ZSTD == 0)?;
     serde_json::from_slice(&e.plain(MAX_HELLO).ok()?).ok()
 }
 
 /// Hands the outbox on in batches, by time or by size, never more than
 /// `WINDOW` ahead of the client's acks.
-async fn write(
-    state: Shared,
-    id: u64,
-    outbox: Rc<Outbox>,
-    sink: Rc<Mutex<Sink>>,
-    acked: Rc<Cell<u64>>,
-    acks: Rc<Notify>,
-) {
+async fn write(state: Shared, id: u64, outbox: Rc<Outbox>, sink: Rc<Mutex<Sink>>, acked: Rc<Cell<u64>>, acks: Rc<Notify>) {
     let mut sent = 0u64;
     let mut buf = Vec::with_capacity(BATCH_BYTES);
     while outbox.ready().await {
@@ -455,13 +358,7 @@ async fn write(
                 seq = seq.max(o.seq);
             }
             let msg = batch(&session, seq, &buf).encode();
-            if sink
-                .lock()
-                .await
-                .send(Message::Binary(msg.into()))
-                .await
-                .is_err()
-            {
+            if sink.lock().await.send(Message::Binary(msg.into())).await.is_err() {
                 return;
             }
             sent += 1;
@@ -486,12 +383,7 @@ mod tests {
         let e = batch(session, 199, &frames);
         assert_eq!(e.flags & FLAG_ZSTD, FLAG_ZSTD);
         assert_eq!(e.enc, ENC_NONE);
-        assert!(
-            e.payload.len() * 5 < frames.len(),
-            "{} bytes of {}",
-            e.payload.len(),
-            frames.len()
-        );
+        assert!(e.payload.len() * 5 < frames.len(), "{} bytes of {}", e.payload.len(), frames.len());
         let wire = e.encode();
         assert_eq!(&wire[..4], &[V, KIND_BATCH, FLAG_ZSTD, ENC_NONE]);
         assert_eq!(&wire[4..6], &[0x01, 0x99]);

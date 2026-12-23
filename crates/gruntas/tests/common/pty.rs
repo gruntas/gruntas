@@ -99,12 +99,7 @@ unsafe fn cloexec(fd: i32) -> std::io::Result<()> {
 }
 
 fn set_size(fd: i32, cols: u16, rows: u16) {
-    let ws = libc::winsize {
-        ws_row: rows,
-        ws_col: cols,
-        ws_xpixel: 0,
-        ws_ypixel: 0,
-    };
+    let ws = libc::winsize { ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0 };
     // SAFETY: TIOCSWINSZ reads one winsize from the pointer.
     unsafe {
         libc::ioctl(fd, libc::TIOCSWINSZ, &ws);
@@ -115,8 +110,7 @@ impl Pty {
     /// Starts `cmd` on a new terminal `cols` by `rows`.
     pub fn spawn(mut cmd: Command, cols: u16, rows: u16) -> Pty {
         let (master, slave) = open_pty(cols, rows).expect("open a pseudo-terminal");
-        cmd.stdin(Stdio::from(slave.try_clone().unwrap()))
-            .stdout(Stdio::from(slave.try_clone().unwrap()));
+        cmd.stdin(Stdio::from(slave.try_clone().unwrap())).stdout(Stdio::from(slave.try_clone().unwrap()));
         Pty::start(cmd, master, slave, (cols, rows))
     }
 
@@ -155,11 +149,7 @@ impl Pty {
                 // A bounded wait for input, not a blocking read, so the loop
                 // turns even when nothing comes and `drain` can tell when
                 // it has caught up.
-                let mut fd = libc::pollfd {
-                    fd: reader.as_raw_fd(),
-                    events: libc::POLLIN,
-                    revents: 0,
-                };
+                let mut fd = libc::pollfd { fd: reader.as_raw_fd(), events: libc::POLLIN, revents: 0 };
                 // SAFETY: one pollfd, on a descriptor this thread owns.
                 let ready = unsafe { libc::poll(&mut fd, 1, 10) } > 0;
                 if log.lock().unwrap().hang_up {
@@ -188,11 +178,8 @@ impl Pty {
                 // Each needle is looked for from where one could have begun
                 // in the previous read, so a marker split across two reads
                 // counts once.
-                let seen_in = |needle: &[u8]| {
-                    count(&s.out[before.saturating_sub(needle.len() - 1)..], needle)
-                };
-                let (begins, ends, asks) =
-                    (seen_in(SYNC_BEGIN), seen_in(SYNC_END), seen_in(b"\x1b[6n"));
+                let seen_in = |needle: &[u8]| count(&s.out[before.saturating_sub(needle.len() - 1)..], needle);
+                let (begins, ends, asks) = (seen_in(SYNC_BEGIN), seen_in(SYNC_END), seen_in(b"\x1b[6n"));
                 for _ in 0..begins {
                     s.frames.push(now);
                 }
@@ -205,13 +192,7 @@ impl Pty {
                 }
             }
         });
-        Pty {
-            master,
-            child,
-            seen,
-            started,
-            size,
-        }
+        Pty { master, child, seen, started, size }
     }
 
     pub fn write(&mut self, bytes: &[u8]) {
@@ -343,11 +324,8 @@ impl Pty {
         loop {
             let mut waiting: libc::c_int = 0;
             // SAFETY: FIONREAD writes one int, the bytes ready to be read.
-            let ok =
-                unsafe { libc::ioctl(self.master.as_raw_fd(), libc::FIONREAD as _, &mut waiting) }
-                    == 0;
-            if self.seen.lock().unwrap().closed || (ok && waiting == 0) || Instant::now() > deadline
-            {
+            let ok = unsafe { libc::ioctl(self.master.as_raw_fd(), libc::FIONREAD as _, &mut waiting) } == 0;
+            if self.seen.lock().unwrap().closed || (ok && waiting == 0) || Instant::now() > deadline {
                 break;
             }
             std::thread::sleep(Duration::from_millis(2));
@@ -449,11 +427,7 @@ pub fn screen(out: &[u8], (cols, rows): (u16, u16)) -> String {
                         }
                     };
                     let private = params.starts_with(['?', '>', '<', '=']);
-                    let n: Vec<usize> = params
-                        .trim_start_matches(['?', '>', '<', '='])
-                        .split(';')
-                        .map(|p| p.parse().unwrap_or(0))
-                        .collect();
+                    let n: Vec<usize> = params.trim_start_matches(['?', '>', '<', '=']).split(';').map(|p| p.parse().unwrap_or(0)).collect();
                     let n0 = n[0].max(1);
                     match fin {
                         Some('h' | 'l') if private && params == "?7" => wrap = fin == Some('h'),
@@ -463,12 +437,7 @@ pub fn screen(out: &[u8], (cols, rows): (u16, u16)) -> String {
                         Some('C') => x = (x + n0).min(w - 1),
                         Some('D') => x = x.saturating_sub(n0),
                         Some('G') => x = (n0 - 1).min(w - 1),
-                        Some('H' | 'f') => {
-                            (y, x) = (
-                                (n0 - 1).min(h - 1),
-                                (n.get(1).copied().unwrap_or(1).max(1) - 1).min(w - 1),
-                            )
-                        }
+                        Some('H' | 'f') => (y, x) = ((n0 - 1).min(h - 1), (n.get(1).copied().unwrap_or(1).max(1) - 1).min(w - 1)),
                         Some('J') => {
                             let (from, to) = match n[0] {
                                 0 => (y * w + x, w * h),
@@ -517,10 +486,7 @@ pub fn screen(out: &[u8], (cols, rows): (u16, u16)) -> String {
             }
         }
     }
-    grid.iter()
-        .map(|r| r.iter().collect::<String>().trim_end().to_string())
-        .collect::<Vec<_>>()
-        .join("\n")
+    grid.iter().map(|r| r.iter().collect::<String>().trim_end().to_string()).collect::<Vec<_>>().join("\n")
 }
 
 fn count(hay: &[u8], needle: &[u8]) -> usize {
