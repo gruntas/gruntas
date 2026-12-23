@@ -118,7 +118,7 @@ fn launch_from(ctx: &mut Ctx, words: &[String]) -> Result<i32, Error> {
     };
     let instance = launch::account(&registry, harness, &name).map_err(|e| super::providers::no_account(&registry, harness, &name, e))?;
     if asked.passthrough && !version_only(&asked.rest) {
-        signed_in(ctx, instance)?;
+        key_set(instance)?;
     }
     // Checked as every command's is, and named by its resolved path (D4).
     let home = gruntas_api::home::dir(ctx.io.env)?;
@@ -183,34 +183,28 @@ fn launch_from(ctx: &mut Ctx, words: &[String]) -> Result<i32, Error> {
     }
 }
 
-/// R-T3-4: an account an app's harness would start on signed out, or
-/// without its key, is refused with the command that signs it in; a check
-/// that cannot answer is no reason not to start. Asked without the links
-/// Codex's check makes from the person's own home into the account's
-/// (`codex::share`): a launch writes nothing into an account (R-RUN-5).
-fn signed_in(ctx: &mut Ctx, instance: &Resolved) -> Result<(), Error> {
-    use gruntas_harness::readiness;
-    let (credentials, probe) = (super::providers::credentials_path()?, super::status::neutral_probe(ctx)?);
-    let mut asked = instance.clone();
-    if let Some(b) = asked.backend.as_mut() {
-        b.shared_home = None;
-    }
-    match readiness::check(&asked, &credentials, &probe).refusal(instance) {
-        Some(e) => Err(fail(&e.code, e.message)),
-        None => Ok(()),
+/// R-T3-15: an app's harness starts signed in or not, as the app signs it in
+/// through it; but an account whose API key is not set is refused, with the
+/// variable to set, since no sign-in fixes that. Asked without spawning.
+fn key_set(instance: &Resolved) -> Result<(), Error> {
+    use gruntas_harness::readiness::{self, Readiness};
+    match readiness::local(instance, &super::providers::credentials_path()?) {
+        Some(Readiness::KeyNotSet { var }) => Err(fail("not_authenticated", instance.missing_key().unwrap_or_else(|| format!("no API key for the {} account. Set {var}", instance.name)))),
+        _ => Ok(()),
     }
 }
 
 /// R-T3-2: an app asking only the harness's version (`--version`, or its
-/// short `-v`, `-V`), which the harness answers itself whatever its login
-/// or sandbox, so neither is checked first.
+/// short `-v`, `-V`), which the harness answers itself whatever its
+/// sandbox, so that is not checked first.
 fn version_only(args: &[String]) -> bool {
     matches!(args, [a] if a == "--version" || a == "-v" || a == "-V")
 }
 
 /// R-T3-1: gruntas becomes the harness (exec), so the app that started it
 /// has the harness's own stdin, stdout, stderr, signals and exit status,
-/// and nothing restarts it: an app's session moves account by the app's
+/// signed in or not (R-T3-15: an app signs an account in through it), and
+/// nothing restarts it: an app's session moves account by the app's
 /// own choice of instance, not inside one (T3 Code D3). The harness keeps
 /// gruntas's pid, which marks it attended to the plugin's SessionStart hook
 /// (D6): the app has a person at it, but gives the harness no terminal. Its

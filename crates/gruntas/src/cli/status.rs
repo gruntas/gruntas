@@ -131,10 +131,13 @@ fn seen_by_server(registry: &Registry, own: Vec<Report>, accounts: &[gruntas_har
     Seen { reports, ready, by: "server", note: notes.into_iter().next().map(|(_, n)| n) }
 }
 
-/// The person just changed an account: what the server last read of them no
+/// The person just changed an account: T3 Code follows it at once (T3 Code
+/// R-T3-12; what fails, the server's next check does again), and what the server last read of them no
 /// longer holds. Until it reads them again, within seconds, this shell's
 /// reading is the one said.
 pub(super) fn accounts_changed(ctx: &Ctx) {
+    #[cfg(unix)]
+    let _ = super::t3::sync(ctx, gruntas_harness::t3::Act::Check);
     #[cfg(unix)]
     if let Ok(home) = gruntas_api::home::dir(ctx.io.env)
         && gruntas_harness::daemon::state::path(&home).is_file()

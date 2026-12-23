@@ -247,8 +247,7 @@ More
   hosts                   older name for gruntas machines
   run                     Start Claude Code, Codex or pi on one of your
                          accounts
-  t3                      Write T3 Code a launcher per Claude Code and
-                         Codex account
+  t3                      older name for gruntas setup
   relay serve             Carry sealed sessions between their host and
                          viewers
   pi extension            Write out the pi extension this gruntas

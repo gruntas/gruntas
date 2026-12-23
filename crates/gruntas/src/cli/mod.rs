@@ -594,10 +594,6 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         ["providers", "share", ..] => logins::share(ctx, rest(2)),
         #[cfg(all(feature = "harness", unix))]
         ["providers", "copy", ..] => logins::copy(ctx, rest(2)),
-        #[cfg(all(feature = "harness", unix))]
-        ["t3"] => t3::t3(ctx),
-        #[cfg(all(feature = "harness", unix))]
-        ["t3", ..] => Err(fail("unexpected_argument", format!("Nothing goes after gruntas t3, and it got {}", rest(1).join(" ")))),
         #[cfg(feature = "harness")]
         ["trust", ..] => trust::run(ctx, rest(1)),
         #[cfg(feature = "harness")]
