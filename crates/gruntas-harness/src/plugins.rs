@@ -378,10 +378,12 @@ pub fn trust_codex_hooks(here: &Here, bin: &Path, timeout: Duration) -> Result<(
     if let Some((var, dir)) = here.on {
         c.env(var, dir);
     }
+    // Asked from the home, never gruntas's cwd, which may be a project.
     let home = (here.env)("HOME");
-    if !home.is_empty() && Path::new(&home).is_dir() {
-        c.current_dir(&home);
+    if home.is_empty() || !Path::new(&home).is_dir() {
+        return Err("no home directory to ask codex from".into());
     }
+    c.current_dir(&home);
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut c, 0);
     let mut child = c.spawn().map_err(|e| format!("could not run codex: {e}"))?;
@@ -414,8 +416,8 @@ pub fn trust_codex_hooks(here: &Here, bin: &Path, timeout: Duration) -> Result<(
     };
     let done = (|| {
         call("initialize", crate::codex::initialize_params(env!("CARGO_PKG_VERSION")))?;
-        let list = call("hooks/list", serde_json::json!({ "cwds": [if home.is_empty() { "." } else { &home }] }))?;
-        let state = own_hooks_to_trust(&list).ok_or("codex listed no gruntas hook to run")?;
+        let list = call("hooks/list", serde_json::json!({ "cwds": [&home] }))?;
+        let state = own_hooks_to_trust(&list)?;
         if state.is_empty() {
             return Ok(());
         }
@@ -429,16 +431,21 @@ pub fn trust_codex_hooks(here: &Here, bin: &Path, timeout: Duration) -> Result<(
 
 /// The `hooks.state` entries that trust the enabled hooks `hooks/list`
 /// reports as the gruntas plugin's, by id, not yet trusted at their current
-/// hash; `None` when it reports none of them enabled.
-fn own_hooks_to_trust(list: &serde_json::Value) -> Option<serde_json::Map<String, serde_json::Value>> {
+/// hash; an error when it reports none of them enabled, or one without
+/// the key or hash to trust it by, so none is said approved unwritten.
+fn own_hooks_to_trust(list: &serde_json::Value) -> Result<serde_json::Map<String, serde_json::Value>, String> {
     let hooks = list["data"].as_array().into_iter().flatten().flat_map(|d| d["hooks"].as_array().into_iter().flatten());
     let ours: Vec<_> = hooks.filter(|h| h["source"] == "plugin" && h["pluginId"] == PLUGIN && h["enabled"] == true).collect();
-    (!ours.is_empty()).then(|| {
-        ours.into_iter()
-            .filter(|h| !matches!(h["trustStatus"].as_str(), Some("trusted" | "managed")))
-            .filter_map(|h| Some((h["key"].as_str()?.to_string(), serde_json::json!({ "trusted_hash": h["currentHash"].as_str()? }))))
-            .collect()
-    })
+    if ours.is_empty() {
+        return Err("codex listed no gruntas hook to run".into());
+    }
+    ours.into_iter()
+        .filter(|h| !matches!(h["trustStatus"].as_str(), Some("trusted" | "managed")))
+        .map(|h| match (h["key"].as_str(), h["currentHash"].as_str()) {
+            (Some(key), Some(hash)) => Ok((key.to_string(), serde_json::json!({ "trusted_hash": hash }))),
+            _ => Err("codex listed a gruntas hook without its key or hash".to_string()),
+        })
+        .collect()
 }
 
 /// SIGKILL to the child's process group (its own, from `process_group(0)`).
@@ -858,17 +865,43 @@ mod tests {
             hook("project", serde_json::Value::Null, "project", true, "modified"),
             hook("flag", serde_json::Value::Null, "sessionFlags", true, "untrusted"),
         ]}]});
+        let mut list = list;
+        // Codex's real shape: the hook's hash and its content's, which Codex
+        // splits into `trusted_hash` and `trusted_content_hash` on the write.
+        let real = format!("sha256:{}/sha256:{}", "3f".repeat(32), "a0".repeat(32));
+        list["data"][0]["hooks"][1]["currentHash"] = real.clone().into();
         let state = own_hooks_to_trust(&list).expect("gruntas's hooks are listed");
         assert_eq!(state.keys().collect::<Vec<_>>(), ["ours", "changed"]);
-        assert_eq!(state["changed"], serde_json::json!({"trusted_hash": "sha256:changed"}));
+        assert_eq!(state["changed"], serde_json::json!({"trusted_hash": real}));
         // All already trusted: nothing to write, and they are approved.
         let trusted = serde_json::json!({"data": [{"hooks": [hook("done", "gruntas@gruntas".into(), "plugin", true, "trusted")]}]});
-        assert_eq!(own_hooks_to_trust(&trusted), Some(serde_json::Map::new()));
+        assert_eq!(own_hooks_to_trust(&trusted), Ok(serde_json::Map::new()));
         // None of gruntas's listed, or only one the person disabled: nothing
         // was approved, and it is not said to be.
         let others = serde_json::json!({"data": [{"hooks": [hook("other", "gruntas-tools@gruntas".into(), "plugin", true, "untrusted"), hook("off", "gruntas@gruntas".into(), "plugin", false, "untrusted")]}]});
-        assert_eq!(own_hooks_to_trust(&others), None);
-        assert_eq!(own_hooks_to_trust(&serde_json::json!({"data": []})), None);
+        assert!(own_hooks_to_trust(&others).is_err());
+        assert!(own_hooks_to_trust(&serde_json::json!({"data": []})).is_err());
+        // One of gruntas's without its key or hash can't be trusted, so
+        // nothing is said approved.
+        for field in ["key", "currentHash"] {
+            let mut bare = hook("ours", "gruntas@gruntas".into(), "plugin", true, "untrusted");
+            bare.as_object_mut().unwrap().remove(field);
+            let list = serde_json::json!({"data": [{"hooks": [hook("next", "gruntas@gruntas".into(), "plugin", true, "untrusted"), bare]}]});
+            assert!(own_hooks_to_trust(&list).is_err(), "{field}");
+        }
+    }
+
+    /// Without a home to run from, Codex is not asked at all: from
+    /// gruntas's cwd, which may be a project, it would be asked about
+    /// that project's hooks.
+    #[test]
+    fn codex_is_not_asked_for_its_hooks_without_a_home() {
+        for home in ["", "/nowhere/gruntas-no-home"] {
+            let env = move |k: &str| if k == "HOME" { home.to_string() } else { String::new() };
+            let here = Here { env: &env, note: &|_| {}, on: None };
+            let err = trust_codex_hooks(&here, Path::new("/bin/sh"), Duration::from_secs(5)).unwrap_err();
+            assert_eq!(err, "no home directory to ask codex from", "{home:?}");
+        }
     }
 
     #[test]

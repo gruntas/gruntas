@@ -671,9 +671,11 @@ fi
     fn offered(dir: &Path, origin: &Origin, homes: &[(Agent, &str)], latest: Option<&str>, answer: Option<bool>) -> (Vec<String>, Vec<String>, String) {
         let bin = dir.join("bin");
         let path = bin.display().to_string();
+        let elsewhere = dir.join("home").display().to_string();
+        std::fs::create_dir_all(&elsewhere).unwrap();
         let env = move |k: &str| match k {
             "PATH" => path.clone(),
-            "HOME" => "/home/nobody-here".to_string(),
+            "HOME" => elsewhere.clone(),
             _ => String::new(),
         };
         let rows: Vec<Row> = homes.iter().map(|(agent, h)| Row::read(*agent, &dir.join(h), if *h == "claude-work" { vec!["claude:work".into()] } else { vec![] })).collect();
