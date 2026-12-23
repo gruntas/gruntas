@@ -383,6 +383,14 @@ const GIT_EVERY: Duration = Duration::from_secs(5);
 /// for their silence (W1 D7): their transcripts are stat'ed then.
 const QUIET_EVERY: Duration = Duration::from_secs(60);
 
+/// `QUIET_EVERY`, unless a debug build's test set `GRUNTAS_TEST_MINUTE_SECS`:
+/// it shortens the minute, never lengthens it, and a release build reads
+/// nothing.
+fn quiet_every() -> Duration {
+    let secs = std::env::var("GRUNTAS_TEST_MINUTE_SECS").ok().and_then(|s| s.parse::<u64>().ok());
+    secs.filter(|s| cfg!(debug_assertions) && *s > 0 && *s < QUIET_EVERY.as_secs()).map_or(QUIET_EVERY, Duration::from_secs)
+}
+
 /// How long a moved session's old ending is not taken for its end.
 const MOVE_SETTLE: Duration = Duration::from_secs(30);
 /// How long a move may take before it is given up on: one that never
@@ -2168,7 +2176,7 @@ impl State {
         // A registration with no harness process to watch reads Quiet once
         // its hooks and its transcript are silent (W1 D7): its transcript
         // stat'ed off the thread (`quiet`), once a `QUIET_EVERY`.
-        if self.quiet_checked.is_none_or(|at| at.elapsed() >= QUIET_EVERY) {
+        if self.quiet_checked.is_none_or(|at| at.elapsed() >= quiet_every()) {
             self.quiet_checked = Some(Instant::now());
             if let Some(minute) = self.opts.minute.clone() {
                 tokio::task::spawn_blocking(move || minute());

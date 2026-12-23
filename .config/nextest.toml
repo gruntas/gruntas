@@ -88,5 +88,4 @@ retries = { backoff = "fixed", count = 2, delay = "1s" }
 default-filter = """
     not (binary(relay_conformance) & test(=r_relay_1_a_workspaces_own_tickets_cannot_crowd_another_channels_host_out))
     & not binary(assistant_two_machines)
-    & not (binary(t3) & test(=r_t3_12_the_server_connects_a_t3_code_installed_after_gruntas))
 """

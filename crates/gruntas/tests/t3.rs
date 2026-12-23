@@ -318,11 +318,12 @@ impl Drop for Daemon {
 }
 
 /// R-T3-12: T3 Code installed while the server runs is connected by its
-/// minute check, with no command run.
+/// minute check, with no command run; the minute is two seconds here
+/// (`GRUNTAS_TEST_MINUTE_SECS`).
 #[test]
 fn r_t3_12_the_server_connects_a_t3_code_installed_after_gruntas() {
     let b = Sandbox::without_t3("daemon");
-    let _d = Daemon(b.command(&["host", "serve"]).env("GRUNTAS_HOST_IDLE", "0").stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
+    let _d = Daemon(b.command(&["host", "serve"]).env("GRUNTAS_HOST_IDLE", "0").env("GRUNTAS_TEST_MINUTE_SECS", "2").stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
     let until = |secs: u64, done: &dyn Fn() -> bool| {
         let end = Instant::now() + Duration::from_secs(secs);
         while !done() && Instant::now() < end {
@@ -334,7 +335,7 @@ fn r_t3_12_the_server_connects_a_t3_code_installed_after_gruntas() {
     assert!(until(20, &|| b.root.join("home/.gruntas/server.json").exists()), "the server answers");
     std::thread::sleep(Duration::from_secs(1));
     b.install_t3();
-    assert!(until(75, &|| b.file().exists()), "connected within a minute");
+    assert!(until(20, &|| b.file().exists()), "connected within a minute");
     let entries = b.settings()["providerInstances"].clone();
     assert_eq!(entries["claudeAgent"]["config"]["binaryPath"], b.launcher("claude-claude.sh"));
     assert_eq!(entries["claude_work"]["displayName"], "work");

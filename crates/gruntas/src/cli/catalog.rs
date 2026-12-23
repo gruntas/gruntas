@@ -2185,7 +2185,9 @@ mod tests {
         let c = catalog("dev");
         let mut checked = 0;
         for leaf in c.leaves().iter().filter(|l| l.hidden && l.name != "help") {
-            let words: Vec<String> = leaf.name.split(' ').map(|w| format!("\"{w}\"")).collect();
+            // An older name routes as the command it now is.
+            let words = canonical(&leaf.name.split(' ').map(String::from).collect::<Vec<_>>());
+            let words: Vec<String> = words.iter().map(|w| format!("\"{w}\"")).collect();
             let arm = format!("[{}", words.join(", "));
             let alone = format!("[{}]", words.join(", "));
             assert!(router.iter().any(|l| l.contains(&arm) || l.contains(&alone)), "no route for hidden `gruntas {}`", leaf.name);
