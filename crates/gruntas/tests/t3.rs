@@ -340,3 +340,132 @@ fn r_t3_12_the_server_connects_a_t3_code_installed_after_gruntas() {
     assert_eq!(entries["claudeAgent"]["config"]["binaryPath"], b.launcher("claude-claude.sh"));
     assert_eq!(entries["claude_work"]["displayName"], "work");
 }
+
+impl Sandbox {
+    /// `gruntas <args>`, which must end within `secs`.
+    fn within(&self, secs: u64, args: &[&str]) -> String {
+        let mut c = self.command(args).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let end = Instant::now() + Duration::from_secs(secs);
+        while c.try_wait().unwrap().is_none() {
+            if Instant::now() > end {
+                let _ = c.kill();
+                panic!("gruntas {args:?} still running after {secs}s");
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let o = c.wait_with_output().unwrap();
+        String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr)
+    }
+}
+
+fn mkfifo(p: &std::path::Path) {
+    assert!(Command::new("mkfifo").arg(p).status().unwrap().success());
+}
+
+/// A FIFO, or a link to an endless file, in the launchers' directory or at a
+/// launcher's own path never holds setup, status or an account change; the
+/// launcher is put back, and a check another holds is not waited on.
+#[test]
+fn nothing_in_the_launchers_directory_holds_a_command() {
+    let b = Sandbox::new("fifo", &json!({}));
+    let dir = b.root.join("data/gruntas/t3");
+    std::fs::create_dir_all(&dir).unwrap();
+    mkfifo(&dir.join("x"));
+    mkfifo(&dir.join("claude-work.sh"));
+    std::os::unix::fs::symlink("/dev/zero", dir.join("codex-team.sh")).unwrap();
+    std::os::unix::fs::symlink("/dev/zero", dir.join("y")).unwrap();
+    assert!(b.within(30, &["setup", "--no-plugins"]).contains("runs through gruntas (4 accounts)"));
+    for name in ["claude-work.sh", "codex-team.sh"] {
+        let m = std::fs::symlink_metadata(b.launcher(name)).unwrap();
+        assert!(m.is_file() && m.mode() & 0o7777 == 0o700, "{name}");
+    }
+    assert!(dir.join("x").exists() && dir.join("y").is_symlink(), "not ours: left");
+    std::fs::remove_file(b.launcher("claude-work.sh")).unwrap();
+    mkfifo(&PathBuf::from(b.launcher("claude-work.sh")));
+    assert!(b.within(30, &["setup", "status"]).contains("T3 Code       missing"));
+    b.within(30, &["providers", "rename", "claude:work", "claude:job"]);
+    assert_eq!(b.settings()["providerInstances"]["claude_work"]["displayName"], "job");
+    // Another check under way: an account change goes on without it, and
+    // setup says to run it again.
+    let lock = std::fs::File::create(b.root.join("home/.gruntas/t3.lock")).unwrap();
+    lock.lock().unwrap();
+    b.within(30, &["providers", "rename", "claude:job", "claude:day"]);
+    assert_eq!(b.settings()["providerInstances"]["claude_work"]["displayName"], "job");
+    assert!(b.within(30, &["setup", "--no-plugins"]).contains("another gruntas is changing T3 Code's settings"));
+    drop(lock);
+    b.setup();
+    assert_eq!(b.settings()["providerInstances"]["claude_work"]["displayName"], "day");
+    // A special bit on a launcher is put right.
+    std::fs::set_permissions(b.launcher("claude-day.sh"), std::fs::Permissions::from_mode(0o4700)).unwrap();
+    b.setup();
+    assert_eq!(std::fs::metadata(b.launcher("claude-day.sh")).unwrap().mode() & 0o7777, 0o700);
+}
+
+/// What gruntas can't read safely is left alone and said: settings that are
+/// a link to nothing, a launchers' directory that is a link, and a t3.json
+/// that isn't JSON.
+#[test]
+fn links_and_a_broken_note_are_left_alone() {
+    let b = Sandbox::new("links", &json!({}));
+    std::fs::remove_file(b.file()).unwrap();
+    std::os::unix::fs::symlink(b.root.join("nowhere.json"), b.file()).unwrap();
+    assert!(b.setup().contains("is a link to nothing, so it was left alone"));
+    assert!(b.file().is_symlink() && !b.root.join("nowhere.json").exists());
+    assert!(b.status().contains("is a link to nothing"), "{}", b.status());
+    std::fs::remove_file(b.file()).unwrap();
+    b.write(&json!({}));
+    // The launchers' directory a link: nothing written or removed through it.
+    let elsewhere = b.root.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::write(elsewhere.join("claude-gone.sh"), "#!/bin/sh\n# Written by gruntas for T3 Code. Edits are overwritten.\n").unwrap();
+    std::fs::create_dir_all(b.root.join("data/gruntas")).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, b.root.join("data/gruntas/t3")).unwrap();
+    assert!(b.setup().contains("is not a directory"));
+    assert_eq!(b.settings(), json!({}));
+    assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 1);
+    std::fs::remove_file(b.root.join("data/gruntas/t3")).unwrap();
+    // A t3.json that isn't JSON: nothing the person deleted is put back.
+    b.setup();
+    b.edit(|e| {
+        e.as_object_mut().unwrap().remove("claude_work");
+    });
+    let theirs = b.settings();
+    std::fs::write(b.root.join("home/.gruntas/t3.json"), "{ not json").unwrap();
+    assert!(b.setup().contains("t3.json can't be read"));
+    assert_eq!(b.settings(), theirs);
+}
+
+/// R-T3-7, R-T3-8: T3 Code's own entry, found on another account's
+/// launcher, follows the plain harness's account; an entry on a launcher
+/// with a driver of the person's is not added again; a config home that is
+/// `~/.claude` however spelled is written as none.
+#[test]
+fn own_entries_and_odd_ones_follow_the_right_account() {
+    let b = Sandbox::new("own", &json!({}));
+    std::fs::create_dir_all(b.root.join("home/.claude")).unwrap();
+    std::os::unix::fs::symlink(b.root.join("home/.claude"), b.root.join("accounts/claude-mine")).unwrap();
+    b.accounts(&[("claude:work", "claude-work"), ("claude:mine", "claude-mine"), ("codex:team", "codex-team")]);
+    b.write(&json!({ "providerInstances": {
+        "claudeAgent": { "driver": "claudeAgent", "config": { "binaryPath": b.launcher("claude-work.sh") } },
+        "mine": { "driver": "cursor", "config": { "binaryPath": b.launcher("codex-team.sh") } },
+    } }));
+    b.setup();
+    let entries = b.settings()["providerInstances"].clone();
+    assert_eq!(entries["claudeAgent"]["config"]["binaryPath"], b.launcher("claude-claude.sh"));
+    assert!(entries.get("codex_team").is_none(), "{entries}");
+    assert_eq!(entries["claude_mine"]["config"], json!({ "binaryPath": b.launcher("claude-mine.sh") }));
+    assert_eq!(entries["claude_work"]["config"]["homePath"], b.home("claude-work"));
+}
+
+/// R-T3-12, R-T3-13: `setup remove` without T3 Code is
+/// remembered, so a T3 Code installed later is left alone until setup.
+#[test]
+fn a_remove_without_t3_code_is_remembered() {
+    let b = Sandbox::without_t3("remembered");
+    b.gruntas(&["setup", "remove"]);
+    b.install_t3();
+    b.gruntas(&["providers", "rename", "claude:work", "claude:job"]);
+    assert!(!b.file().exists(), "left alone");
+    b.setup();
+    assert_eq!(b.settings()["providerInstances"]["claude_job"]["displayName"], "job");
+}

@@ -29,6 +29,13 @@ const OLD_MARKS: [&str; 2] =
 /// How long a write is given to be lost to one T3 Code had under way.
 const SETTLE: Duration = Duration::from_millis(250);
 
+/// The most of a launcher, and of T3 Code's settings, read: one is under a
+/// kilobyte.
+const LAUNCHER_CAP: u64 = 4096;
+const SETTINGS_CAP: u64 = 16 << 20;
+
+const SAVING: &str = "T3 Code was saving its settings at the same moment. Run it again";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Act {
     /// Write what differs, unless the person removed the integration.
@@ -95,36 +102,53 @@ pub fn sync(env: &dyn Fn(&str) -> String, load: &dyn Fn() -> Result<Registry, St
     let user = PathBuf::from(env("HOME"));
     let data = user.join(".t3/userdata");
     if !user.is_absolute() || !data.is_dir() {
+        // Remembered without T3 Code too: one installed later follows the
+        // last of `setup` and `setup remove`.
+        if let (Act::Setup | Act::Remove, Ok(home)) = (act, gruntas_api::home::dir(env)) {
+            let path = home.join(NOTES);
+            if notes(&path).is_ok_and(|n| n.removed != (act == Act::Remove)) {
+                let _ = put(&path, format!("{:#}\n", json!(Notes { removed: act == Act::Remove, ..Notes::default() })).as_bytes(), 0o600);
+            }
+        }
         return Ok(None);
     }
     let home = gruntas_api::home::dir(env).map_err(|e| e.to_string())?;
     let said = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
     // One at a time, the accounts read inside: an older reading of them
-    // never undoes a newer one's work.
+    // never undoes a newer one's work. Never waited on for long: a check
+    // that finds another under way leaves it to the next.
     let lock = home.join("t3.lock");
     let _held = match act {
         Act::Look => None,
-        _ => Some(std::fs::File::create(&lock).and_then(|f| f.lock().map(|()| f)).map_err(|e| said(&lock, e))?),
+        _ => match hold(&lock).map_err(|e| said(&lock, e))? {
+            Some(held) => Some(held),
+            None if act == Act::Check => return Ok(None),
+            None => return Err("another gruntas is changing T3 Code's settings. Run it again".into()),
+        },
     };
-    let noted: Notes = std::fs::read(home.join(NOTES)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let noted = notes(&home.join(NOTES))?;
     if noted.removed && act == Act::Check {
         return Ok(Some(Report::default()));
     }
     let file = data.join("settings.json");
-    // Written where a link leads, never over the link.
-    let file = file.canonicalize().unwrap_or(file);
-    let raw = match std::fs::read(&file) {
-        Ok(raw) => Some(raw),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(said(&file, e)),
+    // Written where a link leads, never over the link, nor over one that
+    // leads nowhere.
+    let file = match file.canonicalize() {
+        Ok(real) => real,
+        Err(_) if file.is_symlink() => return Err(format!("{} is a link to nothing, so it was left alone", file.display())),
+        Err(_) => file,
     };
+    let raw = read(&file, SETTINGS_CAP).map_err(|e| said(&file, e))?;
     let before = raw.as_deref().map_or(Some(Map::new()), |r| serde_json::from_slice(r).ok());
     let Some(before) = before.filter(|s| s.get("providerInstances").is_none_or(Value::is_object)) else {
         return Ok(Some(Report { unreadable: Some(file), ..Report::default() }));
     };
 
     let registry = load()?;
-    let dir = launch::plugin_dir(env).and_then(|p| Some(p.parent()?.join("t3"))).ok_or("there is no home directory to keep T3 Code's launchers in")?;
+    let dir = launch::plugin_dir(env).and_then(|p| launch::t3_launchers(&p)).ok_or("there is no home directory to keep T3 Code's launchers in")?;
+    if std::fs::symlink_metadata(&dir).is_ok_and(|m| !m.is_dir()) {
+        return Err(format!("{} is not a directory, so T3 Code's launchers can't be kept there", dir.display()));
+    }
     let mut t3 = T3 { accounts: accounts(&registry, &user), registry: &registry, dirs: [dir, home.join("t3")], notes: noted.clone(), left: Vec::new() };
     let mut settings = before.clone();
     let mut entries = match before.get("providerInstances") {
@@ -150,7 +174,10 @@ pub fn sync(env: &dyn Fn(&str) -> String, load: &dyn Fn() -> Result<Registry, St
     if entries != had {
         settings.insert("providerInstances".into(), Value::Object(entries.clone()));
     }
-    let stale: Vec<_> = scripts.iter().filter(|(p, s)| !std::fs::read(p).is_ok_and(|had| had == s.as_bytes()) || !std::fs::metadata(p).is_ok_and(|m| m.permissions().mode() & 0o777 == 0o700)).collect();
+    // Anything else at a launcher's path, a FIFO or a link, is stale too,
+    // and replaced by the rename.
+    let current = |p: &Path, s: &str| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o7777 == 0o700) && read(p, LAUNCHER_CAP).is_ok_and(|had| had.as_deref() == Some(s.as_bytes()));
+    let stale: Vec<_> = scripts.iter().filter(|(p, s)| !current(p, s)).collect();
     let report = Report { accounts, changed: settings != before || !stale.is_empty() || noted.removed && act != Act::Remove, left: t3.left, unreadable: None };
     if act == Act::Look {
         return Ok(Some(report));
@@ -161,13 +188,20 @@ pub fn sync(env: &dyn Fn(&str) -> String, load: &dyn Fn() -> Result<Registry, St
     if settings != before {
         let text = format!("{:#}\n", Value::Object(settings)).into_bytes();
         let mode = std::fs::metadata(&file).map_or(0o600, |m| m.permissions().mode() & 0o777);
+        // A save T3 Code made since the read is the person's: kept, and the
+        // next check works from it.
+        if read(&file, SETTINGS_CAP).map_err(|e| said(&file, e))? != raw {
+            return Err(SAVING.into());
+        }
         put(&file, &text, mode).map_err(|e| said(&file, e))?;
         // T3 Code may have been saving what it read before this. What it
         // undid was not the person's doing, so it is not remembered as
-        // written, and the next check does it again.
+        // written, and the next check does it again. Its own formatting of
+        // what gruntas wrote is no undoing.
         std::thread::sleep(SETTLE);
-        if std::fs::read(&file).map_err(|e| said(&file, e))? != text {
-            return Err("T3 Code was saving its settings at the same moment. Run it again".into());
+        let now = read(&file, SETTINGS_CAP).map_err(|e| said(&file, e))?;
+        if !now.and_then(|b| serde_json::from_slice::<Value>(&b).ok()).is_some_and(|v| v["providerInstances"] == Value::Object(entries.clone())) {
+            return Err(SAVING.into());
         }
     }
     if t3.notes != noted {
@@ -213,10 +247,11 @@ impl T3<'_> {
                 self.left.push(format!("{}, which runs a binary of yours", label(id, &entry)));
                 continue;
             }
-            let account = self.account_at(&path).unwrap_or_else(|| h.name().into());
-            entry["config"]["binaryPath"] = json!(self.launcher(&self.accounts[&account]));
+            // The account plain `claude` uses, whichever launcher it ran.
+            let Some(account) = self.accounts.get(h.name()) else { continue };
+            entry["config"]["binaryPath"] = json!(self.launcher(account));
             entries.insert(id.into(), entry);
-            self.notes.entries.insert(id.into(), Note { account, was: if launcher { String::new() } else { path }, made, ..Note::default() });
+            self.notes.entries.insert(id.into(), Note { account: h.name().into(), was: if launcher { String::new() } else { path }, made, ..Note::default() });
         }
     }
 
@@ -251,7 +286,9 @@ impl T3<'_> {
             }
             let launcher = self.launcher(account);
             let entry = &mut entries[&id];
+            // Left as it is, but still the account's entry: none is added.
             if entry["driver"] != driver(account.harness) || !entry["config"].is_object() {
+                run.insert(name);
                 continue;
             }
             // One added by hand has the name and home `gruntas t3` said, or
@@ -354,13 +391,19 @@ fn accounts(registry: &Registry, user: &Path) -> BTreeMap<String, Account> {
             }
             // Given `~/.claude` as a config home, Claude Code looks for its
             // login elsewhere.
-            let home = backend.config_dir.as_ref().filter(|d| *name != own && **d != user.join(".claude"));
+            let home = backend.config_dir.as_ref().filter(|d| *name != own && !same_path(d, &user.join(".claude")));
             let text = |p: Option<&PathBuf>| p.map(|p| p.display().to_string()).unwrap_or_default();
             let called = if *name == own { "default" } else { short };
             out.insert(name.clone(), Account { harness, short: short.into(), name: called.into(), home: text(home), told: text(backend.home.as_ref()) });
         }
     }
     out
+}
+
+/// Whether `a` and `b` are one directory, however spelled.
+fn same_path(a: &Path, b: &Path) -> bool {
+    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| gruntas_api::home::lexical(p));
+    real(a) == real(b)
 }
 
 /// T3 Code's driver for `h`, which is also the id of its own entry.
@@ -436,6 +479,52 @@ fn script(gruntas: &Path, env: &dyn Fn(&str) -> String, home: &Path, user: &Path
     format!("#!/bin/sh\n{MARK}\n[ -x {gruntas} ] && exec {at}{gruntas} run {harness} --account {} --passthrough -- \"$@\"\nexec {harness} \"$@\"\n", quote(Path::new(&a.short)))
 }
 
+/// What gruntas last wrote; none yet when there is no file. One it can't
+/// read is an error, never taken for none: what the person deleted would be
+/// put back.
+fn notes(path: &Path) -> Result<Notes, String> {
+    match std::fs::read(path) {
+        Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("{} can't be read ({e}). Delete it and run gruntas setup", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Notes::default()),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+/// `lock` held, or None while another holds it a couple of seconds on.
+fn hold(lock: &Path) -> std::io::Result<Option<std::fs::File>> {
+    let f = std::fs::File::create(lock)?;
+    for _ in 0..20 {
+        match f.try_lock() {
+            Ok(()) => return Ok(Some(f)),
+            Err(std::fs::TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(100)),
+            Err(std::fs::TryLockError::Error(e)) => return Err(e),
+        }
+    }
+    Ok(None)
+}
+
+/// A regular file's bytes, None when there is none. Anything else there, a
+/// FIFO, a device or a link, is an error, opened without blocking or
+/// following, and so is one over `cap` bytes.
+fn read(path: &Path, cap: u64) -> std::io::Result<Option<Vec<u8>>> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let f = match std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    if !f.metadata()?.is_file() {
+        return Err(std::io::Error::other("not a regular file"));
+    }
+    let mut out = Vec::new();
+    f.take(cap + 1).read_to_end(&mut out)?;
+    if out.len() as u64 > cap {
+        return Err(std::io::Error::other(format!("over {cap} bytes")));
+    }
+    Ok(Some(out))
+}
+
 /// `bytes` at `path`, by rename from a file beside it.
 fn put(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
     use std::io::Write;
@@ -458,9 +547,15 @@ fn put(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
 
 /// Removes the launchers in `dir` that no entry runs, and `dir` once empty.
 /// One that stays harms nothing.
+/// Only regular files, in a directory that is no link.
 fn sweep(dir: &Path, used: &BTreeSet<PathBuf>) {
-    for path in std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| !used.contains(p)) {
-        let ours = std::fs::read_to_string(&path).is_ok_and(|s| s.lines().nth(1).is_some_and(|l| l == MARK || OLD_MARKS.contains(&l)));
+    if !std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
+        return;
+    }
+    let files = std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_file()));
+    for path in files.map(|e| e.path()).filter(|p| !used.contains(p)) {
+        let text = read(&path, LAUNCHER_CAP).ok().flatten().map(|b| String::from_utf8_lossy(&b).into_owned());
+        let ours = text.is_some_and(|s| s.lines().nth(1).is_some_and(|l| l == MARK || OLD_MARKS.contains(&l)));
         if ours {
             let _ = std::fs::remove_file(&path);
         }

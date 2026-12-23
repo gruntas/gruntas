@@ -193,7 +193,12 @@ pub(super) fn serve(ctx: &mut Ctx) -> Result<(), Error> {
     // One at a time: a check stuck on a mount holds no more threads.
     let (checking, checked) = (std::sync::Mutex::new(()), accounts.clone());
     let minute = Arc::new(move || {
-        let Ok(_one) = checking.try_lock() else { return };
+        // A check that panicked leaves nothing half done: the next goes on.
+        let _one = match checking.try_lock() {
+            Ok(held) => held,
+            Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return,
+        };
         if let Err(e) = gruntas_harness::t3::sync(&gruntas_api::home::process_env, &*checked, gruntas_harness::t3::Act::Check) {
             eprintln!("T3 Code could not be kept on this machine's accounts: {e}");
         }

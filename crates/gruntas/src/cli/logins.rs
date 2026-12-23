@@ -277,7 +277,7 @@ pub(super) fn copy_from(ctx: &mut Ctx, machine: &str) -> Result<CopyRun, Error> 
     let provider = ProviderAuth { config: super::providers::config_path()?, credentials: super::providers::credentials_path()?, env: ctx.io.env };
     let asker = gruntas_harness::sync::announce::Announcer { api: Arc::new(api), keys: k.user, chain: k.chain, device: k.device };
     let outcome = copying::copy(&Copy { asker: &asker, key: &key, holder: device, holder_name: &holder, provider: &provider }).and_then(nothing_is_an_error);
-    let _ = super::t3::sync(ctx, gruntas_harness::t3::Act::Check);
+    super::status::accounts_changed(ctx);
     Ok(CopyRun { holder, outcome })
 }
 
