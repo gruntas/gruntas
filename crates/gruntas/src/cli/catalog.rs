@@ -992,7 +992,7 @@ fn run_command() -> Command {
             flag("unattended", STRING, "Start a background session on this task instead of taking the terminal; claude and codex only"),
             flag("no-sandbox", BOOL, "Run without the sandbox that keeps the session out of the gruntas home, this once; attended only. pi has no sandbox and gruntas adds none, so for pi this changes nothing: isolate pi with a container or one of pi's sandbox extensions"),
             flag("no-plugin", BOOL, "Start Claude Code without the gruntas plugin and hooks, so it never registers as a session; its arguments, stdin and stdout pass through, so a program can run it as its Claude Code (the Agent SDK's executable). Attended claude only"),
-            flag("passthrough", BOOL, "For an app that drives the harness itself (T3 Code): its arguments, stdin, stdout, stderr and exit code pass through, nothing of gruntas's on stdout, no rollover; an account not signed in is the harness's to answer for"),
+            flag("passthrough", BOOL, "For an app that drives the harness itself (T3 Code): its arguments, stdin, stdout, stderr and exit code pass through, nothing of gruntas's on stdout, no rollover; an account not signed in is the harness's to answer for, and one whose API key isn't set fails with one line"),
         ],
         ..cmd("run", "gruntas run <claude|codex|pi> [--account NAME] [--unattended TASK] [--no-plugin] [--passthrough] [args...]", "Start Claude Code, Codex or pi on one of your accounts")
     }

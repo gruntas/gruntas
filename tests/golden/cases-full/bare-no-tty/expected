@@ -2901,7 +2901,7 @@ stdout:
           "name": "passthrough",
           "type": "bool",
           "default": "false",
-          "usage": "For an app that drives the harness itself (T3 Code): its arguments, stdin, stdout, stderr and exit code pass through, nothing of gruntas's on stdout, no rollover; an account not signed in fails with one line"
+          "usage": "For an app that drives the harness itself (T3 Code): its arguments, stdin, stdout, stderr and exit code pass through, nothing of gruntas's on stdout, no rollover; an account not signed in is the harness's to answer for, and one whose API key isn't set fails with one line"
         }
       ],
       "hidden": true,
@@ -2951,7 +2951,7 @@ stdout:
     {
       "name": "t3",
       "usage": "gruntas t3",
-      "summary": "Write T3 Code a launcher per Claude Code and Codex account",
+      "summary": "Set this machine up: gruntas setup",
       "hidden": true
     },
     {
@@ -6890,7 +6890,7 @@ tty:
           "name": "passthrough",
           "type": "bool",
           "default": "false",
-          "usage": "For an app that drives the harness itself (T3 Code): its arguments, stdin, stdout, stderr and exit code pass through, nothing of gruntas's on stdout, no rollover; an account not signed in fails with one line"
+          "usage": "For an app that drives the harness itself (T3 Code): its arguments, stdin, stdout, stderr and exit code pass through, nothing of gruntas's on stdout, no rollover; an account not signed in is the harness's to answer for, and one whose API key isn't set fails with one line"
         }
       ],
       "hidden": true,
@@ -6940,7 +6940,7 @@ tty:
     {
       "name": "t3",
       "usage": "gruntas t3",
-      "summary": "Write T3 Code a launcher per Claude Code and Codex account",
+      "summary": "Set this machine up: gruntas setup",
       "hidden": true
     },
     {
