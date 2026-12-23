@@ -13,4 +13,5 @@
   moved over.
 - **`gruntas run --passthrough` starts an account that isn't signed in.**
   The harness answers for itself, so T3 Code's own sign-in works through
-  gruntas.
+  gruntas. An API-key account whose key isn't set is still refused, with
+  the variable to set.

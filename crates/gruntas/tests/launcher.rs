@@ -1288,3 +1288,21 @@ fn listing(dir: &std::path::Path) -> Vec<(PathBuf, Vec<u8>)> {
     out.sort();
     out
 }
+
+/// R-T3-15: an API-key account whose key is not set is still refused
+/// through passthrough, with the variable to set: no sign-in through the
+/// harness fixes that.
+#[test]
+fn r_t3_15_an_account_without_its_key_is_refused() {
+    let b = Sandbox::new("t3-no-key");
+    for bin in ["bwrap", "socat"] {
+        b.fake(bin);
+    }
+    let mut config: serde_json::Value = serde_json::from_slice(&std::fs::read(b.home().join("config.json")).unwrap()).unwrap();
+    config["instances"]["claude:work"]["apiKeyEnv"] = serde_json::json!("ANTHROPIC_API_KEY");
+    std::fs::write(b.home().join("config.json"), config.to_string()).unwrap();
+    let o = fed(&b, &["run", "claude", "--account", "work", "--passthrough", "--", "auth", "status"], b"");
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(!o.status.success() && o.stdout.is_empty() && err.contains("ANTHROPIC_API_KEY"), "{err}");
+    assert!(!b.root.join("claude.args").exists(), "not started");
+}

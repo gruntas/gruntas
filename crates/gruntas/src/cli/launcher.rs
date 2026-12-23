@@ -117,6 +117,9 @@ fn launch_from(ctx: &mut Ctx, words: &[String]) -> Result<i32, Error> {
         None => pick_auto(ctx, &registry, harness)?,
     };
     let instance = launch::account(&registry, harness, &name).map_err(|e| super::providers::no_account(&registry, harness, &name, e))?;
+    if asked.passthrough && !version_only(&asked.rest) {
+        key_set(instance)?;
+    }
     // Checked as every command's is, and named by its resolved path (D4).
     let home = gruntas_api::home::dir(ctx.io.env)?;
     let plugin_dir = launch::plugin_dir(ctx.io.env).ok_or_else(|| crate::output::errors::no_home("the gruntas plugin"))?;
@@ -177,6 +180,17 @@ fn launch_from(ctx: &mut Ctx, words: &[String]) -> Result<i32, Error> {
             }
             attended(ctx, &req, plan, model)
         }
+    }
+}
+
+/// R-T3-15: an app's harness starts signed in or not, as the app signs it in
+/// through it; but an account whose API key is not set is refused, with the
+/// variable to set, since no sign-in fixes that. Asked without spawning.
+fn key_set(instance: &Resolved) -> Result<(), Error> {
+    use gruntas_harness::readiness::{self, Readiness};
+    match readiness::local(instance, &super::providers::credentials_path()?) {
+        Some(Readiness::KeyNotSet { var }) => Err(fail("not_authenticated", instance.missing_key().unwrap_or_else(|| format!("no API key for the {} account. Set {var}", instance.name)))),
+        _ => Ok(()),
     }
 }
 
