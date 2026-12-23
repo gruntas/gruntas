@@ -32,7 +32,9 @@
 # A `-c hooks.PreToolUse=…` naming `__paste-guard` is listed by hooks/list
 # with the command it gives (FAKE_CODEX_HOOK_COMMAND: another, as a
 # look-alike would be), untrusted until config/value/write trusts it (a
-# marker in CODEX_HOME), as Codex keeps a hook's trust in its config.
+# marker in CODEX_HOME), as Codex keeps a hook's trust in its config. With
+# the gruntas plugin added, its hook is listed too, untrusted, unless
+# FAKE_CODEX_PLUGIN_HOOKS is `none`.
 #
 # The marker `fake-login` holds the account: `chatgpt <email>` or `apiKey`.
 # A scenario is turns separated by lines holding `---`; each turn/start
@@ -358,11 +360,15 @@ while IFS= read -r line <&3; do
       hooks='[{"key":"/<session-flags>/config.toml:pre_tool_use:0:0","eventName":"preToolUse","handlerType":"command","command":"'"$hook"'","async":false,"matcher":"^Bash$","timeoutSec":600,"statusMessage":null,"additionalContextLimit":null,"sourcePath":"/<session-flags>/config.toml","source":"sessionFlags","pluginId":null,"displayOrder":0,"enabled":true,"isManaged":false,"currentHash":"sha256:fake-paste-guard","trustStatus":"'$trust'"}]'
       ;;
     esac
+    if [ "${FAKE_CODEX_PLUGIN_HOOKS:-}" != none ] && grep -qxF gruntas@gruntas "$HOME_DIR/fake-plugins" 2>/dev/null; then
+      plugin='{"key":"gruntas@gruntas:hooks/codex.json:session_start:0:0","eventName":"sessionStart","handlerType":"command","command":"gruntas hook codex","source":"plugin","pluginId":"gruntas@gruntas","enabled":true,"isManaged":false,"currentHash":"sha256:fake-plugin-hook","trustStatus":"untrusted"}'
+      [ "$hooks" = '[]' ] && hooks="[$plugin]" || hooks="${hooks%]},$plugin]"
+    fi
     say "{\"id\":$id,\"result\":{\"data\":[{\"cwd\":\"$CWD\",\"hooks\":$hooks,\"warnings\":[],\"errors\":[]}]}}"
     ;;
   config/value/write)
     log "config-write $line"
-    : >"$HOME_DIR/fake-hook-trusted"
+    case "$line" in *session-flags*) : >"$HOME_DIR/fake-hook-trusted" ;; esac
     say "{\"id\":$id,\"result\":{\"status\":\"ok\",\"version\":\"sha256:fake\",\"filePath\":\"$HOME_DIR/config.toml\",\"overriddenMetadata\":null}}"
     ;;
   thread/start | thread/resume)

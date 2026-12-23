@@ -152,6 +152,8 @@ pub mod steer;
 #[cfg(unix)]
 pub mod sync;
 pub mod sse;
+#[cfg(unix)]
+pub mod t3;
 pub mod tooling_guard;
 pub mod transcript_head;
 pub mod toolset;

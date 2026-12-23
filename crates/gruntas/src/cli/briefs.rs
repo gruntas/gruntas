@@ -113,7 +113,7 @@ fn extra(path: &str) -> Option<Extra> {
             vec![],
             &[
                 "Run it once per machine. Off a terminal it prints a link for the person to approve, and waits up to 90 seconds for it, except on an agent's first run, which returns at once.",
-                "gruntas setup status says where setup stands, changing nothing: it exits 0 when the plugins and server are current, else 1.",
+                "gruntas setup status says where setup stands, changing nothing: it exits 0 when the plugins, the server and T3 Code, where installed, are current, else 1.",
             ],
             &[("bad_pairing_code", false), ("bad_flag", false)],
             &[(0, "ready"), (3, "waiting on a person"), (1, "failed")],

@@ -109,6 +109,9 @@ pub struct Options {
     pub service_start: Option<Vec<String>>,
     /// Auto-upgrade's hook points (`upgrade`); none calls none of them.
     pub upgrade: Option<super::upgrade::Options>,
+    /// Run off the daemon's thread as it starts and once a minute after
+    /// (`QUIET_EVERY`): T3 Code kept on the person's accounts (T3 Code D16).
+    pub minute: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     /// Called once the socket is this daemon's, before anyone is served: a
     /// daemon that finds another already listening never calls it.
     pub bound: Option<Box<dyn FnOnce() + Send>>,
@@ -144,7 +147,7 @@ pub struct TurnEvent {
 
 impl Default for Options {
     fn default() -> Options {
-        Options { socket: PathBuf::new(), idle: Some(super::DEFAULT_IDLE), gruntas_version: String::new(), websocket: None, heartbeat: super::ws::HEARTBEAT, caps: Caps::default(), replay_cap: replay::CAP, lateness: None, kick: None, turns: None, bridged: None, introductions: None, usage: None, accounts: None, cross: None, mode: None, announced: None, service_start: None, upgrade: None, bound: None }
+        Options { socket: PathBuf::new(), idle: Some(super::DEFAULT_IDLE), gruntas_version: String::new(), websocket: None, heartbeat: super::ws::HEARTBEAT, caps: Caps::default(), replay_cap: replay::CAP, lateness: None, kick: None, turns: None, bridged: None, introductions: None, usage: None, accounts: None, cross: None, mode: None, announced: None, service_start: None, upgrade: None, minute: None, bound: None }
     }
 }
 
@@ -379,6 +382,14 @@ const GIT_EVERY: Duration = Duration::from_secs(5);
 /// How often the sessions with no harness process to watch are looked at
 /// for their silence (W1 D7): their transcripts are stat'ed then.
 const QUIET_EVERY: Duration = Duration::from_secs(60);
+
+/// `QUIET_EVERY`, unless a debug build's test set `GRUNTAS_TEST_MINUTE_SECS`:
+/// it shortens the minute, never lengthens it, and a release build reads
+/// nothing.
+fn quiet_every() -> Duration {
+    let secs = std::env::var("GRUNTAS_TEST_MINUTE_SECS").ok().and_then(|s| s.parse::<u64>().ok());
+    secs.filter(|s| cfg!(debug_assertions) && *s > 0 && *s < QUIET_EVERY.as_secs()).map_or(QUIET_EVERY, Duration::from_secs)
+}
 
 /// How long a moved session's old ending is not taken for its end.
 const MOVE_SETTLE: Duration = Duration::from_secs(30);
@@ -2165,8 +2176,11 @@ impl State {
         // A registration with no harness process to watch reads Quiet once
         // its hooks and its transcript are silent (W1 D7): its transcript
         // stat'ed off the thread (`quiet`), once a `QUIET_EVERY`.
-        if self.quiet_checked.is_none_or(|at| at.elapsed() >= QUIET_EVERY) {
+        if self.quiet_checked.is_none_or(|at| at.elapsed() >= quiet_every()) {
             self.quiet_checked = Some(Instant::now());
+            if let Some(minute) = self.opts.minute.clone() {
+                tokio::task::spawn_blocking(move || minute());
+            }
             self.unwatched = registry.sessions().filter(|r| r.harness_pid.is_none()).map(|r| (r.session_id.clone(), r.transcript_path.clone())).collect();
         }
         self.stop_finished();

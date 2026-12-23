@@ -263,7 +263,9 @@ fn r_cli_6_every_command_answers_agents_with_a_brief() {
     // Every command, at every depth: `machines recovery new` too.
     fn walk(cmd: &serde_json::Value, prefix: &str, n: &mut usize) {
         let words = format!("{prefix}{}", cmd["name"].as_str().unwrap()).trim().to_string();
-        schema_valid(&words, &brief(&words));
+        // An older name answers as the command it now is.
+        let now = if words == "t3" { "setup" } else { &words };
+        schema_valid(now, &brief(&words));
         *n += 1;
         for sub in cmd["subcommands"].as_array().into_iter().flatten() {
             walk(sub, &format!("{words} "), n);

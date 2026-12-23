@@ -317,10 +317,15 @@ fn r_aup_16_plugins_swap_and_roll_back_with_the_binaries() {
     // (and the GitHub and npm ones switched).
     plugins::place(&m.home, &m.bin, &staged, "2099.1.3").unwrap().keep();
     let lines = plugins::refresh(&here, &m.home);
-    assert_eq!(lines, ["Claude Code: plugin updated", "Codex: plugin updated", "pi: plugin updated"]);
+    assert_eq!(lines, ["Claude Code: plugin updated", "Codex: plugin updated · hooks approved", "pi: plugin updated"]);
     assert_eq!(plugins::placed(&m.home).as_deref(), Some("2099.1.3"));
     assert_eq!([m.copy("claude"), m.copy("codex")], ["2099.1.3", "2099.1.3"]);
     assert_eq!(m.copy("pi"), m.local("pi"));
+    // R-T3-17: only the gruntas plugin's hook is trusted, by id: not
+    // another plugin's or the person's own, which bear its name and command.
+    let writes: Vec<String> = m.calls().into_iter().filter(|c| c.starts_with("codex write ")).collect();
+    assert_eq!(writes.len(), 1, "{writes:?}");
+    assert!(writes[0].ends_with(r#""params":{"keyPath":"hooks.state","mergeStrategy":"upsert","value":{"gruntas":{"trusted_hash":"sha256:gruntas"}}}}"#), "{writes:?}");
     // Again on the local source now: each harness's own update.
     m.drop_logs();
     plugins::place(&m.home, &m.bin, &staged, "2099.1.3").unwrap().keep();
@@ -330,10 +335,15 @@ fn r_aup_16_plugins_swap_and_roll_back_with_the_binaries() {
     // The rollback: the last confirmed bundles back, the updates again.
     m.drop_logs();
     plugins::place(&m.home, &m.bin, &confirmed, "2099.1.2").unwrap().keep();
-    assert_eq!(plugins::refresh(&here, &m.home), ["Claude Code: plugin updated", "Codex: plugin updated", "pi: plugin updated"]);
+    assert_eq!(plugins::refresh(&here, &m.home), ["Claude Code: plugin updated", "Codex: plugin updated · hooks approved", "pi: plugin updated"]);
     assert_eq!(plugins::placed(&m.home).as_deref(), Some("2099.1.2"));
     assert_eq!([m.copy("claude"), m.copy("codex")], ["2099.1.2", "2099.1.2"]);
     assert_eq!(m.changes().len(), 4);
+    // A Codex that lists none of gruntas's hooks: the update stands, and
+    // the line says to approve them in /hooks.
+    std::fs::write(m.harnesses.join("codex.nohooks"), "").unwrap();
+    assert_eq!(plugins::refresh(&here, &m.home)[1], "Codex: plugin updated · hooks not approved: type /hooks in Codex");
+    std::fs::remove_file(m.harnesses.join("codex.nohooks")).unwrap();
 
     // A swap that fails after the plugins were placed puts the earlier
     // bundles back.

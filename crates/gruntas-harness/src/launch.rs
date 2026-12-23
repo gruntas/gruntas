@@ -248,7 +248,11 @@ pub fn plan(req: &Request, read: &dyn Fn(&Path) -> std::io::Result<String>) -> R
                     // `--settings` stay theirs: no open proxy over them.
                     let n = &settings["sandbox"]["network"];
                     let named = ["httpProxyPort", "socksProxyPort", "deniedDomains"].iter().any(|k| n.get(k).is_some());
-                    ours = merge(ours, claude_attended(&req.hidden, req.egress.filter(|_| !named)));
+                    // T3 Code's launchers too: one a session rewrote would run
+                    // unfenced, at T3 Code's next start. Named only when it
+                    // is there, so the sandbox never leaves a file in its place.
+                    let kept: Vec<PathBuf> = req.hidden.iter().cloned().chain(t3_launchers(&req.plugin_dir).filter(|p| p.is_dir())).collect();
+                    ours = merge(ours, claude_attended(&kept, req.egress.filter(|_| !named)));
                 }
             }
             let settings = merge(settings, ours);
@@ -522,16 +526,16 @@ fn managed_network_in(dirs: &[PathBuf]) -> bool {
 /// person's own credentials and logins work in it as they do in their own
 /// `claude`: every Unix socket (ssh-agent, the desktop's secret store over
 /// D-Bus, Docker), writes anywhere in their home (a CLI refreshing its
-/// token) but the hidden paths, and, through `egress`, every destination
-/// without a prompt.
+/// token) but the hidden paths and the rest of `kept`, and, through
+/// `egress`, every destination without a prompt.
 /// The sandbox stays on with no command outside it, so the home stays
 /// hidden from what a session reads and runs; but a soft fence, not a hard
 /// one: a session set on it can reach out through the sockets (systemd over
 /// D-Bus) or a file it writes that runs later (a shell's rc file). It stops
 /// accidents and the naive injection, not the deliberate one (the threat
 /// model's sandbox rule). An unattended session keeps the hard fence.
-pub fn claude_attended(hidden: &[PathBuf], egress: Option<crate::egress::Egress>) -> Value {
-    let paths: Vec<String> = hidden.iter().map(|p| p.display().to_string()).collect();
+pub fn claude_attended(kept: &[PathBuf], egress: Option<crate::egress::Egress>) -> Value {
+    let paths: Vec<String> = kept.iter().map(|p| p.display().to_string()).collect();
     let mut network = json!({ "allowAllUnixSockets": true });
     if let Some(e) = egress {
         network["httpProxyPort"] = json!(e.http);
@@ -714,6 +718,12 @@ pub fn plugin_dir(env: &dyn Fn(&str) -> String) -> Option<PathBuf> {
     Some(gruntas_api::home::worktrees_root(env)?.parent()?.join("plugin"))
 }
 
+/// Where T3 Code's launchers are kept: `t3` beside the plugin, where
+/// deleting the gruntas home leaves them (T3 Code R-T3-14).
+pub fn t3_launchers(plugin_dir: &Path) -> Option<PathBuf> {
+    Some(plugin_dir.parent()?.join("t3"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -804,6 +814,15 @@ mod tests {
         let args = vec!["--plugin-dir".to_string(), "/h/.local/share/gruntas/plugin".into(), "--settings".into(), s.to_string(), "--verbose".into(), "--model".into(), "sonnet".into(), "fix it".into()];
         assert_eq!(p.args, args, "one --settings, the person's other arguments untouched");
         assert!(p.sandboxed);
+        // T3 Code's launchers' directory is fenced only where it is: none
+        // at /h, so none named; one beside a real plugin directory, named.
+        let t = std::env::temp_dir().join(format!("gruntas-t3-deny-{}", std::process::id()));
+        std::fs::create_dir_all(t.join("t3")).unwrap();
+        let mut req = request(Harness::Claude, Mode::Attended, inst, &[]);
+        req.plugin_dir = t.join("plugin");
+        let s = plan(&req, &no_file).unwrap().settings.unwrap();
+        assert_eq!(s["sandbox"]["filesystem"]["denyWrite"], json!(["/h/.gruntas", t.join("t3")]));
+        let _ = std::fs::remove_dir_all(&t);
     }
 
     #[test]
