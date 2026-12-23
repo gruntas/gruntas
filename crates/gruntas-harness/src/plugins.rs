@@ -79,7 +79,7 @@ pub struct Harness {
 /// Claude Code 2.1, Codex 0.175, pi 1.8).
 pub const HARNESSES: [Harness; 3] = [
     Harness { bin: "claude", name: "Claude Code", bundle: "claude-code", added: "plugin added · new sessions pick it up" },
-    Harness { bin: "codex", name: "Codex", bundle: "codex", added: "plugin added · approve once: type /hooks in Codex" },
+    Harness { bin: "codex", name: "Codex", bundle: "codex", added: "plugin added" },
     Harness { bin: "pi", name: "pi", bundle: "pi", added: "plugin added · new sessions pick it up" },
 ];
 
@@ -361,6 +361,91 @@ pub fn run(here: &Here, bin: &Path, name: &str, args: &[String], timeout: Durati
         (true, Some(code)) => format!("{name} exited with {code}"),
         (true, None) => format!("{name} was stopped by a signal"),
     })
+}
+
+/// Codex runs a hook only once it is trusted, by its hash. After gruntas
+/// installs or updates its plugin in a Codex home (R-T3-17), the hooks
+/// `hooks/list` reports for `gruntas@gruntas`, by plugin id and nothing
+/// else, are trusted through Codex's own config write, as the paste guard's
+/// is (`codex::Proc::trust_paste_guard`). A hook that is trusted, managed
+/// or disabled is left as it is: a disabled one stays disabled. A Codex
+/// that lists none of them enabled has approved nothing, and says why.
+pub fn trust_codex_hooks(here: &Here, bin: &Path, timeout: Duration) -> Result<(), String> {
+    use std::io::{BufRead as _, Write as _};
+    let mut c = Command::new(bin);
+    c.args(["app-server", "--listen", "stdio://"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    crate::claude::shared_login::clear(&mut c);
+    if let Some((var, dir)) = here.on {
+        c.env(var, dir);
+    }
+    // Asked from the home, never gruntas's cwd, which may be a project.
+    let home = (here.env)("HOME");
+    if home.is_empty() || !Path::new(&home).is_dir() {
+        return Err("no home directory to ask codex from".into());
+    }
+    c.current_dir(&home);
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut c, 0);
+    let mut child = c.spawn().map_err(|e| format!("could not run codex: {e}"))?;
+    let mut stdin = child.stdin.take().expect("piped");
+    let out = std::io::BufReader::new(child.stdout.take().expect("piped"));
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in out.lines().map_while(Result::ok) {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let deadline = Instant::now() + timeout;
+    let mut next = 0;
+    let mut call = |method: &str, params: serde_json::Value| -> Result<serde_json::Value, String> {
+        next += 1;
+        writeln!(stdin, "{}", serde_json::json!({"id": next, "method": method, "params": params})).map_err(|e| format!("codex app-server closed: {e}"))?;
+        loop {
+            let line = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())).map_err(|_| format!("codex app-server did not answer {method}"))?;
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
+            if v["id"] == next && v.get("method").is_none() {
+                let result = v.get("result").cloned().ok_or_else(|| format!("codex app-server refused {method}"))?;
+                if method == "initialize" {
+                    writeln!(stdin, r#"{{"method":"initialized"}}"#).map_err(|e| e.to_string())?;
+                }
+                return Ok(result);
+            }
+        }
+    };
+    let done = (|| {
+        call("initialize", crate::codex::initialize_params(env!("CARGO_PKG_VERSION")))?;
+        let list = call("hooks/list", serde_json::json!({ "cwds": [&home] }))?;
+        let state = own_hooks_to_trust(&list)?;
+        if state.is_empty() {
+            return Ok(());
+        }
+        call("config/value/write", serde_json::json!({"keyPath": "hooks.state", "mergeStrategy": "upsert", "value": state})).map(drop)
+    })();
+    kill_group(&child);
+    let _ = child.kill();
+    let _ = child.wait();
+    done
+}
+
+/// The `hooks.state` entries that trust the enabled hooks `hooks/list`
+/// reports as the gruntas plugin's, by id, not yet trusted at their current
+/// hash; an error when it reports none of them enabled, or one without
+/// the key or hash to trust it by, so none is said approved unwritten.
+fn own_hooks_to_trust(list: &serde_json::Value) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    let hooks = list["data"].as_array().into_iter().flatten().flat_map(|d| d["hooks"].as_array().into_iter().flatten());
+    let ours: Vec<_> = hooks.filter(|h| h["source"] == "plugin" && h["pluginId"] == PLUGIN && h["enabled"] == true).collect();
+    if ours.is_empty() {
+        return Err("codex listed no gruntas hook to run".into());
+    }
+    ours.into_iter()
+        .filter(|h| !matches!(h["trustStatus"].as_str(), Some("trusted" | "managed")))
+        .map(|h| match (h["key"].as_str(), h["currentHash"].as_str()) {
+            (Some(key), Some(hash)) => Ok((key.to_string(), serde_json::json!({ "trusted_hash": hash }))),
+            _ => Err("codex listed a gruntas hook without its key or hash".to_string()),
+        })
+        .collect()
 }
 
 /// SIGKILL to the child's process group (its own, from `process_group(0)`).
@@ -746,6 +831,10 @@ pub fn refresh_some(here: &Here, home: &Path, bins: &[&str]) -> Vec<String> {
             }
         };
         lines.push(match budget.run_all(here, &bin, h.bin, &commands) {
+            Ok(()) if h.bin == "codex" => match budget.left(LIST_TIMEOUT).ok_or(OUT_OF_TIME.to_string()).and_then(|t| trust_codex_hooks(here, &bin, t)) {
+                Ok(()) => format!("{}: plugin updated · hooks approved", h.name),
+                Err(_) => format!("{}: plugin updated · hooks not approved: type /hooks in Codex", h.name),
+            },
             Ok(()) => format!("{}: plugin updated", h.name),
             Err((_, why)) => not(&why, &commands),
         });
@@ -756,6 +845,64 @@ pub fn refresh_some(here: &Here, home: &Path, bins: &[&str]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// R-T3-17: only the gruntas plugin's own hooks, by plugin id, are
+    /// trusted; a look-alike name, key or command elsewhere keeps its state,
+    /// and so does a gruntas hook the person disabled.
+    #[test]
+    fn only_the_gruntas_plugins_own_enabled_untrusted_hooks_are_trusted() {
+        let hook = |key: &str, id: serde_json::Value, source: &str, enabled: bool, status: &str| {
+            serde_json::json!({"key": key, "pluginId": id, "source": source, "enabled": enabled, "trustStatus": status, "currentHash": format!("sha256:{key}"), "command": "gruntas hook codex"})
+        };
+        let list = serde_json::json!({"data": [{"hooks": [
+            hook("ours", "gruntas@gruntas".into(), "plugin", true, "untrusted"),
+            hook("changed", "gruntas@gruntas".into(), "plugin", true, "modified"),
+            hook("done", "gruntas@gruntas".into(), "plugin", true, "trusted"),
+            hook("off", "gruntas@gruntas".into(), "plugin", false, "untrusted"),
+            hook("gruntas@gruntas:lookalike", "gruntas@gruntas-evil".into(), "plugin", true, "untrusted"),
+            hook("other", "gruntas-tools@gruntas".into(), "plugin", true, "untrusted"),
+            hook("mine", "gruntas@gruntas".into(), "user", true, "untrusted"),
+            hook("project", serde_json::Value::Null, "project", true, "modified"),
+            hook("flag", serde_json::Value::Null, "sessionFlags", true, "untrusted"),
+        ]}]});
+        let mut list = list;
+        // Codex's real shape: the hook's hash and its content's, which Codex
+        // splits into `trusted_hash` and `trusted_content_hash` on the write.
+        let real = format!("sha256:{}/sha256:{}", "3f".repeat(32), "a0".repeat(32));
+        list["data"][0]["hooks"][1]["currentHash"] = real.clone().into();
+        let state = own_hooks_to_trust(&list).expect("gruntas's hooks are listed");
+        assert_eq!(state.keys().collect::<Vec<_>>(), ["ours", "changed"]);
+        assert_eq!(state["changed"], serde_json::json!({"trusted_hash": real}));
+        // All already trusted: nothing to write, and they are approved.
+        let trusted = serde_json::json!({"data": [{"hooks": [hook("done", "gruntas@gruntas".into(), "plugin", true, "trusted")]}]});
+        assert_eq!(own_hooks_to_trust(&trusted), Ok(serde_json::Map::new()));
+        // None of gruntas's listed, or only one the person disabled: nothing
+        // was approved, and it is not said to be.
+        let others = serde_json::json!({"data": [{"hooks": [hook("other", "gruntas-tools@gruntas".into(), "plugin", true, "untrusted"), hook("off", "gruntas@gruntas".into(), "plugin", false, "untrusted")]}]});
+        assert!(own_hooks_to_trust(&others).is_err());
+        assert!(own_hooks_to_trust(&serde_json::json!({"data": []})).is_err());
+        // One of gruntas's without its key or hash can't be trusted, so
+        // nothing is said approved.
+        for field in ["key", "currentHash"] {
+            let mut bare = hook("ours", "gruntas@gruntas".into(), "plugin", true, "untrusted");
+            bare.as_object_mut().unwrap().remove(field);
+            let list = serde_json::json!({"data": [{"hooks": [hook("next", "gruntas@gruntas".into(), "plugin", true, "untrusted"), bare]}]});
+            assert!(own_hooks_to_trust(&list).is_err(), "{field}");
+        }
+    }
+
+    /// Without a home to run from, Codex is not asked at all: from
+    /// gruntas's cwd, which may be a project, it would be asked about
+    /// that project's hooks.
+    #[test]
+    fn codex_is_not_asked_for_its_hooks_without_a_home() {
+        for home in ["", "/nowhere/gruntas-no-home"] {
+            let env = move |k: &str| if k == "HOME" { home.to_string() } else { String::new() };
+            let here = Here { env: &env, note: &|_| {}, on: None };
+            let err = trust_codex_hooks(&here, Path::new("/bin/sh"), Duration::from_secs(5)).unwrap_err();
+            assert_eq!(err, "no home directory to ask codex from", "{home:?}");
+        }
+    }
 
     #[test]
     fn a_plugin_is_listed_as_a_word_and_never_when_not_installed() {

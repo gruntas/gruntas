@@ -386,6 +386,42 @@ fn codex_attended_execs_codex_with_the_account_and_profile() {
     assert!(!env.iter().any(|v| v.starts_with("CODEX_HOME=")), "the default account keeps Codex's own home");
 }
 
+/// R-T3-17: only installing or updating the plugin approves its hooks. A
+/// launch on an account that has the plugin starts Codex once, with
+/// nothing asked of its app-server and nothing written into the account.
+#[test]
+fn a_codex_launch_approves_no_hooks_and_writes_nothing_into_the_account() {
+    let b = Sandbox::new("launch-no-trust");
+    let calls = b.root.join("codex.calls");
+    script(&b, "codex", &format!("printf '%s\\n' \"$*\" >> '{}'\n", calls.display()));
+    for home in ["home/.codex", "accounts/codex-team"] {
+        std::fs::create_dir_all(b.root.join(home).join("plugins/cache/gruntas/gruntas")).unwrap();
+    }
+    let before = |home: &str| walkdir(&b.root.join(home));
+    let homes = [before("home/.codex"), before("accounts/codex-team")];
+    for args in [&["run", "codex"][..], &["run", "codex", "--account", "team"]] {
+        let o = b.gruntas(args);
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    }
+    let calls = std::fs::read_to_string(calls).unwrap();
+    assert_eq!(calls.lines().count(), 2, "{calls}");
+    assert!(!calls.contains("app-server"), "{calls}");
+    assert_eq!([before("home/.codex"), before("accounts/codex-team")], homes, "nothing written into an account");
+}
+
+/// Every path under `dir`, sorted.
+fn walkdir(dir: &std::path::Path) -> Vec<PathBuf> {
+    let mut all = Vec::new();
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        all.push(e.path());
+        if e.path().is_dir() {
+            all.extend(walkdir(&e.path()));
+        }
+    }
+    all.sort();
+    all
+}
+
 /// `gruntas run pi` (R-RUNPI-1..4): pi started attended with the extension
 /// and skill this binary carries (`-e`, `--skill`), on the Claude Code
 /// account `--account` names (`GRUNTAS_PI_ACCOUNT`, which the extension

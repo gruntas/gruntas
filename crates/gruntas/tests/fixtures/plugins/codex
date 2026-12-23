@@ -13,6 +13,26 @@ D=$(dirname "$0")
 S="$D/codex-state"
 mkdir -p "$S"
 printf 'argv %s\n' "$*" >>"$D/codex.log"
+if [ "${1:-}" = app-server ]; then
+  # With the plugin installed, it lists the gruntas plugin's hook, and
+  # with gruntas's name and command another plugin's and the person's own;
+  # without it, or with codex.nohooks there, none. A config write is
+  # logged as `write` and its line.
+  hook() { echo "{\"key\":\"$1\",\"pluginId\":$2,\"source\":\"$3\",\"enabled\":true,\"trustStatus\":\"untrusted\",\"currentHash\":\"sha256:$1\",\"command\":\"gruntas hook codex\"}"; }
+  h=
+  if [ -f "$S/installed" ] && [ ! -e "$D/codex.nohooks" ]; then
+    h="$(hook gruntas '"gruntas@gruntas"' plugin),$(hook gruntas@gruntas:other '"gruntas@gruntas-tools"' plugin),$(hook own '"gruntas@gruntas"' user)"
+  fi
+  while read -r line; do
+    id=$(echo "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+    case "$line" in
+    *'"method":"initialize"'*) echo "{\"id\":$id,\"result\":{}}" ;;
+    *'"method":"hooks/list"'*) echo "{\"id\":$id,\"result\":{\"data\":[{\"hooks\":[$h]}]}}" ;;
+    *'"method":"config/value/write"'*) printf 'write %s\n' "$line" >>"$D/codex.log"; echo "{\"id\":$id,\"result\":{}}" ;;
+    esac
+  done
+  exit 0
+fi
 [ "${1:-}" = plugin ] || exit 1
 change() {
   if [ -e "$D/codex.refuse" ]; then

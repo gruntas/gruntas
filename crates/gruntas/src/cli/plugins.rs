@@ -140,7 +140,7 @@ pub(super) fn add(ctx: &Ctx, bins: &[&str]) -> Vec<Outcome> {
             Some(Standing::Current) if fresh => {
                 let update = h.update(from);
                 match budget.run_all(&here, &bin, h.bin, &update) {
-                    Ok(()) => (StepResult::Created, "plugin updated to this release · new sessions pick it up".to_string(), None),
+                    Ok(()) => (StepResult::Created, format!("plugin updated to this release · new sessions pick it up{}", approved(&budget, &here, &bin, h, true).1), None),
                     Err((_, reason)) => {
                         let by_hand = h.by_hand(&update);
                         (StepResult::Failed, format!("Couldn't update the plugin in {}: {}. Try: {by_hand}", h.name, reason.trim_end_matches('.')), Some(by_hand))
@@ -152,7 +152,7 @@ pub(super) fn add(ctx: &Ctx, bins: &[&str]) -> Vec<Outcome> {
             Some(Standing::Remote) => {
                 let switch = h.switch(home.as_deref().expect("only a local source finds a remote one"));
                 match budget.run_all(&here, &bin, h.bin, &switch) {
-                    Ok(()) => (StepResult::Created, "plugin now from this release · new sessions pick it up".to_string(), None),
+                    Ok(()) => (StepResult::Created, format!("plugin now from this release · new sessions pick it up{}", approved(&budget, &here, &bin, h, true).1), None),
                     Err((_, reason)) => {
                         let by_hand = h.by_hand(&switch);
                         (StepResult::Failed, format!("Couldn't move the plugin in {} to this release's copy: {}. Try: {by_hand}", h.name, reason.trim_end_matches('.')), Some(by_hand))
@@ -161,9 +161,9 @@ pub(super) fn add(ctx: &Ctx, bins: &[&str]) -> Vec<Outcome> {
             }
             Some(Standing::Missing) => {
                 match run_add(&budget, &here, &bin, h, &h.add(from), home.is_some()) {
-                    Ok(()) => {
+                    Ok(ours) => {
                         record(ctx, h.bin, true);
-                        (StepResult::Created, h.added.to_string(), None)
+                        (StepResult::Created, format!("{}{}", h.added, approved(&budget, &here, &bin, h, ours).1), None)
                     }
                     Err(reason) => failed(&reason),
                 }
@@ -172,6 +172,24 @@ pub(super) fn add(ctx: &Ctx, bins: &[&str]) -> Vec<Outcome> {
         outcomes.push(Outcome { harness: h, result, line, fix });
     }
     outcomes
+}
+
+/// What a Codex line says once its plugin was installed or updated and its
+/// hooks were approved (R-T3-17), or why not, with `/hooks` as the way;
+/// nothing for another harness. A plugin not known to be `ours`, added
+/// from a marketplace already there in place of the one asked for, or
+/// updated on a source build from whichever marketplace is named
+/// `gruntas`, has its hooks left to the person. Whether they were approved
+/// comes with it.
+fn approved(budget: &Budget, here: &Here, bin: &Path, h: &Harness, ours: bool) -> (bool, String) {
+    if h.bin != "codex" {
+        return (false, String::new());
+    }
+    let ours = if ours { Ok(()) } else { Err("not added from gruntas's marketplace".to_string()) };
+    match ours.and_then(|()| budget.left(LIST_TIMEOUT).ok_or(OUT_OF_TIME.to_string())).and_then(|t| gruntas_harness::plugins::trust_codex_hooks(here, bin, t)) {
+        Ok(()) => (true, " · hooks approved".into()),
+        Err(_) => (false, " · hooks not approved: type /hooks in Codex".into()),
+    }
 }
 
 /// `gruntas upgrade`'s plugin lines (R-ONB-7, R-AUP-16, FL08), now that
@@ -286,15 +304,23 @@ impl Origin {
 /// taken from whatever source is there. GitHub's marketplace may be there
 /// already, which some CLIs refuse: the last command, the plugin's own, is
 /// the one that says whether it was added, and one that ran out of time
-/// ends the harness's turn.
-fn run_add(budget: &Budget, here: &Here, bin: &Path, h: &Harness, add: &[Args], local: bool) -> Result<(), String> {
+/// ends the harness's turn. Added, it says whether every command ran: if
+/// not, the plugin may be another marketplace's of the same name.
+fn run_add(budget: &Budget, here: &Here, bin: &Path, h: &Harness, add: &[Args], local: bool) -> Result<bool, String> {
     if local {
-        return budget.run_all(here, bin, h.bin, add).map_err(|(_, e)| e);
+        return budget.run_all(here, bin, h.bin, add).map(|()| true).map_err(|(_, e)| e);
     }
     let (last, before) = add.split_last().expect("a harness has an add command");
     let step = |args: &Args| budget.run_all(here, bin, h.bin, std::slice::from_ref(args)).map_err(|(_, e)| e);
-    let stuck = before.iter().find_map(|args| step(args).err().filter(|e| e.contains(NO_ANSWER) || e == OUT_OF_TIME));
-    stuck.map_or_else(|| step(last), Err)
+    let mut every = true;
+    for args in before {
+        match step(args) {
+            Err(e) if e.contains(NO_ANSWER) || e == OUT_OF_TIME => return Err(e),
+            Err(_) => every = false,
+            Ok(()) => {}
+        }
+    }
+    step(last).map(|()| every)
 }
 
 /// What a home needs: the plugin added when missing; moved when a release
@@ -386,7 +412,8 @@ fn offer_asking(ctx: &mut Ctx, origin: &Origin, rows: &[Row], latest: Option<&st
         Act::Foreign => format!("{}: left alone, something else is installed as gruntas@gruntas. To replace it: {}", place(row), command(row, act)),
         _ => format!("{}: plugin already current", place(row)),
     };
-    let codex = |acts: &[Act]| rows.iter().zip(acts).any(|(r, a)| r.agent.harness().bin == "codex" && (matches!(a, Act::Install | Act::Update | Act::Switch) || r.hooks == PluginState::Untrusted));
+    let mut approvals = vec![false; rows.len()];
+    let codex = |acts: &[Act], approved: &[bool]| rows.iter().zip(acts).zip(approved).any(|((r, a), ok)| !ok && r.agent.harness().bin == "codex" && (matches!(a, Act::Install | Act::Update | Act::Switch) || r.hooks == PluginState::Untrusted));
     let trust = "Codex runs the plugin's hooks only once you trust them: start codex (with CODEX_HOME=<home> for an account's home), type /hooks and trust the gruntas hooks.";
     let would = |act: &Act| if *act == Act::Install { "install" } else { "update" };
     if !origin.ready() {
@@ -412,7 +439,7 @@ fn offer_asking(ctx: &mut Ctx, origin: &Origin, rows: &[Row], latest: Option<&st
         if to_do > 0 {
             lines.push("Nothing was changed: run gruntas at a terminal to do this, or each command above.".into());
         }
-        if codex(&acts) {
+        if codex(&acts, &approvals) {
             lines.push(trust.into());
         }
         return lines;
@@ -452,23 +479,31 @@ fn offer_asking(ctx: &mut Ctx, origin: &Origin, rows: &[Row], latest: Option<&st
         let result = match h.found(env) {
             None => Err(format!("{} is not on the PATH", h.bin)),
             Some(bin) if *act == Act::Install => run_add(&budget, &here, &bin, h, &commands, origin.home.is_some()),
-            Some(bin) => budget.run_all(&here, &bin, h.bin, &commands).map_err(|(_, e)| e),
+            // Only an update from gruntas's own local copy is known to be
+            // ours: a source build's `marketplace upgrade gruntas` succeeds
+            // for any marketplace of that name.
+            Some(bin) => budget.run_all(&here, &bin, h.bin, &commands).map(|()| origin.home.is_some()).map_err(|(_, e)| e),
         };
+        let (ok, said) = match (&result, h.found(env)) {
+            (Ok(ours), Some(bin)) => approved(&budget, &here, &bin, h, *ours),
+            _ => (false, String::new()),
+        };
+        approvals[i] = ok;
         lines.push(match result {
-            Ok(()) if *act == Act::Install => {
+            Ok(_) if *act == Act::Install => {
                 if on.is_none() {
                     record(ctx, h.bin, true);
                 }
-                format!("{}: plugin installed", place(row))
+                format!("{}: plugin installed{said}", place(row))
             }
-            Ok(()) => format!("{}: plugin updated", place(row)),
+            Ok(_) => format!("{}: plugin updated{said}", place(row)),
             Err(reason) => {
                 done[i] = Act::Current;
                 format!("{}: failed, {}. Try: {}", place(row), reason.trim_end_matches('.'), command(row, *act))
             }
         });
     }
-    if codex(&done) {
+    if codex(&done, &approvals) {
         lines.push(trust.into());
     }
     lines
@@ -575,6 +610,7 @@ mod tests {
 d="${{{var}:-/nowhere}}"
 echo "{name} $d $*" >> {log}
 [ -f "$d/fail" ] && {{ echo "the marketplace could not be reached." >&2; exit 1; }}
+case "$*" in "plugin marketplace add "*) [ -f "$d/elsewhere" ] && {{ echo "marketplace 'gruntas' is already added from a different source" >&2; exit 1; }};; esac
 case "$*" in
   "plugin marketplace add "*) echo "$4" > "$d/source";;
   "plugin list") [ -f "$d/installed" ] && printf 'gruntas@gruntas\n    Read from: %s\n' "$(cat "$d/source" 2>/dev/null || echo gruntas/gruntas)";;
@@ -595,13 +631,32 @@ esac
             );
         let codex = common("CODEX_HOME", "codex")
             + &format!(
-                r#"case "$*" in "plugin add gruntas@gruntas"|"plugin marketplace upgrade gruntas")
+                r#"hook() {{ echo "{{\"key\":\"$1\",\"pluginId\":$2,\"source\":\"$3\",\"enabled\":$4,\"trustStatus\":\"$5\",\"currentHash\":\"sha256:$1\",\"command\":\"gruntas hook codex\"}}"; }}
+case "$*" in "plugin add gruntas@gruntas"|"plugin marketplace upgrade gruntas")
   touch "$d/installed"
   p="$d/plugins/cache/gruntas/gruntas/{version}"; mkdir -p "$p/.codex-plugin"
   echo '{{"name":"gruntas","version":"{version}","hooks":"./hooks/codex.json","mcpServers":{{"gruntas":{{}}}}}}' > "$p/.codex-plugin/plugin.json"
   printf '[plugins."gruntas@gruntas"]\nenabled = true\n' > "$d/config.toml";;
 esac
-"#
+# What hooks/list reports: gruntas's hooks a (new) and b (changed by the
+# update), c that the person disabled; then, with gruntas's name and
+# command, another plugin's and the person's own. With `nolist` there,
+# none of them; with `noserver`, no app-server at all.
+if [ "$1" = app-server ]; then
+  [ -f "$d/noserver" ] && exit 1
+  while read -r line; do
+    id=$(echo "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+    case "$line" in
+      *'"method":"initialize"'*) echo "{{\"id\":$id,\"result\":{{}}}}";;
+      *'"method":"hooks/list"'*) [ -f "$d/nolist" ] && h= || h="$(hook a '"gruntas@gruntas"' plugin true untrusted),$(hook b '"gruntas@gruntas"' plugin true modified),$(hook c '"gruntas@gruntas"' plugin false untrusted),$(hook gruntas@gruntas:d '"gruntas@gruntas-tools"' plugin true untrusted),$(hook e '"gruntas@gruntas"' user true untrusted)"
+        echo "{{\"id\":$id,\"result\":{{\"data\":[{{\"hooks\":[$h]}}]}}}}";;
+      *'"method":"config/value/write"'*) echo "write $d $line" >> {log}; echo "{{\"id\":$id,\"result\":{{}}}}";;
+    esac
+  done
+  exit 0
+fi
+"#,
+                log = log.display()
             );
         for (name, text) in [("claude", claude), ("codex", codex)] {
             std::fs::write(bin.join(name), text).unwrap();
@@ -617,9 +672,11 @@ esac
     fn offered(dir: &Path, origin: &Origin, homes: &[(Agent, &str)], latest: Option<&str>, answer: Option<bool>) -> (Vec<String>, Vec<String>, String) {
         let bin = dir.join("bin");
         let path = bin.display().to_string();
+        let elsewhere = dir.join("home").display().to_string();
+        std::fs::create_dir_all(&elsewhere).unwrap();
         let env = move |k: &str| match k {
             "PATH" => path.clone(),
-            "HOME" => "/home/nobody-here".to_string(),
+            "HOME" => elsewhere.clone(),
             _ => String::new(),
         };
         let rows: Vec<Row> = homes.iter().map(|(agent, h)| Row::read(*agent, &dir.join(h), if *h == "claude-work" { vec!["claude:work".into()] } else { vec![] })).collect();
@@ -680,14 +737,17 @@ esac
             format!("claude {d}/claude-work plugin install gruntas@gruntas"),
             format!("codex {d}/codex-own plugin marketplace add gruntas/gruntas"),
             format!("codex {d}/codex-own plugin add gruntas@gruntas"),
+            // R-T3-17: only the gruntas plugin's enabled hooks, by id: not the
+            // one the person disabled, nor another plugin's or the person's
+            // own with gruntas's name and command.
+            format!("codex {d}/codex-own app-server --listen stdio://"),
+            format!(r#"write {d}/codex-own {{"id":3,"method":"config/value/write","params":{{"keyPath":"hooks.state","mergeStrategy":"upsert","value":{{"a":{{"trusted_hash":"sha256:a"}},"b":{{"trusted_hash":"sha256:b"}}}}}}}}"#),
         ]);
-        assert_eq!(lines[..3], [
+        assert_eq!(lines, [
             format!("Claude Code   {d}/claude-own: plugin installed"),
             format!("Claude Code   {d}/claude-work (claude:work): plugin installed"),
-            format!("Codex         {d}/codex-own: plugin installed"),
+            format!("Codex         {d}/codex-own: plugin installed · hooks approved"),
         ]);
-        assert!(lines[3].contains("type /hooks"), "Codex's hooks, said once: {lines:?}");
-        assert_eq!(lines.len(), 4);
         // Again: everything is current, nothing is asked or run, and it says so.
         let (lines, asked, again) = offered(&dir, &REMOTE, &THREE, None, Some(true));
         assert!(asked.is_empty() && again == log, "{asked:?}");
@@ -711,7 +771,7 @@ esac
         let (lines, asked, log) = offered(&dir, &origin, &THREE, None, Some(true));
         assert_eq!(asked, ["Install or update the gruntas plugin in 3 agent homes?"]);
         let d = dir.display();
-        let changes: Vec<&str> = log.lines().filter(|l| !l.ends_with(" plugin list")).collect();
+        let changes: Vec<&str> = log.lines().filter(|l| !l.ends_with(" plugin list") && !l.contains("app-server") && !l.starts_with("write ")).collect();
         assert_eq!(changes, [
             format!("claude {d}/claude-own plugin marketplace add {}", at("claude-code")),
             format!("claude {d}/claude-own plugin install gruntas@gruntas"),
@@ -726,7 +786,7 @@ esac
         assert_eq!(lines[..3], [
             format!("Claude Code   {d}/claude-own: plugin installed"),
             format!("Claude Code   {d}/claude-work (claude:work): plugin updated"),
-            format!("Codex         {d}/codex-own: plugin installed"),
+            format!("Codex         {d}/codex-own: plugin installed · hooks approved"),
         ]);
         // Again: every home on the copy, so nothing is asked or changed.
         std::fs::remove_file(dir.join("agents.log")).unwrap();
@@ -746,6 +806,41 @@ esac
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// R-T3-17: a Codex that cannot be asked, that lists none of the gruntas
+    /// plugin's hooks, or that refused gruntas's marketplace for another of
+    /// the same name already there (whose plugin is then added) has approved
+    /// nothing: the line says so, with `/hooks` as the way, nothing is
+    /// written, and the plugin is installed all the same.
+    #[cfg(unix)]
+    #[test]
+    fn a_codex_that_cannot_approve_the_hooks_says_so_with_hooks_as_the_way() {
+        for why in ["noserver", "nolist", "elsewhere"] {
+            let dir = scratch(why);
+            fake_agents(&dir, &Agent::Claude.ours());
+            std::fs::write(dir.join("codex-own").join(why), "").unwrap();
+            let (lines, _, log) = offered(&dir, &REMOTE, &THREE[2..], None, Some(true));
+            let d = dir.display();
+            assert_eq!(lines[0], format!("Codex         {d}/codex-own: plugin installed · hooks not approved: type /hooks in Codex"), "{why}");
+            assert!(lines[1].contains("type /hooks") && lines.len() == 2, "{why}: {lines:?}");
+            assert!(log.contains("plugin add gruntas@gruntas") && !log.contains("write "), "{why}: {log}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        // A source build's update: `marketplace upgrade gruntas` succeeds for
+        // any marketplace of that name, so the plugin it updated is not known
+        // to be gruntas's, and its hooks are left to the person.
+        let dir = scratch("remote-update");
+        fake_agents(&dir, "2026.1.1");
+        offered(&dir, &REMOTE, &THREE[2..], None, Some(true));
+        std::fs::remove_file(dir.join("agents.log")).unwrap();
+        fake_agents(&dir, "2026.2.0");
+        let (lines, _, log) = offered(&dir, &REMOTE, &THREE[2..], Some("2026.2.0"), Some(true));
+        let d = dir.display();
+        assert_eq!(lines[0], format!("Codex         {d}/codex-own: plugin updated · hooks not approved: type /hooks in Codex"));
+        assert!(lines[1].contains("type /hooks") && lines.len() == 2, "{lines:?}");
+        assert!(log.contains("plugin marketplace upgrade gruntas") && !log.contains("app-server") && !log.contains("write "), "{log}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[cfg(unix)]
     #[test]
     fn fl08_a_failing_home_is_said_with_its_command_and_the_others_go_on() {
@@ -755,7 +850,7 @@ esac
         let (lines, _, _) = offered(&dir, &REMOTE, &THREE, None, Some(true));
         let d = dir.display();
         assert_eq!(lines[0], format!("Claude Code   {d}/claude-own: failed, the marketplace could not be reached. Try: CLAUDE_CONFIG_DIR={d}/claude-own claude plugin marketplace add gruntas/gruntas && CLAUDE_CONFIG_DIR={d}/claude-own claude plugin install gruntas@gruntas"));
-        assert!(lines[1].ends_with("(claude:work): plugin installed") && lines[2].ends_with("codex-own: plugin installed"), "{lines:?}");
+        assert!(lines[1].ends_with("(claude:work): plugin installed") && lines[2].ends_with("codex-own: plugin installed · hooks approved"), "{lines:?}");
         // From a release build's copy, the command said is the copy's.
         let origin = local(&dir, &Agent::Claude.ours());
         let (lines, _, _) = offered(&dir, &origin, &THREE[..1], None, Some(true));
@@ -790,10 +885,13 @@ esac
         offered(&dir, &REMOTE, &THREE, None, Some(true));
         std::fs::remove_file(dir.join("agents.log")).unwrap();
         fake_agents(&dir, "2026.2.0");
-        let (lines, asked, log) = offered(&dir, &REMOTE, &THREE[..2], Some("2026.2.0"), Some(true));
-        assert_eq!(asked, ["Install or update the gruntas plugin in 2 agent homes?"]);
-        assert!(lines.iter().all(|l| l.ends_with("plugin updated")), "{lines:?}");
+        let (lines, asked, log) = offered(&dir, &REMOTE, &THREE, Some("2026.2.0"), Some(true));
+        assert_eq!(asked, ["Install or update the gruntas plugin in 3 agent homes?"]);
+        assert!(lines[..2].iter().all(|l| l.ends_with("plugin updated")), "{lines:?}");
         assert!(log.contains("claude-own plugin marketplace update gruntas") && log.contains("claude-own plugin update gruntas@gruntas"), "{log}");
+        // Its hooks are left to `/hooks` on a source build (see
+        // a_codex_that_cannot_approve_the_hooks_says_so_with_hooks_as_the_way).
+        assert!(lines[2].contains("codex-own: plugin updated"), "{lines:?}");
         let (lines, asked, _) = offered(&dir, &REMOTE, &THREE[..2], Some("2026.2.0"), Some(true));
         assert!(asked.is_empty() && lines.iter().all(|l| l.ends_with("already current")), "{lines:?}");
         // A plugin the agent already moved past the release is left as it is.

@@ -802,8 +802,7 @@ fn a_fresh_home_sets_up_locally_first_and_signs_in_last() {
     says(&t, "0 sessions in 0 projects");
     // W1 D10: the plugin in every agent home, without a question.
     says(&t, "Claude Code   ~/.claude: plugin installed");
-    says(&t, "Codex         ~/.codex: plugin installed");
-    says(&t, "type /hooks and trust the gruntas hooks");
+    says(&t, "Codex         ~/.codex: plugin installed · hooks approved");
     assert_eq!(std::fs::read_to_string(b.root.join("fake.log")).unwrap_or_default().matches("argv plugin install gruntas@gruntas").count(), 1);
     // D2: no question; the line says what is true (no sudo, no crontab here).
     says(&t, SERVER_ON);
@@ -1648,7 +1647,7 @@ fn installs(b: &Sandbox) -> [usize; 4] {
 }
 
 /// R-ONB-6, D1: setup adds the plugin to every harness here through its own
-/// CLI, one line each, Codex's saying to approve it in /hooks; a re-run
+/// CLI, one line each, Codex's saying its hooks were approved; a re-run
 /// finds it in each harness's list and runs no install.
 #[test]
 fn journey_plugins_every_harness() {
@@ -1657,10 +1656,14 @@ fn journey_plugins_every_harness() {
     let (code, said) = setup_off_terminal(&b, &api, &["setup"], &[]);
     assert_eq!(code, Some(3), "waiting on the sign-in: {said}");
     assert!(said.contains("Claude Code   plugin added · new sessions pick it up"), "{said}");
-    assert!(said.contains("Codex         plugin added · approve once: type /hooks in Codex"), "{said}");
+    assert!(said.contains("Codex         plugin added · hooks approved"), "{said}");
     assert!(said.contains("pi            plugin added · new sessions pick it up"), "{said}");
     assert!(!said.contains("restart"), "no restart is demanded: {said}");
     assert_eq!(installs(&b), [2, 1, 1, 1], "each fake asked once");
+    // R-T3-17: the plugin's hook trusted at its hash, by Codex's own write.
+    let log = std::fs::read_to_string(b.root.join("codex.log")).unwrap();
+    let writes: Vec<&str> = log.lines().filter(|l| l.starts_with("config-write ")).collect();
+    assert!(writes.len() == 1 && writes[0].contains(r#""value":{"gruntas@gruntas:hooks/codex.json:session_start:0:0":{"trusted_hash":"sha256:fake-plugin-hook"}}"#), "{writes:?}");
     let (code, said) = setup_off_terminal(&b, &api, &["setup"], &[]);
     assert_eq!(code, Some(3), "{said}");
     assert_eq!(installs(&b), [2, 1, 1, 1], "a re-run installs nothing: {said}");
@@ -1673,6 +1676,19 @@ fn journey_plugins_every_harness() {
     let steps: Vec<_> = events.iter().filter(|e| e["event"] == "step").map(|e| (e["item"].as_str().unwrap().to_string(), e["result"].as_str().unwrap().to_string())).collect();
     // And the server's (D2), started by the first run.
     assert_eq!(steps, [("plugin:claude".into(), "unchanged".into()), ("plugin:codex".into(), "unchanged".into()), ("plugin:pi".into(), "unchanged".into()), ("server".into(), "unchanged".into())], "{said}");
+}
+
+/// R-T3-17: a Codex that lists none of the gruntas plugin's hooks has
+/// approved nothing: setup's Codex line says so, with `/hooks` as the way,
+/// writes nothing, and setup ends as it would have.
+#[test]
+fn setup_says_codex_hooks_not_approved_and_goes_on() {
+    let (_r, api) = registry(Default::default());
+    let b = Sandbox::new("plugins-no-hooks");
+    let (code, said) = setup_off_terminal(&b, &api, &["setup"], &[("FAKE_CODEX_PLUGIN_HOOKS", "none")]);
+    assert_eq!(code, Some(3), "waiting on the sign-in, as without it: {said}");
+    assert!(said.contains("Codex         plugin added · hooks not approved: type /hooks in Codex"), "{said}");
+    assert_eq!(fake_log(&b, "codex.log", "config-write "), 0, "{said}");
 }
 
 /// D1: `--no-plugins` skips the step: no harness is asked to install.
