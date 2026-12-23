@@ -140,7 +140,7 @@ pub(super) fn add(ctx: &Ctx, bins: &[&str]) -> Vec<Outcome> {
             Some(Standing::Current) if fresh => {
                 let update = h.update(from);
                 match budget.run_all(&here, &bin, h.bin, &update) {
-                    Ok(()) => (StepResult::Created, format!("plugin updated to this release · new sessions pick it up{}", approved(&budget, &here, &bin, h)), None),
+                    Ok(()) => (StepResult::Created, format!("plugin updated to this release · new sessions pick it up{}", approved(&budget, &here, &bin, h, true)), None),
                     Err((_, reason)) => {
                         let by_hand = h.by_hand(&update);
                         (StepResult::Failed, format!("Couldn't update the plugin in {}: {}. Try: {by_hand}", h.name, reason.trim_end_matches('.')), Some(by_hand))
@@ -152,7 +152,7 @@ pub(super) fn add(ctx: &Ctx, bins: &[&str]) -> Vec<Outcome> {
             Some(Standing::Remote) => {
                 let switch = h.switch(home.as_deref().expect("only a local source finds a remote one"));
                 match budget.run_all(&here, &bin, h.bin, &switch) {
-                    Ok(()) => (StepResult::Created, format!("plugin now from this release · new sessions pick it up{}", approved(&budget, &here, &bin, h)), None),
+                    Ok(()) => (StepResult::Created, format!("plugin now from this release · new sessions pick it up{}", approved(&budget, &here, &bin, h, true)), None),
                     Err((_, reason)) => {
                         let by_hand = h.by_hand(&switch);
                         (StepResult::Failed, format!("Couldn't move the plugin in {} to this release's copy: {}. Try: {by_hand}", h.name, reason.trim_end_matches('.')), Some(by_hand))
@@ -161,9 +161,9 @@ pub(super) fn add(ctx: &Ctx, bins: &[&str]) -> Vec<Outcome> {
             }
             Some(Standing::Missing) => {
                 match run_add(&budget, &here, &bin, h, &h.add(from), home.is_some()) {
-                    Ok(()) => {
+                    Ok(ours) => {
                         record(ctx, h.bin, true);
-                        (StepResult::Created, format!("{}{}", h.added, approved(&budget, &here, &bin, h)), None)
+                        (StepResult::Created, format!("{}{}", h.added, approved(&budget, &here, &bin, h, ours)), None)
                     }
                     Err(reason) => failed(&reason),
                 }
@@ -176,12 +176,15 @@ pub(super) fn add(ctx: &Ctx, bins: &[&str]) -> Vec<Outcome> {
 
 /// What a Codex line says once its plugin was installed or updated and its
 /// hooks were approved (R-T3-17), or why not, with `/hooks` as the way;
-/// nothing for another harness.
-fn approved(budget: &Budget, here: &Here, bin: &Path, h: &Harness) -> String {
+/// nothing for another harness. A plugin not known to be `ours`, added
+/// from a marketplace already there in place of the one asked for, has
+/// its hooks left to the person.
+fn approved(budget: &Budget, here: &Here, bin: &Path, h: &Harness, ours: bool) -> String {
     if h.bin != "codex" {
         return String::new();
     }
-    match budget.left(LIST_TIMEOUT).ok_or(OUT_OF_TIME.to_string()).and_then(|t| gruntas_harness::plugins::trust_codex_hooks(here, bin, t)) {
+    let ours = if ours { Ok(()) } else { Err("not added from gruntas's marketplace".to_string()) };
+    match ours.and_then(|()| budget.left(LIST_TIMEOUT).ok_or(OUT_OF_TIME.to_string())).and_then(|t| gruntas_harness::plugins::trust_codex_hooks(here, bin, t)) {
         Ok(()) => " · hooks approved".into(),
         Err(_) => " · hooks not approved: type /hooks in Codex".into(),
     }
@@ -299,15 +302,23 @@ impl Origin {
 /// taken from whatever source is there. GitHub's marketplace may be there
 /// already, which some CLIs refuse: the last command, the plugin's own, is
 /// the one that says whether it was added, and one that ran out of time
-/// ends the harness's turn.
-fn run_add(budget: &Budget, here: &Here, bin: &Path, h: &Harness, add: &[Args], local: bool) -> Result<(), String> {
+/// ends the harness's turn. Added, it says whether every command ran: if
+/// not, the plugin may be another marketplace's of the same name.
+fn run_add(budget: &Budget, here: &Here, bin: &Path, h: &Harness, add: &[Args], local: bool) -> Result<bool, String> {
     if local {
-        return budget.run_all(here, bin, h.bin, add).map_err(|(_, e)| e);
+        return budget.run_all(here, bin, h.bin, add).map(|()| true).map_err(|(_, e)| e);
     }
     let (last, before) = add.split_last().expect("a harness has an add command");
     let step = |args: &Args| budget.run_all(here, bin, h.bin, std::slice::from_ref(args)).map_err(|(_, e)| e);
-    let stuck = before.iter().find_map(|args| step(args).err().filter(|e| e.contains(NO_ANSWER) || e == OUT_OF_TIME));
-    stuck.map_or_else(|| step(last), Err)
+    let mut every = true;
+    for args in before {
+        match step(args) {
+            Err(e) if e.contains(NO_ANSWER) || e == OUT_OF_TIME => return Err(e),
+            Err(_) => every = false,
+            Ok(()) => {}
+        }
+    }
+    step(last).map(|()| every)
 }
 
 /// What a home needs: the plugin added when missing; moved when a release
@@ -466,21 +477,21 @@ fn offer_asking(ctx: &mut Ctx, origin: &Origin, rows: &[Row], latest: Option<&st
         let result = match h.found(env) {
             None => Err(format!("{} is not on the PATH", h.bin)),
             Some(bin) if *act == Act::Install => run_add(&budget, &here, &bin, h, &commands, origin.home.is_some()),
-            Some(bin) => budget.run_all(&here, &bin, h.bin, &commands).map_err(|(_, e)| e),
+            Some(bin) => budget.run_all(&here, &bin, h.bin, &commands).map(|()| true).map_err(|(_, e)| e),
         };
         let said = match (&result, h.found(env)) {
-            (Ok(()), Some(bin)) => approved(&budget, &here, &bin, h),
+            (Ok(ours), Some(bin)) => approved(&budget, &here, &bin, h, *ours),
             _ => String::new(),
         };
         approvals[i] = said.contains("hooks approved");
         lines.push(match result {
-            Ok(()) if *act == Act::Install => {
+            Ok(_) if *act == Act::Install => {
                 if on.is_none() {
                     record(ctx, h.bin, true);
                 }
                 format!("{}: plugin installed{said}", place(row))
             }
-            Ok(()) => format!("{}: plugin updated{said}", place(row)),
+            Ok(_) => format!("{}: plugin updated{said}", place(row)),
             Err(reason) => {
                 done[i] = Act::Current;
                 format!("{}: failed, {}. Try: {}", place(row), reason.trim_end_matches('.'), command(row, *act))
@@ -594,6 +605,7 @@ mod tests {
 d="${{{var}:-/nowhere}}"
 echo "{name} $d $*" >> {log}
 [ -f "$d/fail" ] && {{ echo "the marketplace could not be reached." >&2; exit 1; }}
+case "$*" in "plugin marketplace add "*) [ -f "$d/elsewhere" ] && {{ echo "marketplace 'gruntas' is already added from a different source" >&2; exit 1; }};; esac
 case "$*" in
   "plugin marketplace add "*) echo "$4" > "$d/source";;
   "plugin list") [ -f "$d/installed" ] && printf 'gruntas@gruntas\n    Read from: %s\n' "$(cat "$d/source" 2>/dev/null || echo gruntas/gruntas)";;
@@ -787,14 +799,15 @@ fi
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// R-T3-17: a Codex that cannot be asked, or that lists none of the
-    /// gruntas plugin's hooks, has approved nothing: the line says so, with
-    /// `/hooks` as the way, nothing is written, and the plugin is installed
-    /// all the same.
+    /// R-T3-17: a Codex that cannot be asked, that lists none of the gruntas
+    /// plugin's hooks, or that refused gruntas's marketplace for another of
+    /// the same name already there (whose plugin is then added) has approved
+    /// nothing: the line says so, with `/hooks` as the way, nothing is
+    /// written, and the plugin is installed all the same.
     #[cfg(unix)]
     #[test]
     fn a_codex_that_cannot_approve_the_hooks_says_so_with_hooks_as_the_way() {
-        for why in ["noserver", "nolist"] {
+        for why in ["noserver", "nolist", "elsewhere"] {
             let dir = scratch(why);
             fake_agents(&dir, &Agent::Claude.ours());
             std::fs::write(dir.join("codex-own").join(why), "").unwrap();
